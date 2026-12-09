@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { spawn as nodeSpawn } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
+import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
 
 /**
  * Windows desktop update: hand the verified NSIS setup.exe to a detached PowerShell helper that waits for GOAT (and
@@ -21,6 +24,10 @@ export interface WindowsInstallDeps {
   readonly killProcess?: (pid: number) => void;
   /** Whether a folder beside the install is missing, the installer's own, or one it refuses (default: the disk). */
   readonly inspectUpdateFolder?: (folder: string) => Promise<WindowsUpdateFolderState>;
+  /** Whether another helper holds install-helper.lock (default: opening it answers EBUSY, a share-none holder). */
+  readonly isHelperLockHeld?: (lockPath: string) => Promise<boolean>;
+  /** Long-path resolution and existence checks for the install folder (default: the disk). */
+  readonly paths?: WindowsInstallPathProbes;
 }
 
 export interface WindowsInstallRequest {
@@ -40,6 +47,8 @@ export interface WindowsInstallRequest {
   readonly waitSeconds?: number;
   /** How long to wait for the helper's ready marker before giving up (default 30 s). */
   readonly readyTimeoutMs?: number;
+  /** Automatic installs: start the new version with BACKGROUND_RELAUNCH_FLAG so it does not take focus. */
+  readonly relaunchInBackground?: boolean;
 }
 
 export interface WindowsInstallStarted {
@@ -56,6 +65,7 @@ export interface WindowsInstallIdentity {
   readonly regKey: string;
 }
 
+/** The helper script of GOAT versions before #4764; each start now writes its own install-helper-<id>.ps1. */
 export const WINDOWS_HELPER_SCRIPT_FILENAME = "install-helper.ps1";
 export const WINDOWS_HELPER_LOCK_FILENAME = "install-helper.lock";
 export const WINDOWS_HELPER_LOG_FILENAME = "install-helper.log";
@@ -90,7 +100,8 @@ export const WINDOWS_INSTALL_HELPER_SCRIPT = String.raw`param(
   [Parameter(Mandatory = $true)][string]$LockPath,
   [Parameter(Mandatory = $true)][string]$ResultPath,
   [Parameter(Mandatory = $true)][int]$TimeoutSeconds,
-  [int]$InstallerTimeoutSeconds = 3600
+  [int]$InstallerTimeoutSeconds = 3600,
+  [string]$Activation = 'foreground'
 )
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
@@ -119,10 +130,22 @@ function Get-InstallDir {
   return [IO.Path]::Combine([IO.Path]::Combine($env:LOCALAPPDATA, 'Programs'), $AppName)
 }
 
+# The folder the installer will update (its InstallDirRegKey), or '' when none is registered.
+function Get-RegisteredDir {
+  try {
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\' + $RegKey
+    $location = (Get-ItemProperty -LiteralPath $key -Name InstallLocation -ErrorAction Stop).InstallLocation
+    if ($location) { return [string]$location }
+  } catch { }
+  return ''
+}
+
 function Start-App([string]$Path) {
   try {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $Path
+    # An automatic install relaunches without taking focus (main.ts shows the first window inactive).
+    if ($Activation -eq 'background') { $info.Arguments = '@@BACKGROUND_RELAUNCH_FLAG@@' }
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Path)
@@ -155,6 +178,13 @@ function Open-Lock {
 }
 $lock = Open-Lock
 if ($null -eq $lock) { exit 11 }
+if ($lock -is [string]) {
+  # #4764: another helper runs. Say so instead of the ready marker, so GOAT stays open and tells the person, and
+  # never quit GOAT into a helper that would wait behind the other one and then for the app that one starts.
+  Write-Log 'another update helper is running; this one leaves the install to it'
+  try { [IO.File]::WriteAllText($ReadyPath, 'busy ' + [string]$PID) } catch { }
+  exit 12
+}
 # Before the ready marker (GOAT quits as soon as it appears): remember when each watched process started, so a
 # reused PID is never mistaken for the app. The first PID is the app.
 $watched = @()
@@ -177,21 +207,6 @@ try {
 } catch {
   Write-Log 'could not write the ready marker; nothing installed'
   exit 10
-}
-if ($lock -is [string]) {
-  # A second install click while an earlier helper still runs: GOAT quits now, so this helper takes over if the
-  # earlier one ends without installing (it gave up or was killed), and otherwise finds the update already done.
-  Write-Log 'another update helper is running; waiting for it to finish'
-  $lockDeadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds + $InstallerTimeoutSeconds + 60)
-  while ($lock -is [string] -and [DateTime]::UtcNow -lt $lockDeadline) {
-    Start-Sleep -Seconds 1
-    $lock = Open-Lock
-    if ($null -eq $lock) { exit 11 }
-  }
-  if ($lock -is [string]) {
-    Write-Log 'the other update helper is still running; leaving the install to it'
-    exit 12
-  }
 }
 
 function Test-Watched([int]$Id) {
@@ -249,7 +264,9 @@ function Write-Result([int]$HelperExitCode, [string]$Reason, [string]$Dir = '', 
         if (Test-Path -LiteralPath ($base + $suffix) -PathType Container) { $folder = $base + $suffix; break }
       }
     } elseif ($Code -eq 7) {
-      $folder = $base + '.update-old'
+      # The installer registered the old app where it stayed; a recovery run that failed again leaves it there too.
+      $registered = (Get-RegisteredDir).TrimEnd('\')
+      if ($registered.EndsWith('.update-old', [StringComparison]::OrdinalIgnoreCase)) { $folder = $registered } else { $folder = $base + '.update-old' }
     } elseif ($Code -eq 8) {
       $folder = $base
     }
@@ -299,6 +316,30 @@ try {
     Start-Previous
     exit 3
   }
+  # #4764: the installer updates the folder the registry names (InstallDirRegKey). It must be the one GOAT ran from,
+  # or "setup.exe /S" would update (or freshly install into) another folder.
+  $registered = Get-RegisteredDir
+  $runningDir = [IO.Path]::GetDirectoryName($CurrentExe)
+  if ($registered -ne '' -and -not [string]::Equals($registered.TrimEnd('\'), $runningDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+    Write-Log "the installer would update $registered, not $runningDir; installed app left unchanged"
+    Write-Result -HelperExitCode 7 -Reason 'helper-error' -Detail ('Windows lists GOAT as installed in ' + $registered + ', not in ' + $runningDir)
+    Start-Previous
+    exit 7
+  }
+  # #4764: a release signed with Authenticode only updates to a validly signed installer (any trusted signer, so a
+  # renewed or changed certificate still updates); unsigned builds keep updating through the Ed25519 check alone.
+  $currentSignature = $null
+  try { $currentSignature = Get-AuthenticodeSignature -LiteralPath $CurrentExe } catch { Write-Log ('could not read the signature of ' + $CurrentExe + ': ' + $_.Exception.Message) }
+  if ($null -ne $currentSignature -and $currentSignature.Status -eq 'Valid') {
+    $setupStatus = 'unreadable'
+    try { $setupStatus = [string](Get-AuthenticodeSignature -LiteralPath $SetupPath).Status } catch { }
+    if ($setupStatus -ne 'Valid') {
+      Write-Log "the installer's Authenticode signature is $setupStatus; installed app left unchanged"
+      Write-Result -HelperExitCode 8 -Reason 'helper-error' -Detail ('the installer is not validly signed (' + $setupStatus + ')')
+      Start-Previous
+      exit 8
+    }
+  }
   Write-Log 'running the installer silently'
   $info = New-Object System.Diagnostics.ProcessStartInfo
   $info.FileName = $SetupPath
@@ -335,7 +376,7 @@ try {
   Start-Previous
   exit 9
 }
-`;
+`.replace("@@BACKGROUND_RELAUNCH_FLAG@@", BACKGROUND_RELAUNCH_FLAG);
 
 
 const IDENTITY_BY_BUNDLE_ID: Readonly<Record<string, WindowsInstallIdentity>> = {
@@ -462,27 +503,72 @@ export function clampWindowsWaitSeconds(seconds: number | undefined): number {
   return Math.min(WINDOWS_MAX_WAIT_SECONDS, Math.max(WINDOWS_MIN_WAIT_SECONDS, Math.floor(seconds)));
 }
 
+export interface WindowsInstallPathProbes {
+  /** The long form of an existing path (expands 8.3 names such as MICHAE~1); throws when it does not exist. */
+  readonly realpath: (path: string) => string;
+  readonly exists: (path: string) => boolean;
+}
+
+const DISK_PATH_PROBES: WindowsInstallPathProbes = { realpath: (path) => realpathSync.native(path), exists: existsSync };
+
+/** Windows compares paths without regard to case, "/" or a trailing separator. */
+export function windowsPathKey(path: string): string {
+  return win32.normalize(path).replace(/[\\/]+$/u, "").toLowerCase();
+}
+
+export interface WindowsInstallFolder {
+  /** %LOCALAPPDATA%\Programs\<appName>, in long form when it exists. */
+  readonly defaultDir: string;
+  /** GOAT runs from "<defaultDir>.update-old" after an installer exit 7, and the default folder is gone. */
+  readonly recovering: boolean;
+}
+
 /**
  * The installer can only swap the default per-user folder (%LOCALAPPDATA%\Programs\<appName>); a folder chosen
  * with /D= may hold other files, and the installer refuses to update it (exit 8). Refuse here too, before GOAT quits.
+ * Both sides are compared in long form, so an 8.3 %LOCALAPPDATA% (C:\Users\MICHAE~1\...) matches. The one folder
+ * beside the default the installer recovers from (#4764) is "<default>.update-old" while the default folder is missing:
+ * exit 7 left the old app registered there.
  */
 export function assertDefaultInstallFolder(
   execPath: string,
   identity: WindowsInstallIdentity,
   env: Readonly<Record<string, string | undefined>>,
-): void {
+  probes: WindowsInstallPathProbes = DISK_PATH_PROBES,
+): WindowsInstallFolder {
+  const longForm = (path: string): string => {
+    try {
+      return probes.realpath(path);
+    } catch {
+      return path;
+    }
+  };
   const localAppData = env["LOCALAPPDATA"];
-  const installDir = win32.normalize(win32.dirname(execPath)).toLowerCase();
-  const expected =
-    typeof localAppData === "string" && localAppData.length > 0
-      ? win32.normalize(win32.join(localAppData, "Programs", identity.appName)).toLowerCase()
-      : null;
-  if (expected === null || installDir !== expected) {
-    fail(
-      "GOAT is installed in " +
-        win32.dirname(execPath) +
-        ", not in its default folder, so it cannot update itself. Uninstall it and run the new installer.",
-    );
+  const runningDir = win32.dirname(execPath);
+  if (typeof localAppData === "string" && localAppData.length > 0) {
+    // The parent always exists; the default folder itself is gone in the recovery case.
+    const defaultDir = win32.join(longForm(win32.join(localAppData, "Programs")), identity.appName);
+    const installed = windowsPathKey(longForm(runningDir));
+    if (installed === windowsPathKey(longForm(defaultDir))) return { defaultDir: longForm(defaultDir), recovering: false };
+    if (installed === windowsPathKey(defaultDir + ".update-old") && !probes.exists(defaultDir)) return { defaultDir, recovering: true };
+  }
+  return fail(
+    "GOAT is installed in " + runningDir + ", not in its default folder, so it cannot update itself. Uninstall it and run the new installer.",
+  );
+}
+
+/** The custom-folder refusal as a check that never throws: the update notice shown before anything downloads. */
+export function isWindowsDefaultInstallFolder(
+  execPath: string,
+  identity: WindowsInstallIdentity,
+  env: Readonly<Record<string, string | undefined>>,
+  probes?: WindowsInstallPathProbes,
+): boolean {
+  try {
+    assertDefaultInstallFolder(execPath, identity, env, probes);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -497,6 +583,8 @@ export interface WindowsHelperArgsInput {
   readonly lockPath: string;
   readonly resultPath: string;
   readonly waitSeconds: number;
+  /** "background": the relaunched app does not take focus. */
+  readonly activation?: "foreground" | "background";
 }
 
 /** powershell.exe argv: one array element per value, so Node quotes each path on its own. */
@@ -534,22 +622,46 @@ export function buildWindowsHelperArgs(input: WindowsHelperArgsInput): string[] 
     input.resultPath,
     "-TimeoutSeconds",
     String(input.waitSeconds),
+    "-Activation",
+    input.activation ?? "foreground",
   ];
 }
 
-async function waitForReady(readyPath: string, helperPid: number | undefined, timeoutMs: number): Promise<boolean> {
+/** "ready", "busy" (another helper holds the lock; this one exits) or "timeout". */
+async function waitForReady(readyPath: string, helperPid: number | undefined, timeoutMs: number): Promise<"ready" | "busy" | "timeout"> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const content = await readFile(readyPath, "utf8").then((text) => text.trim(), () => "");
-    if (content.length > 0 && (helperPid === undefined || content === String(helperPid))) return true;
-    if (Date.now() >= deadline) return false;
+    const busy = /^busy (\d+)$/u.exec(content);
+    if (busy !== null && (helperPid === undefined || busy[1] === String(helperPid))) return "busy";
+    if (busy === null && content.length > 0 && (helperPid === undefined || content === String(helperPid))) return "ready";
+    if (Date.now() >= deadline) return "timeout";
     await new Promise((resolveDelay) => setTimeout(resolveDelay, READY_POLL_MS));
   }
 }
 
 /**
- * Writes the helper script, starts it detached and resolves once it wrote its ready marker. Throws (and ends the
- * helper) when it cannot start or never proves it runs, so the caller does not quit.
+ * Whether a running helper holds install-helper.lock: it keeps the file open with FileShare.None, so opening it here
+ * fails with a sharing violation (EBUSY). A missing file or any other answer is not a held lock; the helper's own
+ * lock still decides (it answers "busy" instead of its ready marker).
+ */
+export async function isWindowsHelperLockHeld(lockPath: string): Promise<boolean> {
+  try {
+    const handle = await open(lockPath, "r");
+    await handle.close();
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EBUSY";
+  }
+}
+
+const ANOTHER_UPDATE_RUNS =
+  "another update is already being installed. Quit GOAT to let it finish, then check for updates again";
+
+/**
+ * Writes this start's own helper script, starts it detached and resolves once it wrote its ready marker. Throws (and
+ * ends the helper) when it cannot start, never proves it runs or finds another helper running, so the caller does not
+ * quit. The script is removed once the helper answered: PowerShell has parsed it by then.
  */
 export async function startWindowsUpdateInstall(
   request: WindowsInstallRequest,
@@ -557,19 +669,22 @@ export async function startWindowsUpdateInstall(
 ): Promise<WindowsInstallStarted> {
   if (!request.setupPath.toLowerCase().endsWith(".exe")) fail("the Windows update is not an .exe installer");
   const identity = request.identity ?? resolveWindowsInstallIdentity(request.bundleId, request.execPath);
-  assertDefaultInstallFolder(request.execPath, identity, request.env);
+  const folder = assertDefaultInstallFolder(request.execPath, identity, request.env, deps.paths);
   // The installer stops (exit 6) at a folder beside the install it did not make, after GOAT quit: say so now, with
-  // the folder, and stay open (#4262).
-  const installDir = win32.dirname(request.execPath);
+  // the folder, and stay open (#4262). In the exit-7 recovery GOAT runs from "<default>.update-old" itself.
   const inspect = deps.inspectUpdateFolder ?? inspectWindowsUpdateFolder;
-  for (const folder of [installDir + ".update-new", installDir + ".update-old"]) {
-    if ((await inspect(folder)) === "foreign") throw new UpdateDiagnostic("updateWindowsLeftover", { path: folder });
+  const besides = [folder.defaultDir + ".update-new", ...(folder.recovering ? [] : [folder.defaultDir + ".update-old"])];
+  for (const beside of besides) {
+    if ((await inspect(beside)) === "foreign") throw new UpdateDiagnostic("updateWindowsLeftover", { path: beside });
   }
-  const scriptPath = join(request.updatesDir, WINDOWS_HELPER_SCRIPT_FILENAME);
   const logPath = join(request.updatesDir, WINDOWS_HELPER_LOG_FILENAME);
   const lockPath = join(request.updatesDir, WINDOWS_HELPER_LOCK_FILENAME);
   const resultPath = join(request.updatesDir, WINDOWS_HELPER_RESULT_FILENAME);
-  const readyPath = join(request.updatesDir, "install-helper-" + randomBytes(6).toString("hex") + ".ready");
+  if (await (deps.isHelperLockHeld ?? isWindowsHelperLockHeld)(lockPath)) fail(ANOTHER_UPDATE_RUNS);
+  // One script per start (#4764): a second start never rewrites the file an earlier helper is about to read.
+  const id = randomBytes(6).toString("hex");
+  const scriptPath = join(request.updatesDir, "install-helper-" + id + ".ps1");
+  const readyPath = join(request.updatesDir, "install-helper-" + id + ".ready");
   await mkdir(request.updatesDir, { recursive: true });
   // UTF-8 with BOM and CRLF: what Windows PowerShell 5.1 reads without guessing the code page.
   await writeFile(scriptPath, "\uFEFF" + WINDOWS_INSTALL_HELPER_SCRIPT.replaceAll("\n", "\r\n"), "utf8");
@@ -586,16 +701,20 @@ export async function startWindowsUpdateInstall(
     lockPath,
     resultPath,
     waitSeconds: clampWindowsWaitSeconds(request.waitSeconds),
+    activation: request.relaunchInBackground === true ? "background" : "foreground",
   });
   let helperPid: number | undefined;
   try {
     helperPid = await deps.spawnDetached(resolveWindowsPowerShell(request.env), args, request.env);
   } catch (error) {
+    await rm(scriptPath, { force: true }).catch(() => undefined);
     if (error instanceof UpdateDiagnostic) throw error;
     fail("could not start the update helper: " + (error instanceof Error ? error.message : String(error)));
   }
   try {
-    if (!(await waitForReady(readyPath, helperPid, request.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS))) {
+    const answer = await waitForReady(readyPath, helperPid, request.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS);
+    if (answer === "busy") fail(ANOTHER_UPDATE_RUNS);
+    if (answer === "timeout") {
       if (helperPid !== undefined) {
         try {
           deps.killProcess?.(helperPid);
@@ -607,7 +726,217 @@ export async function startWindowsUpdateInstall(
     }
   } finally {
     await rm(readyPath, { force: true }).catch(() => undefined);
+    await rm(scriptPath, { force: true }).catch(() => undefined);
   }
   return { logPath, helperPid };
 }
+
+/**
+ * #4764: what the hidden launcher compiles (Add-Type) to start the helper. CreateProcessW with the helper's standard
+ * handles on NUL (PROC_THREAD_ATTRIBUTE_HANDLE_LIST: no other handle, Node's pipe included, is inherited),
+ * CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP and CREATE_BREAKAWAY_FROM_JOB. A job that refuses breakaway
+ * (ERROR_ACCESS_DENIED) gets one start without it; if the helper is still in a job then, it is ended and the start
+ * fails, so GOAT stays open (it might be KILL_ON_JOB_CLOSE). The helper starts suspended until that is known.
+ */
+export const WINDOWS_HELPER_SPAWNER_SOURCE = String.raw`using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class Goat2UpdateSpawn {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct STARTUPINFO {
+    public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+    public int dwX; public int dwY; public int dwXSize; public int dwYSize;
+    public int dwXCountChars; public int dwYCountChars; public int dwFillAttribute; public int dwFlags;
+    public short wShowWindow; public short cbReserved2; public IntPtr lpReserved2;
+    public IntPtr hStdInput; public IntPtr hStdOutput; public IntPtr hStdError;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct STARTUPINFOEX { public STARTUPINFO StartupInfo; public IntPtr lpAttributeList; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct PROCESS_INFORMATION { public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct SECURITY_ATTRIBUTES { public int nLength; public IntPtr lpSecurityDescriptor; public int bInheritHandle; }
+
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool CreateProcessW(string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags,
+    IntPtr env, string cwd, ref STARTUPINFOEX si, out PROCESS_INFORMATION pi);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern IntPtr CreateFileW(string name, uint access, uint share, ref SECURITY_ATTRIBUTES sa, uint disposition,
+    uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value, IntPtr size,
+    IntPtr previous, IntPtr returnSize);
+  [DllImport("kernel32.dll")]
+  static extern void DeleteProcThreadAttributeList(IntPtr list);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern uint ResumeThread(IntPtr thread);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool TerminateProcess(IntPtr process, uint code);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr handle);
+
+  const uint CREATE_SUSPENDED = 0x4, CREATE_NEW_PROCESS_GROUP = 0x200, EXTENDED_STARTUPINFO_PRESENT = 0x80000;
+  const uint CREATE_BREAKAWAY_FROM_JOB = 0x1000000, CREATE_NO_WINDOW = 0x8000000;
+  const int STARTF_USESHOWWINDOW = 0x1, STARTF_USESTDHANDLES = 0x100, ERROR_ACCESS_DENIED = 5;
+  static readonly IntPtr PROC_THREAD_ATTRIBUTE_HANDLE_LIST = (IntPtr)0x20002;
+
+  // Starts file with its standard handles on NUL (the only handle it inherits), hidden, in its own process group and
+  // outside every Job Object, so quitting GOAT (or the job it runs in closing) never ends it. Returns its pid.
+  public static int Start(string file, string arguments, string workingDirectory) {
+    SECURITY_ATTRIBUTES sa = new SECURITY_ATTRIBUTES();
+    sa.nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES));
+    sa.bInheritHandle = 1;
+    IntPtr nul = CreateFileW("NUL", 0xC0000000, 3, ref sa, 3, 0, IntPtr.Zero);
+    if (nul == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error(), "could not open NUL");
+    IntPtr size = IntPtr.Zero;
+    InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+    IntPtr list = Marshal.AllocHGlobal(size);
+    IntPtr handles = Marshal.AllocHGlobal(IntPtr.Size);
+    bool listReady = false;
+    try {
+      if (!InitializeProcThreadAttributeList(list, 1, 0, ref size)) throw new Win32Exception(Marshal.GetLastWin32Error());
+      listReady = true;
+      Marshal.WriteIntPtr(handles, nul);
+      if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) {
+        throw new Win32Exception(Marshal.GetLastWin32Error());
+      }
+      STARTUPINFOEX si = new STARTUPINFOEX();
+      si.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+      si.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+      si.StartupInfo.wShowWindow = 0;
+      si.StartupInfo.hStdInput = nul;
+      si.StartupInfo.hStdOutput = nul;
+      si.StartupInfo.hStdError = nul;
+      si.lpAttributeList = list;
+      uint flags = CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+      PROCESS_INFORMATION pi;
+      bool brokeAway = true;
+      if (!CreateProcessW(file, new StringBuilder("\"" + file + "\" " + arguments), IntPtr.Zero, IntPtr.Zero, true,
+          flags | CREATE_BREAKAWAY_FROM_JOB, IntPtr.Zero, workingDirectory, ref si, out pi)) {
+        int error = Marshal.GetLastWin32Error();
+        // A job without JOB_OBJECT_LIMIT_BREAKAWAY_OK refuses breakaway; one that allows silent breakaway still frees it.
+        if (error != ERROR_ACCESS_DENIED) throw new Win32Exception(error);
+        brokeAway = false;
+        if (!CreateProcessW(file, new StringBuilder("\"" + file + "\" " + arguments), IntPtr.Zero, IntPtr.Zero, true,
+            flags, IntPtr.Zero, workingDirectory, ref si, out pi)) {
+          throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+      }
+      try {
+        if (!brokeAway) {
+          bool inJob;
+          if (!IsProcessInJob(pi.hProcess, IntPtr.Zero, out inJob) || inJob) {
+            TerminateProcess(pi.hProcess, 1);
+            throw new InvalidOperationException("Windows keeps the update helper in the job GOAT runs in, so it would end with GOAT");
+          }
+        }
+        if (ResumeThread(pi.hThread) == 0xFFFFFFFF) {
+          int error = Marshal.GetLastWin32Error();
+          TerminateProcess(pi.hProcess, 1);
+          throw new Win32Exception(error);
+        }
+        return pi.dwProcessId;
+      } finally {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+      }
+    } finally {
+      if (listReady) DeleteProcThreadAttributeList(list);
+      Marshal.FreeHGlobal(list);
+      Marshal.FreeHGlobal(handles);
+      CloseHandle(nul);
+    }
+  }
+}
+`;
+
+/** The launcher: no data in its source (program, arguments and the spawner reach it through the environment). */
+export const WINDOWS_HELPER_LAUNCHER_SCRIPT = [
+  "$ErrorActionPreference='Stop'",
+  "$program=$env:GOAT_UPDATE_PROGRAM",
+  "$arguments=$env:GOAT_UPDATE_ARGUMENTS",
+  "$spawner=$env:GOAT_UPDATE_SPAWNER",
+  "Remove-Item Env:GOAT_UPDATE_PROGRAM,Env:GOAT_UPDATE_ARGUMENTS,Env:GOAT_UPDATE_SPAWNER",
+  "try {",
+  "  Add-Type -TypeDefinition $spawner",
+  "  $id=[Goat2UpdateSpawn]::Start($program,$arguments,[IO.Path]::GetTempPath())",
+  "  [Console]::WriteLine('pid '+$id)",
+  "} catch {",
+  "  $e=$_.Exception",
+  "  if ($null -ne $e.InnerException) { $e=$e.InnerException }",
+  "  [Console]::WriteLine('error '+(($e.Message -split '[\\r\\n]')[0]))",
+  "  exit 1",
+  "}",
+].join("\n");
+
+/** Windows argv quoting (CommandLineToArgvW), one quoted element per argument. */
+export function quoteWindowsArguments(args: readonly string[]): string {
+  return args.map((arg) => '"' + arg.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\+)$/u, "$1$1") + '"').join(" ");
+}
+
+/** What the launcher printed: the helper's pid, or why it could not start it. */
+export function parseWindowsLauncherLine(line: string): { readonly pid: number } | { readonly error: string } {
+  const text = line.trim();
+  const pid = /^pid (\d+)$/u.exec(text);
+  if (pid !== null) {
+    const value = Number(pid[1]);
+    if (Number.isSafeInteger(value) && value > 0) return { pid: value };
+  }
+  if (text.startsWith("error ")) return { error: text.slice("error ".length).trim() || "unknown error" };
+  return { error: "invalid update helper PID" };
+}
+
+/**
+ * Starts the helper outside GOAT: a short-lived hidden powershell.exe (a normal libuv child, so it gets a hidden
+ * console and no window) starts it through WINDOWS_HELPER_SPAWNER_SOURCE and prints its pid.
+ */
+export function startIndependentWindowsHelper(
+  file: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  spawnProcess: typeof nodeSpawn = nodeSpawn,
+): Promise<number> {
+  return new Promise((resolvePid, reject) => {
+    const launcher = spawnProcess(resolveWindowsPowerShell(env), ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_HELPER_LAUNCHER_SCRIPT], {
+      windowsHide: true,
+      timeout: 60_000,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...env, GOAT_UPDATE_PROGRAM: file, GOAT_UPDATE_ARGUMENTS: quoteWindowsArguments(args), GOAT_UPDATE_SPAWNER: WINDOWS_HELPER_SPAWNER_SOURCE },
+    });
+    let output = "";
+    let settled = false;
+    const settle = (line: string): void => {
+      if (settled) return;
+      settled = true;
+      const parsed = parseWindowsLauncherLine(line);
+      if ("pid" in parsed) resolvePid(parsed.pid);
+      else reject(new UpdateDiagnostic("updateDiagnostic77", { v1: "could not start the update helper: " + parsed.error }));
+    };
+    launcher.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      output += chunk;
+      const end = output.indexOf("\n");
+      if (end < 0) return;
+      settle(output.slice(0, end));
+      launcher.stdout?.destroy();
+    });
+    launcher.once("error", (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
+    launcher.once("close", () => {
+      if (output.trim().length > 0 && !output.includes("\n")) settle(output);
+      if (settled) return;
+      settled = true;
+      reject(new UpdateDiagnostic("updateDiagnostic77", { v1: "the Windows launcher exited without reporting an update helper PID" }));
+    });
+  });
+}
+
 

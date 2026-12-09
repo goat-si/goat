@@ -51,6 +51,13 @@ export const WINDOWS_UPDATE_FOLDER_MARKER = ".goat2-update-folder";
  * the marker and writing it leaves one too. A file of that name with any other text is not ours.
  */
 export const WINDOWS_UPDATE_FOLDER_MARKER_TEXT = "goat2-update-folder/1";
+/**
+ * #4764: a swap rename is tried this many times, WINDOWS_RENAME_RETRY_MS apart (~10 s), before its failure path runs.
+ * Real-time antivirus scans (Windows Defender) briefly hold files a fresh unpack just wrote, and one failed Rename used
+ * to end the update (exit 4/5) or strand the old install beside its folder (exit 7).
+ */
+export const WINDOWS_RENAME_ATTEMPTS = 20;
+export const WINDOWS_RENAME_RETRY_MS = 500;
 
 export function buildWindowsNsisScript(params: {
   readonly appName: string;
@@ -161,6 +168,22 @@ export function buildWindowsNsisScript(params: {
   const text = escapeNsisString;
   const leftoverMessage = (dir: string): string =>
     `${text("A folder of an earlier update is in the way: ")}${dir}${text(`. Move it somewhere else and run this installer again. ${unchanged}`)}`;
+  // Rename with retries; falls through once it worked, jumps to fail after the last attempt. $R6 counts attempts.
+  const renameWithRetry = (from: string, to: string, label: string, fail: string): string[] => [
+    "  StrCpy $R6 0",
+    `goat2_${label}_try:`,
+    "  ClearErrors",
+    `  Rename "${from}" "${to}"`,
+    `  IfErrors 0 goat2_${label}_done`,
+    "  IntOp $R6 $R6 + 1",
+    `  IntCmp $R6 ${WINDOWS_RENAME_ATTEMPTS} ${fail} 0 ${fail}`,
+    `  Sleep ${WINDOWS_RENAME_RETRY_MS}`,
+    `  Goto goat2_${label}_try`,
+    `goat2_${label}_done:`,
+  ];
+  const strandedMessage = text(
+    `Could not move ${params.appName} back into its folder. It still works from the folder "${params.appName}.update-old"; run this installer again to move it back.`,
+  );
   return [
     "Unicode True",
     `Name "${appName}"`,
@@ -188,6 +211,17 @@ export function buildWindowsNsisScript(params: {
     "  SetRegView 64",
     '  SetOutPath "$TEMP"',
     `  ReadRegStr $R9 HKCU "${uninstallKey}" "DisplayVersion"`,
+    // #4764: exit 7 left the old app registered in "<default>.update-old" with the default folder gone. Move it back
+    // (the registry names the default folder right away, so a run killed after the move finds it), then update as usual;
+    // the update removes the marked ".update-new" that run left. Never when the default folder exists: that is exit 8.
+    `  StrCmp "$INSTDIR" "${defaultInstallDir}.update-old" 0 goat2_check`,
+    `  IfFileExists "${defaultInstallDir}\\*.*" goat2_check`,
+    `  IfFileExists "${defaultInstallDir}" goat2_check`,
+    `  IfFileExists "$INSTDIR\\${exeName}" 0 goat2_check`,
+    ...renameWithRetry("$INSTDIR", defaultInstallDir, "recover", "goat2_recover_failed"),
+    `  StrCpy $INSTDIR "${defaultInstallDir}"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "InstallLocation" "$INSTDIR"`,
+    "goat2_check:",
     `  IfFileExists "$INSTDIR\\${exeName}" 0 goat2_fresh`,
     `  StrCmp "$INSTDIR" "${defaultInstallDir}" goat2_update goat2_custom`,
     "goat2_fresh:",
@@ -212,11 +246,8 @@ export function buildWindowsNsisScript(params: {
     // Marks the old folder before it moves aside, so a later run knows it may remove it. Best effort: without the
     // marker a leftover old folder only stops the next update (exit 6).
     ...markFolder("$INSTDIR"),
-    "  ClearErrors",
-    '  Rename "$INSTDIR" "$INSTDIR.update-old"',
-    "  IfErrors goat2_in_use",
-    '  Rename "$INSTDIR.update-new" "$INSTDIR"',
-    "  IfErrors goat2_swap_failed",
+    ...renameWithRetry("$INSTDIR", "$INSTDIR.update-old", "aside", "goat2_in_use"),
+    ...renameWithRetry("$INSTDIR.update-new", "$INSTDIR", "swap", "goat2_swap_failed"),
     `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
     ...removeOwnFolder("$INSTDIR.update-old", "drop_old"),
     "  Goto goat2_registry",
@@ -239,9 +270,7 @@ export function buildWindowsNsisScript(params: {
       ...removeOwnFolder("$INSTDIR.update-new", "in_use_new"),
     ]),
     "goat2_swap_failed:",
-    "  ClearErrors",
-    '  Rename "$INSTDIR.update-old" "$INSTDIR"',
-    "  IfErrors goat2_restore_failed",
+    ...renameWithRetry("$INSTDIR.update-old", "$INSTDIR", "restore", "goat2_restore_failed"),
     ...failLines("swap_restored", 5, text(`Could not replace ${params.appName}. ${unchanged}`), [
       `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
       ...removeOwnFolder("$INSTDIR.update-new", "swap_failed_new"),
@@ -252,12 +281,9 @@ export function buildWindowsNsisScript(params: {
     '  StrCpy $INSTDIR "$INSTDIR.update-old"',
     // It is the registered install now: never a leftover a later run may empty.
     `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
-    ...failLines(
-      "restore_failed_exit",
-      7,
-      text(`Could not move ${params.appName} back into its folder. It still works from the folder "${params.appName}.update-old"; reinstall it to move it back.`),
-      [],
-    ),
+    ...failLines("restore_failed_exit", 7, strandedMessage, []),
+    // A recovery run could not move it back either: it stays registered where it is ($INSTDIR is still that folder).
+    ...failLines("recover_failed", 7, strandedMessage, []),
     "goat2_registry:",
     '  SetOutPath "$INSTDIR"',
     ...registryLines(version),
