@@ -6,7 +6,7 @@ import "../../v1-entry.css";
 import type { FleetSnapshot, HostSample } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../../host/client.ts";
 import { HostProvider, type HostContextValue } from "../../../../host/HostProvider.tsx";
-import { setWebLocaleForTest } from "../../../../i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { V1I18n } from "../i18n.tsx";
 import { createGoat2FleetAdapter } from "./fleetAdapter.ts";
 import { FleetMachinesTable } from "./FleetMachinesTable.tsx";
@@ -271,6 +271,7 @@ describe("FleetMachinesTable layout geometry (Settings-pane 1000px & full 1380px
   );
 
   it("keeps Korean localized action controls on one non-wrapping line inside 1000px Settings width", async () => {
+    await loadWebLocale("ko");
     setWebLocaleForTest("ko");
     const host = document.createElement("div");
     host.style.margin = "0";

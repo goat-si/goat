@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { CheckpointRollbackDialog } from "./CheckpointRollbackDialog.tsx";
 import { EditFromHereMenu } from "./EditFromHereMenu.tsx";
-import { setWebLocaleForTest, t } from "../../../../i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest, t } from "../../../../i18n/index.ts";
 
 const { refresh, client } = vi.hoisted(() => ({ refresh: vi.fn(), client: { getSnapshot: () => ({ connection: "open" }) } }));
 vi.mock("../../../../host/HostProvider.tsx", () => ({
@@ -83,6 +83,7 @@ it("renders localized dialog details at no less than 12px in English and Korean"
   const request = { threadId: "a", turn: 1, source: "user-message" as const, messageText: "hello", filesSummary: { count: 2, additions: 3, deletions: 1 } };
   try {
     for (const locale of ["en", "ko"] as const) {
+      await loadWebLocale(locale);
       setWebLocaleForTest(locale);
       root.render(<CheckpointRollbackDialog request={request} isWorking={false} busy={false} onClose={() => {}} onConfirmRestore={() => {}} onCopyToComposerOnly={() => {}} onInspectDiff={() => {}} />);
       await vi.waitFor(() => expect(document.querySelector('[data-checkpoint-external-edits-toggle]')).not.toBeNull());
