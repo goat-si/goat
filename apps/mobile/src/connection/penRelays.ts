@@ -5,7 +5,7 @@ import {
   PAIR_LINK_SCHEMES,
 } from "../../../../packages/v1/pen-protocol/src/client/pairing";
 
-const PEN_PAIRING_QR_SCHEMES = new Set<string>([
+export const PEN_PAIRING_QR_SCHEMES: ReadonlySet<string> = new Set<string>([
   ...PAIR_LINK_SCHEMES,
   ...LEGACY_PAIR_LINK_SCHEMES,
 ]);

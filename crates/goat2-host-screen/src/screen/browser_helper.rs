@@ -39,6 +39,9 @@ use tokio::time::Instant;
 
 use super::relay::{TabPort, TabRelay, TabSend};
 
+/// What a helper's initialize lists when it enforces the blocked browser hosts each tab_request carries (Track 6A-2).
+pub const BLOCKED_HOSTS_CAPABILITY: &str = "blocked_browser_hosts";
+
 /// Environment variable that disables headless browser helper fallback when set to `"0"`.
 pub const ENV_BROWSER_HELPER: &str = "GOAT2_BROWSER_HELPER";
 /// Explicit path to the `@goat2/browser-helper` entrypoint (`dist/main.js` or `src/main.ts`).
@@ -66,6 +69,8 @@ const MAX_PENDING: usize = 64;
 const DEFAULT_INIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Timeout for graceful `shutdown` RPC and child reaping.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+/// Longest a set_policy push may take before the helper is retired instead (Track 6A-2).
+const POLICY_PUSH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Backoff window after a helper spawn or `initialize` failure before retrying.
 const INIT_FAILURE_BACKOFF: Duration = Duration::from_secs(5);
 /// TTL for cached browser binary disk probes and negative browser availability checks.

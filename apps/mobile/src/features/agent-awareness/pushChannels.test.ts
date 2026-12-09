@@ -10,18 +10,21 @@ import {
   BOT_REPLIES_CHANNEL_ID,
   NEEDS_YOU_CHANNEL_ID,
   PUSH_CHANNEL_GROUP_ID,
+  TURN_UPDATES_CHANNEL_ID,
   ensureGoatPushChannels,
   goatPushChannels,
   pushChannelCopy,
 } from "./pushChannels";
 
 describe("goatPushChannels", () => {
-  it("keeps bot replies quiet and makes needs_you a distinct high-importance alert", () => {
-    const [botReplies, needsYou] = goatPushChannels("en");
+  it("keeps bot replies and turn updates quiet and makes needs_you a distinct high-importance alert", () => {
+    const [botReplies, needsYou, turnUpdates] = goatPushChannels("en");
     expect(botReplies?.id).toBe("bot_replies");
     expect(botReplies?.input).toMatchObject({ importance: 3, groupId: PUSH_CHANNEL_GROUP_ID, enableVibrate: true });
     expect(needsYou?.id).toBe("needs_you");
     expect(needsYou?.input).toMatchObject({ importance: 4, groupId: PUSH_CHANNEL_GROUP_ID, enableVibrate: true });
+    expect(turnUpdates?.id).toBe("turn_updates");
+    expect(turnUpdates?.input).toMatchObject({ importance: 3, groupId: PUSH_CHANNEL_GROUP_ID, enableVibrate: true });
     expect(needsYou?.input.vibrationPattern).not.toEqual(botReplies?.input.vibrationPattern);
     // A short single pulse for replies; a longer repeated pattern for needs_you.
     const total = (pattern: ReadonlyArray<number> | null | undefined) => (pattern ?? []).reduce((a, b) => a + b, 0);
@@ -32,7 +35,15 @@ describe("goatPushChannels", () => {
     const names = new Set<string>();
     for (const locale of SUPPORTED_LOCALES) {
       const copy = pushChannelCopy(locale);
-      for (const text of [copy.group, copy.botReplies, copy.botRepliesDescription, copy.needsYou, copy.needsYouDescription]) {
+      for (const text of [
+        copy.group,
+        copy.botReplies,
+        copy.botRepliesDescription,
+        copy.needsYou,
+        copy.needsYouDescription,
+        copy.turnUpdates,
+        copy.turnUpdatesDescription,
+      ]) {
         expect(text.trim().length).toBeGreaterThan(0);
       }
       names.add(copy.needsYou);
@@ -63,6 +74,7 @@ describe("ensureGoatPushChannels", () => {
     expect(api.setNotificationChannelAsync.mock.calls.map((call) => call[0])).toEqual([
       BOT_REPLIES_CHANNEL_ID,
       NEEDS_YOU_CHANNEL_ID,
+      TURN_UPDATES_CHANNEL_ID,
     ]);
     expect(api).not.toHaveProperty("deleteNotificationChannelAsync");
   });

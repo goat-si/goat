@@ -166,6 +166,8 @@ type ThreadFeedEntryContent =
       readonly live: boolean;
       readonly shimmer: boolean;
       readonly thought?: string;
+      /** Streaming reasoning item whose live text updates the collapsed preview without invalidating the timeline. */
+      readonly liveThoughtItem?: OrchestrationV2ProjectedTurnItem;
     }
   | {
       /** Images the agent opened or generated in the tool group above, kept visible while the group is collapsed. */

@@ -1609,6 +1609,33 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 else if !goat2_contracts::valid_coalesce_ms(coalesce_ms) { error(&tx,None,None,"bad_frame","coalesceMs must be 0 or 100..=2000"); }
                                 else { push_policy.set(coalesce_ms); }
                             }
+                            ClientFrame::SetClientPresence {
+                                seq,
+                                device_kind,
+                                focused,
+                                visible,
+                                mode,
+                                active_thread_ids,
+                                selected_inbox_request_id,
+                                voice_active,
+                                banners_deliverable,
+                            } => {
+                                app.host.update_presence(
+                                    conn_id,
+                                    phone.is_some(),
+                                    goat2_host_kit::presence_registry::PresenceUpdate {
+                                        seq,
+                                        device_kind,
+                                        focused,
+                                        visible,
+                                        mode,
+                                        active_thread_ids,
+                                        selected_inbox_request_id,
+                                        voice_active,
+                                        banners_deliverable,
+                                    },
+                                );
+                            }
                             ClientFrame::SubscribeThread {
                                 sub_id,
                                 thread_id,
@@ -2522,12 +2549,15 @@ fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Option<u64>) 
     // before any request (review r1 P2 on df50d014).
     send(tx, HostFrame::command_ok(req_id, Default::default()));
     // C5-44: a guide is only ever sent to an attachment that listed "permission_guide".
-    let guide = capabilities.is_some_and(|c| {
-        c.as_slice()
-            .iter()
-            .any(|cap| cap == crate::screen::relay::PERMISSION_GUIDE_CAPABILITY)
-    });
-    *relay_seq = Some(relay.attach_with(epoch, sink, guide));
+    let listed = |name: &str| {
+        capabilities
+            .as_ref()
+            .is_some_and(|c| c.as_slice().iter().any(|cap| cap == name))
+    };
+    let guide = listed(crate::screen::relay::PERMISSION_GUIDE_CAPABILITY);
+    // Track 6A-2: only a desktop that enforces the blocked browser hosts gets requests while the list is non-empty.
+    let blocked_hosts = listed(crate::screen::relay::BLOCKED_HOSTS_CAPABILITY);
+    *relay_seq = Some(relay.attach_with_caps(epoch, sink, guide, blocked_hosts));
 }
 
 // The per-host test-only overflow trigger lives in goat2-host-peer (PART_HOT Wave 0b).

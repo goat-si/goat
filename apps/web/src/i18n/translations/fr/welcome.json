@@ -66,5 +66,6 @@
   "welcome.providers.setupAction": "Configurer",
   "welcome.providers.skip": "Passer pour le moment",
   "welcome.providers.title": "Connectez vos agents",
-  "welcome.providers.unknown": "État inconnu"
+  "welcome.providers.unknown": "État inconnu",
+  "welcome.providers.zeroConnectedHint": "Aucun agent connecté pour l’instant. Vous pouvez passer cette étape et en installer ou connecter un à tout moment depuis le sélecteur de modèle ou Paramètres › Fournisseurs."
 }

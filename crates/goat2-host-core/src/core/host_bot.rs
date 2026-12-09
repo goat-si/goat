@@ -21,6 +21,8 @@ pub(crate) struct BotState {
     slack: Mutex<Option<Arc<crate::channels::slack_runtime::SlackRuntime>>>,
     /// Persistent scheduled tasks (interval, fixed_time, webhook) and background ticker.
     scheduled_tasks: Arc<crate::scheduled_tasks::ScheduledTaskService>,
+    /// Multi-client surface presence registry (WS UI & paired phones; 0 new Inner fields).
+    presence: Arc<goat2_host_kit::presence_registry::PresenceRegistry>,
 }
 
 impl BotState {
@@ -37,6 +39,7 @@ impl BotState {
             reconcile_lock: tokio::sync::Mutex::new(()),
             slack: Mutex::new(None),
             scheduled_tasks,
+            presence: Arc::new(goat2_host_kit::presence_registry::PresenceRegistry::new()),
         }
     }
 
@@ -55,6 +58,11 @@ impl BotState {
     /// The open decision items every `subscribe_inbox` reads.
     pub(crate) fn inbox_feed(&self) -> &inbox_feed::InboxFeed {
         &self.inbox_feed
+    }
+
+    /// Multi-client presence registry for connected desktop/web/mobile surfaces.
+    pub(crate) fn presence(&self) -> &Arc<goat2_host_kit::presence_registry::PresenceRegistry> {
+        &self.presence
     }
 
     /// Waits for the bot reconciliation pass lock; the pass runs while the guard is held.

@@ -1564,6 +1564,11 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "dev_import_report",
         "git_pull_request",
         "git_pull_result",
+        "mcp_oauth_status_response",
+        "mcp_oauth_login_request",
+        "mcp_oauth_login_response",
+        "mcp_oauth_revoke_request",
+        "mcp_oauth_error_body",
         "thread_card_pull_request",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
@@ -1647,11 +1652,15 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
 
 fn fixture_type(root: &str) -> String {
     root.split('_')
-        .map(|part| {
-            let mut c = part.chars();
-            c.next()
-                .map(|first| first.to_ascii_uppercase().to_string() + c.as_str())
-                .unwrap_or_default()
+        .map(|part| match part {
+            // Acronyms the generated type names keep in their own casing (McpOAuthLoginRequest).
+            "oauth" => "OAuth".to_owned(),
+            _ => {
+                let mut c = part.chars();
+                c.next()
+                    .map(|first| first.to_ascii_uppercase().to_string() + c.as_str())
+                    .unwrap_or_default()
+            }
         })
         .collect()
 }

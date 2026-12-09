@@ -634,3 +634,27 @@ it("bare Escape on a remote desktop card does not stop it while this host's desk
   await act(async () => article?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(onStop).not.toHaveBeenCalled();
 });
+
+it("Track 6A-3: a browser card's pill shows the recorded engine, its EngineChoice and the card's machine", async () => {
+  localMachine.name = "mac-studio";
+  const choice = { device: "linux-box", engine: "aside", reason: "Signed in to the site in Aside", attempts: [{ engine: "aside", ok: true }] };
+  const remote: PreviewCard = {
+    id: "tab-r", target: "example.test", thread: "Remote task", status: "working", kind: "browser",
+    engine: "aside", engineChoice: choice, machine: { nodeId: "node-b", name: "linux-box" },
+  };
+  document.body.append(container);
+  try {
+    await act(async () => root.render(<PreviewSessionCards {...props} cards={[remote]} />));
+    const pill = container.querySelector<HTMLButtonElement>("article [data-browser-engine-pill]");
+    expect(pill?.getAttribute("data-browser-engine-pill")).toBe("aside");
+    expect(pill?.getAttribute("data-browser-engine-remote")).toBe("true");
+    expect(pill?.getAttribute("aria-label")).toBe("Aside · linux-box");
+    await act(async () => pill?.click());
+    const popover = document.querySelector("[data-browser-engine-popover]");
+    expect(popover?.textContent).toContain("Signed in to the site in Aside");
+    expect(popover?.textContent).toContain("Remote");
+  } finally {
+    container.remove();
+  }
+});
+

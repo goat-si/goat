@@ -1,7 +1,11 @@
 import { useSafeGT } from "../../i18n/safeGT";
+import { evaluateMobileHubCandidate } from "@goat2/client";
 import { GOAT_CONNECT_COMING_SOON, isGoatConnectEnabled } from "@goat/shared/goatConnect";
 import { environmentCatalog } from "../../connection/catalog";
 import { isGoatConnectOnlyEnvironment } from "../connection/environmentSections";
+import { selectHubEnvironmentId } from "../connection/hubEnvironment";
+import { useStoredHubEnvironment } from "../connection/useStoredHubEnvironment";
+import { Button } from "../../components/ui/Button";
 import { WorktreeCleanupSection } from "./WorktreeCleanupSection";
 import { MemoryEnvironmentEntry } from "./SettingsMemoryRouteScreen";
 import * as Dialog from "../../components/ui/Dialog";
@@ -11,6 +15,7 @@ import {
   AuthProvidersManageScope,
   AuthOrchestrationReadScope,
   PROVIDER_DISPLAY_NAMES,
+  resolveEnvironmentMachineKind,
   type EnvironmentId,
   type ServerProvider,
 } from "@goat/contracts";
@@ -66,9 +71,14 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const navigation = useNavigation();
   const { selectedIds, toggleEnvironment } = useSettingsEnvironmentFilter();
   const connections = useRemoteConnections();
+  const savedHub = useStoredHubEnvironment();
   const environment = connections.connectedEnvironments.find(
     (entry) => entry.environmentId === environmentId,
   );
+  const localEnvironments = connections.connectedEnvironments.filter((entry) => !entry.isRelayManaged);
+  const currentHubId = selectHubEnvironmentId(localEnvironments, savedHub.storedHubId);
+  const currentHub =
+    localEnvironments.find((entry) => entry.environmentId === currentHubId) ?? null;
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const session = useAtomValue(environmentSession.sessionStateValueAtom(environmentId));
   const sessionResult = useAtomValue(environmentSession.sessionStateAtom(environmentId));
@@ -109,6 +119,61 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const version = config?.environment.serverVersion;
   const checkedRelease = release?.fromVersion === version ? release : null;
   const capabilities = config?.environment.capabilities;
+  const hubCandidate =
+    environment !== undefined
+      ? evaluateMobileHubCandidate({
+          target: {
+            environmentId: String(environment.environmentId),
+            label: environment.environmentLabel,
+            connectionState: environment.connectionState,
+            isEnabled: environment.isEnabled,
+            machineKind: resolveEnvironmentMachineKind(config ?? null),
+            serverUpdateRequired: outdated,
+          },
+          currentHub:
+            currentHub !== null
+              ? {
+                  environmentId: String(currentHub.environmentId),
+                  label: currentHub.environmentLabel,
+                  connectionState: currentHub.connectionState,
+                  isEnabled: currentHub.isEnabled,
+                }
+              : null,
+        })
+      : null;
+
+  function requestSetAsHub() {
+    if (!environment || !hubCandidate || !hubCandidate.canSetAsHub || pending !== null) return;
+    const targetName = environment.environmentLabel;
+    const currentName = currentHub?.environmentLabel ?? gt("your current Hub");
+    const baseBody = hubCandidate.currentHubOffline
+      ? gt(
+          "{current} is currently offline. Make {target} your primary Hub? {current} stays saved on this phone and will reconnect when it returns.",
+          { current: currentName, target: targetName },
+        )
+      : gt(
+          "Move primary Hub routing from {current} to {target}? {current} stays saved on this phone and active threads finish where they started.",
+          { current: currentName, target: targetName },
+        );
+    const sleepNote = hubCandidate.sleepProne
+      ? `\n\n${gt("Laptops sleep when closed — Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")}`
+      : "";
+    Dialog.alert(
+      gt("Set {name} as Hub?", { name: targetName }),
+      `${baseBody}${sleepNote}`,
+      [
+        { text: gt("Cancel"), style: "cancel" },
+        {
+          text: gt("Set as Hub"),
+          onPress: () =>
+            void run("hub", async () => {
+              await savedHub.setHubEnvironment(environment.environmentId);
+              setNotice(gt("{name} is now your Hub.", { name: targetName }));
+            }),
+        },
+      ],
+    );
+  }
 
   async function run(label: string, action: () => Promise<void>) {
     if (pendingRef.current) return;
@@ -222,6 +287,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
               <SettingsSection title={gt("Connection")}>
                 <ConnectionEnvironmentRow
                   environment={environment}
+                  isHub={localEnvironments.length >= 2 && hubCandidate?.isCurrentHub === true}
                   expanded={connectionExpanded}
                   onToggle={() => setConnectionExpanded((value) => !value)}
                   onReconnect={connections.onReconnectEnvironment}
@@ -230,6 +296,59 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                   onUpdate={connections.onUpdateEnvironment}
                 />
               </SettingsSection>
+              {hubCandidate !== null && !environment.isRelayManaged ? (
+                <SettingsSection title={gt("Hub role")}>
+                  <View
+                    testID="environment-hub-role-card"
+                    className="gap-3 rounded-[24px] bg-grouped-card p-4"
+                  >
+                    <View className="flex-row items-center justify-between gap-2">
+                      <Text className="font-goat-semibold text-base text-foreground">
+                        {hubCandidate.isCurrentHub ? gt("Current Hub") : gt("Secondary machine")}
+                      </Text>
+                      {hubCandidate.isCurrentHub ? (
+                        <View className="rounded-full bg-foreground px-2.5 py-0.5">
+                          <Text className="font-goat-semibold text-[11px] text-screen">
+                            {gt("Hub")}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text className="text-sm leading-snug text-foreground-muted">
+                      {gt("Always-on primary machine that coordinates your fleet, mobile sync, and bots.")}
+                    </Text>
+                    {!hubCandidate.isCurrentHub ? (
+                      <>
+                        {hubCandidate.sleepProne && hubCandidate.canSetAsHub ? (
+                          <Text className="text-xs leading-snug text-foreground-muted">
+                            {gt("Laptops sleep when closed — Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")}
+                          </Text>
+                        ) : null}
+                        {!hubCandidate.canSetAsHub ? (
+                          <Text
+                            testID="environment-hub-disabled-reason"
+                            className="text-xs leading-snug text-foreground-muted"
+                          >
+                            {hubCandidate.disabledReason === "disabled"
+                              ? gt("Enable this machine before setting it as Hub.")
+                              : hubCandidate.disabledReason === "outdated"
+                                ? gt("Update GOAT on this machine before setting it as Hub.")
+                                : gt("Connect this machine before setting it as Hub.")}
+                          </Text>
+                        ) : null}
+                        <Button
+                          label={gt("Set as Hub")}
+                          tone="contrast"
+                          fullWidth
+                          disabled={!hubCandidate.canSetAsHub || pending !== null}
+                          loading={pending === "hub"}
+                          onPress={requestSetAsHub}
+                        />
+                      </>
+                    ) : null}
+                  </View>
+                </SettingsSection>
+              ) : null}
               <DirectConnectionSection
                 environmentId={environmentId}
                 machineLabel={environment.environmentLabel}

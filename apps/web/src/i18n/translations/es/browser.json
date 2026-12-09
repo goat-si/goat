@@ -37,6 +37,7 @@
   "browser.find.noMatches": "Sin coincidencias",
   "browser.find.placeholder": "Buscar en la página",
   "browser.find.previous": "Coincidencia anterior",
+  "browser.live.thisHost": "host de GOAT 2",
   "browser.loadToAnnotate": "Carga una página para anotarla",
   "browser.pageUnreachable": "No se puede acceder a la página",
   "browser.permissions.allowOnce": "Permitir una vez",

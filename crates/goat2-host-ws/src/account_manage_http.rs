@@ -1,0 +1,699 @@
+//! Account management & deletion HTTP handlers shared by local UI and owner-paired phones.
+//!
+//! Security & Architecture Invariants:
+//! - Local UI mounts these routes behind `http_guard::middleware` AND Bearer `ui_token` verification.
+//! - Paired mobile phones mount ONLY `/api/account/{status,logout,unbind,delete}` on `phone_router`
+//!   behind `require_paired_phone` AND `require_owner_phone_account_access` (`Phones::session_grant`
+//!   only — unlisted `account_verified` browsers are rejected — requiring `PhoneTrustLevel::Owner`
+//!   plus both `settings:write` and `orchestration:operate`).
+//! - `peer_router` and agent MCP / control surfaces NEVER mount these endpoints.
+//! - Logout, unbind, and delete serialize under one per-`data_dir` async mutex.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{
+    AccountHttpEnv, AccountHttpState, AccountStatusPayload, MAX_BODY_BYTES, PEN_MUTATION_TIMEOUT,
+    PEN_STATUS_TIMEOUT, PenAccountClient, PenAccountError, SocketPenAccountClient,
+    attach_no_store_headers, attach_origin_cors, auth_ok, build_status_payload, clean_str,
+    json_response, pen_error_response, read_bounded_body, sanitize_pen_error,
+};
+use crate::api::WsHost;
+use crate::http_guard::HttpGuard;
+
+/// Exact confirmation phrase required by Pen (`pen/internal/daemon/account.go:712`).
+pub const DELETE_ACCOUNT_CONFIRM_PHRASE: &str = "DELETE ACCOUNT";
+
+/// Generous timeout for Pen's 6-step `account.delete` cascade (remote HTTP + 15s push revoke + peer push).
+pub(super) const PEN_DELETE_TIMEOUT: Duration = Duration::from_secs(45);
+
+static DATA_DIR_MUTATION_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
+
+/// Returns a process-shared mutation mutex for `data_dir` so local UI and `phone_router`
+/// serialize logout/unbind/delete against the same host state directory.
+pub(super) fn mutation_lock_for_data_dir(data_dir: Option<&Path>) -> Arc<tokio::sync::Mutex<()>> {
+    let Some(dir) = data_dir else {
+        return Arc::new(tokio::sync::Mutex::new(()));
+    };
+    let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let map_lock = DATA_DIR_MUTATION_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut map) = map_lock.lock() else {
+        return Arc::new(tokio::sync::Mutex::new(()));
+    };
+    map.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let created = Arc::new(tokio::sync::Mutex::new(()));
+    map.insert(key, Arc::downgrade(&created));
+    created
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteAccountStepPayload {
+    pub step: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountUnbindResponsePayload {
+    pub unbound: bool,
+    pub status: AccountStatusPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDeleteResponsePayload {
+    pub deleted: bool,
+    pub completed: bool,
+    pub deletion_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    pub steps: Vec<DeleteAccountStepPayload>,
+    pub partial_warnings: Vec<DeleteAccountStepPayload>,
+    pub status: AccountStatusPayload,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnbindRequestBody {
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteAccountRequestBody {
+    #[serde(default)]
+    confirm: bool,
+    #[serde(default)]
+    confirm_phrase: String,
+    #[serde(default)]
+    confirm_email: Option<String>,
+    #[serde(default = "default_true")]
+    disconnect_relay: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+pub(super) fn raw_account_object(val: &Value) -> &Value {
+    val.get("account").filter(|a| a.is_object()).unwrap_or(val)
+}
+
+pub(super) fn raw_is_deleting(val: &Value) -> bool {
+    raw_account_object(val)
+        .get("deleting")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub(super) fn raw_extract_email(val: &Value) -> Option<String> {
+    let acct_src = raw_account_object(val);
+    let identities = acct_src
+        .get("account_identities")
+        .or_else(|| acct_src.get("identities"))
+        .and_then(Value::as_array);
+    clean_str(acct_src.get("email"), 254).or_else(|| {
+        identities.and_then(|arr| arr.iter().find_map(|id| clean_str(id.get("email"), 254)))
+    })
+}
+
+pub(super) fn raw_push_devices_count(val: &Value) -> u32 {
+    let acct_src = raw_account_object(val);
+    acct_src
+        .get("pushDeviceIds")
+        .and_then(Value::as_array)
+        .and_then(|arr| u32::try_from(arr.len()).ok())
+        .unwrap_or(0)
+}
+
+pub(super) fn read_deletion_hold(data_dir: Option<&Path>) -> bool {
+    data_dir.is_some_and(|dir| dir.join("pen").join("account-deleted.hold").is_file())
+}
+
+pub(super) fn host_active_runs_count(host: Option<&Arc<dyn WsHost>>) -> Option<u32> {
+    host.and_then(|h| h.host_status())
+        .map(|s| s.admission.running.saturating_add(s.admission.waiting))
+}
+
+pub(super) fn clear_host_account_caches(state: &AccountHttpState) {
+    if let Ok(mut cache) = state.redeemed_cache.lock() {
+        *cache = None;
+    }
+    if let Ok(mut last) = state.last_seen_account_id.lock() {
+        *last = None;
+    }
+    if let Ok(mut priors) = state.login_prior_accounts.lock() {
+        priors.clear();
+    }
+    state.pending_handoffs.clear();
+    if let Some(dir) = &state.data_dir {
+        let _ = std::fs::remove_file(dir.join("account").join("state.json"));
+    }
+}
+
+/// Fail-closed check used before login, login/complete, login/handoff, redeem, logout, and unbind:
+/// if Pen reports `deleting == true` (in-flight or persisted `delete_intent.json`), refuse with 409.
+pub(super) async fn reject_if_deleting(state: &AccountHttpState) -> Option<Response> {
+    let Ok(val) = state
+        .client
+        .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+        .await
+    else {
+        return None;
+    };
+    if raw_is_deleting(&val) {
+        return Some(json_response(
+            StatusCode::CONFLICT,
+            json!({
+                "error": "account_deleting",
+                "message": "Account deletion is pending or in progress. Complete account deletion before signing in or changing account state."
+            }),
+        ));
+    }
+    None
+}
+
+fn parse_steps(val: &Value) -> Vec<DeleteAccountStepPayload> {
+    let Some(arr) = val.get("steps").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|entry| {
+            let step = clean_str(entry.get("step"), 64)?;
+            let status = clean_str(entry.get("status"), 32)?;
+            let detail = entry
+                .get("detail")
+                .and_then(Value::as_str)
+                .map(sanitize_pen_error)
+                .filter(|s| !s.is_empty());
+            Some(DeleteAccountStepPayload {
+                step,
+                status,
+                detail,
+            })
+        })
+        .collect()
+}
+
+/// True ONLY when Pen's `delete_remote_account` step confirms remote deletion succeeded or was
+/// already done / not configured. Explicitly false for `status == "failed"` and for the hold-file
+/// abort skip (`blocked: the relay hold could not be persisted; nothing deleted`).
+fn remote_delete_succeeded(steps: &[DeleteAccountStepPayload]) -> bool {
+    steps
+        .iter()
+        .find(|s| s.step == "delete_remote_account")
+        .is_some_and(|s| {
+            s.status == "ok"
+                || (s.status == "skipped"
+                    && matches!(
+                        s.detail.as_deref(),
+                        Some("already deleted remotely in prior attempt")
+                            | Some("no login service or account id configured")
+                    ))
+        })
+}
+
+fn is_in_flight_delete_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("currently being deleted") || lower.contains("deletion is in progress")
+}
+
+/// Shared status handler (no desktop bearer check; wrapped by local UI and phone routers).
+pub(super) async fn handle_status_core(state: &AccountHttpState) -> Response {
+    let pen_res = state
+        .client
+        .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+        .await;
+    match pen_res {
+        Ok(val) => {
+            let payload = build_status_payload(state, Some(&val), None);
+            if let Ok(mut last) = state.last_seen_account_id.lock() {
+                *last = payload
+                    .authenticated
+                    .then(|| payload.account.as_ref().map(|a| a.account_id.clone()))
+                    .flatten();
+            }
+            json_response(StatusCode::OK, payload)
+        }
+        Err(PenAccountError::Unavailable(msg)) if !state.env.is_auth_gate_disabled() => {
+            pen_error_response(PenAccountError::Unavailable(msg))
+        }
+        Err(_) => json_response(StatusCode::OK, build_status_payload(state, None, None)),
+    }
+}
+
+/// Shared logout handler serialized with unbind and delete.
+pub(super) async fn handle_logout_core(
+    state: &AccountHttpState,
+    headers: &HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(r) = read_bounded_body(headers, body, MAX_BODY_BYTES).await {
+        return *r;
+    }
+    let _guard = state.mutation_lock.lock().await;
+    if let Some(resp) = reject_if_deleting(state).await {
+        return resp;
+    }
+    match state
+        .client
+        .call(json!({ "op": "account.logout" }), PEN_MUTATION_TIMEOUT)
+        .await
+    {
+        Err(err) => pen_error_response(err),
+        Ok(_) => {
+            clear_host_account_caches(state);
+            let status_val = state
+                .client
+                .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+                .await
+                .ok();
+            let payload = build_status_payload(state, status_val.as_ref(), None);
+            json_response(StatusCode::OK, payload)
+        }
+    }
+}
+
+/// Shared mesh-unbind handler (`POST /api/account/unbind`).
+pub(super) async fn handle_unbind_core(
+    state: &AccountHttpState,
+    headers: &HeaderMap,
+    body: Body,
+) -> Response {
+    let bytes = match read_bounded_body(headers, body, MAX_BODY_BYTES).await {
+        Err(r) => return *r,
+        Ok(b) => b,
+    };
+    let req = match serde_json::from_slice::<UnbindRequestBody>(&bytes) {
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_json", "message": "request body must be valid JSON" }),
+            );
+        }
+        Ok(r) => r,
+    };
+    if !req.confirm {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "confirmation_required",
+                "message": "Explicit confirmation is required to unbind this mesh from your account."
+            }),
+        );
+    }
+
+    let _guard = state.mutation_lock.lock().await;
+    if let Some(resp) = reject_if_deleting(state).await {
+        return resp;
+    }
+    match state
+        .client
+        .call(json!({ "op": "account-unbind" }), PEN_MUTATION_TIMEOUT)
+        .await
+    {
+        Err(err) => pen_error_response(err),
+        Ok(_) => {
+            clear_host_account_caches(state);
+            let status_val = state
+                .client
+                .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+                .await
+                .ok();
+            let status = build_status_payload(state, status_val.as_ref(), None);
+            json_response(
+                StatusCode::OK,
+                AccountUnbindResponsePayload {
+                    unbound: true,
+                    status,
+                },
+            )
+        }
+    }
+}
+
+/// Shared account-deletion handler (`POST /api/account/delete`).
+pub(super) async fn handle_delete_core(
+    state: &AccountHttpState,
+    headers: &HeaderMap,
+    body: Body,
+) -> Response {
+    let bytes = match read_bounded_body(headers, body, MAX_BODY_BYTES).await {
+        Err(r) => return *r,
+        Ok(b) => b,
+    };
+    let req = match serde_json::from_slice::<DeleteAccountRequestBody>(&bytes) {
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_json", "message": "request body must be valid JSON" }),
+            );
+        }
+        Ok(r) => r,
+    };
+    if !req.confirm || req.confirm_phrase != DELETE_ACCOUNT_CONFIRM_PHRASE {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "confirmation_required",
+                "message": "Type DELETE ACCOUNT and confirm permanently deleting your account."
+            }),
+        );
+    }
+
+    let _guard = state.mutation_lock.lock().await;
+    let pre_raw = match state
+        .client
+        .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+        .await
+    {
+        Ok(v) => v,
+        Err(err) => return pen_error_response(err),
+    };
+    let pre_status = build_status_payload(state, Some(&pre_raw), None);
+    let deleting_before = pre_status.deletion_pending;
+    if !pre_status.authenticated && !pre_status.mesh_bound && !deleting_before {
+        return json_response(
+            StatusCode::CONFLICT,
+            json!({
+                "error": "no_account_to_delete",
+                "message": "No signed-in or bound GOAT account is present on this machine."
+            }),
+        );
+    }
+    if !deleting_before && let Some(expected_email) = raw_extract_email(&pre_raw) {
+        let matched = req
+            .confirm_email
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|given| !given.is_empty() && given.eq_ignore_ascii_case(&expected_email));
+        if !matched {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "error": "confirmation_email_mismatch",
+                    "message": "Entered email does not match the signed-in account."
+                }),
+            );
+        }
+    }
+
+    let pen_req = json!({
+        "op": "account.delete",
+        "confirm": true,
+        "confirmPhrase": DELETE_ACCOUNT_CONFIRM_PHRASE,
+        "deleteAccount": {
+            "confirm": true,
+            "confirmPhrase": DELETE_ACCOUNT_CONFIRM_PHRASE,
+            "disconnectRelay": req.disconnect_relay,
+        }
+    });
+    let pen_val = match state.client.call(pen_req, PEN_DELETE_TIMEOUT).await {
+        Ok(v) => v,
+        Err(PenAccountError::Unavailable(msg))
+            if msg.to_ascii_lowercase().contains("timed out") =>
+        {
+            return json_response(
+                StatusCode::GATEWAY_TIMEOUT,
+                json!({
+                    "error": "account_deletion_timeout",
+                    "inFlight": true,
+                    "message": "Account deletion is taking longer than expected. Checking live account status…"
+                }),
+            );
+        }
+        Err(PenAccountError::Refused(msg)) if is_in_flight_delete_error(&msg) => {
+            return json_response(
+                StatusCode::CONFLICT,
+                json!({
+                    "error": "account_deletion_in_progress",
+                    "inFlight": true,
+                    "message": msg
+                }),
+            );
+        }
+        Err(err) => return pen_error_response(err),
+    };
+
+    if pen_val
+        .get("needsApproval")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "confirmation_required",
+                "message": "Account deletion is irreversible; confirm explicitly before deleting."
+            }),
+        );
+    }
+    let steps = parse_steps(&pen_val);
+    let err_msg = pen_val
+        .get("error")
+        .and_then(Value::as_str)
+        .map(sanitize_pen_error)
+        .filter(|s| !s.is_empty());
+    if steps.is_empty()
+        && let Some(msg) = err_msg.as_deref()
+        && is_in_flight_delete_error(msg)
+    {
+        return json_response(
+            StatusCode::CONFLICT,
+            json!({
+                "error": "account_deletion_in_progress",
+                "inFlight": true,
+                "message": msg
+            }),
+        );
+    }
+
+    let completed = pen_val
+        .get("completed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let partial_warnings: Vec<DeleteAccountStepPayload> = steps
+        .iter()
+        .filter(|s| s.status == "failed")
+        .cloned()
+        .collect();
+
+    // Always re-read live Pen account.status directly — never fall back to anonymous 200 on error.
+    let post_raw = match state
+        .client
+        .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+        .await
+    {
+        Ok(v) => v,
+        Err(_) => {
+            return json_response(
+                StatusCode::GATEWAY_TIMEOUT,
+                json!({
+                    "error": "account_deletion_status_unknown",
+                    "inFlight": true,
+                    "message": "Account deletion ran, but live status could not be confirmed yet. Checking status…",
+                    "steps": steps,
+                }),
+            );
+        }
+    };
+    let post_status = build_status_payload(state, Some(&post_raw), None);
+    let remote_ok = remote_delete_succeeded(&steps);
+
+    if post_status.deletion_pending {
+        return json_response(
+            StatusCode::BAD_GATEWAY,
+            AccountDeleteResponsePayload {
+                deleted: false,
+                completed: false,
+                deletion_pending: true,
+                error: Some("account_deletion_incomplete".to_owned()),
+                message: err_msg.or_else(|| {
+                    Some(
+                        "Cloud account deletion did not finish. Retry to complete deletion."
+                            .to_owned(),
+                    )
+                }),
+                steps,
+                partial_warnings,
+                status: post_status,
+            },
+        );
+    }
+
+    if !post_status.authenticated && remote_ok {
+        clear_host_account_caches(state);
+        return json_response(
+            StatusCode::OK,
+            AccountDeleteResponsePayload {
+                deleted: true,
+                completed,
+                deletion_pending: false,
+                error: None,
+                message: if partial_warnings.is_empty() {
+                    Some("Your GOAT account has been permanently deleted.".to_owned())
+                } else {
+                    err_msg.or_else(|| {
+                        Some(
+                            "Your GOAT account has been deleted, with local cleanup warnings."
+                                .to_owned(),
+                        )
+                    })
+                },
+                steps,
+                partial_warnings,
+                status: post_status,
+            },
+        );
+    }
+
+    if !remote_ok && (post_status.authenticated || post_status.mesh_bound) {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            AccountDeleteResponsePayload {
+                deleted: false,
+                completed: false,
+                deletion_pending: false,
+                error: Some("account_deletion_blocked".to_owned()),
+                message: err_msg.or_else(|| {
+                    Some(
+                        "Could not start account deletion on this machine; nothing was deleted."
+                            .to_owned(),
+                    )
+                }),
+                steps,
+                partial_warnings,
+                status: post_status,
+            },
+        );
+    }
+
+    json_response(
+        StatusCode::BAD_GATEWAY,
+        AccountDeleteResponsePayload {
+            deleted: false,
+            completed: false,
+            deletion_pending: false,
+            error: Some("account_deletion_incomplete".to_owned()),
+            message: err_msg.or_else(|| {
+                Some(
+                    "Account deletion returned an unexpected state. Refresh status to inspect."
+                        .to_owned(),
+                )
+            }),
+            steps,
+            partial_warnings,
+            status: post_status,
+        },
+    )
+}
+
+/// Local-UI wrapper for `POST /api/account/unbind` (Bearer `ui_token` + CORS).
+pub(super) async fn post_unbind_local(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let mut resp = if !auth_ok(&headers, &state.ui_token) {
+        let mut unauth = StatusCode::UNAUTHORIZED.into_response();
+        attach_no_store_headers(&mut unauth);
+        unauth
+    } else {
+        handle_unbind_core(&state, &headers, body).await
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut resp);
+    resp
+}
+
+/// Local-UI wrapper for `POST /api/account/delete` (Bearer `ui_token` + CORS).
+pub(super) async fn post_delete_local(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let mut resp = if !auth_ok(&headers, &state.ui_token) {
+        let mut unauth = StatusCode::UNAUTHORIZED.into_response();
+        attach_no_store_headers(&mut unauth);
+        unauth
+    } else {
+        handle_delete_core(&state, &headers, body).await
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut resp);
+    resp
+}
+
+async fn phone_get_status(State(state): State<AccountHttpState>) -> Response {
+    handle_status_core(&state).await
+}
+
+async fn phone_post_logout(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    handle_logout_core(&state, &headers, body).await
+}
+
+async fn phone_post_unbind(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    handle_unbind_core(&state, &headers, body).await
+}
+
+async fn phone_post_delete(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    handle_delete_core(&state, &headers, body).await
+}
+
+/// Owner-paired phone router for `/api/account/{status,logout,unbind,delete}` over Pen streams.
+/// Caller MUST wrap this router with `require_paired_phone` AND `require_owner_phone_account_access`.
+pub fn phone_account_router(data_dir: PathBuf, host: Option<Arc<dyn WsHost>>) -> Router {
+    phone_account_router_with_client(
+        Arc::new(SocketPenAccountClient::new(data_dir.clone())),
+        Some(data_dir),
+        AccountHttpEnv::from_process_env(),
+        host,
+    )
+}
+
+pub fn phone_account_router_with_client(
+    client: Arc<dyn PenAccountClient>,
+    data_dir: Option<PathBuf>,
+    env: AccountHttpEnv,
+    host: Option<Arc<dyn WsHost>>,
+) -> Router {
+    let state =
+        AccountHttpState::new_for_phone(client, data_dir, env, host, HttpGuard::for_server(0));
+    Router::new()
+        .route("/api/account/status", get(phone_get_status))
+        .route("/api/account/logout", post(phone_post_logout))
+        .route("/api/account/unbind", post(phone_post_unbind))
+        .route("/api/account/delete", post(phone_post_delete))
+        .with_state(state)
+}

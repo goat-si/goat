@@ -31,6 +31,7 @@ const isDraftToStarted = (from: Place, to: Place) =>
 let replaceNext = false;
 let redirectNext = false;
 let currentHistoryIndex = 0;
+let maxHistoryIndex = 0;
 
 /** The next change of place replaces the current history entry (a thread just started from the New thread draft). */
 export function replaceNextPlace(): void {
@@ -51,6 +52,11 @@ export function canGoBackInUiHistory(): boolean {
   return currentHistoryIndex > 0;
 }
 
+/** True when `window.history.forward()` will land on a later in-app `goat2Place` entry. */
+export function canGoForwardInUiHistory(): boolean {
+  return currentHistoryIndex < maxHistoryIndex;
+}
+
 export function bindUiHistory(store: UiStore): () => void {
   let restoring = false;
   // A reload keeps its own entry's place: the store's saved state may come from another tab (shared localStorage),
@@ -63,6 +69,7 @@ export function bindUiHistory(store: UiStore): () => void {
     typeof rawState?.goat2HistoryIndex === "number" && rawState.goat2HistoryIndex >= 0
       ? rawState.goat2HistoryIndex
       : 0;
+  maxHistoryIndex = currentHistoryIndex;
   window.history.replaceState(
     { ...(rawState as object | null), goat2Place: current, goat2HistoryIndex: currentHistoryIndex },
     "",
@@ -84,6 +91,7 @@ export function bindUiHistory(store: UiStore): () => void {
       );
     } else {
       currentHistoryIndex += 1;
+      maxHistoryIndex = currentHistoryIndex;
       window.history.pushState(
         { goat2Place: place, goat2HistoryIndex: currentHistoryIndex },
         "",
@@ -107,6 +115,7 @@ export function bindUiHistory(store: UiStore): () => void {
       typeof state?.goat2HistoryIndex === "number" && state.goat2HistoryIndex >= 0
         ? state.goat2HistoryIndex
         : 0;
+    if (currentHistoryIndex > maxHistoryIndex) maxHistoryIndex = currentHistoryIndex;
     current = place;
     restore(place);
   };

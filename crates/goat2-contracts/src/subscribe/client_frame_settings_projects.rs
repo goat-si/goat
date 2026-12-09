@@ -539,6 +539,16 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 enable_agent_browser_access: Option<bool>,
+                /// Replaces [crate::HostSettings::blocked_browser_hosts] (whole list). Absent leaves it; null or an
+                /// entry that is not a host name refuses the update. A person's setting.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::blocked_browser_hosts::deserialize_present"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Vec<String>")]
+                blocked_browser_hosts: Option<Vec<String>>,
                 /// Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.
                 #[serde(
                     default,
@@ -797,6 +807,15 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "crate::PullRequestWatchPolicy")]
                 pull_request_watch_policy: Option<crate::PullRequestWatchPolicy>,
+                /// Sets [crate::HostSettings::notifications]. Absent leaves it unchanged; null is invalid.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::HostNotificationSettings")]
+                notifications: Option<crate::HostNotificationSettings>,
                 /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
                 #[serde(
                     default,
@@ -806,6 +825,37 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
+            },
+            /// Fire-and-forget client surface presence heartbeat used by the host presence registry
+            /// and held-event escalation policy. Paired phone sockets are forced to `Mobile` on the host.
+            SetClientPresence {
+                /// Monotonic sequence number per connection (`seq < last` dropped, `seq == last` refreshes TTL).
+                #[ts(type = "number")]
+                seq: u64,
+                /// Surface kind reported by the client (host overrides to `Mobile` on phone sockets).
+                device_kind: crate::ClientSurfaceKind,
+                /// Whether the window/app currently holds focus.
+                focused: bool,
+                /// Whether the window/app is currently visible (not minimized/backgrounded).
+                visible: bool,
+                /// Current top-level UI mode (for example `"threads"`, `"inbox"`, `"bots"`, `"settings"`).
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                mode: Option<String>,
+                /// Thread ids currently displayed on screen on this connection (capped on the host).
+                #[serde(default, skip_serializing_if = "Vec::is_empty")]
+                #[ts(as = "Option<Vec<String>>", optional)]
+                active_thread_ids: Vec<String>,
+                /// Currently selected inbox request id on this connection, if any.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                selected_inbox_request_id: Option<String>,
+                /// Whether voice capture is active on this connection.
+                #[serde(default)]
+                voice_active: bool,
+                /// Whether OS banners are deliverable on this connection (permission granted and enabled).
+                #[serde(default)]
+                banners_deliverable: bool,
             },
             /// Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,
             /// persisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in

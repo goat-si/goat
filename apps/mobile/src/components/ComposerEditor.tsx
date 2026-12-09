@@ -3,7 +3,7 @@ import { ComposerContextId } from "@goat/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { EnvironmentId } from "@goat/contracts";
 import { encodeComposerContextFragment } from "@goat/shared/composerContextClipboard";
 import { collectComposerContextReferences } from "@goat/shared/composerContextReferences";
@@ -66,7 +66,7 @@ export function ComposerEditor({
   const preferredEnterBehavior = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value.composerEnterBehavior
     : undefined;
-  const contextHistory = createComposerDraftContextHistory();
+  const contextHistory = useMemo(() => createComposerDraftContextHistory(), [draftKey]);
   useEffect(() => () => contextHistory.dispose(), [contextHistory]);
   // The caret after a pasted link became a chip: the native editor then reports the raw paste's selection for the same
   // edit, which would land inside the new reference.

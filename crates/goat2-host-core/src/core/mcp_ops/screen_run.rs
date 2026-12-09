@@ -472,7 +472,8 @@ impl Host {
         }
         // Tabs are ready when a desktop adapter is attached to the relay OR the headless
         // `@goat2/browser-helper` fallback is ready (S2-16).
-        let off = disabled_screen_surfaces(&self.inner.settings.get());
+        let settings = self.inner.settings.get();
+        let off = disabled_screen_surfaces(&settings);
         let tab_availability = if self.is_computer_use_emergency_stopped() {
             json!({
                 "kind": "tab",
@@ -483,6 +484,9 @@ impl Host {
             })
         } else if off.tab {
             skill_disabled_availability("tab", "browser")
+        } else if !settings.enable_agent_browser_access {
+            json!({"kind": "tab", "available": false, "reason": "no_host", "code": "browser_disabled",
+                "nextStep": "A person turns Agent browser access back on in this computer's Settings."})
         } else {
             self.inner.screen.tab_port().availability_json()
         };
@@ -493,18 +497,16 @@ impl Host {
             let app_diag = self.screen_app_diagnostic(&caller.thread_id).await;
             let mut app_availability = json!({"kind": "app", "available": app_diag.available});
             if !app_diag.available {
+                use crate::screen::app_port::AppAvailabilityReason as R;
                 let reason = match app_diag.reason {
-                    crate::screen::app_port::AppAvailabilityReason::PausedByHumanInput
-                    | crate::screen::app_port::AppAvailabilityReason::EmergencyStopped => "paused",
-                    crate::screen::app_port::AppAvailabilityReason::HelperUnreachable
-                    | crate::screen::app_port::AppAvailabilityReason::PermissionMissing
-                    | crate::screen::app_port::AppAvailabilityReason::IdentityUnverified
-                    | crate::screen::app_port::AppAvailabilityReason::DriverUnavailable
-                    | crate::screen::app_port::AppAvailabilityReason::DriverStopUnconfirmed => {
+                    R::PausedByHumanInput | R::EmergencyStopped => "paused",
+                    R::DisabledInSettings => "no_host",
+                    R::HelperUnreachable | R::PermissionMissing | R::IdentityUnverified => {
                         "helper_unavailable"
                     }
-                    crate::screen::app_port::AppAvailabilityReason::DisabledInSettings => "no_host",
-                    crate::screen::app_port::AppAvailabilityReason::Ready => "helper_unavailable",
+                    R::DriverUnavailable | R::DriverStopUnconfirmed | R::Ready => {
+                        "helper_unavailable"
+                    }
                 };
                 app_availability["reason"] = json!(reason);
                 // #4147: the coarse v1 reason cannot tell a disabled setting from a missing

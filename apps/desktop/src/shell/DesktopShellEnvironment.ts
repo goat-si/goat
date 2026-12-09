@@ -543,7 +543,7 @@ export class DesktopShellEnvironment {
       if (value === undefined) deleteEnv(target, name, platform);
       else setEnv(target, name, value, platform);
     }
-    const path = appendWellKnownCliDirs(getEnv(target, "PATH", platform), platform, this.#options.homeDirectory);
+    const path = appendWellKnownCliDirs(getEnv(target, "PATH", platform), platform, this.#options.homeDirectory, getEnv(target, "APPDATA", platform));
     if (path) setEnv(target, "PATH", path, platform);
   }
 }

@@ -1,8 +1,10 @@
 {
   "devImport.action": "GOAT 2 (Dev)에서 설정 가져오기",
   "devImport.bannerDescription": "GOAT 2 (Dev)의 프로바이더 인스턴스, 설정, 프로젝트, 승인된 설정 스크립트를 복사해요. 기존 파일, 비밀 키, 프로바이더 로그인, Pen 상태, 스레드는 건드리지 않아요.",
+  "devImport.dismissErrorFallback": "가져오기 안내를 닫을 수 없습니다.",
   "devImport.done": "완료",
   "devImport.eyebrow": "이 기기에서 GOAT 2 (Dev)를 찾았어요",
+  "devImport.importErrorFallback": "GOAT 2 (Dev)에서 설정을 가져올 수 없습니다.",
   "devImport.importing": "가져오는 중…",
   "devImport.item.approvedSetupScripts": "승인된 설정 스크립트",
   "devImport.item.projects": "프로젝트",

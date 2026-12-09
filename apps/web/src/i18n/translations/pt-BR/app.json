@@ -20,6 +20,7 @@
   "app.errorBoundary.title": "Algo deu errado",
   "app.errorBoundary.tryAgain": "Tentar novamente",
   "app.hostRefused": "O host não aceitou isso.",
+  "app.hostStartMenuHint": "Resolva o problema e tente novamente pelo menu do app (GOAT › Iniciar host).",
   "app.loading": "Carregando…",
   "app.loadingBots": "Carregando bots…",
   "app.reload": "Recarregar"

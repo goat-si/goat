@@ -420,6 +420,7 @@ async fn dropping_request_before_writer_writes_sends_neither_tab_request_nor_can
         reader_done,
         retired: AtomicBool::new(false),
         closing: AtomicBool::new(false),
+        blocked_hosts: AtomicBool::new(false),
     });
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -436,6 +437,11 @@ async fn dropping_request_before_writer_writes_sends_neither_tab_request_nor_can
                 thread_key,
                 request: Box::new(open_req("https://never-sent.example.test/")),
                 allowed_upload_roots: Vec::new(),
+                browser_policy: goat2_contracts::screen_relay::ScreenBrowserPolicy {
+                    generation: 0,
+                    agent_access: true,
+                    blocked_browser_hosts: Vec::new(),
+                },
             },
             deadline,
             false,

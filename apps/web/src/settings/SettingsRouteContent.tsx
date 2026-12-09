@@ -41,6 +41,7 @@ import { MemoryStorageSettingsMain } from "./MemoryStorageSettingsPage.tsx";
 import { SecuritySystemSettingsMain } from "./SecuritySystemSettingsPage.tsx";
 import { FleetSettingsMain } from "./FleetSettingsPage.tsx";
 import { MachinesSettingsMain } from "./MachinesSettingsPage.tsx";
+import { resolveLiveFleetHubCallbacks } from "../fleet/fleetControlClient.ts";
 import { DevicesSettingsMain } from "./DevicesSettingsPage.tsx";
 import { parseMachinesSubpage } from "./machines/MachinesSubpages.tsx";
 import { SettingsScopeProvider } from "./settingsScope.tsx";
@@ -344,11 +345,14 @@ export function SettingsRouteContent({
     case SETTINGS_MACHINES_PATH: {
       const activeHash = resolvedAnchor ? `#${resolvedAnchor}` : settingsHash;
       const activeSubpage = parseMachinesSubpage(resolvedSearch.subpage, activeHash);
+      const liveHub = resolveLiveFleetHubCallbacks();
       page = (
         <MachinesSettingsMain
           machineId={resolvedSearch.machineId ?? null}
           subpage={activeSubpage}
           hash={activeHash}
+          onSetHome={liveHub?.onSetHome}
+          onStepDown={liveHub?.onStepDown}
           onSelect={(machineId) => {
             setSettingsHash("");
             setUi((s) => ({ settingsSearch: withPreservedScope(s.settingsSearch, { machineId }) }));

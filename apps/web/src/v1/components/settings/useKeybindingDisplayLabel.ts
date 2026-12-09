@@ -1,11 +1,14 @@
 import type { KeybindingCommand } from "@goat/contracts";
 import { useGT, useMessages } from "gt-react";
+import { extraKeybindingLabel } from "../../seam/goat2/keybindingExtraLabels";
 import { commandLabel, scriptKeybindingName } from "./KeybindingsSettings.logic";
 
 export function useKeybindingDisplayLabel() {
   const gt = useGT();
   const m = useMessages();
   return (command: KeybindingCommand) => {
+    const localizedExtra = extraKeybindingLabel(command);
+    if (localizedExtra !== undefined) return localizedExtra;
     if (command.startsWith("script.")) {
       return gt("Run Script: {name}", { name: scriptKeybindingName(command) });
     }

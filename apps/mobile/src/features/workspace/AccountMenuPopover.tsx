@@ -203,6 +203,11 @@ export function AccountMenuPopover(props: {
 
               <View className="border-b border-border py-1">
                 <AccountMenuRow
+                  icon="person.crop.circle"
+                  label={gt("Account")}
+                  onPress={() => runAction(() => openSettings(navigation, "SettingsAccount"))}
+                />
+                <AccountMenuRow
                   icon="desktopcomputer"
                   label={gt("Machines & Pairing")}
                   badge={machineCount > 0 ? machineCount : null}

@@ -142,9 +142,10 @@ export function ComposerEditor({
   const nativeRef = useRef<NativeComposerEditorRef>(null);
   const mostRecentEventCountRef = useRef(0);
   const [mostRecentEventCount, setMostRecentEventCount] = useState(0);
-  const [, forceNativeEventRender] = useState(0);
   // Start history empty so restored drafts or recycled views receive a non-echo controlled payload.
-  const nativeEventSnapshotsRef = useRef<ComposerNativeEventSnapshot[]>([]);
+  const [nativeEventSnapshots, setNativeEventSnapshots] = useState<
+    ReadonlyArray<ComposerNativeEventSnapshot>
+  >([]);
   // Tokens advance from the previous committed value; render-phase state keeps
   // an abandoned render from leaking a trailing token into the next one.
   const [confirmedTokens, setConfirmedTokens] = useState(() => ({
@@ -226,52 +227,60 @@ export function ComposerEditor({
   // (value, selection) lags the acknowledged native state is stamped behind
   // the native revision and rejected by the editor instead of re-applying a
   // stale caret or stale text mid-typing.
-  /* oxlint-disable react/refs -- Native controlled edits must reconcile against the last acknowledged native event before sending the next payload. */
   const controlledEventCount = resolveComposerControlledEventCount(
     props.value,
     selection ?? null,
     mostRecentEventCount,
-    nativeEventSnapshotsRef.current,
+    nativeEventSnapshots,
   );
   const acknowledgesLatestNativeEvent = isComposerNativeEcho(
     props.value,
     selection ?? null,
     mostRecentEventCount,
-    nativeEventSnapshotsRef.current,
+    nativeEventSnapshots,
   );
-  /* oxlint-enable react/refs */
   const isNativeEcho =
     controlledEventCount === mostRecentEventCount && acknowledgesLatestNativeEvent;
-  const controlledDocumentJson = JSON.stringify({
-    value: props.value,
-    selection: isNativeEcho ? null : (selection ?? null),
-    tokensJson,
-    mostRecentEventCount: controlledEventCount,
-    isNativeEcho,
-  });
+  const controlledDocumentJson = useMemo(
+    () =>
+      JSON.stringify({
+        value: props.value,
+        selection: isNativeEcho ? null : (selection ?? null),
+        tokensJson,
+        mostRecentEventCount: controlledEventCount,
+        isNativeEcho,
+      }),
+    [props.value, isNativeEcho, selection, tokensJson, controlledEventCount],
+  );
   useEffect(() => {
     if (!acknowledgesLatestNativeEvent) return;
-    nativeEventSnapshotsRef.current = pruneAcknowledgedComposerNativeEvents(
-      nativeEventSnapshotsRef.current,
-      mostRecentEventCount,
-    );
-  }, [acknowledgesLatestNativeEvent, mostRecentEventCount, nativeEventSnapshotsRef]);
+    setNativeEventSnapshots((current) => {
+      const pruned = pruneAcknowledgedComposerNativeEvents(current, mostRecentEventCount);
+      return pruned.length === current.length ? current : pruned;
+    });
+  }, [acknowledgesLatestNativeEvent, mostRecentEventCount]);
   const assumedValue = props.value;
   useEffect(() => {
     // Newer native events make this payload stale; do not record it as applied.
     if (isNativeEcho || controlledEventCount !== mostRecentEventCountRef.current) return;
-    nativeEventSnapshotsRef.current = assumeComposerControlledState(
-      nativeEventSnapshotsRef.current,
-      controlledEventCount,
-      assumedValue,
-    );
+    setNativeEventSnapshots((current) => {
+      const next = assumeComposerControlledState(current, controlledEventCount, assumedValue);
+      return next.length === current.length &&
+        next.every(
+          (entry, index) =>
+            entry.eventCount === current[index]?.eventCount &&
+            entry.value === current[index]?.value &&
+            entry.selection === current[index]?.selection,
+        )
+        ? current
+        : next;
+    });
   }, [
     assumedValue,
     controlledEventCount,
     isNativeEcho,
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Every changed native payload, including selection-only changes, must update the assumed native snapshot.
     controlledDocumentJson,
-    nativeEventSnapshotsRef,
   ]);
   const acceptNativeEvent = useCallback(
     (eventCount: number, value: string, nextSelection: ComposerEditorSelection) => {
@@ -283,20 +292,27 @@ export function ComposerEditor({
         return false;
       }
       mostRecentEventCountRef.current = acknowledgedEventCount;
-      nativeEventSnapshotsRef.current.push({
-        eventCount: acknowledgedEventCount,
-        value,
-        selection: nextSelection,
-      });
+      setNativeEventSnapshots((current) => [
+        ...current,
+        {
+          eventCount: acknowledgedEventCount,
+          value,
+          selection: nextSelection,
+        },
+      ]);
       return acknowledgedEventCount;
     },
-    [nativeEventSnapshotsRef],
+    [],
   );
   const { systemColorsActive } = useAppearancePreferences();
-  const themeJson = JSON.stringify({
-    ...createNativeComposerTheme(theme),
-    selection: Platform.OS === "android" || systemColorsActive ? theme["--color-focus"] : null,
-  });
+  const themeJson = useMemo(
+    () =>
+      JSON.stringify({
+        ...createNativeComposerTheme(theme),
+        selection: Platform.OS === "android" || systemColorsActive ? theme["--color-focus"] : null,
+      }),
+    [theme, systemColorsActive],
+  );
   const resolvedTextStyle = StyleSheet.flatten(textStyle) ?? {};
   const regularFontFamily = FONT_FAMILIES.regular;
   return (
@@ -343,7 +359,6 @@ export function ComposerEditor({
           onChangeText(event.nativeEvent.value);
           onSelectionChange?.(event.nativeEvent.selection);
           setMostRecentEventCount(acknowledgedEventCount);
-          forceNativeEventRender((sequence) => sequence + 1);
         }}
         onComposerSelectionChange={(event) => {
           const acknowledgedEventCount = acceptNativeEvent(
@@ -358,7 +373,6 @@ export function ComposerEditor({
           }
           onSelectionChange?.(event.nativeEvent.selection);
           setMostRecentEventCount(acknowledgedEventCount);
-          forceNativeEventRender((sequence) => sequence + 1);
         }}
         onComposerPasteImages={(event) => onPasteImages?.(event.nativeEvent.uris)}
         onComposerContextPress={(event) => props.onContextPress?.(event.nativeEvent)}
@@ -374,7 +388,6 @@ export function ComposerEditor({
           onSelectionChange?.(paste.selection);
           props.onPasteContext?.(paste);
           setMostRecentEventCount(acknowledgedEventCount);
-          forceNativeEventRender((sequence) => sequence + 1);
         }}
         onComposerPasteText={(event) => {
           const paste = event.nativeEvent;
@@ -389,7 +402,6 @@ export function ComposerEditor({
           onSelectionChange?.(paste.selection);
           onPasteText?.(paste);
           setMostRecentEventCount(acknowledgedEventCount);
-          forceNativeEventRender((sequence) => sequence + 1);
         }}
         onComposerFocus={onFocus}
         onComposerBlur={onBlur}

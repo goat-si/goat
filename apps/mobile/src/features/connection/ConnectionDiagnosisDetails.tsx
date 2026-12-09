@@ -12,17 +12,28 @@ import type { EnvironmentId } from "@goat/contracts";
 import Constants from "expo-constants";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
-import { View } from "react-native";
-import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { Linking, Platform, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { environmentCatalog } from "../../connection/catalog";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 
 const HOP_MARK = { ok: "✓", failed: "✕", unchecked: "–" } as const;
-const HOP_NOTE = { ok: "", failed: " · Failed", unchecked: " · Not checked" } as const;
+
+function hopNote(result: "ok" | "failed" | "unchecked", gt: SafeGTFn): string {
+  switch (result) {
+    case "ok":
+      return "";
+    case "failed":
+      return gt(" · Failed");
+    case "unchecked":
+      return gt(" · Not checked");
+  }
+}
 
 /** Same model as the web Settings row; null while connected, off, or not failed. */
 export function useConnectionDiagnosis(
@@ -52,8 +63,15 @@ export function ConnectionDiagnosisDetails(props: {
   readonly hostLabel: string;
   readonly diagnosis: ConnectionDiagnosis;
 }) {
+  const gt = useSafeGT();
   const { diagnosis } = props;
   const { moreInfoUrl } = diagnosis;
+  const showIosLocalNetworkSettings =
+    Platform.OS === "ios" &&
+    diagnosis.hops.some((hop) => hop.hop === "device" && hop.result === "ok") &&
+    diagnosis.hops.some((hop) => hop.hop === "server" && hop.result === "failed") &&
+    !diagnosis.hops.some((hop) => hop.hop === "relay" || hop.hop === "tunnel");
+
   return (
     <View className="gap-3">
       <View className="gap-0.5">
@@ -65,12 +83,12 @@ export function ConnectionDiagnosisDetails(props: {
               hop.result === "failed" ? "text-danger-foreground" : "text-foreground-muted",
             )}
           >
-            {`${HOP_MARK[hop.result]}  ${hop.label}${HOP_NOTE[hop.result]}`}
+            {`${HOP_MARK[hop.result]}  ${hop.label}${hopNote(hop.result, gt)}`}
           </Text>
         ))}
       </View>
       <View className="gap-0.5">
-        <Text className="text-sm font-goat-bold text-foreground">What to try</Text>
+        <Text className="text-sm font-goat-semibold text-foreground">{gt("What to try")}</Text>
         {diagnosis.steps.map((step, index) => (
           <Text key={step} className="text-sm text-foreground-muted">
             {`${index + 1}. ${step}`}
@@ -81,7 +99,7 @@ export function ConnectionDiagnosisDetails(props: {
         {diagnosis.facts.map(([label, value]) => `${label}: ${value}`).join("\n")}
       </Text>
       <Button
-        label="Copy diagnostics"
+        label={gt("Copy diagnostics")}
         icon="doc.on.doc"
         onPress={() => {
           copyTextWithHaptic(connectionDiagnosisText(props.hostLabel, diagnosis), {
@@ -89,9 +107,17 @@ export function ConnectionDiagnosisDetails(props: {
           });
         }}
       />
+      {showIosLocalNetworkSettings ? (
+        <Button
+          label={gt("Open Settings")}
+          icon="gearshape"
+          tone="secondary"
+          onPress={() => void Linking.openSettings()}
+        />
+      ) : null}
       {moreInfoUrl ? (
         <Button
-          label="More info"
+          label={gt("More info")}
           icon="safari"
           tone="secondary"
           onPress={() => void tryOpenExternalUrl(moreInfoUrl)}

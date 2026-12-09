@@ -18,6 +18,7 @@ export {
   isDesktopComputerUseCursor,
   selectPrimaryDesktopAgentCursor,
 } from "./agentCursor.ts";
+export { DEFAULT_HOST_NOTIFICATION_SETTINGS, isMutedByQuietHours, isQuietWindowActive, parseQuietHoursTime } from "./quietHours.ts";
 export { approvalRequestKind, type ApprovalRequestKind } from "./approvalKind.ts";
 export { askAnswer } from "./askAnswer.ts";
 export {
@@ -96,6 +97,8 @@ export { cardSnoozed, type SnoozeFields } from "./cardSnooze.ts";
 export { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
 export * from "./hostClientCore.ts";
 export * from "./hostClient/index.ts";
+export * from "./hubPolicy.ts";
+export * from "./onboarding/index.ts";
 export {
   DEFAULT_FAKE_COMPOSER_SKILLS,
   DEFAULT_FAKE_COMPUTER_USE_TARGETS,

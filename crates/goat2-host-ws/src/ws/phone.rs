@@ -154,6 +154,10 @@ pub struct PhoneServices {
     /// `/api/artifacts/storage/...`), so the owner's hosted web reads a render it opened through the
     /// same Pen session; a render token and a bridge handle still gate every request.
     pub artifacts: Option<axum::Router>,
+    /// Data directory for owner-paired mobile `/api/account/{status,logout,unbind,delete}` routes.
+    pub account_data_dir: Option<std::path::PathBuf>,
+    /// Optional prebuilt account router (tests injecting a mock Pen client).
+    pub account_router: Option<axum::Router>,
 }
 
 /// This host's [MeshHello] carried inside [HostFrame::PhoneHello].
@@ -428,9 +432,7 @@ pub fn phone_router(
     let services = PhoneServices {
         assets: host.assets(),
         uploads: host.uploads(),
-        speech: None,
-        push_target: None,
-        artifacts: None,
+        ..PhoneServices::default()
     };
     phone_router_with_services(host, phones, gate, options, services)
 }
@@ -492,6 +494,21 @@ pub fn phone_router_with_services_and_mode(
     let assets_router = services.assets.clone().map(crate::assets::router);
     let uploads_router = services.uploads.clone().map(crate::assets::upload_router);
     let artifacts_router = services.artifacts.clone();
+    let account_routes = services
+        .account_router
+        .clone()
+        .or_else(|| {
+            services
+                .account_data_dir
+                .clone()
+                .map(|dir| crate::account_http::phone_account_router(dir, Some(host.clone())))
+        })
+        .map(|routes| {
+            routes.route_layer(axum::middleware::from_fn_with_state(
+                auth.clone(),
+                require_owner_phone_account_access,
+            ))
+        });
     let app = PhoneApp {
         host,
         phones,
@@ -535,6 +552,9 @@ pub fn phone_router_with_services_and_mode(
     if let Some(artifacts) = artifacts_router {
         router = router.merge(artifacts);
     }
+    if let Some(account) = account_routes {
+        router = router.merge(account);
+    }
     router.layer(axum::middleware::from_fn_with_state(
         auth,
         require_paired_phone,
@@ -575,6 +595,40 @@ async fn require_phone_speech_scope(
         return voice_json_error(
             StatusCode::FORBIDDEN,
             format!("Voice input requires {PHONE_SPEECH_SCOPE}."),
+        );
+    }
+    next.run(req).await
+}
+
+/// Runs after [require_paired_phone] on the owner-paired mobile account management routes
+/// (`/api/account/{status,logout,unbind,delete}`).
+///
+/// Uses [Phones::session_grant] directly (NEVER [client_session_grant]): an unlisted
+/// `account_verified` browser session is rejected with 403, and a listed pairing must have
+/// `PhoneTrustLevel::Owner` plus both `settings:write` and `orchestration:operate`.
+async fn require_owner_phone_account_access(
+    State(auth): State<PhoneAuth>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let allowed = req
+        .extensions()
+        .get::<ConnectInfo<PhoneAddr>>()
+        .and_then(|ConnectInfo(PhoneAddr(client))| {
+            auth.phones.session_grant(&client.id, &client.noise_pub)
+        })
+        .is_some_and(|(trust_level, scopes)| {
+            trust_level == goat2_contracts::PhoneTrustLevel::Owner
+                && scopes.iter().any(|s| s == "settings:write")
+                && scopes.iter().any(|s| s == "orchestration:operate")
+        });
+    if !allowed {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": "owner_phone_pairing_required",
+                "message": "Account management requires a listed owner phone pairing with settings:write and orchestration:operate scopes."
+            }),
         );
     }
     next.run(req).await
@@ -1151,9 +1205,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         }
         // Protocol housekeeping allowed for any authenticated Pen session.
         // The connection's own push policy (lane goat2_perf_host_push): no data, only pacing.
-        ClientFrame::Pong { .. } | ClientFrame::Unsubscribe { .. } | ClientFrame::SetPush { .. } => {
-            PhoneFramePolicy::SessionControl
-        }
+        ClientFrame::Pong { .. }
+        | ClientFrame::Unsubscribe { .. }
+        | ClientFrame::SetPush { .. }
+        | ClientFrame::SetClientPresence { .. } => PhoneFramePolicy::SessionControl,
         // Another machine's own git and forge CLIs (Settings > Source Control, no thread) are
         // desktop-only: a phone reaches every machine itself (1-hop) and never pivots through a
         // host to another. A thread's forge check on another machine stays a panel read below.
@@ -1535,6 +1590,109 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             }
         }
 
+        // Host-local settings: paired phones may ONLY update notification preferences (`notifications`
+        // and/or `goat_bot_alerts`) for this host (`machine: None`) under `settings:write`. Every field
+        // is destructured exhaustively (no `..`) so any future setting fails to compile until classified.
+        ClientFrame::UpdateSettings {
+            req_id: _,
+            client_request_id: _,
+            goat_bot_alerts,
+            notifications,
+            storage_cleanup,
+            worktree_cleanup,
+            snooze_presets,
+            snooze_limited_threads,
+            auto_resume_limited_threads,
+            keep_awake_while_agents_work,
+            lan_connections,
+            direct_mode,
+            automatic_runtime_updates,
+            automatic_server_updates,
+            computer_use_enabled,
+            cua_strict_input_guards,
+            enable_agent_browser_access,
+            blocked_browser_hosts,
+            show_agent_cursor,
+            cursor_name_label,
+            cursor_window_border,
+            memory_enabled,
+            memory_sync_enabled,
+            memory_episodic_retention,
+            memory_dream_enabled,
+            memory_dream_require_l1_approval,
+            memory_semantic_enabled,
+            automatic_git_fetch_interval,
+            sidebar_auto_settle_on_merge,
+            sidebar_auto_settle_keep_pull_requests,
+            new_worktrees_start_from_origin,
+            text_generation_model_selection,
+            source_control_writing_style,
+            github_account_choices,
+            github_account_choice_patch,
+            source_control_custom_instructions,
+            follow_change_request_templates,
+            thread_title_instructions,
+            disabled_global_skills,
+            agent_tool_listing,
+            enable_agent_theme_writes,
+            mcp_lazy_start_servers,
+            disabled_built_in_skills,
+            provider_order,
+            remote_live_access,
+            pull_request_watch_policy,
+            machine,
+        } => {
+            let has_notification_patch = goat_bot_alerts.is_some() || notifications.is_some();
+            let only_notifications = machine.is_none()
+                && storage_cleanup.is_none()
+                && worktree_cleanup.is_none()
+                && snooze_presets.is_none()
+                && snooze_limited_threads.is_none()
+                && auto_resume_limited_threads.is_none()
+                && keep_awake_while_agents_work.is_none()
+                && lan_connections.is_none()
+                && direct_mode.is_none()
+                && automatic_runtime_updates.is_none()
+                && automatic_server_updates.is_none()
+                && computer_use_enabled.is_none()
+                && cua_strict_input_guards.is_none()
+                && enable_agent_browser_access.is_none()
+                && blocked_browser_hosts.is_none()
+                && show_agent_cursor.is_none()
+                && cursor_name_label.is_none()
+                && cursor_window_border.is_none()
+                && memory_enabled.is_none()
+                && memory_sync_enabled.is_none()
+                && memory_episodic_retention.is_none()
+                && memory_dream_enabled.is_none()
+                && memory_dream_require_l1_approval.is_none()
+                && memory_semantic_enabled.is_none()
+                && automatic_git_fetch_interval.is_none()
+                && sidebar_auto_settle_on_merge.is_none()
+                && sidebar_auto_settle_keep_pull_requests.is_none()
+                && new_worktrees_start_from_origin.is_none()
+                && text_generation_model_selection.is_none()
+                && source_control_writing_style.is_none()
+                && github_account_choices.is_none()
+                && github_account_choice_patch.is_none()
+                && source_control_custom_instructions.is_none()
+                && follow_change_request_templates.is_none()
+                && thread_title_instructions.is_none()
+                && disabled_global_skills.is_none()
+                && agent_tool_listing.is_none()
+                && enable_agent_theme_writes.is_none()
+                && mcp_lazy_start_servers.is_none()
+                && disabled_built_in_skills.is_none()
+                && provider_order.is_none()
+                && remote_live_access.is_none()
+                && pull_request_watch_policy.is_none();
+            if has_notification_patch && only_notifications {
+                PhoneFramePolicy::Scope("settings:write")
+            } else {
+                PhoneFramePolicy::LocalUiOnly
+            }
+        }
+
         // LocalUiOnly: explicit product & security boundaries preserved from existing policy.
         // - Desktop screen relay
         ClientFrame::DesktopScreenAttach { .. }
@@ -1551,8 +1709,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RemovePhones { .. }
         // - Host-local native app icon URL minting (desktop-only)
         | ClientFrame::NativeAppIconUrl { .. }
-        // - Host-local settings, MCP, global skill deletion, and raw secret vault CRUD
-        | ClientFrame::UpdateSettings { .. }
         // - This machine's keyboard shortcuts (desktop Settings > Shortcuts; phones have none, PRD part9)
         | ClientFrame::ClientSettingsGet { .. }
         | ClientFrame::ClientSettingsUpdate { .. }
@@ -3364,6 +3520,90 @@ mod mobile_live_view_mode_tests {
                 .capabilities
                 .iter()
                 .all(|cap| !cap.contains("preview") && !cap.contains("live_view"))
+        );
+    }
+
+    #[test]
+    fn phone_update_settings_allows_only_notification_fields_under_settings_write() {
+        let notif_only = frame(json!({
+            "type": "update_settings",
+            "reqId": "r-n1",
+            "clientRequestId": "c-n1",
+            "notifications": {
+                "turnCompleteMode": "long_only",
+                "phoneOnlyWhenAway": true,
+                "awayAfterSecs": 45,
+                "heldEscalationSecs": 30,
+                "muteExemptNeedsYou": true
+            }
+        }));
+        assert_eq!(
+            phone_frame_policy(&notif_only),
+            PhoneFramePolicy::Scope("settings:write")
+        );
+
+        let bot_alerts_only = frame(json!({
+            "type": "update_settings",
+            "reqId": "r-n2",
+            "clientRequestId": "c-n2",
+            "goatBotAlerts": "needs_you"
+        }));
+        assert_eq!(
+            phone_frame_policy(&bot_alerts_only),
+            PhoneFramePolicy::Scope("settings:write")
+        );
+
+        // Empty frame, remote machine target, and mixed frames stay LocalUiOnly.
+        for blocked in [
+            json!({"type": "update_settings", "reqId": "r-e", "clientRequestId": "c-e"}),
+            json!({
+                "type": "update_settings",
+                "reqId": "r-m",
+                "clientRequestId": "c-m",
+                "notifications": {"turnCompleteMode": "off"},
+                "machine": {"nodeId": "node-1", "name": "Mac Studio"}
+            }),
+            json!({
+                "type": "update_settings",
+                "reqId": "r-cua",
+                "clientRequestId": "c-cua",
+                "notifications": {"turnCompleteMode": "off"},
+                "computerUseEnabled": false
+            }),
+            json!({
+                "type": "update_settings",
+                "reqId": "r-rla",
+                "clientRequestId": "c-rla",
+                "notifications": {"turnCompleteMode": "off"},
+                "remoteLiveAccess": {"desktop": "off"}
+            }),
+            json!({
+                "type": "update_settings",
+                "reqId": "r-po",
+                "clientRequestId": "c-po",
+                "notifications": {"turnCompleteMode": "off"},
+                "providerOrder": ["codex"]
+            }),
+        ] {
+            assert_eq!(
+                phone_frame_policy(&frame(blocked.clone())),
+                PhoneFramePolicy::LocalUiOnly,
+                "must deny {blocked}"
+            );
+        }
+
+        let presence = frame(json!({
+            "type": "set_client_presence",
+            "seq": 1,
+            "deviceKind": "mobile",
+            "focused": true,
+            "visible": true,
+            "voiceActive": false,
+            "bannersDeliverable": true
+        }));
+        assert_eq!(
+            phone_frame_policy(&presence),
+            PhoneFramePolicy::SessionControl
         );
     }
 }

@@ -37,6 +37,7 @@
   "browser.find.noMatches": "无匹配项",
   "browser.find.placeholder": "在网页中查找",
   "browser.find.previous": "上一个匹配项",
+  "browser.live.thisHost": "GOAT 2 主机",
   "browser.loadToAnnotate": "加载页面以添加批注",
   "browser.pageUnreachable": "无法访问页面",
   "browser.permissions.allowOnce": "仅允许一次",

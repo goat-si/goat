@@ -1,8 +1,10 @@
 {
   "devImport.action": "Importer les paramètres depuis GOAT 2 (Dev)",
   "devImport.bannerDescription": "Copiez vos instances de fournisseur, paramètres, projets et scripts de configuration approuvés depuis GOAT 2 (Dev). Les fichiers existants, secrets, connexions aux fournisseurs, état de Pen et fils ne sont jamais modifiés.",
+  "devImport.dismissErrorFallback": "Impossible de fermer la proposition d’importation.",
   "devImport.done": "Fait",
   "devImport.eyebrow": "GOAT 2 (Dev) détecté sur cette machine",
+  "devImport.importErrorFallback": "Impossible d’importer les paramètres depuis GOAT 2 (Dev).",
   "devImport.importing": "Importation…",
   "devImport.item.approvedSetupScripts": "Scripts de configuration approuvés",
   "devImport.item.projects": "Projets",
