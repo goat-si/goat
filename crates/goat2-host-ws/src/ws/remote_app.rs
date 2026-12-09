@@ -149,13 +149,15 @@ pub(crate) async fn serve(
         binding_hints: Default::default(),
         deadline,
     };
+    // Subscribe first, then check: a lowering between the two is either seen by the check or
+    // wakes the watch below, never missed.
+    let mut changes = fence.subscribe();
     // The surface may have been lowered while readiness ran: check right before acting.
     if let Err(denied) = ticket.check() {
         return refused(denied.reason());
     }
     tracing::info!(target: "goat2_host_ws::ws::remote_app", node = %peer.node_id, method = method.wire_name(), "remote app call from another machine");
     // Watch the fence while the engine runs: a lowering ends the call at once.
-    let mut changes = fence.subscribe();
     let watched = ticket.clone();
     let revoked = async move {
         loop {

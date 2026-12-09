@@ -84,3 +84,10 @@ owner-local FullAccess thread to borrow its approvals, Always allow, leases and 
   an `ok: false` after dispatch (`payload_too_large`, internal) is an unknown outcome instead of NotSent.
 - P3 left: remote calls share one `cell_id` per peer and `call_id: 0` on the owner (cursor labels only);
   `remote_outdated` text also covers a current host without a desktop engine.
+
+## Review round 2 (`b9ccdb39409`)
+
+A-Gate APPROVE, C-Gate APPROVE (P3 only). Fixed forward at the PR head: subscribe to the fence before the last ticket
+check (a lowering in between is never missed), fixed `run_ended` text and the Plan mode comment in `approved`. Left as
+P3: no direct test of the in-call fence branch, the `ok: false` to unknown mapping or a `targetRef` secret; a driver
+input already inside a blocking RPC can finish after a lowering (reported Unknown, never retried blindly).

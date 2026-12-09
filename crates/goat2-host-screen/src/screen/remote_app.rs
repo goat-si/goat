@@ -410,7 +410,7 @@ const KNOWN_REFUSALS: &[(&str, &str)] = &[
     ),
     (
         "run_ended",
-        "The other machine approves apps only for its own threads; ask its person to run this there.",
+        "The other machine ended this call's run; bind the app again.",
     ),
 ];
 
