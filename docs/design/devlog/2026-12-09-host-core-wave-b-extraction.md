@@ -38,10 +38,10 @@ Baseline `fff2ea78904` (2026-12-09). Observed with `pnpm check:ratchets` and `wc
 ## Verification Proofs
 On the branch tip, Linux:
 
-- `pnpm check:ratchets`: host-core-src-lines 165,246 after rebasing on `origin/goat2` `ab400a6e8d` (the ceiling there was 170,313;
-  this slice removes 4,754 production lines, measured as 170,313 to 165,559 on `fff2ea78904`); rust-file-lines-over-1000 227 (was
-  230); host-core-internal-deps 35 (was 36); crate-layer-violations 0/0; ceilings in `scripts/ratchets.json`
-  lowered to those numbers.
+- `pnpm check:ratchets` on the tip (after merging `origin/goat2` `d04009cf6b`): host-core-src-lines 165,331,
+  rust-file-lines-over-1000 227 (was 230), host-core-internal-deps 35 (was 36), crate-layer-violations 0/0; the
+  ceilings in `scripts/ratchets.json` are locked at those numbers. This slice removes 4,754 production lines (170,313
+  to 165,559 on `fff2ea78904`); the merged count includes 85 lines #4818 added to host-core.
 - `cargo check --workspace --all-targets`: exit 0, no warnings.
 - `cargo clippy -p goat2-host-kit -p goat2-host-projects -p goat2-host-core --all-targets -- -D warnings`: exit 0.
 - `cargo fmt --all --check`: exit 0.
