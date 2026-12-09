@@ -326,6 +326,8 @@ export function createPenPairing(options: PenPairingOptions) {
     machines: {
       async list() { try { return await machines.list(); } catch { throw new Error("could not load Pen machines"); } },
       async load(nodeId: string) { try { return await machines.load(nodeId); } catch { throw new Error("could not load Pen machine"); } },
+      /** Part 8 TS-4: the routes the person added for a machine; its refusal message says why a route was not taken. */
+      setManualDirect: (nodeId: string, routes: readonly string[]) => machines.setManualDirect(nodeId, routes),
     },
     /**
      * Asks each stored machine that still lacks its identity (saved after a lost 200) and was not refused for its

@@ -90,6 +90,7 @@ export function getMobilePenMachines(): Promise<MobilePenMachines> {
       recoverMachineIdentities: pairing.recoverMachineIdentities,
       list: pairing.machines.list,
       load: pairing.machines.load,
+      setManualDirect: pairing.machines.setManualDirect,
     };
   }, (error: unknown) => { mobilePenMachines = undefined; throw error; });
 }

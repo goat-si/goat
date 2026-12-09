@@ -4,7 +4,7 @@ const native = vi.hoisted(() => ({
   openSocket: vi.fn(), cancelOpen: vi.fn(async () => {}), sendText: vi.fn(async () => {}),
   closeSocket: vi.fn(async () => {}), onSocketMessage: vi.fn(), onSocketClose: vi.fn(),
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
-  socketPath: vi.fn(async () => "relay" as const),
+  socketPath: vi.fn(async (): Promise<"direct" | "relay" | ""> => "relay"),
 }));
 vi.mock("@goat/mobile-pen-native", () => native);
 import { penPaths } from "./penPaths";
