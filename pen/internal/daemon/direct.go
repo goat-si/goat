@@ -78,6 +78,8 @@ type directState struct {
 	stopping bool
 	// tailnetStop ends the tailnet watcher while tailnet mode is in force.
 	tailnetStop context.CancelFunc
+	// budget limits the changes the tailnet watcher applies (advertBudget); op guards it.
+	budget advertBudget
 	// tailnet is the settled set of Tailscale addresses the signed addrs record follows (advertisedEndpoints): set when
 	// a mode takes effect and when the tailnet watcher applies a change that stayed for the settle time, never from a
 	// passing interface read, so a check that runs mid-flap (the wake kick, the hourly pass) signs nothing new.
@@ -122,15 +124,44 @@ const (
 	defaultDirectSettle = 15 * time.Second
 )
 
-// The advertisement storm guard (tailnetWatch): every applied change doubles the settle time the next one needs, up to
-// maxDirectSettle, and only a calm spell (the interfaces matched the applied set for directQuiet and at least the hold)
-// starts it afresh. A lineage keeps 144 ordinary records (ADR-0026 shares, kept by hash, not by age), so a flapping
-// interface must not sign without bound: once the hold outgrows the flap period nothing settles any more, and a flap
-// never leaves a calm spell as long as the hold. A change that lasts is still signed within maxDirectSettle.
+// The advertisement budget (advertBudget): a settled change the tailnet watcher applies (listeners and addrs record
+// together) spends one of advertBurst tokens, and one token comes back every advertRefill, whatever the flap period.
+// A lineage keeps 144 ordinary records for good (ADR-0026 shares keep them by hash, not by age, and nothing prunes a
+// superseded addrs record), so interface changes must sign at a bounded rate: at most advertBurst plus one per
+// advertRefill (12 a day). A lasting change waits at most advertRefill for its token. Withdrawing every address when
+// Tailscale disappears costs none, so dead addresses never stay advertised for want of a token; it can only follow an
+// addition that paid, so it at most doubles the rate. Mode changes (direct.set, startup) are the person's and spend
+// none. The budget lives with the daemon, so a mode switch or a restarted watcher does not refill it.
 const (
-	directQuiet     = 10 * time.Minute
-	maxDirectSettle = 24 * time.Hour
+	advertBurst  = 4
+	advertRefill = 2 * time.Hour
 )
+
+// advertBudget is the token bucket above; zero means full and not started. d.direct.op guards it.
+type advertBudget struct {
+	started bool
+	tokens  int
+	at      time.Time
+}
+
+// take spends a token at now when one is left, refilling first.
+func (b *advertBudget) take(now time.Time) bool {
+	if !b.started {
+		b.started, b.tokens, b.at = true, advertBurst, now
+	}
+	if n := int(now.Sub(b.at) / advertRefill); n > 0 {
+		b.tokens = min(advertBurst, b.tokens+n)
+		b.at = b.at.Add(time.Duration(n) * advertRefill)
+	}
+	if b.tokens == advertBurst {
+		b.at = now // a full bucket banks nothing
+	}
+	if b.tokens == 0 {
+		return false
+	}
+	b.tokens--
+	return true
+}
 
 // relayOnly reports an address this node must not listen on: on Windows every address beyond loopback, so Windows
 // Defender Firewall never asks (rule 3). Loopback stays allowed (tests, forwards).
@@ -521,45 +552,11 @@ func (d *Daemon) tailnetBound() []netip.Addr {
 }
 
 // tailnetWatch is the tailnet watcher's debounce: a set of Tailscale addresses that differs from the applied one and
-// since when it has stayed unchanged, and the storm guard: the settle time the next change needs (hold, 0 for the base
-// time) and since when the interfaces have matched the applied set (calmSince, zero while they differ).
+// since when it has stayed unchanged.
 type tailnetWatch struct {
-	pending   []netip.Addr
-	since     time.Time
-	armed     bool
-	hold      time.Duration
-	calmSince time.Time
-}
-
-// disarm forgets the pending set and keeps the storm guard.
-func (w *tailnetWatch) disarm() { w.pending, w.since, w.armed = nil, time.Time{}, false }
-
-// calm records at now that the interfaces match the applied set.
-func (w *tailnetWatch) calm(now time.Time) {
-	w.disarm()
-	if w.calmSince.IsZero() {
-		w.calmSince = now
-	}
-}
-
-// arm starts the settle time of a new pending set at now; a calm spell of directQuiet and at least the hold before it
-// ends the storm guard's hold.
-func (w *tailnetWatch) arm(want []netip.Addr, now time.Time) {
-	if !w.calmSince.IsZero() && now.Sub(w.calmSince) >= max(directQuiet, w.hold) {
-		w.hold = 0
-	}
-	w.calmSince = time.Time{}
-	w.pending, w.since, w.armed = want, now, true
-}
-
-// settle is the time the pending set must stay unchanged: the base time, or the storm guard's longer hold.
-func (w *tailnetWatch) settle(base time.Duration) time.Duration { return max(base, w.hold) }
-
-// applied records a change applied at now after it settled for waited: the next one waits twice as long (up to
-// maxDirectSettle) unless a calm spell comes first, and the interfaces match the applied set from now.
-func (w *tailnetWatch) applied(now time.Time, waited, base time.Duration) {
-	w.hold = min(2*max(waited, base), max(maxDirectSettle, base))
-	w.calmSince = now
+	pending []netip.Addr
+	since   time.Time
+	armed   bool
 }
 
 // startTailnetWatchLocked runs the tailnet watcher while tailnet or lan mode is in force; d.direct.op is held.
@@ -589,10 +586,10 @@ func (d *Daemon) stopTailnetWatchLocked() {
 }
 
 // tailnetStep is one pass of the tailnet watcher: when this machine's Tailscale addresses differ from the applied ones
-// (tailnet mode: the listeners'; lan mode: the settled set its wildcard listener advertises) and have stayed the same
-// for the settle time (Options.DirectSettle, longer during a storm: tailnetWatch.applied), tailnet mode's listeners
-// follow them, the settled set takes them and the addrs record is signed again. An interface that flaps back within
-// the settle time changes nothing, so flaps never re-sign the record.
+// (tailnet mode: the listeners'; lan mode: the settled set its wildcard listener advertises), have stayed the same for
+// the settle time (Options.DirectSettle) and the advertisement budget has a token (advertBudget), tailnet mode's
+// listeners follow them, the settled set takes them and the addrs record is signed again. An interface that flaps back
+// within the settle time changes nothing; a settled change without a token stays pending until one comes back.
 func (d *Daemon) tailnetStep(ctx context.Context, w *tailnetWatch) {
 	mode := d.DirectMode()
 	if mode != DirectModeTailnet && mode != DirectModeLAN {
@@ -607,28 +604,27 @@ func (d *Daemon) tailnetStep(ctx context.Context, w *tailnetWatch) {
 		have = d.settledTailnet()
 	}
 	if slices.Equal(want, have) {
-		w.calm(d.now())
+		*w = tailnetWatch{}
 		return
 	}
 	now := d.now()
 	if !w.armed || !slices.Equal(want, w.pending) {
-		w.arm(want, now)
+		*w = tailnetWatch{pending: want, since: now, armed: true}
 		return
 	}
-	base := d.opt.DirectSettle
-	if base <= 0 {
-		base = defaultDirectSettle
+	settle := d.opt.DirectSettle
+	if settle <= 0 {
+		settle = defaultDirectSettle
 	}
-	settle := w.settle(base)
 	// Withdraw dead Tailscale addresses quickly when the interface disappears (Tailscale disconnected), while keeping
-	// the full settle window for additions and flaps; during a storm the withdrawal waits like any other change.
-	if len(want) == 0 && len(have) > 0 && w.hold == 0 && settle > 2*time.Second {
+	// the full settle window for additions and flaps.
+	withdrawAll := len(want) == 0 && len(have) > 0
+	if withdrawAll && settle > 2*time.Second {
 		settle = 2 * time.Second
 	}
 	if now.Sub(w.since) < settle {
 		return
 	}
-	w.disarm()
 	d.direct.op.Lock()
 	d.direct.mu.Lock()
 	runCtx, stopping, inForce := d.direct.runCtx, d.direct.stopping, d.direct.mode
@@ -637,6 +633,12 @@ func (d *Daemon) tailnetStep(ctx context.Context, w *tailnetWatch) {
 		d.direct.op.Unlock()
 		return
 	}
+	if !withdrawAll && !d.direct.budget.take(now) {
+		// Settled, but this hour's changes are spent: stays pending, applied once a token comes back.
+		d.direct.op.Unlock()
+		return
+	}
+	*w = tailnetWatch{}
 	changed := false
 	if mode == DirectModeLAN {
 		if len(d.backendListeners()) > 0 {
@@ -650,7 +652,6 @@ func (d *Daemon) tailnetStep(ctx context.Context, w *tailnetWatch) {
 		}
 	}
 	if changed {
-		w.applied(now, settle, base)
 		d.kickAddrsLocked(runCtx)
 	}
 	d.direct.op.Unlock()

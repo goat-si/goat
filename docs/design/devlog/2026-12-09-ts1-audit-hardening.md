@@ -33,11 +33,11 @@ lan-mode flap signed twice, no backoff, three foreign fd7a addresses bound).
   reconciles and when the watcher applies a settled change. `closeDirectLocked` clears it, and `advertisedEndpoints`
   reads it (still filtered by what a listener serves).
 - The tailnet watcher also runs in lan mode and compares against the settled set there.
-- Storm guard (`tailnetWatch`): each applied change doubles the settle time the next one needs, up to 24 hours. Only a
-  calm spell resets it: the interfaces must match the applied set for 10 minutes and at least the current hold. The
-  share keeps records by hash, not by age, so the bound has to cover a whole storm. Once the hold outgrows the flap
-  period nothing settles any more, so a day of 3-minute flaps applies at most 8 changes (it was 267 with a 5-minute
-  cap). The fast 2 s withdrawal applies only outside a storm.
+- Advertisement budget (`advertBudget`, kept on the daemon so mode switches and watcher restarts do not refill it):
+  each change the tailnet watcher applies spends one of 4 tokens, and one comes back every 2 hours. The share keeps
+  records by hash, not by age, and nothing prunes a superseded `addrs` record, so the guard must bound the *rate* for
+  every flap period: at most 4 + 12 changes a day. A lasting change waits at most 2 hours. Withdrawing every
+  address when Tailscale disappears is free, so dead addresses are not left advertised.
 - The watcher hands the set that settled to the reconcile (`reconcileTailnetLocked(ctx, want)`, also on the Windows
   serve path), so a second interface read taken at apply time is never applied unsettled.
 - `tailscaleAddr` requires a Tailscale interface for IPv6 too.
@@ -51,6 +51,14 @@ lan-mode flap signed twice, no backoff, three foreign fd7a addresses bound).
 - Round 1 (codex `gpt-6.1-terra` xhigh): REQUEST_CHANGES. P1: the 5-minute cap still let a sustained flap pass the 144
   places of a lineage share in about 12 hours. P2: the watcher settled one interface read and applied another. Both
   fixed red first (`TestTailnetSustainedFlapSignsABoundedNumberOfRecords`, `TestTailnetStepAppliesTheSettledSnapshot`).
+- Round 2 (same reviewer, continued): REQUEST_CHANGES. P1: the calm-spell reset still let an 11-minute flap apply about
+  130 changes a day. P1: a 24 h hold could keep a lasting change and a Tailscale shutdown from applying for a day. P2:
+  the Windows serve recheck read the interfaces live. Fixed with the budget above (red first: 130 changes a day for
+  11-minute flaps and a held withdrawal on the round-1 code, at most 16 now with an immediate withdrawal) and by
+  reconciling the settled set on a serve recheck. There was no third round (AGENTS.md allows at most two).
+- Residual, owner decision needed: the budget bounds the rate, not the lifetime total. A lineage's 144 ordinary
+  places are spent for good, so only mesh-level compaction (keep the newest `addrs` record per signer, as shares
+  already do for `owner`) would bound it. That is an ADR-0026 consensus change outside this lane.
 
 ## Verification (fresh, Linux)
 

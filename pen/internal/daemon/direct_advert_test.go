@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"strings"
 	"sync"
@@ -116,11 +117,10 @@ func TestLANTailscaleAddressesInTheRecordAreDebounced(t *testing.T) {
 	}
 }
 
-// A run of lasting changes in a short time is a storm: each one doubles the settle time (up to maxDirectSettle), so a
-// flapping interface cannot push the lineage's name and host-key records out with addrs records. A calm spell (the
-// interfaces matched the applied set for at least directQuiet and the hold) starts the settle time afresh.
-func TestTailnetAdvertisementStormBacksOff(t *testing.T) {
-	ctx, a, ifaces, clk := advertFounder(t, DirectModeTailnet, tsIfaces("100.101.1.1"))
+// Interface changes spend the advertisement budget: advertBurst settled changes apply at the base settle time, the
+// next one waits for a token to come back (advertRefill), and a mode switch does not refill it.
+func TestTailnetAdvertisementBudget(t *testing.T) {
+	ctx, a, ifaces, clk := advertFounder(t, DirectModeTailnet, tsIfaces("100.101.1.0"))
 	var w tailnetWatch
 	change := func(v4 string, wait time.Duration) {
 		t.Helper()
@@ -137,47 +137,76 @@ func TestTailnetAdvertisementStormBacksOff(t *testing.T) {
 			t.Fatalf("%s not signed after %v: %q", v4, wait, got)
 		}
 	}
-	change("100.101.1.2", 10*time.Second) // the base settle time
-	change("100.101.1.3", 20*time.Second) // a second change soon after: twice
-	change("100.101.1.4", 40*time.Second) // and again
-	// Calm: the interfaces keep matching the applied set for directQuiet (longer than the 80 s hold).
-	settleAndCheck(ctx, a, &w)
-	clk.advance(directQuiet)
-	settleAndCheck(ctx, a, &w)
-	change("100.101.1.5", 10*time.Second) // after a quiet spell: the base again
+	for i := 1; i <= advertBurst; i++ {
+		change(fmt.Sprintf("100.101.1.%d", i), 10*time.Second) // the base settle time (tailnetFounder)
+	}
+	// Spent: the next change settles, then waits for the refill, counted from the bucket's first spend (that many
+	// settle times before this change appeared).
+	change("100.101.2.1", advertRefill-time.Duration(advertBurst-1)*10*time.Second)
+	// A mode switch and back does not refill the budget.
+	directSetMode(t, ctx, a, DirectModeOff)
+	directSetMode(t, ctx, a, DirectModeTailnet)
+	a.d.checkAddrs(ctx)
+	change("100.101.2.2", advertRefill)
 }
 
-// A sustained flap (the Tailscale address alternates every 3 minutes for a day) signs only a handful of records: the
-// hold soon outgrows the flap period, and with no calm spell as long as the hold it never starts afresh. Before, the
-// 5-minute cap and a reset after 10 minutes without an applied change signed records all day, past the 144 places of
-// the lineage's share (ADR-0026).
+// A sustained flap of any period signs at a bounded rate: over a day, at most advertBurst plus one change per
+// advertRefill. Before, a 3-minute flap applied 267 changes a day, and with a reset after calm spells an 11-minute
+// flap still applied about 130: past the 144 places of the lineage's share (ADR-0026) within days.
 func TestTailnetSustainedFlapSignsABoundedNumberOfRecords(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	rs := relaytest.New()
-	defer rs.Close()
-	var ifaces atomic.Pointer[[]IfaceAddr]
-	ifaces.Store(tsIfaces("100.101.1.1"))
-	clk := &clock{}
-	clk.ms.Store(time.Now().UnixMilli())
-	a, fl, _ := tailnetFounder(t, ctx, rs, &ifaces, clk)
-	directSetMode(t, ctx, a, DirectModeTailnet)
-	fl.taken()
-	var w tailnetWatch
-	const tick, half = 5 * time.Second, 3 * time.Minute
-	applied := 0
-	for elapsed := time.Duration(0); elapsed < 24*time.Hour; elapsed += tick {
-		if (elapsed/half)%2 == 0 {
+	for _, half := range []time.Duration{3 * time.Minute, 11 * time.Minute, 2*time.Hour + time.Minute} {
+		t.Run(half.String(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			rs := relaytest.New()
+			defer rs.Close()
+			var ifaces atomic.Pointer[[]IfaceAddr]
 			ifaces.Store(tsIfaces("100.101.1.1"))
-		} else {
-			ifaces.Store(tsIfaces("100.101.1.2"))
-		}
-		a.d.tailnetStep(ctx, &w)
-		applied += len(fl.taken())
-		clk.advance(tick)
+			clk := &clock{}
+			clk.ms.Store(time.Now().UnixMilli())
+			a, fl, _ := tailnetFounder(t, ctx, rs, &ifaces, clk)
+			directSetMode(t, ctx, a, DirectModeTailnet)
+			fl.taken()
+			var w tailnetWatch
+			const tick = 5 * time.Second
+			applied := 0
+			for elapsed := time.Duration(0); elapsed < 24*time.Hour; elapsed += tick {
+				if (elapsed/half)%2 == 0 {
+					ifaces.Store(tsIfaces("100.101.1.1"))
+				} else {
+					ifaces.Store(tsIfaces("100.101.1.2"))
+				}
+				a.d.tailnetStep(ctx, &w)
+				applied += len(fl.taken())
+				clk.advance(tick)
+			}
+			if limit := advertBurst + int(24*time.Hour/advertRefill); applied > limit {
+				t.Fatalf("a day of flapping every %v applied %d changes, want at most %d", half, applied, limit)
+			}
+		})
 	}
-	if applied > 8 {
-		t.Fatalf("a day of flapping every %v applied %d changes, want at most 8", half, applied)
+}
+
+// Tailscale disappearing withdraws the addresses within seconds even with the budget spent, so dead addresses are
+// never left advertised for want of a token.
+func TestTailnetWithdrawalNeedsNoToken(t *testing.T) {
+	ctx, a, ifaces, clk := advertFounder(t, DirectModeTailnet, tsIfaces("100.101.1.0"))
+	var w tailnetWatch
+	for i := 1; i <= advertBurst; i++ {
+		ifaces.Store(tsIfaces(fmt.Sprintf("100.101.1.%d", i)))
+		settleAndCheck(ctx, a, &w)
+		clk.advance(11 * time.Second)
+		settleAndCheck(ctx, a, &w)
+	}
+	if got, _ := publishedAddrs(a); got != fmt.Sprintf("100.101.1.%d:47021", advertBurst) {
+		t.Fatalf("published %q after spending the budget", got)
+	}
+	ifaces.Store(tsIfaces())
+	settleAndCheck(ctx, a, &w)
+	clk.advance(5 * time.Second)
+	settleAndCheck(ctx, a, &w)
+	if got, _ := publishedAddrs(a); got != "" || len(a.d.backendListeners()) != 0 {
+		t.Fatalf("Tailscale gone with the budget spent: published %q, listeners %v; want both empty", got, a.d.backendListeners())
 	}
 }
 

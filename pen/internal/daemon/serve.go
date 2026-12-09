@@ -492,7 +492,8 @@ func (d *Daemon) recheckServeLocked(ctx context.Context) bool {
 	d.direct.serve, d.direct.front = nil, nil
 	d.direct.mu.Unlock()
 	port, _ := d.directPort()
-	d.reconcileServedLocked(ctx, port, tailnetBindIPs(d.interfaceAddrs()))
+	// The route changed, not the interfaces: the settled Tailscale set stays (the watcher follows interface changes).
+	d.reconcileServedLocked(ctx, port, d.settledTailnet())
 	return true
 }
 
