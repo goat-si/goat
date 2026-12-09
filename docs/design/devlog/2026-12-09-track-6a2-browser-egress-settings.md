@@ -1,6 +1,6 @@
 # Track 6A-2: blocked browser hosts and agent browser access, end to end
 
-Date: 2026-12-09. Lane: goat2_track-6a2-browser-egress-settings. Base: origin/goat2 96ca4710a1.
+Date: 2026-12-09. Lane: goat2_track-6a2-browser-egress-settings. Base: origin/goat2 5444802c05 (started on 96ca4710a1).
 
 ## Audit (before build)
 
@@ -61,3 +61,36 @@ design below.
 - Agent tabs a desktop opened under an earlier relay connection are not enumerated for closing after a reconnect; the
   egress guard still refuses every request they make under the installed policy.
 - GOAT 1 per-project browser overrides (projectAgentBrowserAccessOverrides) stay host-wide only.
+
+## Gates
+
+- A-Gate (xai/grok-4.7 xhigh): FAIL on plan v1, design above built in response.
+- C-Gate round 1 (xai/grok-4.7 xhigh) on the first commit: REQUEST_CHANGES, one P1 (an incapable desktop that attaches
+  after the policy turned restrictive was not torn down). Fixed: the relay signals every attach and the policy watcher
+  closes that desktop's known agent tabs; thread keys map back through the relay environment. Round 2: APPROVE, no P0/P1.
+
+## Verification (head rebased on origin/goat2 5444802c05)
+
+- Red first: with the hooks disabled, the new tests fail: browser-helper 6/6 (egressPolicy.ts and main.ts stashed),
+  desktop 4 new security tests plus 2 attach tests (egressGuard.ts and ScreenRelay.ts stashed), Rust 4/4 (dispatcher
+  refusal and relay push/capability gate disabled) and the reconnect teardown test (attach arm disabled).
+- cargo check --workspace --all-targets clean; cargo fmt --check clean; cargo clippy --no-deps -D warnings (all targets)
+  clean on goat2-contracts, goat2-host-screen, goat2-host-kit, goat2-host-ports, goat2-host-ws, goat2-host-cli,
+  goat2-host-core.
+- cargo test: goat2-host-cli, goat2-host-screen, goat2-host-ports, goat2-host-kit, goat2-host-ws, goat2-host-core all
+  pass; goat2-host integration tests control_cli, mcp_control_extended, remote_settings, remote_settings_mcp,
+  worktree_restore pass; goat2-contracts passes except two roundtrip tests that are red on origin/goat2 itself (client
+  frames machine_invite_create / machine_join_invite from #4871 and five MCP OAuth roots from #4841 have no fixtures).
+- Desktop node --test: 1329 tests, 0 failed. Browser-helper vitest 153/153. Web vitest src/settings 564/564 (new
+  AgentBrowserCard tests 4/4). client-runtime src/goat2 105/105. Mobile src/features/settings 458/458.
+- tsc --noEmit clean: apps/web, apps/desktop, apps/browser-helper, apps/mobile, packages/v1/client-runtime,
+  packages/contracts-rs, packages/goat2-client.
+- pnpm check:i18n (9 languages, 0 problems), pnpm check:ratchets exit 0 (host-core-src-lines net 0 for this change;
+  file-lines-over-1000 0), python3 scripts/v1-lift.py --check (0 problems), node scripts/check-discipline.ts
+  origin/goat2 HEAD (0 findings).
+- Playwright (fake host) Light and Dark screenshots of Settings > Computer use > Agent browser, with a refused URL entry
+  and two normalized hosts added through the editor: apps/web/e2e/agent-browser-settings.spec.ts.
+
+NOT RUN: macOS and Windows runs; cargo test --workspace; a live end-to-end run with the packaged desktop app and a real
+helper browser (the guards are covered by unit and protocol tests); GOAT Dev iPhone simulator (no apps/mobile
+production code changed).
