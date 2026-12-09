@@ -145,8 +145,43 @@ Kept listed, with the reason found (the compiled output caches the read on fewer
 Ratchets: react-compiler-bailouts max 87 -> 45 (only this max changes); react-effect-hooks stays 194/194 (the one new
 insertion effect carries a justification comment, which the effect ratchet does not count).
 
+## Verification Proofs
+
+On branch goat2_perf_react_compiler_bailouts_batch2 (base 24ce2b1db0), run 2026-12-09 on the final tree:
+
+- node scripts/react-compiler-bailouts.ts: 45 bailout(s) (baseline 87).
+- pnpm --filter @goat2/web typecheck: exit 0.
+- pnpm check:ratchets: exit 0; react-compiler-bailouts 45/45, react-compiler-unlisted-bailouts 0/0,
+  react-effect-hooks 194/194, casts-to-any 0/0, manual-memo-hooks 141/144 (this diff adds and removes one useMemo
+  line in ProviderUpdatesAction, net 0).
+- python3 scripts/v1-lift.py --check: 0 problems. node scripts/check-discipline.ts origin/goat2 HEAD: 0 findings.
+- vitest --project unit on src/v1/seam src/host src/inbox src/pulls src/settings src/usage src/desktop src/lib:
+  594 files, 4000 tests, 1 failure (useComposerPullRequestSource.test.ts), which led to reverting useComposerTriggers;
+  after the revert src/v1/seam/goat2/composer: 36 files, 246 tests passed. src/ui-state: 12 files, 73 tests passed.
+- The same folders with the compiler on (scratch config): 594 files, 3995 passed, 5 failed in 4 files
+  (ComputerUseSettingsPage x2, ComposerSnapShot, BrowserPermissionDock, draftPickerSort); the same 5 fail on base
+  24ce2b1db0 with the compiler on, so they predate this change.
+- New vitest project unit-compiled (apps/web/vitest.config.ts, run by pnpm --filter @goat2/web test): 39 files,
+  372 tests passed. One earlier run timed out at 5 s in timelineEmbeds.test.tsx under load; the same test also timed
+  out once in the plain unit project and passed 3/3 alone on base and branch.
+- vitest --project browser src/v1/seam (compiler on): 140 files, 743 tests passed. New browser tests
+  (hostHooksCompiled, PublishRepositoryDialog, ExpandedImageDialog focus return, compiledChatCards) pass on the branch
+  and on the base sources of the files they cover.
+
+NOT RUN: Playwright e2e (apps/web/e2e), browser-perf project, full workspace cargo, mobile.
+
+## Review
+
+C-gate review round 1 (codex gpt-6.1-terra xhigh): FAIL, one P1 (compiled-path coverage depended on an untracked config;
+HandoffCard and ThreadAutomationsPanel handlers had no browser test). Fixed: the unit-compiled project runs with every
+pnpm --filter @goat2/web test, and compiledChatCards.browser.test.tsx covers take over, the automation actions and
+artifact chips. P2s, fixed forward or accepted: useMachineOpenState and useLiveHostThread rely on the compiler to keep
+subscribe stable (the app always builds with the compiler; useCallback would add manual memo hooks);
+useHtmlRenderTheme's and usePrPeople's compiled code caches a module lookup on its inputs (the theme inputs are global
+settings; peopleStore(port) returns a view over the same per-port store).
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_perf_react_compiler_bailouts_batch2` | perf react-compiler lane | apps/web/src seam files + ratchet | in progress (2026-12-09) |
+| `goat2_perf_react_compiler_bailouts_batch2` | perf react-compiler lane | apps/web/src seam files + ratchet | pushed for PR (2026-12-09) |
