@@ -112,7 +112,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.emit({ type: "inbox", subId: frame.subId, items: [] });
         return;
       case "subscribe_attention":
-        this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "this feed is not available yet" });
+        this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "the demo host writes no bot attention events" });
         return;
       case "subscribe_settings":
         this.settingsSubs.add(frame.subId);
