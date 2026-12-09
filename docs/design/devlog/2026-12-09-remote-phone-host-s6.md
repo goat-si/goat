@@ -120,3 +120,48 @@ immediately before the engine (no await between) -> engine.
 GOAT 1 (reviewer): `device.*` are `hostRoutable: false` (`packages/v1/contracts/src/agentSurface/entries/device.ts:15`);
 v1 also boots/attaches and closes a simulator per thread (`device.ts:48-90`). This slice drives an already booted
 simulator or emulator on the peer; remote `device.open` / `device.close` stay follow-up work.
+
+## Ratchet move (after merging origin/goat2 a8e09c5ee5 / e7c0fe4940)
+
+Upstream #4826 lowered `host-core-src-lines` to its new count (165331), leaving no room for this slice's host-core code.
+The owner handler went to `goat2-host-ports/src/remote_phone.rs` (`DeviceRemotePhoneOwner`, `answer_peer_phone_call`)
+and host-core's existing `core/phone_policy.rs` (+ its 5 tests, same count before and after) moved unchanged to
+`goat2-host-ports/src/phone_policy.rs` (ports already aliases `crate::device` / `crate::screen`); host-core keeps
+`core::phone_policy` as a re-export. Host-core keeps only the Pen 2 transport, the route arm and the `host_open` wiring:
+`host-core-src-lines` 165209 / 165331.
+
+## Verification (Linux x86_64 lane machine, branch head after the merge of origin/goat2 e7c0fe4940)
+
+- Red first: with the owner checks switched off (`class_refusal` and `admit` bypassed, `PhoneCall` back to
+  `RemoteDispatch`, handler role check bypassed) the two-host tests `view_allows_reads_only_and_off_refuses_the_phone`,
+  `a_physical_phone_fails_closed_until_its_owner_allows_it`, `workers_voters_and_phones_cannot_drive_remote_phones`
+  failed; with `PhoneFillSecret` mapped onto `Type`, `fill_secret_and_wait_auth_never_reach_another_machine` failed
+  (the args allowlist still refused it unsent: `remote_phone_unknown_arg`). All pass with the code as committed.
+- `cargo test -p goat2-contracts --lib remote_phone` 5 passed; `--doc remote_phone` 3 passed (2 `compile_fail`: no
+  fill-secret method, no secret field; 1 positive control).
+- `cargo test -p goat2-host-screen -p goat2-host-device --features goat2-host-device/test-support`: 637 passed, 0 failed
+  (`phone_port::remote` 14, including a real screen cell through the guest prelude).
+- `cargo test -p goat2-contracts -p goat2-host-screen -p goat2-host-ws -p goat2-host-peer -p goat2-host-mcp-catalog
+  -p goat2-host-skills -p goat2-screen-cell`: every binary ok, 0 failed.
+- `cargo test -p goat2-host-ports`: 153 passed (moved `phone_policy` 5); `cargo test -p goat2-host-core --lib`: 1439 passed,
+  0 failed, 3 ignored.
+- `cargo test -p goat2-host --test remote_phone` 8, `remote_devices` 15, `remote_settings` 14, `seam_contracts` 4,
+  `phone_live_view` 3, `phone_ws` 22, and (before the move) `remote_computer_use` 4, `remote_memory` 6, `remote_bots` 6,
+  `remote_fleet_routing` 6, `remote_skills_mcp` 5, `remote_secrets` 5, `remote_source_control` 4: all pass (the shared
+  harness now forwards `live_access`).
+- `cargo check --workspace --all-targets --locked`: exit 0. `cargo clippy --workspace --all-targets --locked -- -D warnings`:
+  clean (re-run on goat2-host-screen, -core, -ports, goat2-host after the last changes: clean). `cargo fmt --check`: clean.
+- `pnpm check:ratchets`: no FAIL (`host-core-src-lines` 165209 / 165331, `rust-file-lines-over-1000` 227 / 227).
+  `node scripts/check-discipline.ts <merge-base> HEAD`: 0 findings. `python3 scripts/v1-lift.py --check`: 0 problems.
+
+NOT RUN: a live two-machine Pen 2 run with a real iOS Simulator or Android emulator (this machine has neither; the
+two-host tests use the in-memory Pen link, the real `/mesh/rpc` stack and a fake phone engine); macOS and Windows runs;
+full CI (`scripts/ci-full.sh`); `pnpm -r typecheck` (no TypeScript changed; `prelude.js` is covered by the cell test).
+
+## Follow-ups (not in this slice)
+
+- A Settings toggle (S7 UI) and `/api/device/state` visibility for `remoteAgentPhysicalDevices`; today the owner sets it
+  with `POST /api/device/configure {"remoteAgentPhysicalDevices": true}` on that machine.
+- Remote `device.open` / `device.close` (boot or attach a simulator on the peer, GOAT 1 `device.ts:48-90`).
+- Revoking a remote caller's held lease at the moment `devices` is lowered (each later input is refused instead).
+- Threads launched on the owner with `LaunchThread` drive its phones as local threads, outside `remoteLiveAccess` (pre-existing).
