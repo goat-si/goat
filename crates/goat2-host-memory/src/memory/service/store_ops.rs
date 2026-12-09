@@ -334,7 +334,7 @@ impl MemoryService {
         let forgotten_memory_id = req.memory_id.clone();
         let forgotten_sentence = req.sentence.clone();
         let watcher = self.watcher_handle();
-        let (res, local_seq) = self
+        let (res, local_seq, wal_purge) = self
             .run_blocking(move |s| {
                 let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
                 let res = if restrict_bots {
@@ -350,7 +350,7 @@ impl MemoryService {
                     guard.record_batch(&res.updated_files, &res.removed_files);
                 }
                 let seq = s.version_vector()?.get(s.device_id());
-                Ok((res, seq))
+                Ok((res, seq, s.pending_wal_purge()))
             })
             .await?;
         if !res.noop || forgotten_memory_id.is_some() || forgotten_sentence.is_some() {
@@ -373,6 +373,11 @@ impl MemoryService {
         }
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        // Everything above ran; the caller still learns that old page images may sit in a
+        // write-ahead log until maintenance retries the purge.
+        if let Some(err) = wal_purge {
+            return Err(err);
+        }
         Ok(res)
     }
 
@@ -426,6 +431,17 @@ impl MemoryService {
         let now = now_unix_ms();
         let res = self.run_blocking(move |s| s.gc_and_compact(now)).await?;
         self.mark_status_dirty();
+        Ok(res)
+    }
+
+    /// Periodic maintenance: compacts only when the store changed since the last compaction (or
+    /// its idle sweep is due), so an idle store does no file reads and sends no status update.
+    pub async fn compact_if_needed(&self) -> Result<Option<MemoryCompactResult>, MemoryError> {
+        let now = now_unix_ms();
+        let res = self.run_blocking(move |s| s.compact_if_needed(now)).await?;
+        if res.is_some() {
+            self.mark_status_dirty();
+        }
         Ok(res)
     }
 

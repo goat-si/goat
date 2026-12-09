@@ -733,6 +733,13 @@ impl MemoryStore {
             }
         }
 
+        // 7. Old page images in the SQLite write-ahead logs still hold the forgotten text after
+        // the rows are deleted; fold them into the main files (whose freed pages
+        // secure_delete zeroes) and truncate the logs. If a reader blocks that, the forget still
+        // completes (local and synced forgets alike); the failure stays in pending_wal_purge for
+        // the caller to report and maintenance retries the purge.
+        let _purged_or_pending = self.purge_wals();
+
         let noop = file_outcome.removed_files.is_empty()
             && file_outcome.updated_files.is_empty()
             && file_outcome.scrubbed_history_entries == 0

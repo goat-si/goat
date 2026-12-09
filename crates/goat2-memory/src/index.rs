@@ -47,6 +47,8 @@ pub struct MemoryIndex {
     state: MemoryIndexState,
     last_error: Option<String>,
     writes_since_maintenance: u64,
+    /// Every upsert, removal and rebuild since open (compaction idle check).
+    total_writes: u64,
 }
 
 impl MemoryIndex {
@@ -68,9 +70,10 @@ impl MemoryIndex {
                     state: MemoryIndexState::Stale,
                     last_error: Some("index file missing; rebuild required".to_owned()),
                     writes_since_maintenance: 0,
+                    total_writes: 0,
                 });
             }
-            let conn = open_and_init(&db_path)?;
+            let conn = open_and_init(root, &db_path)?;
             set_meta(&conn, "state", "ready")?;
             return Ok(Self {
                 root: root.to_path_buf(),
@@ -79,10 +82,11 @@ impl MemoryIndex {
                 state: MemoryIndexState::Ready,
                 last_error: None,
                 writes_since_maintenance: 0,
+                total_writes: 0,
             });
         }
 
-        match open_and_init(&db_path) {
+        match open_and_init(root, &db_path) {
             Ok(conn) => {
                 let state = match get_meta(&conn, "state")?.as_deref() {
                     Some("building") => MemoryIndexState::Building,
@@ -98,6 +102,7 @@ impl MemoryIndex {
                     state,
                     last_error,
                     writes_since_maintenance: 0,
+                    total_writes: 0,
                 })
             }
             Err(err) => Ok(Self {
@@ -107,6 +112,7 @@ impl MemoryIndex {
                 state: MemoryIndexState::Error,
                 last_error: Some(err.to_string()),
                 writes_since_maintenance: 0,
+                total_writes: 0,
             }),
         }
     }
@@ -232,7 +238,46 @@ impl MemoryIndex {
         }
     }
 
+    /// Truncates the write-ahead log after a forget; see [truncate_wal_checked]. An index file
+    /// that exists but could not be opened may still hold the forgotten text and no delete can
+    /// reach it, so it is removed (the index is rebuildable; search falls back to the exact scan
+    /// until the rebuild).
+    pub fn purge_wal(&mut self) -> Result<(), MemoryError> {
+        if let Some(conn) = &self.conn {
+            return truncate_wal_checked(conn, INDEX_DB_FILE);
+        }
+        let dir = self.db_path.parent().map(Path::to_path_buf);
+        let mut removed = false;
+        if let Some(dir) = dir {
+            for suffix in ["", "-wal", "-shm"] {
+                let p = dir.join(format!("{INDEX_DB_FILE}{suffix}"));
+                match fs::remove_file(&p) {
+                    Ok(()) => removed = true,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(MemoryError::WalPurgeIncomplete {
+                            db: INDEX_DB_FILE.to_owned(),
+                            reason: format!("unopenable index could not be removed: {err}"),
+                        });
+                    }
+                }
+            }
+        }
+        if removed {
+            self.state = MemoryIndexState::Stale;
+            self.last_error = Some("index removed after a forget; rebuild required".to_owned());
+            self.total_writes = self.total_writes.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Number of writes since open.
+    pub fn total_writes(&self) -> u64 {
+        self.total_writes
+    }
+
     fn record_write(&mut self) {
+        self.total_writes = self.total_writes.wrapping_add(1);
         self.writes_since_maintenance = self.writes_since_maintenance.saturating_add(1);
         if self.writes_since_maintenance >= INDEX_MAINTENANCE_WRITE_INTERVAL {
             self.maintain(false);
@@ -256,7 +301,7 @@ impl MemoryIndex {
             let _ = fs::remove_file(&p);
         }
 
-        let mut conn = open_and_init(&self.db_path)?;
+        let mut conn = open_and_init(&self.root, &self.db_path)?;
         {
             let tx = conn.transaction()?;
             tx.execute("DELETE FROM docs", [])?;
@@ -292,6 +337,7 @@ impl MemoryIndex {
         self.state = MemoryIndexState::Ready;
         self.last_error = None;
         self.writes_since_maintenance = 0;
+        self.total_writes = self.total_writes.wrapping_add(1);
         self.maintain(true);
         Ok((docs.len() as u32, start.elapsed().as_millis() as u64))
     }
@@ -381,7 +427,7 @@ fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
     }
 }
 
-fn open_and_init(db_path: &Path) -> Result<Connection, MemoryError> {
+fn open_and_init(root: &Path, db_path: &Path) -> Result<Connection, MemoryError> {
     let conn = Connection::open(db_path)?;
     conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
     // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
@@ -413,7 +459,48 @@ fn open_and_init(db_path: &Path) -> Result<Connection, MemoryError> {
             tokenize='trigram'
          );",
     )?;
+    // Plain FTS5 deletes only append delete markers and keep the old trigram segments (enough
+    // to rebuild the text) until a merge; secure-delete removes the entries in place so a
+    // forgotten document leaves no terms behind. An index written before it still holds such
+    // segments, so the first open with it rebuilds the index from its own content in the same
+    // transaction (the secure_delete pragma zeroes the freed pages). The old pages stay in the
+    // write-ahead log until a checked truncate, so the durable purge marker is written first and
+    // the store clears it only once that truncate succeeds (also after a crash or a busy reader).
+    let secure_delete: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM docs_fts_config WHERE k = 'secure-delete' AND v = 1)",
+        [],
+        |r| r.get(0),
+    )?;
+    if !secure_delete {
+        crate::compaction::write_wal_purge_marker(root)?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO docs_fts (docs_fts, rank) VALUES ('secure-delete', 1)",
+            [],
+        )?;
+        tx.execute("INSERT INTO docs_fts (docs_fts) VALUES ('rebuild')", [])?;
+        tx.commit()?;
+    }
     Ok(conn)
+}
+
+/// Folds the write-ahead log into the main file and truncates it, or says why it could not: a
+/// reader still using the log (busy) or an I/O error. Used where old page images must not stay
+/// on disk (forget).
+pub(crate) fn truncate_wal_checked(conn: &Connection, db: &str) -> Result<(), MemoryError> {
+    let busy: i64 = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| r.get(0))
+        .map_err(|err| MemoryError::WalPurgeIncomplete {
+            db: db.to_owned(),
+            reason: err.to_string(),
+        })?;
+    if busy != 0 {
+        return Err(MemoryError::WalPurgeIncomplete {
+            db: db.to_owned(),
+            reason: "a reader still uses the log".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>, MemoryError> {
