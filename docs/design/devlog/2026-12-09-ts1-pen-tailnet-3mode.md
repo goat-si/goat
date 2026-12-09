@@ -36,3 +36,11 @@ did not compile before the change (`undefined: DirectModeOff`, `undefined: Forge
 - `go test -race -count=3 ./internal/daemon -run 'Tailnet|DirectMode|DirectSet'`: ok.
 - `cargo check --workspace --all-targets --locked`: ok. `cargo test --locked -p goat2-contracts -p goat2-mesh -p goat2-host-kit -p goat2-host-ports`: ok.
 - Contracts regenerated with `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`.
+
+## Review and delivery
+
+- Review r1 (codex `xai/grok-4.7`, read-only): no P0/P1. P2 fixed in `7fb0abc45b` (status and snapshots read the
+  listener and its mode under one lock). Open P3s: a Tailscale `utun` with a non-default MTU is skipped (fails closed);
+  `direct` names only the first listener.
+- PR #4702 against `goat2` (label `ui-screenshot-waived`), not merged.
+- NOT RUN: a live check on a machine running Tailscale, full `cargo test --workspace`, Windows.
