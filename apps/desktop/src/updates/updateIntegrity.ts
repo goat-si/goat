@@ -452,13 +452,31 @@ export function resolveContainedPath(cacheDir: string, fileName: string): string
   return full;
 }
 
-export function assertManifestNotExpired(expiresAt: unknown, nowMs = Date.now()): void {
-  if (expiresAt === undefined) return;
+/**
+ * The longest a signed feed may stay valid: the release signs feeds for 365 days
+ * (scripts/release/release-types.ts DESKTOP_FEED_LIFETIME_DAYS), so a later expiry is not one the release wrote.
+ */
+export const MAX_MANIFEST_LIFETIME_MS = 400 * 24 * 60 * 60 * 1000;
+
+/**
+ * Refuses an expired feed, and one that claims to stay valid longer than {@link MAX_MANIFEST_LIFETIME_MS}.
+ * With `required` (packaged builds, which also require the signature) a feed without `expiresAt` is refused too:
+ * otherwise a mirror could serve an old signed feed forever (issue #4762).
+ */
+export function assertManifestNotExpired(
+  expiresAt: unknown,
+  nowMs = Date.now(),
+  options: { readonly required?: boolean } = {},
+): void {
+  if (expiresAt === undefined) {
+    if (options.required === true) throw new UpdateDiagnostic("updateDiagnostic39");
+    return;
+  }
   if (typeof expiresAt !== "string" || expiresAt.trim().length === 0) {
     throw new UpdateDiagnostic("updateDiagnostic39");
   }
   const parsedMs = Date.parse(expiresAt);
-  if (!Number.isFinite(parsedMs) || parsedMs <= nowMs) {
+  if (!Number.isFinite(parsedMs) || parsedMs <= nowMs || parsedMs > nowMs + MAX_MANIFEST_LIFETIME_MS) {
     throw new UpdateDiagnostic("updateDiagnostic39");
   }
 }

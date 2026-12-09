@@ -319,3 +319,58 @@ fn an_older_latest_release_is_refused() {
     assert!(refuse_rollback("goat2-v0.1.0", "0.0.0+dev").is_ok());
     assert!(refuse_rollback("goat2-v0.1.0-nightly.20261204.1", "goat2-v0.1.0").is_err());
 }
+
+/// Issue #4762: every update (an explicit --version included) keeps to the running release build's
+/// channel, never goes back, and refuses what is not a release tag, unless the operator allowed it.
+#[test]
+fn an_update_target_keeps_the_channel_and_never_goes_back() {
+    let none = TargetPolicy::default();
+    let stable = "goat2-v0.5.0";
+    let nightly = "goat2-v0.5.0-nightly.20261204.3";
+    // Same channel, same or newer: fine.
+    for (target, now) in [
+        ("goat2-v0.5.0", stable),
+        ("goat2-v0.5.1", stable),
+        (nightly, nightly),
+        ("goat2-v0.5.0-nightly.20261205.1", nightly),
+        ("goat2-v0.6.0-nightly.1", nightly),
+    ] {
+        assert!(check_update_target(target, now, none).is_ok(), "{target} on {now}");
+    }
+    // Older on the same channel: refused, and allowed with --allow-downgrade.
+    for (target, now) in [
+        ("goat2-v0.4.9", stable),
+        ("goat2-v0.5.0-nightly.20261203.9", nightly),
+    ] {
+        let err = check_update_target(target, now, none).unwrap_err();
+        assert!(err.contains("--allow-downgrade"), "{err}");
+        let allowed = TargetPolicy {
+            allow_downgrade: true,
+            ..none
+        };
+        assert!(check_update_target(target, now, allowed).is_ok());
+    }
+    // Another channel, even a newer one signed by the same key: refused, allowed with the switch.
+    let hijack = "goat2-v0.5.1-nightly.20261204.1";
+    let err = check_update_target(hijack, stable, none).unwrap_err();
+    assert!(err.contains("--allow-channel-switch"), "{err}");
+    assert!(check_update_target("goat2-v0.6.0", nightly, none).is_err());
+    let switch = TargetPolicy {
+        allow_channel_switch: true,
+        ..none
+    };
+    assert!(check_update_target(hijack, stable, switch).is_ok());
+    // A switch to an older release needs both.
+    assert!(check_update_target("goat2-v0.4.0-nightly.1", stable, switch).is_err());
+    // Not a release tag: refused on a release build whatever is allowed.
+    let all = TargetPolicy {
+        allow_downgrade: true,
+        allow_channel_switch: true,
+    };
+    for junk in ["1", "goat2-v0.6", "goat2-v0.6.0-rc.1", "latest", "0.6.0"] {
+        assert!(check_update_target(junk, stable, all).is_err(), "{junk}");
+    }
+    // Local and dev builds have no channel and are not limited.
+    assert!(check_update_target("goat2-v0.1.0", "0.0.0+dev", none).is_ok());
+    assert!(check_update_target("1", "0.0.0", none).is_ok());
+}

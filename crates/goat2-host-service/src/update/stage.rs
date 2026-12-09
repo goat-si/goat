@@ -135,7 +135,7 @@ pub(super) fn stage_archive_verified(
     versions: &Path,
     archive: &Path,
     expected: &str,
-    direct_sig: Option<(&[u8], &[u8])>,
+    direct_sig: Option<(&[u8], &[Vec<u8>])>,
 ) -> Result<Stage, String> {
     let expected = validate_sha256_hex(expected)?;
     fs::create_dir_all(versions).map_err(|e| e.to_string())?;
@@ -148,6 +148,13 @@ pub(super) fn stage_archive_verified(
         mkdir.mode(0o700);
     }
     mkdir.create(&root).map_err(|e| e.to_string())?;
+    // Windows: the 0700 mode above does not exist there; give the folder an owner-only DACL before
+    // anything is copied into it (issue #4762).
+    #[cfg(windows)]
+    goat2_host_kit::staging::make_staging_private(&root).map_err(|e| {
+        let _ = fs::remove_dir_all(&root);
+        format!("cannot make the update staging folder private: {e}")
+    })?;
     let mut stage = Stage {
         root,
         host_binary_sha256: None,
@@ -157,9 +164,9 @@ pub(super) fn stage_archive_verified(
     if digest(&copied)? != expected {
         return Err("checksum mismatch".into());
     }
-    if let Some((sig_bytes, pk_bytes)) = direct_sig {
+    if let Some((sig_bytes, keys)) = direct_sig {
         let copied_bytes = fs::read(&copied).map_err(|e| e.to_string())?;
-        verify_release_signature_bytes(&copied_bytes, sig_bytes, pk_bytes)?;
+        verify_release_signature_any(&copied_bytes, sig_bytes, keys)?;
     }
     let name = archive
         .file_name()

@@ -69,6 +69,7 @@ impl Release {
             restart_unmanaged: false,
             not_after_ms: None,
             go_file: None,
+            target_policy: Default::default(),
         }
     }
     fn path(&self, name: &str) -> PathBuf {

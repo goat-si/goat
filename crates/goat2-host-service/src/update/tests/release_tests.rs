@@ -129,11 +129,6 @@ fn nightly_release(
     let archive = dir.join(&asset);
     release_archive(&archive, tag);
     let sum = digest(&archive).unwrap();
-    let sums = format!("{sum}  {asset}\n");
-    let sig = format!(
-        "{}\n",
-        base64::engine::general_purpose::STANDARD.encode(keypair.sign(sums.as_bytes()))
-    );
     let release = format!("/goat-si/goat2-releases/releases/download/{tag}");
     let url = |file: &str| format!("http://{addr}{release}/{file}");
     let feed = serde_json::json!({
@@ -148,10 +143,21 @@ fn nightly_release(
             key: {"fileName": asset, "url": url(&asset), "sha256": sum, "size": 1},
         },
     });
+    let feed = serde_json::to_vec(&feed).unwrap();
+    // The release lists its host feed in SHA256SUMS like every other file it publishes.
+    let feed_sum: String = Sha256::digest(&feed)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let sums = format!("{sum}  {asset}\n{feed_sum}  host-nightly.json\n");
+    let sig = format!(
+        "{}\n",
+        base64::engine::general_purpose::STANDARD.encode(keypair.sign(sums.as_bytes()))
+    );
     vec![
         (
             "/goat-si/goat2-releases/main/feeds/host-nightly.json".to_owned(),
-            serde_json::to_vec(&feed).unwrap(),
+            feed,
         ),
         (format!("{release}/{asset}"), fs::read(&archive).unwrap()),
         // GitHub serves release files through a redirect to a signed URL with a query.
@@ -187,6 +193,7 @@ fn options(dir: &Path, base_url: String, public_key: Option<PathBuf>) -> Options
         restart_unmanaged: false,
         not_after_ms: None,
         go_file: None,
+        target_policy: Default::default(),
     }
 }
 
@@ -450,4 +457,193 @@ fn the_ml_dsa_signature_url_sits_beside_sha256sums() {
     ] {
         assert!(mldsa_signature_url_beside(&parse(bad)).is_err(), "{bad}");
     }
+}
+
+/// Stages the nightly `tag` from its host feed as a build of `current` would, with `edit` applied to
+/// the options and the routes, trusting `ring` (the release-build Ed25519 ring; the test key when None).
+fn stage_from_feed_as(
+    current: &str,
+    tag: &str,
+    ring: Option<&[&str]>,
+    edit: impl FnOnce(&mut Options),
+    routes_edit: impl FnOnce(&mut Vec<(String, Vec<u8>)>),
+) -> Result<StagedRelease, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let (keypair, key_path) = generate_ed25519_keypair(dir.path(), "release");
+    let pem = fs::read_to_string(&key_path).unwrap();
+    let own_ring = [pem.as_str()];
+    let mirror = mirror(|addr| {
+        let mut routes = nightly_release(dir.path(), addr, tag, &keypair);
+        routes_edit(&mut routes);
+        routes
+    });
+    let feed = format!(
+        "http://{}/goat-si/goat2-releases/main/feeds/host-nightly.json",
+        mirror.addr
+    );
+    // A release build never takes --public-key; a ring of None here means "the release key".
+    let mut opts = options(dir.path(), feed, None);
+    edit(&mut opts);
+    stage_and_publish_as(
+        &opts,
+        &BuildTrust {
+            current,
+            // The ML-DSA-65 policy of a nightly: a stable build requires the owner's ML-DSA-65 key, which
+            // no build has yet (pq.rs EMBEDDED_RELEASE_MLDSA65_PUBLIC_KEY_PEM). The target policy compares
+            // against `current` whatever this says.
+            channel: Some(release_source::Channel::Nightly),
+            mldsa65: None,
+            ed25519_ring: Some(ring.unwrap_or(&own_ring)),
+        },
+    )
+}
+
+/// Issue #4762: the automatic and fleet updates pass `--version <v>` resolved from an unsigned feed;
+/// an older release named that way is refused like `latest`, unless --allow-downgrade.
+#[test]
+fn an_explicit_older_version_is_refused_without_allow_downgrade() {
+    let tag = "goat2-v0.2.0-nightly.20261204.1";
+    let now = "goat2-v0.2.0-nightly.20261206.1";
+    let explicit = |o: &mut Options| o.version = tag.into();
+    let err = stage_from_feed_as(now, tag, None, explicit, |_| {}).unwrap_err();
+    assert!(err.contains("--allow-downgrade"), "{err}");
+    let err = stage_from_feed_as(now, tag, None, |_| {}, |_| {}).unwrap_err();
+    assert!(err.contains("--allow-downgrade"), "{err}");
+    let staged = stage_from_feed_as(
+        now,
+        tag,
+        None,
+        |o| {
+            o.version = tag.into();
+            o.target_policy.allow_downgrade = true;
+        },
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(staged.version, tag);
+    // Same channel and newer: no flag needed.
+    let older_build = "goat2-v0.1.0-nightly.20261201.1";
+    assert_eq!(
+        stage_from_feed_as(older_build, tag, None, explicit, |_| {})
+            .unwrap()
+            .version,
+        tag
+    );
+}
+
+/// Issue #4762: a stable host never takes a nightly (both are signed by the same key), however new.
+#[test]
+fn a_stable_build_refuses_a_nightly_without_allow_channel_switch() {
+    let tag = "goat2-v0.2.0-nightly.20261204.1";
+    let stable = "goat2-v0.1.0";
+    let err = stage_from_feed_as(stable, tag, None, |_| {}, |_| {}).unwrap_err();
+    assert!(err.contains("--allow-channel-switch"), "{err}");
+    let staged = stage_from_feed_as(
+        stable,
+        tag,
+        None,
+        |o| o.target_policy.allow_channel_switch = true,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(staged.version, tag);
+}
+
+/// Issue #4762: the host feed is trusted only when its exact bytes are listed in the signed SHA256SUMS:
+/// a rewritten feed (here: its channel field) is refused before anything it names is staged.
+#[test]
+fn a_feed_not_listed_in_the_signed_sums_is_refused() {
+    let tag = "goat2-v0.2.0-nightly.20261204.1";
+    let now = "goat2-v0.1.0-nightly.20261201.1";
+    let rewrite = |routes: &mut Vec<(String, Vec<u8>)>| {
+        let (_, body) = routes
+            .iter_mut()
+            .find(|(path, _)| path.ends_with("/feeds/host-nightly.json"))
+            .unwrap();
+        let mut feed: serde_json::Value = serde_json::from_slice(body).unwrap();
+        feed["commit"] = serde_json::Value::String("f".repeat(40));
+        *body = serde_json::to_vec(&feed).unwrap();
+    };
+    let err = stage_from_feed_as(now, tag, None, |_| {}, rewrite).unwrap_err();
+    assert!(err.contains("release feed"), "{err}");
+    // A feed whose channel field disagrees with its tag is refused when it is read.
+    let lying = |routes: &mut Vec<(String, Vec<u8>)>| {
+        let (_, body) = routes
+            .iter_mut()
+            .find(|(path, _)| path.ends_with("/feeds/host-nightly.json"))
+            .unwrap();
+        let mut feed: serde_json::Value = serde_json::from_slice(body).unwrap();
+        feed["channel"] = serde_json::Value::String("stable".into());
+        *body = serde_json::to_vec(&feed).unwrap();
+    };
+    let err = stage_from_feed_as(now, tag, None, |_| {}, lying).unwrap_err();
+    assert!(err.contains("channel"), "{err}");
+}
+
+/// Issue #4762: a release build verifies with its built-in Ed25519 ring only. A key named by hand is
+/// refused unless it is in the ring, and a ring of two keys (rotation) accepts either.
+#[test]
+fn a_release_build_trusts_its_built_in_ring_only() {
+    let tag = "goat2-v0.2.0-nightly.20261204.1";
+    let now = "goat2-v0.1.0-nightly.20261201.1";
+    let dir = tempfile::tempdir().unwrap();
+    let (_, other_path) = generate_ed25519_keypair(dir.path(), "other");
+    let other = fs::read_to_string(&other_path).unwrap();
+    // A ring without the signing key: refused.
+    let err = stage_from_feed_as(now, tag, Some(&[other.as_str()]), |_| {}, |_| {}).unwrap_err();
+    assert!(err.contains("signature"), "{err}");
+    // --public-key naming a key outside the ring: refused before anything is fetched.
+    let err = stage_from_feed_as(
+        now,
+        tag,
+        None,
+        |o| o.public_key = Some(other_path.clone()),
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(err.contains("built-in Ed25519"), "{err}");
+
+    // Rotation: the release signs with the second key of a two-key ring.
+    let bare = options(dir.path(), "https://example.invalid/".into(), None);
+    let (signer_pair, signer_path) = generate_ed25519_keypair(dir.path(), "signer");
+    let signer = fs::read_to_string(&signer_path).unwrap();
+    let ring = [other.as_str(), signer.as_str()];
+    let keys = resolve_public_keys_from(&bare, |_| None, None, Some(&ring)).unwrap();
+    assert_eq!(keys.len(), 2);
+    let payload = b"0000  goat2-host-linux-x64.tar.gz\n";
+    let signature = signer_pair.sign(payload);
+    verify_release_signature_any(payload, signature.as_ref(), &keys).unwrap();
+    assert!(verify_release_signature_any(payload, signature.as_ref(), &keys[..1]).is_err());
+    // The environment cannot add a key, and the file beside goat2-host is never read.
+    let (_, stranger) = generate_ed25519_keypair(dir.path(), "stranger");
+    let stranger_pem = fs::read_to_string(&stranger).unwrap();
+    let env_inline = |name: &str| (name == "GOAT2_RELEASE_PUBLIC_KEY").then(|| stranger_pem.clone());
+    assert!(resolve_public_keys_from(&bare, env_inline, None, Some(&ring)).is_err());
+    let path_str = stranger.to_string_lossy().into_owned();
+    let env_path = |name: &str| (name == "GOAT2_RELEASE_PUBLIC_KEY_PATH").then(|| path_str.clone());
+    assert!(resolve_public_keys_from(&bare, env_path, None, Some(&ring)).is_err());
+    // Naming a key that is in the ring is harmless.
+    let ring_path = signer_path.to_string_lossy().into_owned();
+    let env_ring = |name: &str| (name == "GOAT2_RELEASE_PUBLIC_KEY_PATH").then(|| ring_path.clone());
+    assert_eq!(
+        resolve_public_keys_from(&bare, env_ring, None, Some(&ring)).unwrap(),
+        keys
+    );
+    let shipped_dir = dir.path().join("shipped");
+    fs::create_dir_all(&shipped_dir).unwrap();
+    fs::copy(&stranger, shipped_dir.join(RELEASE_PUBLIC_KEY_FILE)).unwrap();
+    assert_eq!(
+        resolve_public_keys_from(&bare, |_| None, Some(&shipped_dir), Some(&ring)).unwrap(),
+        keys
+    );
+    // The compiled-in ring parses and holds the key Desktop bundles.
+    let built_in =
+        resolve_public_keys_from(&bare, |_| None, None, Some(EMBEDDED_RELEASE_ED25519_PUBLIC_KEYS))
+            .unwrap();
+    let desktop = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/resources/release-public-key.pem"),
+    )
+    .unwrap();
+    assert_eq!(built_in[0], decode_ed25519_public_key(&desktop).unwrap().to_vec());
 }

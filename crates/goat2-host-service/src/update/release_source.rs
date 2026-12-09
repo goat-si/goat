@@ -114,14 +114,68 @@ fn release_order(tag: &str) -> Option<(u64, u64, u64, bool, u64, u64)> {
 }
 
 /// A `latest` release older than the running build is refused: an unsigned feed or `latest`
-/// pointer could otherwise replay an older signed release. Asking for a version by name still
-/// installs it. Versions that are not release tags are not compared.
+/// pointer could otherwise replay an older signed release. Versions that are not release tags are
+/// not compared. The fleet updater's offer filter uses it; an update itself goes through
+/// [check_update_target].
 pub fn refuse_rollback(resolved: &str, current: &str) -> Result<(), String> {
     match (release_order(resolved), release_order(current)) {
         (Some(new), Some(now)) if new < now => Err(format!(
             "the release source names {resolved}, older than this build ({current}); pass --version {resolved} to install it on purpose"
         )),
         _ => Ok(()),
+    }
+}
+
+/// What an operator allowed beyond a same-channel release that is not older than the running build
+/// (`goat2-host update --allow-downgrade` / `--allow-channel-switch`). Automatic and fleet updates
+/// never pass either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TargetPolicy {
+    pub allow_downgrade: bool,
+    pub allow_channel_switch: bool,
+}
+
+/// The policy every update applies to the release it is about to install, whether it came from
+/// `latest`, a feed or an explicit `--version` (issue #4762): a release build installs only a release
+/// tag (anything else is refused), only of its own channel (unless [TargetPolicy::allow_channel_switch])
+/// and never an older one (unless [TargetPolicy::allow_downgrade]). Stable and nightly share one signing
+/// key, so the signature alone cannot keep a stable host off a nightly. Local and dev builds (no
+/// channel) are not limited.
+pub fn check_update_target(
+    resolved: &str,
+    current: &str,
+    policy: TargetPolicy,
+) -> Result<(), String> {
+    let Some(current_channel) = channel_of(current) else {
+        return Ok(());
+    };
+    let Some(target_channel) = channel_of(resolved) else {
+        return Err(format!(
+            "{resolved} is not a GOAT 2 release tag; this build ({current}) installs release tags only"
+        ));
+    };
+    if target_channel != current_channel && !policy.allow_channel_switch {
+        return Err(format!(
+            "{resolved} is a {} release and this build ({current}) follows {}; pass --allow-channel-switch to change channel on purpose",
+            target_channel.name(),
+            current_channel.name()
+        ));
+    }
+    if !policy.allow_downgrade && release_order(resolved) < release_order(current) {
+        return Err(format!(
+            "{resolved} is older than this build ({current}); pass --allow-downgrade to install it on purpose"
+        ));
+    }
+    Ok(())
+}
+
+impl Channel {
+    /// The name a host feed's `channel` field uses (release-types.ts ReleaseChannel).
+    pub fn name(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Nightly => "nightly",
+        }
     }
 }
 
@@ -236,6 +290,16 @@ fn feed_and_tag(body: &[u8]) -> Result<(serde_json::Value, String), String> {
         .filter(|tag| super::valid_version(tag))
         .ok_or("release feed has no valid tag")?
         .to_owned();
+    // The feed names its channel (release-types.ts HostReleaseFeed); it must be the tag's own.
+    if let Some(channel) = channel_of(&tag)
+        && feed.get("channel").and_then(serde_json::Value::as_str) != Some(channel.name())
+    {
+        return Err(format!(
+            "release feed names channel {}, but its tag {tag} is a {} release",
+            feed.get("channel").map_or_else(|| "none".to_owned(), ToString::to_string),
+            channel.name()
+        ));
+    }
     Ok((feed, tag))
 }
 

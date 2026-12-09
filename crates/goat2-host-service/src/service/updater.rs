@@ -1394,6 +1394,8 @@ pub fn has_archive_update_args(args: &[String]) -> bool {
                 | "--prefix"
                 | "--yes"
                 | "--stage-only"
+                | "--allow-downgrade"
+                | "--allow-channel-switch"
         )
     })
 }

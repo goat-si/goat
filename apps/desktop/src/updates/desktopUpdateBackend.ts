@@ -536,6 +536,9 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
     ...(bundlePath !== undefined ? { bundlePath } : {}),
     requireSignature: true,
+    // Packaged builds take only a feed the release signed, with its expiry and channel (issue #4762); the release
+    // workflow signs every feed it publishes (scripts/release/verify-release-artifacts.ts).
+    requireSignedManifest: options.isPackaged,
     trustedPublicKeysPem: releaseKeyResolution.ok ? releaseKeyResolution.keysPem : [],
     ...(releaseKeyResolution.ok ? {} : { trustedPublicKeysError: () => releasePublicKeyError(releaseKeyResolution) }),
     verifyDownloadedArtifact: async (downloadedFile) => {

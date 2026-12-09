@@ -517,7 +517,13 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         throw new UpdateDiagnostic("updateDiagnostic09");
       }
       this.verifyManifestEnvelopeIfRequired(manifestJson);
-      assertManifestNotExpired(manifestJson["expiresAt"], this.options.now?.());
+      // A build that requires a signed feed also requires the signed fields that stop a replayed or retargeted
+      // feed: its expiry and its channel (issue #4762). The channel's value is checked in parseOfferFromManifest.
+      const signedFeedRequired = this.options.requireSignedManifest === true;
+      assertManifestNotExpired(manifestJson["expiresAt"], this.options.now?.(), { required: signedFeedRequired });
+      if (signedFeedRequired && typeof manifestJson["channel"] !== "string") {
+        throw new UpdateDiagnostic("updateChannelMismatch");
+      }
 
       const offer = parseOfferFromManifest(
         manifestJson,
