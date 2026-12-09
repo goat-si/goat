@@ -268,7 +268,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
     searchTerms: ["search", "history", "messages", "chat", "find", "subtree", "sha"],
     title: tr("search.history.paletteAction"),
     icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
-    run: () =>
+    run: async () =>
       openHistorySearch({
         threadId: activeThread?.environmentId === GOAT2_ENVIRONMENT_ID ? activeThread.id : null,
         projectId: null,

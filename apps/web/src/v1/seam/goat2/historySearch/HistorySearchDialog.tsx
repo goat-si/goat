@@ -204,7 +204,7 @@ function HistoryResults({
               onClick={() => onOpen(hit)}
             >
               <span className="flex items-baseline gap-2 text-muted-foreground text-xs">
-                <span className="min-w-0 truncate">{hit.title}</span>
+                {hit.source === "title" ? null : <span className="min-w-0 truncate">{hit.title}</span>}
                 <span className="shrink-0">{tr(sourceLabel(hit.source))}</span>
               </span>
               <ContextLines lines={hit.context?.before} />
