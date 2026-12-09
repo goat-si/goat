@@ -5,8 +5,8 @@
   "type": "module",
   "main": "dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node scripts/emit-secret-redaction.ts",
-    "dev": "tsc -p tsconfig.build.json && node scripts/emit-secret-redaction.ts && electron .",
+    "build": "node scripts/bundle-main.ts --report && node scripts/emit-secret-redaction.ts",
+    "dev": "node scripts/bundle-main.ts && node scripts/emit-secret-redaction.ts && electron .",
     "test": "node --test \"src/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json"
   },
@@ -19,6 +19,7 @@
     "@types/node": "catalog:",
     "electron": "catalog:",
     "resedit": "catalog:",
+    "rolldown": "catalog:",
     "typescript": "catalog:"
   }
 }

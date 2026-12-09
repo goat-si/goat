@@ -6,22 +6,10 @@ import { randomBytes } from "node:crypto";
 import { readFile as fsReadFile, realpath as fsRealpath, stat as fsStat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { LOCAL_PREVIEW_SCHEME, LOCAL_PREVIEW_TOKEN_PATTERN } from "./localPreviewScheme.ts";
 
-export const LOCAL_PREVIEW_SCHEME = "goat2-local-preview";
-export const LOCAL_PREVIEW_TOKEN_PATTERN = /^[0-9a-f]{48}$/u;
-
-export const LOCAL_PREVIEW_CUSTOM_SCHEME: Electron.CustomScheme = {
-  scheme: LOCAL_PREVIEW_SCHEME,
-  privileges: {
-    standard: true,
-    secure: true,
-    supportFetchAPI: true,
-    corsEnabled: true,
-    stream: true,
-    allowServiceWorkers: false,
-    bypassCSP: false,
-  },
-};
+// The scheme and its privileges live in localPreviewScheme.ts: main.ts registers them before ready from the boot chunk.
+export { LOCAL_PREVIEW_CUSTOM_SCHEME, LOCAL_PREVIEW_SCHEME, LOCAL_PREVIEW_TOKEN_PATTERN } from "./localPreviewScheme.ts";
 
 export type LocalPreviewPathErrorCode =
   | "INVALID_PATH"

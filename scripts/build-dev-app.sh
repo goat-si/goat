@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds GOAT 2 (Dev) and installs it to /Applications on this Mac.
-#   goat2-host (cargo --release, kache via ~/.cargo/config.toml) + apps/web (vite) + apps/desktop (tsc)
+#   goat2-host (cargo --release, kache via ~/.cargo/config.toml) + apps/web (vite) + apps/desktop (rolldown)
 #   -> Electron.app renamed to "GOAT 2 (Dev).app", bundle id si.goat.goat2.dev, ad-hoc signed.
 # Identity (docs/structure/10_processes.md): data ~/.goat2-dev, host port 3873, nothing shared with GOAT v1.
 # --channel nightly builds "GOAT 2 (Nightly)" instead (owner 2026-12-03): bundle id si.goat.goat2.nightly, data
@@ -820,7 +820,7 @@ find "$REPO/target/release" -maxdepth 2 -name '*.dSYM' -type d -prune -exec rm -
 echo "==> apps/web (vite build)"
 # Packaged assets must resolve relative to the renderer's document URL.
 pnpm --filter @goat2/web build --base=./
-echo "==> apps/desktop (tsc)"
+echo "==> apps/desktop (rolldown bundle)"
 rm -rf apps/desktop/dist
 pnpm --filter @goat2/desktop build
 # Lane P3-B slice 2a: dist carries @goat2/secret-redaction compiled from packages/secret-redaction; the shipped

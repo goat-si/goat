@@ -13,6 +13,10 @@ import { dirname } from "node:path";
 import { appendWellKnownCliDirs, LOGIN_SHELL_RETRY_DELAYS_MS, POSIX_LOGIN_SHELL_PROBE_TIMEOUT_MS } from "./cliPath.ts";
 import { buildEnvironmentCaptureCommand, extractEnvironmentValues } from "./shellEnvironmentCapture.ts";
 import { listLoginShellCandidates, mergePathValues } from "./shellPath.ts";
+import { dropSshSessionEnvironment } from "./sshSessionEnvironment.ts";
+
+// Kept here for existing importers; main.ts imports the small module directly so it stays out of the boot chunk.
+export { dropSshSessionEnvironment, SSH_SESSION_ENV_NAMES } from "./sshSessionEnvironment.ts";
 
 export const LOGIN_SHELL_ENV_NAMES = [
   "PATH",
@@ -75,29 +79,6 @@ const LAUNCHCTL_TIMEOUT_MS = 2_000;
 const PATCH_ENV_NAMES: ReadonlyArray<string> = Array.from(new Set<string>([...LOGIN_SHELL_ENV_NAMES]));
 
 type Env = NodeJS.ProcessEnv;
-
-/**
- * Variables an SSH login sets. On macOS an app opened from an SSH session (`open -a`) runs in the
- * local GUI session but keeps them, and its children then act as if they ran over SSH: a provider
- * CLI moved its token storage and refused browser sign-in (corpus
- * macos-open-over-ssh-inherits-ssh-environment, goat-si/goat#3710). SSH_AUTH_SOCK stays: it may be
- * the local agent. Linux keeps all of them: an app started over SSH there may be shown remotely.
- * A provider adapter that sets one of them on purpose for its own child still does so.
- */
-export const SSH_SESSION_ENV_NAMES = ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"] as const;
-
-/** Removes the SSH session variables from env on macOS; returns the names it removed (never values). */
-export function dropSshSessionEnvironment(env: Env, platform: NodeJS.Platform): string[] {
-  if (platform !== "darwin") return [];
-  const removed: string[] = [];
-  for (const name of SSH_SESSION_ENV_NAMES) {
-    if (name in env) {
-      delete env[name];
-      removed.push(name);
-    }
-  }
-  return removed;
-}
 
 export type CommandRunner = (
   command: string,

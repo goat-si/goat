@@ -1,19 +1,5 @@
 import { desktopText, desktopPluralId, setDesktopUiStrings, DESKTOP_TEXT_EN, localizeHostBlocked, type DesktopTextId } from "./i18n/desktopText.ts";
-import {
-  showPermissionGuide,
-  closePermissionGuide,
-  closeLocalPermissionGuide,
-  ownGuideBundle,
-  resolveLocalGuideTarget,
-  resolveTrustedGuideTarget,
-} from "./permissions/showPermissionGuide.ts";
-import { packagedGuideAvailable } from "./permissions/guideController.ts";
 import type { MacPermissionTarget } from "./permissions/MacPermissionHelper.ts";
-import {
-  closePermissionGuideIpc,
-  openPermissionGuide,
-  openSystemSettings,
-} from "./permissions/systemSettings.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 import { openExternalUrlSafe } from "./shell/openExternal.ts";
 // GOAT 2 Electron shell (docs/structure/10_processes.md): main owns windows only. It attaches to this
@@ -54,10 +40,7 @@ import {
   webContents,
 } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
-import { syncCliShimsAtStartup } from "./cliShim.ts";
 import { readHostRecord } from "./hostAttach.ts";
-import { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
-import { installDesktopTray } from "./tray/DesktopTray.ts";
 import { createTrayPicks, dispatchTrayAction } from "./tray/trayPicks.ts";
 import { parseTrayMenuPayload, type TrayAction, type TrayComputerUse } from "./tray/trayMenuPayload.ts";
 import {
@@ -84,7 +67,6 @@ import {
   isPowerSaveBlockMode,
   validatePowerSaveKey,
 } from "./app/DesktopPowerGuard.ts";
-import { createCuaSafetyBridge } from "./cua/cuaSafetyBridge.ts";
 import { RotatingLogFile } from "./app/RotatingLogFile.ts";
 import {
   getDesktopUrlForScheme,
@@ -98,14 +80,7 @@ import {
   resolveDesktopHostPort,
 } from "./app/desktopChannel.ts";
 import * as DesktopAppSettings from "./settings/DesktopAppSettings.ts";
-import { DesktopShellEnvironment, dropSshSessionEnvironment } from "./shell/DesktopShellEnvironment.ts";
-import {
-  createExternalLauncher,
-  expandHomePath,
-  isEditorId,
-  validateAbsoluteLocalPath,
-  validateTargetPath,
-} from "./shell/externalLauncher.ts";
+import { dropSshSessionEnvironment } from "./shell/sshSessionEnvironment.ts";
 import { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } from "./shell/fileDrag.ts";
 import {
   attachDevToolsCloseShortcut,
@@ -127,15 +102,7 @@ import {
 import { createMainWindowNavigationGuard, isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 import { mainWindowWebPreferences } from "./window/mainWindowWebPreferences.ts";
-import {
-  createBrowserPermissionDockBridge,
-  installBrowserPermissions,
-  type BrowserPermissionResponseDecision,
-} from "./preview/BrowserPermissions.ts";
-import { createBrowserPromptBridge } from "./preview/BrowserPromptBridge.ts";
-import { applyGlobalBrowserUserAgent, installBrowserClientHints } from "./preview/BrowserClientHints.ts";
-import { createBrowserSessionManager } from "./preview/BrowserSession.ts";
-import { createBrowserDownloadManager } from "./preview/Downloads.ts";
+import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
 import {
   PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL,
   PREVIEW_PERMISSION_DOCK_READY_CHANNEL,
@@ -147,14 +114,8 @@ import {
   PREVIEW_PROMPT_REQUEST_CHANNEL,
   PREVIEW_PROMPT_SETTLED_CHANNEL,
 } from "./preview/channels.ts";
-import { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.ts";
-import {
-  createLocalPreviewProtocol,
-  LOCAL_PREVIEW_CUSTOM_SCHEME,
-} from "./preview/LocalPreviewProtocol.ts";
-import { createPreviewManager } from "./preview/Manager.ts";
-import { connectRelayWebSocket, createScreenRelay, type ScreenRelayTarget } from "./screen/ScreenRelay.ts";
-import { installGuestContextMenu } from "./window/guestContextMenu.ts";
+import { LOCAL_PREVIEW_CUSTOM_SCHEME } from "./preview/localPreviewScheme.ts";
+import type { ScreenRelayTarget } from "./screen/ScreenRelay.ts";
 import {
   inspectorAllowed,
   installInspectorGuard,
@@ -162,21 +123,40 @@ import {
   stripInspectOptions,
 } from "./inspectorGuard.ts";
 import type { InstallChoice } from "./updates/DesktopUpdates.ts";
-import { createDesktopUpdaterBackend } from "./updates/desktopUpdateBackend.ts";
-import { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
-import { checkForUpdatesFromMenu } from "./updates/menuUpdateCheck.ts";
 import { backgroundRelaunch } from "./updates/updatePresence.ts";
-import {
-  installMacSnapShotIpc,
-  normalizeScreenRecordingAccessStatus,
-  readMacActiveWindowContext,
-} from "./snapShot/index.ts";
-import { installDesktopPasskeyIpc } from "./passkeys/DesktopPasskeyIpc.ts";
-import { MacPasskeyExecutor } from "./passkeys/MacPasskeyExecutor.ts";
-import { PasskeyBridgeServer } from "./passkeys/PasskeyBridgeServer.ts";
 import { hostEndpointOf } from "./app/hostEndpoint.ts";
 import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
 import { createAppWindowLoader } from "./window/appWindowLoader.ts";
+
+// SB-02 (P4-A2): the subsystems that serve windows, the tray, the built-in browser and later requests (updates,
+// snapshot, passkeys, screen relay, computer-use safety, permission guide, editors, CLI links, the login-shell probe)
+// load from their own chunk (mainSubsystems.ts), so the boot chunk stays small. The import starts here, while
+// Electron initialises; whenReady awaits it and runs installSubsystems() before the tray, the menu or any window
+// exists, so every IPC handler the installers register is in place before a renderer can call it
+// (startupImportGraph.test.ts, scripts/bundle-main.test.ts).
+type Subsystems = typeof import("./mainSubsystems.ts");
+const subsystemsLoading: Promise<Subsystems> = import("./mainSubsystems.ts");
+// Handled here until whenReady awaits it; a failed load is reported there.
+subsystemsLoading.catch(() => undefined);
+/** True once installSubsystems() ran: the objects below exist. Before that no window, tray or host start exists. */
+let subsystemsInstalled = false;
+/** Set when the app quits before the subsystems were installed: whenReady then installs nothing and opens no window. */
+let subsystemsAbandoned = false;
+let lazy!: Subsystems;
+let previewManager!: ReturnType<Subsystems["createPreviewManager"]>;
+let screenRelay!: ReturnType<Subsystems["createScreenRelay"]>;
+let shellEnvironment!: InstanceType<Subsystems["DesktopShellEnvironment"]>;
+let externalLauncher!: ReturnType<Subsystems["createExternalLauncher"]>;
+let cuaSafetyBridge!: ReturnType<Subsystems["createCuaSafetyBridge"]>;
+let passkeyBridgeServer!: InstanceType<Subsystems["PasskeyBridgeServer"]>;
+let desktopUpdaterBackend!: ReturnType<Subsystems["createDesktopUpdaterBackend"]>;
+let macSnapShotIpc!: ReturnType<Subsystems["installMacSnapShotIpc"]>;
+let desktopPasskeyController!: ReturnType<Subsystems["installDesktopPasskeyIpc"]>;
+let localPreviewProtocol!: ReturnType<Subsystems["createLocalPreviewProtocol"]>;
+let permissionDock!: ReturnType<Subsystems["createBrowserPermissionDockBridge"]>;
+let promptBridge!: ReturnType<Subsystems["createBrowserPromptBridge"]>;
+let browserDownloads!: ReturnType<Subsystems["createBrowserDownloadManager"]>;
+let browserSessions!: ReturnType<typeof lazy.createBrowserSessionManager<Electron.Session>>;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // An app opened over SSH on macOS (`open -a` from an SSH login) still runs in the local GUI session:
@@ -326,78 +306,6 @@ if (droppedSshSessionNames.length > 0) {
 // any unrecognized or unregistered partition).
 const GUEST_PRELOAD = join(HERE, "preview", "guestPreload.cjs");
 const backgroundThrottling = createBackgroundThrottlingController({ log });
-const previewManager = createPreviewManager(
-  {
-    fromId: (id) => webContents.fromId(id),
-    platform: process.platform,
-    now: () => Date.now(),
-    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-    log,
-    imageFromBuffer: (buffer) => nativeImage.createFromBuffer(Buffer.from(buffer)),
-  },
-  {
-    backgroundThrottling,
-    onGuestPromptReset: (webContentsId) => promptBridge.cancelForWebContents(webContentsId),
-    onPersonDialog: ({ webContentsId, tabId, dialog: info, answer }) => {
-      if (info.type === "prompt") {
-        // B-P0-2: Route user-owned window.prompt() to the renderer input dialog bridge;
-        // fails closed ({ accept: false }) when cancelled or when no renderer prompt listener is active.
-        void promptBridge
-          .requestPrompt({
-            webContentsId,
-            ...(tabId !== undefined ? { tabId } : {}),
-            origin: info.origin,
-            message: info.message,
-            defaultPromptText: info.defaultPromptText,
-          })
-          .then((res) => answer(res.accepted ? { accept: true, promptText: res.value ?? "" } : { accept: false }))
-          .catch(() => answer({ accept: false }));
-        return;
-      }
-      const win = mainWindow();
-      const parent = win && !win.isDestroyed() ? win : undefined;
-      const isConfirm = info.type === "confirm" || info.type === "beforeunload";
-      const buttons = isConfirm ? [desktopText("ok"), desktopText("cancel")] : [desktopText("ok")];
-      const opts = {
-        type: (isConfirm ? "question" : "info") as "question" | "info",
-        buttons,
-        defaultId: 0,
-        cancelId: isConfirm ? 1 : 0,
-        message: info.origin || desktopText("hudBrowser"),
-        ...(info.message ? { detail: info.message } : {}),
-      };
-      void (parent ? dialog.showMessageBox(parent, opts) : dialog.showMessageBox(opts))
-        .then((res) => answer({ accept: res.response === 0, promptText: info.defaultPromptText }))
-        .catch(() => answer({ accept: false }));
-    },
-    // Screenshots: <userData>/browser-artifacts.
-    artifacts: {
-      directory: join(app.getPath("userData"), "browser-artifacts"),
-      makeDirectory: async (directory) => {
-        await mkdir(directory, { recursive: true });
-      },
-      // Recordings pass flag "wx" (v1 Manager.ts:3157): an existing file is never replaced.
-      writeFile: (filePath, data, options) => writeFile(filePath, data, options?.flag === undefined ? undefined : { flag: options.flag }),
-      randomUUID: () => randomUUID(),
-      showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
-      loadImage: (filePath) => nativeImage.createFromPath(filePath),
-      // v1 Manager.ts:3200-3204.
-      writeClipboardPng: (png) =>
-        clipboard.write([new ClipboardItem({ "image/png": new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }) })]),
-    },
-  },
-);
-// Lane P3-S: the desktop half of the host's tab relay (screen/ScreenRelay.ts). Main attaches to the host with the relay
-// credential from host.json and serves screen cells' tab requests through the automation port above.
-const screenRelay = createScreenRelay({
-  guide: { showPermissionGuide, closePermissionGuide },
-  permissionGuideAvailable: packagedGuideAvailable(process.platform, app.isPackaged),
-  automation: previewManager.automation,
-  connect: connectRelayWebSocket,
-  machine: hostname(),
-  log,
-});
 /** The relay credential read for one server start (host.json is read once per start, not per state change). */
 let relayCredential: { readonly start: string; readonly credential: string | null } | null = null;
 /**
@@ -492,45 +400,8 @@ const speechHelperEntry = applySpeechHelperEnv(hostEnv, {
   execPath: process.execPath,
   exists: existsSync,
 });
-const shellEnvironment = new DesktopShellEnvironment(process.env, {
-  platform: process.platform,
-  homeDirectory: homedir(),
-  cacheFile: join(app.getPath("userData"), "shell-environment-cache.json"),
-  log,
-});
-const externalLauncher = createExternalLauncher({
-  platform: process.platform,
-  getEnv: () => hostEnv,
-  homeDirectory: homedir(),
-  showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
-  openPath: (filePath) => shell.openPath(filePath),
-});
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
 let syncTrayComputerUseFromSafety: (() => void) | undefined;
-const cuaSafetyBridge = createCuaSafetyBridge({
-  powerMonitor,
-  globalShortcut,
-  powerGuard,
-  attachPowerMonitor: false,
-  platform: process.platform,
-  env: process.env,
-  onActivityChange: () => syncTrayComputerUseFromSafety?.(),
-  onEscapeCapabilityChange: () => syncTrayComputerUseFromSafety?.(),
-  log,
-});
-const passkeyExecutor = new MacPasskeyExecutor({
-  platform: process.platform,
-  packaged: app.isPackaged,
-  execPath: process.execPath,
-  resourcesPath: process.resourcesPath,
-  env: process.env,
-  log,
-});
-const passkeyBridgeServer = new PasskeyBridgeServer({
-  executor: passkeyExecutor,
-  ...(process.platform === "darwin" ? { runtimeDir: join(app.getPath("userData"), "pk") } : {}),
-  log,
-});
 
 // The shipped host's version comes from build-info.json (packaged builds); only a dev checkout without it asks
 // `goat2-host version`, asynchronously (app/shippedHostVersion.ts). Host starts wait for it; windows never do.
@@ -546,10 +417,11 @@ let cliShimSynced = false;
  * host are left alone) and log what it changed or could not change (cliShim.ts syncCliShimsAtStartup).
  */
 function syncCliShimsOnce(state?: HostState): void {
-  if (cliShimSynced) return;
+  // The host starts only after installSubsystems() (whenReady), which loads cliShim.ts.
+  if (cliShimSynced || !subsystemsInstalled) return;
   cliShimSynced = true;
   try {
-    syncCliShimsAtStartup({
+    lazy.syncCliShimsAtStartup({
       packaged: app.isPackaged,
       platform: process.platform,
       channel: CHANNEL.channel,
@@ -564,7 +436,7 @@ function syncCliShimsOnce(state?: HostState): void {
   }
 }
 
-let runningWorkAdapterRef: ReturnType<typeof createHostRunningWorkAdapter> | null = null;
+let runningWorkAdapterRef: ReturnType<Subsystems["createHostRunningWorkAdapter"]> | null = null;
 const supervisor = new HostSupervisor({
   command: hostStart.command,
   args: hostStart.args,
@@ -579,7 +451,8 @@ const supervisor = new HostSupervisor({
   },
   autoReplaceOwnerId: hostEnv.GOAT2_APP_OWNER_ID ?? "",
   healthUrl: (announce) => `http://127.0.0.1:${announce.port ?? HOST_PORT}/health`,
-  getPasskeyBridgeConnection: () => passkeyBridgeServer.getConnection(),
+  // Host starts wait for installSubsystems() (whenReady); null only if a start could ever come first.
+  getPasskeyBridgeConnection: () => (subsystemsInstalled ? passkeyBridgeServer.getConnection() : null),
   output: hostLog,
   log,
   onState: (state) => {
@@ -587,17 +460,18 @@ const supervisor = new HostSupervisor({
     if (hostReady(state)) syncCliShimsOnce(state);
     // Windows loaded when they were created; the host's endpoint reaches them in place, never by a reload.
     windowLoader.publish(hostEndpointOf(state));
-    screenRelay.update(screenRelayTarget(state));
-    cuaSafetyBridge.updateHost(
-      hostReady(state) && state.token
-        ? { port: state.announce?.port ?? HOST_PORT, token: state.token }
-        : null,
-    );
+    // A state change before installSubsystems() (a quit before ready) has no relay or safety bridge to tell.
+    if (subsystemsInstalled) {
+      screenRelay.update(screenRelayTarget(state));
+      cuaSafetyBridge.updateHost(
+        hostReady(state) && state.token
+          ? { port: state.announce?.port ?? HOST_PORT, token: state.token }
+          : null,
+      );
+    }
     runningWorkAdapterRef?.notifyHostStateChange();
   },
 });
-const runningWorkAdapter = createHostRunningWorkAdapter({ source: supervisor });
-runningWorkAdapterRef = runningWorkAdapter;
 
 /**
  * "Restart GOAT host" on a host the app attached to (owner rule 2026-11-29, R-L slice 1b): replaced
@@ -717,7 +591,7 @@ const trayPicks = createTrayPicks<TrayAction, TrayRenderer>(IPC_CHANNELS.TRAY_AC
   });
 });
 const trayRenderers = new WeakMap<Electron.WebContents, { isDestroyed(): boolean; send(channel: string, action: TrayAction): void }>();
-let desktopTray: ReturnType<typeof installDesktopTray> | undefined;
+let desktopTray: ReturnType<Subsystems["installDesktopTray"]> | undefined;
 let refreshApplicationMenu: (() => void) | undefined;
 function decorateTrayComputerUse(base: TrayComputerUse | null): TrayComputerUse | null {
   const snap = cuaSafetyBridge.snapshot();
@@ -922,7 +796,7 @@ function createWindow(): BrowserWindow {
   });
   // v1 DesktopWindow.ts:585-588.
   win.webContents.on("did-attach-webview", (_event, contents) => {
-    installGuestContextMenu(win, contents, log);
+    lazy.installGuestContextMenu(win, contents, log);
     void previewManager.prepareWebview(contents);
   });
   win.once("ready-to-show", () => {
@@ -1140,91 +1014,8 @@ ipcMain.on(IPC_CHANNELS.UI_STRINGS, (event, payload: unknown) => {
   desktopTray?.refresh();
   updateTitles(supervisor.state);
 });
-const desktopUpdaterBackend = createDesktopUpdaterBackend({
-  appVersion: app.getVersion(),
-  isPackaged: app.isPackaged,
-  isDevChannel: IS_DEV_CHANNEL,
-  bundleId: CHANNEL.bundleId,
-  packagedFeedBaseUrl: CHANNEL.updateFeedBaseUrl,
-  userDataDir: app.getPath("userData"),
-  execPath: process.execPath,
-  appPath: app.getAppPath(),
-  resourcesPath: process.resourcesPath,
-  platform: process.platform,
-  arch: process.arch,
-  runningUnderARM64Translation: app.runningUnderARM64Translation,
-  env: process.env,
-  runningWork: runningWorkAdapter,
-  // An automatic update quits only after this computer has been idle a while (updatePresence.ts).
-  presence: { awaySeconds: () => powerMonitor.getSystemIdleTime() },
-  ipcMain,
-  isTrustedInvoke: trustedInvoke,
-  getBroadcastTargets: () =>
-    liveAppWindows()
-      .filter((win) => isAppUrl(win.webContents.getURL()))
-      .map((win) => win.webContents),
-  askInstall: async (): Promise<InstallChoice> => {
-    const win = mainWindow();
-    const options: Electron.MessageBoxOptions = {
-      type: "question",
-      message: desktopText("installUpdatePrompt"),
-      detail:
-        desktopText("installUpdateDetail"),
-      buttons: [desktopText("restartNow"), desktopText("installAfterWork"), desktopText("later")],
-      defaultId: 1,
-      cancelId: 2,
-    };
-    const { response } = await (win && !win.isDestroyed()
-      ? dialog.showMessageBox(win, options)
-      : dialog.showMessageBox(options));
-    return response === 0 ? "now" : response === 1 ? "when-work-finishes" : "later";
-  },
-  openVerifiedArtifact: (filePath) => shell.openPath(filePath),
-  quitApp: () => app.quit(),
-  // Windows: the update helper waits for the host this app started (it runs from the install folder).
-  hostProcessId: () => (supervisor.state.mode === "owned" ? supervisor.state.pid : null),
-  log,
-});
 const checkMacAccessibilityAccess = (): boolean =>
   process.platform === "darwin" && systemPreferences.isTrustedAccessibilityClient(false);
-const macSnapShotIpc = installMacSnapShotIpc({
-  ipcMain,
-  isTrustedInvoke: trustedInvoke,
-  globalShortcut,
-  settingsFilePath: join(app.getPath("userData"), "snapshot-settings.json"),
-  getBroadcastTargets: () =>
-    liveAppWindows()
-      .filter((win) => isAppUrl(win.webContents.getURL()))
-      .map((win) => win.webContents),
-  revealMainWindow: () => activateTrayWindow(),
-  checkAccessibilityAccess: checkMacAccessibilityAccess,
-  readActiveWindowContext: ({ includeAccessibility }) =>
-    readMacActiveWindowContext(
-      { includeAccessibility },
-      {
-        platform: process.platform,
-        selfProcessId: process.pid,
-        checkAccessibilityAccess: checkMacAccessibilityAccess,
-      },
-    ),
-  log,
-  deps: {
-    platform: process.platform,
-    checkScreenRecordingAccess: () =>
-      normalizeScreenRecordingAccessStatus(systemPreferences.getMediaAccessStatus("screen")),
-  },
-});
-const desktopPasskeyController = installDesktopPasskeyIpc({
-  ipcMain,
-  bridge: passkeyBridgeServer,
-  isTrustedInvoke: trustedInvoke,
-  getBroadcastTargets: () =>
-    liveAppWindows()
-      .filter((win) => isAppUrl(win.webContents.getURL()))
-      .map((win) => win.webContents),
-  log,
-});
-const localPreviewProtocol = createLocalPreviewProtocol();
 const permissionDockReadyContents = new Set<Electron.WebContents>();
 const livePermissionDockContents = (): Electron.WebContents[] => {
   const live: Electron.WebContents[] = [];
@@ -1237,19 +1028,6 @@ const livePermissionDockContents = (): Electron.WebContents[] => {
   }
   return live;
 };
-const permissionDock = createBrowserPermissionDockBridge({
-  hasDockListener: () => livePermissionDockContents().length > 0,
-  onRequest: (request) => {
-    for (const contents of livePermissionDockContents()) {
-      contents.send(PREVIEW_PERMISSION_REQUEST_CHANNEL, request);
-    }
-  },
-  onSettled: (event) => {
-    for (const contents of livePermissionDockContents()) {
-      contents.send(PREVIEW_PERMISSION_SETTLED_CHANNEL, event);
-    }
-  },
-});
 const promptReadyContents = new Set<Electron.WebContents>();
 const livePromptContents = (): Electron.WebContents[] => {
   const live: Electron.WebContents[] = [];
@@ -1262,83 +1040,6 @@ const livePromptContents = (): Electron.WebContents[] => {
   }
   return live;
 };
-const promptBridge = createBrowserPromptBridge({
-  hasPromptListener: () => livePromptContents().length > 0,
-  onRequest: (request) => {
-    for (const contents of livePromptContents()) {
-      contents.send(PREVIEW_PROMPT_REQUEST_CHANNEL, request);
-    }
-  },
-  onSettled: (event) => {
-    for (const contents of livePromptContents()) {
-      contents.send(PREVIEW_PROMPT_SETTLED_CHANNEL, event);
-    }
-  },
-});
-// BD-205: Person-owned tabs keep Electron's native Save dialog; agent/background tabs save headlessly
-// to a sanitized unique path without deadlocking on an OS Save sheet.
-const browserDownloads = createBrowserDownloadManager({
-  log,
-  isAgentOrBackground: (wc) => previewManager.isAgentOrBackgroundWebContents(wc.id),
-  getDownloadsDir: () => app.getPath("downloads"),
-});
-const browserSessions = createBrowserSessionManager<Electron.Session>({
-  fromPartition: (partition) => session.fromPartition(partition),
-  platform: process.platform,
-  showMessageBox: (options, parentWindow) =>
-    parentWindow instanceof BrowserWindow && !parentWindow.isDestroyed()
-      ? dialog.showMessageBox(parentWindow, options)
-      : dialog.showMessageBox(options),
-  showErrorBox: (title, content) => dialog.showErrorBox(title, content),
-  getHostWindow: (contents) => {
-    const wc = contents as Electron.WebContents;
-    if (wc.isDestroyed()) return undefined;
-    const host = wc.hostWebContents ?? wc;
-    if (host.isDestroyed()) return undefined;
-    return BrowserWindow.fromWebContents(host) ?? undefined;
-  },
-  onSessionCreated: (browserSession) => {
-    localPreviewProtocol.installOnSession(browserSession.protocol);
-    const permissions = installBrowserPermissions(browserSession, {
-      platform: process.platform,
-      promptPermission: permissionDock.promptPermission,
-      getMediaAccessStatus: (device) => systemPreferences.getMediaAccessStatus(device),
-      askForMediaAccess: (device) => systemPreferences.askForMediaAccess(device),
-      showMediaBlocked: async (requester, message, detail) => {
-        const owner = BrowserWindow.fromWebContents(requester.hostWebContents ?? requester);
-        const options = { type: "info" as const, buttons: [desktopText("ok")], message, detail };
-        await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
-      },
-    });
-    // BD-202: strip app & Electron/ tokens globally (incl. Workers) while keeping Google Sign-In exception.
-    applyGlobalBrowserUserAgent({ app, defaultSession: session.defaultSession, chromeVersion: process.versions.chrome });
-    // v1 BrowserSession.ts:845-870: client hints on page loads (Electron sends them on subresources only).
-    installBrowserClientHints(browserSession);
-    browserDownloads.installOnSession(browserSession);
-    return { clearOriginDecisions: () => permissions.clearOriginDecisions() };
-  },
-  log,
-});
-// Lane P3-B / W2-H: the built-in browser's handlers answer only the manager's window, in its top frame, on the app's
-// origin (preview/ipc.ts); its state, open-link, and download events go to the app's own pages.
-installPreviewIpc({
-  ipcMain,
-  manager: previewManager,
-  sessions: browserSessions,
-  downloads: browserDownloads,
-  prompts: promptBridge,
-  isTrustedAppFrame: trustedInvoke,
-  log,
-});
-installPreviewEventForwarding(
-  previewManager,
-  (channel, ...args) => {
-    for (const win of liveAppWindows()) {
-      if (isAppUrl(win.webContents.getURL())) win.webContents.send(channel, ...args);
-    }
-  },
-  { downloads: browserDownloads },
-);
 ipcMain.on(PREVIEW_PERMISSION_DOCK_READY_CHANNEL, (event, payload: unknown) => {
   if (!trustedInvoke(event)) return;
   const active =
@@ -1518,7 +1219,7 @@ ipcMain.handle(IPC_CHANNELS.OPEN_IN_EDITOR, async (event, payload: unknown) => {
   const rawPath = typeof record["path"] === "string" ? record["path"] : record["cwd"];
   if (typeof rawPath !== "string") throw new Error("Missing target path.");
   const editor = record["editor"];
-  if (!isEditorId(editor)) throw new Error(`Unknown editor: ${String(editor)}`);
+  if (!lazy.isEditorId(editor)) throw new Error(`Unknown editor: ${String(editor)}`);
   const line = record["line"];
   if (line !== undefined && (typeof line !== "number" || !Number.isInteger(line) || line < 1)) {
     throw new Error("Invalid line number.");
@@ -1567,8 +1268,8 @@ ipcMain.handle(IPC_CHANNELS.PICK_FOLDER, async (event, options: unknown) => {
       const initial = (options as Record<string, unknown>)["initialPath"];
       if (typeof initial === "string" && initial.trim().length > 0) {
         try {
-          const expanded = validateAbsoluteLocalPath(
-            expandHomePath(validateTargetPath(initial), homedir()),
+          const expanded = lazy.validateAbsoluteLocalPath(
+            lazy.expandHomePath(lazy.validateTargetPath(initial), homedir()),
             process.platform,
           );
           if (existsSync(expanded)) defaultPath = expanded;
@@ -1631,7 +1332,7 @@ ipcMain.handle(IPC_CHANNELS.SET_POWER_SAVE_BLOCK, (event, payload: unknown) => {
 
 function deliverThreadDeepLink(link: DesktopThreadDeepLink): void {
   const existingWin = mainWindow();
-  const win = existingWin ?? (app.isReady() ? createWindow() : undefined);
+  const win = existingWin ?? (subsystemsInstalled ? createWindow() : undefined);
   // Only reveal an already-created window that has painted; a fresh cold-start window reveals on ready-to-show.
   if (existingWin !== undefined && !existingWin.isDestroyed() && (existingWin.isVisible() || existingWin.isMinimized())) {
     reveal(existingWin);
@@ -1648,7 +1349,7 @@ function deliverOpenFile(rawPath: string): boolean {
   const validPath = validateOpenFilePath(rawPath, process.platform);
   if (validPath === null) return false;
   const existingWin = mainWindow();
-  const win = existingWin ?? (app.isReady() ? createWindow() : undefined);
+  const win = existingWin ?? (subsystemsInstalled ? createWindow() : undefined);
   if (existingWin !== undefined && !existingWin.isDestroyed() && (existingWin.isVisible() || existingWin.isMinimized())) {
     reveal(existingWin);
   }
@@ -1667,7 +1368,7 @@ function openAppLink(url: string | undefined): boolean {
   const win = mainWindow();
   if (win === undefined || !windowLoader.isLoaded(win)) {
     windowLoader.setPendingUrl(url);
-    if (win === undefined && app.isReady()) createWindow();
+    if (win === undefined && subsystemsInstalled) createWindow();
     return true;
   }
   void win.loadURL(url).catch(() => undefined);
@@ -1683,6 +1384,326 @@ function openIncomingUrl(url: string | undefined): boolean {
     return true;
   }
   return openAppLink(classified.url);
+}
+
+/**
+ * Builds the lazily loaded subsystems in the order main.ts built them at load before SB-02. Runs once, in whenReady,
+ * before the tray, the menu and the first window: the updater, snapshot, passkey and browser installers register their
+ * IPC handlers here, so they exist before any renderer can call them.
+ */
+function installSubsystems(m: Subsystems): void {
+  lazy = m;
+  const {
+    applyGlobalBrowserUserAgent,
+    connectRelayWebSocket,
+    createBrowserDownloadManager,
+    createBrowserPermissionDockBridge,
+    createBrowserPromptBridge,
+    createBrowserSessionManager,
+    createCuaSafetyBridge,
+    createDesktopUpdaterBackend,
+    createExternalLauncher,
+    createHostRunningWorkAdapter,
+    createLocalPreviewProtocol,
+    createPreviewManager,
+    createScreenRelay,
+    DesktopShellEnvironment,
+    installBrowserClientHints,
+    installBrowserPermissions,
+    installDesktopPasskeyIpc,
+    installMacSnapShotIpc,
+    installPreviewEventForwarding,
+    installPreviewIpc,
+    MacPasskeyExecutor,
+    normalizeScreenRecordingAccessStatus,
+    packagedGuideAvailable,
+    PasskeyBridgeServer,
+    readMacActiveWindowContext,
+  } = m;
+  previewManager = createPreviewManager(
+    {
+      fromId: (id) => webContents.fromId(id),
+      platform: process.platform,
+      now: () => Date.now(),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      log,
+      imageFromBuffer: (buffer) => nativeImage.createFromBuffer(Buffer.from(buffer)),
+    },
+    {
+      backgroundThrottling,
+      onGuestPromptReset: (webContentsId) => promptBridge.cancelForWebContents(webContentsId),
+      onPersonDialog: ({ webContentsId, tabId, dialog: info, answer }) => {
+        if (info.type === "prompt") {
+          // B-P0-2: Route user-owned window.prompt() to the renderer input dialog bridge;
+          // fails closed ({ accept: false }) when cancelled or when no renderer prompt listener is active.
+          void promptBridge
+            .requestPrompt({
+              webContentsId,
+              ...(tabId !== undefined ? { tabId } : {}),
+              origin: info.origin,
+              message: info.message,
+              defaultPromptText: info.defaultPromptText,
+            })
+            .then((res) => answer(res.accepted ? { accept: true, promptText: res.value ?? "" } : { accept: false }))
+            .catch(() => answer({ accept: false }));
+          return;
+        }
+        const win = mainWindow();
+        const parent = win && !win.isDestroyed() ? win : undefined;
+        const isConfirm = info.type === "confirm" || info.type === "beforeunload";
+        const buttons = isConfirm ? [desktopText("ok"), desktopText("cancel")] : [desktopText("ok")];
+        const opts = {
+          type: (isConfirm ? "question" : "info") as "question" | "info",
+          buttons,
+          defaultId: 0,
+          cancelId: isConfirm ? 1 : 0,
+          message: info.origin || desktopText("hudBrowser"),
+          ...(info.message ? { detail: info.message } : {}),
+        };
+        void (parent ? dialog.showMessageBox(parent, opts) : dialog.showMessageBox(opts))
+          .then((res) => answer({ accept: res.response === 0, promptText: info.defaultPromptText }))
+          .catch(() => answer({ accept: false }));
+      },
+      // Screenshots: <userData>/browser-artifacts.
+      artifacts: {
+        directory: join(app.getPath("userData"), "browser-artifacts"),
+        makeDirectory: async (directory) => {
+          await mkdir(directory, { recursive: true });
+        },
+        // Recordings pass flag "wx" (v1 Manager.ts:3157): an existing file is never replaced.
+        writeFile: (filePath, data, options) => writeFile(filePath, data, options?.flag === undefined ? undefined : { flag: options.flag }),
+        randomUUID: () => randomUUID(),
+        showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
+        loadImage: (filePath) => nativeImage.createFromPath(filePath),
+        // v1 Manager.ts:3200-3204.
+        writeClipboardPng: (png) =>
+          clipboard.write([new ClipboardItem({ "image/png": new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }) })]),
+      },
+    },
+  );
+  // Lane P3-S: the desktop half of the host's tab relay (screen/ScreenRelay.ts). Main attaches to the host with the relay
+  // credential from host.json and serves screen cells' tab requests through the automation port above.
+  screenRelay = createScreenRelay({
+    guide: { showPermissionGuide: lazy.showPermissionGuide, closePermissionGuide: lazy.closePermissionGuide },
+    permissionGuideAvailable: packagedGuideAvailable(process.platform, app.isPackaged),
+    automation: previewManager.automation,
+    connect: connectRelayWebSocket,
+    machine: hostname(),
+    log,
+  });
+  shellEnvironment = new DesktopShellEnvironment(process.env, {
+    platform: process.platform,
+    homeDirectory: homedir(),
+    cacheFile: join(app.getPath("userData"), "shell-environment-cache.json"),
+    log,
+  });
+  externalLauncher = createExternalLauncher({
+    platform: process.platform,
+    getEnv: () => hostEnv,
+    homeDirectory: homedir(),
+    showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
+    openPath: (filePath) => shell.openPath(filePath),
+  });
+  cuaSafetyBridge = createCuaSafetyBridge({
+    powerMonitor,
+    globalShortcut,
+    powerGuard,
+    attachPowerMonitor: false,
+    platform: process.platform,
+    env: process.env,
+    onActivityChange: () => syncTrayComputerUseFromSafety?.(),
+    onEscapeCapabilityChange: () => syncTrayComputerUseFromSafety?.(),
+    log,
+  });
+  const passkeyExecutor = new MacPasskeyExecutor({
+    platform: process.platform,
+    packaged: app.isPackaged,
+    execPath: process.execPath,
+    resourcesPath: process.resourcesPath,
+    env: process.env,
+    log,
+  });
+  passkeyBridgeServer = new PasskeyBridgeServer({
+    executor: passkeyExecutor,
+    ...(process.platform === "darwin" ? { runtimeDir: join(app.getPath("userData"), "pk") } : {}),
+    log,
+  });
+  runningWorkAdapterRef = createHostRunningWorkAdapter({ source: supervisor });
+  desktopUpdaterBackend = createDesktopUpdaterBackend({
+    appVersion: app.getVersion(),
+    isPackaged: app.isPackaged,
+    isDevChannel: IS_DEV_CHANNEL,
+    bundleId: CHANNEL.bundleId,
+    packagedFeedBaseUrl: CHANNEL.updateFeedBaseUrl,
+    userDataDir: app.getPath("userData"),
+    execPath: process.execPath,
+    appPath: app.getAppPath(),
+    resourcesPath: process.resourcesPath,
+    platform: process.platform,
+    arch: process.arch,
+    runningUnderARM64Translation: app.runningUnderARM64Translation,
+    env: process.env,
+    runningWork: runningWorkAdapterRef,
+    // An automatic update quits only after this computer has been idle a while (updatePresence.ts).
+    presence: { awaySeconds: () => powerMonitor.getSystemIdleTime() },
+    ipcMain,
+    isTrustedInvoke: trustedInvoke,
+    getBroadcastTargets: () =>
+      liveAppWindows()
+        .filter((win) => isAppUrl(win.webContents.getURL()))
+        .map((win) => win.webContents),
+    askInstall: async (): Promise<InstallChoice> => {
+      const win = mainWindow();
+      const options: Electron.MessageBoxOptions = {
+        type: "question",
+        message: desktopText("installUpdatePrompt"),
+        detail:
+          desktopText("installUpdateDetail"),
+        buttons: [desktopText("restartNow"), desktopText("installAfterWork"), desktopText("later")],
+        defaultId: 1,
+        cancelId: 2,
+      };
+      const { response } = await (win && !win.isDestroyed()
+        ? dialog.showMessageBox(win, options)
+        : dialog.showMessageBox(options));
+      return response === 0 ? "now" : response === 1 ? "when-work-finishes" : "later";
+    },
+    openVerifiedArtifact: (filePath) => shell.openPath(filePath),
+    quitApp: () => app.quit(),
+    // Windows: the update helper waits for the host this app started (it runs from the install folder).
+    hostProcessId: () => (supervisor.state.mode === "owned" ? supervisor.state.pid : null),
+    log,
+  });
+  macSnapShotIpc = installMacSnapShotIpc({
+    ipcMain,
+    isTrustedInvoke: trustedInvoke,
+    globalShortcut,
+    settingsFilePath: join(app.getPath("userData"), "snapshot-settings.json"),
+    getBroadcastTargets: () =>
+      liveAppWindows()
+        .filter((win) => isAppUrl(win.webContents.getURL()))
+        .map((win) => win.webContents),
+    revealMainWindow: () => activateTrayWindow(),
+    checkAccessibilityAccess: checkMacAccessibilityAccess,
+    readActiveWindowContext: ({ includeAccessibility }) =>
+      readMacActiveWindowContext(
+        { includeAccessibility },
+        {
+          platform: process.platform,
+          selfProcessId: process.pid,
+          checkAccessibilityAccess: checkMacAccessibilityAccess,
+        },
+      ),
+    log,
+    deps: {
+      platform: process.platform,
+      checkScreenRecordingAccess: () =>
+        normalizeScreenRecordingAccessStatus(systemPreferences.getMediaAccessStatus("screen")),
+    },
+  });
+  desktopPasskeyController = installDesktopPasskeyIpc({
+    ipcMain,
+    bridge: passkeyBridgeServer,
+    isTrustedInvoke: trustedInvoke,
+    getBroadcastTargets: () =>
+      liveAppWindows()
+        .filter((win) => isAppUrl(win.webContents.getURL()))
+        .map((win) => win.webContents),
+    log,
+  });
+  localPreviewProtocol = createLocalPreviewProtocol();
+  permissionDock = createBrowserPermissionDockBridge({
+    hasDockListener: () => livePermissionDockContents().length > 0,
+    onRequest: (request) => {
+      for (const contents of livePermissionDockContents()) {
+        contents.send(PREVIEW_PERMISSION_REQUEST_CHANNEL, request);
+      }
+    },
+    onSettled: (event) => {
+      for (const contents of livePermissionDockContents()) {
+        contents.send(PREVIEW_PERMISSION_SETTLED_CHANNEL, event);
+      }
+    },
+  });
+  promptBridge = createBrowserPromptBridge({
+    hasPromptListener: () => livePromptContents().length > 0,
+    onRequest: (request) => {
+      for (const contents of livePromptContents()) {
+        contents.send(PREVIEW_PROMPT_REQUEST_CHANNEL, request);
+      }
+    },
+    onSettled: (event) => {
+      for (const contents of livePromptContents()) {
+        contents.send(PREVIEW_PROMPT_SETTLED_CHANNEL, event);
+      }
+    },
+  });
+  // BD-205: Person-owned tabs keep Electron's native Save dialog; agent/background tabs save headlessly
+  // to a sanitized unique path without deadlocking on an OS Save sheet.
+  browserDownloads = createBrowserDownloadManager({
+    log,
+    isAgentOrBackground: (wc) => previewManager.isAgentOrBackgroundWebContents(wc.id),
+    getDownloadsDir: () => app.getPath("downloads"),
+  });
+  browserSessions = createBrowserSessionManager<Electron.Session>({
+    fromPartition: (partition) => session.fromPartition(partition),
+    platform: process.platform,
+    showMessageBox: (options, parentWindow) =>
+      parentWindow instanceof BrowserWindow && !parentWindow.isDestroyed()
+        ? dialog.showMessageBox(parentWindow, options)
+        : dialog.showMessageBox(options),
+    showErrorBox: (title, content) => dialog.showErrorBox(title, content),
+    getHostWindow: (contents) => {
+      const wc = contents as Electron.WebContents;
+      if (wc.isDestroyed()) return undefined;
+      const host = wc.hostWebContents ?? wc;
+      if (host.isDestroyed()) return undefined;
+      return BrowserWindow.fromWebContents(host) ?? undefined;
+    },
+    onSessionCreated: (browserSession) => {
+      localPreviewProtocol.installOnSession(browserSession.protocol);
+      const permissions = installBrowserPermissions(browserSession, {
+        platform: process.platform,
+        promptPermission: permissionDock.promptPermission,
+        getMediaAccessStatus: (device) => systemPreferences.getMediaAccessStatus(device),
+        askForMediaAccess: (device) => systemPreferences.askForMediaAccess(device),
+        showMediaBlocked: async (requester, message, detail) => {
+          const owner = BrowserWindow.fromWebContents(requester.hostWebContents ?? requester);
+          const options = { type: "info" as const, buttons: [desktopText("ok")], message, detail };
+          await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
+        },
+      });
+      // BD-202: strip app & Electron/ tokens globally (incl. Workers) while keeping Google Sign-In exception.
+      applyGlobalBrowserUserAgent({ app, defaultSession: session.defaultSession, chromeVersion: process.versions.chrome });
+      // v1 BrowserSession.ts:845-870: client hints on page loads (Electron sends them on subresources only).
+      installBrowserClientHints(browserSession);
+      browserDownloads.installOnSession(browserSession);
+      return { clearOriginDecisions: () => permissions.clearOriginDecisions() };
+    },
+    log,
+  });
+  // Lane P3-B / W2-H: the built-in browser's handlers answer only the manager's window, in its top frame, on the app's
+  // origin (preview/ipc.ts); its state, open-link, and download events go to the app's own pages.
+  installPreviewIpc({
+    ipcMain,
+    manager: previewManager,
+    sessions: browserSessions,
+    downloads: browserDownloads,
+    prompts: promptBridge,
+    isTrustedAppFrame: trustedInvoke,
+    log,
+  });
+  installPreviewEventForwarding(
+    previewManager,
+    (channel, ...args) => {
+      for (const win of liveAppWindows()) {
+        if (isAppUrl(win.webContents.getURL())) win.webContents.send(channel, ...args);
+      }
+    },
+    { downloads: browserDownloads },
+  );
+  subsystemsInstalled = true;
 }
 
 // v1 DesktopClerk: take the single-instance lock before anything else starts, and queue
@@ -1710,17 +1731,36 @@ if (!app.requestSingleInstanceLock()) {
   app.on("open-file", (event, filePath) => {
     if (handleOpenFile(filePath)) event.preventDefault();
   });
-  app.on("second-instance", (_event, argv) => {
+  // A second launch before installSubsystems() ran waits for it: windows need the browser and IPC bridges.
+  const secondInstancesBeforeBoot: string[][] = [];
+  const onSecondInstance = (argv: string[]) => {
     if (argv.some((value) => openIncomingUrl(value))) return;
     const win = mainWindow();
     if (win === undefined) createWindow();
     else reveal(win);
+  };
+  app.on("second-instance", (_event, argv) => {
+    if (subsystemsInstalled) onSecondInstance(argv);
+    else if (secondInstancesBeforeBoot.length < MAX_QUEUED_EVENTS) secondInstancesBeforeBoot.push(argv);
   });
 
   void app.whenReady().then(async () => {
+    try {
+      const subsystems = await subsystemsLoading;
+      if (subsystemsAbandoned) return;
+      installSubsystems(subsystems);
+    } catch (error) {
+      // A chunk missing from the app or a subsystem that throws while it is built: say so and stop before any window or
+      // host start, as the same failure in a static import did before SB-02.
+      const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+      log("desktop subsystems failed to load: " + detail);
+      dialog.showErrorBox(DISPLAY_NAME, detail);
+      app.exit(1);
+      return;
+    }
     // BD-202: pin defaultSession to native UA and set global Clean Chromium app.userAgentFallback before browser partitions start.
-    applyGlobalBrowserUserAgent({ app, defaultSession: session.defaultSession, chromeVersion: process.versions.chrome });
-    desktopTray = installDesktopTray({ platform: process.platform, appName: DISPLAY_NAME,
+    lazy.applyGlobalBrowserUserAgent({ app, defaultSession: session.defaultSession, chromeVersion: process.versions.chrome });
+    desktopTray = lazy.installDesktopTray({ platform: process.platform, appName: DISPLAY_NAME,
       createImage: () => nativeImage.createEmpty(), createTray: image => {
         const tray = new Tray(image);
         return { setContextMenu: menu => tray.setContextMenu(menu as Electron.Menu), setToolTip: text => tray.setToolTip(text),
@@ -1747,7 +1787,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     app.once('will-quit', () => desktopTray?.destroy());
     cuaSafetyBridge.start();
-    const stopSystemWake = installDesktopSystemWake(
+    const stopSystemWake = lazy.installDesktopSystemWake(
       powerMonitor,
       Date.now,
       (event) => {
@@ -1856,7 +1896,7 @@ if (!app.requestSingleInstanceLock()) {
         ? {
             checkForUpdates: () => {
               activateTrayWindow();
-              void checkForUpdatesFromMenu({
+              void lazy.checkForUpdatesFromMenu({
                 displayName: DISPLAY_NAME,
                 updates: desktopUpdaterBackend.updates,
                 showMessageBox: (options) => {
@@ -1880,13 +1920,15 @@ if (!app.requestSingleInstanceLock()) {
     for (const url of queuedStartupUrls) openIncomingUrl(url);
     for (const value of process.argv) openIncomingUrl(value);
     if (liveAppWindows().length === 0) createWindow();
+    for (const argv of secondInstancesBeforeBoot.splice(0)) onSecondInstance(argv);
     startHost();
   });
 
   app.on("activate", () => {
     // The person activated the app (Dock click): a window still loading after a background relaunch shows normally.
     startedInBackground.take();
-    if (liveAppWindows().length === 0) createWindow();
+    // Before installSubsystems() whenReady opens the first window itself.
+    if (subsystemsInstalled && liveAppWindows().length === 0) createWindow();
   });
 }
 
@@ -1901,6 +1943,13 @@ const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
 let previewClosedForQuit = false;
 let previewClosingForQuit = false;
 app.on("will-quit", (event) => {
+  if (!subsystemsInstalled) {
+    // Quitting before whenReady installed the subsystems: no browser, updater or bridge exists to close.
+    subsystemsAbandoned = true;
+    backgroundThrottling.releaseAll();
+    powerGuard.releaseAll();
+    return;
+  }
   desktopUpdaterBackend.clearQuittingForUpdate();
   desktopPasskeyController.dispose();
   backgroundThrottling.releaseAll();
@@ -2002,14 +2051,14 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (quitting || supervisor.state.phase === "stopping") return;
   quitting = true;
-  const ask = !quitFromSignal && !desktopUpdaterBackend.isQuittingForUpdate();
+  const ask = !quitFromSignal && !(subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate());
   quitFromSignal = false;
   void (async () => {
     const answer = await confirmQuit(ask);
     if (answer === "cancel") {
       log("quit: cancelled, work keeps running");
       quitting = false;
-      desktopUpdaterBackend.clearQuittingForUpdate();
+      if (subsystemsInstalled) desktopUpdaterBackend.clearQuittingForUpdate();
       // A signal that arrived while the question was open does not decide a later quit.
       quitFromSignal = false;
       return;
@@ -2025,14 +2074,14 @@ app.on("before-quit", (event) => {
       };
       await (win ? dialog.showMessageBox(win, failed) : dialog.showMessageBox(failed));
       quitting = false;
-      desktopUpdaterBackend.clearQuittingForUpdate();
+      if (subsystemsInstalled) desktopUpdaterBackend.clearQuittingForUpdate();
       quitFromSignal = false;
       return;
     }
     log(supervisor.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");
-    cuaSafetyBridge.dispose();
+    if (subsystemsInstalled) cuaSafetyBridge.dispose();
     powerGuard.releaseAll();
-    await Promise.allSettled([supervisor.stop(), shellEnvironment.stop()]);
+    await Promise.allSettled([supervisor.stop(), ...(subsystemsInstalled ? [shellEnvironment.stop()] : [])]);
     hostStopped = true;
     log("quit: host stopped or disconnected");
     app.quit();
@@ -2051,15 +2100,15 @@ const settingsDeps = (event: Electron.IpcMainInvokeEvent) => ({
   platform: process.platform,
   openExternal: (url: string) => shell.openExternal(url),
   resolveTarget: (rawTarget: unknown) =>
-    resolveLocalGuideTarget(rawTarget, process.execPath, { dataDir: DATA_DIR }),
+    lazy.resolveLocalGuideTarget(rawTarget, process.execPath, { dataDir: DATA_DIR }),
   showGuide: async (permission: "accessibility" | "screen-recording", target?: MacPermissionTarget) => {
     try {
-      const ownBundle = ownGuideBundle(process.execPath);
+      const ownBundle = lazy.ownGuideBundle(process.execPath);
       const canonicalOwn = ownBundle
-        ? (resolveTrustedGuideTarget(ownBundle, "local", process.execPath) ?? ownBundle)
+        ? (lazy.resolveTrustedGuideTarget(ownBundle, "local", process.execPath) ?? ownBundle)
         : undefined;
       const isHelperTarget = target !== undefined && target.bundlePath !== canonicalOwn;
-      await showPermissionGuide(randomUUID(), permission, "local", {
+      await lazy.showPermissionGuide(randomUUID(), permission, "local", {
         owner: BrowserWindow.fromWebContents(event.sender),
         ...(target ? { target } : {}),
         ...(isHelperTarget
@@ -2075,17 +2124,17 @@ const settingsDeps = (event: Electron.IpcMainInvokeEvent) => ({
   },
 });
 ipcMain.handle(IPC_CHANNELS.OPEN_SYSTEM_SETTINGS, (event, pane: unknown, target: unknown) =>
-  openSystemSettings(event, pane, settingsDeps(event), target),
+  lazy.openSystemSettings(event, pane, settingsDeps(event), target),
 );
 ipcMain.handle(IPC_CHANNELS.OPEN_PERMISSION_GUIDE, (event, pane: unknown, target: unknown) =>
-  openPermissionGuide(event, pane, settingsDeps(event), target),
+  lazy.openPermissionGuide(event, pane, settingsDeps(event), target),
 );
 ipcMain.handle(IPC_CHANNELS.CLOSE_PERMISSION_GUIDE, (event) =>
-  closePermissionGuideIpc(event, {
+  lazy.closePermissionGuideIpc(event, {
     trustedInvoke,
     platform: process.platform,
     closeGuide: () => {
-      closeLocalPermissionGuide();
+      lazy.closeLocalPermissionGuide();
       void cuaSafetyBridge.invalidateReadiness();
     },
   }),

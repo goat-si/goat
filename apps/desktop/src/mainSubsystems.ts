@@ -1,0 +1,47 @@
+// SB-02 (P4-A2): everything main.ts builds after Electron is ready, loaded from its own chunk so the boot chunk
+// (dist/main.js) stays small. main.ts starts import("./mainSubsystems.ts") at its first line and awaits it in whenReady
+// before installSubsystems(), the tray, the menu and the first window. Add a module here only when main.ts first needs
+// it after ready; what must run before ready (scheme privileges, single-instance lock, app name and paths) stays in main.ts.
+export { syncCliShimsAtStartup } from "./cliShim.ts";
+export { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
+export { installDesktopTray } from "./tray/DesktopTray.ts";
+export { createCuaSafetyBridge } from "./cua/cuaSafetyBridge.ts";
+export { DesktopShellEnvironment } from "./shell/DesktopShellEnvironment.ts";
+export {
+  createExternalLauncher,
+  expandHomePath,
+  isEditorId,
+  validateAbsoluteLocalPath,
+  validateTargetPath,
+} from "./shell/externalLauncher.ts";
+export {
+  closeLocalPermissionGuide,
+  closePermissionGuide,
+  ownGuideBundle,
+  resolveLocalGuideTarget,
+  resolveTrustedGuideTarget,
+  showPermissionGuide,
+} from "./permissions/showPermissionGuide.ts";
+export { packagedGuideAvailable } from "./permissions/guideController.ts";
+export { closePermissionGuideIpc, openPermissionGuide, openSystemSettings } from "./permissions/systemSettings.ts";
+export { installGuestContextMenu } from "./window/guestContextMenu.ts";
+export { createBrowserPermissionDockBridge, installBrowserPermissions } from "./preview/BrowserPermissions.ts";
+export { createBrowserPromptBridge } from "./preview/BrowserPromptBridge.ts";
+export { applyGlobalBrowserUserAgent, installBrowserClientHints } from "./preview/BrowserClientHints.ts";
+export { createBrowserSessionManager } from "./preview/BrowserSession.ts";
+export { createBrowserDownloadManager } from "./preview/Downloads.ts";
+export { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.ts";
+export { createLocalPreviewProtocol } from "./preview/LocalPreviewProtocol.ts";
+export { createPreviewManager } from "./preview/Manager.ts";
+export { connectRelayWebSocket, createScreenRelay } from "./screen/ScreenRelay.ts";
+export { createDesktopUpdaterBackend } from "./updates/desktopUpdateBackend.ts";
+export { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
+export { checkForUpdatesFromMenu } from "./updates/menuUpdateCheck.ts";
+export {
+  installMacSnapShotIpc,
+  normalizeScreenRecordingAccessStatus,
+  readMacActiveWindowContext,
+} from "./snapShot/index.ts";
+export { installDesktopPasskeyIpc } from "./passkeys/DesktopPasskeyIpc.ts";
+export { MacPasskeyExecutor } from "./passkeys/MacPasskeyExecutor.ts";
+export { PasskeyBridgeServer } from "./passkeys/PasskeyBridgeServer.ts";

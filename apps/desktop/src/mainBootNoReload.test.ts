@@ -39,7 +39,11 @@ describe("desktop boot without blocking stalls or reloads (P4-A)", () => {
 
   it("starts the first window before priming the browser session, the login shell or the passkey bridge settle", () => {
     const ready = body("void app.whenReady().then(async () => {", "\n  app.on(\"activate\"");
-    assert.doesNotMatch(ready, /\bawait\b/u, "nothing in the ready handler may hold the first window back");
+    // The one await is the subsystem chunk (SB-02), whose import main.ts starts at its first line: windows need the
+    // browser and the IPC bridges it installs. Nothing else in the ready handler may hold the first window back.
+    const awaits = [...ready.matchAll(/\bawait\b[^;]*/gu)].map((match) => match[0]);
+    assert.deepEqual(awaits, ["await subsystemsLoading"], "nothing else in the ready handler may hold the first window back");
+    assert.match(main, /^const subsystemsLoading: Promise<Subsystems> = import\("\.\/mainSubsystems\.ts"\);$/mu);
     const create = ready.indexOf("if (liveAppWindows().length === 0) createWindow();");
     assert.ok(create > 0);
     assert.ok(ready.indexOf("startHost();") > create, "the host starts after the window exists");
