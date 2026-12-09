@@ -834,6 +834,7 @@
   },
   {
     "path": "thread.turn_diff",
+    "hostRoutable": true,
     "name": "goat_thread_turn_diff",
     "summary": "Read the code changes between two turns of a thread",
     "description": "Read the unified diff of a thread's workspace between two turn checkpoints, as the app's diff panel does. The caller's result budget can cut the diff; truncated says when.",
@@ -842,6 +843,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": {
           "type": "string"
         },
@@ -874,7 +876,7 @@
         }
       }
     ],
-    "guide": "Turn counts number completed turns: fromTurnCount 2, toTurnCount 3 is what the third turn changed. Read a narrower range when truncated is true. Only threads on this machine; the same caller check as goat_thread_read applies.",
+    "guide": "Turn counts number completed turns: fromTurnCount 2, toTurnCount 3 is what the third turn changed. Read a narrower range when truncated is true. Only threads on this machine; the same caller check as goat_thread_read applies. With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated. Reading another thread's turns needs this thread's history capability.",
     "annotations": {
       "title": "Read thread turn diff",
       "idempotentHint": true,

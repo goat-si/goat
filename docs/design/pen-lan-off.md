@@ -258,3 +258,40 @@ Windows machine anyway, without a firewall prompt:
   build's allowlist relays today).
 
 Not in TS-3: the Settings and Add a machine copy for these cases (TS-2), mobile (TS-4).
+
+## LAN address hygiene and diagnostics (W4-6a, Pen contract v1.19)
+
+Problem (2026-12-08): a machine with connections on this network on handed phones and LAN peers every private address
+of every interface that was up. On Windows-hosted fleets and on Linux and macOS machines with Docker, WSL, Hyper-V,
+VMware, VirtualBox or a VPN, that meant `vEthernet (WSL)`, `docker0`, `br-*`, `wg0`, a corporate `utun` and
+APIPA (`169.254.*`) addresses in the pairing QR, the `addrs` answer and mDNS. A pairing QR takes at most 4 addresses
+in the answer's order and the answer was sorted, so `10.*` and `172.*` bridge addresses pushed the real
+`192.168.*` Wi-Fi address out, and phones stalled dialing addresses nothing routes to. A lan listener that nobody
+could reach also looked healthy in status.
+
+Rules (pen/internal/daemon/lanaddrs.go):
+
+- **LAN addresses only.** Private IPv4 (RFC 1918) on an interface that is up and running (`FlagRunning`, so an
+  unplugged NIC counts as dead), not loopback, not point-to-point, and not a container, hypervisor, VPN or tunnel
+  adapter by name (the tailnet list `virtualIface` plus `utun`, `tun`, `tap`, `wg`, `ppp`, `zt`,
+  `tailscale`, ... and Windows friendly names holding `vEthernet`, `Hyper-V`, `WSL`, `VMware`, `VirtualBox`,
+  `VPN`, `Docker`, `Bluetooth`, `Loopback`, `Local Area Connection*`). Never link-local: no member dials it
+  (`dialable`), and a phone candidate carries no zone. Tailscale addresses keep their own path (`tailnetBindIPs`).
+- **Default route first.** The interface holding the default route (found by connecting a UDP socket toward
+  `192.0.2.1`, which sends nothing) goes first, then `en*`/`eth*`/`wl*`/`Wi-Fi`/`Ethernet`, then any other
+  name. The answer is the addrs record's addresses (sorted) followed by the LAN addresses in this order, so the QR's
+  "other IPv4" slots get the real NIC.
+- **Self-probe before handing out.** Each LAN address is probed with `GET /v1/node` on this node's own listener
+  (1 s, cached 45 s) and must answer this node id. It catches an address that left the machine and another program
+  bound to the same address and port; it cannot see an inbound firewall (traffic to one's own address never crosses
+  it), which the text of `lan_unreachable` says to check.
+- **Diagnosis in status and snapshots.** While a lan wildcard listener runs, a watcher diagnoses every 30 s:
+  `lan_no_address` (naming up to four skipped adapters and why) or `lan_unreachable`. `direct` stays the
+  listener's address; `directError` and the new `directErrorCode` carry the warning. Codes also mark the existing
+  failures: `windows_relay_only` (now also at startup), `port_in_use`, `port_forbidden` (with the Windows
+  excluded-port-range hint), `address_unavailable`, `listen_failed`, `no_tailnet`.
+
+Unchanged: the default stays `off`; Windows stays relay only (rule 3); tailnet mode's binding rules. Not in this
+slice: showing the lan warning in Settings › Machines (the host passes `directError` through
+`host_status.lanConnections.directError`, and the web shows it only while `direct` is `failed`), and a WSL2 guest's
+own `eth0` (a Pen run inside WSL2 sees a NAT address that only the Windows host reaches).

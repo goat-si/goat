@@ -628,7 +628,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator').split(' '));
+            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),

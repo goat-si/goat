@@ -15,7 +15,9 @@ describe("readPhoneHello", () => {
   it("rejects another first frame, a newer protocol and a close", async () => {
     await expect(readPhoneHello(makeHostDouble({ hello: { type: "ping", at: "now" } }).socket)).rejects.toThrow("first frame");
     const newer = { type: "phone_hello", environmentId: "e", label: "l", phoneId: "abcdefghijklmnopqrstuvwxyz", hello: { protocolVersion: 2, minProtocolVersion: 2, capabilities: [], hostVersion: "v" } };
-    await expect(readPhoneHello(makeHostDouble({ hello: newer }).socket)).rejects.toThrow("protocol");
+    await expect(readPhoneHello(makeHostDouble({ hello: newer }).socket)).rejects.toThrow("Update this app");
+    const older = { ...newer, hello: { ...newer.hello, protocolVersion: 0, minProtocolVersion: 0 } };
+    await expect(readPhoneHello(makeHostDouble({ hello: older }).socket)).rejects.toThrow("Update GOAT on the host");
     const closing = makeHostDouble();
     const pending = readPhoneHello(closing.socket);
     closing.drop(4401, "refused");

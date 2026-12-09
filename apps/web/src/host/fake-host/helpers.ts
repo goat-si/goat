@@ -174,6 +174,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     sidebarAutoSettleKeepPullRequests: false,
     keepAwakeWhileAgentsWork: true,
     computerUseEnabled: true,
+    remoteLiveAccess: { devices: "control", desktop: "control", browser: "control" },
     showAgentCursor: true,
     cursorNameLabel: "minimal",
     cursorWindowBorder: true,

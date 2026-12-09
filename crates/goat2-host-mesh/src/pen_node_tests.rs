@@ -186,8 +186,9 @@ async fn launchd_definition_is_repointed_at_the_bundled_file_and_reloaded() {
         calls[1..],
         [
             format!(
-                "plutil -replace ProgramArguments -json [\"{}\",\"up\",\"--foreground\",\"--service\"] {}",
-                bundled.display(),
+                "plutil -replace ProgramArguments -json [{},\"up\",\"--foreground\",\"--service\"] {}",
+                // JSON text of the path: Windows' backslashes come escaped
+                serde_json::to_string(&bundled.display().to_string()).unwrap(),
                 plist.display()
             ),
             format!("launchctl bootout {job}"),

@@ -9,6 +9,8 @@ import type { ProviderPortShape } from "../../../providers/providerPortTypes.ts"
 import type { CuaLocale } from "./surfaces.screens.types.ts";
 export * from "./surfaces.composer.types.ts";
 export * from "./surfaces.screens.types.ts";
+export declare const V1Alert: import("react").ComponentType<import("react").PropsWithChildren>;
+export declare const V1AlertDescription: import("react").ComponentType<import("react").PropsWithChildren>;
 
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;

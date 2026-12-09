@@ -68,6 +68,10 @@ pub fn spawn_locked<T>(spawn: impl FnOnce() -> T) -> T {
 /// console children inherit that hidden console.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Windows `CREATE_SUSPENDED`: the child's primary thread waits until it is resumed, so a caller
+/// can put the child in a job before it runs (`windows_job::resume_suspended`).
+pub const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
 /// GOAT never opens a terminal window on Windows (owner rule 2026-12-07): every background child is
 /// started with [CREATE_NO_WINDOW]. Without it, a child of a host that has no console (the desktop
 /// app starts it detached) gets a new console, which Windows 11 shows as an empty Windows Terminal

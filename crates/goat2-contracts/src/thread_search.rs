@@ -26,6 +26,128 @@ pub const THREAD_SEARCH_KINDS_MAX: usize = 10;
 pub const THREAD_SEARCH_HOSTS_MAX: usize = 32;
 /// Maximum character length for a peer host id in `search_threads.hosts` / `unavailableHosts`.
 pub const THREAD_SEARCH_HOST_ID_MAX_CHARS: usize = 128;
+/// At most this many hits of one thread (`search_threads.hitsPerThread`, MCP `hitsPerThread`).
+pub const THREAD_SEARCH_HITS_PER_THREAD_MAX: u32 = 20;
+/// At most this many neighbouring messages on each side of a hit (`contextMessages`).
+pub const THREAD_SEARCH_CONTEXT_MAX: u32 = 3;
+/// `since` / `until` are at most this many characters (RFC 3339 or `YYYY-MM-DD`).
+pub const THREAD_SEARCH_TIME_MAX_CHARS: usize = 64;
+/// A neighbouring message's text is at most this many characters.
+pub const THREAD_SEARCH_CONTEXT_TEXT_MAX_CHARS: usize = 160;
+
+/// Which threads a chat history search reads (W4-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadSearchScope {
+    /// One thread (`threadId`).
+    Thread,
+    /// A thread and every thread under it: its `task.create` / `thread.start` children, the
+    /// threads it launched and its forks, at any depth (at most 500 threads).
+    Subtree,
+    /// The threads of one project.
+    Project,
+    /// Every thread.
+    All,
+}
+
+/// Who wrote a searched message. Tool output is never indexed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadSearchRole {
+    User,
+    Assistant,
+}
+
+/// A message next to a hit in its thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSearchContextLine {
+    pub message_id: String,
+    pub role: ThreadSearchRole,
+    /// When the message was written (RFC 3339).
+    pub created_at: String,
+    /// The start of the message on one line, at most 160 characters.
+    #[serde(deserialize_with = "context_text")]
+    #[schemars(length(max = 160))]
+    pub text: String,
+}
+
+/// The messages before and after a hit, oldest first on each side.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSearchHitContext {
+    #[serde(deserialize_with = "context_lines")]
+    #[schemars(length(max = 3))]
+    pub before: Vec<ThreadSearchContextLine>,
+    #[serde(deserialize_with = "context_lines")]
+    #[schemars(length(max = 3))]
+    pub after: Vec<ThreadSearchContextLine>,
+}
+
+fn context_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = String::deserialize(d)?;
+    if text.chars().count() <= THREAD_SEARCH_CONTEXT_TEXT_MAX_CHARS {
+        Ok(text)
+    } else {
+        Err(de::Error::custom("invalid input"))
+    }
+}
+
+fn context_lines<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<ThreadSearchContextLine>, D::Error> {
+    let lines = Vec::<ThreadSearchContextLine>::deserialize(d)?;
+    if lines.len() <= THREAD_SEARCH_CONTEXT_MAX as usize {
+        Ok(lines)
+    } else {
+        Err(de::Error::custom("invalid input"))
+    }
+}
+
+/// `search_threads.hitsPerThread`: 1..=[THREAD_SEARCH_HITS_PER_THREAD_MAX] (null refused).
+pub(crate) fn search_hits_per_thread<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u32>, D::Error> {
+    let n = u32::deserialize(d)?;
+    if (1..=THREAD_SEARCH_HITS_PER_THREAD_MAX).contains(&n) {
+        Ok(Some(n))
+    } else {
+        Err(de::Error::custom("invalid input"))
+    }
+}
+
+/// `search_threads.contextMessages`: 0..=[THREAD_SEARCH_CONTEXT_MAX] (null refused).
+pub(crate) fn search_context<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let n = u32::deserialize(d)?;
+    if n <= THREAD_SEARCH_CONTEXT_MAX {
+        Ok(Some(n))
+    } else {
+        Err(de::Error::custom("invalid input"))
+    }
+}
+
+/// `search_threads.since` / `until`: 1..=[THREAD_SEARCH_TIME_MAX_CHARS] characters, not blank
+/// (null refused). Whether it is a time is the host's check.
+pub(crate) fn search_time<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let raw = String::deserialize(d)?;
+    if raw.trim().is_empty() || raw.chars().count() > THREAD_SEARCH_TIME_MAX_CHARS {
+        Err(de::Error::custom("invalid input"))
+    } else {
+        Ok(Some(raw))
+    }
+}
+
+/// `search_threads.roles`: one or both roles (null and empty refused).
+pub(crate) fn search_roles<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<ThreadSearchRole>>, D::Error> {
+    let roles = Vec::<ThreadSearchRole>::deserialize(d)?;
+    if roles.is_empty() || roles.len() > 2 {
+        Err(de::Error::custom("invalid input"))
+    } else {
+        Ok(Some(roles))
+    }
+}
 
 /// `search_threads.limit`: 1..=[THREAD_SEARCH_LIMIT_MAX] (null and other values refused).
 pub(crate) fn search_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
@@ -213,6 +335,15 @@ pub struct ThreadSearchHit {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub host: Option<String>,
+    /// The messages around a message hit, when the search asked for `contextMessages`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadSearchHitContext")]
+    pub context: Option<ThreadSearchHitContext>,
 }
 
 /// How far the index's background fill has come (threads read of all threads).
@@ -251,11 +382,12 @@ pub struct UnavailableSearchHost {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSearchResults {
-    /// Newest first (the thread's last update), one per thread, this page only.
+    /// This page only. Without `hitsPerThread`: one per thread, newest thread first (its last
+    /// update). With it: up to that many per thread, newest message first.
     #[serde(deserialize_with = "hit_list")]
     #[schemars(length(max = 50))]
     pub matches: Vec<ThreadSearchHit>,
-    /// Matching threads across all pages.
+    /// Matches across all pages: threads without `hitsPerThread`, hits with it.
     pub total: u32,
     /// Another page follows (`nextOffset`).
     pub has_more: bool,
@@ -284,4 +416,14 @@ pub struct ThreadSearchResults {
     #[ts(optional)]
     #[schemars(with = "Vec<UnavailableSearchHost>", length(max = 32))]
     pub unavailable_hosts: Option<Vec<UnavailableSearchHost>>,
+    /// Present and `true` when connected machines were not asked: a `thread` / `subtree` scope,
+    /// a time or role filter, `hitsPerThread` or `contextMessages` reads this machine's index only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub local_only: Option<bool>,
 }

@@ -1446,6 +1446,7 @@ dependencies = [
  "futures-util",
  "goat2-contracts",
  "goat2-control",
+ "goat2-engine-sdk",
  "goat2-host-kit",
  "goat2-host-secrets",
  "goat2-secret-redaction",
@@ -1805,6 +1806,7 @@ dependencies = [
  "goat2-host-mcp-catalog",
  "goat2-host-ports",
  "goat2-host-screen",
+ "goat2-host-search",
  "hmac",
  "jsonschema",
  "libc",
@@ -1892,6 +1894,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "socket2",
  "tempfile",
  "thiserror",
  "tokio",
@@ -1901,6 +1904,7 @@ dependencies = [
  "unicode-general-category",
  "unicode-normalization",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1956,6 +1960,7 @@ dependencies = [
  "goat2-host-worktree",
  "goat2-mesh",
  "rand 0.9.5",
+ "ring",
  "rmcp",
  "rusqlite",
  "serde",
@@ -2135,6 +2140,7 @@ dependencies = [
  "futures-util",
  "goat2-engine-api",
  "goat2-host-kit",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

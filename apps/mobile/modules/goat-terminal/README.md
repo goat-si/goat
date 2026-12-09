@@ -24,6 +24,32 @@ so the React Native screen and RPC code stay platform-neutral.
 
 Vendored Ghostty revision and license details are in `THIRD_PARTY_NOTICES.md`.
 
+The two platforms do not yet share one Ghostty revision: Android pins upstream `libghostty-vt` at
+`native/libghostty-vt/VERSION` (the same pin as the web terminal), while iOS embeds the forked full
+libghostty below.
+
+## Keyboard input and IME
+
+Both platforms type into a hidden text field and mirror it to the PTY: every edit is sent as one
+DEL (0x7F) per removed Unicode scalar, then the new text (`TerminalTextInputMirror` in
+`ios/TerminalTextInputMirror.swift` and `android/.../TerminalTextInput.kt`). Korean, Japanese and
+Chinese keyboards rewrite text they inserted (ㅎ, 하, 한), so the field keeps that text: iOS keeps the
+last character and any marked range, Android keeps the composing region and clears committed text
+after the keyboard's batch edit. Return, hardware keys and a new terminal clear the field without
+sending anything. Neither field uses an ASCII-only or password input type, which would hide CJK keyboards.
+
+Replayed output never answers device queries: Android drops the replies of a replay feed and iOS
+sets its write callback after the replay.
+
+Checks that run without Xcode or an emulator:
+
+```bash
+apps/mobile/modules/goat-terminal/scripts/test-ios-input-mirror.sh   # Swift mirror, Command Line Tools only
+```
+
+The Android watcher has Robolectric tests in `android/src/test` (run through `scripts/android-build.sh
+:goat-mobile-terminal-native:testDebugUnitTest` on the Android build host).
+
 ## Rebuilding GhosttyKit
 
 The checked-in `GhosttyKit.xcframework` is built from Yash Singh's Ghostty fork at revision

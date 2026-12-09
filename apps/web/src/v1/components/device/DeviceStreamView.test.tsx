@@ -1054,6 +1054,77 @@ describe("DeviceStreamView & DevicePanel parity", () => {
     rectSpy.mockRestore();
   });
 
+  it("keeps an Escape on the focused preview from reaching app shortcuts behind it; Escape elsewhere still does", async () => {
+    const sess = makeSession();
+    mockState.session = sess;
+    const onYieldControl = vi.fn();
+    const behind = vi.fn();
+    window.addEventListener("keydown", behind);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 100));
+    await act(async () => root.render(createElement(AppAtomRegistryProvider, null, createElement(DeviceStreamView, { environmentId: ENV_ID, platform: "ios", deviceId: DEVICE_ID, hostId: HOST_ID, visible: true, onYieldControl }))));
+    const appEl = host.querySelector<HTMLElement>('[role="application"]');
+    expect(appEl).not.toBeNull();
+    appEl?.focus();
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => { appEl?.dispatchEvent(escape); });
+    expect(onYieldControl).toHaveBeenCalledTimes(1);
+    expect(escape.defaultPrevented).toBe(true);
+    expect(behind).not.toHaveBeenCalled();
+    // Focus left the preview: the next Escape is the app's again.
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(onYieldControl).toHaveBeenCalledTimes(1);
+    expect(behind).toHaveBeenCalledTimes(1);
+    window.removeEventListener("keydown", behind);
+    await act(async () => root.unmount());
+    rectSpy.mockRestore();
+  });
+
+  it("stops the stream (0 fps) while the preview is off screen and resumes when it shows again", async () => {
+    const sess = makeSession();
+    mockState.session = sess;
+    const observers: Array<(entries: Array<Partial<IntersectionObserverEntry>>) => void> = [];
+    const original = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver = class {
+      constructor(callback: (entries: Array<Partial<IntersectionObserverEntry>>) => void) { observers.push(callback); }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+      takeRecords() { return []; }
+    } as unknown as typeof IntersectionObserver;
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 100));
+    await act(async () => root.render(createElement(AppAtomRegistryProvider, null, createElement(DeviceStreamView, { environmentId: ENV_ID, platform: "ios", deviceId: DEVICE_ID, hostId: HOST_ID, visible: true }))));
+    const report = async (onScreen: boolean) => act(async () => {
+      for (const callback of observers) callback([{ isIntersecting: onScreen, intersectionRect: new DOMRect(0, 0, onScreen ? 100 : 0, onScreen ? 100 : 0) }]);
+    });
+    const tap = async () => {
+      const screen = host.querySelector<HTMLElement>("[data-device-screen]");
+      if (!screen) return;
+      screen.setPointerCapture = vi.fn();
+      const down = new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 10, clientY: 10 });
+      Object.defineProperty(down, "pointerId", { value: 9 });
+      await act(async () => { screen.dispatchEvent(down); });
+    };
+    expect(observers.length).toBeGreaterThan(0);
+    await report(false);
+    await tap();
+    expect(sess.stream.sendTouch).not.toHaveBeenCalled();
+    await report(true);
+    await tap();
+    expect(sess.stream.sendTouch).toHaveBeenCalledWith("begin", 0.1, 0.1);
+    await act(async () => root.unmount());
+    rectSpy.mockRestore();
+    globalThis.IntersectionObserver = original;
+    window.matchMedia = originalMatchMedia;
+  });
+
   it("surfaces stream status detail while connecting and falls back to Connecting video… when empty", async () => {
     mockState.session = makeSession({ status: "connecting", hasFrame: false, detail: "Stream stalled, reconnecting…" });
     const host = document.createElement("div");

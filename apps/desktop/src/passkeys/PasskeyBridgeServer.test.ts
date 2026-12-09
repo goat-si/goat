@@ -147,6 +147,61 @@ function makeReadyExecutor(
 }
 
 describe("PasskeyBridgeServer", () => {
+  it("waits for a probing helper to exit during disposal", async () => {
+    let started!: () => void;
+    let finish!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    const exited = new Promise<void>((resolve) => { finish = resolve; });
+    const server = new PasskeyBridgeServer({
+      runtimeDir: join(makeTempDir(), "rt"),
+      executor: {
+        ...makeReadyExecutor(async () => { throw new Error("unexpected execute"); }),
+        probe: async (signal) => {
+          started();
+          await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+          await exited;
+          return false;
+        },
+      },
+    });
+    const starting = server.start();
+    await ready;
+    let disposed = false;
+    const disposal = server.dispose().then(() => { disposed = true; });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const resolvedEarly = disposed;
+    finish();
+    assert.equal(resolvedEarly, false);
+    await disposal;
+    await starting;
+  });
+  it("waits for an aborted ceremony to exit and unlinks the socket before disposal resolves", async () => {
+    let started!: () => void;
+    let finish!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    const exited = new Promise<void>((resolve) => { finish = resolve; });
+    const server = new PasskeyBridgeServer({
+      runtimeDir: join(makeTempDir(), "rt"),
+      executor: makeReadyExecutor(async (_request, signal) => {
+        started();
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+        await exited;
+        throw new PasskeyBridgeError("user_cancelled", "Cancelled");
+      }),
+    });
+    const conn = await server.start();
+    assert.ok(conn);
+    const request = sendLine(conn.socketPath, `${JSON.stringify(sampleAssertWireRequest("dispose", conn.authToken))}\n`).catch(() => undefined);
+    await ready;
+    let disposed = false;
+    const disposal = server.dispose().then(() => { disposed = true; });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(disposed, false);
+    finish();
+    await disposal;
+    await request;
+    assert.equal(existsSync(conn.socketPath), false);
+  });
   it("does not bind a socket when probing reports unavailable", async () => {
     const runtimeDir = join(makeTempDir(), "rt");
     let probed = false;
