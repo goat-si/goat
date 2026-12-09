@@ -294,31 +294,10 @@ fn own_pgid() -> i32 {
     0
 }
 
-/// Identity of a process (group leader): its start time and executable, from `ps`. `None` when
-/// it is not alive.
-#[cfg(unix)]
+/// Identity of a process (group leader): its start time and executable, read from the kernel
+/// (goat2_host_service::host_process::process_identity). `None` when it is not alive.
 pub(crate) fn process_identity(pid: i32) -> Option<String> {
-    // One fixed locale and time zone: `lstart` follows LANG and TZ, and the app compares this text
-    // from an environment that may differ (an app opened from Finder has no locale).
-    let mut ps = std::process::Command::new("ps");
-    ps.args(["-o", "lstart=", "-o", "comm=", "-p", &pid.to_string()])
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
-    // the wait runs outside it.
-    let out = goat2_engine_api::spawn_guard::spawn_locked(|| ps.spawn())
-        .and_then(std::process::Child::wait_with_output)
-        .ok()?;
-    let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (!line.is_empty()).then_some(line)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn process_identity(_pid: i32) -> Option<String> {
-    None
+    u32::try_from(pid).ok().and_then(goat2_host_service::host_process::process_identity)
 }
 
 /// Kill process groups a previous host left behind. Called only after this host holds the
