@@ -12,6 +12,9 @@ test("demo=lan-off: the live Connections on this network switch, off", async ({ 
   const toggle = page.locator('[data-settings-page="machines"] [data-machine-control="lan-connections"]');
   await expect(toggle).toBeEnabled();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await page.goto("/?fake=1&demo=lan");
+  await page.getByRole("button", { name: /Computers,.*Open Machines settings/ }).click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
 });
 
 test("demo=phones: Settings > Machines lists Devices with Pair a device", async ({ page }) => {

@@ -15,9 +15,9 @@ const PRESETS = {
       fake.scanPhoneInvitesAutomatically({ name: "Demo iPhone", platform: "iOS", code: "482913" });
     },
   },
-  lan: { group: "lan", apply: (fake: FakeHost) => fake.serveLanConnections() },
+  lan: { group: "lan", apply: (fake: FakeHost) => fake.serveLanConnections({ setting: true }) },
   "lan-off": { group: "lan", apply: (fake: FakeHost) => fake.serveLanConnections({ setting: false }) },
-  "lan-relayless": { group: "lan", apply: (fake: FakeHost) => fake.serveLanConnections({ relayless: true }) },
+  "lan-relayless": { group: "lan", apply: (fake: FakeHost) => fake.serveLanConnections({ relayless: true, setting: true }) },
   fleet: { group: "fleet", apply: (fake: FakeHost) => fake.showFleetSnapshot(demoFleetSnapshot()) },
   "fleet-rows": {
     group: "fleet",

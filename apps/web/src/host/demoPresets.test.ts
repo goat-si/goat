@@ -38,8 +38,8 @@ describe("demo presets (?demo=, #4675)", () => {
     const plain = demoHost("fake=1").rawTransport as FakeHost;
     const lanOff = demoHost("fake=1&demo=lan-off").rawTransport as FakeHost;
     const lanOn = demoHost("fake=1&demo=lan").rawTransport as FakeHost;
-    expect(plain.settingsSnapshot().lanConnections).not.toBe(false);
+    expect(plain.settingsSnapshot().lanConnections).toBeUndefined();
     expect(lanOff.settingsSnapshot().lanConnections).toBe(false);
-    expect(lanOn.settingsSnapshot().lanConnections).not.toBe(false);
+    expect(lanOn.settingsSnapshot().lanConnections).toBe(true);
   });
 });
