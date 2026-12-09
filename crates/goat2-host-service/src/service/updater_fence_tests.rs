@@ -387,9 +387,13 @@ fn a_unit_systemd_does_not_know_is_ended_only_once_it_existed() {
 #[test]
 fn fences_are_never_reused_and_old_ones_are_swept() {
     let dir = scratch("names");
-    let a = fence_path(&dir, 1);
-    std::thread::sleep(Duration::from_millis(2));
-    let b = fence_path(&dir, 1);
+    // Generation 1 of two processes, or of one process at two times: never the same file.
+    let a = fence_path_at(&dir, 100, 5_000, 1);
+    let b = fence_path_at(&dir, 100, 5_001, 1);
+    assert_ne!(
+        fence_path_at(&dir, 100, 5_000, 1),
+        fence_path_at(&dir, 101, 5_000, 1)
+    );
     assert_ne!(a, b);
     assert_eq!(revoke(&a), FenceState::Revoked);
     assert_eq!(revoke(&b), FenceState::Revoked);

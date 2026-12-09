@@ -108,11 +108,13 @@ pub fn may_stop(now_ms: u64) -> bool {
 /// ever reuses, or clears, the fence of an earlier one.
 #[must_use]
 pub fn fence_path(data_dir: &Path, generation: u64) -> PathBuf {
-    data_dir.join(format!(
-        "server-update-{}-{}-{generation}.fence",
-        std::process::id(),
-        unix_ms_now()
-    ))
+    fence_path_at(data_dir, std::process::id(), unix_ms_now(), generation)
+}
+
+/// [fence_path] for process `pid` at `unix_ms`.
+#[must_use]
+pub fn fence_path_at(data_dir: &Path, pid: u32, unix_ms: u64, generation: u64) -> PathBuf {
+    data_dir.join(format!("server-update-{pid}-{unix_ms}-{generation}.fence"))
 }
 
 /// How long a fence stays on disk at most: far past any updater's deadline and grace.
