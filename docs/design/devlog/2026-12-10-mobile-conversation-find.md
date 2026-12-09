@@ -67,11 +67,57 @@ i18n catalogs; `pnpm check:i18n`, `pnpm check:ratchets`, `python3 scripts/v1-lif
 `node scripts/check-discipline.ts origin/goat2 HEAD`. Simulator evidence: this Mac has no Xcode (NOT RUN, needed
 before merge per AGENTS.md section 8).
 
-## Audit (A-Gate)
-Pending.
+## Audit (A-Gate, codex xai/grok-4.7 xhigh, on the plan above): BLOCK, three P1s, all addressed before code
+- P1 a second match inside one message cannot move the view: the jump store scrolls a message's row, not an
+  occurrence (web marks the exact text, useThreadFindNavigation.ts:213). Decided: each step re-reveals the row (the store
+  takes the same message again after the previous jump finished) and the bar shows an excerpt of the exact occurrence;
+  scrolling inside a row would need text layout measurement. The bar opens on the newest match (the reader of a chat
+  sits at its end) where the web starts at the viewport (ThreadFind.tsx:74); Return steps to the older match. Bot
+  rows scroll with `scrollToIndex`, as the chat's unread pill already does next to `maintainScrollAtEnd`.
+- P1 older history: the web pages older history while the query is open (ThreadFind.tsx:57). On a phone that would load a
+  whole thread for one keystroke, so the bar searches loaded messages, says so ("Searching loaded messages", "No
+  results in loaded messages") and offers Load older; Search history covers the whole thread on the host.
+- P1 Cmd+F while covered: list handlers return true while covered. Find registers `focusSearch` at priority 1 and only
+  claims the key while its screen is the one on screen (`useIsFocused` for a thread, the chat's `visible`,
+  `foreground`, no file opener over it and Home closed for the Bot); otherwise it passes the key on. A thread pushed over
+  the Bot chat is the focused route, so it wins there.
+- P2 `goat2.history.search` stays off `OrchestrationV2SearchThreadsInput`, records peer machines like
+  `searchGoat2Threads`, enforces two characters, and the button shows only on a Pen connection for a thread on the
+  paired machine: as built.
+
+## Decisions
+- Find state lives in `conversationFindStore` (one bar at a time); screens subscribe to a boolean only, and the bar to the
+  query. Matching waits 120 ms after the last keystroke and is memoized over (messages, settled query); plain text is
+  cached per message text.
+- Text projection: `plainFindText` drops link targets, fence lines, emphasis, inline code ticks, heading and quote
+  markers, without GOAT 1's unified pipeline.
+- Entry points: thread actions menu "Find in thread" (iOS native menu, Android AppBar menu; any saved thread, remote
+  ones included); Bot chat header magnifying glass on iOS, a 48dp button after the chip on Android; Cmd+F / Ctrl+F.
+- Search history sheet tabs: This thread (This chat) / Subtree / All chats, the web's set when opened from find
+  (no project). A hit in this conversation reopens find with the words and jumps to the message; a hit elsewhere opens
+  that thread at the message with find open on the same words (web `openThreadFindQueryForId`).
+- Screen suites that render GoatBotScreen or ThreadDetailScreen mock the two find modules (they mock state/session and
+  navigation partially); find is covered by its own suites.
 
 ## Verification Proofs
-Pending.
+On 57d89ca4ed:
+
+- Red first: the new suites failed before their modules existed (import errors); the priority test fails on the base
+  dispatcher ("runs a higher priority handler first, whatever registered last": list ran first) and passes after.
+- `pnpm --filter @goat/mobile typecheck`, `pnpm --filter @goat/client-runtime typecheck`: pass.
+- `vp test run` over apps/mobile features threads, goat-bot, keyboard, conversation-find, workspace, home: 356 files,
+  2496 tests pass. hermesRuntimeSafety, colorClassCoverage, reactCompilerCoverage, dependency-graph, i18n catalogs: pass.
+  client-runtime `src/goat2`: 73 files, 582 tests pass (historySearchMethods 4/4, mobileRpcMethods).
+- AppSymbol.test.tsx: 1 failure (`smartphone` in src/lib/composerChipPresentation.ts), the same on base 2804afd956;
+  the symbols this slice uses (magnifyingglass, xmark, chevron.up/down, clock.arrow.circlepath) map.
+- `pnpm check:i18n` (9 languages, 0 missing), `pnpm check:ratchets` pass, `python3 scripts/v1-lift.py --check` 0
+  problems, `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+
+NOT RUN: iOS Simulator / Android emulator run and screenshot (this Mac has no Xcode; AGENTS.md section 8 needs it before
+merge); hardware keyboard Cmd+F on an iPad; full CI.
 
 ## Open Gaps
-Pending.
+- Simulator evidence (`scripts/mobile-paired-e2e.ts`, find bar open with matches in a thread and the Bot chat, and the
+  history sheet) on a Mac with Xcode, uploaded with `scripts/pr-evidence-upload.sh`.
+- P3: matches are not highlighted inside rows (the excerpt shows them); occurrence-level scrolling needs text layout.
+
