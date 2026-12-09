@@ -3,10 +3,13 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use tempfile::tempdir;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::metered::{
-    OS_METERED_PROBE_TIMEOUT, finish_metered_probe, parse_linux_nm_metered_output,
-    parse_macos_default_interface, parse_macos_ifconfig_metered, parse_windows_netsh_metered,
-    parse_windows_wlan_profile, run_metered_probe, spawn_metered_probe,
+    OS_METERED_PROBE_TIMEOUT, finish_metered_probe, run_metered_probe, spawn_metered_probe,
+};
+use super::metered::{
+    parse_linux_nm_metered_output, parse_macos_default_interface, parse_macos_ifconfig_metered,
+    parse_windows_netsh_metered, parse_windows_wlan_profile,
 };
 use super::*;
 
