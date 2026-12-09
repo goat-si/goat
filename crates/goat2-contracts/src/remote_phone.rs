@@ -323,6 +323,9 @@ pub enum RemotePhoneOutcome {
         detail: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recovery_action: Option<String>,
+        /// How long to wait before retrying (a person on the owning machine is using the phone).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_ms: Option<u64>,
     },
 }
 

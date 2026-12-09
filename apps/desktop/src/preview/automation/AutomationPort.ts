@@ -98,6 +98,8 @@ export type AutomationRefusalReason =
   | "capture_timeout" | "capture_surface_unavailable" | "transient_frame_navigation"
   | "image_too_large"
   | "unavailable"
+  /** Compare-and-write: a person changed the target field since the agent last knew its value. */
+  | "user_edited_field"
   | "disconnected"
   | "evaluation_failed"
   /** The caller's deadline (a screen cell's budget, P3-S) passed before the page was touched. */
@@ -249,6 +251,7 @@ export interface AutomationPort extends AutomationInspectPort {
   openAgentTab(input: {
     readonly requestId: string;
     readonly url: string;
+    readonly profile?: import("./AutomationLeapfrogActions.ts").AgentTabProfile;
     /** On deadlineClock (P3-S): past it nothing is opened (refused expired); carried to the renderer. */
     readonly deadlineAt?: number;
   }): Promise<AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>>;
@@ -381,6 +384,9 @@ export interface AutomationPort extends AutomationInspectPort {
   fetchInTab?(ref: AgentTabRef, url: string, options?: { readonly format?: "markdown" | "text"; readonly maxChars?: number; readonly extractPdf?: boolean; readonly deadlineAt?: number }): Promise<TabFetchResult | AutomationRefusal>;
   /** Checks whether a non-sensitive element's current value matches expectedValue without returning the value. */
   matchElementValue?(ref: AgentTabRef, backendNodeId: number, expectedValue: string, frameId?: string): Promise<{ readonly matches: boolean } | AutomationRefusal>;
+  /** Compare-and-write before a field write: a refusal when a person changed the field (AutomationCollabGuards). */
+  verifyHumanEdits?(ref: AgentTabRef, backendNodeId: number | null, frameId: string | undefined, requestId: string): Promise<AutomationRefusal | null>;
+  noteAgentFieldWrite?(ref: AgentTabRef, backendNodeId: number, value: string | null): void;
   /** Lightweight, non-admitting state probe for post-action verification (hashes/booleans only, never enters DeliverySession). */
   actionProbe?(ref: AgentTabRef, options?: { readonly backendNodeId?: number; readonly frameId?: string; readonly readDialog?: boolean }): Promise<ActionProbeResult | AutomationRefusal>;
   /** Returns the currently open JS dialog (type + DeliverySession-masked message), or null if none is open. */

@@ -442,6 +442,7 @@ async fn the_owners_refusal_keeps_its_code_and_effect() {
             raw_code: None,
             detail: Some("Not A Token".into()),
             recovery_action: None,
+            retry_after_ms: Some(1500),
         })
     });
     let engine = router(None, Some(transport));
@@ -454,6 +455,8 @@ async fn the_owners_refusal_keeps_its_code_and_effect() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), "live_access_view_only");
+    // The owner's "a person is using the phone, retry after" reaches the agent.
+    assert_eq!(err.retry_after_ms(), Some(1500));
     // This host's own fixed texts: another machine's message never becomes one.
     assert!(
         err.message().contains("Remote access: View"),
@@ -473,6 +476,7 @@ async fn the_owners_refusal_keeps_its_code_and_effect() {
             raw_code: None,
             detail: None,
             recovery_action: None,
+            retry_after_ms: None,
         })
     });
     let err = router(None, Some(odd))

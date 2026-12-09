@@ -11,7 +11,7 @@ import {
 } from "./observation.ts";
 import type { PageDialogHandle, PageLike } from "./pageAdapter.ts";
 import { refused, type LiveTabHandle } from "./tabActions.ts";
-import type { TabGuardStore } from "./tabGuards.ts";
+import { readDocIdentity, readNavigationHistory, type TabGuardStore } from "./tabGuards.ts";
 import { scrubPopupUrl } from "./tabPopups.ts";
 
 export interface ManagedTabRecord {
@@ -210,6 +210,9 @@ export function wireManagedTabPageEvents(input: {
     tab.pendingDialog = dialog;
   });
   tab.page.onMainFrameNavigated((url) => {
+    if (guards.hasHistoryFence(tab.tabId)) {
+      void readDocIdentity(tab.page).then((doc) => guards.learnFilledEntry(tab.tabId, doc)).catch(() => undefined);
+    }
     if (tab.navigatingByHelper) return;
     tab.lastUrl = url;
     tab.surfaceGeneration += 1;
@@ -222,7 +225,13 @@ export function wireManagedTabPageEvents(input: {
     }
   });
   tab.page.onDocumentReplaced?.(() => {
+    const fenced = guards.hasHistoryFence(tab.tabId);
     guards.onDocumentReplaced(tab.tabId, { forceCrossDoc: true });
+    if (fenced) {
+      void readNavigationHistory(tab.page).then((history) => {
+        if (history) guards.fenceEntriesLeftBehind(tab.tabId, history);
+      }).catch(() => undefined);
+    }
   });
   tab.page.onClose(() => {
     if (!tab.closed) {

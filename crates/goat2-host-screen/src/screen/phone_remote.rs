@@ -317,6 +317,16 @@ impl PhoneEngine for RoutingPhoneEngine {
             None => None,
         }
     }
+
+    fn note_human_input(
+        &self,
+        device_id: &str,
+        kind: crate::screen::collab::HumanInputKind,
+    ) -> bool {
+        self.local
+            .as_ref()
+            .is_some_and(|local| local.note_human_input(device_id, kind))
+    }
 }
 
 /// The wire method of a cell method, or the refusal of one that never crosses machines. Exhaustive:
@@ -538,6 +548,7 @@ fn outcome_reply(outcome: RemotePhoneOutcome) -> Result<PhoneReply, PhoneError> 
             raw_code,
             detail,
             recovery_action,
+            retry_after_ms,
         } => {
             let code_static = intern_token(&code).unwrap_or("remote_phone_refused");
             let (message, next_step) = refusal_text(code_static);
@@ -553,6 +564,9 @@ fn outcome_reply(outcome: RemotePhoneOutcome) -> Result<PhoneReply, PhoneError> 
             }
             if let Some(action) = recovery_action.as_deref().and_then(intern_token) {
                 error = error.with_recovery_action(action);
+            }
+            if let Some(ms) = retry_after_ms {
+                error = error.with_retry_after_ms(ms);
             }
             Err(error)
         }
@@ -626,6 +640,7 @@ fn refused(code: &str, message: &str, effect: RemotePhoneEffect) -> RemotePhoneO
         raw_code: None,
         detail: None,
         recovery_action: None,
+        retry_after_ms: None,
     }
 }
 
@@ -883,6 +898,7 @@ fn error_to_wire(error: &PhoneError) -> RemotePhoneOutcome {
         raw_code: error.raw_code().map(|c| c.as_str().to_owned()),
         detail: error.detail().map(|c| c.as_str().to_owned()),
         recovery_action: error.recovery_action().map(str::to_owned),
+        retry_after_ms: error.retry_after_ms(),
     }
 }
 

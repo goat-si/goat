@@ -26,22 +26,28 @@ async function shot(page: Page, name: string) {
   await page.screenshot({ path: dir ? dir + "/" + name + ".png" : test.info().outputPath(name + ".png") });
 }
 
-test("a long bot answer shows in full by default; Settings > Appearance can fold long answers again", async ({ page }) => {
+test("a long bot answer folds behind Show more by default; Settings > Appearance can show it in full", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=bot-long-answer");
   const row = answerRow(page, "Here is the comparison");
   await expect(row).toBeVisible();
-  await expect(row.locator('[data-bot-folded="true"]')).toHaveCount(0);
-  await expect(row.locator("button[data-bot-fold-toggle]")).toHaveCount(0);
-  await expect(row.getByText("I can open the follow-up PR whenever you are ready.")).toBeVisible();
+  await expect(row.locator('[data-bot-folded="true"]')).toHaveCount(1);
+  await expect(row.locator("button[data-bot-fold-toggle]")).toHaveText(/Show more/);
+  await row.scrollIntoViewIfNeeded();
+  await shot(page, "bot-fold-default-on");
 
   await page.goto("/?fake=settings-appearance");
   const fold = page.getByRole("switch", { name: "Fold long bot answers" });
-  await expect(fold).not.toBeChecked();
-  await fold.click();
   await expect(fold).toBeChecked();
+  await fold.click();
+  await expect(fold).not.toBeChecked();
   await page.goto("/?fake=bot-long-answer");
-  await expect(answerRow(page, "Here is the comparison").locator("button[data-bot-fold-toggle]")).toHaveText(/Show more/);
+  const whole = answerRow(page, "Here is the comparison");
+  await expect(whole.locator('[data-bot-folded="true"]')).toHaveCount(0);
+  await expect(whole.locator("button[data-bot-fold-toggle]")).toHaveCount(0);
+  await expect(whole.getByText("I can open the follow-up PR whenever you are ready.")).toBeVisible();
+  await whole.scrollIntoViewIfNeeded();
+  await shot(page, "bot-fold-off");
 });
 
 test("bot bubbles follow the reading width, and an answer with a table or code takes the chat's width", async ({ page }) => {

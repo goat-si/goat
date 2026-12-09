@@ -14,31 +14,35 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
 )
 
-// The mDNS record names only addresses on private networks (RFC 1918, link-local, Tailscale's ranges) and carries
-// no version: nothing a LAN observer learns beyond the node id, the direct port and those addresses (and the mesh id
-// that LAN discovery between members filters on).
+// The mDNS record names only addresses on private networks (RFC 1918 on a real adapter, Tailscale's addresses on a
+// Tailscale interface; never link-local, which no member dials: dialable) and carries no version: nothing a LAN
+// observer learns beyond the node id, the direct port and those addresses (and the mesh id that LAN discovery between
+// members filters on).
 func TestTheMDNSRecordAdvertisesPrivateAddressesOnlyAndNoVersion(t *testing.T) {
 	d := &Daemon{nodeID: "aaaaaaaaaaaaaaaaaaaaaaaaaa", opt: Options{InterfaceAddrs: func() []IfaceAddr {
 		var out []IfaceAddr
-		for _, s := range []string{"192.168.1.20", "10.0.0.4", "172.16.3.3", "169.254.7.7", "fe80::1", "100.101.102.103",
-			"fd7a:115c:a1e0::9", "203.0.113.5", "2001:db8::5", "fd00::5", "100.128.0.1"} {
+		for _, s := range []string{"192.168.1.20", "10.0.0.4", "172.16.3.3", "169.254.7.7", "fe80::1",
+			"203.0.113.5", "2001:db8::5", "fd00::5", "100.128.0.1", "100.64.9.9"} {
 			out = append(out, IfaceAddr{Name: "en0", MTU: 1500, Addr: netip.MustParseAddr(s)})
 		}
+		for _, s := range []string{"100.101.102.103", "fd7a:115c:a1e0::9"} {
+			out = append(out, IfaceAddr{Name: "tailscale0", MTU: 1280, Addr: netip.MustParseAddr(s)})
+		}
 		return out
-	}}}
+	}, DefaultRouteAddr: route("")}}
 	rec := d.mdnsRecord()
 	var got []string
 	for _, a := range rec.Addresses {
 		got = append(got, a.String())
 	}
-	want := []string{"192.168.1.20", "10.0.0.4", "172.16.3.3", "169.254.7.7", "fe80::1", "100.101.102.103", "fd7a:115c:a1e0::9"}
+	want := []string{"192.168.1.20", "10.0.0.4", "172.16.3.3", "100.101.102.103", "fd7a:115c:a1e0::9"}
 	// mdns.MaxAddrsPerPeer may cut the list; every address kept must be a wanted one, in order.
 	if len(got) == 0 || !slices.Equal(got, want[:min(len(want), len(got))]) {
 		t.Fatalf("advertised %v, want the private ones %v", got, want)
 	}
-	for _, s := range []string{"203.0.113.5", "2001:db8::5", "fd00::5", "100.128.0.1"} {
+	for _, s := range []string{"203.0.113.5", "2001:db8::5", "fd00::5", "100.128.0.1", "169.254.7.7", "fe80::1", "100.64.9.9"} {
 		if slices.Contains(got, s) {
-			t.Fatalf("advertised %s, which is not on a private network", s)
+			t.Fatalf("advertised %s, which is not a private address on a real adapter or a Tailscale address", s)
 		}
 	}
 	if rec.Version != "" {

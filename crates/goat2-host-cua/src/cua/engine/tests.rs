@@ -26,3 +26,4 @@ include!("tests/front_modal_tests.rs");
 include!("tests/escape_tap_tests.rs");
 include!("tests/ax_privacy_tests.rs");
 include!("tests/clipboard_owner_tests.rs");
+include!("tests/window_yield_tests.rs");

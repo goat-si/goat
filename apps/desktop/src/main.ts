@@ -1460,6 +1460,12 @@ function installSubsystems(m: Subsystems): void {
     {
       backgroundThrottling,
       onGuestPromptReset: (webContentsId) => promptBridge.cancelForWebContents(webContentsId),
+      // Browser 4.1: agent profile tabs read their guest's partition back; download waits read the agent tab's records.
+      browserPartitions: {
+        partitionOf: (guestSession) => browserSessions?.partitionOfSession(guestSession),
+        has: (partition) => browserSessions?.listPartitions().includes(partition) === true,
+      },
+      downloads: () => browserDownloads?.listDownloads() ?? [],
       onPersonDialog: ({ webContentsId, tabId, dialog: info, answer }) => {
         if (info.type === "prompt") {
           // B-P0-2: Route user-owned window.prompt() to the renderer input dialog bridge;

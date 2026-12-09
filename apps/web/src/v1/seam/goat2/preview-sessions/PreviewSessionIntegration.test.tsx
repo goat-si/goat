@@ -331,28 +331,29 @@ it("triggers host-wide desktop emergency stop on the panic chords (never bare Es
   expect(client.stopComputerUse).toHaveBeenCalledWith("Stopped computer use");
   expect(client.command).not.toHaveBeenCalled();
 
-  // 3. When desktop tool call completes (retained for 60s preview window, running empty, no desktop cursor),
-  // the panic chord no longer triggers a spurious stopComputerUse, bare Escape still stops nothing, and the
-  // browser card's explicit Stop button pauses the browser session (never stop_thread).
+  // 3. Desktop call completed (60s preview, no cursor) while the browser still runs: the chord stops the
+  // browser-only session, bare Escape stops nothing, and Stop pauses the browser (never stop_thread).
   reloadPersonHoldsForTests();
   client.stopComputerUse.mockClear();
-  const nextThreads = {
-    ...state.threads,
-    "app-thread": { ...state.threads["app-thread"]!, running: {} },
-  };
+  const nextThreads = { ...state.threads, "app-thread": { ...state.threads["app-thread"]!, running: {} } };
   snapshot = { ...snapshot, state: { ...state, threads: nextThreads } };
   await act(async () => { for (const listener of listeners) listener(); });
   expandBtn.focus();
-  await shiftEscapeChord();
-  await bareEscape();
-  expect(client.stopComputerUse).not.toHaveBeenCalled();
+  // The browser thread still runs a screen cell: a browser-only session answers the panic chord too.
+  await bareEscape(); expect(client.stopComputerUse).not.toHaveBeenCalled();
+  await shiftEscapeChord(); expect(client.stopComputerUse).toHaveBeenCalledTimes(1); client.stopComputerUse.mockClear();
   expect(Object.keys(usePersonHeldBrowserTabs.getState().explicitTakeovers)).toHaveLength(0);
   await act(async () => browserArticle.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
-  expect(client.stopComputerUse).not.toHaveBeenCalled();
-  expect(client.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
+  expect(client.stopComputerUse).not.toHaveBeenCalled(); expect(client.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
   expect(Object.keys(usePersonHeldBrowserTabs.getState().explicitTakeovers).length).toBeGreaterThan(0);
   expect(browserArticle.querySelector('[aria-label="Resume"]')).not.toBeNull();
   reloadPersonHoldsForTests();
+
+  // 4. Once the browser cell ends too, nothing is under agent control: the chord stops nothing.
+  snapshot = { ...snapshot, state: { ...state, threads: { ...nextThreads, "tab-thread": { ...nextThreads["tab-thread"]!, running: {} } } } };
+  await act(async () => { for (const listener of listeners) listener(); });
+  expandBtn.focus(); await shiftEscapeChord(); await bareEscape();
+  expect(client.stopComputerUse).not.toHaveBeenCalled();
 });
 
 it("hides the docked stack for an open empty right-panel launcher", async () => {

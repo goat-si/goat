@@ -11,7 +11,9 @@ import type {
 import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
+import { LEAPFROG_EFFECTING_OPS, LEAPFROG_READ_OPS, serveLeapfrogOp } from "./ScreenTabLeapfrog.ts";
 import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
+import { noteFieldWrite, refuseIfHumanEdited } from "./ScreenTabHumanEdits.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
   serveFetchOp,
@@ -49,6 +51,7 @@ import {
 
 export type { ScreenTabOutcome };
 export { serveTablessOp };
+export { serveOpenWithProfileOp } from "./ScreenTabLeapfrog.ts";
 
 export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "open",
@@ -73,7 +76,7 @@ export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "fill_secret",
   "fill_login",
   "fill_card",
-  "emulate",
+  "emulate", ...LEAPFROG_EFFECTING_OPS,
 ]);
 
 export const READ_OPS: ReadonlySet<string> = new Set([
@@ -94,7 +97,7 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "fetch",
   "network",
   "ws_frames",
-  "analyze",
+  "analyze", ...LEAPFROG_READ_OPS,
 ]);
 
 export const KNOWN_OPS: ReadonlySet<string> = new Set([...EFFECTING_OPS, ...READ_OPS]);
@@ -542,6 +545,7 @@ export async function serveExtendedTabOp(input: {
       const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
       const verifyTarget = target?.kind === "ref" ? target.elementRef : undefined;
+      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget, id); if (edited) return edited;
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
@@ -555,7 +559,7 @@ export async function serveExtendedTabOp(input: {
         const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
-      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) });
+      return noteFieldWrite(port, tabRef, verifyTarget, null, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
     case "press_key": {
       const key = request["key"];
@@ -690,6 +694,7 @@ export async function serveExtendedTabOp(input: {
       const text = request["text"];
       if (!target || typeof text !== "string") return refused("params_not_allowed");
       const verifyTarget = target.kind === "ref" ? target.elementRef : undefined;
+      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget, id); if (edited) return edited;
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
@@ -719,7 +724,7 @@ export async function serveExtendedTabOp(input: {
         const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
-      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) });
+      return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
     case "drag": {
       const rawPath = request["path"];
@@ -827,8 +832,9 @@ export async function serveExtendedTabOp(input: {
       }
       const node = await resolveTargetNode(port, tabRef, target);
       if ("kind" in node) return node;
+      const edited = await refuseIfHumanEdited(port, tabRef, node, id); if (edited) return edited;
       const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
-      const outcome = receiptToOutcome(
+      const outcome = noteFieldWrite(port, tabRef, node, typeof value === "string" && label === undefined && values === undefined ? value : null, receiptToOutcome(
         await port.selectOption(id, tabRef, node.backendNodeId, {
           ...(typeof value === "string" ? { value } : {}),
           ...(typeof label === "string" ? { label } : {}),
@@ -836,7 +842,7 @@ export async function serveExtendedTabOp(input: {
           ...(node.frameId !== undefined ? { frameId: node.frameId } : {}),
           deadlineAt: deadline,
         }),
-      );
+      ));
       if (outcome.kind !== "ok" || !before) return outcome;
       const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
       return attachVerification(outcome, classifyBrowserActionOutcome("select", before, after));
@@ -990,6 +996,6 @@ export async function serveExtendedTabOp(input: {
         : { kind: "unknown", reason: "lost_channel" };
     }
     default:
-      return refused("unsupported_op");
+      return serveLeapfrogOp(input);
   }
 }

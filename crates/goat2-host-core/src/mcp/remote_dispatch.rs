@@ -438,6 +438,10 @@ mod remote_queue;
 use remote_queue::{handle_remote_projects, handle_remote_queue};
 pub(crate) use remote_queue::{project_remote, queue_remote};
 
+mod remote_surface;
+use remote_surface::handle_remote_surface;
+pub(crate) use remote_surface::surface_with_host;
+
 mod remote_list;
 pub use remote_list::*;
 
@@ -539,6 +543,10 @@ mod cancel_pending_start_tests;
 #[cfg(test)]
 #[path = "remote_dispatch_symmetry_tests.rs"]
 mod symmetry_tests;
+
+#[cfg(test)]
+#[path = "remote_dispatch_surface_tests.rs"]
+mod surface_tests;
 
 /// Why this machine cannot run `selection`'s model, when its provider lists models and that one
 /// is not among them (slug or alias). A remote launch may carry the sender's own selection

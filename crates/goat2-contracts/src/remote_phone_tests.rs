@@ -167,6 +167,7 @@ fn request_and_outcome_round_trip() {
         raw_code: None,
         detail: None,
         recovery_action: None,
+        retry_after_ms: None,
     };
     let wire = serde_json::to_value(&out).unwrap();
     assert_eq!(wire["outcome"], "refused");

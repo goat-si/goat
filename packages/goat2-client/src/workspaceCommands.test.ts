@@ -114,6 +114,29 @@ describe("answers", () => {
 
   it("builds search_threads from its named fields only", () => {
     expect(searchThreadsBody({ query: "q", limit: 5, projectId: "dropped" } as never)).toEqual({ type: "search_threads", query: "q", limit: 5 });
+    // W4-1: the scope, message filters, hits per thread and context reach the host.
+    expect(
+      searchThreadsBody({
+        query: "sha",
+        scope: "subtree",
+        threadId: "t1",
+        since: "2026-12-01",
+        until: "2026-12-08",
+        roles: ["user"],
+        hitsPerThread: 5,
+        contextMessages: 1,
+      }),
+    ).toEqual({
+      type: "search_threads",
+      query: "sha",
+      scope: "subtree",
+      threadId: "t1",
+      since: "2026-12-01",
+      until: "2026-12-08",
+      roles: ["user"],
+      hitsPerThread: 5,
+      contextMessages: 1,
+    });
   });
 
   it("answers list_refs, search_threads and locate_thread through the dispatcher", async () => {

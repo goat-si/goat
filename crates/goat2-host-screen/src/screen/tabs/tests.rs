@@ -357,7 +357,7 @@ async fn golden_single_cell_e2e_open_observe_type_press_wait_screenshot() {
     assert_eq!(result.possibly_landed_call_ids, vec![1, 3, 4]);
 }
 
-/// Review P1-4 + W2-C: `waitFor({download: true})` remains refused before anything leaves the
+/// Review P1-4 + W2-C (updated by Browser 4.1): `verify({download: true})` is a short download check on the
 /// host, while newly wired options (`waitFor({value})`, `click({checked})`,
 /// `screen.tab({mentionId})`) forward cleanly to the desktop.
 #[tokio::test]
@@ -388,7 +388,7 @@ async fn unsupported_prelude_options_are_refused_before_sending() {
                 code: "const t = await screen.openTab({url:'http://localhost:3000'}); \
                     const out = []; \
                     for (const step of [ \
-                        () => t.waitFor({download: true}), \
+                        () => t.verify({download: true}), \
                         () => t.waitFor({value: 'abc'}), \
                         () => t.click('#box', {checked: true}), \
                         () => screen.tab({mentionId: 'm-1'}) \
@@ -408,18 +408,17 @@ async fn unsupported_prelude_options_are_refused_before_sending() {
         .unwrap();
     assert_eq!(
         result.frame["value"],
-        json!([
-            ["unsupported", true],
-            ["ok", false],
-            ["ok", false],
-            ["ok", false]
-        ]),
+        json!([["ok", false], ["ok", false], ["ok", false], ["ok", false]]),
         "{}",
         result.frame
     );
     // Open + waitFor({value}) + click({checked}) + select_tab({mentionId}) reached desktop;
-    // waitFor({download: true}) was refused pre-send.
-    assert_eq!(desktop.requests().len(), 4);
+    // verify({download: true}) reached the desktop as a zero-timeout wait_for_download.
+    assert_eq!(desktop.requests().len(), 5);
+    assert!(matches!(
+        desktop.requests()[1].2,
+        ScreenTabRequest::WaitForDownload { .. }
+    ));
     assert_eq!(result.possibly_landed_call_ids, vec![1, 4]);
 }
 
@@ -3370,6 +3369,16 @@ async fn tab_fill_secret_validation_failure_does_not_burn_one_use_ref() {
 async fn fill_secret_thrice_first_refused(
     reason: goat2_contracts::screen_relay::ScreenTabRefusalReason,
 ) -> Value {
+    fill_secret_thrice(None, Some(reason)).await
+}
+
+/// Three `fillSecret` calls with one one-use ref. `first_status_url` is the tab's live URL on the
+/// first status read only (a host pre-flight refusal); `first_refusal` refuses the first fill that
+/// reaches the browser. Every later status reads `https://app.example/login` and every later fill lands.
+async fn fill_secret_thrice(
+    first_status_url: Option<&'static str>,
+    first_refusal: Option<goat2_contracts::screen_relay::ScreenTabRefusalReason>,
+) -> Value {
     use crate::secrets::{
         FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
         system_clock,
@@ -3454,17 +3463,27 @@ async fn fill_secret_thrice_first_refused(
 
     let fills = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let fills_c = fills.clone();
+    let statuses = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Status { .. } => Some(ok(Some(
-            json!({"url": "https://app.example/login", "title": "Login", "phase": "loaded"}),
-        ))),
+        ScreenTabRequest::Status { .. } => {
+            let first = statuses.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let url = match first_status_url {
+                Some(url) if first => url,
+                _ => "https://app.example/login",
+            };
+            Some(ok(Some(
+                json!({"url": url, "title": "Login", "phase": "loaded"}),
+            )))
+        }
         ScreenTabRequest::FillSecret { value, .. } => {
             assert_eq!(value.as_str(), "CANARY-REFUSED-PW-555");
             // The first fill is refused before anything is typed; later ones land.
-            if fills_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            if fills_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+                && let Some(reason) = first_refusal.clone()
+            {
                 Some(ScreenTabOutcome::Refused {
-                    reason: reason.clone(),
+                    reason,
                     receipt: None,
                 })
             } else {
@@ -3517,6 +3536,58 @@ async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
                 ["credential_unavailable", true]
             ]),
             "{code}"
+        );
+    }
+}
+
+/// The host's own checks refuse before the vault is read (a tab off http(s), a blocked sign-in
+/// host), so the one-use ref stays usable for the next fill on the right page.
+#[tokio::test]
+async fn tab_fill_secret_host_preflight_refusals_keep_one_use_ref() {
+    for (url, code) in [
+        ("about:blank", "origin_required"),
+        ("https://accounts.google.com/signin", "blocked_host"),
+    ] {
+        let out = fill_secret_thrice(Some(url), None).await;
+        assert_eq!(out[0], json!([code, true]), "{url}: {out}");
+        assert_eq!(
+            out[1],
+            json!({"filled": true, "delivery": "complete"}),
+            "{url}: {out}"
+        );
+        assert_eq!(
+            out[2],
+            json!(["credential_unavailable", true]),
+            "{url}: {out}"
+        );
+    }
+}
+
+/// The refusals the headless browser helper gives before it touches the page (`unsupported_op`
+/// from the host's helper gate, and the helper's own taint, masking-memory, deadline and parameter
+/// checks) leave the one-use ref usable.
+#[tokio::test]
+async fn tab_fill_secret_helper_refusals_before_typing_keep_one_use_ref() {
+    use goat2_contracts::screen_relay::ScreenTabRefusalReason as R;
+    for reason in [
+        R::UnsupportedOp,
+        R::RedactionRefused,
+        R::RedactionHistoryLost,
+        R::Expired,
+        R::ParamsNotAllowed,
+    ] {
+        let label = format!("{reason:?}");
+        let out = fill_secret_thrice(None, Some(reason)).await;
+        assert_eq!(out[0][1], json!(true), "{label}: {out}");
+        assert_eq!(
+            out[1],
+            json!({"filled": true, "delivery": "complete"}),
+            "{label}: {out}"
+        );
+        assert_eq!(
+            out[2],
+            json!(["credential_unavailable", true]),
+            "{label}: {out}"
         );
     }
 }
@@ -6170,3 +6241,6 @@ async fn tab_emulate_is_reset_when_the_cell_is_stopped() {
         vec![json!({"offline": true}), json!({"reset": true})]
     );
 }
+
+#[path = "leapfrog_tests.rs"]
+mod leapfrog;
