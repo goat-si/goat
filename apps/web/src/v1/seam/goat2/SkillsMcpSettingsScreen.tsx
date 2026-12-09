@@ -10,7 +10,7 @@ import type {
   McpServerConfig,
   McpServerInput,
 } from "@goat2/contracts-rs";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { useWebLocale, useWebT } from "../../../i18n/index.ts";
 import {
   SettingsPageContainer,
@@ -740,15 +740,6 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
-
   const folder = host.skillsInventory?.globalSkillsDir ?? null;
   // Settings › Global skills manages `<dataDir>/skills` (`goat:<folder>`) entries that can be
   // toggled and removed here; user-global/workspace skills appear in the composer `$` picker.
@@ -777,6 +768,15 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
     if (enabled) next.delete(name);
     else next.add(name);
     void host.saveSettings("disabledGlobalSkills", { disabledGlobalSkills: [...next] });
+  };
+
+  const clearCopyTimer = (node: HTMLButtonElement | null) => {
+    if (node !== null) return;
+    const timer = copyTimerRef.current;
+    if (timer !== null) {
+      clearTimeout(timer);
+      copyTimerRef.current = null;
+    }
   };
 
   return (
@@ -813,7 +813,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
             }
             control={
               <div className="flex items-center gap-2">
-                <Button size="sm" variant="outline" disabled={!folder} onClick={copyFolder}>
+                <Button ref={clearCopyTimer} size="sm" variant="outline" disabled={!folder} onClick={copyFolder}>
                   {copied ? t("settings.skillsMcp.copied") : t("settings.skillsMcp.copyPath")}
                 </Button>
                 <Button

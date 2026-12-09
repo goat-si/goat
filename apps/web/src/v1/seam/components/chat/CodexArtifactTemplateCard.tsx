@@ -3,7 +3,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // Renders Codex artifact template cards in assistant markdown with kind-specific iconography, template metadata,
 // prompt preview, safe copy-prompt action, and optional onUse callback.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   codexArtifactTemplatePresentationLabel,
   codexArtifactTemplateUsePrompt,
@@ -50,14 +50,7 @@ export function CodexArtifactTemplateCard(props: {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
-  const handleCopyPrompt = useCallback(() => {
+  const handleCopyPrompt = () => {
     const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
     if (!clipboard?.writeText) return;
     void clipboard.writeText(usePrompt).then(
@@ -70,10 +63,20 @@ export function CodexArtifactTemplateCard(props: {
         // Ignore clipboard errors when denied or unavailable.
       },
     );
-  }, [usePrompt]);
+  };
+
+  const clearCopyTimer = (node: HTMLDivElement | null) => {
+    if (node !== null) return;
+    const timer = timerRef.current;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timerRef.current = null;
+    }
+  };
 
   return (
     <div
+      ref={clearCopyTimer}
       role="group"
       aria-label={t("chat.templateAria", { name: props.template.displayName })}
       dir={textDirection(props.template.displayName)}

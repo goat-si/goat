@@ -76,8 +76,11 @@ export function useThreadTerminalCwd(threadId: string | null, cwd: string | null
     return card?.projectId && !card.machine ? `project:${card.projectId}` : "none";
   });
   const projectId = state.startsWith("project:") ? state.slice("project:".length) : null;
-  const [feed, setFeed] = useState<ProjectsFeed>(NO_PROJECTS);
-  useEffect(() => (client === null || projectId === null ? undefined : client.watchProjects(setFeed)), [client, projectId]);
+  const feed = useSyncExternalStore(
+    (onChange) => subscribeProjectFeed(client, projectId, onChange),
+    () => readProjectFeed(client),
+    () => NO_PROJECTS,
+  );
   if (state === "blocked") return null;
   if (cwd) return cwd;
   return threadProjectScriptsOf(projectId, feed).project?.workspaceRoot || null;
@@ -85,6 +88,24 @@ export function useThreadTerminalCwd(threadId: string | null, cwd: string | null
 
 const NO_PROJECTS: ProjectsFeed = { projects: [], unavailable: null };
 const noSubscribe = () => () => {};
+const projectFeeds = new WeakMap<object, ProjectsFeed>();
+
+function readProjectFeed(client: object | null): ProjectsFeed {
+  if (client === null) return NO_PROJECTS;
+  return projectFeeds.get(client) ?? NO_PROJECTS;
+}
+
+function subscribeProjectFeed(
+  client: { watchProjects: (cb: (feed: ProjectsFeed) => void) => () => void } | null,
+  projectId: string | null,
+  onChange: () => void,
+): () => void {
+  if (client === null || projectId === null) return () => {};
+  return client.watchProjects((feed) => {
+    projectFeeds.set(client, feed);
+    onChange();
+  });
+}
 
 /** The thread's run action and its last-run memory (v1 useChatTerminalActions runProjectScript +
  * lastInvokedScriptByProjectId). A thread without a folder runs in its project's root (v1 targetCwd). */

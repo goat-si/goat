@@ -4,7 +4,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // scroll-to-source when mounted or navigate to the cited thread via GOAT 2's router seam, and copy-quote action)
 // without requiring v1's history-paging or composer comment-editor IPCs.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { AssistantCitation, ResponseContextRecord } from "@goat/contracts";
 import {
   assistantCitationLabel,
@@ -38,14 +38,7 @@ function useCitationActions(citation: AssistantCitation) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
-  const openSource = useCallback(() => {
+  const openSource = () => {
     const mounted = findMountedCitationSource(citation);
     if (mounted) {
       mounted.scrollIntoView?.({ behavior: "smooth", block: "center" });
@@ -54,9 +47,9 @@ function useCitationActions(citation: AssistantCitation) {
     void navigate({
       to: `/${encodeURIComponent(citation.environmentId)}/${encodeURIComponent(citation.threadId)}`,
     });
-  }, [citation, navigate]);
+  };
 
-  const copyQuote = useCallback(() => {
+  const copyQuote = () => {
     const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
     if (!clipboard?.writeText) return;
     void clipboard.writeText(citation.text).then(
@@ -69,9 +62,18 @@ function useCitationActions(citation: AssistantCitation) {
         // Clipboard permission denied or unavailable; ignore gracefully.
       },
     );
-  }, [citation.text]);
+  };
 
-  return { copied, openSource, copyQuote };
+  const clearTimer = (node: HTMLElement | null) => {
+    if (node !== null) return;
+    const timer = timerRef.current;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timerRef.current = null;
+    }
+  };
+
+  return { copied, openSource, copyQuote, clearTimer };
 }
 
 /**
@@ -100,10 +102,11 @@ function ResponseCard({
   readonly trailing: boolean;
 }) {
   const t = useWebT();
-  const { copied, openSource, copyQuote } = useCitationActions(citation);
+  const { copied, openSource, copyQuote, clearTimer } = useCitationActions(citation);
 
   return (
     <span
+      ref={clearTimer}
       data-assistant-citation-embed="true"
       data-markdown-copy={copyMarkdown}
       className={cn("block", !leading && "mt-[0.65rem]", !trailing && "mb-[0.65rem]")}
@@ -228,11 +231,12 @@ export function AssistantCitationChip({
   readonly citation: AssistantCitation;
 }) {
   const t = useWebT();
-  const { copied, openSource, copyQuote } = useCitationActions(citation);
+  const { copied, openSource, copyQuote, clearTimer } = useCitationActions(citation);
   const label = assistantCitationLabel(citation);
 
   return (
     <ContextChip
+      ref={clearTimer}
       kind="citation"
       contentEditable={false}
       data-assistant-citation-chip="true"
