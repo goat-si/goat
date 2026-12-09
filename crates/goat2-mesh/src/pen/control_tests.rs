@@ -629,3 +629,40 @@ async fn direct_set_sends_the_contract_line_and_reads_the_state() {
         Err(ControlError::Unexpected(_))
     ));
 }
+
+// TS-3 option C: join.code.relay sends the label (or "" to close) and reads whether the rendezvous is open and up; a
+// Pen older than v1.17 refuses the op, and an answer of another type is no answer.
+#[tokio::test]
+async fn code_join_relay_sends_the_label_and_reads_open_and_up() {
+    let (s, req, _c) = fake_node(vec![
+        r#"{"t":"code-join-relay","open":true,"relays":2,"up":true}"#.into(),
+    ]);
+    assert_eq!(
+        set_code_join_relay_on(s, Some("tail1234.ts.net/100.101.1.2"), soon())
+            .await
+            .unwrap(),
+        (true, true)
+    );
+    let req: serde_json::Value = serde_json::from_str(&req.await.unwrap()).unwrap();
+    assert_eq!(
+        req,
+        serde_json::json!({"op":"join.code.relay","label":"tail1234.ts.net/100.101.1.2"})
+    );
+    let (s, req, _c) = fake_node(vec![r#"{"t":"code-join-relay","open":false}"#.into()]);
+    assert_eq!(
+        set_code_join_relay_on(s, None, soon()).await.unwrap(),
+        (false, false)
+    );
+    let req: serde_json::Value = serde_json::from_str(&req.await.unwrap()).unwrap();
+    assert_eq!(req, serde_json::json!({"op":"join.code.relay","label":""}));
+    let (s, _r, _c) = fake_node(vec![r#"{"error":"unknown op"}"#.into()]);
+    assert!(matches!(
+        set_code_join_relay_on(s, None, soon()).await,
+        Err(ControlError::Refused(_))
+    ));
+    let (s, _r, _c) = fake_node(vec![r#"{"direct":"off"}"#.into()]);
+    assert!(matches!(
+        set_code_join_relay_on(s, Some("x/1"), soon()).await,
+        Err(ControlError::Unexpected(_))
+    ));
+}

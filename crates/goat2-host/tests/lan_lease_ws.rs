@@ -1,6 +1,6 @@
 //! Connections on this network through a live host (docs/design/pen-lan-off.md rule 4 B): host_status.lanConnections,
 //! "lan_lease" on the host's command path taking and ending an Add a machine lease, the status watch waking on it,
-//! Windows refusing it (relay only), and the phone refusal.
+//! Windows taking it for the code join rendezvous only (relay only, TS-3), and the phone refusal.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
@@ -49,8 +49,15 @@ async fn an_add_a_machine_lease_opens_connections_until_it_ends_and_wakes_host_s
 
     let taken = host.command(lease("dialog-1", false)).await;
     if cfg!(windows) {
-        assert!(taken.is_err(), "Windows is relay only: no lease");
-        assert!(WsHost::lan_connections_status(&host).unwrap().relay_only);
+        // Relay only: the lease opens the code join rendezvous on the relays, never a listener.
+        let taken = taken
+            .expect("lan_lease")
+            .lan_connections
+            .expect("lanConnections");
+        assert!(
+            taken.leased && !taken.enabled && taken.relay_only,
+            "{taken:?}"
+        );
         return;
     }
     let taken = taken
