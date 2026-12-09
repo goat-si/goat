@@ -53,7 +53,7 @@ numbers, paths, operators). Duplicates still reached the prompt through three ot
   `context::tests::repeated_slot_lines_are_injected_once_and_free_their_budget`,
   `recall::tests::same_fact_on_two_pages_is_recalled_once_and_not_reinjected_later`.
 - Added after review: `remember_repeat_keeps_pins_and_revives_history_facts_as_current`,
-  `a_line_repeated_in_history_and_current_is_kept_under_current`.
+  `a_line_repeated_in_history_and_current_is_kept_under_current` (`crates/goat2-memory/tests/l1_slot_dedupe.rs`, moved there to keep `context.rs` under the 1,000-line ratchet).
 - Green after: `cargo test -p goat2-memory` 119 passed, `cargo test -p goat2-host-memory --lib`
   253 passed, clippy `-D warnings` and `cargo fmt --check` on both crates.
 
