@@ -59,6 +59,8 @@ Observed on the lane branch:
 - `goat2-host-ports`, `goat2-host-mcp-catalog` and `goat2-host-mcp` lib pass.
 - `cargo fmt --check` and `cargo clippy ... --all-targets --locked -D warnings` are clean.
 - Review round 1: grok-4.7 returned CHANGES with one P1, the merge matcher ignoring checkout, repository and open links. Fixed red-first (the other-checkout and open-link cases in the test above). Its P2s were fixed in the same commit: the restore guide's key wording, Windows reparse points, the GOAT 1 row cap, and strict sibling listing.
+- Review round 2 (`00dbb739f4`): APPROVE, no P0/P1. Its remaining P2s go to Open below.
+- `pnpm check:ratchets` is green (`host-core-src-lines` 170309/170313, `prompt-budget` unchanged). `node scripts/check-discipline.ts origin/goat2 HEAD` reports 0 findings.
 - `NOT RUN:` Windows and Linux runs of the new tests; load/flake proofs (no fake-child deadline tests were added).
 - `NOT RUN:` the full `goat2-engine-acp` suite. Its antigravity sign-in timing test `code_login_rejects_huge_no_newline_stdout_boundedly` failed under load in code this change does not touch; only the `GOAT_MCP_TOOL_NAMES` list changed there.
 
@@ -67,3 +69,5 @@ Observed on the lane branch:
 - Link records carry no head SHA. Committer time after `mergedAt` stands in for GOAT 1's `headSha` equality.
 - Hard links shared with files outside the tree count fully. The size cache is keyed by path string.
 - Terminal bindings (v1 `hasTerminal`) are still not a cleanup keep.
+- The pre-move recheck does not run the merged-PR match again: an open link added after the plan, with HEAD unchanged, does not stop that move (round 2 P2).
+- Same-device bind mounts are walked on Unix. The GOAT 1 read has the 100,000-row cap but not v1's 8 MB cap.
