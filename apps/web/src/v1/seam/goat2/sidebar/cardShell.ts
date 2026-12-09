@@ -313,9 +313,10 @@ function wireLaunchedBy(
   cards: Readonly<Record<string, Goat2SidebarCard>>,
   localNodeId: string | null | undefined,
 ): Record<string, unknown> | undefined {
+  const launcher = card.launchedBy;
+  if (launcher == null) return undefined;
   const resolved = resolveLauncher(card, cards, localNodeId);
   if (resolved === null) return undefined;
-  const launcher = card.launchedBy!;
   const runId = nonEmptyTrimmed(launcher.runId);
   return {
     kind: launcher.kind,
