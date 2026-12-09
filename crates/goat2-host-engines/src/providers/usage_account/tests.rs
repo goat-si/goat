@@ -191,9 +191,18 @@ fn no_key_when_the_login_is_unknown_or_routed_elsewhere() {
 #[test]
 fn the_route_follows_the_probe_endpoint() {
     let cases = [
-        (json!({"status": "unknown", "endpoint": "http://127.0.0.1:10100"}), ProviderUsageRoute::Custom),
-        (json!({"status": "authenticated", "label": "Acme"}), ProviderUsageRoute::Native),
-        (json!({"status": "authenticated", "endpoint": "  "}), ProviderUsageRoute::Native),
+        (
+            json!({"status": "unknown", "endpoint": "http://127.0.0.1:10100"}),
+            ProviderUsageRoute::Custom,
+        ),
+        (
+            json!({"status": "authenticated", "label": "Acme"}),
+            ProviderUsageRoute::Native,
+        ),
+        (
+            json!({"status": "authenticated", "endpoint": "  "}),
+            ProviderUsageRoute::Native,
+        ),
     ];
     for (auth, expected) in cases {
         assert_eq!(route(&probe(auth.clone())), expected, "{auth}");

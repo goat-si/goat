@@ -5,8 +5,8 @@
 
 use std::collections::HashMap;
 
-use goat2_contracts::{ProviderProbeResult, ServerProviderAuthStatus, UsageAccountIdentity};
 use goat2_contracts::ProviderUsageRoute;
+use goat2_contracts::{ProviderProbeResult, ServerProviderAuthStatus, UsageAccountIdentity};
 
 /// Drivers whose limits carry the provider's account id (Codex `account/rateLimits/read`, its
 /// ChatGPT account): their account is known only with it, so a reading without one is never keyed

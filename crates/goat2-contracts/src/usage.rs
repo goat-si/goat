@@ -369,7 +369,11 @@ pub struct ProviderWireUsage {
     /// without an account key are likely one account; it never merges them on this alone. Names no
     /// endpoint, plan or account. Absent from older hosts; a value this build cannot read reads as
     /// absent.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_route")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_route"
+    )]
     #[ts(optional)]
     pub route: Option<ProviderUsageRoute>,
 }

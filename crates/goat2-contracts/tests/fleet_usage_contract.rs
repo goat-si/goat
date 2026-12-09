@@ -60,11 +60,15 @@ fn machine_usage(node: &str, providers: usize) -> FleetMachineUsage {
 fn wire_usage_carries_the_route_and_reads_bad_values_as_absent() {
     let with = |extra: serde_json::Value| {
         let mut value = json!({"providerInstanceId": "codex", "checkedAt": "2026-12-05T10:00:00Z", "windows": []});
-        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         value
     };
     for route in ["custom", "native"] {
-        let read: ProviderWireUsage = serde_json::from_value(with(json!({"route": route}))).unwrap();
+        let read: ProviderWireUsage =
+            serde_json::from_value(with(json!({"route": route}))).unwrap();
         assert_eq!(serde_json::to_value(&read).unwrap()["route"], route);
     }
     let extra: ProviderWireUsage = serde_json::from_value(with(
@@ -72,8 +76,15 @@ fn wire_usage_carries_the_route_and_reads_bad_values_as_absent() {
     ))
     .unwrap();
     let back = serde_json::to_value(&extra).unwrap();
-    assert!(back.get("plan").is_none() && back.get("endpoint").is_none(), "{back}");
-    for bad in [json!({"route": "satellite"}), json!({"route": 7}), json!({"route": null})] {
+    assert!(
+        back.get("plan").is_none() && back.get("endpoint").is_none(),
+        "{back}"
+    );
+    for bad in [
+        json!({"route": "satellite"}),
+        json!({"route": 7}),
+        json!({"route": null}),
+    ] {
         let read: ProviderWireUsage = serde_json::from_value(with(bad.clone()))
             .unwrap_or_else(|e| panic!("{bad} dropped the reading: {e}"));
         let back = serde_json::to_value(&read).unwrap();
