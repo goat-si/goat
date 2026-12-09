@@ -203,9 +203,11 @@ describe("code join without an account (Part 10 #2b)", () => {
     await settle();
     // The machine joined, so this Mac is no longer alone: the gate goes away but the dialog stays to say so.
     expect(container.querySelector('[role="dialog"]')?.textContent).toContain("mini joined your fleet.");
+    expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
     press("Done");
     await settle();
     expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
   });
 
   it("without SSH on this host, a computer that does not answer yet scans again when clicked", async () => {

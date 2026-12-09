@@ -50,7 +50,7 @@ export function hostAddMachinePort(client: HostClient, tailnetPeers = false): Ad
 
 /** Whether this host can add machines, functions that open the dialog (empty, or with a host filled in), and the dialog
  * to render. */
-export function useAddMachine(): {
+export function useAddMachine(options?: { readonly onJoined?: () => void }): {
   readonly available: boolean;
   readonly open: () => void;
   readonly openWithTarget: (target: string) => void;
@@ -70,6 +70,11 @@ export function useAddMachine(): {
         port={hostAddMachinePort(client, tailnetPeers)}
         tailscaleOff={tailscaleOff}
         initialTarget={openTarget}
+        onJoined={() => {
+          // The fleet grew: read this machine's identity again (its machine count) and tell the caller.
+          if (identity.state.status !== "unsupported") void identity.refresh();
+          options?.onJoined?.();
+        }}
         onClose={() => setOpenTarget(null)}
       />
     ) : null;

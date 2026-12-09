@@ -354,6 +354,11 @@ export function OnboardingJoinPeer({
               </h2>
               <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
                 {unreachable.map((peer) => {
+                  const hint = onSshPeer
+                    ? webT("onboarding.j2.sshHint")
+                    : peer.windows
+                      ? webT("onboarding.j2.windowsHint")
+                      : webT("onboarding.j2.unreachableHint");
                   const details = (
                     <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
                       <span
@@ -370,7 +375,7 @@ export function OnboardingJoinPeer({
                         {peer.name}
                       </span>
                       <span style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
-                        {peer.windows ? webT("onboarding.j2.windowsHint") : webT("onboarding.j2.unreachableHint")}
+                        {hint}
                       </span>
                     </div>
                   );

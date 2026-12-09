@@ -51,6 +51,7 @@
   "onboarding.j2.rescan": "Scan again",
   "onboarding.j2.scanning": "Looking for machines on your local network…",
   "onboarding.j2.sshAction": "Connect over SSH",
+  "onboarding.j2.sshHint": "GOAT there doesn't take a code join yet. Add it over SSH at its tailnet address.",
   "onboarding.j2.standalone": "Use this {machineNoun} on its own",
   "onboarding.j2.subtitle": "Select your Home machine on this local network or from your signed-in machines.",
   "onboarding.j2.tailnetSection": "On your tailnet",

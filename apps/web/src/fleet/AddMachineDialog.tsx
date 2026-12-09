@@ -59,9 +59,10 @@ const SOURCE_KEY: Record<SshHostSource, "fleet.add.source.sshConfig" | "fleet.ad
 
 const OS_LABEL: Record<string, string> = { linux: "Linux", darwin: "macOS", macos: "macOS", windows: "Windows" };
 
-/** A tailnet device SSH can add: a computer, or any device whose GOAT answers. Phones and the like are left out. */
+/** A tailnet device SSH can add: a computer, or any device whose GOAT answers. Phones, other devices and ones of unknown
+ * kind are left out (as the code join list does). */
 function sshCandidate(peer: TailnetPeer): boolean {
-  return peer.goat || peer.os !== "other";
+  return peer.goat || peer.os === "macos" || peer.os === "linux" || peer.os === "windows";
 }
 
 const field = {
@@ -79,6 +80,7 @@ export function AddMachineDialog({
   onClose,
   tailscaleOff = null,
   initialTarget = "",
+  onJoined,
 }: {
   readonly port: AddMachinePort;
   readonly onClose: () => void;
@@ -86,6 +88,8 @@ export function AddMachineDialog({
   readonly tailscaleOff?: TailscaleOffKey | null;
   /** The host field filled in on open (a tailnet computer the code join list handed over). */
   readonly initialTarget?: string;
+  /** Called once a machine joined this fleet (before the person closes the dialog). */
+  readonly onJoined?: (result: SshConnectResult) => void;
 }) {
   const webT = useWebT();
   const titleId = useId();
@@ -103,6 +107,8 @@ export function AddMachineDialog({
   // The lease function as the dialog opened with it: the port object is rebuilt on every parent render.
   const [lease] = useState(() => port.lease);
   const [leased, setLeased] = useState(false);
+  // A second click before React shows the connecting state must not start a second ssh_connect.
+  const inFlight = useRef(false);
   const busy = phase.kind === "connecting";
 
   // oxlint-disable-next-line goat/react-effect-budget -- Keep connections on this network open while the dialog is open (lan_lease): take on open, renew every minute, end on close.
@@ -163,6 +169,7 @@ export function AddMachineDialog({
   }, [busy, onClose]);
 
   const run = async (trustToken?: string, targetOverride?: string) => {
+    if (inFlight.current) return;
     const t = (targetOverride ?? target).trim();
     if (t.length === 0) {
       setPhase({ kind: "form", error: webT("fleet.add.error.emptyHost") });
@@ -174,20 +181,27 @@ export function AddMachineDialog({
       return;
     }
     setPhase({ kind: "connecting", approving: trustToken !== undefined });
-    const answer = await port.connect({
-      target: t,
-      ...(user.trim() ? { user: user.trim() } : {}),
-      ...(portNumber !== undefined ? { port: portNumber } : {}),
-      ...(trustToken !== undefined ? { trustToken } : {}),
-    });
+    inFlight.current = true;
+    const answer = await port
+      .connect({
+        target: t,
+        ...(user.trim() ? { user: user.trim() } : {}),
+        ...(portNumber !== undefined ? { port: portNumber } : {}),
+        ...(trustToken !== undefined ? { trustToken } : {}),
+      })
+      .finally(() => {
+        inFlight.current = false;
+      });
     if (!answer.ok) {
       setPhase({ kind: "form", error: answer.message });
       return;
     }
     const result = answer.value;
     if (result.outcome === "needs_trust") setPhase({ kind: "review", result });
-    else if (result.outcome === "connected") setPhase({ kind: "connected", result });
-    else setPhase({ kind: "failed", result });
+    else if (result.outcome === "connected") {
+      setPhase({ kind: "connected", result });
+      onJoined?.(result);
+    } else setPhase({ kind: "failed", result });
   };
 
   /** One click on a tailnet computer: its address goes in the host field and the SSH connect starts. */
@@ -298,7 +312,7 @@ export function AddMachineDialog({
             </div>
             <div style={text(12, FAINT)}>{webT("fleet.add.keysOnly")}</div>
             {tailnetPeers.length > 0 ? (
-              <div data-add-machine-tailnet="" style={{ borderTop: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", flexDirection: "column", gap: 6, paddingTop: 10 }}>
+              <div data-add-machine-tailnet="" style={{ borderTop: "1px solid var(--goat2-line)", display: "flex", flexDirection: "column", gap: 6, paddingTop: 10 }}>
                 <span style={text(12, MUTED, 500)}>{webT("fleet.add.tailnetTitle")}</span>
                 {tailnetPeers.map((peer) => (
                   <button
@@ -310,8 +324,8 @@ export function AddMachineDialog({
                     style={{
                       alignItems: "center",
                       appearance: "none",
-                      backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                      border: "1px solid var(--goat2-border, #ECECEC)",
+                      backgroundColor: "var(--goat2-surface-subtle)",
+                      border: "1px solid var(--goat2-border)",
                       borderRadius: 8,
                       boxSizing: "border-box",
                       cursor: busy ? "default" : "pointer",

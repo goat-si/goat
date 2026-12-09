@@ -255,6 +255,24 @@ describe("Add a machine › computers on your tailnet", () => {
     expect(container.querySelector<HTMLInputElement>('input[name="ssh-host"]')?.value).toBe("100.64.0.21");
   });
 
+  it("a double click starts one connect", async () => {
+    let answer: ((value: { ok: false; message: string }) => void) | null = null;
+    const connect = vi.fn<AddMachinePort["connect"]>(() => new Promise((resolve) => { answer = resolve; }));
+    const { container } = mount({
+      listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+      listTailnetPeers: async () => ({ ok: true, value: { tailscale: "running", peers: [{ name: "mini", address: "100.64.0.21", goat: false, os: "linux" }] } }),
+      connect,
+    });
+    await flush();
+    const row = container.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-peer="100.64.0.21"]')!;
+    await act(async () => {
+      row.click();
+      row.click();
+    });
+    expect(connect).toHaveBeenCalledTimes(1);
+    await act(async () => answer!({ ok: false, message: "unused" }));
+  });
+
   it("keeps the user and port typed before the click", async () => {
     const connect = vi.fn<AddMachinePort["connect"]>().mockResolvedValue({ ok: false, message: "unused" });
     const { container } = mount({

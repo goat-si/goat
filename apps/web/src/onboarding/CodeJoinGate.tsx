@@ -74,7 +74,8 @@ export function CodeJoinGate() {
   const codeJoin = useCapability(client, "codeJoin");
   const tailnet = useCapability(client, "tailnetPeers");
   // A computer that does not answer a code join yet can still be added over SSH at its tailnet address (P0 20261209.1).
-  const addMachine = useAddMachine();
+  // Once it joins, this Mac is no longer alone: the gate goes away (the dialog stays to say the machine joined).
+  const addMachine = useAddMachine({ onJoined: () => setJoined(true) });
   const [dismissed, setDismissed] = useState(readDismissed);
   const [joined, setJoined] = useState(false);
   const [peers, setPeers] = useState<ReadonlyArray<TailnetPeer> | null>(null);

@@ -51,6 +51,7 @@
   "onboarding.j2.rescan": "再スキャン",
   "onboarding.j2.scanning": "ローカルネットワーク上のマシンを探しています…",
   "onboarding.j2.sshAction": "SSHで接続",
+  "onboarding.j2.sshHint": "そのコンピュータのGOATはまだコードでの参加を受け付けていません。tailnetアドレスにSSHで追加してください。",
   "onboarding.j2.standalone": "この{machineMid}だけで使う",
   "onboarding.j2.subtitle": "このローカルネットワーク上、またはサインイン中のマシンから、ホームのマシンを選択してください。",
   "onboarding.j2.tailnetSection": "あなたの tailnet",
