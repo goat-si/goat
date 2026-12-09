@@ -322,6 +322,70 @@ async fn fallback_cross_thread_tab_ref_refused_before_spawning_helper() {
     port.shutdown().await;
 }
 
+/// The headless helper never receives a secret fill: with the desktop detached, every fill is refused
+/// `unsupported_op` before a secret value leaves the host, and the helper is not even started.
+#[tokio::test]
+async fn fallback_helper_backend_refuses_secret_fills_before_any_value_leaves_the_host() {
+    use goat2_contracts::screen_relay::{ScreenRelaySecretValue, ScreenTabSecretFillKind};
+    let dir = TempDir::new().unwrap();
+    let script = write_mock_script(&dir, "mock.js", FULL_MOCK_SCRIPT);
+    let marker = dir.path().join("should-not-spawn");
+    let fake_browser = write_fake_browser_file(&dir);
+    let mut cfg = make_config(script, Some(fake_browser));
+    cfg.args.push(marker.clone().into_os_string());
+    let helper = Arc::new(BrowserHelperClient::new(cfg));
+    let port = FallbackTabPort::new(make_relay(false), Some(helper));
+    assert!(!port.desktop_ready());
+    assert!(port.helper_ready());
+
+    let value = |text: &str| ScreenRelaySecretValue::new(text.to_owned()).unwrap();
+    let origin = || ScreenRelayUrl::new("https://app.example").unwrap();
+    let own_tab = || tab_ref("env:t1", "tab-1", 1);
+    for request in [
+        ScreenTabRequest::FillSecret {
+            tab_ref: own_tab(),
+            target: None,
+            origin: origin(),
+            kind: ScreenTabSecretFillKind::Secret,
+            value: value("pw-canary-1"),
+        },
+        ScreenTabRequest::FillLogin {
+            tab_ref: own_tab(),
+            target: None,
+            origin: origin(),
+            username: value("user-canary"),
+            password: value("pw-canary-2"),
+        },
+        ScreenTabRequest::FillCard {
+            tab_ref: own_tab(),
+            target: None,
+            origin: origin(),
+            number: value("4111111111111111"),
+            expiry_month: value("12"),
+            expiry_year: value("2030"),
+            cvc: value("987"),
+            name: value("Card Holder"),
+        },
+    ] {
+        let sent = port.send(&ThreadId::new("t1"), request, soon()).await;
+        assert!(
+            matches!(
+                sent,
+                TabSend::Answered(ScreenTabOutcome::Refused {
+                    reason: ScreenTabRefusalReason::UnsupportedOp,
+                    receipt: None,
+                })
+            ),
+            "{sent:?}"
+        );
+    }
+    assert!(
+        !marker.exists(),
+        "a secret fill must be refused before the helper is started"
+    );
+    port.shutdown().await;
+}
+
 #[test]
 fn fallback_availability_json_covers_all_states() {
     let dir = TempDir::new().unwrap();

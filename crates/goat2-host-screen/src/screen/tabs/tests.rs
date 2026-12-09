@@ -3370,6 +3370,16 @@ async fn tab_fill_secret_validation_failure_does_not_burn_one_use_ref() {
 async fn fill_secret_thrice_first_refused(
     reason: goat2_contracts::screen_relay::ScreenTabRefusalReason,
 ) -> Value {
+    fill_secret_thrice(None, Some(reason)).await
+}
+
+/// Three `fillSecret` calls with one one-use ref. `first_status_url` is the tab's live URL on the
+/// first status read only (a host pre-flight refusal); `first_refusal` refuses the first fill that
+/// reaches the browser. Every later status reads `https://app.example/login` and every later fill lands.
+async fn fill_secret_thrice(
+    first_status_url: Option<&'static str>,
+    first_refusal: Option<goat2_contracts::screen_relay::ScreenTabRefusalReason>,
+) -> Value {
     use crate::secrets::{
         FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
         system_clock,
@@ -3454,17 +3464,27 @@ async fn fill_secret_thrice_first_refused(
 
     let fills = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let fills_c = fills.clone();
+    let statuses = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Status { .. } => Some(ok(Some(
-            json!({"url": "https://app.example/login", "title": "Login", "phase": "loaded"}),
-        ))),
+        ScreenTabRequest::Status { .. } => {
+            let first = statuses.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let url = match first_status_url {
+                Some(url) if first => url,
+                _ => "https://app.example/login",
+            };
+            Some(ok(Some(
+                json!({"url": url, "title": "Login", "phase": "loaded"}),
+            )))
+        }
         ScreenTabRequest::FillSecret { value, .. } => {
             assert_eq!(value.as_str(), "CANARY-REFUSED-PW-555");
             // The first fill is refused before anything is typed; later ones land.
-            if fills_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            if fills_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+                && let Some(reason) = first_refusal.clone()
+            {
                 Some(ScreenTabOutcome::Refused {
-                    reason: reason.clone(),
+                    reason,
                     receipt: None,
                 })
             } else {
@@ -3517,6 +3537,58 @@ async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
                 ["credential_unavailable", true]
             ]),
             "{code}"
+        );
+    }
+}
+
+/// The host's own checks refuse before the vault is read (a tab off http(s), a blocked sign-in
+/// host), so the one-use ref stays usable for the next fill on the right page.
+#[tokio::test]
+async fn tab_fill_secret_host_preflight_refusals_keep_one_use_ref() {
+    for (url, code) in [
+        ("about:blank", "origin_required"),
+        ("https://accounts.google.com/signin", "blocked_host"),
+    ] {
+        let out = fill_secret_thrice(Some(url), None).await;
+        assert_eq!(out[0], json!([code, true]), "{url}: {out}");
+        assert_eq!(
+            out[1],
+            json!({"filled": true, "delivery": "complete"}),
+            "{url}: {out}"
+        );
+        assert_eq!(
+            out[2],
+            json!(["credential_unavailable", true]),
+            "{url}: {out}"
+        );
+    }
+}
+
+/// The refusals the headless browser helper gives before it touches the page (`unsupported_op`
+/// from the host's helper gate, and the helper's own taint, masking-memory, deadline and parameter
+/// checks) leave the one-use ref usable.
+#[tokio::test]
+async fn tab_fill_secret_helper_refusals_before_typing_keep_one_use_ref() {
+    use goat2_contracts::screen_relay::ScreenTabRefusalReason as R;
+    for reason in [
+        R::UnsupportedOp,
+        R::RedactionRefused,
+        R::RedactionHistoryLost,
+        R::Expired,
+        R::ParamsNotAllowed,
+    ] {
+        let label = format!("{reason:?}");
+        let out = fill_secret_thrice(None, Some(reason)).await;
+        assert_eq!(out[0][1], json!(true), "{label}: {out}");
+        assert_eq!(
+            out[1],
+            json!({"filled": true, "delivery": "complete"}),
+            "{label}: {out}"
+        );
+        assert_eq!(
+            out[2],
+            json!(["credential_unavailable", true]),
+            "{label}: {out}"
         );
     }
 }
