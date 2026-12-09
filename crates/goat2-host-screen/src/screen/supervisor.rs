@@ -1428,13 +1428,14 @@ impl CellActions {
             Open | Navigate | Reload => self.open = true,
             Back | Forward | Click | RightClick | Hover | TypeText | PressKey | Scroll
             | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate | FillSecret
-            | FillLogin | FillCard | FillOneTimeCode | WriteSiteNote | Emulate => {
+            | FillLogin | FillCard | FillOneTimeCode | WriteSiteNote | Emulate | Route
+            | Unroute => {
                 self.input = true;
             }
             // Closing, reading, and managing tabs are not input of their own.
             Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
             | Claim | Keep | Status | ReadPage | Fetch | ReadSiteNote | Network | WsFrames
-            | Analyze => {}
+            | Analyze | WaitForFunction | Pdf | ExportHar => {}
         }
         let verb = match method {
             Open => "openTab",
@@ -1472,6 +1473,11 @@ impl CellActions {
             Network => "network",
             WsFrames => "wsFrames",
             Analyze => "analyze",
+            WaitForFunction => "waitForFunction",
+            Pdf => "pdf",
+            ExportHar => "exportHar",
+            Route => "route",
+            Unroute => "unroute",
             FillSecret => "fillSecret",
             FillLogin => "fillLogin",
             FillCard => "fillCard",
@@ -1577,6 +1583,87 @@ impl CellActions {
         }
         self.targets.push(goat2_contracts::ScreenTargetLabel {
             kind: "app".to_owned(),
+            label,
+            bundle_id,
+            tab_id: None,
+            extra: std::collections::BTreeMap::new(),
+        });
+    }
+
+    /// Record a safe bounded phone target label (human device name plus optional curated OS app
+    /// name; never raw device IDs or raw bundle IDs), capped at [MAX_CELL_TARGETS].
+    pub(super) fn note_phone_target(
+        &mut self,
+        device_label: Option<&str>,
+        bundle_id: Option<&str>,
+    ) {
+        const PHONE_LABEL_MAX: usize = 40;
+        fn safe_phone_app_display_name(bundle_id: &str) -> Option<&'static str> {
+            match bundle_id.trim() {
+                "com.apple.Preferences" | "com.android.settings" => Some("Settings"),
+                "com.apple.mobilesafari" => Some("Safari"),
+                "com.android.chrome" => Some("Chrome"),
+                "com.apple.MobileSMS" | "com.google.android.apps.messaging" => Some("Messages"),
+                "com.apple.mobilenotes" => Some("Notes"),
+                "com.apple.mobilecal" | "com.google.android.calendar" => Some("Calendar"),
+                "com.apple.mobilemail" | "com.google.android.gm" => Some("Mail"),
+                "com.apple.AppStore" | "com.android.vending" => Some("App Store"),
+                "com.apple.mobileslideshow" | "com.google.android.apps.photos" => Some("Photos"),
+                "com.apple.Maps" | "com.google.android.apps.maps" => Some("Maps"),
+                "com.apple.springboard" => Some("Home Screen"),
+                _ => None,
+            }
+        }
+        let bundle_id = clean_bundle_id(bundle_id);
+        let app_name = bundle_id.as_deref().and_then(safe_phone_app_display_name);
+        let base_device = device_label
+            .and_then(|raw| goat2_contracts::validate_safe_cell_title_str(Some(raw)))
+            .filter(|s| !s.contains(['/', '\\']))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let raw_combined = match (base_device.as_deref(), app_name) {
+            (Some(dev), Some(app)) if !dev.eq_ignore_ascii_case(app) => format!("{dev} · {app}"),
+            (Some(dev), _) => dev.to_owned(),
+            (None, Some(app)) => app.to_owned(),
+            (None, None) => return,
+        };
+        let label: String = raw_combined.chars().take(PHONE_LABEL_MAX).collect();
+        let label = label.trim().trim_end_matches('·').trim().to_owned();
+        if label.is_empty() || label.contains(['/', '\\']) {
+            return;
+        }
+        let matches_device = |existing_label: &str| -> bool {
+            if existing_label == label {
+                return true;
+            }
+            let Some(dev) = base_device.as_deref() else {
+                return false;
+            };
+            let dev_prefix: String = dev.chars().take(PHONE_LABEL_MAX).collect();
+            let dev_prefix = dev_prefix.trim();
+            existing_label == dev_prefix
+                || existing_label
+                    .strip_prefix(dev_prefix)
+                    .is_some_and(|rest| rest.starts_with(" · "))
+        };
+        if let Some(existing) = self
+            .targets
+            .iter_mut()
+            .find(|t| t.kind == "phone" && matches_device(&t.label))
+        {
+            if app_name.is_some() || !existing.label.contains(" · ") {
+                existing.label = label;
+            }
+            if bundle_id.is_some() {
+                existing.bundle_id = bundle_id;
+            }
+            return;
+        }
+        if self.targets.len() >= MAX_CELL_TARGETS {
+            return;
+        }
+        self.targets.push(goat2_contracts::ScreenTargetLabel {
+            kind: "phone".to_owned(),
             label,
             bundle_id,
             tab_id: None,
@@ -1728,6 +1815,8 @@ pub type SurfacePolicy = Arc<dyn Fn(&str) -> DisabledScreenSurfaces + Send + Syn
 
 pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
+    /// The local engine wrapped with `screen.app({ host })` routing, once a Pen 2 transport is attached.
+    routed_app_engine: std::sync::OnceLock<Arc<dyn super::app_port::AppEngine>>,
     phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
     tab_port: Option<Arc<dyn super::relay::TabPort>>,
     cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
@@ -1762,6 +1851,33 @@ impl Supervisor {
         let mut supervisor = Self::new(path);
         supervisor.app_engine = app_engine;
         supervisor
+    }
+    /// This machine's own desktop engine (never the routed one): the owner side of a remote app
+    /// call runs here so a command from another machine is never routed again.
+    pub fn app_engine(&self) -> Option<&Arc<dyn super::app_port::AppEngine>> {
+        self.app_engine.as_ref()
+    }
+    /// Lets screen cells reach other machines' desktops with `screen.app({ host })` through
+    /// `transport`. The first transport wins; without a local engine there is nothing to route.
+    pub fn set_remote_app_transport(
+        &self,
+        transport: Arc<dyn super::remote_app::RemoteAppTransport>,
+    ) {
+        if let Some(local) = &self.app_engine {
+            let _ = self.routed_app_engine.get_or_init(|| {
+                Arc::new(super::remote_app::RoutingAppEngine::new(
+                    local.clone(),
+                    transport,
+                ))
+            });
+        }
+    }
+    /// The engine screen cells call: the routed one when a transport is attached, else the local one.
+    pub fn cell_app_engine(&self) -> Option<Arc<dyn super::app_port::AppEngine>> {
+        self.routed_app_engine
+            .get()
+            .cloned()
+            .or_else(|| self.app_engine.clone())
     }
     /// The Tier-1 phone automation engine behind `screen.phone()`.
     pub fn with_phone_engine(
@@ -1870,6 +1986,7 @@ impl Supervisor {
     pub fn with_idle(path: PathBuf, idle: Duration) -> Self {
         Self {
             app_engine: None,
+            routed_app_engine: std::sync::OnceLock::new(),
             phone_engine: None,
             tab_port: None,
             cursor_phases: None,
@@ -2190,12 +2307,22 @@ impl Supervisor {
                 child.kill().await;
                 // Emulation is cell-scoped, a stopped cell included; detached so a stop is never delayed.
                 let (port, thread, bindings) = (self.tab_port.clone(), ticket.thread_id.clone(), ticket.thread.bindings.clone());
-                tokio::spawn(async move { super::tabs::reset_cell_emulation(port.as_deref(), &thread, &bindings).await });
+                tokio::spawn(async move {
+                    super::tabs::reset_cell_routes(port.as_deref(), &thread, &bindings).await;
+                    super::tabs::reset_cell_emulation(port.as_deref(), &thread, &bindings).await
+                });
                 return Err(cancel_error());
             },
-            result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
+            result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.cell_app_engine(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
-        // Emulation is cell-scoped: clear it on every tab this cell emulated, however the cell ended.
+        // Routes and emulation are cell-scoped: clear them on every tab this cell touched, however
+        // the cell ended (routes first, so a held request is let go before anything else).
+        super::tabs::reset_cell_routes(
+            self.tab_port.as_deref(),
+            &ticket.thread_id,
+            &ticket.thread.bindings,
+        )
+        .await;
         super::tabs::reset_cell_emulation(
             self.tab_port.as_deref(),
             &ticket.thread_id,
@@ -2337,5 +2464,51 @@ impl Supervisor {
             needs_human,
             unknown_outcome,
         })
+    }
+}
+
+#[cfg(test)]
+mod phone_target_metadata_tests {
+    use super::CellActions;
+
+    #[test]
+    fn note_phone_target_formats_safe_device_and_curated_app_without_leaking_raw_bundle() {
+        let mut actions = CellActions::default();
+        actions.note_phone_target(Some("GOAT Dev iPhone"), None);
+        assert_eq!(actions.targets.len(), 1);
+        assert_eq!(actions.targets[0].kind, "phone");
+        assert_eq!(actions.targets[0].label, "GOAT Dev iPhone");
+        assert_eq!(actions.targets[0].tab_id, None);
+
+        // Curated OS app refines existing device target in place.
+        actions.note_phone_target(Some("GOAT Dev iPhone"), Some("com.apple.Preferences"));
+        assert_eq!(actions.targets.len(), 1);
+        assert_eq!(actions.targets[0].label, "GOAT Dev iPhone · Settings");
+        assert_eq!(
+            actions.targets[0].bundle_id.as_deref(),
+            Some("com.apple.Preferences")
+        );
+
+        // Follow-up bare-device action preserves refined app label without duplicating target.
+        actions.note_phone_target(Some("GOAT Dev iPhone"), None);
+        assert_eq!(actions.targets.len(), 1);
+        assert_eq!(actions.targets[0].label, "GOAT Dev iPhone · Settings");
+
+        // Opening another curated OS app updates the refined label in place.
+        actions.note_phone_target(Some("GOAT Dev iPhone"), Some("com.apple.mobilesafari"));
+        assert_eq!(actions.targets.len(), 1);
+        assert_eq!(actions.targets[0].label, "GOAT Dev iPhone · Safari");
+
+        // Unknown third-party bundle never leaks raw reverse-DNS string into display label.
+        let mut other = CellActions::default();
+        other.note_phone_target(Some("iPhone"), Some("com.example.secretinternal"));
+        assert_eq!(other.targets.len(), 1);
+        assert_eq!(other.targets[0].label, "iPhone");
+        assert!(!other.targets[0].label.contains("secretinternal"));
+
+        // Slash-bearing labels are rejected.
+        let mut bad = CellActions::default();
+        bad.note_phone_target(Some("bad/device"), None);
+        assert!(bad.targets.is_empty());
     }
 }

@@ -5,7 +5,7 @@
     "aliases": ["schedule_task"],
     "effect": "destructive",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "capability": "threads.launch",
     "idempotency": "key",
     "reconcile": "schedule.list",
@@ -16,10 +16,11 @@
     },
     "summary": "Schedule a recurring task",
     "description": "Create persistent recurring timer or webhook work in the host scheduler; runs continue without holding an active turn. Reconcile retries with schedule.list or pass clientRequestId.",
-    "guide": "Create a recurring scheduled task in the caller's project (or specified projectId). Schedule trigger types:\n- interval: {type:'interval', everyMs} with everyMs >= 60000.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday..6=Saturday, local wall clock).\n- webhook: schema accepted for GOAT 1 parity; returns not_available until the host webhook receiver lands.\n\nnotificationPolicy accepts all_runs (default), failed_runs_only, or important_updates (bound threads only). Runs in this thread's project post here by default; pass bindToCurrentThread:false for a fresh thread per run. freshSession:true returns not_available until per-run session reset lands. Pass clientRequestId for idempotent retries; reconcile with schedule.list.",
+    "guide": "Create a recurring scheduled task in the caller's project (or specified projectId). Schedule trigger types:\n- interval: {type:'interval', everyMs} with everyMs >= 60000.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday..6=Saturday, local wall clock).\n- webhook: schema accepted for GOAT 1 parity; returns not_available until the host webhook receiver lands.\n\nnotificationPolicy accepts all_runs (default), failed_runs_only, or important_updates (bound threads only). Runs in this thread's project post here by default; pass bindToCurrentThread:false for a fresh thread per run. freshSession:true returns not_available until per-run session reset lands. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer of the mesh creates the task on that machine (a worker member is refused, not_authorized): projectId (a project there) is required and bindToCurrentThread cannot be true; each run is a fresh thread in that project's folder with its default model, at this thread's runtime mode. A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "projectId": {
           "type": "string",
           "minLength": 1,
@@ -255,7 +256,7 @@
     "aliases": ["list_scheduled_tasks"],
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "annotations": {
       "title": "List scheduled tasks",
       "idempotentHint": true,
@@ -263,10 +264,11 @@
     },
     "summary": "List scheduled tasks",
     "description": "Read recurring scheduled tasks, including their schedule, prompt, enabled state, bound thread, next run time, last run status, run count, and last run time. Omit projectId for this thread's project.",
-    "guide": "Use the returned scheduledTaskId with schedule.update, schedule.delete, or schedule.run (as taskId). Omit projectId to list tasks in this thread's project, or pass projectId to filter.",
+    "guide": "Use the returned scheduledTaskId with schedule.update, schedule.delete, or schedule.run (as taskId). Omit projectId to list tasks in this thread's project, or pass projectId to filter. With host, a full peer of the mesh reads that machine's scheduled tasks (projectId optional: every project when omitted); a worker member is refused (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "projectId": {
           "type": "string",
           "minLength": 1,
@@ -306,7 +308,7 @@
     "aliases": ["update_scheduled_task"],
     "effect": "destructive",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "capability": "threads.launch",
     "idempotency": "key",
     "reconcile": "schedule.list",
@@ -317,10 +319,11 @@
     },
     "summary": "Update a scheduled task",
     "description": "Update a scheduled task, pause it with enabled=false, or change its schedule, prompt, or thread binding. Omitted top-level fields stay unchanged. Retry with the same clientRequestId.",
-    "guide": "Pass scheduledTaskId from schedule.list. Omit top-level fields to keep stored values. Set enabled=false to pause without deleting. Set bindToCurrentThread=true to bind to this thread, or false to unbind (when unbinding an important_updates task, explicitly set notificationPolicy to all_runs or failed_runs_only). Updating prompt, schedule, binding, or re-enabling requires caller runtime mode >= the task's effective runtime mode. freshSession:true and webhook triggers return not_available until per-run session reset and host webhook ingress land. Pass clientRequestId for idempotent retries; reconcile with schedule.list.",
+    "guide": "Pass scheduledTaskId from schedule.list. Omit top-level fields to keep stored values. Set enabled=false to pause without deleting. Set bindToCurrentThread=true to bind to this thread, or false to unbind (when unbinding an important_updates task, explicitly set notificationPolicy to all_runs or failed_runs_only). Updating prompt, schedule, binding, or re-enabling requires caller runtime mode >= the task's effective runtime mode. freshSession:true and webhook triggers return not_available until per-run session reset and host webhook ingress land. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer of the mesh changes a task on that machine in any project (a worker member is refused, not_authorized); changing what or when it runs is refused (not_allowed) when the task runs above this thread's runtime mode, and bindToCurrentThread cannot be true. A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "scheduledTaskId": {
           "type": "string",
           "minLength": 1,
@@ -526,7 +529,7 @@
     "aliases": ["delete_scheduled_task"],
     "effect": "destructive",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "capability": "threads.launch",
     "idempotencyReason": "Deleting a scheduled task is idempotent by state; repeating delete on a removed task returns not_found without mutating state.",
     "annotations": {
@@ -536,10 +539,11 @@
     },
     "summary": "Delete a scheduled task",
     "description": "Permanently delete a scheduled task and prevent future scheduled runs. Already dispatched work continues. To pause instead, call schedule.update with enabled=false.",
-    "guide": "Pass scheduledTaskId from schedule.list. Repeating delete on an already removed task returns not_found.",
+    "guide": "Pass scheduledTaskId from schedule.list. Repeating delete on an already removed task returns not_found. With host, a full peer of the mesh deletes a task on that machine in any project (a worker member is refused, not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "scheduledTaskId": {
           "type": "string",
           "minLength": 1,
@@ -636,7 +640,7 @@
     "name": "goat_schedule_delivery_list",
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "annotations": {
       "title": "List webhook deliveries for a scheduled task",
       "idempotentHint": true,
@@ -644,10 +648,11 @@
     },
     "summary": "List scheduled task webhook delivery summaries",
     "description": "Read retained webhook delivery summaries for a scheduled task, including filtered and duplicate requests that did not start a run.",
-    "guide": "Pass scheduledTaskId from schedule.list to inspect recent inbound webhook deliveries, signature verdicts, filter outcomes, and errors.",
+    "guide": "Pass scheduledTaskId from schedule.list to inspect recent inbound webhook deliveries, signature verdicts, filter outcomes, and errors. With host, a full peer of the mesh reads the deliveries of any task on that machine; a worker member is refused (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "scheduledTaskId": {
           "type": "string",
           "minLength": 1,
@@ -710,7 +715,7 @@
     "name": "goat_scheduler_status",
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "annotations": {
       "title": "Read scheduler status",
       "idempotentHint": true,
@@ -718,10 +723,11 @@
     },
     "summary": "Read fleet placement status: per host counts, limits, quota windows, refusals, cooldowns, and recent placement decisions.",
     "description": "Read fleet placement status: host thread counts and limits, provider quota summaries, reasons goal work would be refused, fallback cooldowns, and recent placement decisions.",
-    "guide": "Call with {} to inspect this machine and bound Pen 2 peers, or pass local:true to read only this machine without contacting remote peers.",
+    "guide": "Call with {} to inspect this machine and bound Pen 2 peers, or pass local:true to read only this machine without contacting remote peers. With host, a full peer of the mesh reads that machine's scheduler; a worker member is refused (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "local": {
           "type": "boolean",
           "description": "Read only this machine. Default false also reads connected Pen 2 peers."

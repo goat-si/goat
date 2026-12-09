@@ -12,7 +12,7 @@ impl AppEngine for CuaAppEngine {
         if !self.is_enabled() {
             return AppReadiness::NotReady {
                 code: "computer_use_disabled",
-                next_step: "Computer use is turned off in Settings > Permissions. Turn it on to let agents use desktop apps.",
+                next_step: super::COMPUTER_USE_DISABLED_TEXT,
             };
         }
         if self.is_emergency_stopped() {
@@ -443,10 +443,8 @@ impl AppEngine for CuaAppEngine {
                 available: false,
                 reason: AppAvailabilityReason::DisabledInSettings,
                 code: "computer_use_disabled".to_owned(),
-                message: "Computer use is turned off in Settings > Computer use.".to_owned(),
-                next_step: Some(
-                    "Turn on Computer Use in Settings > Computer use, then try again.".to_owned(),
-                ),
+                message: super::COMPUTER_USE_DISABLED_MESSAGE.to_owned(),
+                next_step: Some(super::COMPUTER_USE_DISABLED_NEXT_STEP.to_owned()),
             };
         }
         if let Some(stopped) = self.emergency_stop_state() {

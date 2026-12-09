@@ -215,7 +215,7 @@ export interface DesktopPreviewAgentTabDeadline {
 }
 
 export type DesktopPreviewAgentTabRequest =
-  | ({ action: "open"; threadKey: string; tabId: string; url: string } & DesktopPreviewAgentTabDeadline)
+  | ({ action: "open"; threadKey: string; tabId: string; url: string; profileId?: string } & DesktopPreviewAgentTabDeadline)
   | ({ action: "close"; threadKey: string; tabId: string } & DesktopPreviewAgentTabDeadline);
 
 export interface DesktopPreviewWebviewConfig {

@@ -124,14 +124,14 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
   const showSearch = entries.length > AGENT_SEARCH_THRESHOLD
   const normalizedQuery = showSearch ? query.trim().toLowerCase() : ''
 
-  const entryIndexByKey = useMemo(() => {
+  const entryIndexByKey = (() => {
     const map = new Map<string, number>()
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i]
       if (entry) map.set(entry.key, i)
     }
     return map
-  }, [entries])
+  })()
 
   const ordered = useMemo(() => orderAgentsForList(entries), [entries])
   const visible = useMemo(

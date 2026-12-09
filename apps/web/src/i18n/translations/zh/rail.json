@@ -2,6 +2,8 @@
   "rail.account.aboutAria": "关于 GOAT（{build}）",
   "rail.account.accountLinked": "GOAT 账户",
   "rail.account.actionAccount": "账户",
+  "rail.account.actionHelp": "帮助与文档",
+  "rail.account.actionReportProblem": "报告问题",
   "rail.account.actionSettings": "设置",
   "rail.account.actionShortcuts": "键盘快捷键",
   "rail.account.editNames": "编辑所有者名称和设备名称",

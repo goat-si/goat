@@ -16,6 +16,8 @@ mod actions;
 mod actions_android;
 mod android_env;
 mod config;
+mod emulator_idle;
+mod hub_human_input;
 mod hub_proxy;
 mod local_host_proc;
 mod media_tickets;
@@ -25,6 +27,7 @@ mod phone_relay;
 mod physical_ios_wiring_tests;
 #[cfg(test)]
 mod proxy_tests;
+mod remote_phone;
 #[cfg(test)]
 mod seam_tests;
 mod serve_emu_idle;
@@ -87,21 +90,23 @@ impl Drop for ShutdownGateEntries<'_> {
     }
 }
 
-/// Idle reclamation thresholds for unused GOAT-owned device helper processes.
-///
-/// Only GOAT-owned helper hubs (`expo-device-hub`) and physical iOS streams are ever reclaimed;
-/// running simulators/emulators are never shut down automatically.
+/// Idle reclamation thresholds for GOAT-owned device helpers (`expo-device-hub`, physical iOS
+/// streams) and for Android emulators GOAT booted (`emulator_idle`, `None` = never). Simulators,
+/// physical devices and emulators GOAT did not boot are never shut down automatically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceIdleConfig {
     pub agent_idle_timeout: Duration,
     pub hub_idle_timeout: Duration,
+    pub emulator_idle_timeout: Option<Duration>,
 }
 
 impl Default for DeviceIdleConfig {
     fn default() -> Self {
+        let emulator = std::env::var(emulator_idle::EMULATOR_IDLE_TIMEOUT_ENV).ok();
         Self {
             agent_idle_timeout: DEFAULT_AGENT_IDLE_TIMEOUT,
             hub_idle_timeout: DEFAULT_HUB_IDLE_TIMEOUT,
+            emulator_idle_timeout: emulator_idle::emulator_idle_timeout_from(emulator.as_deref()),
         }
     }
 }
@@ -251,6 +256,10 @@ pub trait PhoneEngineBridge: Send + Sync {
     async fn revoke_device_control(&self, _device_id: &str) {}
 }
 
+/// Receives a person's tap (`false`) or typing (`true`) on a device from a live preview, so the
+/// phone engine yields agent mutations there; returns true when that opened a new yield episode.
+pub type HumanInputSink = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
+
 /// Central Stage 1 local iOS Simulator device service.
 pub struct DeviceService {
     physical_ios_factory: PhysicalIosFactory,
@@ -279,6 +288,7 @@ pub struct DeviceService {
     idle_config: DeviceIdleConfig,
     idle: Arc<IdleTracker>,
     idle_sweeper: StdMutex<Option<AbortHandle>>,
+    emulator_idle: emulator_idle::EmulatorIdleShutdown,
     android_keep_awake: Arc<android_keep_awake::AndroidKeepAwake>,
     presence_watch: StdMutex<Option<AbortHandle>>,
     presence_probe: StdMutex<PresenceProbe>,
@@ -287,6 +297,7 @@ pub struct DeviceService {
     /// (the host's own phone-policy watcher subscribes at startup) never start usbmuxd/adb probes or the hub.
     discovery_requested: std::sync::atomic::AtomicBool,
     phone_bridge: StdRwLock<Option<Arc<dyn PhoneEngineBridge>>>,
+    human_input_sink: StdRwLock<Option<HumanInputSink>>,
     /// Answers the phone relay's Android reads (`dumpsys window windows`, `screencap`); `None`
     /// uses adb. Tests set a fake.
     android_adb_probe: StdMutex<Option<phone_relay::AndroidAdbProbe>>,
@@ -559,6 +570,7 @@ impl DeviceService {
             idle_config,
             idle: IdleTracker::new(),
             idle_sweeper: StdMutex::new(None),
+            emulator_idle: Default::default(),
             android_keep_awake: Arc::new(android_keep_awake::AndroidKeepAwake::with_store(
                 {
                     #[cfg(test)]
@@ -587,6 +599,7 @@ impl DeviceService {
                 probe
             }),
             phone_bridge: StdRwLock::new(None),
+            human_input_sink: StdRwLock::new(None),
         });
         service.start_idle_sweeper();
         service.start_presence_watch();
@@ -716,9 +729,10 @@ impl DeviceService {
 
     /// Reclaim idle `expo-device-hub` and idle physical iOS streams once no sessions, in-flight
     /// operations, or media streams remain. Serializes stop claims with lease admission so an
-    /// active operation can never lose its hub mid-flight, and never shuts down any running
-    /// simulator/emulator.
+    /// active operation can never lose its hub mid-flight. Of running devices it stops only
+    /// unused Android emulators GOAT booted (`emulator_idle`).
     pub async fn reclaim_idle_if_due(&self) {
+        self.reclaim_idle_emulators().await;
         let (phys, protected) = {
             let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             (
@@ -836,6 +850,25 @@ impl DeviceService {
         self.with_phone_bridge_overlay(&mut out);
         let _ = self.events_tx.send(out.clone());
         out
+    }
+
+    /// A person's tap or typing on a device from a live preview: forwarded to the phone engine so
+    /// agent mutations on that device yield. Returns true when it opened a new yield episode.
+    pub fn note_human_device_input(&self, device_id: &str, typing: bool) -> bool {
+        let sink = self
+            .human_input_sink
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        sink.is_some_and(|sink| sink(device_id, typing))
+    }
+
+    /// Connects live-preview person input to the phone engine (see [HumanInputSink]).
+    pub fn attach_human_input_sink(&self, sink: HumanInputSink) {
+        *self
+            .human_input_sink
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(sink);
     }
 
     /// Broadcast an updated state snapshot (with any attached phone-engine overlay applied)
@@ -3485,8 +3518,9 @@ impl DeviceService {
         self.release_thread_if(thread_id, || true).await;
     }
 
-    /// Immediately pauses and revokes all active physical phone automation sessions (iOS & Android)
-    /// when a host-wide Computer Use Emergency Stop fires.
+    /// Immediately pauses and revokes every active phone automation session when a host-wide
+    /// Computer Use Emergency Stop fires: physical iOS and Android, iOS Simulators, Android
+    /// Emulators, and devices on another host. Returns the halted threads.
     pub async fn emergency_stop_physical_sessions(&self) -> Vec<String> {
         let (phys, ios_udids, halted_threads) = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -3500,11 +3534,18 @@ impl DeviceService {
                 .filter(|d| d.physical)
                 .map(|d| (d.host_id.clone(), d.id.clone()))
                 .collect();
+            // Every device with a live session is halted too, whatever it is (iOS Simulator,
+            // Android Emulator, physical) and wherever it runs (this host or another one).
+            let session_ids: std::collections::HashSet<(String, String)> = guard
+                .state
+                .sessions
+                .iter()
+                .map(|s| (s.host_id.clone(), s.device_id.clone()))
+                .collect();
             let mut threads: Vec<String> = guard
                 .state
                 .sessions
                 .iter()
-                .filter(|s| physical_ids.contains(&(s.host_id.clone(), s.device_id.clone())))
                 .map(|s| s.thread_id.clone())
                 .collect();
             threads.sort();
@@ -3519,11 +3560,13 @@ impl DeviceService {
                 d.wait_auth = None;
             }
             for d in &mut guard.state.devices {
-                if d.physical {
+                if d.physical || session_ids.contains(&(d.host_id.clone(), d.id.clone())) {
                     d.paused = Some(true);
                     d.wait_auth = None;
                 }
             }
+            // Kept across discovery refreshes until the operator resumes (overlay_paused_devices).
+            guard.paused_devices.extend(session_ids.iter().cloned());
             let halted_android: Vec<(String, String)> = guard
                 .state
                 .devices
@@ -3540,6 +3583,7 @@ impl DeviceService {
             if !udids.is_empty()
                 || !halted_android.is_empty()
                 || !physical_ids.is_empty()
+                || !session_ids.is_empty()
                 || !threads.is_empty()
             {
                 guard.state.revision += 1;

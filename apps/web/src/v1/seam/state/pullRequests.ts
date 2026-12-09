@@ -43,6 +43,7 @@ import {
   useForgePort,
   type ForgePort,
 } from "../goat2/forge/forgePort";
+import { watchPullRequestRefreshRevision } from "../goat2/forge/pullRequestRefreshRevision";
 import { GOAT2_SCRATCH_ROOT, listedProjects, newThreadProject, readNewThreadDraft } from "../goat2/newThreadDraft";
 import { currentPalettePort } from "../goat2/palette/palettePort";
 import { timelineHostAtom } from "../goat2/timeline/hostItems";
@@ -51,29 +52,6 @@ const PULL_REQUEST_IDLE_TTL_MS = 5_000;
 const DEFAULT_FORGE_HOST = "github.com";
 
 type SubscribeFn = (onStoreChange: () => void) => () => void;
-
-/**
- * Calls `onMove` each time the host's pull request refresh revision moves after the first value this watch saw (C-3b,
- * apps/web/src/host/pullRequestRefreshes.ts). The client holds one feed subscription however many watches there are,
- * and only while the host advertises it (host_status.threadPrTracking); a host without it never calls `onMove`.
- */
-function watchPullRequestRefreshRevision(
-  client: HostClient | null | undefined,
-  onMove: () => void,
-): () => void {
-  if (!client || typeof client.watchPullRequestRefreshes !== "function") return () => {};
-  let seen: number | null = null;
-  return client.watchPullRequestRefreshes((feed) => {
-    if (seen === null || feed.revision < seen) {
-      // The first value, or a feed that started again after its last watch ended: where the host is, not a refresh.
-      seen = feed.revision;
-      return;
-    }
-    if (feed.revision === seen) return;
-    seen = feed.revision;
-    onMove();
-  });
-}
 
 const refreshRevisionStores = new WeakMap<HostClient, { readonly subscribe: SubscribeFn; readonly read: () => number }>();
 const noRefreshRevision = { subscribe: (() => () => {}) as SubscribeFn, read: () => 0 };

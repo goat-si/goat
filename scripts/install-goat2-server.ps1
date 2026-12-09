@@ -15,6 +15,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 function Fail([string]$message) { throw "goat2 install: $message" }
+# Windows PowerShell 5.1 passes a native argument holding a space as "value", so goat2-host.exe reads 'C:\a b\' as
+# C:\a b" (docs/design/windows-landmine-audit.md backslash-quote-ends-span): -DataDir goes without trailing separators
+# unless only a drive or device prefix (C:, \\?\C:) would stay. goat2-host's SSH commands trim the same way.
+$trimmedDataDir = $DataDir.TrimEnd('\', '/')
+if ($trimmedDataDir -and $trimmedDataDir -notmatch ':$') { $DataDir = $trimmedDataDir }
 # Windows Defender and other scanners briefly open a file just written or run without sharing it; a move or
 # replace then fails with access denied (0x80070005), a sharing violation (0x80070020) or a lock violation
 # (0x80070021). Those are retried on a short backoff (about 11.5 s in all); anything else fails at once.

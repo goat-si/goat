@@ -12,7 +12,7 @@ Newest at the bottom.
   (they say what kind of content a chip is, not a state). `--color-decide` / `--color-done` in
   DESIGN.md are retired. Fleet panel exception (owner 2026-11-30): inside Fleet (graph, Table, Analysis) machine health and
   load keep v1/Paper colours (online `#34C759`, heat orange/red, red alerts); "Needs you" stays `#0169CC` there too. App needs-you dots now use `#0169CC` (`apps/web/src/v1/seam/goat2/face/BotFaceV1.tsx`,
-  `apps/web/src/paper/parts.tsx`). Needs sign-in / Needs repair dots are `#D83A3A` (`ModelChip.tsx`,
+  `apps/web/src/paper/parts/`). Needs sign-in / Needs repair dots are `#D83A3A` (`ModelChip.tsx`,
   decision 2026-11-29).
 - **Execution.** The record is structured events: Codex app-server, Claude Agent SDK, ACP for the
   rest. Bots and threads render the same orchestration v2 view. A terminal is a per-pane lens and a

@@ -26,7 +26,7 @@ async fn the_judging_window_opens_with_an_admitted_input() {
     assert!(inner.monitor.is_none());
 }
 
-/// A pause that holds refuses every app call at once, reads included: list_windows and
+/// An explicit person hold refuses every app call at once, reads included: list_windows and
 /// list_apps answer screen_paused, nothing sent, without reaching a driver, and the run is
 /// asked for Resume (owner 2026-12-03: a paused listWindows waited 15 s for its deadline).
 #[tokio::test]
@@ -34,7 +34,7 @@ async fn a_paused_read_is_refused_at_once_without_the_driver() {
     let desk = Arc::new(Desk::default());
     let engine = CuaAppEngine::new(None, None, desk.clone());
     let now = now_ms();
-    engine.pause().human_input(now, &[(now, None)]);
+    engine.pause().hold_for_person(now);
     let paused_at = engine.pause().paused_at().expect("paused");
     let started = std::time::Instant::now();
     for method in [AppMethod::ListWindows, AppMethod::ListApps] {
@@ -650,6 +650,51 @@ async fn driver_drop_releases_leases_and_unconfirmed_stop_fences_followups_until
     );
 }
 
+/// `screen.app({ host })`: the owner admits a remote caller under `remoteLiveAccess.desktop` and
+/// acts under its namespaced identity. That identity has no conversation, run or card here, so the
+/// per-conversation desk is never asked and never ends the call as `run_ended`; excluded apps
+/// stay refused.
+#[tokio::test]
+async fn a_remote_app_caller_skips_the_conversation_desk_but_not_excluded_apps() {
+    let desk = Arc::new(Desk::default());
+    let engine = CuaAppEngine::new(None, None, desk.clone());
+    let (thread, run) = goat2_contracts::remote_app_owner_ids("node-a", "thr_on_a", "run_on_a");
+    for (pid, app) in [(42, "com.apple.TextEdit"), (43, "com.1password.1password")] {
+        engine
+            .inner
+            .lock()
+            .await
+            .bindings
+            .insert((ThreadId::new(thread.clone()), pid, 7), (app.into(), Some(app.into())));
+    }
+    desk.stopped.lock().unwrap().insert(thread.clone());
+    let remote = |pid: i64, id: &str| {
+        let mut c = ctx(
+            Some(AppBinding { pid, window_id: 7 }),
+            Some(json!({"id": id, "kind": "app", "environmentId": "e", "runId": "r", "turnId": "turn-1", "generation": 1})),
+        );
+        c.thread = ThreadId::new(thread.clone());
+        c.run_id = RunId::new(run.clone());
+        c
+    };
+    let err = engine
+        .call(remote(42, "t1"), AppMethod::Click, json!({"x": 5, "y": 5}))
+        .await
+        .unwrap_err();
+    assert!(
+        !matches!(err.code(), "run_ended" | "app_needs_approval"),
+        "the remote caller passes the desk and reaches the driver: {}",
+        err.code()
+    );
+    assert!(desk.asked.lock().unwrap().is_empty(), "no approval card in any conversation");
+    let excluded = engine
+        .call(remote(43, "t2"), AppMethod::Click, json!({"x": 5, "y": 5}))
+        .await
+        .unwrap_err();
+    assert_eq!(excluded.code(), "app_excluded");
+    assert_eq!(excluded.effect(), Effect::NotSent);
+}
+
 #[tokio::test]
 async fn no_new_approval_request_is_opened_after_run_ends() {
     let desk = Arc::new(Desk::default());
@@ -707,12 +752,9 @@ async fn availability_diagnostics_cover_disabled_paused_and_cursor_settings_sync
     tx.send_modify(|s| s.show_agent_cursor = false);
     assert!(!engine.set_agent_cursor_enabled(true).await);
 
-    // Human screen input pause surfaces PausedByHumanInput diagnostic.
+    // An explicit person hold surfaces PausedByHumanInput. A window yield does not.
     let now = now_ms();
-    engine.pause().human_input(
-        now,
-        &[(now - 10, Some(super::super::input_log::InputKind::Pointer))],
-    );
+    engine.pause().hold_for_person(now);
     let paused_diag = engine.availability_diagnostic(&t).await;
     assert!(!paused_diag.available);
     assert_eq!(

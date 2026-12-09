@@ -337,6 +337,7 @@ fn standing_or_open(
     run: &RunId,
     path: &str,
     active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
+    machine: Option<&str>,
 ) -> Result<Standing, ()> {
     let cell_scope = active_code_cell.map(crate::control::gate::CodeCellGateScope::from_active);
     let (standing, person_run) = host
@@ -356,7 +357,9 @@ fn standing_or_open(
         active_code_cell.map(|ctx| Box::new(host.code_cell_approval_for_request(thread, &id, ctx)));
     // Inside a goat_run code cell, approval is strictly 1-call only (never AcceptForSession).
     let offer_session = active_code_cell.is_none() && code_cell_approval.is_none() && person_run;
-    let summary = "Allow this agent to manage scheduled tasks?".to_owned();
+    // A write with host names the machine whose scheduled tasks it changes.
+    let on = machine.map(|m| format!(" on {m}")).unwrap_or_default();
+    let summary = format!("Allow this agent to manage scheduled tasks{on}?");
     let choices = if offer_session {
         "Approve: this run only. Always allow: this thread from now on, in runs a person starts, until revoked. Decline: not in this run."
     } else if code_cell_approval.is_some() {
@@ -365,7 +368,7 @@ fn standing_or_open(
         "No person started this run, so an approval counts for this run only. Decline: not in this run."
     };
     let reason = format!(
-        "The agent wants to run {path} to create, change, or delete a persistent scheduled task. {choices}"
+        "The agent wants to run {path}{on} to create, change, or delete a persistent scheduled task. {choices}"
     );
     let mut options = vec![ApprovalOption {
         decision: ApprovalDecision::Accept,
@@ -515,6 +518,8 @@ pub(crate) async fn fence_and_authorize_schedule_write(
     let run = caller.run_id.clone();
     let path_owned = path.to_owned();
     let active_for_task = active_code_cell.clone();
+    // Read here: a task-local does not reach the blocking task below.
+    let machine = goat2_host_ports::remote_symmetry::schedule_machine();
     let (fenced, standing) = tokio::task::spawn_blocking(move || {
         let standing = standing_or_open(
             &cloned_host,
@@ -522,6 +527,7 @@ pub(crate) async fn fence_and_authorize_schedule_write(
             &run,
             &path_owned,
             active_for_task.as_ref(),
+            machine.as_deref(),
         );
         (fenced, standing)
     })

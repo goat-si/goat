@@ -521,8 +521,17 @@ async fn start_inner(
             None => crate::screen::phone_port::Goat2PhoneEngine::for_host(&data_dir),
         }));
     }
+    let phone_engine = opts.phone_engine.clone();
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
+    if let Some(engine) = phone_engine {
+        // A person's taps and typing on a device preview make agent phone mutations yield.
+        use crate::screen::collab::HumanInputKind::{Tap, Typing};
+        let sink = move |id: &str, typing: bool| {
+            engine.note_human_input(id, if typing { Typing } else { Tap })
+        };
+        host.devices().attach_human_input_sink(Arc::new(sink));
+    }
     // P4-B: new runs and commands wait for restart recovery, which runs once the listener answers.
     let sched = host.scheduler();
     sched.startup.begin(Box::new(sched.hold_new_runs()));
@@ -839,7 +848,8 @@ async fn start_inner(
         .merge(crate::control::repl::router(
             host.clone(),
             http_guard.clone(),
-        ));
+        ))
+        .merge(host.mcp_oauth_gateway_router());
     let app = match (host.remote_links(), overflow) {
         (Some(links), Some(overflow)) => app.merge(crate::remote_links::debug_router(
             links.clone(),

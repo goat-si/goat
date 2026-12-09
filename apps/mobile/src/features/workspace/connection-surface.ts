@@ -7,6 +7,18 @@ import {
 } from "../../connection/one-hop-demand-instance";
 import type { WorkspaceTab } from "./workspace-tabs-state";
 
+let homeInboxTabActive = false;
+
+/** Whether the Home workspace currently displays the Inbox tab (not covered by Settings). */
+export function isHomeInboxTabActive(): boolean {
+  return homeInboxTabActive;
+}
+
+/** Tests only: sets the visible Home inbox tab flag directly. */
+export function setHomeInboxTabActiveForTests(active: boolean): void {
+  homeInboxTabActive = active;
+}
+
 interface RouteStateLike {
   readonly index?: number;
   readonly routes: ReadonlyArray<{ readonly params?: object; readonly state?: unknown }>;
@@ -47,6 +59,7 @@ export function reportConnectionRoute(state: unknown): void {
 export function useConnectionSurfaceTab(tab: WorkspaceTab, settingsOpen: boolean): void {
   // oxlint-disable-next-line goat/react-effect-budget -- reports the visible tab to the connection controller, an external system outside React
   useEffect(() => {
+    homeInboxTabActive = tab === "inbox" && !settingsOpen;
     setMobileConnectionTab(tab, settingsOpen);
   }, [tab, settingsOpen]);
 }

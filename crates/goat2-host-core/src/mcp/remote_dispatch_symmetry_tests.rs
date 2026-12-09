@@ -18,11 +18,11 @@ use crate::core::HostOptions;
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 
-const FULL: &str = "m-full";
-const WORKER: &str = "m-worker";
-const ORIGIN_THREAD: &str = "thr_remote_caller";
+pub(super) const FULL: &str = "m-full";
+pub(super) const WORKER: &str = "m-worker";
+pub(super) const ORIGIN_THREAD: &str = "thr_remote_caller";
 
-struct Bound;
+pub(super) struct Bound;
 
 #[async_trait]
 impl PeerDialer for Bound {
@@ -34,7 +34,7 @@ impl PeerDialer for Bound {
     }
 }
 
-async fn open_host(dir: &Path, machine: &str) -> Host {
+pub(super) async fn open_host(dir: &Path, machine: &str) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let host = Host::open(
         HostOptions::new(dir.to_path_buf(), 1, "t".into(), dir.display().to_string()),
@@ -55,7 +55,7 @@ async fn open_host(dir: &Path, machine: &str) -> Host {
     host
 }
 
-fn access() -> Arc<PeerAccess> {
+pub(super) fn access() -> Arc<PeerAccess> {
     let access = PeerAccess::new("m-here");
     access.set_members(BTreeSet::from([
         "m-here".to_owned(),
@@ -66,14 +66,14 @@ fn access() -> Arc<PeerAccess> {
     access
 }
 
-fn peer(node: &str) -> Peer {
+pub(super) fn peer(node: &str) -> Peer {
     Peer {
         node_id: node.into(),
         name: node.into(),
     }
 }
 
-fn thread(host: &Host, id: &str, mode: RuntimeMode) -> ThreadId {
+pub(super) fn thread(host: &Host, id: &str, mode: RuntimeMode) -> ThreadId {
     let card = crate::core::commands::create_thread(
         host,
         Some(ThreadId::new(id.to_owned())),
@@ -152,14 +152,14 @@ async fn queued(host: &Host, thread: &ThreadId) -> Vec<String> {
         .collect()
 }
 
-fn reason(result: &SurfaceResult) -> &str {
+pub(super) fn reason(result: &SurfaceResult) -> &str {
     match result {
         SurfaceResult::Error { error } => error.reason.as_str(),
         _ => "ok",
     }
 }
 
-fn caller() -> ThreadId {
+pub(super) fn caller() -> ThreadId {
     ThreadId::new(ORIGIN_THREAD.to_owned())
 }
 
@@ -406,11 +406,11 @@ async fn a_full_peer_reads_project_summaries_a_worker_does_not() {
 
 /// The owning machine as the caller dials it: a `/mesh/rpc` socket advertising `caps`, every request
 /// answered by [handle_peer_rpc_with_access] for the Pen-proved caller, whose frames are kept.
-struct Loop {
-    receiver: Host,
-    access: Arc<PeerAccess>,
-    caps: Vec<String>,
-    seen: Arc<std::sync::Mutex<Vec<Value>>>,
+pub(super) struct Loop {
+    pub(super) receiver: Host,
+    pub(super) access: Arc<PeerAccess>,
+    pub(super) caps: Vec<String>,
+    pub(super) seen: Arc<std::sync::Mutex<Vec<Value>>>,
 }
 
 #[async_trait]
@@ -461,7 +461,7 @@ impl PeerDialer for Loop {
     }
 }
 
-fn active(host: &Host, thread: &ThreadId) -> Caller {
+pub(super) fn active(host: &Host, thread: &ThreadId) -> Caller {
     let run = RunId::new(format!("run-{thread}"));
     host.inner.runtime.lock().unwrap().insert(
         thread.clone(),

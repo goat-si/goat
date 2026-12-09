@@ -190,12 +190,16 @@ export function MobileBotMetaChip(props: {
   readonly dotClassName?: string;
   readonly iconColorClassName?: string;
   readonly textClassName?: string;
+  readonly className?: string;
   readonly testID?: string;
 }) {
   return (
     <View
       testID={props.testID}
-      className="flex-row items-center gap-1.5 self-start rounded-full border border-border bg-grouped-card px-2.5 py-0.5"
+      className={
+        props.className ??
+        "flex-row items-center gap-1.5 self-start rounded-full border border-border bg-grouped-card px-2.5 py-0.5"
+      }
     >
       {props.dotClassName ? (
         <View

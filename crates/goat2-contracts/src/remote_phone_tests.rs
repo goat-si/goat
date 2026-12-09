@@ -1,0 +1,178 @@
+use super::*;
+use serde_json::json;
+
+fn request(method: RemotePhoneMethod, device: Option<&str>, args: Value) -> RemotePhoneRequest {
+    RemotePhoneRequest {
+        method,
+        device_id: device.map(str::to_owned),
+        control_epoch: None,
+        args: args.as_object().cloned().unwrap_or_default(),
+        image_bytes: 1024,
+        return_bytes: 1024,
+        tree_bytes: 1024,
+        timeout_ms: 1000,
+    }
+}
+
+#[test]
+fn no_fill_secret_or_wait_auth_method_decodes() {
+    // INV-4: a fill-secret (or wait-auth) request cannot be expressed on the peer wire at all.
+    for method in [
+        "fill_secret",
+        "phone_fill_secret",
+        "fillSecret",
+        "wait_auth",
+        "phone_wait_auth",
+    ] {
+        let raw = json!({"method": method, "deviceId": "sim", "imageBytes": 0, "returnBytes": 0,
+            "treeBytes": 0, "timeoutMs": 0});
+        assert!(
+            serde_json::from_value::<RemotePhoneRequest>(raw).is_err(),
+            "{method} must not decode"
+        );
+    }
+    for m in RemotePhoneMethod::ALL {
+        assert!(!m.cell_wire_name().contains("secret"), "{m:?}");
+        assert!(!m.cell_wire_name().contains("auth"), "{m:?}");
+    }
+}
+
+#[test]
+fn unknown_fields_and_secret_shaped_args_are_refused() {
+    let raw = json!({"method": "type", "deviceId": "sim", "imageBytes": 0, "returnBytes": 0,
+        "treeBytes": 0, "timeoutMs": 0, "secret": "hunter2"});
+    assert!(serde_json::from_value::<RemotePhoneRequest>(raw).is_err());
+    // A fill's handle (or any other key) rides no method's args.
+    for (method, args) in [
+        (
+            RemotePhoneMethod::Type,
+            json!({"ref": "@e1", "text": "x", "handle": {"ref": "secret:a"}}),
+        ),
+        (
+            RemotePhoneMethod::Tap,
+            json!({"ref": "@e1", "secretRef": "secret:a"}),
+        ),
+        (
+            RemotePhoneMethod::Type,
+            json!({"ref": "@e1", "mode": "keypad"}),
+        ),
+        (RemotePhoneMethod::Describe, json!({"x": 1})),
+    ] {
+        assert_eq!(
+            request(method, Some("sim"), args).validate(),
+            Err(RemotePhoneInvalid::UnknownArg),
+            "{method:?}"
+        );
+    }
+    for key in RemotePhoneMethod::ALL
+        .iter()
+        .flat_map(|m| m.arg_keys().iter())
+    {
+        let key = key.to_ascii_lowercase();
+        assert!(
+            !key.contains("secret") && key != "handle" && key != "mode",
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn device_id_and_limits_follow_the_method() {
+    assert!(
+        request(RemotePhoneMethod::Bind, None, json!({"deviceId": "auto"}))
+            .validate()
+            .is_ok()
+    );
+    assert_eq!(
+        request(RemotePhoneMethod::Bind, Some("sim"), json!({})).validate(),
+        Err(RemotePhoneInvalid::DeviceId)
+    );
+    assert_eq!(
+        request(RemotePhoneMethod::Tap, None, json!({"x": 1, "y": 2})).validate(),
+        Err(RemotePhoneInvalid::DeviceId)
+    );
+    assert_eq!(
+        request(RemotePhoneMethod::Tap, Some(" "), json!({"x": 1, "y": 2})).validate(),
+        Err(RemotePhoneInvalid::DeviceId)
+    );
+    // A remote stop names its phone and never stops all of the owner's phones.
+    assert_eq!(
+        request(RemotePhoneMethod::EmergencyStop, None, json!({})).validate(),
+        Err(RemotePhoneInvalid::DeviceId)
+    );
+    assert_eq!(
+        request(
+            RemotePhoneMethod::EmergencyStop,
+            Some("sim"),
+            json!({"all": true})
+        )
+        .validate(),
+        Err(RemotePhoneInvalid::UnknownArg)
+    );
+    assert!(
+        request(RemotePhoneMethod::EmergencyStop, Some("sim"), json!({}))
+            .validate()
+            .is_ok()
+    );
+    let mut big = request(RemotePhoneMethod::Type, Some("sim"), json!({"ref": "@e1"}));
+    big.args.insert(
+        "text".into(),
+        json!("x".repeat(REMOTE_PHONE_ARGS_MAX_BYTES)),
+    );
+    assert_eq!(big.validate(), Err(RemotePhoneInvalid::ArgsTooLarge));
+    let mut limits = request(RemotePhoneMethod::Observe, Some("sim"), json!({}));
+    limits.image_bytes = crate::screen_run::SCREEN_IMAGE_BYTES + 1;
+    assert_eq!(limits.validate(), Err(RemotePhoneInvalid::Limits));
+    limits.image_bytes = 0;
+    limits.timeout_ms = REMOTE_PHONE_TIMEOUT_MAX_MS + 1;
+    assert_eq!(limits.validate(), Err(RemotePhoneInvalid::Limits));
+}
+
+#[test]
+fn reads_need_view_input_needs_control_and_stops_need_nothing() {
+    use LiveAccessMode::{Control, View};
+    for m in RemotePhoneMethod::ALL {
+        match m.need() {
+            Some(View) => assert!(!m.is_input(), "{m:?}"),
+            Some(Control) => assert!(m.is_input(), "{m:?}"),
+            None => assert!(matches!(
+                m,
+                RemotePhoneMethod::ReleaseControl
+                    | RemotePhoneMethod::ReleaseHid
+                    | RemotePhoneMethod::EmergencyStop
+            )),
+            Some(LiveAccessMode::Off) => panic!("{m:?}"),
+        }
+    }
+}
+
+#[test]
+fn request_and_outcome_round_trip() {
+    let req = request(
+        RemotePhoneMethod::Swipe,
+        Some("emulator-5554"),
+        json!({"startX": 1, "startY": 2, "endX": 3, "endY": 4}),
+    );
+    let wire = serde_json::to_value(&req).unwrap();
+    assert_eq!(wire["method"], "swipe");
+    assert_eq!(
+        serde_json::from_value::<RemotePhoneRequest>(wire).unwrap(),
+        req
+    );
+    let out = RemotePhoneOutcome::Refused {
+        code: "live_access_off".into(),
+        message: "m".into(),
+        next_step: None,
+        effect: RemotePhoneEffect::NotSent,
+        raw_code: None,
+        detail: None,
+        recovery_action: None,
+        retry_after_ms: None,
+    };
+    let wire = serde_json::to_value(&out).unwrap();
+    assert_eq!(wire["outcome"], "refused");
+    assert_eq!(
+        serde_json::from_value::<RemotePhoneOutcome>(wire).unwrap(),
+        out
+    );
+}

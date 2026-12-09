@@ -78,7 +78,11 @@ function readDiff(client: HostClient, key: string, threadId: string, runId: stri
   const promise = backgroundDiff(client, { threadId, scope: "turn", runId, ignoreWhitespace: false }, new AbortController().signal);
   const entry: CacheEntry = { promise };
   entries.set(key, entry);
-  while (entries.size > CACHE_LIMIT) entries.delete(entries.keys().next().value!);
+  while (entries.size > CACHE_LIMIT) {
+    const oldest = entries.keys().next().value;
+    if (oldest === undefined) break;
+    entries.delete(oldest);
+  }
   void promise.then((list) => {
     if (entries.get(key) !== entry) return;
     if (list.state === "ready" && list.scope === "turn" && list.runId === runId) {

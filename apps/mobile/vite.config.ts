@@ -124,6 +124,7 @@ const reactTests = [
   "src/features/goat-bot/useMobileStatusAnnouncement.test.tsx",
   "src/features/goat-bot/useMobileTaskChips.test.tsx",
   "src/features/goat-bot/MobileBotTaskList.test.tsx",
+  "src/features/goat-bot/MobileBotPeek.test.tsx",
   "src/features/goat-bot/useMobileBotWorkHistory.test.tsx",
   "src/features/goat-bot/useMobileBotTaskLookup.test.tsx",
   "src/features/goat-bot/MobileTaskHeader.test.tsx",

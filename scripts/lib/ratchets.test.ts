@@ -238,6 +238,8 @@ test('prompt-budget counts production Rust string literals, skill cores, signatu
   ].join('\n');
   assert.equal(productionPart(rust).includes('test text'), false);
   assert.equal(productionPart(rust).includes('thread.read'), false);
+  // The split-out index (instructions_catalog.rs) declares it pub(super); it is dropped too.
+  assert.equal(productionPart(rust.replace('const MCP_CATALOG_GROUPS', 'pub(super) const MCP_CATALOG_GROUPS')).includes('thread.read'), false);
   // abc (3) + x"y (3) + no (2) + esc\"aped (9)
   assert.equal(rustStringLiteralBytes(productionPart(rust)), 17);
   const skills = [

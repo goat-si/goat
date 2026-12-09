@@ -11,14 +11,14 @@ import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage
 import { demoForgePullRequests } from "./demoPullRequests.ts";
 import { withManyThreads } from "./demoManyThreads.ts";
 import { applyDemoPresets } from "./demoPresets.ts";
-import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withRemoteProjectScripts, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
+import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
 
 /** The fake host for `fakeScene` (a `?fake=` value), or the prototype demo when it is null. */
 export function createDemoHost(params: URLSearchParams, fakeScene: string | null): HostContextValue {
   const scene = fakeScene ?? "demo";
   const world = scene === "worktree-restore" ? withWorktreeRestore(demoWorld()) : scene === "worktree-cleanup" || scene === "worktree-cleanup-confirm" ? withWorktreeCleanup(demoWorld(), scene === "worktree-cleanup-confirm") : scene === "many-threads" ? withManyThreads(demoWorld()) : scene === "1OXX-1" ? withQueue(demoWorld()) : scene === "v1-rows" ? withPlanAndCompaction(demoWorld()) : scene === "v1-interrupted" ? withInterruptedRun(demoWorld())
-    : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld())
+    : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld()) : scene === "v1-3use-chips" ? withSurfaceUseChips(demoWorld())
     : scene === "v1-rich-blocks" || scene === "v1-rich-blocks-bot" ? withRichBlocks(demoWorld())
     : scene === "artifacts" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
     : scene === "agents-native" ? withNativeSubagents(demoWorld())
@@ -78,7 +78,7 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
   applyDemoPresets(fake, params.get("demo"), fakeScene);
   // 12P-1 is a cold start: the host is not up yet, the UI draws the last session's cache.
   const cache = scene === "12P-1" || scene === "1N65-1" ? {
-    load: () => ({ cards: Object.fromEntries(Object.values(world.threads).map((t) => [t.card.id, t.card])), bots: Object.fromEntries(world.bots.map((b) => [b.botId, b])), lines: scene === "12P-1" ? { "t-reviewer": world.threads["t-reviewer"]!.lines } : {} }),
+    load: () => ({ cards: Object.fromEntries(Object.values(world.threads).map((t) => [t.card.id, t.card])), bots: Object.fromEntries(world.bots.map((b) => [b.botId, b])), lines: scene === "12P-1" ? { "t-reviewer": world.threads["t-reviewer"]?.lines ?? [] } : {} }),
     save: () => {},
   } : null;
   const client = new HostClient(fake, { outbox: frozen ? memoryStorage() : localStorageOutbox("goat2.demo.outbox.v1"), cache, demo: scene });

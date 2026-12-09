@@ -16,7 +16,9 @@ use serde_json::json;
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
-use goat2_host_api::code_join_address::{CodeJoinRefusal, CodeJoinTarget};
+#[cfg(unix)]
+use goat2_host_api::code_join_address::CodeJoinRefusal;
+use goat2_host_api::code_join_address::CodeJoinTarget;
 
 use super::*;
 
@@ -326,6 +328,7 @@ fn both_machines_derive_the_same_rendezvous_label() {
     joiner.magic_dns = Some("Office-Mac.Tail1234.ts.net.".into());
     joiner.peers = vec![TailnetDevice {
         host_name: "win-box".into(),
+        dns_name: None,
         ips: vec![
             "100.101.1.2".parse().unwrap(),
             "fd7a:115c:a1e0::2".parse().unwrap(),
@@ -373,6 +376,7 @@ fn at(s: &str) -> CodeJoinTarget {
     CodeJoinTarget::Ip(ip(s))
 }
 
+#[cfg(unix)]
 fn named(raw: &str) -> CodeJoinTarget {
     goat2_host_api::code_join_address::parse_code_join_address(raw).unwrap()
 }

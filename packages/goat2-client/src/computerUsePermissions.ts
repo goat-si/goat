@@ -127,6 +127,7 @@ export type HostCapabilityField =
   | "machineIdentity"
   | "tailnetPeers"
   | "codeJoin"
+  | "machineInvite"
   | "keybindings"
   | "storageMeasure"
   | "remoteSkillsMcp"
@@ -164,6 +165,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   machineIdentity: null,
   tailnetPeers: null,
   codeJoin: null,
+  machineInvite: null,
   keybindings: null,
   storageMeasure: null,
   remoteSkillsMcp: null,
@@ -287,6 +289,7 @@ export class HostCapabilityFeed {
       machineIdentity: value === null ? null : value.machineIdentity === true,
       tailnetPeers: value === null ? null : value.tailnetPeers === true,
       codeJoin: value === null ? null : value.codeJoin === true,
+      machineInvite: value === null ? null : value.machineInvite === true,
       keybindings: value === null ? (errored ? false : null) : value.keybindings === true,
       storageMeasure: value === null ? (errored ? false : null) : value.storageMeasure === true,
       // R2 remote parity S2: Settings > Skills & MCP for another machine (an older host acts on itself).

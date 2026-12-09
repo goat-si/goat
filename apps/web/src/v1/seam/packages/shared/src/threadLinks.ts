@@ -55,7 +55,8 @@ export function parseScopedThreadLinkToken(
 /** Parses a `conversation://<uuid>` href and returns the lowercase UUID, or null if invalid. */
 export function parseConversationLinkHref(href: string): string | null {
   const match = CONVERSATION_LINK_HREF_RE.exec(href);
-  return match ? match[1]!.toLowerCase() : null;
+  const conversationId = match?.[1];
+  return conversationId === undefined ? null : conversationId.toLowerCase();
 }
 
 /** Formats a Markdown link back to a normalized `conversation://<uuid>` URI (for clipboard copy metadata). */

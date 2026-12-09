@@ -165,11 +165,15 @@ function verifyUrl(key: PullRequestKey, url: string): void {
     const parsed = new URL(url);
     const parts = parsed.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     const expected = key.repository.split("/");
+    const [owner, repo, kind, number] = parts;
+    const [expectedOwner, expectedRepo] = expected;
     if (parsed.protocol === "https:" && !parsed.username && !parsed.password &&
         parsed.host.toLowerCase() === normalizeDestination(key.host) && expected.length === 2 &&
-        parts.length === 4 && parts[0]!.toLowerCase() === expected[0]!.toLowerCase() &&
-        parts[1]!.toLowerCase() === expected[1]!.toLowerCase() && parts[2] === "pull" &&
-        parts[3] === String(key.number)) return;
+        parts.length === 4 && owner !== undefined && repo !== undefined &&
+        expectedOwner !== undefined && expectedRepo !== undefined &&
+        owner.toLowerCase() === expectedOwner.toLowerCase() &&
+        repo.toLowerCase() === expectedRepo.toLowerCase() && kind === "pull" &&
+        number === String(key.number)) return;
   } catch { /* fixed error below */ }
   throw new ForgeError("transport");
 }

@@ -140,7 +140,11 @@ export function moveGoat2RailDestination(
   const to = from + delta;
   if (from < 0 || to < 0 || to >= ordered.length) return toMutablePrefs(current);
   const next = [...ordered];
-  [next[from], next[to]] = [next[to]!, next[from]!];
+  const fromItem = next[from];
+  const toItem = next[to];
+  if (fromItem === undefined || toItem === undefined) return toMutablePrefs(current);
+  next[from] = toItem;
+  next[to] = fromItem;
   // Preserve foreign / v1-only IDs (including any saved in current.order) in v1's canonical order.
   const foreignFromSaved = current.order.filter(
     (entry): entry is string => typeof entry === "string" && !isGoat2RailDestinationId(entry),

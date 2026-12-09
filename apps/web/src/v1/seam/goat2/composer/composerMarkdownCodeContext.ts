@@ -31,9 +31,14 @@ function stripContainerPrefixes(
       p = s + 2;
       continue;
     }
-    if (s < lineEnd && text[s]! >= "0" && text[s]! <= "9") {
+    const digit = text[s];
+    if (s < lineEnd && digit !== undefined && digit >= "0" && digit <= "9") {
       let d = s;
-      while (d < lineEnd && d - s < 9 && text[d]! >= "0" && text[d]! <= "9") d += 1;
+      while (d < lineEnd && d - s < 9) {
+        const next = text[d];
+        if (next === undefined || next < "0" || next > "9") break;
+        d += 1;
+      }
       if (
         d < lineEnd &&
         (text[d] === "." || text[d] === ")") &&
