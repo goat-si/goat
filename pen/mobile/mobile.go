@@ -117,6 +117,8 @@ type Node struct {
 
 	mu     sync.RWMutex
 	direct []string
+	// names are MagicDNS `<name>:<port>` hints (magicnames.go), resolved per dial, never raced as names.
+	names []string
 }
 
 // NewNode describes a node; relays holds one relay URL per line.
@@ -188,6 +190,13 @@ func NodeFromHints(nodeID, noisePub, directHints, relays string) (*Node, error) 
 	n := &Node{nodeID: nodeID, noisePub: key, relays: parseLines(relays)}
 	seen := map[string]bool{}
 	for _, line := range parseLines(directHints) {
+		if name, ok := parseNameCandidate(line); ok {
+			if !seen[name] && len(n.names) < maxNodeNames {
+				seen[name] = true
+				n.names = append(n.names, name)
+			}
+			continue
+		}
 		canon, err := parseDirectCandidate(line)
 		if err != nil || seen[canon] || len(n.direct) >= maxDirectCandidates {
 			continue
@@ -195,7 +204,7 @@ func NodeFromHints(nodeID, noisePub, directHints, relays string) (*Node, error) 
 		seen[canon] = true
 		n.direct = append(n.direct, canon)
 	}
-	if len(n.relays) == 0 && len(n.direct) == 0 {
+	if len(n.relays) == 0 && len(n.direct) == 0 && len(n.names) == 0 {
 		return nil, errors.New("mobile: a node needs at least one relay or one dialable direct address")
 	}
 	return n, nil
@@ -375,7 +384,8 @@ func openSecure(ctx context.Context, id *Identity, node *Node, kind byte, psk []
 	if pathrace.ControlStream(p) {
 		ctx = relay.WithControl(ctx)
 	}
-	direct, relayURLs := node.paths()
+	_, relayURLs := node.paths()
+	direct := dialCandidates(ctx, node)
 	fallback := fallbackFor(fallbackRelays(), direct, relayURLs)
 	start := func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
 		pending, err := session.InitiateHandshake(ctx, conn, kind, node.nodeID, node.noisePub, id.id, psk, p)
