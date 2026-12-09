@@ -23,6 +23,13 @@ if [ "$1" = "prefix" ] && [ "$2" = "--global" ]; then
   exit 0
 fi
 if [ "$1" = "install" ] && [ "$2" = "--global" ]; then
+  if [ -n "$FAKE_NPM_INSTALL_HOLD" ]; then
+    # Two installs into one prefix at once corrupt it: say so, then hold the prefix a while.
+    busy="$FAKE_NPM_LOG.busy"
+    mkdir "$busy" 2>/dev/null || printf '%s\n' OVERLAP >> "$FAKE_NPM_LOG"
+    sleep "$FAKE_NPM_INSTALL_HOLD"
+    rmdir "$busy" 2>/dev/null
+  fi
   if [ -n "$FAKE_NPM_INSTALL_FAILURE_LINES" ]; then
     yes 'npm notice resolving example dependency' | head -n "$FAKE_NPM_INSTALL_FAILURE_LINES" >&2
     printf '%s\n' 'npm error see the complete log for details' >&2

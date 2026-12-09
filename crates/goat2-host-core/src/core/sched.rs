@@ -505,6 +505,11 @@ impl Scheduler {
         self.state.lock().expect("sched").waiters.len()
     }
 
+    /// Whether an [AdmissionHold] keeps new runs out now.
+    pub fn holds_new_runs(&self) -> bool {
+        self.state.lock().expect("sched").held > 0
+    }
+
     /// Close admission of new runs until the returned hold drops; they queue and start then, in
     /// their usual order. Running work is not touched.
     pub fn hold_new_runs(self: &Arc<Self>) -> AdmissionHold {

@@ -92,3 +92,16 @@ it("keeps computers that share a name apart, each with its own state and home ma
   ]);
   expect(rows.filter((row) => row.home).map((row) => row.state)).toEqual(["offline"]);
 });
+
+it("says a fleet member switched Off here is switched off and cannot be worked on (#4778)", () => {
+  const rows = mobileBotComputerRows({
+    saved: [{ environmentId: "hub", label: "Studio", phase: "connected" }],
+    fleet: [
+      { environmentId: remoteMachineKey(hub, "node-l"), label: "Laptop", status: "switched_off" },
+      { environmentId: remoteMachineKey(hub, "node-p"), label: "Pi", status: "offline" },
+    ],
+    homeId: "hub",
+  });
+  expect(words(rows)).toEqual(["Studio: Connected (home)", "Pi: Offline", "Laptop: Switched off"]);
+  expect(rows.filter(mobileBotComputerReachable).map((row) => row.label)).toEqual(["Studio"]);
+});

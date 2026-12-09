@@ -120,7 +120,8 @@ fn plain_field(value: &str) -> bool {
 
 /// An absolute path as a record keeps it: POSIX, or Windows (a Windows host records its
 /// provider binaries as `C:\...`).
-fn absolute_field(value: &str) -> bool {
+#[must_use]
+pub fn is_absolute_record_path(value: &str) -> bool {
     value.starts_with('/') || super::runtime_install_windows::is_windows_absolute(value)
 }
 
@@ -131,7 +132,7 @@ pub fn render_record(record: &RuntimeLocations) -> Result<String, String> {
     }
     let mut out = format!("{RECORD_HEADER}\nPATH\t{}\n", record.login_path);
     for (runtime, path) in &record.binaries {
-        if program_of(runtime).is_none() || !plain_field(path) || !absolute_field(path) {
+        if program_of(runtime).is_none() || !plain_field(path) || !is_absolute_record_path(path) {
             continue;
         }
         out.push_str(&format!("BIN\t{runtime}\t{path}\n"));
@@ -151,7 +152,9 @@ pub fn parse_record(text: &str) -> Option<RuntimeLocations> {
                 record.login_path = path.to_owned();
             }
             (Some("BIN"), Some(runtime), Some(path))
-                if program_of(runtime).is_some() && plain_field(path) && absolute_field(path) =>
+                if program_of(runtime).is_some()
+                    && plain_field(path)
+                    && is_absolute_record_path(path) =>
             {
                 record.binaries.push((runtime.to_owned(), path.to_owned()));
             }
@@ -295,7 +298,7 @@ emit() {{\n\
   v=\n\
   base=${{cmd##*/}}\n\
   case \",$prog,\" in\n\
-    *\",$base,\"*) [ -x \"$cmd\" ] && v=$(\"$cmd\" --version </dev/null 2>&1 | head -n 1 | tr '\\t\\r\\n' '   ') ;;\n\
+    *\",$base,\"*) if [ -x \"$cmd\" ] && vo=$(\"$cmd\" --version </dev/null 2>/dev/null); then v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi ;;\n\
   esac\n\
   printf 'CAND\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$rt\" \"$src\" \"$cmd\" \"$real\" \"$v\"\n\
   case \"$real\" in\n\
@@ -1478,7 +1481,7 @@ pub fn update_command(
 #[must_use]
 pub fn version_command(install: &RuntimeInstall, login_path: &str) -> String {
     format!(
-        "{}exec {} --version </dev/null 2>&1\n",
+        "{}exec {} --version </dev/null\n",
         path_line(bin_dir(&install.kind).as_deref(), login_path),
         sh_quote(&install.command)
     )

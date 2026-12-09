@@ -44,6 +44,7 @@ export function statusDotClassName(machine: FleetMachineSummary): string {
       return "bg-danger-foreground";
     case "sleeping":
     case "offline":
+    case "switched_off":
       return "bg-icon-muted";
   }
 }
@@ -58,6 +59,8 @@ export function statusLabel(status: FleetMachineStatus, gt: ReturnType<typeof us
       return gt("Sleeping");
     case "offline":
       return gt("Offline");
+    case "switched_off":
+      return gt("Switched off");
     case "error":
       return gt("Error");
   }

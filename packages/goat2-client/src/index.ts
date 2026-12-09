@@ -347,6 +347,7 @@ export {
   type FleetLiveHeadRow,
   type FleetLiveHeadRowsOptions,
 } from "./fleetLiveHeads.ts";
+export { fleetMachineOnline, fleetMachineState, type FleetMachineState } from "./fleetMachineState.ts";
 export {
   FakeFleetUpdateController,
   createDefaultFakeFleetUpdateSnapshot,

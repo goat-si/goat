@@ -222,3 +222,65 @@ fn a_runtime_ahead_of_the_feed_is_never_offered_an_update() {
     assert!(runtime_update_available(None, Some("1.5.24")));
     assert!(runtime_update_available(Some("nightly-abc"), Some("1.0.0")));
 }
+
+/// #4769: versions are ordered (any number of numeric parts, semver prereleases); a downgrade is
+/// never offered, and a latest version GOAT cannot order is not offered over a known one.
+#[test]
+fn runtime_versions_are_ordered_and_unordered_ones_are_not_offered() {
+    assert!(!runtime_update_available(Some("10"), Some("9")));
+    assert!(runtime_update_available(Some("9"), Some("10")));
+    assert!(!runtime_update_available(Some("1.5.24"), Some("1.5.24.0")));
+    assert!(runtime_update_available(
+        Some("2.1.0-beta.2"),
+        Some("2.1.0-beta.11")
+    ));
+    assert!(!runtime_update_available(
+        Some("2.1.0-beta.11"),
+        Some("2.1.0-beta.2")
+    ));
+    assert!(!runtime_update_available(Some("1.0.0"), Some("latest!")));
+}
+
+/// #4769: the npm feed is the registry this machine's npm config names (a mirror in ~/.npmrc).
+#[tokio::test]
+async fn the_npm_feed_follows_the_users_npmrc() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = if request.starts_with("GET /mirror/@openai%2fcodex/latest ") {
+                r#"{"version":"0.174.0"}"#
+            } else {
+                ""
+            };
+            let status = if body.is_empty() {
+                "404 Not Found"
+            } else {
+                "200 OK"
+            };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+        }
+    });
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join(".npmrc"),
+        format!("registry=http://{addr}/mirror/\n"),
+    )
+    .unwrap();
+    let live = LiveFleetBackend::new("m", "0.0.0", None, Arc::new(Vec::new))
+        .with_runtime_home(home.path().to_path_buf());
+    assert_eq!(
+        live.fetch_latest_runtime_version("codex", None)
+            .await
+            .as_deref(),
+        Ok("0.174.0")
+    );
+}

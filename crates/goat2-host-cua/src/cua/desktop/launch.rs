@@ -17,6 +17,12 @@ pub struct LaunchPlan {
 }
 /// v1 DesktopLaunch.ts:65 launchPlan.
 pub fn launch_plan(platform: &str, query: &LaunchQuery) -> Result<LaunchPlan, Box<ScreenRunError>> {
+    // The engine passes std::env::consts::OS ("windows"); v1 used Node's "win32".
+    let platform = if platform == "windows" {
+        "win32"
+    } else {
+        platform
+    };
     let LaunchQuery {
         bundle_id,
         name,
@@ -30,6 +36,12 @@ pub fn launch_plan(platform: &str, query: &LaunchQuery) -> Result<LaunchPlan, Bo
             "A path launch is macOS only; pass name or bundle_id.",
         )));
     }
+    // An absolute-path id (an executable grant) starts directly: the pinned driver authorizes
+    // launch_path against that grant, while a path sent as name goes through a name lookup
+    // (Windows) or is refused (Linux).
+    let path_id = bundle_id
+        .as_deref()
+        .filter(|b| crate::cua::manifest::is_executable_path(b));
     let (args, fallback) = if platform == "darwin" {
         if let Some(path) = path {
             (json!({"name":path}), None)
@@ -52,6 +64,8 @@ pub fn launch_plan(platform: &str, query: &LaunchQuery) -> Result<LaunchPlan, Bo
             (json!({"bundle_id":bundle}), None)
         } else if let Some(path) = launch_path {
             (json!({"launch_path":path}), None)
+        } else if let Some(path) = path_id {
+            (json!({"launch_path":path}), None)
         } else if let Some(bundle) = bundle_id {
             (json!({"bundle_id":bundle}), None)
         } else if let Some(name) = name {
@@ -63,6 +77,8 @@ pub fn launch_plan(platform: &str, query: &LaunchQuery) -> Result<LaunchPlan, Bo
             )));
         }
     } else if let Some(path) = launch_path {
+        (json!({"launch_path":path}), None)
+    } else if let (None, Some(path)) = (name, path_id) {
         (json!({"launch_path":path}), None)
     } else if name.is_none() && bundle_id.is_some() {
         (json!({"name":bundle_id}), None)
@@ -803,6 +819,45 @@ mod tests {
         assert_eq!(
             launch_plan("win32", &q).unwrap().args,
             json!({"launch_path":"C:\\Program Files\\paint.net\\paintdotnet.exe"})
+        );
+    }
+
+    /// An absolute-path id (what the @ picker lists on Windows and Linux) goes out as
+    /// `launch_path`: the pinned driver authorizes it against the `executable` grant the engine
+    /// admits for a path id and starts it directly, with no name lookup. The engine passes
+    /// `std::env::consts::OS`, so `"windows"` takes the Windows rules.
+    #[test]
+    fn absolute_path_ids_launch_by_launch_path_on_windows_and_linux() {
+        let id = |bundle: &str| LaunchQuery {
+            bundle_id: Some(bundle.into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            launch_plan("linux", &id("/usr/bin/gnome-text-editor"))
+                .unwrap()
+                .args,
+            json!({"launch_path":"/usr/bin/gnome-text-editor"})
+        );
+        for platform in ["windows", "win32"] {
+            assert_eq!(
+                launch_plan(platform, &id(r"C:\Program Files\paint.net\paintdotnet.exe"))
+                    .unwrap()
+                    .args,
+                json!({"launch_path":r"C:\Program Files\paint.net\paintdotnet.exe"})
+            );
+            assert_eq!(
+                launch_plan(platform, &id("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"))
+                    .unwrap()
+                    .args,
+                json!({"bundle_id":"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"})
+            );
+        }
+        // Not a path: unchanged (Linux by name).
+        assert_eq!(
+            launch_plan("linux", &id("org.gnome.TextEditor"))
+                .unwrap()
+                .args,
+            json!({"name":"org.gnome.TextEditor"})
         );
     }
 }

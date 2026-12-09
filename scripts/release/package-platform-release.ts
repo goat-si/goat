@@ -43,6 +43,13 @@ export interface PackagePlatformReleaseOptions {
    * build-info.json records it as hostVersion after finding it inside the bundled goat2-host.
    */
   readonly buildVersion?: string;
+  /**
+   * Windows desktop only: build the stage (app/) and installer.nsi in this empty folder and keep them after packaging,
+   * so an opt-in signing step can Authenticode-sign the fused desktop exe in app/ and run makensis again
+   * (scripts/release/windows-signing.ts rebuild-installer, docs/operations/windows-signpath.md). Keep the path short:
+   * makensis cannot open paths over MAX_PATH.
+   */
+  readonly windowsStageDir?: string;
 }
 
 export interface PackagePlatformReleaseResult {
@@ -477,6 +484,9 @@ export async function packagePlatformRelease(
 ): Promise<PackagePlatformReleaseResult> {
   const platform = rt.validateCrossPlatform(options.platform);
   const arch = rt.validateCrossArch(options.arch);
+  if (options.windowsStageDir !== undefined && (platform !== "windows" || options.hostOnly === true)) {
+    throw new Error("--windows-stage-dir is only for a Windows desktop package");
+  }
   const version = rt.validateVersionForChannel(options.version, options.channel);
   const sha = rt.validateFullSha(options.sha);
   const shortSha = rt.shortShaOf(sha);
@@ -519,13 +529,14 @@ export async function packagePlatformRelease(
   const desktopPackagePath = join(outputDir, desktopFileName);
   const appName = options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2";
   const expectedBins = expectedBinariesForPlatform(platform);
+  const keptStageRoot = await prepareWindowsStageDir(options.windowsStageDir);
 
   const workDir = await mkdtemp(join(tmpdir(), `goat2-${platform}-desktop-`));
   try {
     const desktopStem = basename(desktopFileName, ".tar.gz");
     // Windows: NSIS copies the folder's contents, so its name never ships. Keep it short: makensis cannot open
     // paths over MAX_PATH (260) and helper node_modules files sit ~120 characters below it.
-    const appDir = join(workDir, "stage", platform === "windows" ? "app" : desktopStem);
+    const appDir = join(keptStageRoot ?? join(workDir, "stage"), platform === "windows" ? "app" : desktopStem);
     await mkdir(dirname(appDir), { recursive: true });
     await cp(electronDistDir, appDir, { recursive: true, verbatimSymlinks: true });
 
@@ -673,7 +684,7 @@ export async function packagePlatformRelease(
       await fuseDesktopExecutable(platform, appDir, join(appDir, winExe));
       await assertDesktopFuses(platform, appDir, join(appDir, winExe), desktopFileName);
       const uninstallInventory = await collectWindowsUninstallInventory(appDir);
-      const nsiPath = join(workDir, "installer.nsi");
+      const nsiPath = join(keptStageRoot ?? workDir, "installer.nsi");
       await writeFile(
         nsiPath,
         buildWindowsNsisScript({
@@ -702,6 +713,17 @@ function readRequiredArg(argv: readonly string[], index: number, flag: string): 
   return value;
 }
 
+/** Resolves --windows-stage-dir: an empty or missing folder, so no leftover file is packed. */
+async function prepareWindowsStageDir(dir: string | undefined): Promise<string | undefined> {
+  if (dir === undefined) return undefined;
+  const root = resolve(dir);
+  if ((await pathExists(root)) && (await readdir(root)).length > 0) {
+    throw new Error(`--windows-stage-dir must be empty or missing: ${root}`);
+  }
+  await mkdir(root, { recursive: true });
+  return root;
+}
+
 export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatformReleaseOptions {
   let platform: CrossPlatform | "" = "";
   let arch: CrossArch | "" = "";
@@ -718,6 +740,7 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
   let electronDist: string | undefined;
   let branch: string | undefined;
   let buildVersion: string | undefined;
+  let windowsStageDir: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -739,6 +762,7 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
     else if (arg === "--electron-dist") electronDist = readRequiredArg(argv, ++i, "--electron-dist");
     else if (arg === "--branch") branch = readRequiredArg(argv, ++i, "--branch");
     else if (arg === "--build-version") buildVersion = readRequiredArg(argv, ++i, "--build-version");
+    else if (arg === "--windows-stage-dir") windowsStageDir = readRequiredArg(argv, ++i, "--windows-stage-dir");
     else throw new Error(`Unknown option: ${String(arg)}`);
   }
 
@@ -767,6 +791,7 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
     ...(electronDist !== undefined ? { electronDist } : {}),
     ...(branch !== undefined ? { branch } : {}),
     ...(buildVersion !== undefined ? { buildVersion } : {}),
+    ...(windowsStageDir !== undefined ? { windowsStageDir } : {}),
   };
 }
 

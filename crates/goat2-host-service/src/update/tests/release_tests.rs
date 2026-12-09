@@ -194,6 +194,7 @@ fn options(dir: &Path, base_url: String, public_key: Option<PathBuf>) -> Options
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
         target_policy: Default::default(),
     }
 }
@@ -657,4 +658,37 @@ fn a_release_build_trusts_its_built_in_ring_only() {
         built_in[0],
         decode_ed25519_public_key(&desktop).unwrap().to_vec()
     );
+}
+
+/// #4768: `--stage-only` keeps the verified archive and its signed checksums; the activation that
+/// follows verifies them again offline and publishes the same version, with the mirror gone (the
+/// dialog's detached `update --yes` used to download the whole release a second time).
+#[test]
+fn a_staged_release_is_activated_again_offline_without_a_second_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let tag = "goat2-v0.2.0-nightly.20261209.1";
+    let (keypair, key_path) = generate_ed25519_keypair(dir.path(), "nightly");
+    let mirror = mirror(|addr| nightly_release(dir.path(), addr, tag, &keypair));
+    let feed = format!(
+        "http://{}/goat-si/goat2-releases/main/feeds/host-nightly.json",
+        mirror.addr
+    );
+    let staged = stage_and_publish(&options(dir.path(), feed, Some(key_path.clone()))).unwrap();
+    drop(mirror);
+
+    let prefix = dir.path().join("prefix");
+    let kept = activation::kept_release(&prefix, tag).expect("the staged release was kept");
+    let mut offline = options(dir.path(), String::new(), Some(key_path));
+    offline.base_url = None;
+    offline.archive = Some(kept.clone());
+    offline.version = tag.to_owned();
+    let again = stage_and_publish(&offline).unwrap();
+    assert_eq!(again, staged);
+
+    // The kept archive is verified like any other: a changed byte is refused.
+    let mut bytes = fs::read(&kept).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    fs::write(&kept, bytes).unwrap();
+    assert!(stage_and_publish(&offline).is_err());
 }

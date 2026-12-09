@@ -58,7 +58,7 @@ function AppSettingsSection() {
     android: MOBILE_APP_IDENTITY.production.androidPackage,
   });
   const betaChannel = Platform.select({
-    ios: { label: "TestFlight", url: "https://testflight.apple.com/join/4PXeSgXv" },
+    ios: { label: "TestFlight", url: "https://testflight.apple.com/join/zJ5YWq8h" },
     android: {
       label: "Firebase App Distribution",
       url: "https://appdistribution.firebase.dev/i/b6f930a2e01c9f53",

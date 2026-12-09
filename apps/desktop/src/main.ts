@@ -126,6 +126,7 @@ import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { backgroundRelaunch } from "./updates/updatePresence.ts";
 import { hostEndpointOf } from "./app/hostEndpoint.ts";
 import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
+import { createAfterFirstPaint, FIRST_PAINT_CAP_MS } from "./app/afterFirstPaint.ts";
 import { createAppWindowLoader } from "./window/appWindowLoader.ts";
 
 // SB-02 (P4-A2): the subsystems that serve windows, the tray, the built-in browser and later requests (updates,
@@ -411,29 +412,48 @@ const shippedHostVersionReady: Promise<void> = resolveShippedHostVersion({ build
   log(`shipped host version: ${shipped.version ?? "unknown"} (${shipped.source})`);
 });
 let cliShimSynced = false;
+// SB-01: startup work the first frame does not need (the CLI shim sync, protocol-client registration) runs after the
+// first app window painted, or FIRST_PAINT_CAP_MS after it was created when it never does. The updater is configured
+// at once: a renderer's newer-host check may ask it to check before the first paint, and its startup check already
+// waits STARTUP_DELAY (updates/DesktopUpdates.ts); configure() itself only starts asynchronous I/O.
+const afterFirstPaint = createAfterFirstPaint({
+  capMs: FIRST_PAINT_CAP_MS,
+  now: () => performance.now(),
+  setTimer: (callback, ms) => setTimeout(callback, ms),
+  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  defer: (callback) => setImmediate(callback),
+  log,
+});
 /**
  * Once per run, when the host is ready: point ~/.local/bin/{goat2,goat2-host,goat2-pen} at this app's bundled
  * binaries (packaged macOS only; Dev never takes links from Nightly or Release, regular files and a running service
- * host are left alone) and log what it changed or could not change (cliShim.ts syncCliShimsAtStartup).
+ * host are left alone) and log what it changed or could not change (cliShim.ts syncCliShimsAtStartup). The sync is
+ * synchronous and may run each shim's `version`, so it waits for the first window's paint (afterFirstPaint): a host
+ * that is already running is ready within milliseconds, while the page is still loading.
  */
-function syncCliShimsOnce(state?: HostState): void {
+// _readyState: the state that made the host ready; the deferred sync reads supervisor.state when it runs instead.
+function syncCliShimsOnce(_readyState?: HostState): void {
   // The host starts only after installSubsystems() (whenReady), which loads cliShim.ts.
   if (cliShimSynced || !subsystemsInstalled) return;
   cliShimSynced = true;
-  try {
-    lazy.syncCliShimsAtStartup({
-      packaged: app.isPackaged,
-      platform: process.platform,
-      channel: CHANNEL.channel,
-      resourcesPath: process.resourcesPath,
-      homeDir: homedir(),
-      expectedVersion: expectedHostVersion,
-      runningServiceHost: state?.mode === "attached" && state.owner === "service",
-      log,
-    });
-  } catch (error) {
-    log(`cli-shim: sync failed: ${String(error)}`);
-  }
+  afterFirstPaint.run("cli-shim sync", () => {
+    // Read when the sync runs: the host may have been replaced or stopped since it was first ready.
+    const current = supervisor.state;
+    try {
+      lazy.syncCliShimsAtStartup({
+        packaged: app.isPackaged,
+        platform: process.platform,
+        channel: CHANNEL.channel,
+        resourcesPath: process.resourcesPath,
+        homeDir: homedir(),
+        expectedVersion: expectedHostVersion,
+        runningServiceHost: current.mode === "attached" && current.owner === "service",
+        log,
+      });
+    } catch (error) {
+      log(`cli-shim: sync failed: ${String(error)}`);
+    }
+  });
 }
 
 let runningWorkAdapterRef: ReturnType<Subsystems["createHostRunningWorkAdapter"]> | null = null;
@@ -764,6 +784,8 @@ function createWindow(): BrowserWindow {
     webPreferences: mainWindowWebPreferences(join(HERE, "preload.cjs")),
   });
   appWindows.add(win);
+  // The first window starts the first-paint cap; its ready-to-show opens the gate (SB-01).
+  afterFirstPaint.arm();
   attachDevToolsCloseShortcut(win.webContents, process.platform);
   backgroundThrottling.attachWindow(win, { observeClose: false });
   const contentsId = win.webContents.id;
@@ -800,6 +822,7 @@ function createWindow(): BrowserWindow {
     void previewManager.prepareWebview(contents);
   });
   win.once("ready-to-show", () => {
+    afterFirstPaint.painted("ready-to-show");
     // After an automatic update the swap helper relaunched this app in the background: show the first window
     // without taking focus (os-side-effects.md OS-FOCUS). Later windows and the person's clicks reveal as usual.
     if (startedInBackground.take()) {
@@ -867,6 +890,9 @@ function createWindow(): BrowserWindow {
       return;
     }
     if (!isAppUrl(win.webContents.getURL())) return;
+    // Linux can miss ready-to-show (v1 DesktopWindow.ts:822-824 reveals on did-finish-load there too). Elsewhere the
+    // page loads before its first frame, so only ready-to-show (or the cap) opens the gate.
+    if (process.platform === "linux") afterFirstPaint.painted("did-finish-load");
     clearDevelopmentLoadRetry();
     developmentLoadRetryIndex = 0;
     if (process.platform === "darwin") syncMacosWindowButtons(win);
@@ -1761,42 +1787,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     // BD-202: pin defaultSession to native UA and set global Clean Chromium app.userAgentFallback before browser partitions start.
     lazy.applyGlobalBrowserUserAgent({ app, defaultSession: session.defaultSession, chromeVersion: process.versions.chrome });
-    desktopTray = lazy.installDesktopTray({ platform: process.platform, appName: DISPLAY_NAME,
-      createImage: () => nativeImage.createEmpty(), createTray: image => {
-        const tray = new Tray(image);
-        return { setContextMenu: menu => tray.setContextMenu(menu as Electron.Menu), setToolTip: text => tray.setToolTip(text),
-          on: (_event, listener) => tray.on("click", listener), destroy: () => tray.destroy() };
-      },
-      buildMenu: items => Menu.buildFromTemplate(items),
-      actions: { inbox: () => pickTrayAction({ kind: 'inbox' }),
-        openThread: thread => pickTrayAction({ kind: 'open-thread', threadId: thread.threadId }),
-        openBot: bot => pickTrayAction({ kind: 'open-bot', botId: bot.botId, threadId: bot.threadId }),
-        stopAllComputerUse: () => {
-          if (liveAppWindows().length > 0) {
-            pickTrayAction({ kind: 'stop-all-computer-use' });
-          } else {
-            void stopAllComputerUseFromMain().then((outcome) => {
-              if (outcome.ok) {
-                desktopTray?.updateComputerUse(null);
-              } else {
-                pickTrayAction({ kind: 'stop-all-computer-use' });
-              }
-            });
-          }
-        },
-        openApp: activateTrayWindow, newThread: () => pickTrayAction({ kind: 'new-thread' }), quit: () => app.quit() },
-    });
-    app.once('will-quit', () => desktopTray?.destroy());
     cuaSafetyBridge.start();
-    const stopSystemWake = lazy.installDesktopSystemWake(
-      powerMonitor,
-      Date.now,
-      (event) => {
-        for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC_CHANNELS.SYSTEM_WAKE, event);
-      },
-      { onSessionLockChange: (event) => cuaSafetyBridge.handlePowerEvent(event) },
-    );
-    app.once("will-quit", stopSystemWake);
     log(`start ${DISPLAY_NAME} ${versionLabel} host=${hostBinary} port=${HOST_PORT} data=${DATA_DIR}`);
     if (hostStart.command !== hostBinary) log(`host starts through ${hostStart.command}`);
     if (hostStart.launcherMissing) {
@@ -1813,21 +1804,25 @@ if (!app.requestSingleInstanceLock()) {
       version: versionLabel,
     });
     registerDesktopProtocol(scheme, webRoot);
-    registerDefaultProtocolClients(app, {
-      // Dev, Nightly, and Release each register their own scheme (goat2-dev / goat2-nightly / goat2) and
-      // never steal v1's goat-thread:// while coexisting. Nightly and Release also ignore
-      // GOAT2_REGISTER_THREAD_PROTOCOL=1 (Dev keeps that opt-in).
-      isDevelopment: true,
-      allowThreadProtocol: IS_DEV_CHANNEL,
-      isPackaged: app.isPackaged,
-      platform: process.platform,
-      env: process.env,
-      desktopScheme: scheme,
-      execPath: process.execPath,
-      argv: process.argv,
-      defaultApp: process.defaultApp,
-      log,
-    });
+    // Making this app the OS default for its schemes (LaunchServices / registry writes) does not route this run's links
+    // (open-url and argv are handled below): it waits for the first paint (SB-01).
+    afterFirstPaint.run("protocol-client registration", () =>
+      registerDefaultProtocolClients(app, {
+        // Dev, Nightly, and Release each register their own scheme (goat2-dev / goat2-nightly / goat2) and
+        // never steal v1's goat-thread:// while coexisting. Nightly and Release also ignore
+        // GOAT2_REGISTER_THREAD_PROTOCOL=1 (Dev keeps that opt-in).
+        isDevelopment: true,
+        allowThreadProtocol: IS_DEV_CHANNEL,
+        isPackaged: app.isPackaged,
+        platform: process.platform,
+        env: process.env,
+        desktopScheme: scheme,
+        execPath: process.execPath,
+        argv: process.argv,
+        defaultApp: process.defaultApp,
+        log,
+      }),
+    );
     // Install local dev self-signed cert override before any guest attaches.
     app.on("certificate-error", (event, contents, url, error, certificate, callback, isMainFrame) => {
       browserSessions.handleCertificateError(event, contents, url, error, certificate, callback, isMainFrame);
@@ -1921,6 +1916,43 @@ if (!app.requestSingleInstanceLock()) {
     for (const url of queuedStartupUrls) openIncomingUrl(url);
     for (const value of process.argv) openIncomingUrl(value);
     if (liveAppWindows().length === 0) createWindow();
+    // The first window is loading: the tray and the system-wake hooks are built while its renderer starts (SB-01). No
+    // tray feed can come before this: it comes from the page over IPC, on a later turn.
+    desktopTray = lazy.installDesktopTray({ platform: process.platform, appName: DISPLAY_NAME,
+      createImage: () => nativeImage.createEmpty(), createTray: image => {
+        const tray = new Tray(image);
+        return { setContextMenu: menu => tray.setContextMenu(menu as Electron.Menu), setToolTip: text => tray.setToolTip(text),
+          on: (_event, listener) => tray.on("click", listener), destroy: () => tray.destroy() };
+      },
+      buildMenu: items => Menu.buildFromTemplate(items),
+      actions: { inbox: () => pickTrayAction({ kind: 'inbox' }),
+        openThread: thread => pickTrayAction({ kind: 'open-thread', threadId: thread.threadId }),
+        openBot: bot => pickTrayAction({ kind: 'open-bot', botId: bot.botId, threadId: bot.threadId }),
+        stopAllComputerUse: () => {
+          if (liveAppWindows().length > 0) {
+            pickTrayAction({ kind: 'stop-all-computer-use' });
+          } else {
+            void stopAllComputerUseFromMain().then((outcome) => {
+              if (outcome.ok) {
+                desktopTray?.updateComputerUse(null);
+              } else {
+                pickTrayAction({ kind: 'stop-all-computer-use' });
+              }
+            });
+          }
+        },
+        openApp: activateTrayWindow, newThread: () => pickTrayAction({ kind: 'new-thread' }), quit: () => app.quit() },
+    });
+    app.once('will-quit', () => desktopTray?.destroy());
+    const stopSystemWake = lazy.installDesktopSystemWake(
+      powerMonitor,
+      Date.now,
+      (event) => {
+        for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC_CHANNELS.SYSTEM_WAKE, event);
+      },
+      { onSessionLockChange: (event) => cuaSafetyBridge.handlePowerEvent(event) },
+    );
+    app.once("will-quit", stopSystemWake);
     for (const argv of secondInstancesBeforeBoot.splice(0)) onSecondInstance(argv);
     startHost();
   });
@@ -1944,6 +1976,8 @@ const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
 let previewClosedForQuit = false;
 let previewClosingForQuit = false;
 app.on("will-quit", (event) => {
+  // The quit goes ahead (before-quit let it through): startup work still waiting for the first paint never starts.
+  afterFirstPaint.cancel();
   if (!subsystemsInstalled) {
     // Quitting before whenReady installed the subsystems: no browser, updater or bridge exists to close.
     subsystemsAbandoned = true;

@@ -7,6 +7,7 @@ import {
   encodeRemoteMachineThreadId,
   fleetLiveHeadRows,
   fleetLiveHeadsOf,
+  fleetMachineOnline,
   type FleetLiveHeadRow,
 } from "@goat2/client";
 import type { MobileFleetSnapshot } from "@goat/client-runtime/goat2/fleet-interest";
@@ -31,9 +32,9 @@ export interface ListedThread {
   readonly source?: { readonly remoteMachine?: { readonly nodeId: string } | undefined } | undefined;
 }
 
-/** A machine a hub can list from: online, uncached and with a well-formed live heads digest. */
+/** A machine a hub can list from: online and not switched off on that hub, uncached, with a well-formed live heads digest. */
 function hasUsableHeads(machine: MobileFleetSnapshot["machines"][number]): boolean {
-  return machine.status.state === "online" && machine.cached !== true && fleetLiveHeadsOf(machine) !== undefined;
+  return fleetMachineOnline(machine.status) && machine.cached !== true && fleetLiveHeadsOf(machine) !== undefined;
 }
 
 /**
