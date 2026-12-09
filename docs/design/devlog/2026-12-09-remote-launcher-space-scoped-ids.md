@@ -31,7 +31,14 @@ absent" and "Spaces chip compares the current thread by raw id".
 - `src/v1/seam/goat2/preview-sessions/PreviewSessionIntegration.test.tsx` fails 2 tests on the base and on this branch
   alike (unrelated).
 
+## Review
+
+- grok-4.7 review on `ebfdb0bed4`: APPROVE, no P0/P1. Fixed forward: a remote host inbox item whose asking card is missing no longer falls back to the same-id local parent when the local node id is known (`feed.test.ts`, failed before the fix). Other P2s are listed below and on the backlog rows.
+
 ## Open
+
+- `matchesThreadParent` (agents section child membership) and `readThreadShell` keep the old inference.
+- A local space clicked from a remote thread: `ThreadMode.tsx` `openFromThread` resolves the raw id on the remote machine.
 
 - Still on the old inference (no local node id passed): `apps/web/src/threads/ThreadMode.tsx` breadcrumb,
   `apps/web/src/host/cardSelectors.ts`, `apps/web/src/threads/botCodingFold.ts`, sidebar `cardShell.ts` `resolveLauncher`.

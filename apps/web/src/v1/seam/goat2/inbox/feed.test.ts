@@ -68,6 +68,9 @@ describe("GOAT 2 inbox feed", () => {
       const from = goat2InboxFeed(source).items[0]?.from;
       expect(from?.parentThreadId).not.toBe("launcher");
       expect(from?.parentThreadTitle).not.toBe("Local");
+      // The asking thread's card has not arrived either.
+      const cardless = { ...source, cards: { launcher: card("launcher", { title: "Local" }) } } as Goat2InboxSource;
+      expect(goat2InboxFeed(cardless).items[0]?.from?.parentThreadId).toBe(threadKey("launcher", machine));
     });
   });
   it("opens a remote asking thread with its machine-scoped key", () => {

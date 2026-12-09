@@ -153,12 +153,14 @@ function projectHostDecisionItem(
     const scopedParent = threadKey(rawParentId, item.machine);
     // A remote item's parent this map holds only as a local card: the asking thread's own card says where it is (its
     // launcher may be on this machine, or on a machine whose card is missing, never the same-id local thread then).
+    // Without that card, a client that knows this machine's node id keeps the item's machine (fails closed); an older
+    // source without it keeps the local card.
     const cardParent = cardFrom?.parentThreadId;
     const cardNamesParent =
       cardParent !== undefined && (cardParent === rawParentId || threadKeyParts(cardParent)?.threadId === rawParentId);
     parentThreadId =
       item.machine !== undefined && !cards[scopedParent] && cards[rawParentId]
-        ? (cardNamesParent ? cardParent : rawParentId)
+        ? (cardNamesParent ? cardParent : localNodeId === undefined ? rawParentId : scopedParent)
         : scopedParent;
   } else {
     parentThreadId = cardFrom?.parentThreadId;
