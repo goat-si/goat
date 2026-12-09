@@ -370,13 +370,10 @@ fn files_containing(root: &std::path::Path, needle: &[u8]) -> Vec<String> {
     hits
 }
 
-#[test]
-fn opening_a_legacy_index_drops_trigrams_of_rows_deleted_before_secure_delete() {
-    let dir = TempDir::new().unwrap();
+fn legacy_index_with_deleted_row(dir: &TempDir, marker: &str) {
     drop(MemoryStore::open(dir.path(), "dev-a").unwrap());
     // Recreate what an index written before secure-delete holds: a row that was edited away
     // with plain FTS5 deletes, whose trigram segment is still in the file.
-    let marker = "鵺鵼鶃";
     {
         let conn = rusqlite::Connection::open(dir.path().join(".index/fts.sqlite")).unwrap();
         // Hosts before this change already zeroed deleted rows (secure_delete pragma); only the
@@ -402,11 +399,106 @@ fn opening_a_legacy_index_drops_trigrams_of_rows_deleted_before_secure_delete() 
         vec![".index/fts.sqlite".to_owned()],
         "precondition: the legacy segment holds the deleted row's trigram"
     );
+}
+
+#[test]
+fn opening_a_legacy_index_drops_trigrams_of_rows_deleted_before_secure_delete() {
+    let dir = TempDir::new().unwrap();
+    let marker = "鵺鵼鶃";
+    legacy_index_with_deleted_row(&dir, marker);
 
     drop(MemoryStore::open(dir.path(), "dev-a").unwrap());
     assert_eq!(
         files_containing(dir.path(), marker.as_bytes()),
         Vec::<String>::new()
+    );
+}
+
+#[test]
+fn legacy_migration_blocked_by_a_reader_stays_pending_until_purged() {
+    let dir = TempDir::new().unwrap();
+    let marker = "鵺鵼鶃";
+    legacy_index_with_deleted_row(&dir, marker);
+    let reader = rusqlite::Connection::open(dir.path().join(".index/fts.sqlite")).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT COUNT(*) FROM docs", [], |r| r.get(0))
+        .unwrap();
+
+    let store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    assert!(store.pending_wal_purge().is_some());
+    drop(store);
+    // A restart (or a crash after the migration committed) still owes the purge.
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    assert!(store.pending_wal_purge().is_some());
+
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    assert!(
+        store
+            .compact_if_needed(1_800_000_000_000)
+            .unwrap()
+            .is_some()
+    );
+    assert!(store.pending_wal_purge().is_none());
+    assert_eq!(
+        files_containing(dir.path(), marker.as_bytes()),
+        Vec::<String>::new()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn forget_removes_an_index_that_cannot_be_opened() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let sensitive = "Osprey locker pin WQ9033 noted";
+    {
+        let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+        store
+            .remember(RememberRequest {
+                scope: MemoryScope::User,
+                text: sensitive.to_owned(),
+                memory_id: None,
+                project_key: None,
+                thread_id: None,
+                source_id: None,
+                actor: "agent".to_owned(),
+                provenance: None,
+            })
+            .unwrap();
+    }
+    let fts = dir.path().join(".index/fts.sqlite");
+    assert!(files_containing(dir.path(), b"WQ9033").contains(&".index/fts.sqlite".to_owned()));
+    std::fs::set_permissions(&fts, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&fts).is_ok() {
+        // Running as root: permissions cannot make the file unopenable.
+        return;
+    }
+
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    store
+        .forget(ForgetRequest {
+            memory_id: None,
+            sentence: Some(sensitive.to_owned()),
+            source_id: None,
+            path: None,
+            actor: "user".to_owned(),
+            caller_thread_id: None,
+        })
+        .unwrap();
+    assert!(store.pending_wal_purge().is_none());
+    assert!(
+        !fts.exists(),
+        "the unreachable index still holds the forgotten text"
+    );
+    let leaks: Vec<String> = files_containing(dir.path(), b"WQ9033")
+        .into_iter()
+        .filter(|p| p != ".sync/sync.sqlite")
+        .collect();
+    assert!(
+        leaks.is_empty(),
+        "forgotten bytes still on disk in: {leaks:?}"
     );
 }
 
@@ -455,6 +547,15 @@ fn forget_blocked_by_a_wal_reader_is_reported_and_purged_by_maintenance() {
         "still blocked"
     );
 
+    // The obligation survives a restart while the reader still holds the log.
+    drop(store);
+    assert!(dir.path().join(".index/wal-purge-pending").exists());
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    assert!(
+        store.pending_wal_purge().is_some(),
+        "restart forgot the pending purge"
+    );
+
     reader.execute_batch("COMMIT").unwrap();
     drop(reader);
     assert!(
@@ -464,6 +565,7 @@ fn forget_blocked_by_a_wal_reader_is_reported_and_purged_by_maintenance() {
             .is_some()
     );
     assert!(store.pending_wal_purge().is_none());
+    assert!(!dir.path().join(".index/wal-purge-pending").exists());
     let leaks: Vec<String> = files_containing(dir.path(), b"ZK5512")
         .into_iter()
         .filter(|p| p != ".sync/sync.sqlite")

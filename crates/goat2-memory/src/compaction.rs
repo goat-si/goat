@@ -10,6 +10,7 @@ use std::time::UNIX_EPOCH;
 
 use goat2_contracts::MemoryCompactResult;
 
+use crate::io::{atomic_remove, atomic_write};
 use crate::paths::{HISTORY_DIR, resolve_no_symlinks};
 use crate::{MemoryError, MemoryStore};
 
@@ -60,10 +61,18 @@ impl MemoryStore {
         Ok(Some(result))
     }
 
-    /// Truncates both write-ahead logs after a forget. Both are tried; on failure the purge stays
-    /// pending (see [Self::pending_wal_purge]) and the first error is returned.
+    /// Truncates both write-ahead logs after a forget. The durable marker is written first, so
+    /// the obligation survives a crash or restart; both logs are tried, and only when both
+    /// succeed is the marker removed. On failure the purge stays pending (see
+    /// [Self::pending_wal_purge]) and the first error is returned.
     pub(crate) fn purge_wals(&mut self) -> Result<(), MemoryError> {
-        let result = self.index.purge_wal().and(self.sync_db.purge_wal());
+        let result = write_wal_purge_marker(&self.root).and_then(|()| {
+            let index = self.index.purge_wal();
+            let sync = self.sync_db.purge_wal();
+            index.and(sync)
+        });
+        let result = result
+            .and_then(|()| atomic_remove(&self.root, Path::new(WAL_PURGE_MARKER)).map(|_| ()));
         self.wal_purge_pending = match &result {
             Ok(()) => None,
             Err(MemoryError::WalPurgeIncomplete { db, reason }) => {
@@ -72,6 +81,15 @@ impl MemoryStore {
             Err(other) => Some(("memory".to_owned(), other.to_string())),
         };
         result
+    }
+
+    /// At open: a marker left by an unfinished purge (crash, restart, busy reader, or the
+    /// secure-delete migration) is retried now and stays pending if it still cannot finish.
+    pub(crate) fn resume_wal_purge(&mut self) -> Result<(), MemoryError> {
+        if resolve_no_symlinks(&self.root, Path::new(WAL_PURGE_MARKER))?.exists() {
+            let _still_pending = self.purge_wals();
+        }
+        Ok(())
     }
 
     /// A forget that could not yet remove old page images from a write-ahead log (a reader held
@@ -103,6 +121,18 @@ impl MemoryStore {
             history: history_stat_signature(&self.root)?,
         })
     }
+}
+
+/// Durable record that old page images may still sit in a write-ahead log and must be purged.
+pub const WAL_PURGE_MARKER: &str = ".index/wal-purge-pending";
+
+pub(crate) fn write_wal_purge_marker(root: &Path) -> Result<(), MemoryError> {
+    atomic_write(
+        root,
+        Path::new(WAL_PURGE_MARKER),
+        b"1
+",
+    )
 }
 
 fn history_stat_signature(root: &Path) -> Result<u64, MemoryError> {

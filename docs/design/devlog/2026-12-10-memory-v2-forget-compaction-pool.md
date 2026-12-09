@@ -41,6 +41,12 @@ Baseline: origin/goat2 at bd821c24626 (2026-12-10).
   never fail; the host forget runs its receipt scrub, ACK tracking and sync trigger, then returns
   the WalPurgeIncomplete error; compact_if_needed treats a pending purge as due and retries it.
   (C-gate round 1 P1s, gpt-6.1-terra xhigh.)
+- The purge obligation is durable: .index/wal-purge-pending is written before a forget's purge
+  and before the secure-delete migration (whose flag and rebuild commit in one transaction), and
+  removed only after both checked truncates succeed. Store open loads it and retries, so a crash,
+  restart or busy reader never drops it. An index file that exists but cannot be opened is
+  removed by a forget (no delete can reach it; it is rebuildable). (C-gate round 2 P1s; no third
+  round per the two-round rule, each fix proven by a red test.)
 - The outgoing Forget op still carries the sentence: the frozen v1 MemoryForgetTarget wire
   contract needs it so peers can purge, and the op leaves the journal once peers ACK it. Changing
   that is a contracts change (open gap 1); the test allows exactly that copy.
@@ -62,7 +68,10 @@ Baseline: origin/goat2 at bd821c24626 (2026-12-10).
   both.
 - forget_purge.rs opening_a_legacy_index_drops_trigrams_of_rows_deleted_before_secure_delete
   fails without the rebuild step; forget_blocked_by_a_wal_reader_is_reported_and_purged_by_maintenance
-  holds a read transaction on the index during the forget.
+  holds a read transaction on the index during the forget and across a store restart;
+  legacy_migration_blocked_by_a_reader_stays_pending_until_purged and
+  forget_removes_an_index_that_cannot_be_opened. Each fails with its fix disabled (marker resume
+  removed; unopenable index kept).
 - tests/compaction_idle.rs: idle ticks skip, any write or outside history change wakes it, the
   idle sweep runs at exactly one hour, an expired inbox op is pruned before the sweep. Explicit
   timestamps, no sleeps.

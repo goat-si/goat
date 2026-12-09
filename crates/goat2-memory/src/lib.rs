@@ -394,7 +394,7 @@ impl MemoryStore {
         let vector_index = VectorIndex::open(&root);
         let sync_db = SyncDb::open(&root, &device_id, config.sync_limits)?;
 
-        Ok(Self {
+        let mut store = Self {
             root,
             device_id,
             config,
@@ -404,7 +404,9 @@ impl MemoryStore {
             mutation_epoch: 0,
             last_compaction: None,
             wal_purge_pending: None,
-        })
+        };
+        store.resume_wal_purge()?;
+        Ok(store)
     }
 
     /// Monotonic counter bumped on every content/path/forget mutation so unlocked vector rebuilds
