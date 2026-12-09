@@ -42,16 +42,24 @@ Baseline `origin/goat2` 9c58a4f523 (2026-12-09).
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_part4_p4e_webview_warmcap_poster | P4-E lane | warm set, poster, hidden GPU layers | c39cc1f061 (2026-12-09) |
+| goat2_part4_p4e_webview_warmcap_poster | P4-E lane | warm set, poster, hidden GPU layers | 7ae1304620 (2026-12-09) |
+
+- Review round 1 (read-only, Grok 4.7, on c39cc1f061): no P0. P1: the poster ignored the automation secret
+  fence, so an agent-filled secret the static ruleset misses could be kept in a poster. P2: the paint wait and the
+  capture had no bound inside the begun reservation. P3: the PR row blur faded. Fixed in 7ae1304620: a tab with any
+  fence or taint record gets no poster, every secret filled this session is matched (a match means no poster), paint
+  wait 500 ms, capture deadline 8 s, blur turns off after the fade.
+- Review round 2 (same reviewer, on 7ae1304620): no P0/P1; all three round-1 findings confirmed fixed.
 
 ## Verification Proofs
-On 80e915f51e/c39cc1f061 (observed now):
+On 7ae1304620 (observed now; earlier runs on 80e915f51e/c39cc1f061 agreed):
 - Failing first: warm-set tests failed 5/8 on the old constants (cap 6, 4 min); desktop poster tests failed on the
   stashed old implementation (`sensitive` missing, `IDLE_POSTER_MAX_WIDTH` export missing). All pass after.
 - `pnpm --filter @goat2/desktop typecheck` exit 0; `pnpm --filter @goat2/web typecheck` exit 0.
-- `apps/desktop: pnpm test` -> 1186 tests, 0 fail, 5 skipped (pre-existing skips).
-- `apps/web: vitest --project unit src/v1/seam/goat2/browser src/v1/browser src/v1/seam/goat2/forge
-  src/v1/components/chat/ComposerBanner` -> 48 files, 306 tests passed.
+- `apps/desktop: pnpm test` -> 1189 tests, 0 fail, 5 skipped (pre-existing skips). The filled-secret echo test fails
+  with the secret pass-through removed.
+- `apps/web: vitest --project unit src/v1/seam/goat2/browser src/v1/browser src/v1/seam/goat2/forge` -> 48 files,
+  307 tests passed.
 - `pnpm check:ratchets` pass (file-lines-over-1000 14/14); `node scripts/check-discipline.ts origin/goat2 HEAD`
   -> 0 findings.
 - NOT RUN: Electron app run on macOS (real poster pixels, GPU/IOSurface memory before/after) - this lane machine is
