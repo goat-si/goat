@@ -18,8 +18,8 @@ behavior change, and the `react-compiler-bailouts` ceiling drops to the new coun
 ## Decisions
 - Audit round 1 (codex gpt-6.1-terra xhigh) failed batch 1's `(async () => {...})().finally(cleanup)` shape here: its
   cleanup runs one promise reaction later than `finally`. So the cleanup stays inline at the same moment:
-  - a `catch` that only sets state: `try { A } catch { B } C` (BotStallDock, MachineConnection, WorktreeHandoff,
-    AgentDetail send);
+  - a `catch` that only reports: `try { A } catch { try { B } catch (e) { C; throw e } } C` (BotStallDock,
+    MachineConnection, WorktreeHandoff, AgentDetail send), so `C` also runs when reporting throws (C-gate P2);
   - no `catch`: `try { A } catch (error) { C; throw error } C` (AgentTimelineSection, BotModelDock,
     useThreadComputerUse, useThreadRunControls x3, AgentDetail return-to-bot); early `return`s inside `A` became
     `if/else` so every path reaches `C` once.
@@ -55,6 +55,10 @@ behavior change, and the `react-compiler-bailouts` ceiling drops to the new coun
 - `vitest run --project browser --maxWorkers=2` on AgentTimelineSection, AgentDetailRender, SidebarOpenSubagent,
   threadsScreenRenders and remoteReadSync -> 5 files, 29 tests passed (both projects build with the React Compiler).
 - NOT RUN: Playwright e2e and a manual pass in the packaged app (compiler-only refactor; no layout change).
+- C-gate review (codex gpt-6.1-terra xhigh) on b7965d755f: PASS, no P0/P1. Its P2 on a throwing `catch` body is fixed
+  above. Its P2 on the DevicesSection `ratchet-allow react-effect-hooks` line: that is the effect budget's required
+  justification for the one new effect (react-effect-hooks stays 194, suppression-without-reason stays 0), not a lint
+  or type suppression.
 
 ## Open Gaps
 - 86 bailouts remain in the excluded paths above, plus useSidebarCards.

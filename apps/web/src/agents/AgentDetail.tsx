@@ -565,7 +565,11 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
         editorRef.current.setValue('')
       }
     }
-    catch (error) { setSendError(error instanceof Error ? error.message : String(error)) }
+    catch (error) {
+      // Inline cleanup as finally did, also when reporting the error throws (React Compiler cannot lower finally).
+      try { setSendError(error instanceof Error ? error.message : String(error)) }
+      catch (reportError) { sendingRef.current = false; setSending(false); throw reportError }
+    }
     sendingRef.current = false
     setSending(false)
   }

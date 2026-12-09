@@ -87,7 +87,9 @@ export function BotStallDock({ botId, lines, onOpenTask }: {
       if (r.ok || r.error?.code === "not_found") setHandled((h) => new Set(h).add(s.key));
       else setError({ key: s.key, message: r.error?.message ?? tr("botHome.stall.failed") });
     } catch (e) {
-      setError({ key: s.key, message: e instanceof Error && e.message ? e.message : tr("botHome.stall.failed") });
+      // Inline cleanup as finally did, also when reporting the error throws (React Compiler cannot lower finally).
+      try { setError({ key: s.key, message: e instanceof Error && e.message ? e.message : tr("botHome.stall.failed") }); }
+      catch (reportError) { setBusy(null); throw reportError; }
     }
     setBusy(null);
   };
