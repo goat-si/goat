@@ -459,8 +459,13 @@ async fn session(
         assets: host.assets(),
         uploads: host.uploads(),
         speech: mesh.speech.clone(),
-        push_target: Some(Arc::new({ let d = push_data_dir.clone(); move || d.as_deref().and_then(push_target) })),
-        artifacts: host.artifact_render().map(|svc| goat2_host_assets::artifact_render::router(Some(svc))),
+        push_target: Some(Arc::new({
+            let d = push_data_dir.clone();
+            move || d.as_deref().and_then(push_target)
+        })),
+        artifacts: host
+            .artifact_render()
+            .map(|svc| goat2_host_assets::artifact_render::router(Some(svc))),
         account_data_dir: push_data_dir,
         account_router: None,
     };

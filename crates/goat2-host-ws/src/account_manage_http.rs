@@ -43,9 +43,7 @@ static DATA_DIR_MUTATION_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<tokio::sync
 
 /// Returns a process-shared mutation mutex for `data_dir` so local UI and `phone_router`
 /// serialize logout/unbind/delete against the same host state directory.
-pub(super) fn mutation_lock_for_data_dir(
-    data_dir: Option<&Path>,
-) -> Arc<tokio::sync::Mutex<()>> {
+pub(super) fn mutation_lock_for_data_dir(data_dir: Option<&Path>) -> Arc<tokio::sync::Mutex<()>> {
     let Some(dir) = data_dir else {
         return Arc::new(tokio::sync::Mutex::new(()));
     };
@@ -136,10 +134,7 @@ pub(super) fn raw_extract_email(val: &Value) -> Option<String> {
         .or_else(|| acct_src.get("identities"))
         .and_then(Value::as_array);
     clean_str(acct_src.get("email"), 254).or_else(|| {
-        identities.and_then(|arr| {
-            arr.iter()
-                .find_map(|id| clean_str(id.get("email"), 254))
-        })
+        identities.and_then(|arr| arr.iter().find_map(|id| clean_str(id.get("email"), 254)))
     })
 }
 
@@ -407,9 +402,7 @@ pub(super) async fn handle_delete_core(
             }),
         );
     }
-    if !deleting_before
-        && let Some(expected_email) = raw_extract_email(&pre_raw)
-    {
+    if !deleting_before && let Some(expected_email) = raw_extract_email(&pre_raw) {
         let matched = req
             .confirm_email
             .as_deref()
@@ -537,7 +530,10 @@ pub(super) async fn handle_delete_core(
                 deletion_pending: true,
                 error: Some("account_deletion_incomplete".to_owned()),
                 message: err_msg.or_else(|| {
-                    Some("Cloud account deletion did not finish. Retry to complete deletion.".to_owned())
+                    Some(
+                        "Cloud account deletion did not finish. Retry to complete deletion."
+                            .to_owned(),
+                    )
                 }),
                 steps,
                 partial_warnings,
@@ -559,7 +555,10 @@ pub(super) async fn handle_delete_core(
                     Some("Your GOAT account has been permanently deleted.".to_owned())
                 } else {
                     err_msg.or_else(|| {
-                        Some("Your GOAT account has been deleted, with local cleanup warnings.".to_owned())
+                        Some(
+                            "Your GOAT account has been deleted, with local cleanup warnings."
+                                .to_owned(),
+                        )
                     })
                 },
                 steps,
@@ -578,7 +577,10 @@ pub(super) async fn handle_delete_core(
                 deletion_pending: false,
                 error: Some("account_deletion_blocked".to_owned()),
                 message: err_msg.or_else(|| {
-                    Some("Could not start account deletion on this machine; nothing was deleted.".to_owned())
+                    Some(
+                        "Could not start account deletion on this machine; nothing was deleted."
+                            .to_owned(),
+                    )
                 }),
                 steps,
                 partial_warnings,
@@ -595,7 +597,10 @@ pub(super) async fn handle_delete_core(
             deletion_pending: false,
             error: Some("account_deletion_incomplete".to_owned()),
             message: err_msg.or_else(|| {
-                Some("Account deletion returned an unexpected state. Refresh status to inspect.".to_owned())
+                Some(
+                    "Account deletion returned an unexpected state. Refresh status to inspect."
+                        .to_owned(),
+                )
             }),
             steps,
             partial_warnings,
@@ -668,10 +673,7 @@ async fn phone_post_delete(
 
 /// Owner-paired phone router for `/api/account/{status,logout,unbind,delete}` over Pen streams.
 /// Caller MUST wrap this router with `require_paired_phone` AND `require_owner_phone_account_access`.
-pub fn phone_account_router(
-    data_dir: PathBuf,
-    host: Option<Arc<dyn WsHost>>,
-) -> Router {
+pub fn phone_account_router(data_dir: PathBuf, host: Option<Arc<dyn WsHost>>) -> Router {
     phone_account_router_with_client(
         Arc::new(SocketPenAccountClient::new(data_dir.clone())),
         Some(data_dir),
@@ -686,7 +688,8 @@ pub fn phone_account_router_with_client(
     env: AccountHttpEnv,
     host: Option<Arc<dyn WsHost>>,
 ) -> Router {
-    let state = AccountHttpState::new_for_phone(client, data_dir, env, host, HttpGuard::for_server(0));
+    let state =
+        AccountHttpState::new_for_phone(client, data_dir, env, host, HttpGuard::for_server(0));
     Router::new()
         .route("/api/account/status", get(phone_get_status))
         .route("/api/account/logout", post(phone_post_logout))

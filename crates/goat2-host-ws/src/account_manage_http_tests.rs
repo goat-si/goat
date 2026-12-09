@@ -242,7 +242,9 @@ async fn delete_partial_remote_failure_returns_502_pending_then_retry_succeeds_a
         .post(format!("{base}/api/account/delete"))
         .bearer_auth("tok")
         .header("content-type", "application/json")
-        .body(r#"{"confirm":true,"confirmPhrase":"DELETE ACCOUNT","confirmEmail":"JUN@trygoat.ai"}"#)
+        .body(
+            r#"{"confirm":true,"confirmPhrase":"DELETE ACCOUNT","confirmEmail":"JUN@trygoat.ai"}"#,
+        )
         .send()
         .await
         .unwrap();
@@ -271,7 +273,11 @@ async fn delete_partial_remote_failure_returns_502_pending_then_retry_succeeds_a
             .send()
             .await
             .unwrap();
-        assert_eq!(blocked.status(), reqwest::StatusCode::CONFLICT, "path={path}");
+        assert_eq!(
+            blocked.status(),
+            reqwest::StatusCode::CONFLICT,
+            "path={path}"
+        );
         let b: Value = blocked.json().await.unwrap();
         assert_eq!(b["error"], "account_deleting", "path={path}");
     }
@@ -352,7 +358,9 @@ async fn delete_with_unbind_failure_returns_200_partial_warnings_and_hold_abort_
     // Case B: hold file persistence aborted before deleting anything -> 503 account_deletion_blocked.
     let client_b = Arc::new(ScriptedPenClient {
         handler: Box::new(|req| match req.get("op").and_then(Value::as_str) {
-            Some("account.status") => Ok(json!({ "bound": true, "signedIn": true, "accountId": "acct_h" })),
+            Some("account.status") => {
+                Ok(json!({ "bound": true, "signedIn": true, "accountId": "acct_h" }))
+            }
             Some("account.delete") => Ok(json!({
                 "accountId": "acct_h",
                 "completed": false,
@@ -471,7 +479,9 @@ async fn delete_timeout_inflight_and_failed_status_reread_fail_closed_without_wi
     // 2. Pen Refused "currently being deleted" -> 409 account_deletion_in_progress.
     let client_inflight = Arc::new(ScriptedPenClient {
         handler: Box::new(|req| match req.get("op").and_then(Value::as_str) {
-            Some("account.status") => Ok(json!({ "bound": true, "signedIn": true, "accountId": "acct_i" })),
+            Some("account.status") => {
+                Ok(json!({ "bound": true, "signedIn": true, "accountId": "acct_i" }))
+            }
             Some("account.delete") => Err(PenAccountError::Refused(
                 "this account is currently being deleted".into(),
             )),
@@ -496,8 +506,12 @@ async fn delete_timeout_inflight_and_failed_status_reread_fail_closed_without_wi
     // 3. Pen timeout -> 504 account_deletion_timeout.
     let client_to = Arc::new(ScriptedPenClient {
         handler: Box::new(|req| match req.get("op").and_then(Value::as_str) {
-            Some("account.status") => Ok(json!({ "bound": true, "signedIn": true, "accountId": "acct_t" })),
-            Some("account.delete") => Err(PenAccountError::Unavailable("Pen request timed out.".into())),
+            Some("account.status") => {
+                Ok(json!({ "bound": true, "signedIn": true, "accountId": "acct_t" }))
+            }
+            Some("account.delete") => Err(PenAccountError::Unavailable(
+                "Pen request timed out.".into(),
+            )),
             other => Err(PenAccountError::Refused(format!("unexpected {other:?}"))),
         }),
     });
