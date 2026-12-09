@@ -18,6 +18,7 @@ import type { HostClient } from "../../../../host/client.ts";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import type { ThreadCard } from "../../../../host/wire.ts";
 import { useWebT } from "../../../../i18n/index.ts";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { decisionInbox } from "../../state/decisionInbox";
 import { useThreadShell } from "../../state/entities";
 import { dockRequests } from "../dock/requests.ts";
@@ -41,21 +42,12 @@ import "./inbox.css";
 const NOOP_SUBSCRIBE = () => () => {};
 
 function useLiveHostThread(hostClient: HostClient | null, threadId: string | null) {
-  const subRef = useRef<{
-    client: HostClient | null;
-    subscribe: (cb: () => void) => () => void;
-    subscribeStatus: (cb: () => void) => () => void;
-  } | null>(null);
-  if (!subRef.current || subRef.current.client !== hostClient) {
-    subRef.current = {
-      client: hostClient,
-      subscribe: hostClient ? (cb) => hostClient.subscribe(cb) : NOOP_SUBSCRIBE,
-      subscribeStatus:
-        hostClient && typeof hostClient.watchHostStatus === "function"
-          ? (cb) => hostClient.watchHostStatus(() => cb())
-          : NOOP_SUBSCRIBE,
-    };
-  }
+  // One subscribe pair per host client: React Compiler keeps these functions while hostClient stays the same.
+  const subscribe = hostClient ? (cb: () => void) => hostClient.subscribe(cb) : NOOP_SUBSCRIBE;
+  const subscribeStatus =
+    hostClient && typeof hostClient.watchHostStatus === "function"
+      ? (cb: () => void) => hostClient.watchHostStatus(() => cb())
+      : NOOP_SUBSCRIBE;
 
   // ratchet-allow react-effect-hooks -- subscribes to the selected inbox thread to load full request options and approval context
   useEffect(() => {
@@ -64,17 +56,17 @@ function useLiveHostThread(hostClient: HostClient | null, threadId: string | nul
   }, [hostClient, threadId]);
 
   const threadView = useSyncExternalStore(
-    subRef.current.subscribe,
+    subscribe,
     () => (hostClient && threadId ? hostClient.getSnapshot().state.threads[threadId] : undefined),
     () => undefined,
   );
   const card = useSyncExternalStore(
-    subRef.current.subscribe,
+    subscribe,
     () => (hostClient && threadId ? hostClient.getSnapshot().state.cards[threadId] : undefined),
     () => undefined,
   );
   const decisionFreeText = useSyncExternalStore(
-    subRef.current.subscribeStatus,
+    subscribeStatus,
     () =>
       hostClient && typeof hostClient.decisionFreeText === "function"
         ? hostClient.decisionFreeText()
@@ -446,8 +438,7 @@ export function InboxDetail({
     (selectedKey ? entries.find((entry) => entry.key === selectedKey) : undefined) ??
     entries.find((entry) => entry.kind === "item" || !entry.row.outdated) ??
     null;
-  const activeSelectedKeyRef = useRef<string | null>(null);
-  activeSelectedKeyRef.current = selectedEntry?.key ?? null;
+  const activeSelectedKeyRef = useLatestRef<string | null>(selectedEntry?.key ?? null);
 
   const hasUnfilteredItems = items.length + cardRows.length > 0;
   const hasActiveFilter = filter !== "all" || query.trim().length > 0;

@@ -3,7 +3,8 @@
 // /api/speech/catalog. The consent is the download itself: the description says what is downloaded, from where and that
 // recordings stay on the machine, and nothing downloads without the Download click (VoiceModelDialog.tsx:261-273).
 // GOAT 1 shows only "Updating voice model…" while it works (line 157); this shows the download's progress and size.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { useLatestRef } from "../../../lib/useLatest.ts";
 import { useWebT } from "../../../i18n/index.ts";
 import { Button } from "../../components/ui/button";
 import {
@@ -35,6 +36,35 @@ export interface VoiceModelDialogProps {
   readonly onModelsChanged: () => void;
 }
 
+// Outside the component: React Compiler does not compile try/finally.
+async function mutateSpeechModel(
+  { busy, session, setBusy, setError, load, changed, t }: {
+    readonly busy: boolean;
+    readonly session: RefObject<number>;
+    readonly setBusy: (busy: boolean) => void;
+    readonly setError: (error: string | null) => void;
+    readonly load: (current: number) => Promise<void>;
+    readonly changed: RefObject<() => void>;
+    readonly t: ReturnType<typeof useWebT>;
+  },
+  action: SpeechModelAction,
+  modelId: string,
+) {
+  if (busy) return;
+  const current = session.current;
+  setBusy(true);
+  setError(null);
+  try {
+    await changeSpeechModel(action, modelId, t("voice.models.updateFailed"));
+    await load(current);
+    if (action !== "download") changed.current();
+  } catch (cause) {
+    if (session.current === current) setError(cause instanceof Error ? cause.message : t("voice.models.updateFailed"));
+  } finally {
+    if (session.current === current) setBusy(false);
+  }
+}
+
 export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }: VoiceModelDialogProps) {
   const t = useWebT();
   const [catalog, setCatalog] = useState<SpeechCatalog | null>(null);
@@ -48,8 +78,7 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
   const requested = useRef(0);
   const applied = useRef(0);
   const wasActive = useRef(false);
-  const changed = useRef(onModelsChanged);
-  changed.current = onModelsChanged;
+  const changed = useLatestRef(onModelsChanged);
   const download = catalog?.download ?? null;
   const active = download !== null && download.state !== "failed";
 
@@ -102,21 +131,8 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
     };
   }, [open, active]);
 
-  const mutate = async (action: SpeechModelAction, modelId: string) => {
-    if (busy) return;
-    const current = session.current;
-    setBusy(true);
-    setError(null);
-    try {
-      await changeSpeechModel(action, modelId, t("voice.models.updateFailed"));
-      await load(current);
-      if (action !== "download") changed.current();
-    } catch (cause) {
-      if (session.current === current) setError(cause instanceof Error ? cause.message : t("voice.models.updateFailed"));
-    } finally {
-      if (session.current === current) setBusy(false);
-    }
-  };
+  const mutate = (action: SpeechModelAction, modelId: string) =>
+    mutateSpeechModel({ busy, session, setBusy, setError, load, changed, t }, action, modelId);
 
   const models = sortSpeechModels(catalog?.models ?? [], search, installedOnly);
   return (

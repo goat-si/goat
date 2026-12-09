@@ -96,7 +96,8 @@ export interface LivePictureSource {
 }
 
 /** Whether the document is visible; a backgrounded or minimized window streams nothing (v1 PreviewSessionThumbnail.tsx:28-36). */
-export function useDocumentVisible(doc: Document | undefined = typeof document === "undefined" ? undefined : document): boolean {
+export function useDocumentVisible(docArg?: Document): boolean {
+  const doc = docArg === undefined ? (typeof document === "undefined" ? undefined : document) : docArg;
   return useSyncExternalStore(
     (onChange) => {
       if (!doc) return () => {};

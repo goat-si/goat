@@ -1,6 +1,7 @@
 // GOAT 2 Usage Dashboard: calm, focused Remaining (live rate limits) and Tokens & cost views
 // backed by @goat2/usage-model over live W4-1 ProviderUsage + local CLI usage ledger + hostState.cards[*].contextUsage.
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
+import { raise } from "../../../../lib/raise.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useUsageScope } from "../../../../usage/usageScopeContext.tsx";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
@@ -58,6 +59,9 @@ function resolveBrowserTimeZone(): string {
   }
 }
 
+// Nothing announces a time zone change; useSyncExternalStore still reads the zone on every render, as a plain call did.
+const NO_TIME_ZONE_EVENTS = () => () => {};
+
 function persistUsagePreferences(
   tab: UsageTab,
   tokensMetric: TokensMetric,
@@ -69,6 +73,41 @@ function persistUsagePreferences(
     metric: tab === "remaining" ? "limits" : tokensMetric,
     hiddenProviders: [...hiddenProviders],
   });
+}
+
+// Outside the component: React Compiler does not compile try/finally or a throw inside try.
+async function refreshUsage(
+  { refreshing, fixedNow, onRefreshProviders, onRefreshUsage, setRefreshing, setRefreshError, setRefreshTickNow }: {
+    readonly refreshing: boolean;
+    readonly fixedNow: number | undefined;
+    readonly onRefreshProviders: V1UsageScreenProps["onRefreshProviders"];
+    readonly onRefreshUsage: V1UsageScreenProps["onRefreshUsage"];
+    readonly setRefreshing: (refreshing: boolean) => void;
+    readonly setRefreshError: (error: string | null) => void;
+    readonly setRefreshTickNow: (now: number) => void;
+  },
+) {
+  if (refreshing) return;
+  setRefreshing(true);
+  setRefreshError(null);
+  try {
+    const tasks: Array<Promise<unknown>> = [refreshUsageLimits(LIMITS_HOST_KEY, onRefreshProviders)];
+    if (onRefreshUsage) tasks.push(onRefreshUsage());
+    const results = await Promise.allSettled(tasks);
+    const firstRejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (firstRejected) {
+      raise(firstRejected.reason);
+    }
+  } catch (error) {
+    setRefreshError(
+      error instanceof Error ? error.message : "Could not refresh provider limits.",
+    );
+  } finally {
+    // The clock advances whether the check worked or not (v1 UsagePage.tsx:252-270 @ 916b5ccc1b2), so a reading
+    // that is still old after a failed check shows as no current reading.
+    if (fixedNow === undefined) setRefreshTickNow(Date.now());
+    setRefreshing(false);
+  }
 }
 
 export function V1UsageScreen({
@@ -106,7 +145,7 @@ export function V1UsageScreen({
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
-  const timeZone = resolveBrowserTimeZone();
+  const timeZone = useSyncExternalStore(NO_TIME_ZONE_EVENTS, resolveBrowserTimeZone, resolveBrowserTimeZone);
 
   const handleTabChange = (nextTab: UsageTab) => {
     // Remaining judges reading age at the moment it is shown (v1 UsagePage.tsx:248-249 setLimitsNow on "limits").
@@ -143,29 +182,8 @@ export function V1UsageScreen({
     persistUsagePreferences(tab, tokensMetric, empty);
   };
 
-  const handleRefresh = async () => {
-    if (refreshing) return;
-    setRefreshing(true);
-    setRefreshError(null);
-    try {
-      const tasks: Array<Promise<unknown>> = [refreshUsageLimits(LIMITS_HOST_KEY, onRefreshProviders)];
-      if (onRefreshUsage) tasks.push(onRefreshUsage());
-      const results = await Promise.allSettled(tasks);
-      const firstRejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
-      if (firstRejected) {
-        throw firstRejected.reason;
-      }
-    } catch (error) {
-      setRefreshError(
-        error instanceof Error ? error.message : "Could not refresh provider limits.",
-      );
-    } finally {
-      // The clock advances whether the check worked or not (v1 UsagePage.tsx:252-270 @ 916b5ccc1b2), so a reading
-      // that is still old after a failed check shows as no current reading.
-      if (fixedNow === undefined) setRefreshTickNow(Date.now());
-      setRefreshing(false);
-    }
-  };
+  const handleRefresh = () =>
+    refreshUsage({ refreshing, fixedNow, onRefreshProviders, onRefreshUsage, setRefreshing, setRefreshError, setRefreshTickNow });
 
   // Opening Remaining checks limits by itself, at most every 5 minutes (v1 UsagePage.tsx:252-270, :324-331 @
   // 916b5ccc1b2), so a reading older than 5 minutes, which counts as no reading, is replaced by a fresh one.

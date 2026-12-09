@@ -364,7 +364,6 @@ export function useGoat2BranchRefs(
     return () => {
       live = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the serialized input
   }, [key, hostEpoch]);
   return { data };
 }

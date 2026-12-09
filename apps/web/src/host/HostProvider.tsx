@@ -40,6 +40,10 @@ export function getActiveHostClient(): HostClient | null {
   return activeHostClient;
 }
 
+function publishActiveHostClient(client: HostClient): void {
+  activeHostClient = client;
+}
+
 /** The host this location names (desktop preload, `?host=`, the hosted origin, or none: offline), or null when it asks
  * for the fake host (`?fake=<scene>`, or the browser prototype's demo), which loadHostFromLocation loads on demand. */
 export function createHostFromLocation(loc: Location = window.location): HostContextValue | null {
@@ -112,7 +116,8 @@ export async function loadHostFromLocation(loc: Location = window.location): Pro
 
 export function HostProvider({ value, children }: { value: HostContextValue; children: ReactNode }) {
   // Set synchronously so first-render readers and immediate event handlers see the mounted client.
-  activeHostClient = value.client;
+  // A call (not an assignment) so React Compiler compiles the provider; it runs on every render as before.
+  publishActiveHostClient(value.client);
   useLayoutEffect(() => {
     activeHostClient = value.client;
     return () => {
@@ -167,23 +172,13 @@ const NOOP_SUBSCRIBE = () => () => {};
  */
 export function useMachineOpenState(nodeId: string | null): MachineOpenState {
   const client = useOptionalHostClient();
-  const subRef = useRef<{
-    client: HostClient | null;
-    nodeId: string | null;
-    subscribe: (cb: () => void) => () => void;
-  } | null>(null);
-  if (!subRef.current || subRef.current.client !== client || subRef.current.nodeId !== nodeId) {
-    subRef.current = {
-      client,
-      nodeId,
-      subscribe:
-        client && nodeId !== null
-          ? (cb) => client.watchMachineOpenState(nodeId, cb)
-          : NOOP_SUBSCRIBE,
-    };
-  }
+  // One subscribe per (client, nodeId): React Compiler keeps the function while both stay the same.
+  const subscribe =
+    client && nodeId !== null
+      ? (cb: () => void) => client.watchMachineOpenState(nodeId, cb)
+      : NOOP_SUBSCRIBE;
   const read = () => (client && nodeId !== null ? client.getMachineOpenState(nodeId) : IDLE_MACHINE_OPEN);
-  return useSyncExternalStore(subRef.current.subscribe, read, () => IDLE_MACHINE_OPEN);
+  return useSyncExternalStore(subscribe, read, () => IDLE_MACHINE_OPEN);
 }
 
 /** The host client when a HostProvider is mounted, else null (v1 surfaces rendered alone, as in their browser tests). */

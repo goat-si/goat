@@ -22,6 +22,22 @@ import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts"
 import { sanitizeMediaUrl } from "../../goat2/timeline/assetUrl.ts";
 import { buildAttachmentVideoPreview } from "./ExpandedImagePreview.tsx";
 
+// Outside the component: React Compiler does not compile try/finally.
+async function retryVideoSource(
+  retrying: boolean,
+  resource: AssetResource | null,
+  setRetrying: (retrying: boolean) => void,
+  refreshAssetUrl: () => Promise<unknown>,
+) {
+  if (retrying || resource === null) return;
+  setRetrying(true);
+  try {
+    await refreshAssetUrl();
+  } finally {
+    setRetrying(false);
+  }
+}
+
 export function UserVideoAttachment({ file }: { readonly file: ChatFileAttachment }) {
   const t = useWebT();
   const ctx = useContext(TimelineRowCtx) as TimelineRowSharedState | null;
@@ -47,15 +63,7 @@ export function UserVideoAttachment({ file }: { readonly file: ChatFileAttachmen
   const sourceFailed = !isLoading && safeSrc === null;
   const videoState = isLoading ? "loading" : sourceFailed ? "unavailable" : "ready";
 
-  const handleRetrySource = async () => {
-    if (retrying || resource === null) return;
-    setRetrying(true);
-    try {
-      await refreshAssetUrl();
-    } finally {
-      setRetrying(false);
-    }
-  };
+  const handleRetrySource = () => retryVideoSource(retrying, resource, setRetrying, refreshAssetUrl);
 
   const handleExpand = () => {
     if (!ctx?.onImageExpand || environmentId === null) return;

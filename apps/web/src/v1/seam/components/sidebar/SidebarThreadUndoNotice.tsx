@@ -1,6 +1,6 @@
 // Seam (lane F, wp8 / thread sidebar): replaces v1 apps/web/src/components/sidebar/SidebarThreadUndoNotice.tsx @916b5cc.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useState } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { useWebT } from "../../../../i18n/index.ts";
 import { cn } from "../../../lib/utils";
 import {
@@ -21,6 +21,36 @@ export {
   type SidebarUndoEntry,
 };
 
+// Outside the component: React Compiler does not compile try/finally.
+async function undoSidebarEntry(
+  entry: SidebarUndoEntry,
+  isUndoing: boolean,
+  webT: ReturnType<typeof useWebT>,
+  setUndoingId: Dispatch<SetStateAction<string | null>>,
+  setErrorState: Dispatch<SetStateAction<{ readonly id: string; readonly message: string } | null>>,
+) {
+  if (isUndoing) return;
+  const targetId = entry.id;
+  const undoAction = entry.onUndo;
+  setUndoingId(targetId);
+  setErrorState(null);
+  let succeeded = false;
+  try {
+    await undoAction();
+    succeeded = true;
+  } catch (error: unknown) {
+    setErrorState({
+      id: targetId,
+      message: error instanceof Error && error.message.trim() ? error.message : webT("sidebarUndo.error"),
+    });
+  } finally {
+    setUndoingId((current) => (current === targetId ? null : current));
+    if (succeeded) {
+      clearSidebarUndo(targetId);
+    }
+  }
+}
+
 export function SidebarThreadUndoNotice({ className }: { readonly className?: string }) {
   const webT = useWebT();
   const entry = useSidebarUndo();
@@ -32,28 +62,7 @@ export function SidebarThreadUndoNotice({ className }: { readonly className?: st
   const isUndoing = undoingId === entry.id;
   const errorMessage = errorState?.id === entry.id ? errorState.message : null;
 
-  const handleUndo = async () => {
-    if (isUndoing) return;
-    const targetId = entry.id;
-    const undoAction = entry.onUndo;
-    setUndoingId(targetId);
-    setErrorState(null);
-    let succeeded = false;
-    try {
-      await undoAction();
-      succeeded = true;
-    } catch (error: unknown) {
-      setErrorState({
-        id: targetId,
-        message: error instanceof Error && error.message.trim() ? error.message : webT("sidebarUndo.error"),
-      });
-    } finally {
-      setUndoingId((current) => (current === targetId ? null : current));
-      if (succeeded) {
-        clearSidebarUndo(targetId);
-      }
-    }
-  };
+  const handleUndo = () => undoSidebarEntry(entry, isUndoing, webT, setUndoingId, setErrorState);
 
   return (
     <div

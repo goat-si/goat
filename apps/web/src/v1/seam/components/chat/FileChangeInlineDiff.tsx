@@ -199,7 +199,6 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on serialized target paths
   }, [needsTurnPatch, client, threadRef.threadId, runId, ignoreWhitespace, workspaceRoot, pathsKey]);
 
   const scope = `diff-panel:${resolvedTheme}`;

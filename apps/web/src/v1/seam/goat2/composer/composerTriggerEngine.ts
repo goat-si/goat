@@ -324,7 +324,7 @@ export function useComposerTriggerState<T extends ComposerTrigger = EditorTrigge
   initialTrigger: T | null = null,
 ): UseComposerTriggerStateResult<T> {
   const machineRef = useRef<ComposerTriggerMachine<T> | null>(null);
-  if (!machineRef.current) {
+  if (machineRef.current === null) {
     machineRef.current = createComposerTriggerMachine<T>(initialTrigger);
   }
   const [trigger, setTrigger] = useState<T | null>(initialTrigger);

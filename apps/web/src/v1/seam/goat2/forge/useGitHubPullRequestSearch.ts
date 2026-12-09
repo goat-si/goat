@@ -38,6 +38,31 @@ export interface SearchListSetters {
   readonly setHasLoadedOnce: (loaded: boolean) => void;
 }
 
+// Outside the hook: React Compiler does not compile try/finally.
+async function loadMoreSearchResults(
+  search: ForgePort["searchPullRequests"],
+  page: SearchPageState | null,
+  loadingMore: boolean,
+  list: SearchListSetters,
+  requestSeqRef: RefObject<number>,
+  setSearchPage: Dispatch<SetStateAction<SearchPageState | null>>,
+) {
+  if (!search || !page?.nextCursor || loadingMore) return;
+  list.setLoadingMore(true);
+  const seq = requestSeqRef.current;
+  try {
+    const result = await search({ ...page.request, cursor: page.nextCursor });
+    if (requestSeqRef.current !== seq) return;
+    list.setEntries((prev) => mergeListedPullRequests([prev, searchEntries(page.project, result.items)]));
+    setSearchPage({ ...page, nextCursor: result.nextCursor, truncated: result.truncated });
+    list.setErrors([]);
+  } catch (error) {
+    if (requestSeqRef.current === seq) list.setErrors([searchError(page.project, error)]);
+  } finally {
+    if (requestSeqRef.current === seq) list.setLoadingMore(false);
+  }
+}
+
 /** Scope state plus the first page and load-more reads; the screen owns the list it fills. */
 export function useGitHubPullRequestSearch(port: ForgePort, list: SearchListSetters, requestSeqRef: RefObject<number>) {
   const [listScope, setListScope] = useState<PullRequestListScope>("workspace");
@@ -81,23 +106,7 @@ export function useGitHubPullRequestSearch(port: ForgePort, list: SearchListSett
     return () => { cancelled = true; };
   };
 
-  const loadMore = async (loadingMore: boolean) => {
-    const page = searchPage;
-    if (!search || !page?.nextCursor || loadingMore) return;
-    list.setLoadingMore(true);
-    const seq = requestSeqRef.current;
-    try {
-      const result = await search({ ...page.request, cursor: page.nextCursor });
-      if (requestSeqRef.current !== seq) return;
-      list.setEntries((prev) => mergeListedPullRequests([prev, searchEntries(page.project, result.items)]));
-      setSearchPage({ ...page, nextCursor: result.nextCursor, truncated: result.truncated });
-      list.setErrors([]);
-    } catch (error) {
-      if (requestSeqRef.current === seq) list.setErrors([searchError(page.project, error)]);
-    } finally {
-      if (requestSeqRef.current === seq) list.setLoadingMore(false);
-    }
-  };
+  const loadMore = (loadingMore: boolean) => loadMoreSearchResults(search, searchPage, loadingMore, list, requestSeqRef, setSearchPage);
 
   return {
     /** Undefined when the host cannot search, so the toolbar hides the switch. */

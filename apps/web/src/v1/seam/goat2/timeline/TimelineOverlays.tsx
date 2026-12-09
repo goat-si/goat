@@ -7,7 +7,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 
 /** Sits `bottom` pixels up inside its positioned host, horizontally aligned to `--chat-lane-inset-start/end`; `docked`
  * lays it out in flow instead (a strip of its own between a timeline and its composer). */
-export function ScrollToEndButton(props: {
+export function ScrollToEndButton({ bottom, docked, buttonRef, onScrollToEnd }: {
   readonly bottom?: number;
   readonly docked?: boolean;
   readonly buttonRef?: Ref<HTMLButtonElement>;
@@ -17,16 +17,16 @@ export function ScrollToEndButton(props: {
   return (
     <div
       data-scroll-to-end-overlay=""
-      className={props.docked ? "flex h-full items-center justify-center" : "chat-scroll-to-bottom pointer-events-none absolute z-30 flex justify-center py-1.5"}
-      style={props.docked ? undefined : { bottom: props.bottom ?? 12 }}
+      className={docked ? "flex h-full items-center justify-center" : "chat-scroll-to-bottom pointer-events-none absolute z-30 flex justify-center py-1.5"}
+      style={docked ? undefined : { bottom: bottom ?? 12 }}
     >
       <Button
-        ref={props.buttonRef}
+        ref={buttonRef}
         type="button"
         aria-label={t("timeline.scrollToEnd")}
         data-scroll-to-end=""
         onPointerDown={(event) => event.preventDefault()}
-        onClick={props.onScrollToEnd}
+        onClick={onScrollToEnd}
         className="pointer-events-auto shadow-sm motion-reduce:transition-none motion-reduce:active:scale-100"
         size="xs"
         variant="glass"

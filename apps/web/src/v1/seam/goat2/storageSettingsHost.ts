@@ -2,7 +2,8 @@
 // Worktree rule edits (updateStorageCleanupSettings) are owned solely by P5-U2's WorktreeSettingsSection.
 // Uses ONLY existing HostClient feeds/commands: watchSettings (for rule-enablement gating on Delete now),
 // watchStorageCleanup, and run_storage_cleanup (crates/goat2-contracts/src/storage_cleanup.rs).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useLatestRef } from "../../../lib/useLatest.ts";
 import type {
   HostDiskPressure,
   MachineRef,
@@ -60,6 +61,70 @@ export function fleetDisk(feed: FleetFeed | null, nodeId: string): HostDiskPress
   return row?.sample?.disk ?? null;
 }
 
+interface RunCleanupContext {
+  readonly client: HostClient | null;
+  readonly runInFlightRef: { current: boolean };
+  readonly generationRef: { readonly current: number };
+  readonly remoteMachineRef: { readonly current: MachineRef | null };
+  readonly mountedClientRef: { readonly current: HostClient | null };
+  readonly setRunPending: Dispatch<SetStateAction<boolean>>;
+  readonly setRunUnavailable: Dispatch<SetStateAction<boolean>>;
+  readonly setCleanupFeed: Dispatch<SetStateAction<StorageCleanupFeed>>;
+}
+
+// Outside the hook: React Compiler does not compile try/finally.
+async function runStorageCleanup(
+  { client, runInFlightRef, generationRef, remoteMachineRef, mountedClientRef, setRunPending, setRunUnavailable, setCleanupFeed }: RunCleanupContext,
+): Promise<RunStorageCleanupOutcome> {
+  if (!client) {
+    return { ok: false, notAvailable: false, error: "Not connected to the GOAT host." };
+  }
+  if (runInFlightRef.current) {
+    return { ok: false, notAvailable: false, ignored: true, error: "" };
+  }
+  const generation = generationRef.current;
+  runInFlightRef.current = true;
+  setRunPending(true);
+  try {
+    // Answered after the run (its report or error): at once plus the cleanup feed on a host with background answers,
+    // or a request kept pending while connected on an older host, so Delete now stays on Deleting… until it ends.
+    const machine = remoteMachineRef.current;
+    const result = await client.runStorageCleanup(machine ?? undefined);
+    if (mountedClientRef.current !== client || generationRef.current !== generation) {
+      return { ok: false, notAvailable: false, ignored: true, error: "" };
+    }
+    if (!result.ok) {
+      const notAvailable = result.error?.reason === "not_available";
+      if (notAvailable) setRunUnavailable(true);
+      return {
+        ok: false,
+        notAvailable,
+        error: result.error?.message || "Could not run storage cleanup.",
+      };
+    }
+    const report = result.value?.storageCleanupReport ?? null;
+    if (report !== null) {
+      setCleanupFeed((prev) => ({ ...prev, ready: true, report }));
+    }
+    return { ok: true, report };
+  } catch (err) {
+    if (mountedClientRef.current !== client || generationRef.current !== generation) {
+      return { ok: false, notAvailable: false, ignored: true, error: "" };
+    }
+    return {
+      ok: false,
+      notAvailable: false,
+      error: err instanceof Error && err.message ? err.message : "Could not run storage cleanup.",
+    };
+  } finally {
+    if (mountedClientRef.current === client && generationRef.current === generation) {
+      runInFlightRef.current = false;
+      setRunPending(false);
+    }
+  }
+
+}
+
 /** Subscribes to HostClient settings + storage cleanup feeds and exposes the manual cleanup trigger. */
 export function useHostStorageSettings(): HostStorageSettingsState {
   const [cleanupFeed, setCleanupFeed] = useState<StorageCleanupFeed>(NO_CLEANUP_FEED);
@@ -81,10 +146,8 @@ export function useHostStorageSettings(): HostStorageSettingsState {
   // Every effect and request is keyed by the machine: an answer for a machine the page no longer shows is dropped.
   const remoteMachine = isRemoteScope ? scopeMachine : null;
   const machineKey = remoteMachine?.nodeId ?? null;
-  const remoteMachineRef = useRef<MachineRef | null>(remoteMachine);
-  remoteMachineRef.current = remoteMachine;
-  const mountedClientRef = useRef<HostClient | null>(client);
-  mountedClientRef.current = client;
+  const remoteMachineRef = useLatestRef<MachineRef | null>(remoteMachine);
+  const mountedClientRef = useLatestRef<HostClient | null>(client);
   // Bumped on every client or machine change (A -> B -> A included): a request answers only the scope it started in.
   const generationRef = useRef(0);
 
@@ -126,54 +189,8 @@ export function useHostStorageSettings(): HostStorageSettingsState {
     };
   }, [client, machineKey]);
 
-  const runCleanup = async (): Promise<RunStorageCleanupOutcome> => {
-    if (!client) {
-      return { ok: false, notAvailable: false, error: "Not connected to the GOAT host." };
-    }
-    if (runInFlightRef.current) {
-      return { ok: false, notAvailable: false, ignored: true, error: "" };
-    }
-    const generation = generationRef.current;
-    runInFlightRef.current = true;
-    setRunPending(true);
-    try {
-      // Answered after the run (its report or error): at once plus the cleanup feed on a host with background answers,
-      // or a request kept pending while connected on an older host, so Delete now stays on Deleting… until it ends.
-      const machine = remoteMachineRef.current;
-      const result = await client.runStorageCleanup(machine ?? undefined);
-      if (mountedClientRef.current !== client || generationRef.current !== generation) {
-        return { ok: false, notAvailable: false, ignored: true, error: "" };
-      }
-      if (!result.ok) {
-        const notAvailable = result.error?.reason === "not_available";
-        if (notAvailable) setRunUnavailable(true);
-        return {
-          ok: false,
-          notAvailable,
-          error: result.error?.message || "Could not run storage cleanup.",
-        };
-      }
-      const report = result.value?.storageCleanupReport ?? null;
-      if (report !== null) {
-        setCleanupFeed((prev) => ({ ...prev, ready: true, report }));
-      }
-      return { ok: true, report };
-    } catch (err) {
-      if (mountedClientRef.current !== client || generationRef.current !== generation) {
-        return { ok: false, notAvailable: false, ignored: true, error: "" };
-      }
-      return {
-        ok: false,
-        notAvailable: false,
-        error: err instanceof Error && err.message ? err.message : "Could not run storage cleanup.",
-      };
-    } finally {
-      if (mountedClientRef.current === client && generationRef.current === generation) {
-        runInFlightRef.current = false;
-        setRunPending(false);
-      }
-    }
-  };
+  const runCleanup = () =>
+    runStorageCleanup({ client, runInFlightRef, generationRef, remoteMachineRef, mountedClientRef, setRunPending, setRunUnavailable, setCleanupFeed });
 
   return {
     status,

@@ -1,5 +1,5 @@
 // GOAT 2 seam (lane F, docs/PROVENANCE.md bridge table): v1 components/chat/ThreadAutomationsPanel.tsx @916b5ccc1b2.
-import { useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
@@ -362,6 +362,41 @@ function resolvedStatus(item: ThreadAutomationItem): ThreadAutomationStatus {
   return item.status ?? "idle";
 }
 
+interface AutomationActionContext {
+  readonly props: ThreadAutomationsPanelProps;
+  readonly busyId: string | null;
+  readonly t: ReturnType<typeof useWebT>;
+  readonly setBusyId: Dispatch<SetStateAction<string | null>>;
+  readonly setActionError: Dispatch<SetStateAction<string | null>>;
+}
+
+// The panel's async handlers live outside the component: React Compiler does not compile try/finally.
+async function toggleAutomation({ props, busyId, t, setBusyId, setActionError }: AutomationActionContext, item: ThreadAutomationItem) {
+  if (!props.onToggleEnabled || busyId !== null) return;
+  setBusyId(item.id);
+  setActionError(null);
+  try {
+    await props.onToggleEnabled(item.id, !item.enabled);
+  } catch (error) {
+    setActionError(error instanceof Error ? error.message : t("automations.error.update"));
+  } finally {
+    setBusyId(null);
+  }
+}
+
+async function runAutomationNow({ props, busyId, t, setBusyId, setActionError }: AutomationActionContext, item: ThreadAutomationItem) {
+  if (!props.onRunNow || busyId !== null) return;
+  setBusyId(item.id);
+  setActionError(null);
+  try {
+    await props.onRunNow(item.id);
+  } catch (error) {
+    setActionError(error instanceof Error ? error.message : t("automations.error.run"));
+  } finally {
+    setBusyId(null);
+  }
+}
+
 export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
   const t = useWebT();
   const client = useOptionalHostClient();
@@ -405,31 +440,8 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
     return item.cadence;
   };
 
-  const handleToggle = async (item: ThreadAutomationItem) => {
-    if (!props.onToggleEnabled || busyId !== null) return;
-    setBusyId(item.id);
-    setActionError(null);
-    try {
-      await props.onToggleEnabled(item.id, !item.enabled);
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : t("automations.error.update"));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleRunNow = async (item: ThreadAutomationItem) => {
-    if (!props.onRunNow || busyId !== null) return;
-    setBusyId(item.id);
-    setActionError(null);
-    try {
-      await props.onRunNow(item.id);
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : t("automations.error.run"));
-    } finally {
-      setBusyId(null);
-    }
-  };
+  const handleToggle = (item: ThreadAutomationItem) => toggleAutomation({ props, busyId, t, setBusyId, setActionError }, item);
+  const handleRunNow = (item: ThreadAutomationItem) => runAutomationNow({ props, busyId, t, setBusyId, setActionError }, item);
 
   return (
     <ThreadDetailsSection

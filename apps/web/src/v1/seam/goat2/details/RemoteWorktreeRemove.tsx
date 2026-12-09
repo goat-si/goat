@@ -8,6 +8,26 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/to
 import { cn } from "../../../lib/utils";
 import { AlertDialog, AlertDialogPopup, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter } from "../../../components/ui/alert-dialog";
 
+// Outside the component: React Compiler does not compile try/finally.
+async function removeRemoteWorktree(
+  { client, threadId, machine, t, setOpen, setPending, setMessage }: {
+    client: HostClient;
+    threadId: string;
+    machine: { nodeId: string; name: string };
+    t: ReturnType<typeof useWebT>;
+    setOpen: (open: boolean) => void;
+    setPending: (pending: boolean) => void;
+    setMessage: (message: string) => void;
+  },
+) {
+  setOpen(false); setPending(true); setMessage("");
+  try {
+    const result = await client.removeWorktree({ threadId, machine });
+    if (!result.ok) setMessage(result.error?.message ?? t("worktree.setupRefusal.failed"));
+  } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
+  finally { setPending(false); }
+}
+
 /**
  * Remove by thread identity on the owner; never send the remote path to this host. The trigger is a quiet trailing icon
  * for the "Worktree · <machine>" row (RemoteRunContextRow action), shown on row hover or keyboard focus and always on
@@ -25,14 +45,7 @@ export function RemoteWorktreeRemove({ client, threadId, machine, path, children
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
-  async function remove() {
-    setOpen(false); setPending(true); setMessage("");
-    try {
-      const result = await client.removeWorktree({ threadId, machine });
-      if (!result.ok) setMessage(result.error?.message ?? t("worktree.setupRefusal.failed"));
-    } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
-    finally { setPending(false); }
-  }
+  const remove = () => removeRemoteWorktree({ client, threadId, machine, t, setOpen, setPending, setMessage });
   const label = t("details.removeWorktree");
   const action = (
     <Tooltip>

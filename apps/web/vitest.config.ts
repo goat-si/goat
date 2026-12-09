@@ -16,6 +16,48 @@ const playwrightProvider = playwright(
   localChromium ? { launchOptions: { executablePath: localChromium } } : {},
 );
 
+const COMPILED_UNIT_TESTS = [
+  "src/host/machineInterest.test.tsx",
+  "src/settings/StorageSettingsPage.test.tsx",
+  "src/ui-state/shellPolish.test.tsx",
+  "src/v1/components/chat/__tests__/visualizeSecurity.test.ts",
+  "src/v1/seam/components/BranchToolbarBranchSelector.test.tsx",
+  "src/v1/seam/components/chat/ComposerVoiceModels.test.tsx",
+  "src/v1/seam/components/chat/ExpandedImageDialog.test.tsx",
+  "src/v1/seam/components/chat/SecretRequestCard.test.tsx",
+  "src/v1/seam/components/chat/detailsDocks.test.tsx",
+  "src/v1/seam/components/chat/mcpCards.test.tsx",
+  "src/v1/seam/components/sidebar/SidebarThreadUndoNotice.test.tsx",
+  "src/v1/seam/goat2/changes/DiffPanelFallback.test.tsx",
+  "src/v1/seam/goat2/changes/V1ChangesSurface.live.test.tsx",
+  "src/v1/seam/goat2/changes/liveMidTurnDiff.test.tsx",
+  "src/v1/seam/goat2/composer/V1ThreadComposer.test.tsx",
+  "src/v1/seam/goat2/composer/composerTriggers.test.ts",
+  "src/v1/seam/goat2/composer/threadContextDrag.test.tsx",
+  "src/v1/seam/goat2/details/ComputerUseAppsSection.replayRefresh.test.tsx",
+  "src/v1/seam/goat2/details/ComputerUseAppsSection.test.tsx",
+  "src/v1/seam/goat2/details/V1ThreadDetailsPopover.controls.test.tsx",
+  "src/v1/seam/goat2/device/DeviceSettingsScreen.test.tsx",
+  "src/v1/seam/goat2/forge/V1ThreadPrChip.test.tsx",
+  "src/v1/seam/goat2/forge/forgeUi.test.tsx",
+  "src/v1/seam/goat2/generalSettings.test.tsx",
+  "src/v1/seam/goat2/inbox/InboxScreen.test.tsx",
+  "src/v1/seam/goat2/navigationBridge.test.tsx",
+  "src/v1/seam/goat2/palette/branchDelete.test.tsx",
+  "src/v1/seam/goat2/preview-sessions/livePictureSource.test.tsx",
+  "src/v1/seam/goat2/rightPanel/V1ThreadRightPanelPolish.test.tsx",
+  "src/v1/seam/goat2/skillsMcpRemote.test.tsx",
+  "src/v1/seam/goat2/skillsMcpSettings.test.tsx",
+  "src/v1/seam/goat2/storageSettings.test.tsx",
+  "src/v1/seam/goat2/timeline/timelineEmbeds.test.tsx",
+  "src/v1/seam/goat2/timeline/turnDiffSummaries.test.tsx",
+  "src/v1/seam/goat2/timeline/uxClosures.test.tsx",
+  "src/v1/seam/goat2/updates/ProviderUpdatesAction.desktop.test.tsx",
+  "src/v1/seam/goat2/usage/usage.test.tsx",
+  "src/v1/seam/goat2/worktree/SetupRefusalCard.test.tsx",
+  "src/v1/seam/state/queries.test.tsx",
+];
+
 export default defineConfig({
   plugins: [v1Aliases(fileURLToPath(new URL(".", import.meta.url)))],
   assetsInclude: ["**/*.wasm"],
@@ -40,6 +82,19 @@ export default defineConfig({
           exclude: ["src/**/*.browser.test.{ts,tsx}", "src/**/*.perf.test.ts", "src/v1/{apps,hooks}/**"],
           environment: "node",
           // Lets TipTap's deferred editor destroy finish before a jsdom file's environment is torn down.
+          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts", "./src/test/preloadWebLocale.ts"],
+        },
+      },
+      {
+        // The unit tests of components and hooks React Compiler compiles since the bailout cleanup, run again with the
+        // compiler on as the app ships (devlog 2026-12-09-web-react-compiler-bailouts-batch2), so a compiled-only
+        // behavior change fails here. Add a file when a function leaves scripts/react-compiler-bailouts.json.
+        extends: true,
+        plugins: [react({ compiler: true })],
+        test: {
+          name: "unit-compiled",
+          include: COMPILED_UNIT_TESTS,
+          environment: "node",
           setupFiles: ["./src/test/drainDeferredEditorDestroy.ts", "./src/test/preloadWebLocale.ts"],
         },
       },

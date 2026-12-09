@@ -521,7 +521,7 @@ export function useCommandPaletteDeleteBranchItem({
   }, [open, effectiveCwd, refsRev]);
 
   const activeRefs = refsState.cwd === effectiveCwd ? refsState.refs : [];
-  const currentBranch = activeRefs.find((ref) => ref.current)?.name ?? null;
+  const currentBranch = activeRefs.find((branch) => branch.current)?.name ?? null;
   const eligibleRefs = activeRefs.filter((ref) => isBranchEligibleForDelete(ref, currentBranch));
 
   if (!effectiveCwd || eligibleRefs.length === 0) {

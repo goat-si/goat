@@ -15,6 +15,7 @@ import type { HostClient } from "../../../host/client.ts";
 import type { CommandResult } from "../../../host/wire.ts";
 import { useHostCapability } from "../../../host/hostCapabilityHook.ts";
 import { newId } from "../../../host/client.ts";
+import { useLatestRef } from "../../../lib/useLatest.ts";
 import { sendRemoteMutation } from "../../../host/remoteMutationKeys.ts";
 import { applyMcpPatch, mcpPatchFor } from "./skillsMcpLogic.ts";
 import { DEFAULT_HOST_SETTINGS, type HostGeneralSettingsStatus } from "./generalSettingsHost.ts";
@@ -110,22 +111,18 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
       }
     },
   });
-  const isRemoteScopeRef = useRef(isRemoteScope);
-  isRemoteScopeRef.current = isRemoteScope;
+  const isRemoteScopeRef = useLatestRef(isRemoteScope);
   // An older home host drops the unknown machine and would act on itself: only a host that forwards them gets these.
   const remoteSkillsMcp = useHostCapability(client, "remoteSkillsMcp") === true;
   // This host also adds and changes whole MCP servers there (command, arguments, URL, secret values).
   const remoteMcpEdit = useHostCapability(client, "remoteMcpEdit") === true;
   const remoteTarget: MachineRef | null =
     isRemoteScope && !isAllEnvironments && remoteSkillsMcp ? remoteMachine : null;
-  const remoteTargetRef = useRef(remoteTarget);
-  remoteTargetRef.current = remoteTarget;
+  const remoteTargetRef = useLatestRef(remoteTarget);
   const [remoteSkills, setRemoteSkills] = useState<RemoteSkillsState>(NO_REMOTE_SKILLS);
-  const scopeGenRef = useRef(scopeGeneration);
-  scopeGenRef.current = scopeGeneration;
+  const scopeGenRef = useLatestRef(scopeGeneration);
   const skillsFeed = useGlobalSkillsFeed(isRemoteScope ? null : client);
-  const mountedClientRef = useRef<HostClient | null>(client);
-  mountedClientRef.current = client;
+  const mountedClientRef = useLatestRef<HostClient | null>(client);
 
   const rescanGlobalSkills = async (): Promise<HostActionOutcome<GlobalSkillsInventory>> => {
     if (!client) {

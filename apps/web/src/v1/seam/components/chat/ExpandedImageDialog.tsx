@@ -6,7 +6,7 @@
 // menu, MediaVideoPlayer playback, backdrop drag safety, IME-guarded keyboard handling, focus
 // return, and strict URL scheme sanitization.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useInsertionEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useWebT } from "../../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
@@ -105,15 +105,18 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const revokeTimersRef = useRef<Map<ExpandedImagePreview, ReturnType<typeof setTimeout>>>(new Map());
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  if (preview && openerRef.current.target === null && typeof document !== "undefined") {
-    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    openerRef.current = {
-      target: active,
-      focusVisible: active?.matches(":focus-visible") ?? false,
-    };
-  } else if (!preview && openerRef.current.target !== null) {
-    openerRef.current = { target: null, focusVisible: false };
-  }
+  // ratchet-allow react-effect-hooks -- records the opener when a preview commits, before any layout effect (the dialog's focus move) runs, so closing returns focus there.
+  useInsertionEffect(() => {
+    if (preview && openerRef.current.target === null && typeof document !== "undefined") {
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      openerRef.current = {
+        target: active,
+        focusVisible: active?.matches(":focus-visible") ?? false,
+      };
+    } else if (!preview && openerRef.current.target !== null) {
+      openerRef.current = { target: null, focusVisible: false };
+    }
+  });
 
   const closeDialog = () => {
     if (copyTimerRef.current !== null) {

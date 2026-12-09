@@ -66,7 +66,9 @@ function ProviderUpdatesTrigger({
 
   const [open, setOpen] = useState<boolean>(defaultOpen);
   const snapshot = shared.latest ?? shared.settled;
-  const checkNewer = useMemo(() => createNewerHostUpdateCheck(desktop.state?.currentVersion ?? "", () => { void desktop.checkForUpdate(); }), [desktop.state?.currentVersion, desktop.checkForUpdate]);
+  const appVersion = desktop.state?.currentVersion;
+  const checkForAppUpdate = desktop.checkForUpdate;
+  const checkNewer = useMemo(() => createNewerHostUpdateCheck(appVersion ?? "", () => { void checkForAppUpdate(); }), [appVersion, checkForAppUpdate]);
   useEffect(() => {
     if (variant !== "sidebar" || !bridge) return;
     for (const row of snapshot?.appAndServers ?? []) {
