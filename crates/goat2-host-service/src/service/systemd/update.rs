@@ -66,6 +66,51 @@ pub(super) fn update_with(
     version: &str,
     user: &str,
 ) -> Result<Value, String> {
+    update_checked(runner, dir, unit_dir, prefix, exe, version, user, None)
+}
+
+/// [update], refused before any change unless the unit (read under the unit lock) still runs the
+/// managed version `expected_old`: a remote activation planned against that version must not
+/// replace a service another update switched in the meantime (#4765).
+pub fn update_expecting(
+    dir: &Path,
+    prefix: &Path,
+    exe: &Path,
+    version: &str,
+    expected_old: &str,
+) -> Result<Value, (i32, String)> {
+    let account = service_account().map_err(|e| (1, e))?;
+    let unit_dir = resolve_unit_dir(
+        &ProcessRunner,
+        std::env::var_os("XDG_CONFIG_HOME"),
+        &account.home,
+    )
+    .map_err(|e| (1, e))?
+    .ok_or((1, MANAGER_UNREACHABLE.to_owned()))?;
+    update_checked(
+        &ProcessRunner,
+        dir,
+        &unit_dir,
+        prefix,
+        exe,
+        version,
+        &account.name,
+        Some(expected_old),
+    )
+    .map_err(|e| (1, e))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn update_checked(
+    runner: &dyn ManagerRunner,
+    dir: &Path,
+    unit_dir: &Path,
+    prefix: &Path,
+    exe: &Path,
+    version: &str,
+    user: &str,
+    expected_old: Option<&str>,
+) -> Result<Value, String> {
     let new_exe = managed_exe(prefix, exe, Some(version))?;
     let mut ctx = Context {
         runner,
@@ -90,6 +135,18 @@ pub(super) fn update_with(
     let (old_exe, _) = unquote_first(exec).ok_or("invalid unit executable")?;
     if managed_exe(prefix, Path::new(&old_exe), None)? != Path::new(&old_exe) {
         return Err("installed executable path is not canonical; refusing update".into());
+    }
+    if let Some(expected) = expected_old {
+        let registered = Path::new(&old_exe)
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|v| v.to_str())
+            .unwrap_or_default();
+        if registered != expected {
+            return Err(format!(
+                "the service now runs {registered}, not {expected} as planned; refusing update"
+            ));
+        }
     }
     let env = old
         .body

@@ -2576,3 +2576,39 @@ fn issue4765_update_stops_the_manager_job_within_three_calls_of_the_host_stop() 
     assert!(between.len() <= 3, "{between:?}");
     assert!(between.len() as u32 * 200 < 5_000);
 }
+
+/// #4765: an activation planned against one version refuses, before stopping anything, a service
+/// that another update switched in the meantime.
+#[test]
+fn issue4765_update_planned_against_another_version_changes_nothing() {
+    let f = fixture();
+    let dir = f.path().join("data");
+    let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+    let path = ctx(&u.base, f.path(), &dir).unit_path;
+    let before = std::fs::read(&path).unwrap();
+    let error = update_checked(
+        &u,
+        &dir,
+        f.path(),
+        &prefix,
+        &exe,
+        "new",
+        "test",
+        Some("older"),
+    )
+    .unwrap_err();
+    assert!(error.contains("not older as planned"), "{error}");
+    assert!(u.stop_calls.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    update_checked(
+        &u,
+        &dir,
+        f.path(),
+        &prefix,
+        &exe,
+        "new",
+        "test",
+        Some("old"),
+    )
+    .unwrap();
+}

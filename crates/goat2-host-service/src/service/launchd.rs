@@ -828,6 +828,43 @@ mod manager {
         version: &str,
         uid: u32,
     ) -> Result<Value, String> {
+        update_checked(runner, dir, agent_dir, prefix, exe, version, uid, None)
+    }
+    /// [update], refused before any change unless the registration (read under the service lock)
+    /// still runs version `expected_old` (#4765: a remote activation planned against it).
+    pub fn update_expecting(
+        dir: &Path,
+        prefix: &Path,
+        exe: &Path,
+        version: &str,
+        expected_old: &str,
+    ) -> Result<Value, (i32, String)> {
+        let home = service::home().ok_or((1, "no HOME".to_owned()))?;
+        // SAFETY: geteuid has no arguments or memory effects.
+        let uid = unsafe { libc::geteuid() };
+        update_checked(
+            &ProcessRunner,
+            dir,
+            &home.join("Library/LaunchAgents"),
+            prefix,
+            exe,
+            version,
+            uid,
+            Some(expected_old),
+        )
+        .map_err(|e| (1, e))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn update_checked(
+        runner: &dyn LaunchdRunner,
+        dir: &Path,
+        agent_dir: &Path,
+        prefix: &Path,
+        exe: &Path,
+        version: &str,
+        uid: u32,
+        expected_old: Option<&str>,
+    ) -> Result<Value, String> {
         let new_exe = managed_exe(prefix, exe, Some(version))?;
         let new_dir = new_exe
             .parent()
@@ -915,6 +952,14 @@ mod manager {
                     .to_owned(),
             )
         };
+        if let Some(expected) = expected_old
+            && old_version.as_deref() != Some(expected)
+        {
+            return Err(format!(
+                "the service now runs {}, not {expected} as planned; refusing update",
+                old_version.as_deref().unwrap_or("an unknown version")
+            ));
+        }
         let spec = Spec {
             exe: layout.exe(),
             data_dir: old.spec.data_dir.clone(),
@@ -2401,6 +2446,45 @@ mod manager {
             );
         }
 
+        /// #4765: an activation planned against one version refuses, before any change, a service
+        /// another update switched in the meantime.
+        #[test]
+        fn issue4765_update_planned_against_another_version_changes_nothing() {
+            let (_tmp, dir, agents, prefix, new, spec, runner) = stopped_update_fixture();
+            let before = std::fs::read(plist(&agents, &spec)).unwrap();
+            let error = update_checked(
+                &runner,
+                &dir,
+                &agents,
+                &prefix,
+                &new,
+                "new",
+                501,
+                Some("older"),
+            )
+            .unwrap_err();
+            assert!(error.contains("not older as planned"), "{error}");
+            assert!(
+                !runner
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|c| c.contains("bootout") || c.contains("bootstrap"))
+            );
+            assert_eq!(std::fs::read(plist(&agents, &spec)).unwrap(), before);
+            update_checked(
+                &runner,
+                &dir,
+                &agents,
+                &prefix,
+                &new,
+                "new",
+                501,
+                Some("old"),
+            )
+            .unwrap();
+        }
+
         /// #4765: macOS 13 and 14 have no `bootout --wait`: a plain bootout is followed by a poll
         /// until launchctl reports the job absent; macOS 15 and later keep --wait.
         #[test]
@@ -2562,4 +2646,4 @@ mod manager {
 }
 
 #[cfg(target_os = "macos")]
-pub use manager::{dispatch, update};
+pub use manager::{dispatch, update, update_expecting};

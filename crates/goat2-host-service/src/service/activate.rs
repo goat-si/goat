@@ -68,7 +68,7 @@ pub(crate) fn plan(report: &Value, exe: &Path, version: &str) -> Plan {
     if !same_prefix(&old.prefix, &source.prefix) {
         return refuse(
             "the registered service belongs to another install folder".into(),
-            Some(old.version),
+            None,
         );
     }
     if old.version == version
@@ -83,19 +83,66 @@ pub(crate) fn plan(report: &Value, exe: &Path, version: &str) -> Plan {
     }
 }
 
-/// Point every launcher in `bin` that still names `failed` back at `old`, one atomic rename per
-/// launcher. A launcher that names anything else (a newer upgrade, a person's choice) is left alone.
+/// Swap two directory entries in one step (the unit and plist code use the same calls).
+#[cfg(unix)]
+fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let a = std::ffi::CString::new(a.as_os_str().as_bytes())?;
+    let b = std::ffi::CString::new(b.as_os_str().as_bytes())?;
+    #[cfg(target_os = "linux")]
+    // SAFETY: both pointers reference live NUL-terminated paths for the call.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    // SAFETY: both pointers reference live NUL-terminated paths for the call.
+    let rc = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let rc = {
+        let _ = (a, b);
+        return Err(std::io::ErrorKind::Unsupported.into());
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Point every launcher in `bin` that still names `failed` back at `old`. Each slot is
+/// exchanged with a prepared link in one step and the entry it held is checked afterwards: if it
+/// was no longer the failed version's link (a newer upgrade or a person changed it meanwhile), it
+/// is exchanged back. A launcher that names anything else is left alone.
 #[cfg(unix)]
 pub(crate) fn restore_launchers(bin: &Path, prefix: &Path, failed: &str, old: &str) -> Vec<String> {
+    restore_launchers_with(bin, prefix, failed, old, &|_| {})
+}
+
+#[cfg(unix)]
+fn restore_launchers_with(
+    bin: &Path,
+    prefix: &Path,
+    failed: &str,
+    old: &str,
+    before_exchange: &dyn Fn(&Path),
+) -> Vec<String> {
     let mut notes = Vec::new();
     let versions = prefix.join("versions");
     for name in ["goat2-host", "goat2", "goat2-pen"] {
         let slot = bin.join(name);
-        let is_link = std::fs::symlink_metadata(&slot).is_ok_and(|m| m.file_type().is_symlink());
-        let names_failed = std::fs::canonicalize(&slot).ok().is_some_and(|current| {
-            std::fs::canonicalize(versions.join(failed).join(name)).is_ok_and(|f| f == current)
-        });
-        if !is_link || !names_failed {
+        let failed_file = std::fs::canonicalize(versions.join(failed).join(name)).ok();
+        let names_failed = |path: &Path| {
+            std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+                && std::fs::canonicalize(path).ok() == failed_file
+                && failed_file.is_some()
+        };
+        if !names_failed(&slot) {
             continue;
         }
         let target = versions.join(old).join(name);
@@ -107,11 +154,34 @@ pub(crate) fn restore_launchers(bin: &Path, prefix: &Path, failed: &str, old: &s
             continue;
         }
         let tmp = bin.join(format!(".goat2-link.{}", uuid::Uuid::new_v4().simple()));
-        let swapped =
-            std::os::unix::fs::symlink(&target, &tmp).and_then(|()| std::fs::rename(&tmp, &slot));
-        if let Err(error) = swapped {
+        if let Err(error) = std::os::unix::fs::symlink(&target, &tmp) {
+            notes.push(format!("{} still names {failed}: {error}", slot.display()));
+            continue;
+        }
+        before_exchange(&slot);
+        if let Err(error) = exchange(&tmp, &slot) {
             let _ = std::fs::remove_file(&tmp);
             notes.push(format!("{} still names {failed}: {error}", slot.display()));
+            continue;
+        }
+        // tmp now holds what the slot held at the exchange.
+        if names_failed(&tmp) {
+            let _ = std::fs::remove_file(&tmp);
+            continue;
+        }
+        match exchange(&tmp, &slot) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&tmp);
+                notes.push(format!(
+                    "{} changed during the restore and was left as it was",
+                    slot.display()
+                ));
+            }
+            Err(error) => notes.push(format!(
+                "{} changed during the restore; what it held is kept at {}: {error}",
+                slot.display(),
+                tmp.display()
+            )),
         }
     }
     notes
@@ -149,7 +219,11 @@ pub fn run(dir: &Path, version: &str) -> Result<Value, (i32, String)> {
             ),
             Plan::Current => Ok(report),
             Plan::Update { prefix, old } => {
-                super::update(dir, &prefix, &exe, version).map_err(|(code, error)| {
+                #[cfg(target_os = "macos")]
+                let updated = super::launchd::update_expecting(dir, &prefix, &exe, version, &old);
+                #[cfg(not(target_os = "macos"))]
+                let updated = super::systemd::update_expecting(dir, &prefix, &exe, version, &old);
+                updated.map_err(|(code, error)| {
                     // Only once the service is back on the old version do launchers follow it.
                     let back = super::dispatch(ServiceCommand::Status, dir)
                         .ok()
@@ -255,7 +329,7 @@ mod tests {
                 json!({"installed":true,"registeredExe":other.join("versions/old/goat2-host")}),
                 &new,
                 "new",
-                Some("old"),
+                None,
             ),
             (running_old.clone(), &new, "newer", Some("old")),
         ] {
@@ -299,5 +373,36 @@ mod tests {
         assert!(restore_launchers(&bin, &prefix, "new", "old").is_empty());
         assert_eq!(read("goat2"), "mine");
         assert_eq!(read("goat2-host"), "old");
+    }
+
+    #[test]
+    fn a_launcher_changed_at_the_exchange_is_put_back() {
+        let root = tempfile::tempdir().unwrap();
+        let prefix = layout(root.path(), &["old", "new", "newer"]);
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(
+            prefix.join("versions/new/goat2-host"),
+            bin.join("goat2-host"),
+        )
+        .unwrap();
+        // A newer upgrade switches the launcher between the check and the exchange.
+        let newer = prefix.join("versions/newer/goat2-host");
+        let notes = restore_launchers_with(&bin, &prefix, "new", "old", &|slot| {
+            let tmp = slot.with_extension("racing");
+            std::os::unix::fs::symlink(&newer, &tmp).unwrap();
+            std::fs::rename(&tmp, slot).unwrap();
+        });
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("left as it was"), "{notes:?}");
+        assert_eq!(
+            std::fs::read_to_string(bin.join("goat2-host")).unwrap(),
+            "newer"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&bin)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, vec![std::ffi::OsString::from("goat2-host")]);
     }
 }
