@@ -197,6 +197,19 @@ goat2-host-mcp, goat2-host-mcp-catalog, goat2-host-ws and the goat2-host `remote
   `/mesh/rpc` tests. NOT RUN: macOS/Windows hosts (post-merge run on the other OS per review rules). NOT RUN: full
   `cargo test --workspace` (the PR's fast CI checks touched crates and reverse deps).
 
+## Merge with `origin/goat2` @ `9036d9bec1`
+
+- One conflict (the test `Fake` in `goat2-host-mcp` gained `call_busy` upstream): both methods kept.
+- Wave B (#4826) lowered the `host-core-src-lines` cap to 165331, which put this branch at 165481 (+150).
+  `push/sign.rs` and `push/credentials.rs` (pure, about 254 production lines) moved to `goat2-host-ports`
+  (`ring` added to its manifest, already in the workspace), re-exported at `goat2_host_core::push::{sign, credentials}`:
+  165227 / 165331.
+- On the merged tree: `cargo check --workspace --all-targets` and clippy `-D warnings` exit 0; host-core lib 1441 passed;
+  pen2 117, `mcp_schedule` 12, `mcp_workspace` 4; peer, ports, catalog pass; `push` tests 6 (ports) and 14 (core).
+- Known red on the base, not this branch: `goat2-host-mcp` `goat_screen_run_metadata_and_screen_target_api_parity`
+  (#4816 added `emulate`, `network`, `wsFrames`, `analyze` to `SCREEN_TARGET_API`; the test's method list in
+  `origin/goat2` lacks them). It passed on this branch before the merge.
+
 ## Follow-ups
 
 - `pull_request.list` `scope: "search"` with `machine` (full peers only, forge `host` kept, no thread impersonated).
