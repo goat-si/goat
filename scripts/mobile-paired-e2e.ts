@@ -374,10 +374,9 @@ function which(name: string): string | undefined {
 
 /** Clones goat2-host and its siblings into the scratch bin and makes sure goat2-dev-pen sits beside them. */
 function prepareBin(bin: string, hostBin: string | undefined): string {
-  const source = fs.realpathSync(
-    hostBin ?? [path.join(REPO, "target", "debug", "goat2-host")].find((p) => fs.existsSync(p)) ?? which("goat2-host") ?? "",
-  );
-  if (!source || !fs.existsSync(source)) throw new Error("no goat2-host found: build it (cargo build -p goat2-host) or pass --host-bin");
+  const candidate = hostBin ?? [path.join(REPO, "target", "debug", "goat2-host")].find((p) => fs.existsSync(p)) ?? which("goat2-host");
+  if (candidate === undefined || !fs.existsSync(candidate)) throw new Error("no goat2-host found: build it (cargo build -p goat2-host) or pass --host-bin");
+  const source = fs.realpathSync(candidate);
   fs.mkdirSync(bin, { recursive: true });
   cloneFile(source, path.join(bin, "goat2-host"));
   for (const sibling of HOST_SIBLINGS) {
