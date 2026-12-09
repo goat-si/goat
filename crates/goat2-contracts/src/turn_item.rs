@@ -978,6 +978,18 @@ impl TurnItem {
         if !is_screen_tool_call(tool_name.as_deref(), input) {
             return;
         }
+        if is_unresolved_goat_call(tool_name.as_deref(), input) {
+            // Not GOAT's screen tool, but its target is unknown and could be: drop everything it
+            // carried, as for a screen call, and say what it is.
+            self.title = Some(UNRESOLVED_GOAT_CALL_TITLE.into());
+            *tool_name = Some("goat_call".into());
+            *input = serde_json::Value::Null;
+            *output = None;
+            *output_omitted = None;
+            *tool_summary = None;
+            *output_meta = None;
+            return;
+        }
         let existing_meta = output_meta
             .as_deref()
             .and_then(|m| m.screen_run.as_ref())
@@ -1211,10 +1223,119 @@ pub fn is_direct_screen_tool_name(raw: &str) -> bool {
 ///
 /// Strict canonical tool identity matching only: never matches arbitrary words inside
 /// natural-language titles, while decoy shell keys never bypass direct or MCP proxy identity.
+///
+/// A GOAT dispatcher (`goat_call`) whose target does not resolve (no path, conflicting spellings,
+/// missing or disagreeing wrapper arguments, conflicting nested routing) still answers `true`
+/// here (fail closed); [is_unresolved_goat_call] tells it apart so it is named honestly.
 pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
+    screen_class(name, input) != ScreenClass::No
+}
+
+/// True when a tool call is GOAT's dispatcher (`goat_call`, directly or through an MCP proxy such
+/// as Antigravity's `call_mcp_tool`) whose target GOAT cannot resolve: no `path`, conflicting
+/// spellings or routing, or missing / disagreeing / unparseable wrapper arguments. Such a call is
+/// still treated as a screen call for redaction and approvals (fail closed), but it is not GOAT's
+/// screen tool and is labelled [UNRESOLVED_GOAT_CALL_TITLE].
+pub fn is_unresolved_goat_call(name: Option<&str>, input: &serde_json::Value) -> bool {
+    screen_class(name, input) == ScreenClass::Unresolved
+}
+
+/// The title a redacted unresolved goat_call shows (see [is_unresolved_goat_call]).
+pub const UNRESOLVED_GOAT_CALL_TITLE: &str = "goat_call (unresolved target)";
+
+/// Longest JSON-string proxy `Arguments` that routing parses; a longer one does not resolve.
+pub const MAX_STRING_ARGUMENTS_BYTES: usize = 256 * 1024;
+
+/// A proxy's `Arguments` sent as a JSON string (Antigravity's `call_mcp_tool` types it as raw
+/// JSON): the object it encodes, or None. Strict, so a string never resolves where the object would
+/// not: the size is checked before parsing, the text must be one JSON object, and a key repeated in
+/// any object (which parsers resolve differently) rejects it.
+pub fn parse_string_arguments(text: &str) -> Option<serde_json::Value> {
+    use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+    use serde_json::{Map, Number, Value};
+
+    struct Strict;
+    impl<'de> DeserializeSeed<'de> for Strict {
+        type Value = Value;
+        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+            deserializer.deserialize_any(self)
+        }
+    }
+    impl<'de> Visitor<'de> for Strict {
+        type Value = Value;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("JSON without repeated keys")
+        }
+        fn visit_bool<E: Error>(self, v: bool) -> Result<Value, E> {
+            Ok(Value::Bool(v))
+        }
+        fn visit_i64<E: Error>(self, v: i64) -> Result<Value, E> {
+            Ok(Value::from(v))
+        }
+        fn visit_u64<E: Error>(self, v: u64) -> Result<Value, E> {
+            Ok(Value::from(v))
+        }
+        fn visit_f64<E: Error>(self, v: f64) -> Result<Value, E> {
+            Number::from_f64(v)
+                .map(Value::Number)
+                .ok_or_else(|| E::custom("not a JSON number"))
+        }
+        fn visit_str<E: Error>(self, v: &str) -> Result<Value, E> {
+            Ok(Value::String(v.to_owned()))
+        }
+        fn visit_unit<E: Error>(self) -> Result<Value, E> {
+            Ok(Value::Null)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(value) = seq.next_element_seed(Strict)? {
+                out.push(value);
+            }
+            Ok(Value::Array(out))
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+            let mut out = Map::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if out.contains_key(&key) {
+                    return Err(A::Error::custom("repeated key"));
+                }
+                let value = map.next_value_seed(Strict)?;
+                out.insert(key, value);
+            }
+            Ok(Value::Object(out))
+        }
+    }
+
+    if text.len() > MAX_STRING_ARGUMENTS_BYTES {
+        return None;
+    }
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    let value = Strict.deserialize(&mut deserializer).ok()?;
+    deserializer.end().ok()?;
+    value.is_object().then_some(value)
+}
+
+/// A wrapper's arguments value as routing reads it: a JSON-string object decoded by
+/// [parse_string_arguments], anything else as it is (a non-object never resolves).
+fn proxy_arguments(value: &serde_json::Value) -> std::borrow::Cow<'_, serde_json::Value> {
+    match value.as_str().and_then(parse_string_arguments) {
+        Some(parsed) => std::borrow::Cow::Owned(parsed),
+        None => std::borrow::Cow::Borrowed(value),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScreenClass {
+    No,
+    Screen,
+    /// A GOAT dispatcher whose target does not resolve.
+    Unresolved,
+}
+
+fn screen_class(name: Option<&str>, input: &serde_json::Value) -> ScreenClass {
     use serde_json::Value;
     if is_code_run_tool_call(name, input) {
-        return false;
+        return ScreenClass::No;
     }
     fn direct(raw: &str) -> bool {
         is_direct_screen_tool_name(raw)
@@ -1247,7 +1368,7 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
     }
     let own = name.unwrap_or_default().trim();
     if direct(own) {
-        return true;
+        return ScreenClass::Screen;
     }
     let proxy = own.is_empty()
         || own == "MCP Tool"
@@ -1271,7 +1392,7 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
             .flatten()
             .any(|v| v.as_str().is_some_and(direct))
     {
-        return true;
+        return ScreenClass::Screen;
     }
     let embedded_dispatcher = identities
         .iter()
@@ -1288,15 +1409,20 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
                 .and_then(Value::as_str)
                 .is_none_or(|path| matches!(path, "screen.run" | "goat_screen_run"))
         {
-            return true;
+            return ScreenClass::Screen;
         }
-        return !own.is_empty()
+        let proxy_to_goat = !own.is_empty()
             && proxy
             && identities.iter().all(|v| v.is_none())
             && [get("server"), get("ServerName")]
                 .iter()
                 .flatten()
                 .all(|v| v.as_str() == Some("goat"));
+        return if proxy_to_goat {
+            ScreenClass::Screen
+        } else {
+            ScreenClass::No
+        };
     }
     if identities
         .iter()
@@ -1307,8 +1433,12 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
             .flatten()
             .any(|v| v.as_str() != Some("goat"))
     {
-        return true;
+        // Names another tool or server: not known to be GOAT's dispatcher, so it keeps the
+        // generic fail-closed screen class.
+        return ScreenClass::Screen;
     }
+    // From here on the call is GOAT's dispatcher: anything that keeps its target from resolving is
+    // an unresolved goat_call (still fail closed), never GOAT's screen tool.
     let route_fields = ["path", "name", "resource", "verb"];
     let is_wrapper = has_server
         || get("ToolName").is_some()
@@ -1317,27 +1447,28 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
         let values: Vec<_> = ["tool_input", "Arguments", "arguments", "args", "input"]
             .iter()
             .filter_map(|key| get(key))
+            .map(proxy_arguments)
             .collect();
         if values.is_empty() || !values.windows(2).all(|p| p[0] == p[1]) {
-            return true;
+            return ScreenClass::Unresolved;
         }
-        values[0]
+        values.into_iter().next().expect("non-empty")
     } else {
-        input
+        std::borrow::Cow::Borrowed(input)
     };
-    let mut level = args;
+    let mut level = &*args;
     for _ in 0..=MAX_DISPATCH_DEPTH {
         for key in ["tool_name", "ToolName"] {
             if level
                 .get(key)
                 .is_some_and(|v| !v.as_str().is_some_and(dispatcher_identity))
             {
-                return true;
+                return ScreenClass::Unresolved;
             }
         }
         for key in ["server", "ServerName"] {
             if level.get(key).is_some_and(|v| v.as_str() != Some("goat")) {
-                return true;
+                return ScreenClass::Unresolved;
             }
         }
         let path = ["path", "name", "tool"]
@@ -1362,9 +1493,10 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
         };
         level = next;
     }
-    match goat_call_target(args).get("path").and_then(Value::as_str) {
-        Some(path) => matches!(path, "screen.run" | "goat_screen_run"),
-        None => true,
+    match goat_call_target(&args).get("path").and_then(Value::as_str) {
+        Some("screen.run" | "goat_screen_run") => ScreenClass::Screen,
+        Some(_) => ScreenClass::No,
+        None => ScreenClass::Unresolved,
     }
 }
 
@@ -1561,16 +1693,17 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
         let values: Vec<_> = ["tool_input", "Arguments", "arguments", "args", "input"]
             .iter()
             .filter_map(|key| get(key))
+            .map(proxy_arguments)
             .collect();
         if values.is_empty() || !values.windows(2).all(|p| p[0] == p[1]) {
             return false;
         }
-        values[0]
+        values.into_iter().next().expect("non-empty")
     } else {
-        input
+        std::borrow::Cow::Borrowed(input)
     };
     matches!(
-        goat_call_target(args).get("path").and_then(Value::as_str),
+        goat_call_target(&args).get("path").and_then(Value::as_str),
         Some("code.run" | "goat_run" | "goat_code_run")
     )
 }

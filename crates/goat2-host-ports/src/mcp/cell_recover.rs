@@ -386,7 +386,10 @@ impl CellRecovery {
                 output_meta,
                 ..
             } => {
-                let is_screen = is_screen_tool_call(tool_name.as_deref(), input);
+                // An unresolved goat_call is redacted like a screen call but is not one: it never
+                // takes another cell's completed screen metadata.
+                let is_screen = is_screen_tool_call(tool_name.as_deref(), input)
+                    && !goat2_contracts::is_unresolved_goat_call(tool_name.as_deref(), input);
                 let cell_id = output_meta
                     .as_deref()
                     .and_then(|m| m.screen_run.as_ref())

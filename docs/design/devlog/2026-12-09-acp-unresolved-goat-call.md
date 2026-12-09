@@ -1,0 +1,88 @@
+# 2026-12-09 ACP: unresolved goat_call identity (agy 1.5.27 lazy call_mcp_tool)
+
+Class: C4 (approval identity security boundary). Base: origin/goat2 @ e27d98f8899.
+
+## Problem
+
+agy 1.5.27 loads GOAT MCP tools lazily through `call_mcp_tool(ServerName, ToolName, Arguments)`
+(schema in the binary: `Arguments encoding/json/jsontext.Value`, so an object or any JSON value,
+including a JSON string). Live (thr_d3860cfa..., child thr_26b6c373...): a `goat_call` whose
+`Arguments` had no `path` (`{"limit":15,"threadId":"..."}`) was refused with
+"a screen call whose identity is not GOAT's screen tool" and rendered as a failed `goat_screen_run`.
+
+Root cause chain (all on origin/goat2):
+1. `goat2_contracts::is_screen_tool_call` (crates/goat2-contracts/src/turn_item.rs:1185-1347) returns
+   true for every dispatcher whose target does not resolve (fail closed for redaction): no path,
+   conflicting spellings/args, missing wrapper args, nested routing conflicts.
+2. `ToolState::merge` (crates/goat2-engine-acp/src/items/mod.rs:180-227) latches `is_screen` from it;
+   `tool_body` (items/body.rs:22-71) then emits `goat_screen_run` / "Screen tool";
+   `antigravity_protocol::normalize_session_update` (agents/antigravity_protocol.rs:839-882) rewrites
+   the update to `goat_screen_run` with `{path:"screen.run"}`; `TurnItem::redact_screen_tool`
+   (turn_item.rs:956-1013, run again by the host) relabels to "Screen tool".
+3. `approval_identity::claim_of` (approval_identity.rs:279-336) sets `claim.screen` from the same
+   classifier, so `resolve` (:494-567) identifies (goat, goat_call, None) and refuses with the screen
+   reason.
+
+Audit findings beyond the reported shape:
+- A1 String `Arguments` (`"{\"path\":\"thread.read\"}"`): `mcp_tool::mcp_call` (mcp_tool.rs:376-385)
+  drops non-object `Arguments` and falls back to the whole wrapper; contracts wrapper arg selection
+  (turn_item.rs:1315-1323, 1560-1570) treats the string as an unresolvable target. A valid goat_call /
+  goat_run sent with string Arguments is refused (screen) or misclassified.
+- A2 Partial update before `Arguments` (`{ServerName:"goat",ToolName:"goat_call"}` then the full input):
+  `is_screen` latches on the first update (sticky), and `CallRecords` keeps the first full identity
+  (goat, goat_call, None), so the resolved later update is a "conflict" -> false refusal.
+- A3 Genuine `call_mcp_tool` to goat_screen_run / goat_run / goat_call+path (object Arguments) already
+  resolve correctly (covered by engine.rs approvals_show_the_tool_identity and contracts tests); keep.
+
+## Design (round 2, after plan audit round 1 FAIL)
+
+Round 1 audit (codex gpt-6.1-terra xhigh) found four P1s in loosening steps: non-transitive
+unresolved/resolved compatibility, missing vs conflicting both called unresolved, string JSON parsing
+(duplicate keys, alias selection) and dropping the latch. Round 2 removes every loosening.
+
+Rule: **no approval decision changes.** Every call refused on origin/goat2 stays refused and every
+call identified stays identified with the same identity; every payload redacted stays redacted. Only
+the refusal reason text and the item label for an unresolved goat_call change. Where this PR adds a
+refusal it is a tightening (a tracked unresolved goat_call is no longer rewritten into a fake
+`goat_screen_run` that could agree with a screen permission).
+
+1. contracts (turn_item.rs): private `screen_class -> {No, Screen, Unresolved}`;
+   `is_screen_tool_call` = class != No (identical answers); new `is_unresolved_goat_call` = Unresolved
+   (a confirmed GOAT dispatcher whose target does not resolve: no target, conflicting identities or
+   servers at any level, missing/disagreeing wrapper args). `redact_screen_tool` keeps the same drops
+   (input, output, output_omitted, summary, meta) but names it `goat_call` /
+   `UNRESOLVED_GOAT_CALL_TITLE` = "goat_call (unresolved target)". Idempotent.
+2. ACP ToolState: new **latched** `is_unresolved_goat_call` set wherever `is_screen` used to be set by
+   an unresolved class (old `is_screen` == new `is_screen || is_unresolved_goat_call`). tool_body:
+   screen first (unchanged), else unresolved -> fully redacted `goat_call` body. Projector title and
+   subagent label use the honest title.
+3. antigravity normalize: an unresolved update is rewritten to name/title `goat_call` with rawInput
+   reduced to the routing strings that were present (Arguments dropped), never `goat_screen_run`.
+4. approval_identity: `Claim.unresolved` beside `screen` (old `screen` == `screen || unresolved`);
+   record latches both. Every decision in `resolve` / `contradicts` / shared_requests uses
+   `screen || unresolved` exactly where it used `screen`; only the reason picks
+   UNRESOLVED_GOAT_CALL_REASON when no claim is a definite screen claim. No compatibility rule, no
+   record upgrade, no authoritative-source rule.
+5. host-ports cell_recover: an unresolved goat_call is never a recovery target for screen metadata.
+6. String `Arguments` (A1) and ServerName/ToolName-before-Arguments (A2) stay refused, now with the
+   honest reason. Lifting them needs wire evidence from agy 1.5.27 (coordinator analysis pending) and
+   a strict parser (duplicate-key rejection, size bound before parse, alias agreement); out of scope.
+
+## Verification (red first)
+
+- contracts unit: unresolved shapes (missing path, string Arguments that does not parse, conflicting
+  spellings, ServerName/ToolName without Arguments) -> is_screen_tool_call true AND
+  is_unresolved_goat_call true; screen.run (object and string Arguments) -> Screen, not unresolved;
+  thread.read string Arguments -> not screen; redact_screen_tool honest label + input/output dropped.
+- acp unit (approval_identity): live shape -> Refused(UNRESOLVED_GOAT_CALL_REASON), never Ordinary/
+  Identified; partial-then-full -> Identified (goat, goat_call, thread.read); string Arguments
+  goat_call thread.read / screen.run / goat_run -> correct identity; resolved-then-unresolved permission
+  -> refused.
+- acp unit (antigravity normalize + ToolState): unresolved never becomes goat_screen_run; Arguments
+  stripped.
+- acp engine test: agy call_mcp_tool missing path -> one refusal notice with the goat_call reason,
+  no "screen call" text, tool item tool_name goat_call (never goat_screen_run); valid shapes approve.
+- Gates: cargo fmt --check; cargo clippy -p goat2-contracts -p goat2-engine-acp --all-targets -D warnings;
+  cargo test -p goat2-contracts -p goat2-engine-acp; cargo test -p goat2-engine-claude (redaction
+  label table); pnpm check:ratchets; node scripts/check-discipline.ts origin/goat2 HEAD.
+

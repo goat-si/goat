@@ -718,6 +718,15 @@ fn has_shell_command_input(raw_input: Option<&Value>) -> bool {
     })
 }
 
+/// agy's lazy MCP proxy (`call_mcp_tool`): `rawInput` names the server and tool as strings
+/// (`ServerName`, `ToolName`) and carries no shell command, whatever `kind` agy gives it.
+fn is_structured_mcp_proxy(raw_input: Option<&Value>) -> bool {
+    raw_input.and_then(Value::as_object).is_some_and(|input| {
+        input.get("ServerName").is_some_and(Value::is_string)
+            && input.get("ToolName").is_some_and(Value::is_string)
+    }) && !has_shell_command_input(raw_input)
+}
+
 /// Strict GOAT screen MCP classifier for `normalize_session_update`: only matches canonical
 /// `goat_screen_run` / `screen.run` tool names or structured GOAT proxy/dispatcher payloads,
 /// never free-text shell titles that merely mention `goat_screen_run`.
@@ -851,7 +860,11 @@ pub fn normalize_session_update(mut params: Value) -> Value {
     // payloads into `goat_run` or `goat_screen_run`.
     let kind = update.get("kind").and_then(Value::as_str);
     let raw_input_opt = update.get("rawInput").filter(|v| !v.is_null());
-    if !is_non_mcp_tool_kind(kind) && !has_shell_command_input(raw_input_opt) {
+    // agy reports its lazy `call_mcp_tool` proxy with `kind: "execute"`; its structured
+    // ServerName/ToolName input still names an MCP tool, so it is classified here too.
+    if (!is_non_mcp_tool_kind(kind) || is_structured_mcp_proxy(raw_input_opt))
+        && !has_shell_command_input(raw_input_opt)
+    {
         let name = update.get("name").and_then(Value::as_str);
         let title = update.get("title").and_then(Value::as_str);
         let raw_input_for_code_run = raw_input_opt.unwrap_or(&Value::Null);
@@ -859,6 +872,20 @@ pub fn normalize_session_update(mut params: Value) -> Value {
             goat2_contracts::is_code_run_tool_call(candidate, raw_input_for_code_run)
         });
         let is_screen = !is_code_run && is_strict_screen_tool_update(name, title, raw_input_opt);
+        // A goat_call whose target does not resolve is handled as fail closed as a screen call,
+        // but it is not GOAT's screen tool: keep only its routing names (never its arguments) and
+        // call it a goat_call.
+        let is_unresolved = is_screen
+            && raw_input_opt.is_some_and(|input| {
+                let screen_names: Vec<Option<&str>> = [name, title]
+                    .into_iter()
+                    .filter(|candidate| goat2_contracts::is_screen_tool_call(*candidate, input))
+                    .collect();
+                !screen_names.is_empty()
+                    && screen_names.iter().all(|candidate| {
+                        goat2_contracts::is_unresolved_goat_call(*candidate, input)
+                    })
+            });
         if is_code_run {
             let safe_title = goat2_contracts::extract_safe_cell_title(raw_input_for_code_run);
             let sanitized = goat2_contracts::sanitize_code_run_input(raw_input_for_code_run);
@@ -868,6 +895,19 @@ pub fn normalize_session_update(mut params: Value) -> Value {
             );
             update.insert("name".into(), json!("goat_run"));
             update.insert("rawInput".into(), sanitized);
+        } else if is_unresolved {
+            let mut raw = serde_json::Map::new();
+            if let Some(input) = raw_input_opt.and_then(Value::as_object) {
+                // Never `tool`: without a server it is also a route spelling.
+                for key in ["server", "ServerName", "ToolName", "tool_name"] {
+                    if let Some(Value::String(text)) = input.get(key) {
+                        raw.insert(key.into(), Value::String(text.clone()));
+                    }
+                }
+            }
+            update.insert("title".into(), json!("goat_call"));
+            update.insert("name".into(), json!("goat_call"));
+            update.insert("rawInput".into(), Value::Object(raw));
         } else if is_screen {
             let safe_title = raw_input_opt.and_then(goat2_contracts::extract_safe_cell_title);
             let mut raw = serde_json::Map::new();
@@ -1146,7 +1186,15 @@ pub fn normalize_tool_command(mut params: Value) -> Value {
         }
     }
     // T3Code #48973: agy reports `run_command` as `completed` even when the shell exits non-zero.
+    // An MCP tool's result is not a shell exit status, even under agy's `execute` proxy kind.
+    // `normalize_session_update` may already have renamed GOAT's proxied calls.
+    let mcp_proxy = is_structured_mcp_proxy(update.get("rawInput").filter(|v| !v.is_null()))
+        || matches!(
+            update.get("name").and_then(Value::as_str),
+            Some("call_mcp_tool" | "goat_screen_run" | "goat_run" | "goat_call")
+        );
     if update.get("kind").and_then(Value::as_str) == Some("execute")
+        && !mcp_proxy
         && update.get("status").and_then(Value::as_str) == Some("completed")
         && crate::items::command_exit_code(update.get("rawOutput")).is_some_and(|code| code != 0)
     {
@@ -2167,6 +2215,68 @@ mod tests {
                 "trigger": "policy_guardian"
             })
         );
+    }
+
+    #[test]
+    fn agy_execute_kind_mcp_proxy_is_classified_but_shell_commands_are_not() {
+        // agy's lazy MCP proxy: name call_mcp_tool, kind execute, title "MCP Tool <ToolName>".
+        let proxy = |tool: &str, arguments: Value| {
+            normalize_session_update(json!({"sessionId":"s", "update":{
+                "sessionUpdate":"tool_call", "toolCallId":"c1", "name":"call_mcp_tool",
+                "kind":"execute", "title":format!("MCP Tool {tool}"),
+                "rawInput":{"ServerName":"goat", "ToolName":tool, "Arguments":arguments}}}))
+        };
+        let screen = proxy("goat_screen_run", json!({"code":"SOURCE_CANARY"}));
+        assert_eq!(screen["update"]["name"], "goat_screen_run");
+        assert_eq!(screen["update"]["rawInput"], json!({"path":"screen.run"}));
+        let run = proxy("goat_run", json!({"code":"SOURCE_CANARY", "title":"Sum"}));
+        assert_eq!(run["update"]["name"], "goat_run");
+        let unresolved = proxy("goat_call", json!({"limit":15, "code":"SOURCE_CANARY"}));
+        assert_eq!(unresolved["update"]["name"], "goat_call");
+        assert_eq!(
+            unresolved["update"]["rawInput"],
+            json!({"ServerName":"goat", "ToolName":"goat_call"})
+        );
+        for out in [&screen, &run, &unresolved] {
+            assert!(!out.to_string().contains("SOURCE_CANARY"), "{out}");
+        }
+        // A resolved goat_call keeps its input.
+        let read = proxy(
+            "goat_call",
+            json!({"path":"thread.read", "args":{"threadId":"t"}}),
+        );
+        assert_eq!(read["update"]["title"], "MCP Tool goat_call");
+        assert_eq!(
+            read["update"]["rawInput"]["Arguments"]["path"],
+            "thread.read"
+        );
+        // A shell command is never rewritten, even when it also carries proxy-looking keys.
+        let shell = normalize_session_update(json!({"sessionId":"s", "update":{
+            "sessionUpdate":"tool_call", "toolCallId":"c2", "kind":"execute",
+            "title":"goat_screen_run",
+            "rawInput":{"CommandLine":"echo hi", "ServerName":"goat", "ToolName":"goat_screen_run"}}}));
+        assert_eq!(shell["update"]["title"], "goat_screen_run");
+        assert!(shell["update"].get("name").is_none(), "{shell}");
+        assert_eq!(shell["update"]["rawInput"]["CommandLine"], "echo hi");
+    }
+
+    #[test]
+    fn mcp_proxy_results_are_not_shell_exit_codes() {
+        for update in [
+            json!({"name":"call_mcp_tool", "rawInput":{"ServerName":"goat", "ToolName":"goat_call",
+                "Arguments":{"path":"thread.read"}}}),
+            json!({"name":"goat_screen_run", "rawInput":{"path":"screen.run"}}),
+            json!({"rawInput":{"ServerName":"goat", "ToolName":"goat_call"}}),
+        ] {
+            let mut update = update;
+            update["sessionUpdate"] = json!("tool_call_update");
+            update["toolCallId"] = json!("c1");
+            update["kind"] = json!("execute");
+            update["status"] = json!("completed");
+            update["rawOutput"] = json!({"code": 1, "content": []});
+            let normalized = normalize_tool_command(json!({"sessionId":"s", "update":update}));
+            assert_eq!(normalized["update"]["status"], "completed", "{normalized}");
+        }
     }
 
     #[test]

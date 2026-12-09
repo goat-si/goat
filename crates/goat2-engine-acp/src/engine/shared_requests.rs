@@ -455,6 +455,7 @@ impl Shared {
                 .and_then(|id| turn.projector.tool(&id))
                 .is_some_and(|tracked| {
                     tracked.is_screen
+                        || tracked.is_unresolved_goat_call
                         || tracked.is_code_run
                         || approval_identity::has_screen_or_cell_signal(
                             tracked.kind.as_deref(),

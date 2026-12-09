@@ -373,11 +373,16 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
     if let (Some(server), Some(tool)) = (input("ServerName"), input("ToolName"))
         && !(server.eq_ignore_ascii_case(SERVER_NAME) && has_shell_command)
     {
-        let arguments = raw_input
-            .and_then(|i| i.get("Arguments"))
-            .filter(|a| a.is_object())
-            .cloned()
-            .unwrap_or_else(fallback_arguments);
+        // agy types `Arguments` as raw JSON: an object, or a JSON string of one (decoded
+        // strictly). Present but neither, it routes nowhere (never the wrapper's own fields).
+        let arguments = match raw_input.and_then(|i| i.get("Arguments")) {
+            Some(object @ Value::Object(_)) => object.clone(),
+            Some(Value::String(text)) => {
+                goat2_contracts::parse_string_arguments(text).unwrap_or(Value::Null)
+            }
+            Some(_) => Value::Null,
+            None => fallback_arguments(),
+        };
         return Some(call(server, tool, arguments));
     }
     let goose_tool_call = meta
@@ -699,6 +704,14 @@ mod tests {
                 goat2_contracts::is_screen_tool_call(Some(&call.tool_name()), &input),
                 screen
             );
+            // Every fail-closed row is redacted; an unresolved route is named as a goat_call.
+            let unresolved =
+                goat2_contracts::is_unresolved_goat_call(Some(&call.tool_name()), &input);
+            let expected_title = if unresolved {
+                goat2_contracts::UNRESOLVED_GOAT_CALL_TITLE
+            } else {
+                "Screen tool"
+            };
             let mut item: goat2_contracts::TurnItem = serde_json::from_value(json!({
                 "id":"item", "threadId":"thread", "ordinal":1, "status":"running",
                 "title":"provider title", "updatedAt":"2026-11-30T00:00:00Z",
@@ -706,7 +719,7 @@ mod tests {
             }))
             .unwrap();
             item.redact_screen_tool();
-            assert_eq!(item.title.as_deref() == Some("Screen tool"), screen);
+            assert_eq!(item.title.as_deref() == Some(expected_title), screen);
         }
     }
 
@@ -726,7 +739,8 @@ mod tests {
                 assert_eq!(body["outputMeta"], json!({"htmlRender":page()}));
             } else {
                 assert_eq!(body["input"], Value::Null);
-                assert_eq!(body["toolName"], "goat_screen_run");
+                // Past the depth limit the route does not resolve: redacted, named goat_call.
+                assert_eq!(body["toolName"], "goat_call");
                 assert!(body.get("outputMeta").is_none());
             }
         }

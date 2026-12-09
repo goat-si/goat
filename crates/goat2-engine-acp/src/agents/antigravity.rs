@@ -735,6 +735,10 @@ impl AcpFlavor for Antigravity {
         }
         disabled_tools.push("schedule");
         antigravity.insert("disabledTools".into(), json!(disabled_tools));
+        // Newer agy loads client MCP servers lazily through `call_mcp_tool`, without their tool
+        // schemas, and models then send goat_call without its `path`. GOAT's server is small:
+        // ask for its schemas up front (older agy ignores the key).
+        antigravity.insert("eagerMcpServers".into(), json!([crate::mcp::SERVER_NAME]));
         if let Some(append) = instructions
             && appends_system_prompt(init)
         {
@@ -1241,7 +1245,7 @@ mod tests {
             Antigravity::default()
                 .session_meta(&old, Some("x"))
                 .unwrap()["antigravity"],
-            json!({"disabledTools":["run_workflow","schedule"]})
+            json!({"disabledTools":["run_workflow","schedule"],"eagerMcpServers":["goat"]})
         );
         let advertised = InitializeInfo {
             agent_version: Some("1.6.0".into()),
@@ -1252,7 +1256,7 @@ mod tests {
             Antigravity::default()
                 .session_meta(&advertised, Some("x"))
                 .unwrap()["antigravity"],
-            json!({"disabledTools":["schedule"],"systemPrompt":{"append":"x"}})
+            json!({"disabledTools":["schedule"],"eagerMcpServers":["goat"],"systemPrompt":{"append":"x"}})
         );
         assert!(Antigravity::default().instructions_in_session_meta(&advertised));
         assert!(Antigravity::default().steers_with_prompt(&advertised));

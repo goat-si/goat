@@ -70,6 +70,18 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
         };
     }
     let has_output = tool_output_text(state).is_some() || state.raw_output.is_some();
+    if state.is_unresolved_goat_call {
+        // A goat_call whose target is unknown could be screen.run: keep nothing it carried (as
+        // for a screen call) and name it for what it is.
+        return TurnItemBody::DynamicTool {
+            tool_name: Some("goat_call".into()),
+            input: Value::Null,
+            output: None,
+            output_omitted: None,
+            tool_summary: None,
+            output_meta: None,
+        };
+    }
     if state.is_code_run {
         let output = state
             .raw_output
