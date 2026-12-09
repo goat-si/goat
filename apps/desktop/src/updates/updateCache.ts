@@ -11,6 +11,44 @@ export const PARTIAL_DOWNLOAD_KEEP_MS = 2 * 24 * 60 * 60 * 1000;
 
 const PARTIAL_DOWNLOAD_RE = /^\..+\.part(?:\.meta\.json)?$/u;
 
+/** How the cache compares paths: Windows file names ignore case, so "C:\Users\Jane" and "c:\users\jane" are one file. */
+export function cachePathKey(path: string, platform: NodeJS.Platform = process.platform): string {
+  const full = resolve(path);
+  return platform === "win32" ? full.toLowerCase() : full;
+}
+
+const TRANSIENT_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+
+/**
+ * #4764: rename that rides out a moment of antivirus scanning. Right after a ~300 MB installer was written and hashed,
+ * Windows Defender may still hold it, and rename answers EPERM/EBUSY/EACCES for a second or two; one failure used to
+ * throw away the verified download. Tries up to attempts times with a growing delay (100 ms doubling, at most 1 s;
+ * about 6.5 s in all by default), then throws the last error. Other errors throw at once.
+ */
+export async function renameWithTransientRetry(
+  from: string,
+  to: string,
+  options: {
+    readonly attempts?: number;
+    readonly rename?: (from: string, to: string) => Promise<void>;
+    readonly sleep?: (ms: number) => Promise<void>;
+  } = {},
+): Promise<void> {
+  const attempts = Math.max(1, options.attempts ?? 10);
+  const doRename = options.rename ?? rename;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await doRename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= attempts || typeof code !== "string" || !TRANSIENT_RENAME_CODES.has(code)) throw error;
+      await sleep(Math.min(1000, 100 * 2 ** (attempt - 1)));
+    }
+  }
+}
+
 export async function pruneUpdateCache(input: {
   readonly cacheDir: string;
   /** Files that stay whatever they are. */
@@ -20,9 +58,12 @@ export async function pruneUpdateCache(input: {
   readonly now: number;
   /** Asked before each removal: false stops the prune (a download started meanwhile). */
   readonly mayContinue: () => boolean;
+  /** Whose path rules apply (default: this process's platform). */
+  readonly platform?: NodeJS.Platform;
 }): Promise<string[]> {
   const cacheDir = resolve(input.cacheDir);
-  const keep = new Set(input.keep.filter((path): path is string => typeof path === "string").map((path) => resolve(path)));
+  const platform = input.platform ?? process.platform;
+  const keep = new Set(input.keep.filter((path): path is string => typeof path === "string").map((path) => cachePathKey(path, platform)));
   let names: string[];
   try {
     names = await readdir(cacheDir);
@@ -32,7 +73,7 @@ export async function pruneUpdateCache(input: {
   const removed: string[] = [];
   for (const name of names) {
     const full = join(cacheDir, name);
-    if (keep.has(full)) continue;
+    if (keep.has(cachePathKey(full, platform))) continue;
     const partial = PARTIAL_DOWNLOAD_RE.test(name);
     // Other dot files (.metadata_never_index, .DS_Store) are not downloads.
     if (name.startsWith(".") && !partial) continue;
@@ -68,7 +109,7 @@ interface HandoffRecord {
  */
 export async function writeHandoffRecord(updatesDir: string, record: HandoffRecord): Promise<void> {
   const live = await readLiveHandoffs(updatesDir, record.at);
-  await writeHandoffs(updatesDir, [...live.filter((entry) => entry.file !== record.file), record]);
+  await writeHandoffs(updatesDir, [...live.filter((entry) => cachePathKey(entry.file) !== cachePathKey(record.file)), record]);
 }
 
 async function writeHandoffs(updatesDir: string, handoffs: readonly HandoffRecord[]): Promise<void> {

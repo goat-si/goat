@@ -424,6 +424,12 @@ function isAllowedInstallerFileName(filePath: string, platform: NodeJS.Platform)
   return allowed.some((ext) => lowerName.endsWith(ext));
 }
 
+/** Whether file lies inside dir; Windows paths compare without regard to case (#4764). */
+function isInsideDir(file: string, dir: string, platform: NodeJS.Platform): boolean {
+  const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`;
+  return platform === "win32" ? file.toLowerCase().startsWith(prefix.toLowerCase()) : file.startsWith(prefix);
+}
+
 export async function validateVerifiedArtifactForInstall(
   downloadedFile: string,
   cacheDir: string,
@@ -431,8 +437,7 @@ export async function validateVerifiedArtifactForInstall(
 ): Promise<void> {
   const resolvedCacheDir = resolve(cacheDir);
   const resolvedFile = resolve(downloadedFile);
-  const prefix = resolvedCacheDir.endsWith(sep) ? resolvedCacheDir : `${resolvedCacheDir}${sep}`;
-  if (!resolvedFile.startsWith(prefix)) {
+  if (!isInsideDir(resolvedFile, resolvedCacheDir, platform)) {
     throw new UpdateDiagnostic("updateDiagnostic72");
   }
 
@@ -448,8 +453,7 @@ export async function validateVerifiedArtifactForInstall(
 
   const realCacheDir = await realpath(resolvedCacheDir);
   const realFile = await realpath(resolvedFile);
-  const realPrefix = realCacheDir.endsWith(sep) ? realCacheDir : `${realCacheDir}${sep}`;
-  if (!realFile.startsWith(realPrefix)) {
+  if (!isInsideDir(realFile, realCacheDir, platform)) {
     throw new UpdateDiagnostic("updateDiagnostic75");
   }
 
@@ -489,6 +493,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     isPackaged: options.isPackaged,
     execPath: options.execPath,
     ...(macAppBundlePath !== null ? { appBundlePath: macAppBundlePath } : {}),
+    env,
   });
   const buildDefaultChannel = resolveDefaultDesktopUpdateChannel(
     options.appVersion,

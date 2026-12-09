@@ -1,10 +1,10 @@
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { desktopText } from "../i18n/desktopText.ts";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { compareSemverVersions, parseSemver } from "./semver.ts";
-import { PARTIAL_DOWNLOAD_KEEP_MS, pruneUpdateCache } from "./updateCache.ts";
+import { PARTIAL_DOWNLOAD_KEEP_MS, pruneUpdateCache, renameWithTransientRetry } from "./updateCache.ts";
 import {
   DEFAULT_MAX_IN_MEMORY_ED25519_BYTES,
   assertManifestArtifactVersionConsistency,
@@ -852,7 +852,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       }
 
       await rm(metaPath, { force: true }).catch(() => undefined);
-      await rename(partPath, finalPath);
+      await renameWithTransientRetry(partPath, finalPath);
       const finalStat = await lstat(finalPath);
 
       const downloadedInfo: DownloadedUpdateInfo = {
