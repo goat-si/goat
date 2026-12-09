@@ -121,6 +121,15 @@ export type Goat2PreviewBridge = Pick<
       tabId: string,
       colorScheme: DesktopPreviewColorScheme,
     ) => Promise<void>;
+    /**
+     * GOAT 2 (P4-E): the redacted poster of a tab inside its begun idle close, or null when the desktop skipped it (a
+     * sensitive page, no control session). Absent in desktop apps older than the poster: tabs then sleep without one.
+     */
+    readonly captureIdleTabPoster?: (
+      tabId: string,
+      id: string,
+      version: number,
+    ) => Promise<{ readonly dataUrl: string; readonly width: number; readonly height: number } | null>;
   };
 
 export type Goat2PreviewDownloadState = "progressing" | "completed" | "cancelled" | "interrupted";

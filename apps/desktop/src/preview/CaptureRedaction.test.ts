@@ -154,6 +154,32 @@ describe("prepareCaptureRedaction", () => {
     assert.ok(cdp.commands.some((command) => command.method === "Target.detachFromTarget" && command.params["sessionId"] === "S1"));
   });
 
+  it("reports a plain page as not sensitive and a page with a password field, secret text or an unchecked frame as sensitive (poster privacy)", async () => {
+    const plain = await prepare(makeFakeCdp({ frames: [TOP_FRAME] }));
+    assert.equal(plain.sensitive(), false);
+    await plain.cleanup();
+
+    const password = await prepare(makeFakeCdp({ frames: [{ ...TOP_FRAME, fields: [{ type: "password", value: "" }, { value: "visible-text" }] }] }));
+    assert.equal(password.sensitive(), true);
+    await password.cleanup();
+
+    const token = await prepare(makeFakeCdp({ frames: [{ ...TOP_FRAME, texts: ["Authorization: Bearer abcdefghijkl0123"] }] }));
+    assert.equal(token.sensitive(), true);
+    await token.cleanup();
+
+    const unscriptable = await prepare(makeFakeCdp({
+      frames: [TOP_FRAME, { frameId: "unscriptable", parentId: "top", ownerBackendNodeId: 72, failInstall: true }],
+    }));
+    assert.equal(unscriptable.sensitive(), true);
+    await unscriptable.cleanup();
+
+    const signIn = await prepare(makeFakeCdp({
+      frames: [TOP_FRAME, { frameId: "login", parentId: "top", ownerBackendNodeId: 73, url: "https://accounts.google.com/signin" }],
+    }));
+    assert.equal(signIn.sensitive(), true);
+    await signIn.cleanup();
+  });
+
   it("splits the text budget across frames", async () => {
     const cdp = makeFakeCdp({
       frames: [{ ...TOP_FRAME, texts: ["abcd"] }, { frameId: "child", parentId: "top", ownerBackendNodeId: 9 }],

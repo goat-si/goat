@@ -45,6 +45,13 @@ export const GOAT2_BROWSER_PARTITION = "persist:goat2-browser";
 
 export const FAVICON_DATA_URL_MAX_LENGTH = 8192;
 
+/** GOAT 2 (P4-E): a hibernated tab's last redacted frame, a small JPEG shown while the tab wakes. */
+export interface DesktopPreviewTabPoster {
+  readonly dataUrl: string;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface DesktopPreviewFavicon {
   dataUrl: string;
   pageUrl: string;
@@ -326,6 +333,8 @@ export interface DesktopPreviewBridge {
   requestIdleTabCloseCancel: (tabId: string, id: string, version: number) => Promise<void>;
   finishIdleTabClose: (tabId: string, id: string, version: number) => Promise<boolean>;
   cancelIdleTabClose: (tabId: string, id: string, version: number) => Promise<void>;
+  /** GOAT 2 (P4-E): the redacted poster of a tab inside its begun idle close, or null (Manager.captureIdleTabPoster). */
+  captureIdleTabPoster: (tabId: string, id: string, version: number) => Promise<DesktopPreviewTabPoster | null>;
   registerWebview: (tabId: string, guestId: number, reportDraw?: boolean) => Promise<void>;
   navigate: (tabId: string, url: string) => Promise<void>;
   goBack: (tabId: string) => Promise<void>;

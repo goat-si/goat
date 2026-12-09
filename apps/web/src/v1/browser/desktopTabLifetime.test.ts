@@ -7,7 +7,7 @@ import {
 } from "@goat/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-const { closeTab, createTab, stopBrowserRecording, reserve, begin, finish, requestCancel, cancel } = vi.hoisted(() => ({
+const { closeTab, createTab, stopBrowserRecording, reserve, begin, finish, requestCancel, cancel, capturePoster } = vi.hoisted(() => ({
   closeTab: vi.fn<(tabId: string) => Promise<void>>(async () => undefined),
   createTab: vi.fn<() => Promise<void>>(),
   stopBrowserRecording: vi.fn(async () => null),
@@ -16,10 +16,11 @@ const { closeTab, createTab, stopBrowserRecording, reserve, begin, finish, reque
   finish: vi.fn(async () => true),
   requestCancel: vi.fn(async () => undefined),
   cancel: vi.fn(async () => undefined),
+  capturePoster: vi.fn(async (): Promise<{ dataUrl: string; width: number; height: number } | null> => null),
 }));
 
 vi.mock("~/components/preview/previewBridge", () => ({
-  previewBridge: { closeTab, createTab, reserveIdleTabClose: reserve, beginIdleTabCleanup: begin, finishIdleTabClose: finish, requestIdleTabCloseCancel: requestCancel, cancelIdleTabClose: cancel },
+  previewBridge: { closeTab, createTab, reserveIdleTabClose: reserve, beginIdleTabCleanup: begin, finishIdleTabClose: finish, requestIdleTabCloseCancel: requestCancel, cancelIdleTabClose: cancel, captureIdleTabPoster: capturePoster },
 }));
 
 vi.mock("./browserRecording", () => ({
@@ -27,6 +28,7 @@ vi.mock("./browserRecording", () => ({
 }));
 
 import { acquireDesktopTab, forgetHibernatedTabDefaults } from "./desktopTabLifetime";
+import { forgetBrowserTabPoster, readBrowserTabPoster } from "./browserTabPosters";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 
 const DEFAULT_TAB_STATE = {
@@ -48,6 +50,59 @@ describe("desktopTabLifetime", () => {
     await second.ready;
     expect(createTab).toHaveBeenLastCalledWith("tab_defaults_cleanup", DEFAULT_TAB_STATE);
     second.release();
+  });
+  it("takes the poster inside the begun close while the guest paints, and keeps it only when the tab sleeps", async () => {
+    createTab.mockResolvedValue(undefined);
+    const order: string[] = [];
+    const poster = { dataUrl: "data:image/jpeg;base64,AAAA", width: 640, height: 400 };
+    capturePoster.mockImplementationOnce(async () => { order.push("capture"); return poster; });
+    const lease = acquireDesktopTab("tab_poster");
+    await lease.ready;
+    const paint = vi.fn(async () => { order.push("paint"); return () => order.push("stop"); });
+    expect(await lease.hibernate(42, undefined, undefined, undefined, undefined, { paint })).toBe(true);
+    expect(order).toEqual(["paint", "capture", "stop"]);
+    expect(begin).toHaveBeenCalledBefore(capturePoster);
+    expect(capturePoster).toHaveBeenCalledBefore(finish);
+    expect(capturePoster).toHaveBeenCalledWith("tab_poster", "reservation", 1);
+    expect(readBrowserTabPoster("tab_poster")).toBe(poster);
+    // (e) Focusing the tab wakes it: the desktop tab is created again; the poster waits for the woken guest's paint.
+    lease.requestWarmth();
+    expect(lease.isHibernated()).toBe(false);
+    await vi.waitFor(() => expect(createTab.mock.calls.filter(([id]) => id === "tab_poster")).toHaveLength(2));
+    forgetBrowserTabPoster("tab_poster");
+    lease.release();
+  });
+  it("sleeps without a poster when the desktop skips it or answers something that is not a small JPEG", async () => {
+    createTab.mockResolvedValue(undefined);
+    for (const answer of [null, { dataUrl: "data:image/png;base64,AAAA", width: 1, height: 1 }, { dataUrl: "javascript:alert(1)", width: 1, height: 1 }, { dataUrl: "data:image/jpeg;base64,AAAA", width: 0, height: 1 }]) {
+      capturePoster.mockResolvedValueOnce(answer as never);
+      const lease = acquireDesktopTab("tab_poster_skipped");
+      await lease.ready;
+      expect(await lease.hibernate(42, undefined, undefined, undefined, undefined, { paint: async () => () => undefined })).toBe(true);
+      expect(readBrowserTabPoster("tab_poster_skipped")).toBeNull();
+      lease.requestWarmth();
+      await lease.ready;
+      lease.release();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    capturePoster.mockRejectedValueOnce(new Error("ipc gone"));
+    const lease = acquireDesktopTab("tab_poster_failed");
+    await lease.ready;
+    expect(await lease.hibernate(42, undefined, undefined, undefined, undefined, { paint: async () => () => undefined })).toBe(true);
+    expect(readBrowserTabPoster("tab_poster_failed")).toBeNull();
+    lease.release();
+  });
+  it("drops the poster when protection returns during its capture and never finishes the close", async () => {
+    createTab.mockResolvedValue(undefined);
+    let eligible = true;
+    capturePoster.mockImplementationOnce(async () => { eligible = false; return { dataUrl: "data:image/jpeg;base64,AAAA", width: 2, height: 2 }; });
+    const lease = acquireDesktopTab("tab_poster_protected");
+    await lease.ready;
+    expect(await lease.hibernate(42, () => eligible, undefined, undefined, undefined, { paint: async () => () => undefined })).toBe(false);
+    expect(finish).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalled();
+    expect(readBrowserTabPoster("tab_poster_protected")).toBeNull();
+    lease.release();
   });
   it("rechecks protection after cleanup and cancels without finishing", async () => {
     createTab.mockResolvedValue(undefined);
@@ -152,7 +207,7 @@ describe("desktopTabLifetime", () => {
     closeTab.mockClear();
     createTab.mockClear();
     stopBrowserRecording.mockClear();
-    reserve.mockClear(); begin.mockClear(); finish.mockClear(); requestCancel.mockClear(); cancel.mockClear();
+    reserve.mockClear(); begin.mockClear(); finish.mockClear(); requestCancel.mockClear(); cancel.mockClear(); capturePoster.mockClear();
     vi.stubGlobal("window", globalThis);
   });
 

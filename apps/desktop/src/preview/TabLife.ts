@@ -605,6 +605,12 @@ export const createTabLife = (deps: {
     });
   const cancelIdleTabClose = (tabId: string, id: string, version: number): Promise<void> =>
     withTabLifecycleLock(tabId, async () => { if (matchingReservation(tabId, id, version)) clearReservation(tabId); });
+  /** The guest of an idle close that began and is not cancelled or expired (the hibernation poster may capture it). */
+  const activeIdleCloseGuest = (tabId: string, id: string, version: number): number | null => {
+    const r = matchingReservation(tabId, id, version);
+    if (!r || !r.active || r.cancelPending || port.now() >= r.expires || store.get().get(tabId)?.webContentsId !== r.guest) return null;
+    return r.guest;
+  };
   const finishIdleTabClose = (tabId: string, id: string, version: number): Promise<boolean> =>
     withTabLifecycleLock(tabId, async () => {
       const r = matchingReservation(tabId, id, version);
@@ -970,7 +976,7 @@ export const createTabLife = (deps: {
   return {
     createTab, closeTab,
     disposeReservations: () => { disposing = true; for (const tabId of [...idleReservations.keys()]) clearReservation(tabId); for (const id of [...paintWatches.keys()]) disposePaintWatch(id); },
-    reserveIdleTabClose, beginIdleTabCleanup, requestIdleTabCloseCancel, finishIdleTabClose, cancelIdleTabClose,
+    reserveIdleTabClose, beginIdleTabCleanup, requestIdleTabCloseCancel, finishIdleTabClose, cancelIdleTabClose, activeIdleCloseGuest,
     registerWebview, prepareWebview, navigate, requireWebContents,
     isClosing: (tabId: string): boolean => closingTabIds.has(tabId),
     goBack: (tabId: string, deadlineAt?: number) => withWebContents("goBack", tabId, (wc) => navigateHistoryAndWait(wc, "back", deadlineAt, deadlineClock), deadlineAt),

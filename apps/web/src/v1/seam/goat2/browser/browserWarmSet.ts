@@ -1,6 +1,11 @@
-/** Warm guests kept in total: always-kept tabs (protected, agent, unknown, new) take slots first, idle tabs fill the rest. */
-export const DEFAULT_BROWSER_WARM_SOFT_CAP = 6;
-export const DEFAULT_BROWSER_IDLE_TTL_MS = 240_000;
+/**
+ * Warm guests kept in total: always-kept tabs (protected, agent, unknown, new) take slots first, idle tabs fill the rest.
+ * Each warm guest holds a renderer process and its GPU surfaces; a hibernated tab keeps its URL, scroll, zoom, mute,
+ * color scheme and a redacted poster (browserTabPosters.ts), so three warm idle tabs cost little continuity.
+ */
+export const DEFAULT_BROWSER_WARM_SOFT_CAP = 3;
+/** A known-idle, unprotected background tab hibernates this long after its last activity. */
+export const DEFAULT_BROWSER_IDLE_TTL_MS = 90_000;
 export const BROWSER_REQUEST_GRACE_MS = 60_000;
 
 export interface BrowserWarmCandidate {

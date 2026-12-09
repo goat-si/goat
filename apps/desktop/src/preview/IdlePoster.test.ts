@@ -1,0 +1,124 @@
+// GOAT 2 P4-E: the hibernation poster of a tab inside its begun idle close. Taken with the screenshot redaction
+// pipeline, quietly (never published as `capturing`, which would make the renderer protect the tab it is putting to
+// sleep), and skipped (null) for any page where the shared secret ruleset hid something: fail closed.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { createPreviewManager } from "./Manager.ts";
+import type { PreviewPort } from "./previewPort.ts";
+import { IDLE_POSTER_MAX_WIDTH } from "./Screencast.ts";
+import { makeArtifactPort, makeCaptureGuest, makeFakeCdp, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
+import { flush } from "../test-fixtures/previewTestkit.ts";
+
+const jpegImage = (width: number, height: number) => {
+  const image = {
+    isEmpty: () => false,
+    toPNG: () => Buffer.from("png"),
+    getSize: () => ({ width, height }),
+    toJPEG: (_quality: number) => Buffer.from(`jpeg-${width}x${height}`),
+    resize: ({ width: w, height: h }: { width?: number; height?: number }) => jpegImage(w ?? width, h ?? height),
+  };
+  return image;
+};
+
+const setup = async (options: { readonly frames?: Parameters<typeof makeFakeCdp>[0]["frames"]; readonly url?: string } = {}) => {
+  const logs: string[] = [];
+  const cdp = makeFakeCdp({ frames: options.frames ?? [TOP_FRAME] });
+  const guest = makeCaptureGuest({ cdp, capturePage: async () => jpegImage(1280, 800) });
+  if (options.url !== undefined) guest.wc.getURL = () => options.url!;
+  const port: PreviewPort = {
+    fromId: (id) => (id === guest.wc.id ? (guest.wc as unknown as Electron.WebContents) : null),
+    platform: "darwin",
+    now: () => Date.UTC(2026, 11, 9, 12),
+    // discipline-allow: test-fixed-sleep the port's timer, passed through as Screencast.test.ts does (capture retries wait on it); no test sleeps
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    log: (line) => logs.push(line),
+  };
+  const manager = createPreviewManager(port, { artifacts: makeArtifactPort() });
+  const capturing: boolean[] = [];
+  manager.subscribeStateChanges((_tabId, state) => { if (state) capturing.push(state.capturing); });
+  await manager.createTab("tab_1");
+  await manager.registerWebview("tab_1", guest.wc.id);
+  await flush();
+  assert.ok(manager.controlSession(guest.wc.id), "control session attached");
+  const reserved: string[] = [];
+  const begin = async () => {
+    const id = await manager.reserveIdleTabClose("tab_1", guest.wc.id, 1);
+    assert.ok(id, "idle close reserved");
+    reserved.push(id);
+    assert.equal(await manager.beginIdleTabCleanup("tab_1", id, 1), true);
+    return id;
+  };
+  /** Ends any reservation a test left open (its 60 s expiry timer would hold the run). */
+  const done = async () => { for (const id of reserved) await manager.cancelIdleTabClose("tab_1", id, 1); };
+  return { manager, guest, logs, capturing, begin, done };
+};
+
+describe("hibernation poster", () => {
+  it("returns a small redacted JPEG for a plain page without ever publishing capturing", async () => {
+    const kit = await setup();
+    const id = await kit.begin();
+    kit.capturing.length = 0;
+    const poster = await kit.manager.captureIdleTabPoster("tab_1", id, 1);
+    assert.ok(poster, "poster taken");
+    assert.match(poster.dataUrl, /^data:image\/jpeg;base64,/);
+    assert.equal(Buffer.from(poster.dataUrl.split(",")[1]!, "base64").toString(), `jpeg-${IDLE_POSTER_MAX_WIDTH}x400`);
+    assert.deepEqual({ width: poster.width, height: poster.height }, { width: IDLE_POSTER_MAX_WIDTH, height: 400 });
+    assert.ok(!kit.capturing.includes(true), "the poster capture is never published as capturing");
+    // The redaction ran: masks installed, collected, verified and undone around the pixels.
+    assert.ok(kit.guest.cdp.helperCalls.some((call) => call.method === "verify"));
+    assert.equal(kit.guest.cdp.helperCalls.at(-1)?.method, "cleanup");
+    assert.equal(await kit.manager.finishIdleTabClose("tab_1", id, 1), true);
+  });
+
+  it("skips the poster of a page with a password field (fail closed, no masked poster)", async () => {
+    const kit = await setup({ frames: [{ ...TOP_FRAME, fields: [{ type: "password", value: "" }, { value: "user@example.com" }] }] });
+    const id = await kit.begin();
+    assert.equal(await kit.manager.captureIdleTabPoster("tab_1", id, 1), null);
+    assert.ok(kit.logs.some((line) => line.includes("Preview idle poster skipped") && line.includes("sensitive")));
+    // The hibernation itself still goes on.
+    assert.equal(await kit.manager.finishIdleTabClose("tab_1", id, 1), true);
+  });
+
+  it("skips a page showing a secret token in its text", async () => {
+    const kit = await setup({ frames: [{ ...TOP_FRAME, texts: ["Authorization: Bearer abcdefghijkl0123"] }] });
+    const id = await kit.begin();
+    assert.equal(await kit.manager.captureIdleTabPoster("tab_1", id, 1), null);
+    await kit.done();
+  });
+
+  it("skips a sign-in or payment host and a non-web page before any pixel is taken", async () => {
+    for (const url of ["https://accounts.google.com/signin", "https://checkout.stripe.com/pay", "file:///etc/hosts"]) {
+      const kit = await setup({ url });
+      const id = await kit.begin();
+      assert.equal(await kit.manager.captureIdleTabPoster("tab_1", id, 1), null, url);
+      assert.equal(kit.guest.wc.capturePage.mock.callCount(), 0, url);
+      assert.ok(!kit.guest.cdp.helperCalls.some((call) => call.method === "collect"), url);
+      await kit.done();
+    }
+  });
+
+  it("takes nothing outside a begun, matching idle close", async () => {
+    const kit = await setup();
+    assert.equal(await kit.manager.captureIdleTabPoster("tab_1", "1", 1), null, "no reservation");
+    const id = await kit.manager.reserveIdleTabClose("tab_1", kit.guest.wc.id, 1);
+    assert.ok(id);
+    try {
+    assert.equal(await kit.manager.captureIdleTabPoster("tab_1", id, 1), null, "reserved but not begun");
+    assert.equal(await kit.manager.beginIdleTabCleanup("tab_1", id, 1), true);
+    assert.equal(await kit.manager.captureIdleTabPoster("tab_1", id, 2), null, "other version");
+    await kit.manager.requestIdleTabCloseCancel("tab_1", id, 1);
+    assert.equal(await kit.manager.captureIdleTabPoster("tab_1", id, 1), null, "cancel requested");
+    assert.equal(kit.guest.wc.capturePage.mock.callCount(), 0);
+    } finally {
+      await kit.manager.cancelIdleTabClose("tab_1", id, 1);
+    }
+  });
+
+  it("still refuses an ordinary screenshot of a tab inside its idle close", async () => {
+    const kit = await setup();
+    await kit.begin();
+    await assert.rejects(kit.manager.captureScreenshot("tab_1"), (error: unknown) => (error as { _tag?: string })._tag === "PreviewTabNotFoundError");
+    await kit.done();
+  });
+});

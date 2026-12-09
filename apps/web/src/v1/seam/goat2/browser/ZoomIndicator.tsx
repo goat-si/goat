@@ -41,7 +41,9 @@ export function ZoomIndicator({ zoomFactor }: ZoomIndicatorProps) {
       aria-hidden={!visible}
       className={cn(
         "pointer-events-none absolute top-3 right-3 z-20 select-none rounded-full border border-border/70 bg-popover/95 px-2.5 py-1 text-xs font-medium text-foreground shadow-md/10 backdrop-blur transition-all duration-enter ease-out",
-        visible ? "opacity-100 translate-y-0" : "opacity-0 -translate-y-1",
+        // invisible once faded out (visibility flips at the end of the transition): a mounted opacity-0 backdrop-blur
+        // pill otherwise stays a composited layer in every browser tab.
+        visible ? "visible opacity-100 translate-y-0" : "invisible opacity-0 -translate-y-1",
       )}
     >
       {percent}

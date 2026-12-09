@@ -3,6 +3,7 @@ import type { DesktopPreviewColorScheme } from "@goat/contracts";
 
 import { browserDefaultTabState, resolveBrowserDefaults } from "./browserDefaults";
 import { stopBrowserRecording } from "./browserRecording";
+import { type BrowserTabPoster, isBrowserTabPoster, rememberBrowserTabPoster } from "./browserTabPosters";
 
 interface DesktopTabLease {
   references: number;
@@ -59,6 +60,15 @@ export function withDesktopTab(tabId: string, operation: () => Promise<void>): v
   void enqueueDesktopTabOperation(tabId, operation).catch(() => undefined);
 }
 
+/**
+ * The hibernation poster step (P4-E): `paint` makes the hidden guest draw behind the app without counting as
+ * activity (which would protect the tab and cancel this hibernation) and resolves once it does; the returned
+ * function stops that.
+ */
+export interface HibernationPosterStep {
+  readonly paint: () => Promise<() => void>;
+}
+
 export interface AcquiredDesktopTab {
   readonly ready: Promise<void>;
   readonly release: () => void;
@@ -71,6 +81,7 @@ export interface AcquiredDesktopTab {
     onStaleFinish?: () => void,
     canRemainHibernated?: (version: number) => boolean,
     preservedDefaults?: { zoomFactor: number; audioMuted: boolean; colorScheme: DesktopPreviewColorScheme },
+    posterStep?: HibernationPosterStep,
   ) => Promise<boolean>;
 }
 
@@ -107,7 +118,7 @@ export function acquireDesktopTab(
     },
     isHibernated: () => current.hibernated,
     hasReservation: () => current.reservation !== null,
-    hibernate: async (guest, stillEligible = () => true, onStaleFinish = () => undefined, canRemainHibernated = (version) => current.version === version && stillEligible(), preservedDefaults) => {
+    hibernate: async (guest, stillEligible = () => true, onStaleFinish = () => undefined, canRemainHibernated = (version) => current.version === version && stillEligible(), preservedDefaults, posterStep) => {
       const version = ++current.version;
       let result = false;
       let committed = false;
@@ -122,6 +133,20 @@ export function acquireDesktopTab(
           if (current.version !== version || !(await bridge.beginIdleTabCleanup(tabId, id, version))) return;
           await stopBrowserRecording(tabId);
           if (current.version !== version || !stillEligible()) return;
+          // The poster is taken inside the begun close, so no other capture or agent step can reach the tab meanwhile.
+          // It is optional continuity: a skipped (sensitive page) or failed poster leaves the tab to sleep without one.
+          let poster: BrowserTabPoster | null = null;
+          const capturePoster = bridge.captureIdleTabPoster;
+          if (posterStep && capturePoster) {
+            const stopPainting = await posterStep.paint();
+            try {
+              const answer = await capturePoster(tabId, id, version).catch(() => null);
+              poster = isBrowserTabPoster(answer) ? answer : null;
+            } finally {
+              stopPainting();
+            }
+            if (current.version !== version || !stillEligible()) return;
+          }
           result = await bridge.finishIdleTabClose(tabId, id, version);
           committed = result;
           if (result && !canRemainHibernated(version)) {
@@ -132,7 +157,10 @@ export function acquireDesktopTab(
             result = false;
             return;
           }
-          if (result) current.hibernated = true;
+          if (result) {
+            current.hibernated = true;
+            if (poster) rememberBrowserTabPoster(tabId, poster);
+          }
         } finally {
           if (!committed) {
             hibernatedDefaults.delete(tabId);

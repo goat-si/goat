@@ -280,6 +280,7 @@ const handlers = (
       [Channels.PREVIEW_REQUEST_CANCEL_IDLE_CHANNEL, "requestCancel"],
       [Channels.PREVIEW_FINISH_IDLE_CHANNEL, "finish"],
       [Channels.PREVIEW_CANCEL_IDLE_CHANNEL, "cancel"],
+      [Channels.PREVIEW_CAPTURE_IDLE_POSTER_CHANNEL, "poster"],
     ] as const).map(([channel, action]) => [channel, (payload: unknown) => {
       const input = record(channel, payload);
       const tabId = tabIdOf(channel, input);
@@ -295,6 +296,7 @@ const handlers = (
       if (action === "begin") return manager.beginIdleTabCleanup(tabId, id, version);
       if (action === "requestCancel") return manager.requestIdleTabCloseCancel(tabId, id, version);
       if (action === "finish") return manager.finishIdleTabClose(tabId, id, version);
+      if (action === "poster") return manager.captureIdleTabPoster(tabId, id, version);
       return manager.cancelIdleTabClose(tabId, id, version);
     }] as const),
     [
