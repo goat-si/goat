@@ -10,7 +10,7 @@
 // Width budget (owner report 2026-12-09): the open thread's title gets the room first. With a parent crumb each
 // ancestor (project, parent) is capped at a quarter of the row (and a fixed rem cap on wide rows), so a long parent title
 // (a first-message fallback can run past 100 characters) ellipsizes with its full text in the tooltip, and the title
-// keeps at least half the row instead of shrinking to its 40px floor.
+// keeps the larger share of the row instead of shrinking to its 40px floor.
 import { FolderIcon } from "../../components/solar";
 import { MiddleTruncate } from "../../components/ui/middle-truncate";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem, WorkspaceBreadcrumbSeparator, WorkspaceBreadcrumbText } from "../../components/WorkspaceBreadcrumb";

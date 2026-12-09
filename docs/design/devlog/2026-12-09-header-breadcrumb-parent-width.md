@@ -22,7 +22,7 @@ when the parent title is 100+ characters (a first-message fallback), at 1280x800
 
 ## Decisions
 - With a parent crumb, each ancestor crumb is capped: project at `min(12rem, 25%)`, parent at `min(16rem, 25%)` of the
-  breadcrumb row; the current title keeps `flex-1` and gets the rest (at least half the row). Without a parent the
+  breadcrumb row; the current title keeps `flex-1` and gets the rest (the larger share: about 47% of the row at 900x800, the whole title at 1280x800). Without a parent the
   project keeps its `max-w-1/2` cap. The parent keeps the GOAT Tooltip (`HintTooltip`) with the full title; no native
   `title` attribute.
 - The header shows one ancestor (the immediate parent or launcher); deeper ancestry is not rendered in this component.
@@ -40,6 +40,9 @@ when the parent title is 100+ characters (a first-message fallback), at 1280x800
 - `pnpm --filter @goat2/web typecheck`: exit 0. `pnpm check:ratchets`: exit 0. `scripts/v1-lift.py --check`:
   0 problems. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
 - Before/after screenshots (light and dark, 1280x800 and 900x800) uploaded to the PR.
+- C-Gate round 1 (Grok 4.7 xhigh) on 85af19639e: READY, no P0/P1. One P3 (the "at least half the row" wording; the
+  title gets 46.7% at 900x800) fixed forward in the comment and this entry. Reviewer note: v1 ChatHeader.tsx:169-188 at
+  916b5ccc1b2 collapses the parent to "..." only on overflow; this slice caps the parent always and keeps its text.
 - NOT RUN: full `apps/web` unit and browser suites; packaged app check on a live host.
 
 ## Open Gaps
