@@ -249,6 +249,7 @@ export interface AutomationPort extends AutomationInspectPort {
   openAgentTab(input: {
     readonly requestId: string;
     readonly url: string;
+    readonly profile?: import("./AutomationLeapfrogActions.ts").AgentTabProfile;
     /** On deadlineClock (P3-S): past it nothing is opened (refused expired); carried to the renderer. */
     readonly deadlineAt?: number;
   }): Promise<AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>>;

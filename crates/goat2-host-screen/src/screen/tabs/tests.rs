@@ -357,7 +357,7 @@ async fn golden_single_cell_e2e_open_observe_type_press_wait_screenshot() {
     assert_eq!(result.possibly_landed_call_ids, vec![1, 3, 4]);
 }
 
-/// Review P1-4 + W2-C: `waitFor({download: true})` remains refused before anything leaves the
+/// Review P1-4 + W2-C (updated by Browser 4.1): `verify({download: true})` is a short download check on the
 /// host, while newly wired options (`waitFor({value})`, `click({checked})`,
 /// `screen.tab({mentionId})`) forward cleanly to the desktop.
 #[tokio::test]
@@ -388,7 +388,7 @@ async fn unsupported_prelude_options_are_refused_before_sending() {
                 code: "const t = await screen.openTab({url:'http://localhost:3000'}); \
                     const out = []; \
                     for (const step of [ \
-                        () => t.waitFor({download: true}), \
+                        () => t.verify({download: true}), \
                         () => t.waitFor({value: 'abc'}), \
                         () => t.click('#box', {checked: true}), \
                         () => screen.tab({mentionId: 'm-1'}) \
@@ -408,18 +408,17 @@ async fn unsupported_prelude_options_are_refused_before_sending() {
         .unwrap();
     assert_eq!(
         result.frame["value"],
-        json!([
-            ["unsupported", true],
-            ["ok", false],
-            ["ok", false],
-            ["ok", false]
-        ]),
+        json!([["ok", false], ["ok", false], ["ok", false], ["ok", false]]),
         "{}",
         result.frame
     );
     // Open + waitFor({value}) + click({checked}) + select_tab({mentionId}) reached desktop;
-    // waitFor({download: true}) was refused pre-send.
-    assert_eq!(desktop.requests().len(), 4);
+    // verify({download: true}) reached the desktop as a zero-timeout wait_for_download.
+    assert_eq!(desktop.requests().len(), 5);
+    assert!(matches!(
+        desktop.requests()[1].2,
+        ScreenTabRequest::WaitForDownload { .. }
+    ));
     assert_eq!(result.possibly_landed_call_ids, vec![1, 4]);
 }
 
@@ -6242,3 +6241,6 @@ async fn tab_emulate_is_reset_when_the_cell_is_stopped() {
         vec![json!({"offline": true}), json!({"reset": true})]
     );
 }
+
+#[path = "leapfrog_tests.rs"]
+mod leapfrog;

@@ -310,8 +310,8 @@ pub(super) fn parse_condition(args: &Value) -> Result<ScreenTabCondition, Condit
         .unwrap_or(args);
     if src.get("download").is_some() {
         return Err(ConditionParseError::Unsupported(
-            "Waiting on downloads is not supported on tabs yet; nothing was sent.",
-            "Wait on text, url, load, value, or target instead.",
+            "verify cannot check downloads; nothing was sent.",
+            "Wait for one with tab.waitFor({ download: true }) instead.",
         ));
     }
     let text = match src.get("text") {
