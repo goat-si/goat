@@ -6,6 +6,8 @@ import type { PullRequestSearchScope } from "../../../../composer/pullRequestSea
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { webT, type WebLocale } from "../../../../i18n/index.ts";
 import { useForgePort } from "../forge/forgePort.ts";
+import { raise } from "../../../../lib/raise.ts";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import type { ComposerTrigger } from "./composerTriggerEngine.ts";
 import { normalizeTriggerQuery, scoreWeightedFields } from "./composerTriggerSearch.ts";
 
@@ -367,28 +369,34 @@ export function useComposerPullRequestSource({
   const listPullRequests = forgePort.listPullRequests;
   const searchIssues = forgePort.searchIssues;
   const getIssue = forgePort.getIssue;
-  if (listPullRequests && (portCache.current?.source !== forgePort || portCache.current?.version !== forgeVersion)) {
-    portCache.current = {
-      source: forgePort,
-      version: forgeVersion,
-      value: {
-        listPullRequests: (input) => listPullRequests(input),
-        getPullRequest: (input) => forgePort.getPullRequest({ ...input, refresh: true }),
-        ...(forgePort.supportsIssueSearch?.() && searchIssues ? { searchIssues: ({ signal: _signal, ...input }) => searchIssues(input) } : {}),
-        ...(forgePort.supportsIssueGet?.() && getIssue ? { getIssue: ({ signal: _signal, ...input }) => getIssue(input) } : {}),
-      },
-    };
-  }
-  const defaultPrPort = prClient && forgeEnabled && listPullRequests ? portCache.current?.value ?? null : null;
+  // Render-time caches and epochs below live in refs on purpose; useRenderPhase keeps each read and write per render.
+  const cachedPrPort = useRenderPhase(() => {
+    if (listPullRequests && (portCache.current?.source !== forgePort || portCache.current?.version !== forgeVersion)) {
+      portCache.current = {
+        source: forgePort,
+        version: forgeVersion,
+        value: {
+          listPullRequests: (input) => listPullRequests(input),
+          getPullRequest: (input) => forgePort.getPullRequest({ ...input, refresh: true }),
+          ...(forgePort.supportsIssueSearch?.() && searchIssues ? { searchIssues: ({ signal: _signal, ...input }) => searchIssues(input) } : {}),
+          ...(forgePort.supportsIssueGet?.() && getIssue ? { getIssue: ({ signal: _signal, ...input }) => getIssue(input) } : {}),
+        },
+      };
+    }
+    return portCache.current?.value ?? null;
+  });
+  const defaultPrPort = prClient && forgeEnabled && listPullRequests ? cachedPrPort : null;
   const activePrPort = pullRequestPort ?? defaultPrPort;
   const prQuery = trigger?.kind === "pull-request" ? trigger.query.trim() : null;
   const [prResult, setPrResult] = useState<PrSearchState>(INITIAL_PR_STATE);
   const prKey = JSON.stringify([scopeKey, prQuery]);
   const queryEpochRef = useRef<{ key: string; epoch: number }>({ key: prKey, epoch: 0 });
-  if (queryEpochRef.current.key !== prKey) {
-    queryEpochRef.current = { key: prKey, epoch: queryEpochRef.current.epoch + 1 };
-  }
-  const queryEpoch = queryEpochRef.current.epoch;
+  const queryEpoch = useRenderPhase(() => {
+    if (queryEpochRef.current.key !== prKey) {
+      queryEpochRef.current = { key: prKey, epoch: queryEpochRef.current.epoch + 1 };
+    }
+    return queryEpochRef.current.epoch;
+  });
   const [retryRequest, setRetryRequest] = useState<{ readonly nonce: number; readonly epoch: number }>({
     nonce: 0,
     epoch: -1,
@@ -401,8 +409,12 @@ export function useComposerPullRequestSource({
   // exact same query never flashes stale error/empty/searching state for 1 frame before useEffect runs.
   const activeLocal = prQuery !== null && scopeKey !== null && activePrPort !== null;
   const wasActiveLocalRef = useRef(false);
-  const justReopened = activeLocal && !wasActiveLocalRef.current;
-  wasActiveLocalRef.current = activeLocal;
+  const justReopened = useRenderPhase(() => {
+    const reopened = activeLocal && !wasActiveLocalRef.current;
+    wasActiveLocalRef.current = activeLocal;
+    return reopened;
+  });
+  const retry = useRenderPhase(() => retryRef.current);
 
   // ratchet-allow react-effect-hooks -- debounces host PR searches, runs 1 silent network retry, delays loading indicator past 300ms, and cancels stale responses
   useEffect(() => {
@@ -483,7 +495,7 @@ export function useComposerPullRequestSource({
               : (item.state as "open" | "merged" | "closed"),
         }));
         if (exactLookupError !== null && buildPullRequestItems(suggestions, prQuery).length === 0) {
-          throw exactLookupError.error;
+          raise(exactLookupError.error);
         }
         clearTimeout(loadingTimer);
         setPrResult({
@@ -580,7 +592,7 @@ export function useComposerPullRequestSource({
       quietPending:
         matchedState.inFlight && !matchedState.showSearching && !matchedState.retrying && error === undefined && !remoteUnavailable,
       error,
-      retry: retryRef.current,
+      retry,
     },
     effectivePullRequests,
   };

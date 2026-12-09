@@ -3,6 +3,7 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { useComposerHandleContext } from "../../composerHandleContext";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 
 export function replyHolderIsHeld(
   threadId: ThreadId,
@@ -14,5 +15,7 @@ export function replyHolderIsHeld(
 
 export function useReplyToResponseAvailable(environmentId: EnvironmentId | null): boolean {
   const composerRef = useComposerHandleContext();
-  return environmentId !== null && Boolean(composerRef?.current);
+  // Another component's ref: whether its composer is mounted is read on every render.
+  const composerMounted = useRenderPhase(() => Boolean(composerRef?.current));
+  return environmentId !== null && composerMounted;
 }

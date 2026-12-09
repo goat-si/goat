@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { IssueDetail } from "@goat2/contracts-rs";
 import { buildIssueItems, type ComposerIssueSuggestion } from "./composerIssueItems.ts";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { pullRequestSearchTarget, PR_SEARCH_DEBOUNCE_MS, isPullRequestNotFoundError, classifyPullRequestSearchError, type ComposerPullRequestPort, type PullRequestSearchScope } from "./useComposerPullRequestSource.ts";
 
 function isEligibleQuery(query: string): boolean { return query.length <= 256 && !/\p{Cc}/u.test(query) && (Array.from(query.trim()).length >= 2 || /^[1-9]\d*$/u.test(query)); }
@@ -19,11 +20,18 @@ export function useComposerIssueSource(port: ComposerPullRequestPort | null | un
   const machineName = target?.machine?.name ?? "";
   const scopeKey = JSON.stringify([cwd, nodeId, threadId]);
   const cache = useRef<{ scope: string; port: typeof port; values: Map<string, ReturnType<typeof buildIssueItems>>; pending: Map<string, Pending>; batches: Map<string, SearchBatch>; exact: Map<string, Promise<IssueDetail | null>> }>({ scope: scopeKey, port, values: new Map(), pending: new Map(), batches: new Map(), exact: new Map() });
-  if (cache.current.scope !== scopeKey || cache.current.port !== port || query === null) cache.current = { scope: scopeKey, port, values: new Map(), pending: new Map(), batches: new Map(), exact: new Map() };
+  // The result cache and the search-session epoch are reset during render on purpose (a closed picker drops late
+  // replies); useRenderPhase keeps those reads and writes per render.
+  useRenderPhase(() => {
+    if (cache.current.scope !== scopeKey || cache.current.port !== port || query === null) cache.current = { scope: scopeKey, port, values: new Map(), pending: new Map(), batches: new Map(), exact: new Map() };
+  });
   const rawKey = JSON.stringify([cwd, nodeId, query, threadId]);
   const session = useRef({ key: rawKey, epoch: 0 });
-  if (session.current.key !== rawKey) session.current = { key: rawKey, epoch: session.current.epoch + 1 };
-  const key = JSON.stringify([rawKey, session.current.epoch]);
+  const sessionEpoch = useRenderPhase(() => {
+    if (session.current.key !== rawKey) session.current = { key: rawKey, epoch: session.current.epoch + 1 };
+    return session.current.epoch;
+  });
+  const key = JSON.stringify([rawKey, sessionEpoch]);
   const [result, setResult] = useState<{ key: string; items: ReturnType<typeof buildIssueItems>; error: boolean; unsupported: boolean }>({ key: "", items: [], error: false, unsupported: false });
   // ratchet-allow react-effect-hooks -- debounce issue searches and discard replies from closed or changed picker sessions.
   useEffect(() => {

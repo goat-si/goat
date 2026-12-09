@@ -11,6 +11,7 @@ import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import type { PreviewSessionSnapshot } from "@goat/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
@@ -735,7 +736,10 @@ function PresentRightPanel(
   };
   const closes = terminalSurfaceCloses(ref, terminals);
   const closesRef = useRef(closes);
-  closesRef.current = closes;
+  // The registered closer calls the latest closes, written during render as before this component compiled.
+  useRenderPhase(() => {
+    closesRef.current = closes;
+  });
   useEffect(
     () => registerThreadSurfaceCloser(ref, (surface) => closesRef.current.closeSurface(surface)),
     [ref],

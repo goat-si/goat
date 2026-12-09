@@ -4,6 +4,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // Adapted from GOAT v1 apps/web/src/components/ComposerPromptEditorTiptap.tsx (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 // Replaces the plain <textarea> in ThreadMode while staying cleanly extensible for W5-S2 inline mention/skill/slash chips.
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import type { AnyExtension } from "@tiptap/core";
 import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
@@ -182,6 +183,17 @@ function buildExtensions(
   ];
 }
 
+// React Compiler cannot compile a component holding try/finally: the editor's update handlers skip their work while
+// this flag is set, and it clears even when applying the external content throws.
+function whileSyncingExternal(flag: { current: boolean }, apply: () => void): void {
+  flag.current = true;
+  try {
+    apply();
+  } finally {
+    flag.current = false;
+  }
+}
+
 export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPromptEditorProps>(
   function ComposerPromptEditor(props, ref) {
     const t = useWebT();
@@ -260,40 +272,50 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onTriggerEvent,
       onEditorKeyDown,
     });
-    callbacksRef.current = {
-      value,
-      disabled,
-      isRunning,
-      richText,
-      hasChipExtensions,
-      sendShortcut,
-      macPlatform,
-      contextRecords,
-      draftChips,
-      onDraftChipsChange,
-      onChange,
-      onContextRecordsChange,
-      onSubmit,
-      onHistoryNavigate,
-      onStash,
-      onLargePaste,
-      onPasteFiles,
-      onPasteFolders,
-      onTriggerEvent,
-      onEditorKeyDown,
-    };
+    // Latest props for the editor's handlers, written during render as before this component compiled.
+    useRenderPhase(() => {
+      callbacksRef.current = {
+        value,
+        disabled,
+        isRunning,
+        richText,
+        hasChipExtensions,
+        sendShortcut,
+        macPlatform,
+        contextRecords,
+        draftChips,
+        onDraftChipsChange,
+        onChange,
+        onContextRecordsChange,
+        onSubmit,
+        onHistoryNavigate,
+        onStash,
+        onLargePaste,
+        onPasteFiles,
+        onPasteFolders,
+        onTriggerEvent,
+        onEditorKeyDown,
+      };
+    });
 
-    const initialContent = useMemo(
-      () =>
-        parseMarkdownToTiptapContent(value, richText, {
-          parseChips: hasChipExtensions,
-          ...pruneDraftChips(value, draftChips),
-          ...(contextRecords && contextRecords.length > 0 ? { tabRecords: contextRecords } : {}),
-        }),
-      // Only evaluated when the editor instance mounts or recreates on richText/extensions toggle.
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-      [richText, hasChipExtensions],
-    );
+    // Only evaluated when the editor instance mounts or recreates on a richText/extensions toggle: later value, chip
+    // and record changes reach the editor through its sync effects, never by rebuilding its initial content.
+    const initialContentRef = useRef<{
+      readonly richText: boolean;
+      readonly hasChipExtensions: boolean;
+      readonly content: ReturnType<typeof parseMarkdownToTiptapContent>;
+    } | null>(null);
+    const initialContent = useRenderPhase(() => {
+      const cached = initialContentRef.current;
+      if (cached !== null && cached.richText === richText && cached.hasChipExtensions === hasChipExtensions) return cached.content;
+      const content = parseMarkdownToTiptapContent(value, richText, {
+        parseChips: hasChipExtensions,
+        ...pruneDraftChips(value, draftChips),
+        ...(contextRecords && contextRecords.length > 0 ? { tabRecords: contextRecords } : {}),
+      });
+      initialContentRef.current = { richText, hasChipExtensions, content };
+      return content;
+    });
 
     const editor = useEditor(
       {
@@ -602,8 +624,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         lastContextRecordsRef.current = liveRecords;
         return;
       }
-      syncingExternalRef.current = true;
-      try {
+      whileSyncingExternal(syncingExternalRef, () => {
         const nextDoc = parseMarkdownToTiptapContent(value, richText, {
           parseChips: hasChipExtensions,
           ...pruneDraftChips(value, !identityChanged && value === currentSerialized ? extractDraftChips(editor.state.doc) : draftChips),
@@ -612,9 +633,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         editor.commands.setContent(nextDoc, { emitUpdate: false });
         lastSerializedRef.current = value;
         lastContextRecordsRef.current = extractContextRecordsFromTipTapDoc(editor.state.doc);
-      } finally {
-        syncingExternalRef.current = false;
-      }
+      });
       callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
     }, [editor, value, richText, hasChipExtensions, contextRecords, draftChips, draftIdentity]);
 
@@ -745,8 +764,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             }
             return;
           }
-          syncingExternalRef.current = true;
-          try {
+          whileSyncingExternal(syncingExternalRef, () => {
             const savedRecords =
               markdown.length > 0 ? callbacksRef.current.contextRecords : undefined;
             const nextDoc = parseMarkdownToTiptapContent(markdown, callbacksRef.current.richText, {
@@ -757,9 +775,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             editor.commands.setContent(nextDoc, { emitUpdate: false });
             lastSerializedRef.current = markdown;
             lastContextRecordsRef.current = extractContextRecordsFromTipTapDoc(editor.state.doc);
-          } finally {
-            syncingExternalRef.current = false;
-          }
+          });
           callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
           callbacksRef.current.onChange(markdown);
           callbacksRef.current.onContextRecordsChange?.(lastContextRecordsRef.current);

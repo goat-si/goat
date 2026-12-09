@@ -1,4 +1,5 @@
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from "@goat2/contracts-rs";
 import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isBrowserTabCursorTargetId } from "../../../../host/agentCursor.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
@@ -574,8 +575,10 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   // stop state and whether desktop control is live, so it re-renders when one of those changes, not on every host
   // change (card changes, streamed text). The preview stack observes active local cards and their views.
   const projection = useRef<ReturnType<typeof createActiveProjection> | null>(null);
-  if (!projection.current) projection.current = createActiveProjection();
-  const project = projection.current;
+  const project = useRenderPhase(() => {
+    if (!projection.current) projection.current = createActiveProjection();
+    return projection.current;
+  });
   const readActive = () => project(read());
   const active = useSyncExternalStore(subscribe, trackPreviewExpiry ? readActive : readNoActive);
   const [cursors, setCursors] = useState<readonly Cursor[]>([]);
@@ -586,7 +589,8 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   const activeRuns = useSyncExternalStore(subscribe, () => readActive().runs);
   const stopped = useSyncExternalStore(subscribe, () => read().computerUseState?.emergencyStopped === true);
   const desktopControl = useSyncExternalStore(subscribe, () => hasActiveDesktopControl(readActive().state, cursors));
-  const now = Date.now();
+  // Preview expiry reads the clock on every render, as before this hook compiled.
+  const now = useRenderPhase(() => Date.now());
   let expiry = Infinity;
   if (trackPreviewExpiry) for (const card of active.cards) {
     if (!card.activeRunId || card.archivedAt !== null || card.fenced) continue;
