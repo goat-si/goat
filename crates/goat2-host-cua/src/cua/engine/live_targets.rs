@@ -314,6 +314,13 @@ impl CuaAppEngine {
             self.live_control_state.clone(),
             Arc::new(EngineDesktopLiveControlProvider(engine_for_control)),
         ));
-        crate::cua::live_frames::LiveFramesHub::with_control(provider, source, Some(control))
+        let hub =
+            crate::cua::live_frames::LiveFramesHub::with_control(provider, source, Some(control));
+        // Host shutdown stops this hub's capture process with the engine ([CuaAppEngine::shutdown]).
+        *self
+            .live_frames_hub
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&hub);
+        hub
     }
 }

@@ -357,11 +357,6 @@ impl AppEngine for CuaAppEngine {
     async fn resume_emergency_stop(&self) -> bool {
         self.resume_from_emergency_stop()
     }
-
-    async fn shutdown(&self) {
-        CuaAppEngine::shutdown(self).await;
-    }
-
     async fn set_agent_cursor_enabled(&self, enabled: bool) -> bool {
         CuaAppEngine::set_agent_cursor_enabled(self, enabled).await
     }

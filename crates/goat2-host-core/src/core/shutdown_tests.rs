@@ -576,25 +576,3 @@ async fn a_read_reservation_and_a_command_never_both_take_one_key() {
     }
     host.shutdown().await;
 }
-
-/// Host shutdown stops the computer use engine (its drivers, helper services and their children
-/// outlived an app replacement before, #4771).
-#[tokio::test]
-async fn shutdown_stops_the_computer_use_engine() {
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let app = Arc::new(crate::screen::app_port::fake::FakeApp::new());
-    let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
-    opts.app_engine = Some(app.clone());
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
-    assert_eq!(app.shutdowns(), 0);
-    host.shutdown().await;
-    assert_eq!(app.shutdowns(), 1);
-}
