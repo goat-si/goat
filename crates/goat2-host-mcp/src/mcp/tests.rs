@@ -74,6 +74,18 @@ impl Fake {
 
 #[async_trait]
 impl McpHost for Fake {
+    async fn surface_remote(
+        &self,
+        _: &api::Caller,
+        path: &str,
+        args: &Value,
+    ) -> Option<SurfaceResult> {
+        let named = args.get("host").or_else(|| args.get("machine"));
+        (named.and_then(Value::as_str) == Some("m-remote")).then(|| {
+            self.routes.lock().unwrap().push("surface_remote");
+            SurfaceResult::ok(json!({"routed": path, "host": "m-remote"}))
+        })
+    }
     async fn brain_fence(&self, caller: &api::Caller, path: &str) -> Result<(), SurfaceResult> {
         self.brain_asks.lock().unwrap().push(path.to_owned());
         let lost = caller.kind == ThreadKind::Bot
@@ -1596,6 +1608,35 @@ fn repository_and_forge_lists_and_patches_are_untrusted() {
     }
     assert!(!super::is_untrusted_output_path("thread.status"));
 }
+// Remote host MCP parity Slice 2: a remote surface path whose host names another machine goes to
+// McpHost::surface_remote after decoding and the call's gates, directly or through goat_call, and
+// never reaches the local handler.
+#[tokio::test]
+async fn a_remote_surface_path_with_host_runs_on_that_machine() {
+    let (url, host) = serve().await;
+    let args = json!({"threadId":"child", "fromTurnCount":0, "toTurnCount":1, "host":"m-remote"});
+    let direct = call(&url, "good", "goat_thread_turn_diff", args).await;
+    assert_eq!(direct["value"]["routed"], "thread.turn_diff", "{direct}");
+    let indirect = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path":"workspace.read", "args":{"threadId":"child", "path":"a", "host":"m-remote"}}),
+    )
+    .await;
+    assert_eq!(indirect["value"]["routed"], "workspace.read", "{indirect}");
+    let routes = host.routes.lock().unwrap().clone();
+    assert_eq!(
+        routes.iter().filter(|r| **r == "surface_remote").count(),
+        2,
+        "{routes:?}"
+    );
+    assert!(
+        !routes.contains(&"thread.turn_diff") && !routes.contains(&"workspace.read"),
+        "{routes:?}"
+    );
+}
+
 #[tokio::test]
 async fn thread_turn_diff_direct_and_call_use_driver_budget() {
     let (url, _) = serve().await;
@@ -3888,7 +3929,6 @@ async fn workspace_bad_args_never_reach_host() {
         json!({"path":"../a"}),
         json!({"path":".git/config"}),
         json!({"path":"a", "unknown":true}),
-        json!({"path":"a", "host":"remote"}),
     ] {
         let before = host.routes.lock().unwrap().len();
         let result = call(
@@ -4162,7 +4202,6 @@ async fn workspace_search_bad_args_never_reach_host() {
         json!({"query":"a", "limit":101}),
         json!({"query":"a", "kind":"other"}),
         json!({"query":"a", "unknown":true}),
-        json!({"query":"a", "host":"remote"}),
     ] {
         let before = host.routes.lock().unwrap().len();
         let result = call(
