@@ -198,7 +198,9 @@ async fn eventually<T>(what: &str, mut probe: impl AsyncFnMut() -> Option<T>) ->
         if let Some(found) = probe().await {
             return found;
         }
+        // discipline-allow: test-wall-clock bounded poll on Raft convergence, no fake child; the 15 s cap only fails a stuck cluster
         assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        // discipline-allow: test-fixed-sleep poll interval between condition checks, never a read-after-sleep
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
