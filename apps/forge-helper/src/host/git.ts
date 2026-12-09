@@ -19,9 +19,13 @@ function parseRemotes(text: string) {
   for (const line of text.split(/\r?\n/)) {
     const match = /^(\S+)\t(.+) \((fetch|push)\)(?:\s+\[[^\]]+\])?$/.exec(line);
     if (!match) continue;
-    const entry = result.get(match[1]!) ?? {};
-    if (match[3] === "fetch") entry.url = match[2]!; else entry.pushUrl = match[2]!;
-    result.set(match[1]!, entry);
+    const name = match[1];
+    const url = match[2];
+    const direction = match[3];
+    if (name === undefined || url === undefined || (direction !== "fetch" && direction !== "push")) continue;
+    const entry = result.get(name) ?? {};
+    if (direction === "fetch") entry.url = url; else entry.pushUrl = url;
+    result.set(name, entry);
   }
   return result;
 }

@@ -28,7 +28,8 @@ export function makeHttpClient(): HttpClient.HttpClient {
         Effect.flatMap((response) => {
           if (!redirectCodes.has(response.status)) return Effect.succeed(response);
           const web = HttpClientResponse.toWeb(response);
-          const discard = Option.isSome(web) && web.value.body ? Effect.promise(() => web.value.body!.cancel().catch(() => {})) : Effect.void;
+          const body = Option.isSome(web) ? web.value.body : undefined;
+          const discard = body ? Effect.promise(() => body.cancel().catch(() => {})) : Effect.void;
           const location = response.headers.location;
           let next: URL;
           try { next = new URL(location ?? "", current); } catch { return Effect.andThen(discard, Effect.fail(refused())); }

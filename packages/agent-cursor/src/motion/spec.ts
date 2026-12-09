@@ -86,6 +86,8 @@ export function knobShape(params: MotionParams, arcSize: number, arcFlow: number
  * The spec behind a built-in style. `magnetic`, `adaptive` and `classic` are
  * simulations rather than specs and return `null`.
  */
+export function specForStyle(style: "signature_arc", params?: Partial<MotionParams>): MotionSpec;
+export function specForStyle(style: MotionStyle, params?: Partial<MotionParams>): MotionSpec | null;
 export function specForStyle(
   style: MotionStyle,
   params: Partial<MotionParams> = {}
@@ -136,4 +138,4 @@ export function specForStyle(
 }
 
 /** `signature_arc` as a spec: a good starting point for your own. */
-export const defaultSpec = (): MotionSpec => specForStyle('signature_arc')!;
+export const defaultSpec = (): MotionSpec => specForStyle("signature_arc");

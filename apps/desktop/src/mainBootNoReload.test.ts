@@ -47,7 +47,10 @@ describe("desktop boot without blocking stalls or reloads (P4-A)", () => {
     const create = ready.indexOf("if (liveAppWindows().length === 0) createWindow();");
     assert.ok(create > 0);
     assert.ok(ready.indexOf("startHost();") > create, "the host starts after the window exists");
-    assert.match(ready, /shippedHostVersionReady,\s*\]\);/u, "host starts wait for the version; windows do not");
+    // beginDesktopHostStart in mainReady.ts owns the wait; the ready handler calls it before createWindow.
+    const hostStart = readFileSync(new URL("./mainReady.ts", import.meta.url), "utf8");
+    assert.match(hostStart, /shippedHostVersionReady,\s*\]\);/u, "host starts wait for the version; windows do not");
+    assert.ok(ready.indexOf("beginDesktopHostStart(") < create, "the version wait is armed before the first window");
   });
 
   it("answers goat2:host-info with the authenticated endpoint only", () => {

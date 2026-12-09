@@ -70,7 +70,10 @@ export function useLongLivedAssetUrl(environmentId: EnvironmentId | null, resour
         if (minted !== null) {
           cache.delete(key);
           cache.set(key, { ...minted, disconnects });
-          if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);
+          if (cache.size > MAX_CACHED) {
+            const oldest = cache.keys().next().value;
+            if (oldest !== undefined) cache.delete(oldest);
+          }
         }
         if (!cancelled) setState(minted === null ? FAILURE : { _tag: "Success", url: minted.url, expiresAt: minted.expiresAt });
       },

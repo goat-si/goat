@@ -13,7 +13,7 @@
 // - logo: v1 SidebarChrome.tsx:221-236 SidebarBrandMark (verbatim) inside v1 SidebarBrand's link classes
 //   (SidebarChrome.tsx:146-168, "collapsed" placement); it opens the GOAT bot home.
 // Listed in docs/PROVENANCE.md.
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { PanelLeftCloseIcon, PanelLeftIcon } from "../../components/solar/index.tsx";
@@ -234,28 +234,10 @@ export function useThreadSidebarWidth(input: {
   readonly collapsedInset: number;
   readonly probe: ReactNode;
 } {
-  const ref = useRef<HTMLDivElement>(null);
-  const collapsedRef = useRef<HTMLDivElement>(null);
   const [rowWidth, setRowWidth] = useState(0);
   const [collapsedRowWidth, setCollapsedRowWidth] = useState(0);
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth, () => 1440);
   const storedWidth = useSyncExternalStore(subscribeStoredSidebarWidth, readStoredSidebarWidth, () => null);
-  useLayoutEffect(() => {
-    const pairs = [
-      [ref.current, setRowWidth],
-      [collapsedRef.current, setCollapsedRowWidth],
-    ] as const;
-    const unsubscribes = pairs.flatMap(([el, set]) => {
-      if (!el) return [];
-      set(el.getBoundingClientRect().width);
-      return [
-        observeResize(el, ([entry]) => {
-          if (entry) set(entry.borderBoxSize[0]?.inlineSize ?? el.offsetWidth);
-        }),
-      ];
-    });
-    return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
-  }, []);
   const minFloor = input.minWidth ?? SIDEBAR_MIN_FLOOR_PX;
   const minWidth = Math.max(
     minFloor,
@@ -266,16 +248,29 @@ export function useThreadSidebarWidth(input: {
     resolveThreadSidebarMaximumWidth(viewportWidth - input.railWidth, minWidth),
   );
   const width = clampThreadSidebarWidth(resolveInitialThreadSidebarWidth(storedWidth), minWidth, maxWidth);
-  const setWidth = useCallback(
-    (next: number) => {
+  const setWidth = (next: number) => {
       if (!Number.isFinite(next)) return;
       writeStoredSidebarWidth(clampThreadSidebarWidth(next, minWidth, maxWidth));
-    },
-    [minWidth, maxWidth],
-  );
-  const resetWidth = useCallback(() => {
+    };
+  const resetWidth = () => {
     writeStoredSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
-  }, []);
+  };
+  const measureRow = (element: HTMLDivElement | null) => {
+    if (element === null) return;
+    setRowWidth(element.getBoundingClientRect().width);
+    const stop = observeResize(element, ([entry]) => {
+      if (entry) setRowWidth(entry.borderBoxSize[0]?.inlineSize ?? element.offsetWidth);
+    });
+    return stop;
+  };
+  const measureCollapsed = (element: HTMLDivElement | null) => {
+    if (element === null) return;
+    setCollapsedRowWidth(element.getBoundingClientRect().width);
+    const stop = observeResize(element, ([entry]) => {
+      if (entry) setCollapsedRowWidth(entry.borderBoxSize[0]?.inlineSize ?? element.offsetWidth);
+    });
+    return stop;
+  };
   const probeClass = "pointer-events-none invisible fixed top-0 left-0 flex w-max items-center pr-3";
   const probe = (
     <>
@@ -284,7 +279,7 @@ export function useThreadSidebarWidth(input: {
       data-thread-sidebar-width-probe=""
       inert
       className={probeClass}
-      ref={ref}
+      ref={measureRow}
     >
       <ThreadTitlebarControls
         probe
@@ -293,7 +288,7 @@ export function useThreadSidebarWidth(input: {
         onOpenGoat={() => {}}
       />
     </div>
-    <div aria-hidden="true" data-thread-titlebar-collapsed-probe="" inert className={probeClass} ref={collapsedRef}>
+    <div aria-hidden="true" data-thread-titlebar-collapsed-probe="" inert className={probeClass} ref={measureCollapsed}>
       <ThreadTitlebarControls probe sidebarOpen={false} onToggleSidebar={() => {}} onOpenGoat={() => {}} />
     </div>
     </>

@@ -64,7 +64,9 @@ const threadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> 
   const shells: EnvironmentThreadShell[] = [];
   for (const id of inboxShellIds(cards)) {
     // The inbox's own node id (Goat2InboxSource.localNodeId), as its feed resolves "Asked by" launchers.
-    const shell = cardShell(cards[id]!, cards, source.localNodeId);
+    const card = cards[id];
+    if (card === undefined) continue;
+    const shell = cardShell(card, cards, source.localNodeId);
     if (shell) shells.push(shell);
   }
   return shells;

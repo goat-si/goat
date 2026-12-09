@@ -30,9 +30,9 @@ export function resolveConfirmDialogCopy(message: string): ConfirmationCopy {
   const normalizedMessage = message.trim();
   const lines = normalizedMessage.split("\n");
   const questionLineIndex = lines.findIndex((line) => line.trim().endsWith("?"));
-
-  if (questionLineIndex >= 0) {
-    const title = lines[questionLineIndex]!.trim();
+  const questionLine = questionLineIndex >= 0 ? lines[questionLineIndex] : undefined;
+  if (questionLine !== undefined) {
+    const title = questionLine.trim();
     const description = lines
       .filter((_, index) => index !== questionLineIndex)
       .join("\n")
