@@ -57,6 +57,7 @@ pub fn first_run(
     }
 }
 
+/// How a preview response landed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     /// No preview, or another preview's id: nothing changed.

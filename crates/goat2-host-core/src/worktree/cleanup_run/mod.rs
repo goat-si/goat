@@ -167,8 +167,6 @@ pub(crate) static FINISHED: std::sync::LazyLock<
     std::sync::Mutex<HashMap<PathBuf, Vec<StorageCleanupRun>>>,
 > = std::sync::LazyLock::new(Default::default);
 
-/// How a preview response landed.
-
 /// The `respond_worktree_cleanup_preview` command (v1 StorageCleanup.respondPreview,
 /// storageCleanup.ts:1078-1096 @916b5ccc1b2). While the preview setting is off a response changes
 /// nothing (a preview left from when it was on can't approve or start anything). An answered
