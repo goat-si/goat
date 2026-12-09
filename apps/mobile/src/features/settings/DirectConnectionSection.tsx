@@ -12,7 +12,7 @@ import type { LanConnectionsStatus } from "@goat2/client";
 import type { EnvironmentId } from "@goat/contracts";
 import { AsyncResult } from "effect/reactivity";
 import * as Network from "expo-network";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { MAX_MANUAL_DIRECT_NAMES, penMachineDirect, type PenMachine } from "../../connection/penMachines";
 import { getMobilePenMachines } from "../../connection/penPairingPlatform";
@@ -69,20 +69,29 @@ export function DirectConnectionSection(props: {
   const pathAt = path?.at ?? 0;
   // host_status arrives on the session after the first read may have run, and the computer's mode can change while this
   // screen is open: read the session's latest status again while it is shown (no wire frames: the session keeps it).
+  // Only the latest read counts: one answering late, or after a disconnect cleared the mode, is dropped.
+  const lanReads = useRef(0);
   const refreshLan = useCallback(() => {
+    const read = ++lanReads.current;
     void readLan({ environmentId: props.environmentId, input: {} }).then(
       (result) => {
+        if (read !== lanReads.current) return;
         const value = AsyncResult.isSuccess(result) ? result.value : { known: false as const };
         setHostLan(value.known ? value.lan : undefined);
       },
-      () => setHostLan(undefined),
+      () => {
+        if (read === lanReads.current) setHostLan(undefined);
+      },
     );
   }, [props.environmentId, readLan]);
   useFocusedForegroundInterval(refreshLan, HOST_STATUS_REREAD_MS, props.connected);
   useEffect(() => {
     let live = true;
     if (props.connected) refreshLan();
-    else setHostLan(undefined);
+    else {
+      lanReads.current++;
+      setHostLan(undefined);
+    }
     void readPhoneTailnet().then((value) => {
       if (live) setPhoneTailnet(value);
     });

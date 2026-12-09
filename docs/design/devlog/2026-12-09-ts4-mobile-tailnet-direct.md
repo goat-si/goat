@@ -162,3 +162,23 @@ On `4b66dcdf05` (the mobile suite rerun on `a6b433e43c`):
 - Hermes Release simulator build: `apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh ios` (this branch Go code), then
   `node scripts/mobile-testflight.ts --simulator --build-number 990409`: BUILD SUCCEEDED; `main.jsbundle` is "Hermes
   JavaScript bytecode, version 99".
+
+## C-gate review
+
+- r1 (codex gpt-6.1-terra xhigh, on `a6b433e43c`): FAIL. P1: "Try direct connection" called the environment retry, which
+  only probes a healthy Pen lease, so a responsive relay session never redialed. Fixed in `c5014d3089`: the tap forgets
+  the node's relay win, resets its backoff (the same governor choice as the machine sockets) and ends that machine's live
+  machine sockets with close 4000, which the session maps to a transient error, so the supervisor redials with the
+  direct head start and the relays still in the race; pairing sockets and other machines are untouched; with no live
+  socket it falls back to the retry (`redialPenMachine` test, red on the missing function). P2s fixed: `ERR_PEN_OPEN`
+  counts as unreachable only for network failures (the native modules wrap every other failure the same way; red
+  first); the section reads host_status again every 5 s while shown; Android keeps Android's validated flag as a
+  boolean (`contains("validated")` also matched "unvalidated").
+- r2 (same reviewer, on `c5014d3089`): PASS, no P0/P1. It traced the 4000 close through the Go socket, the native
+  close event, `wire.ts` and `session.ts` to the supervisor's retry (backoff may still apply, so the redial is prompt but
+  not instant). Its P2 (a late host-status read could overwrite a newer one or the cleared state) is fixed forward with a
+  read generation; no test for the reordering (the container needs the app runtime).
+
+NOT RUN: Android compile and an Android device (no Android SDK on this Mac; the Kotlin was reviewed by reading in both
+C-gate rounds); a live relay-to-direct upgrade on a device; the simulator screenshots on this Mac (agent device access
+is off for this thread here; the coordinator captures them on a machine where it is on).
