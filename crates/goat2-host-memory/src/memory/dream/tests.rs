@@ -2279,6 +2279,8 @@ async fn crash_recovery_and_episodic_retention_pruning() {
             is_l1: false,
             family: None,
             allow_shrink: false,
+            archive_deps: BTreeSet::new(),
+            archived_demoted_keys: BTreeSet::new(),
         }],
     };
     fs::write(
@@ -2305,6 +2307,8 @@ async fn crash_recovery_and_episodic_retention_pruning() {
             is_l1: false,
             family: None,
             allow_shrink: false,
+            archive_deps: BTreeSet::new(),
+            archived_demoted_keys: BTreeSet::new(),
         }],
     };
     fs::write(
@@ -3846,4 +3850,88 @@ fn ephemeral_imperative_filter_preserves_recurring_durable_instructions() {
     assert!(is_ephemeral_session_imperative("테스트 돌려줘"));
     assert!(is_ephemeral_session_imperative("내 브랜치 지금 푸시해줘"));
     assert!(is_ephemeral_session_imperative("계속 루프 돌려봐"));
+}
+
+#[tokio::test]
+async fn crash_recovery_blocks_l1_shrink_when_l2_archive_conflicts() {
+    let dir = TempDir::new().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "dev", true, false).unwrap();
+    let root = dir.path().join("memory");
+
+    // Seed original L1 and L2 files.
+    let l1_orig = "# Global Memory\n\n\
+                   <!-- dream:l1 observed:2026-06-01 -->\n\
+                   - [2026-06-01] Demotable operating rule to archive into L2.\n\
+                   <!-- dream:l1 observed:2026-06-10 -->\n\
+                   - [2026-06-10] Newer operating rule kept in L1.\n";
+    let l1_shrunk = "# Global Memory\n\n\
+                     <!-- dream:l1 observed:2026-06-10 -->\n\
+                     - [2026-06-10] Newer operating rule kept in L1.\n";
+    let l2_orig = "# Inbox\n\n## Current\n- Existing inbox item.\n";
+    let demoted_bullet = build_parsed_bullet(
+        Some("<!-- dream:l1 observed:2026-06-01 -->".to_owned()),
+        vec!["- [2026-06-01] Demotable operating rule to archive into L2.".to_owned()],
+    );
+    let demoted_key = canonical_dedup_key(&demoted_bullet.clean_text);
+    let (l2_staged, _) = append_demoted_bullets_to_l2_content(l2_orig, &[demoted_bullet]);
+
+    fs::create_dir_all(root.join("concepts")).unwrap();
+    fs::write(root.join("MEMORY.md"), l1_orig).unwrap();
+    // Simulate a concurrent user edit to L2 AFTER staging (before crash recovery runs):
+    // L2's on-disk hash no longer matches `base_sha256`, so L2 recovery conflicts!
+    let l2_concurrent =
+        "# Inbox\n\n## Current\n- Existing inbox item.\n- User edited concurrently.\n";
+    fs::write(root.join("concepts/inbox.md"), l2_concurrent).unwrap();
+
+    // Stage a `Committing` manifest representing a crash right after flipping state to Committing.
+    let run_dir = root.join(".dream/run-crash-archive-conflict");
+    let files_dir = run_dir.join("files");
+    fs::create_dir_all(&files_dir).unwrap();
+    fs::write(files_dir.join("0000-l2.md"), &l2_staged).unwrap();
+    fs::write(files_dir.join("0001-l1.md"), l1_shrunk).unwrap();
+    let manifest = DreamStagingManifest {
+        run_id: "run-crash-archive-conflict".to_owned(),
+        epoch: 1,
+        state: StagingState::Committing,
+        created_at: "2026-06-15T12:00:00Z".to_owned(),
+        entries: vec![
+            StagedFileEntry {
+                path: "concepts/inbox.md".to_owned(),
+                staged_rel: "files/0000-l2.md".to_owned(),
+                base_sha256: sha256_str_hex(l2_orig),
+                new_sha256: sha256_str_hex(&l2_staged),
+                is_l1: false,
+                family: None,
+                allow_shrink: false,
+                archive_deps: BTreeSet::new(),
+                archived_demoted_keys: BTreeSet::new(),
+            },
+            StagedFileEntry {
+                path: "MEMORY.md".to_owned(),
+                staged_rel: "files/0001-l1.md".to_owned(),
+                base_sha256: sha256_str_hex(l1_orig),
+                new_sha256: sha256_str_hex(l1_shrunk),
+                is_l1: true,
+                family: None,
+                allow_shrink: true,
+                archive_deps: BTreeSet::from(["concepts/inbox.md".to_owned()]),
+                archived_demoted_keys: BTreeSet::from([demoted_key]),
+            },
+        ],
+    };
+    fs::write(
+        run_dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    // Run crash recovery: L2 conflicts due to concurrent edit -> L1 shrink MUST be blocked!
+    svc.recover_incomplete_dreams().await.unwrap();
+    let l1_after = fs::read_to_string(root.join("MEMORY.md")).unwrap();
+    assert_eq!(
+        l1_after, l1_orig,
+        "crash recovery must NEVER shrink L1 when its L2 archive target conflicted or lacks on-disk archive proof"
+    );
+    let l2_after = fs::read_to_string(root.join("concepts/inbox.md")).unwrap();
+    assert_eq!(l2_after, l2_concurrent);
 }

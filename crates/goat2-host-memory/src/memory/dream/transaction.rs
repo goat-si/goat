@@ -628,6 +628,8 @@ impl MemoryDreamEngine {
                 is_l1: plan.is_l1,
                 family: plan.family.clone(),
                 allow_shrink: plan.allow_shrink,
+                archive_deps: plan.archive_deps.clone(),
+                archived_demoted_keys: plan.archived_demoted_keys.clone(),
             });
         }
 

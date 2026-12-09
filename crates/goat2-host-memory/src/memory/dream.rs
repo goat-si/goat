@@ -562,6 +562,13 @@ struct StagedFileEntry {
     family: Option<String>,
     #[serde(default)]
     allow_shrink: bool,
+    /// L2 target paths whose commit MUST succeed before crash recovery may apply this entry.
+    #[serde(default)]
+    archive_deps: BTreeSet<String>,
+    /// Canonical keys of demoted L1 bullets whose SHA-256-verified archive must exist on disk
+    /// before crash recovery may apply an L1 shrink.
+    #[serde(default)]
+    archived_demoted_keys: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
