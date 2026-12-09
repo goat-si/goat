@@ -238,6 +238,14 @@ impl MemoryIndex {
         }
     }
 
+    /// Truncates the write-ahead log after a forget; see [truncate_wal_checked].
+    pub fn purge_wal(&self) -> Result<(), MemoryError> {
+        match &self.conn {
+            Some(conn) => truncate_wal_checked(conn, INDEX_DB_FILE),
+            None => Ok(()),
+        }
+    }
+
     /// Number of writes since open.
     pub fn total_writes(&self) -> u64 {
         self.total_writes
@@ -428,13 +436,42 @@ fn open_and_init(db_path: &Path) -> Result<Connection, MemoryError> {
     )?;
     // Plain FTS5 deletes only append delete markers and keep the old trigram segments (enough
     // to rebuild the text) until a merge; secure-delete removes the entries in place so a
-    // forgotten document leaves no terms behind. Persisted in the table config, so it is set
-    // on every open to upgrade indexes created before it.
-    conn.execute(
-        "INSERT INTO docs_fts (docs_fts, rank) VALUES ('secure-delete', 1)",
+    // forgotten document leaves no terms behind. An index written before it still holds such
+    // segments, so the first open with it rebuilds the index from its own content (the freed
+    // pages are zeroed by the secure_delete pragma) and truncates the log that copied them.
+    let secure_delete: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM docs_fts_config WHERE k = 'secure-delete' AND v = 1)",
         [],
+        |r| r.get(0),
     )?;
+    if !secure_delete {
+        conn.execute(
+            "INSERT INTO docs_fts (docs_fts, rank) VALUES ('secure-delete', 1)",
+            [],
+        )?;
+        conn.execute("INSERT INTO docs_fts (docs_fts) VALUES ('rebuild')", [])?;
+        truncate_wal_checked(&conn, INDEX_DB_FILE)?;
+    }
     Ok(conn)
+}
+
+/// Folds the write-ahead log into the main file and truncates it, or says why it could not: a
+/// reader still using the log (busy) or an I/O error. Used where old page images must not stay
+/// on disk (forget).
+pub(crate) fn truncate_wal_checked(conn: &Connection, db: &str) -> Result<(), MemoryError> {
+    let busy: i64 = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| r.get(0))
+        .map_err(|err| MemoryError::WalPurgeIncomplete {
+            db: db.to_owned(),
+            reason: err.to_string(),
+        })?;
+    if busy != 0 {
+        return Err(MemoryError::WalPurgeIncomplete {
+            db: db.to_owned(),
+            reason: "a reader still uses the log".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>, MemoryError> {

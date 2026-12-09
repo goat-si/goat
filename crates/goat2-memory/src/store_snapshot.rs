@@ -307,6 +307,9 @@ impl MemoryStore {
         )?;
         self.sync_db.run_incremental_vacuum_with_checkpoint(true)?;
         self.index.maintain(true);
+        if self.wal_purge_pending.is_some() {
+            self.purge_wals()?;
+        }
         self.mark_compacted(ts_ms)?;
 
         let journal_deleted_ops = ack_gc

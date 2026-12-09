@@ -45,6 +45,7 @@ impl MemoryStore {
     ) -> Result<Option<MemoryCompactResult>, MemoryError> {
         let fingerprint = self.compaction_fingerprint()?;
         let due = match self.last_compaction {
+            _ if self.wal_purge_pending.is_some() => true,
             None => true,
             Some(mark) => {
                 mark.fingerprint != fingerprint
@@ -57,6 +58,31 @@ impl MemoryStore {
         }
         let result = self.gc_and_compact(ts_ms)?;
         Ok(Some(result))
+    }
+
+    /// Truncates both write-ahead logs after a forget. Both are tried; on failure the purge stays
+    /// pending (see [Self::pending_wal_purge]) and the first error is returned.
+    pub(crate) fn purge_wals(&mut self) -> Result<(), MemoryError> {
+        let result = self.index.purge_wal().and(self.sync_db.purge_wal());
+        self.wal_purge_pending = match &result {
+            Ok(()) => None,
+            Err(MemoryError::WalPurgeIncomplete { db, reason }) => {
+                Some((db.clone(), reason.clone()))
+            }
+            Err(other) => Some(("memory".to_owned(), other.to_string())),
+        };
+        result
+    }
+
+    /// A forget that could not yet remove old page images from a write-ahead log (a reader held
+    /// it, or I/O failed). The forget itself is applied; maintenance retries the purge.
+    pub fn pending_wal_purge(&self) -> Option<MemoryError> {
+        self.wal_purge_pending
+            .as_ref()
+            .map(|(db, reason)| MemoryError::WalPurgeIncomplete {
+                db: db.clone(),
+                reason: reason.clone(),
+            })
     }
 
     /// Records the state left by a finished compaction so its own trims and deletes do not make

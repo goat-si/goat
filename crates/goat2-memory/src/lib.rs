@@ -158,6 +158,11 @@ pub enum MemoryError {
     #[error("invalid request: {0}")]
     InvalidRequest(String),
 
+    #[error(
+        "forgotten content may remain in the write-ahead log of {db}: {reason}; memory maintenance retries the purge"
+    )]
+    WalPurgeIncomplete { db: String, reason: String },
+
     #[error("memory search index unavailable: {0}")]
     IndexUnavailable(String),
 
@@ -355,6 +360,9 @@ pub struct MemoryStore {
     sync_db: SyncDb,
     mutation_epoch: u64,
     last_compaction: Option<compaction::CompactionMark>,
+    /// A forget could not truncate a write-ahead log yet (database, reason); maintenance retries
+    /// until it does.
+    wal_purge_pending: Option<(String, String)>,
 }
 
 impl MemoryStore {
@@ -395,6 +403,7 @@ impl MemoryStore {
             sync_db,
             mutation_epoch: 0,
             last_compaction: None,
+            wal_purge_pending: None,
         })
     }
 

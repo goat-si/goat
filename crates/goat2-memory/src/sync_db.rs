@@ -643,6 +643,11 @@ impl SyncDb {
         Ok((count as u32, bytes.max(0) as u64))
     }
 
+    /// Truncates the write-ahead log after a forget, or says why it could not.
+    pub fn purge_wal(&self) -> Result<(), MemoryError> {
+        crate::index::truncate_wal_checked(&self.conn, SYNC_DB_FILE)
+    }
+
     /// Whether any buffered inbox op is older than the inbox TTL at now_ms.
     pub fn has_expired_inbox(&self, now_ms: u64) -> Result<bool, MemoryError> {
         let cutoff = now_ms.saturating_sub(self.limits.inbox_ttl_secs.saturating_mul(1000));

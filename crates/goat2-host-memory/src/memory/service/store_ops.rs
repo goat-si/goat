@@ -334,7 +334,7 @@ impl MemoryService {
         let forgotten_memory_id = req.memory_id.clone();
         let forgotten_sentence = req.sentence.clone();
         let watcher = self.watcher_handle();
-        let (res, local_seq) = self
+        let (res, local_seq, wal_purge) = self
             .run_blocking(move |s| {
                 let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
                 let res = if restrict_bots {
@@ -350,7 +350,7 @@ impl MemoryService {
                     guard.record_batch(&res.updated_files, &res.removed_files);
                 }
                 let seq = s.version_vector()?.get(s.device_id());
-                Ok((res, seq))
+                Ok((res, seq, s.pending_wal_purge()))
             })
             .await?;
         if !res.noop || forgotten_memory_id.is_some() || forgotten_sentence.is_some() {
@@ -373,6 +373,11 @@ impl MemoryService {
         }
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        // Everything above ran; the caller still learns that old page images may sit in a
+        // write-ahead log until maintenance retries the purge.
+        if let Some(err) = wal_purge {
+            return Err(err);
+        }
         Ok(res)
     }
 
