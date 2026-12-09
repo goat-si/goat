@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use goat2_host_ports::unshipped::Unshipped;
 
 /// Remote `thread.send` routed over Pen 2.
 pub async fn thread_send_remote(
@@ -369,12 +370,7 @@ pub async fn thread_interrupt_remote(
     args: crate::api::ThreadInterruptArgs,
 ) -> SurfaceResult {
     if args.stop_cascade {
-        return SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "not_available",
-            "stopCascade is not available yet",
-            false,
-        );
+        return Unshipped::StopCascade.surface();
     }
     // An outside MCP client carries its runtime-mode ceiling to the owning machine, which checks it
     // against the thread's current mode in the thread's actor (local: interrupt_thread_with_ceiling).
