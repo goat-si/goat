@@ -136,19 +136,45 @@ desktop `node --test` + `pnpm typecheck`; web typecheck; `pnpm check:ratchets`; 
   startup and subsystem chunks); a blocklist that cannot load fails closed (untouchable).
 - Line budgets: `AutomationPorts.ts` 998, `ScreenTabOps.ts` 997, `AutomationActions.ts` 978, `AutomationPort.ts` 995.
 
+## C-Gate round 1 (Grok 4.7 xhigh): no P0, four P1, folded
+
+1. P1 route parent domains: a wildcard route could reach google.com (above accounts.google.com). The desktop passthrough
+   now uses the passkey blocklist with parent domains (`findBlockedPasskeyRule(host, true)`). Red: with `false` the test fails.
+2. P1 every release through egress: clear, drop, the overflow and untouchable branches and a spent last route used to
+   continue or disable directly. Now every paused request is a held entry with one claimant; the only way a request goes
+   on is the egress-checked release (continue, or fail with BlockedByClient); an answer that does not land returns the
+   entry for a retry and starts a fail-open clear; `Fetch.disable` runs only once every held request is answered, and a
+   clear that cannot finish retries (every 500 ms, 40 times, plus every state event and the deadline expiry). A spent
+   last route clears the tab. Red: releasing cleared requests without the egress check fails the clear-path test.
+3. P1 header rewrite: Origin and Referer joined the forbidden list, and removals follow the same rule as sets (no
+   removing Origin, Referer, Sec-* or credential headers), in the contract, the desktop check and the docs.
+4. P1 PDF: the pre-print check now reads every string of the page's DOM snapshot (text, attributes, field values,
+   closed shadow roots, same-process frames) and refuses any frame from another origin (its content prints but cannot
+   be checked); the printed text, where the PDF's streams can be read, is checked again before the bytes leave.
+5. P2 folded: incognito accepts only the exact hashed in-memory partition; aria-labelledby labels are joined like an
+   accessible name; download waits are fenced and match only downloads started after the latest action (no look-back);
+   the helper backend refuses `open_with_profile` before spawning (a profile tab never falls back to the helper). Not
+   changed: getByText/getByLabel search light DOM descendants of the chain like the existing role/CSS steps.
+
 ## Status
 
 - P: this file. A: Grok 4.7 xhigh round 1 (above), all findings folded.
 - B: built as planned plus the A-Gate changes (contract 68c62c2705, host + prelude d7dd9badb7, desktop 792a0c16f8, docs
   b962c4070f, gates 95fbd30c4e).
-- C: checks below; C-Gate (Grok 4.7 xhigh) round 1 pending.
+- C: checks below; C-Gate (Grok 4.7 xhigh) round 1: four P1 folded (above). Round 2 (final): no P0/P1; P2 folded:
+  drop() disables Fetch only after its drain answered every held request, and a route added while a clear is pending
+  finishes that clear on the same session first. P2 left on purpose: a PDF whose streams the extractor cannot read
+  (Chromium writes CID-font text) is not withheld for that alone; the pre-print DOM and frame check is the guard, and
+  readable printed text is checked again. getByText/getByLabel search light-DOM descendants like the role/CSS steps.
 - D: PR against goat2 with ui-screenshot-waived (agent and screen API only; the one web change passes a field through).
 
 ## Verification (2026-12-09, lidge, Linux)
 
 - `cargo test -p goat2-contracts`: lib screen_relay 9 passed (3 new: Browser 4.1 roundtrip, out-of-bounds and unsafe values,
   incognito mapping); `--test generated` and `--test p3s_screen_relay` pass; packages/contracts-rs blessed.
-- `cargo test -p goat2-host-screen --lib`: 349 passed (11 new: 8 cell tests in tabs/leapfrog_tests.rs, 3 annotate unit tests).
+- `cargo test -p goat2-contracts -p goat2-host-screen -p goat2-screen-cell -p goat2-host-mcp-catalog -p goat2-host-skills`:
+  1308 passed, 0 failed on 1a43509a13 (host-screen: 9 cell tests in tabs/leapfrog_tests.rs incl. the helper profile
+  refusal, 3 annotate unit tests).
 - `cargo test -p goat2-screen-cell`, `-p goat2-host-mcp-catalog -p goat2-host-skills`, `-p goat2-host-mcp screen`: pass.
   Two parity tests (`review_regressions::legacy_shaped_invalid_targets_never_read_or_send`,
   `mcp::tests::goat_screen_run_metadata_and_screen_target_api_parity`) were already red on goat2 since #4816 (their

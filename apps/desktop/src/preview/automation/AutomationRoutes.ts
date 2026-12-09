@@ -328,8 +328,9 @@ export function createAgentRouteKeeper(deps: {
     state.mustClear = true;
     state.routes = [];
     if (state.expiry) clearTimeout(state.expiry);
+    // Disabled only once every held request was answered (as in clear); a guest that is gone released them itself.
     void drain(tab, state)
-      .then(() => sendOk(state, "Fetch.disable", {}))
+      .then((drained) => (drained ? sendOk(state, "Fetch.disable", {}) : false))
       .finally(() => { for (const off of state.off.splice(0)) { try { off(); } catch { /* listener gone */ } } });
   };
 
@@ -366,8 +367,10 @@ export function createAgentRouteKeeper(deps: {
       if (session === "devtools_open") return "devtools_open";
       if (session === null || session === "unavailable") return "unavailable";
       if (session.devtoolsOpen()) return "devtools_open";
+      // A pending clear finishes first on the same session (its held requests are answered there), never dropped.
+      if (tab.routes?.mustClear && tab.routes.session === session && !(await clear(runtimeTabId))) return "unavailable";
       let state = tab.routes;
-      if (state && (state.session !== session || state.mustClear)) { drop(tab); state = undefined; }
+      if (state && state.session !== session) { drop(tab); state = undefined; }
       if (state && state.routes.length >= ROUTE_MAX_PER_TAB) return "too_many";
       if (!state) {
         const fresh: TabRoutes = { runtimeTabId, session, webContentsId: tab.webContentsId, routes: [], held: new Map(), off: [], expiry: null, mustClear: false, clearing: false, clearRetries: 0 };
