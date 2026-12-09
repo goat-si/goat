@@ -722,6 +722,7 @@ async fn an_input_admitted_before_an_opt_out_never_reaches_the_device() {
                 Some(PLAIN_WINDOWS.as_bytes().to_vec())
             }
             goat2_host_device::AndroidRead::Screencap => None,
+            goat2_host_device::AndroidRead::HardwareSerial => None,
         }));
     let mut ws = mesh.connect().await;
     let res = command(
