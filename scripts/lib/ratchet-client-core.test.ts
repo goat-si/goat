@@ -17,6 +17,8 @@ test('host-client-lines counts the web host client facade and its split folder, 
   assert.equal(isHostClientSource('apps/web/src/host/client/feeds.ts'), true);
   assert.equal(isHostClientSource('apps/web/src/host/client/nested/x.tsx'), true);
   assert.equal(isHostClientSource('apps/web/src/host/client/fleetUsageFeed.test.ts'), false);
+  assert.equal(isHostClientSource('apps/web/src/host/client/feeds.spec.ts'), false);
+  assert.equal(isHostClientSource('apps/web/src/host/client/testing/helper.ts'), false);
   assert.equal(isHostClientSource('apps/web/src/host/client.test.ts'), false);
   assert.equal(isHostClientSource('apps/web/src/host/client.test-utils.ts'), false);
   assert.equal(isHostClientSource('apps/web/src/host/clientResilience.test.ts'), false);
@@ -40,6 +42,12 @@ test('goat2-client-impure-imports flags every import outside contracts-rs and re
     '/* import { e } from "electron"; */',
     'const text = "import x from \'y\'";',
     'import { f } from "@goat2/contracts-rs/generated";',
+    'const looks = \'require("react") import("react") ;import { x } from "react"\';',
+    'const url = "//"; import g from "https://esm.sh/react";',
+    'const json = await import("react", { with: { type: "json" } });',
+    'const tpl = await import(`preact`);',
+    'import h = require("react-dom");',
+    'export type { I } from "electron";',
   ].join('\n');
   const lines = (file: string, text: string) => goat2ClientImportFindings(file, text).map((f) => [f.line, f.detail]);
   // A finding points at the line that names the module.
@@ -49,12 +57,19 @@ test('goat2-client-impure-imports flags every import outside contracts-rs and re
     [8, 'imports electron'],
     [9, 'imports @goat/contracts'],
     [10, 'imports node:fs'],
+    [16, 'imports https://esm.sh/react'],
+    [17, 'imports react'],
+    [18, 'imports preact'],
+    [19, 'imports react-dom'],
+    [20, 'imports electron'],
   ]);
   // Tests may also use vitest and node: builtins, nothing else.
   assert.deepEqual(
-    lines('packages/goat2-client/src/x.test.ts', 'import { it } from "vitest";\nimport * as fs from "node:fs";\nimport { render } from "@testing-library/react";'),
+    lines('packages/goat2-client/src/x.test.ts', 'import { it } from "vitest";\nimport * as fs from "node:fs";\nimport { render } from "@testing-library/react";\nimport { x } from "vitest/utils";'),
     [[3, 'imports @testing-library/react']],
   );
+  // testing/ is a published entry of the package, held to the production rule.
+  assert.deepEqual(lines('packages/goat2-client/src/testing/scenario.ts', 'import { it } from "vitest";'), [[1, 'imports vitest']]);
 });
 
 test('goat2-client-impure-imports checks the manifest dependencies and the tsconfig lib', () => {
@@ -73,6 +88,10 @@ test('goat2-client-impure-imports checks the manifest dependencies and the tscon
     'tsconfig lib includes DOM',
     'tsconfig types is not empty',
   ]);
+  assert.deepEqual(
+    goat2ClientManifestFindings(JSON.stringify({}), JSON.stringify({ compilerOptions: { types: [] } })).map((f) => f.detail),
+    ['tsconfig lib is not set'],
+  );
 });
 
 test('the repo measures both client-core ratchets', () => {

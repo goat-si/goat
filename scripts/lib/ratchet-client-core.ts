@@ -4,6 +4,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import ts from "typescript";
 import { countLines, normalizeRepoPath } from "./ratchet-source.ts";
 import type { RatchetFinding } from "./ratchets.ts";
 
@@ -24,51 +25,39 @@ const GOAT2_CLIENT = "packages/goat2-client";
 const GOAT2_CLIENT_SRC = `${GOAT2_CLIENT}/src/`;
 const ALLOWED_DEPENDENCIES: ReadonlySet<string> = new Set(["@goat2/contracts-rs"]);
 const SOURCE_PATTERN = /\.(?:[cm]?[jt]sx?)$/u;
-const TEST_PATTERN = /\.test\.[cm]?[jt]sx?$|(?:^|\/)__tests__\/|\.test-utils\.[cm]?[jt]sx?$/u;
+const TEST_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)__tests__\/|\.test-utils\.[cm]?[jt]sx?$/u;
+/** Test helpers in the web host client; @goat2/client's own testing/ folder is a published entry and stays production. */
+const HOST_CLIENT_TEST_DIR = /(?:^|\/)testing\//u;
 
 /** The facade and the files it was split into, test files and test helpers excluded. */
 export function isHostClientSource(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
-  if (!SOURCE_PATTERN.test(file) || TEST_PATTERN.test(file)) return false;
+  if (!SOURCE_PATTERN.test(file) || TEST_PATTERN.test(file) || HOST_CLIENT_TEST_DIR.test(file)) return false;
   return file === HOST_CLIENT_FACADE || file.startsWith(HOST_CLIENT_DIR);
 }
-
-/** Comments become spaces of the same shape, so match offsets keep their line numbers. */
-function blankComments(text: string): string {
-  return text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/gu, (comment) => comment.replace(/[^\n]/gu, " "));
-}
-
-const SPECIFIER_PATTERNS: readonly RegExp[] = [
-  // import x from "m", import { a,\n b } from "m", import type ..., export { a } from "m", export * from "m"
-  /(?:^|[;\n])\s*(?:import|export)\b[^;"'\n]*?(?:\n[^;"']*?)*?\bfrom\s*["']([^"']+)["']/gu,
-  // import "m" (side effect)
-  /(?:^|[;\n])\s*import\s*["']([^"']+)["']/gu,
-  // import("m"), require("m")
-  /\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/gu,
-];
 
 function allowedSpecifier(specifier: string, testFile: boolean): boolean {
   if (specifier.startsWith("./") || specifier.startsWith("../")) return true;
   if (specifier === "@goat2/contracts-rs" || specifier.startsWith("@goat2/contracts-rs/")) return true;
-  return testFile && (specifier === "vitest" || specifier.startsWith("node:"));
+  return testFile && (specifier === "vitest" || specifier.startsWith("vitest/") || specifier.startsWith("node:"));
 }
 
-/** One finding per import of a module @goat2/client may not depend on. */
+/**
+ * One finding per import of a module @goat2/client may not depend on. TypeScript's own pre-processor finds the
+ * specifiers (static, type-only, re-export, side-effect, dynamic with or without options, require, import = require),
+ * so strings and comments that only look like imports are never read as one.
+ */
 export function goat2ClientImportFindings(filePath: string, text: string): RatchetFinding[] {
   const file = normalizeRepoPath(filePath);
   const testFile = TEST_PATTERN.test(file);
-  const source = blankComments(text);
-  const found = new Map<number, RatchetFinding>();
-  for (const pattern of SPECIFIER_PATTERNS) {
-    for (const match of source.matchAll(pattern)) {
-      const specifier = match[1] ?? "";
-      if (allowedSpecifier(specifier, testFile)) continue;
-      const at = (match.index ?? 0) + match[0].lastIndexOf(specifier);
-      const line = countLines(source.slice(0, at + 1));
-      found.set(at, { ratchet: "goat2-client-impure-imports", file, line, detail: `imports ${specifier}` });
-    }
+  const { importedFiles } = ts.preProcessFile(text, true, true);
+  const findings: RatchetFinding[] = [];
+  for (const { fileName, pos } of importedFiles) {
+    if (allowedSpecifier(fileName, testFile)) continue;
+    const line = countLines(text.slice(0, pos + 1));
+    findings.push({ ratchet: "goat2-client-impure-imports", file, line, detail: `imports ${fileName}` });
   }
-  return [...found.values()].sort((a, b) => a.line - b.line);
+  return findings.sort((a, b) => a.line - b.line);
 }
 
 /** The manifest names only @goat2/contracts-rs at runtime, and the tsconfig gives the code no DOM or ambient types. */
@@ -89,7 +78,10 @@ export function goat2ClientManifestFindings(packageJson: string, tsconfigJson: s
   const tsconfig = JSON.parse(tsconfigJson) as { compilerOptions?: { lib?: string[]; types?: string[] } };
   const options = tsconfig.compilerOptions ?? {};
   const tsconfigFile = `${GOAT2_CLIENT}/tsconfig.json`;
-  if ((options.lib ?? []).some((lib) => lib.toLowerCase().startsWith("dom"))) {
+  // With no lib, tsc picks the target's default set, which includes DOM.
+  if (!Array.isArray(options.lib)) {
+    findings.push({ ratchet: "goat2-client-impure-imports", file: tsconfigFile, line: 1, detail: "tsconfig lib is not set" });
+  } else if (options.lib.some((lib) => lib.toLowerCase().startsWith("dom"))) {
     findings.push({ ratchet: "goat2-client-impure-imports", file: tsconfigFile, line: 1, detail: "tsconfig lib includes DOM" });
   }
   if (!Array.isArray(options.types) || options.types.length > 0) {

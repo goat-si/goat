@@ -49,3 +49,12 @@ it only shrinks, and the machine-interest pilot shared by the Web/Desktop UI and
 
 NOT RUN: full `pnpm -r test`, Playwright/e2e and the mobile simulator (no runtime or UI change; the governor emits
 the same levels, pinned by `mobile-socket-governor.test.ts`).
+
+## Review
+
+Read-only review (codex `xai/grok-4.7`) at `0a0df87597`: APPROVE, no P0/P1; interest levels and frame order match
+`origin/goat2`. Its P2/P3 were fixed before the PR opened: the import scan uses TypeScript's `preProcessFile` (strings
+and comments that look like imports, `//` earlier on a line, dynamic imports with options or a template literal); an
+unset tsconfig `lib` is a finding; `.spec` files and a `testing/` folder do not count toward `host-client-lines`;
+tests may import `vitest/*`. `node --test scripts/lib/ratchet-client-core.test.ts`: 4 passed; `pnpm check:ratchets`:
+exit 0.
