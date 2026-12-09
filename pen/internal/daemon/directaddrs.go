@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"slices"
 
 	"github.com/goat-si/goat/apps/pen/internal/directaddrs"
@@ -100,7 +101,7 @@ func (d *Daemon) directCandidates() []string {
 		add(s)
 	}
 	slices.Sort(out)
-	lan, _ := d.verifiedLAN(listeners, d.interfaceAddrs(), maxLANProbes)
+	lan, _ := d.verifiedLAN(context.Background(), listeners, d.interfaceAddrs(), maxLANProbes)
 	for _, ap := range lan {
 		add(ap.String())
 	}

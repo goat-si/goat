@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -74,6 +77,8 @@ func linuxTable() []IfaceAddr {
 		ifa("wg0", "10.6.0.2", p2p),
 		ifa("tun0", "10.8.0.10", p2p),
 		ifa("tailscale0", "100.101.1.3", mtu(1280), p2p),
+		ifa("vxlan.calico", "10.244.1.0"),
+		ifa("wwan0", "10.170.3.4"),
 		ifa("enp3s0", "169.254.77.1"),
 		ifa("wlp2s0", "192.168.1.31"),
 		ifa("enp3s0", "192.168.1.30"),
@@ -168,12 +173,15 @@ func TestCollectIfaceAddrsKeepsTheFlagsAndDropsDownInterfaces(t *testing.T) {
 // from WSL, Hyper-V, Docker, VMware, VirtualBox, a VPN, APIPA or an unplugged NIC; an address whose self-probe fails
 // is left out too.
 func TestDirectCandidatesSkipVirtualAndDeadAdaptersAndUnprobedAddresses(t *testing.T) {
+	var mu sync.Mutex
 	probed := map[netip.AddrPort]int{}
 	failing := netip.MustParseAddrPort("192.168.1.30:47021")
 	d := &Daemon{opt: Options{
 		InterfaceAddrs:   linuxTable,
 		DefaultRouteAddr: route("192.168.1.30"),
 		DirectProbe: func(_ context.Context, ap netip.AddrPort) error {
+			mu.Lock()
+			defer mu.Unlock()
 			probed[ap]++
 			if ap == failing {
 				return errors.New("connection refused")
@@ -188,6 +196,8 @@ func TestDirectCandidatesSkipVirtualAndDeadAdaptersAndUnprobedAddresses(t *testi
 	}
 	// A second answer within the TTL reuses the verdicts.
 	d.directCandidates()
+	mu.Lock()
+	defer mu.Unlock()
 	if probed[failing] != 1 || probed[netip.MustParseAddrPort("192.168.1.31:47021")] != 1 || len(probed) != 2 {
 		t.Fatalf("probes %v, want each LAN address probed once", probed)
 	}
@@ -222,6 +232,54 @@ func TestTheMDNSRecordSkipsVirtualAndDeadAdapters(t *testing.T) {
 	}
 }
 
+// A probe still under way when the listener closes (forgetLANProbes) or its caller's context ends never stores its
+// verdict: a new listener on the same port is probed afresh instead of being taken for unreachable (A-Gate r1 P1).
+func TestAProbeUnderWayWhenTheListenerClosesStoresNothing(t *testing.T) {
+	ap := netip.MustParseAddrPort("192.168.1.30:47021")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	d := &Daemon{opt: Options{DirectProbe: func(ctx context.Context, _ netip.AddrPort) error {
+		calls.Add(1)
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return errors.New("connection reset by peer")
+	}}}
+	done := make(chan []error, 1)
+	go func() { done <- d.probeLAN(context.Background(), []netip.AddrPort{ap}) }()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the probe never started")
+	}
+	d.forgetLANProbes() // the listener closes while the probe runs
+	close(release)
+	if errs := <-done; errs[0] == nil {
+		t.Fatal("the probe's own answer must still report its failure")
+	}
+	if d.lanProbeFailed(ap) {
+		t.Fatal("a probe of the closed listener stored its failure for the next listener")
+	}
+	d.probeLAN(context.Background(), []netip.AddrPort{ap})
+	<-started
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("%d probes, want the next answer to probe afresh", n)
+	}
+
+	// A cancelled caller (the LAN watcher stopping) stores nothing either.
+	d.forgetLANProbes()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	d.probeLAN(ctx, []netip.AddrPort{ap})
+	<-started
+	if d.lanProbeFailed(ap) {
+		t.Fatal("a cancelled probe stored its verdict")
+	}
+}
+
 // The real self-probe asks the listener's /v1/node: this node's own listener passes; another Pen node, another HTTP
 // program and a closed port fail.
 func TestTheSelfProbeAcceptsOnlyThisNodesOwnListener(t *testing.T) {
@@ -249,16 +307,7 @@ func TestTheSelfProbeAcceptsOnlyThisNodesOwnListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		for {
-			c, err := other.Accept()
-			if err != nil {
-				return
-			}
-			c.Write([]byte("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
-			c.Close()
-		}
-	}()
+	go http.Serve(other, http.NotFoundHandler())
 	defer other.Close()
 	if err := probeNode(ctx, netip.MustParseAddrPort(other.Addr().String()), self); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
 		t.Fatalf("another program: %v, want refused", err)

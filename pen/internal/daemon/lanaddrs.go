@@ -84,7 +84,8 @@ func virtualOrTunnelIface(name string) bool {
 	}
 	n := strings.ToLower(name)
 	for _, p := range []string{"utun", "tun", "tap", "wg", "ppp", "ipsec", "gif", "stf", "zt", "tailscale", "nordlynx",
-		"vnet", "vmenet", "feth", "dummy", "kube", "tunl", "sit", "ip6tnl", "gre", "incusbr", "nebula", "ham"} {
+		"vnet", "vmenet", "feth", "dummy", "kube", "tunl", "sit", "ip6tnl", "gre", "incusbr", "nebula", "ham", "vxlan",
+		"geneve", "macvtap", "cbr", "weave", "ipip", "vti", "proton", "cilium", "wwan", "wwp", "rmnet"} {
 		if strings.HasPrefix(n, p) {
 			return true
 		}
@@ -223,10 +224,12 @@ const (
 	lanProbeTTL     = 45 * time.Second
 )
 
-// lanProbes caches self-probe verdicts per address and port.
+// lanProbes caches self-probe verdicts per address and port. epoch grows whenever the cache is dropped (a listener
+// closed), so a probe that was under way then cannot store its verdict about the old listener for a new one.
 type lanProbes struct {
-	mu sync.Mutex
-	m  map[netip.AddrPort]lanProbe
+	mu    sync.Mutex
+	m     map[netip.AddrPort]lanProbe
+	epoch uint64
 }
 
 type lanProbe struct {
@@ -274,16 +277,20 @@ func (d *Daemon) clock() time.Time {
 	return time.Now()
 }
 
+// fresh reports a verdict younger than lanProbeTTL at now.
+func (p lanProbe) fresh(now time.Time) bool { return now.Sub(p.at) < lanProbeTTL && !p.at.After(now) }
+
 // probeLAN returns the self-probe verdict for each of aps, in order: a cached one younger than lanProbeTTL, else a
-// fresh probe (all fresh probes run at once, each bounded by lanProbeTimeout). Options.DirectProbe replaces the probe
-// (tests).
-func (d *Daemon) probeLAN(aps []netip.AddrPort) []error {
+// fresh probe (all fresh probes run at once, each bounded by lanProbeTimeout and ctx). Fresh verdicts are cached
+// only while ctx is live and no listener closed meanwhile (epoch). Options.DirectProbe replaces the probe (tests).
+func (d *Daemon) probeLAN(ctx context.Context, aps []netip.AddrPort) []error {
 	out := make([]error, len(aps))
 	now := d.clock()
 	var todo []int
 	d.lanProbes.mu.Lock()
+	epoch := d.lanProbes.epoch
 	for i, ap := range aps {
-		if p, ok := d.lanProbes.m[ap]; ok && now.Sub(p.at) < lanProbeTTL && !p.at.After(now) {
+		if p, ok := d.lanProbes.m[ap]; ok && p.fresh(now) {
 			out[i] = p.err
 		} else {
 			todo = append(todo, i)
@@ -302,46 +309,52 @@ func (d *Daemon) probeLAN(aps []netip.AddrPort) []error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out[i] = probe(context.Background(), aps[i])
+			out[i] = probe(ctx, aps[i])
 		}()
 	}
 	wg.Wait()
 	d.lanProbes.mu.Lock()
+	defer d.lanProbes.mu.Unlock()
+	if ctx.Err() != nil || d.lanProbes.epoch != epoch {
+		return out
+	}
 	if d.lanProbes.m == nil {
 		d.lanProbes.m = map[netip.AddrPort]lanProbe{}
 	}
 	for _, i := range todo {
 		d.lanProbes.m[aps[i]] = lanProbe{err: out[i], at: now}
 	}
-	d.lanProbes.mu.Unlock()
 	return out
 }
 
-// lanProbeFailed reports a cached failed self-probe for ap (mDNS leaves those addresses out without probing itself).
+// lanProbeFailed reports a cached failed self-probe for ap that is still fresh (mDNS leaves those addresses out
+// without probing itself).
 func (d *Daemon) lanProbeFailed(ap netip.AddrPort) bool {
 	d.lanProbes.mu.Lock()
 	defer d.lanProbes.mu.Unlock()
 	p, ok := d.lanProbes.m[ap]
-	return ok && p.err != nil
+	return ok && p.err != nil && p.fresh(d.clock())
 }
 
-// forgetLANProbes drops every cached verdict (a listener closed: the next one is probed afresh).
+// forgetLANProbes drops every cached verdict and every probe under way (a listener closed: the next one is probed
+// afresh).
 func (d *Daemon) forgetLANProbes() {
 	d.lanProbes.mu.Lock()
 	d.lanProbes.m = nil
+	d.lanProbes.epoch++
 	d.lanProbes.mu.Unlock()
 }
 
 // verifiedLAN are the LAN candidates (lanAddrs) a listener serves, with its port, that passed the self-probe, in
 // lanAddrs' order and at most max; failed are the ones that did not, with why.
-func (d *Daemon) verifiedLAN(listeners []netip.AddrPort, ifaces []IfaceAddr, max int) (ok []netip.AddrPort, failed []lanFailure) {
+func (d *Daemon) verifiedLAN(ctx context.Context, listeners []netip.AddrPort, ifaces []IfaceAddr, max int) (ok []netip.AddrPort, failed []lanFailure) {
 	var aps []netip.AddrPort
 	for _, ip := range d.lanAddrs(ifaces) {
 		if ap, serves := serving(listeners, ip); serves && len(aps) < max {
 			aps = append(aps, ap)
 		}
 	}
-	for i, err := range d.probeLAN(aps) {
+	for i, err := range d.probeLAN(ctx, aps) {
 		if err == nil {
 			ok = append(ok, aps[i])
 		} else {
@@ -373,7 +386,7 @@ func firewallHint(port uint16) string {
 // diagnoseLAN is lan mode's diagnosis for status and snapshots: none unless lan mode runs a wildcard listener; else
 // lan_no_address when this machine has no LAN candidate at all (naming what it skipped), lan_unreachable when the
 // listener answered on none of them, and none when at least one passed.
-func (d *Daemon) diagnoseLAN() lanIssue {
+func (d *Daemon) diagnoseLAN(ctx context.Context) lanIssue {
 	if d.DirectMode() != DirectModeLAN {
 		return lanIssue{}
 	}
@@ -388,7 +401,7 @@ func (d *Daemon) diagnoseLAN() lanIssue {
 		return lanIssue{}
 	}
 	ifaces := d.interfaceAddrs()
-	ok, failed := d.verifiedLAN(listeners, ifaces, maxLANProbes)
+	ok, failed := d.verifiedLAN(ctx, listeners, ifaces, maxLANProbes)
 	switch {
 	case len(ok) > 0:
 		return lanIssue{}
@@ -451,7 +464,7 @@ func (d *Daemon) stopLANWatchLocked() {
 
 // lanCheckStep diagnoses once and, when the diagnosis changed, logs it and tells snapshot watchers.
 func (d *Daemon) lanCheckStep(ctx context.Context, gen uint64) {
-	issue := d.diagnoseLAN()
+	issue := d.diagnoseLAN(ctx)
 	if ctx.Err() != nil {
 		return
 	}

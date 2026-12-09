@@ -52,6 +52,22 @@ only.
 - NOT RUN: a live lan run on a Windows machine (lan is refused there by rule 3, so only the code and texts change),
   and a phone pairing against a Docker/WSL host; the host and web suites (no Rust or TS change).
 
+## Gate rounds (2026-12-09, codex xai/grok-4.7 xhigh, on 374387cbb5)
+
+- A-Gate r1: one P1. A self-probe under way when the listener closed could store its failure after
+  forgetLANProbes cleared the cache, so a new listener on the same port read as lan_unreachable for 45 s. Fixed: the
+  cache has an epoch (bumped by forgetLANProbes) and probes take the caller's context; a verdict is stored only while
+  both hold. Regression test TestAProbeUnderWayWhenTheListenerClosesStoresNothing fails with the epoch check disabled
+  and passes with it. P2s taken: lanProbeFailed honors the TTL; CONTRACT.md op, status and snapshot schemas list
+  directErrorCode; the text says mDNS runs no probe of its own and direct.set may answer before the first diagnosis.
+  P2s left: host and web rendering of the lan warning (gap 1), default-route UDP dial under the mDNS update lock (a
+  local syscall).
+- C-Gate r1: test-only failures. The fake "other program" server replied before reading the request (flaky under
+  -race), now http.Serve with a 404 handler; a probe stub counted into a map from parallel probes without a lock,
+  now locked. Edge probe found overlay and cellular names kept: vxlan, geneve, macvtap, cbr, weave, ipip, vti, proton,
+  cilium, wwan, wwp, rmnet now count as virtual. br0 and macvlan stay LAN (a Linux host's LAN address often lives on
+  them). Real-NIC probe on a Linux lane VM: an RFC 1918 address on an enp*s* NIC passed.
+
 ## Open Gaps
 
 1. Settings › Machines shows `directError` only while `direct` is `failed`, so the lan warning reaches
