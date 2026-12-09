@@ -480,7 +480,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
               <SymbolView
                 name="globe"
                 size={16}
-                tintColorClassName="accent-background"
+                tintColorClassName="accent-screen"
                 type="monochrome"
               />
             )}
