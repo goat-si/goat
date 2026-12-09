@@ -595,37 +595,6 @@ fn npm_shim_with_target(shim: &Path) -> bool {
     npm_cmd_shim_target(&String::from_utf8_lossy(&head)).is_some_and(|rel| dir.join(rel).is_file())
 }
 
-/// Lines of `--version` stdout the probe keeps, as the POSIX probe's `head -n 5` (#4796).
-const VERSION_LINES: usize = 5;
-
-/// The POSIX probe's transform of a `--version` stdout (`head -n 5 | tr '\t\r\n' '   '`, then the
-/// record's trim): the first [VERSION_LINES] lines, blank ones counted, on one line.
-fn version_lines(out: &str) -> String {
-    out.split('\n')
-        .take(VERSION_LINES)
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace(['\t', '\r'], " ")
-        .trim()
-        .to_owned()
-}
-
-/// Stdout of `<exe> --version` (an exe or com only) when it exits 0.
-async fn native_output(command: &Path, path: &OsStr) -> Option<String> {
-    if !matches!(extension_of(command).as_str(), "exe" | "com") {
-        return None;
-    }
-    read_output(command, &[OsStr::new("--version")], path).await
-}
-
-/// [version_lines] of `<exe> --version` (an exe or com only), else empty: the probe's version text.
-pub async fn native_version(command: &Path, path: &OsStr) -> String {
-    native_output(command, path)
-        .await
-        .map(|out| version_lines(&out))
-        .unwrap_or_default()
-}
-
 /// The npm facts of a prefix: the first npm (of [npm_candidates]) whose `prefix -g` is the prefix;
 /// else the last answer seen, so the refusal can say what npm reported. Both sides are compared as
 /// real paths (a junction such as nvm-windows' `C:\nvm4w\nodejs`, an 8.3 short name). Without an npm
@@ -1017,3 +986,10 @@ pub async fn current_version(install: &RuntimeInstall, login_path: &str) -> Resu
 #[cfg(test)]
 #[path = "runtime_install_windows_tests.rs"]
 mod tests;
+
+#[path = "runtime_install_windows_version.rs"]
+mod version;
+use version::native_output;
+pub use version::native_version;
+#[cfg(test)]
+use version::version_lines;
