@@ -375,3 +375,7 @@ mod tests;
 #[cfg(test)]
 #[path = "phone_fill_secret_tests.rs"]
 mod fill_secret_tests;
+
+#[cfg(all(test, unix))]
+#[path = "phone_tap_cover_tests.rs"]
+mod tap_cover_tests;

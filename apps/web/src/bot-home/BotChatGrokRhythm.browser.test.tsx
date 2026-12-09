@@ -134,11 +134,20 @@ it("keeps Grok's rhythm: 4px inside one speaker's run of bubbles, 16px between s
     expect(gap).toBeGreaterThanOrEqual(12);
     expect(gap).toBeLessThanOrEqual(20);
   }
-  // A finished answer's meta row (copy · Reply · time) is tucked under its bubble and shown.
-  const metaCopy = host.querySelector<HTMLElement>('[data-message-id="m-1"] button[aria-label="Copy message"]');
-  expect(metaCopy).toBeInstanceOf(HTMLElement);
-  expect(box(metaCopy!).top - box(botBubble(host, "m-1")!).bottom).toBeLessThanOrEqual(6);
-  expect(Number(getComputedStyle(metaCopy!.parentElement!).opacity)).toBe(1);
+  // A finished answer's actions (Copy · Reply · time) attach cleanly to the right of its bubble and stay hidden at rest
+  // (no vertical bloat below the bubble); v1's duplicate bottom meta container is hidden.
+  const actionsSlot = host.querySelector<HTMLElement>('[data-message-id="m-1"] [data-bot-slot="actions"]');
+  expect(actionsSlot).toBeInstanceOf(HTMLElement);
+  const b1 = box(botBubble(host, "m-1")!);
+  const a1 = box(actionsSlot!);
+  expect(a1.left).toBeGreaterThanOrEqual(b1.right);
+  expect(a1.top).toBeGreaterThanOrEqual(b1.top - 2);
+  expect(a1.bottom).toBeLessThanOrEqual(b1.bottom + 2);
+  expect(Number(getComputedStyle(actionsSlot!).opacity)).toBe(0);
+  const v1Meta = host.querySelector<HTMLElement>('[data-message-id="m-1"] [data-bot-v1-meta]');
+  if (v1Meta) {
+    expect(getComputedStyle(v1Meta).display).toBe("none");
+  }
 });
 
 it("starts a short conversation from the bottom: the latest bubble, Read and Thinking sit right above the composer", async () => {

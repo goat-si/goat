@@ -19,9 +19,9 @@ function task(id: string, title: string, pullRequests?: Array<{ repository: stri
   } as unknown as ThreadCard;
 }
 
-it("shows each task's pull requests with state glyph, number, state word and the overflow count", async () => {
+it("shows each task's pull requests inline on a single compact subline with overflow +N count", async () => {
   await page.viewport(900, 600);
-  const host = document.createElement("div"); host.style.cssText = "width:420px;padding:12px"; document.body.append(host);
+  const host = document.createElement("div"); host.style.cssText = "width:320px;padding:12px"; document.body.append(host);
   const root = createRoot(host);
   const tasks = [
     task("a", "Ship the sidebar badge", [{ repository: "goat-si/goat", number: 41, state: "open" }]),
@@ -33,17 +33,23 @@ it("shows each task's pull requests with state glyph, number, state word and the
     act(() => root.render(<BotOverviewTasks tasks={tasks} now={new Date("2026-12-05T02:05:00Z")} onOpenTask={() => {}} />));
     const row = (id: string) => host.querySelector<HTMLElement>('[data-task="' + id + '"]')!;
     await expect.poll(() => row("a")?.textContent ?? "").toContain("#41");
+    // Default done cutoff is 2 rows; expand to inspect rows c and d as well.
+    expect(host.querySelectorAll("button[data-task]")).toHaveLength(2);
+    act(() => host.querySelector<HTMLButtonElement>("button[data-tasks-done-toggle]")!.click());
+    expect(host.querySelectorAll("button[data-task]")).toHaveLength(4);
+
     expect(row("a").textContent).toContain("#41Open");
     expect(row("a").textContent).toContain("Pull request goat-si/goat#41, open");
-    // At most two chips, the rest counted (v1 VISIBLE_PULL_REQUESTS = 2).
-    expect(row("b").textContent).toContain("#42Merged");
-    expect(row("b").textContent).toContain("#43Closed");
+    // Compact single-line mode: at most one inline PR chip plus +N overflow so the task row stays <= 2 lines.
+    expect(row("b").textContent).toContain("#42");
+    expect(row("b").textContent).toContain("Pull request goat-si/goat#42, merged");
+    expect(row("b").textContent).not.toContain("#43");
     expect(row("b").textContent).not.toContain("#44");
-    expect(row("b").textContent).toContain("+1 more");
-    // Spanning repositories names each; an unknown state says so instead of guessing.
-    expect(row("c").textContent).toContain("goat#45Open");
-    expect(row("c").textContent).toContain("ima2-gen#7");
-    expect(row("c").textContent).toContain("Pull request lidge-ai/ima2-gen#7, state unknown");
+    expect(row("b").textContent).toContain("+2");
+    expect(row("b").querySelector("[data-task-subline]")!.getBoundingClientRect().height).toBeLessThanOrEqual(24);
+    // Spanning repositories names the visible repository and keeps full spoken metadata in aria-label.
+    expect(row("c").textContent).toContain("goat#45");
+    expect(row("c").textContent).toContain("+1");
     expect(row("d").querySelector("[data-task-pull-requests]")).toBeNull();
     // The row control's spoken name carries the chips (its explicit aria-label would otherwise hide them).
     expect(row("a").getAttribute("aria-label")).toBe("Ship the sidebar badge, Done, Pull request goat-si/goat#41, open");
@@ -52,9 +58,9 @@ it("shows each task's pull requests with state glyph, number, state word and the
     // The chips sit inline inside the row button: no block element inside it.
     expect(row("b").querySelector("[data-task-pull-requests]")!.tagName).toBe("SPAN");
     expect(row("b").querySelector("div")).toBeNull();
-    // State tones resolve to different colours on screen (open / merged / closed).
+    // State tones resolve to different colours on screen (open vs merged).
     const colour = (id: string, n: number) => getComputedStyle(row(id).querySelectorAll<HTMLElement>("[data-task-pull-requests] span.inline-flex")[n]!).color;
-    expect(new Set([colour("a", 0), colour("b", 0), colour("b", 1)]).size).toBe(3);
+    expect(new Set([colour("a", 0), colour("b", 0)]).size).toBe(2);
     await page.screenshot({ element: host, path: "../../../../../../.vitest/pr-presentation-bot-tasks.png" });
   } finally { act(() => root.unmount()); host.remove(); }
 });

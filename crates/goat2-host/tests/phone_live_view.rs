@@ -655,3 +655,131 @@ async fn phone_live_view_takeover_and_input_enforces_switch_operate_scope_and_re
     task_on.abort();
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn phone_live_view_follows_the_owners_remote_live_access() {
+    use goat2_contracts::LiveAccessMode;
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn goat2_host::store::ThreadStore> =
+        Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
+    let port = FakeBrowserLivePort::new();
+    let browser_hub = BrowserLiveFramesHub::new(port.clone());
+    let mut opts = goat2_host::core::HostOptions::new(
+        dir.path().to_path_buf(),
+        1,
+        "secret".into(),
+        dir.path().display().to_string(),
+    );
+    opts.browser_preview_frames = Some(browser_hub.clone());
+    let host = Arc::new(
+        goat2_host::core::Host::open_with_factories(
+            opts,
+            store,
+            std::collections::BTreeMap::new(),
+            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap(),
+    );
+    host.set_machine(
+        serde_json::from_value(json!({"nodeId": "host-env-3", "name": "Host 3"})).unwrap(),
+    );
+    let phones = Arc::new(Phones::in_memory());
+    let phone = ServiceClient {
+        id: "cccccccccccccccccccccccccc".into(),
+        noise_pub: "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M".into(),
+        account_verified: false,
+    };
+    phones.add_phone_for_test(&phone.id, &phone.noise_pub);
+    let router = phone_router_with_services_and_live_view(
+        host.clone(),
+        phones.clone(),
+        PhoneGate::new(),
+        WsOptions::default(),
+        PhoneServices::default(),
+        true,
+    );
+    let (tx, rx) = mpsc::channel(8);
+    let task = tokio::spawn(serve_phones(rx, router));
+    let mut ws = open_phone_ws(&tx, &phone).await;
+    let hello = read_phone_json(&mut ws).await;
+    assert!(
+        hello["hello"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == goat2_contracts::LIVE_ACCESS_CAPABILITY),
+        "{hello}"
+    );
+    let _ = read_phone_json(&mut ws).await;
+    let take = json!({
+        "type": "live_view_take_control",
+        "reqId": "take",
+        "clientRequestId": "c-take",
+        "threadId": "t-1",
+        "surface": "browser",
+        "tabId": "tab-1"
+    });
+    send_phone_json(&mut ws, take.clone()).await;
+    let took = read_phone_json(&mut ws).await;
+    assert_eq!(took["ok"], true, "{took}");
+    assert!(browser_hub.is_human_takeover(&ThreadId::new("t-1"), "tab-1"));
+
+    // The owner lowers browser to view: the phone's lease ends inside that settings write.
+    host.settings_store()
+        .update(|s| s.remote_live_access.browser = LiveAccessMode::View)
+        .unwrap();
+    assert!(
+        !browser_hub.is_human_takeover(&ThreadId::new("t-1"), "tab-1"),
+        "lowering ends the takeover at once"
+    );
+    for (req, frame) in [
+        ("take-again", take.clone()),
+        (
+            "input",
+            json!({
+                "type": "live_view_input",
+                "reqId": "input",
+                "threadId": "t-1",
+                "surface": "browser",
+                "tabId": "tab-1",
+                "event": { "type": "probe", "x": 1, "y": 1 }
+            }),
+        ),
+    ] {
+        let mut frame = frame;
+        frame["reqId"] = json!(req);
+        send_phone_json(&mut ws, frame).await;
+        let answer = loop {
+            let v = read_phone_json(&mut ws).await;
+            if v["reqId"] == req {
+                break v;
+            }
+        };
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert_eq!(
+            answer["error"]["reason"], "live_access_view_only",
+            "{answer}"
+        );
+    }
+
+    // Off: no picture either.
+    host.settings_store()
+        .update(|s| s.remote_live_access.browser = LiveAccessMode::Off)
+        .unwrap();
+    send_phone_json(
+        &mut ws,
+        json!({"type": "subscribe_preview_frames", "subId": "p-off", "threadId": "t-1", "surface": "browser", "tabId": "tab-1"}),
+    )
+    .await;
+    let refused = loop {
+        let v = read_phone_json(&mut ws).await;
+        if v["subId"] == "p-off" {
+            break v;
+        }
+    };
+    assert_eq!(refused["type"], "error", "{refused}");
+    assert_eq!(refused["code"], "live_access_off", "{refused}");
+    drop(ws);
+    task.abort();
+    host.shutdown().await;
+}

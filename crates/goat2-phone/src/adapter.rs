@@ -9,6 +9,7 @@ pub use crate::adapter_helpers::{
     DeviceDiscoveryReport, PlatformDiscoveryError, SwipeRequest, select_preferred_device_id,
 };
 use crate::adapter_helpers::{redact_batch_receipts, sidecar_error_receipt};
+use crate::cover::CoverRecheck;
 use crate::engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 use crate::guards::{
     ControlLockDenied, ControlLockLease, ControlLockState, EmergencyStopReport, PixelGuard,
@@ -632,6 +633,54 @@ impl Goat2PhoneAdapter {
         }
         let engine_tainted = self.engine.is_tainted(device_id).await?;
         Ok(engine_tainted || self.is_adapter_tainted(device_id))
+    }
+
+    /// Snapshot id of the latest observation of `device_id` this adapter holds.
+    pub fn cached_snapshot_id(&self, device_id: &str) -> Option<SnapshotId> {
+        self.last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(device_id)
+            .and_then(|o| o.snapshot_id.clone())
+    }
+
+    /// Rechecks a ref tap the sidecar refused with `target_covered` (issue #4777) on the cached
+    /// observation, which must be the snapshot `expected` the tap was resolved against.
+    /// [`CoverRecheck::Clear`] only when the refusal's `detail` names a same-window overlap, that
+    /// snapshot is complete, the phone was unlocked with no secure screen, no privacy curtain or
+    /// taint is active, and nothing over the target's center is a real occluder; every other case
+    /// keeps the refusal.
+    pub fn recheck_covered_ref_tap(
+        &self,
+        device_id: &str,
+        ref_id: &str,
+        expected: Option<&SnapshotId>,
+        refusal_detail: &Value,
+    ) -> CoverRecheck {
+        if !crate::cover::is_same_layer_cover_refusal(refusal_detail) {
+            return CoverRecheck::Unknown("not_a_same_layer_cover_refusal");
+        }
+        if self.is_adapter_tainted(device_id) {
+            return CoverRecheck::Unknown("tainted_session");
+        }
+        if self.privacy_curtain.is_active(device_id) {
+            return CoverRecheck::Unknown("privacy_curtain_active");
+        }
+        let cache = self.last_observed.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(observed) = cache.get(device_id) else {
+            return CoverRecheck::Unknown("no_observation");
+        };
+        if expected.is_none() || observed.snapshot_id.as_ref() != expected {
+            return CoverRecheck::Unknown("snapshot_mismatch");
+        }
+        if observed.locked == Some(true) || observed.secure_screen_detected {
+            return CoverRecheck::Unknown("locked_or_secure_screen");
+        }
+        let Some(elements) = observed.cover_elements.clone() else {
+            return CoverRecheck::Unknown("tree_incomplete");
+        };
+        drop(cache);
+        crate::cover::recheck_ref_tap_cover(&elements, ref_id)
     }
 
     /// Clears session taint only when presented with a fresh post-taint [`SnapshotId`].

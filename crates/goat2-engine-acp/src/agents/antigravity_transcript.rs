@@ -173,10 +173,125 @@ fn bounded(text: &str, max: usize) -> String {
 /// Replaces the session's own secrets in a text (its GOAT MCP token, the instance home).
 pub type Scrub<'a> = &'a dyn Fn(&str) -> String;
 
+/// Maximum subagent descriptor JSON files scanned under a parent session's `.system_generated/subagents/`.
+const MAX_SUBAGENT_DESCRIPTORS: usize = 256;
+/// Maximum byte length of a single subagent descriptor JSON file.
+const MAX_DESCRIPTOR_BYTES: u64 = 256 * 1024;
+
+/// Look up a native child session id from `<profile>/antigravity-acp/brain/<parent>/.system_generated/subagents/*.json`
+/// by its `subagentDescriptor.role` when the ACP wire update did not bind `child_session_id`.
+/// Prefers `SUBAGENT_STATE_ALIVE`, then the newest `spawnStepIndex`.
+pub fn find_child_session_by_role(profile: &Path, parent: &str, role: &str) -> Option<String> {
+    let target_role = role.trim();
+    if profile.as_os_str().is_empty() || !is_uuid(parent) || target_role.is_empty() {
+        return None;
+    }
+    let root = profile.canonicalize().ok()?;
+    let dir = profile
+        .join("antigravity-acp")
+        .join("brain")
+        .join(parent.to_ascii_lowercase())
+        .join(".system_generated")
+        .join("subagents");
+    let resolved_dir = dir.canonicalize().ok()?;
+    if !resolved_dir.starts_with(&root) || !resolved_dir.is_dir() {
+        return None;
+    }
+    let entries = std::fs::read_dir(&resolved_dir).ok()?;
+    let mut best: Option<(bool, u64, String)> = None;
+    for entry in entries.flatten().take(MAX_SUBAGENT_DESCRIPTORS) {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(resolved) = path.canonicalize() else {
+            continue;
+        };
+        if !resolved.starts_with(&root) || !resolved.is_file() {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&resolved) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file
+            .take(MAX_DESCRIPTOR_BYTES)
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            continue;
+        }
+        let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Some(map) = val.as_object() else {
+            continue;
+        };
+        let Some(conv_id) = map
+            .get("conversationId")
+            .or_else(|| map.get("conversation_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| is_uuid(id))
+        else {
+            continue;
+        };
+        let descriptor_role = val
+            .pointer("/subagentDescriptor/role")
+            .or_else(|| val.pointer("/subagent_descriptor/role"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if !descriptor_role.eq_ignore_ascii_case(target_role) {
+            continue;
+        }
+        let alive = map
+            .get("state")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case("SUBAGENT_STATE_ALIVE"));
+        let spawn_step = map
+            .get("spawnStepIndex")
+            .or_else(|| map.get("spawn_step_index"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let candidate = (alive, spawn_step, conv_id.to_ascii_lowercase());
+        if best
+            .as_ref()
+            .is_none_or(|cur| (candidate.0, candidate.1) > (cur.0, cur.1))
+        {
+            best = Some(candidate);
+        }
+    }
+    best.map(|(_, _, id)| id)
+}
+
+/// Strip Antigravity's leading `Created At: ...` / `Completed At: ...` tool-output metadata lines
+/// so step previews lead with the actual tool output rather than raw timestamps.
+fn strip_tool_output_timestamps(text: &str) -> &str {
+    let mut rest = text;
+    for _ in 0..4 {
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        if trimmed.starts_with("Created At:") || trimmed.starts_with("Completed At:") {
+            match trimmed.find('\n') {
+                Some(idx) => rest = &trimmed[idx + 1..],
+                None => return "",
+            }
+        } else {
+            break;
+        }
+    }
+    rest.trim()
+}
+
 /// The shared ruleset, then the session's own secrets, then the cut: in this order, so nothing a
 /// rule or the scrub would hide is cut in half first.
-fn kept_text(value: Option<&Value>, scrub: Scrub<'_>) -> Option<String> {
-    let text = value?.as_str()?.trim();
+fn kept_text(value: Option<&Value>, scrub: Scrub<'_>, strip_timestamps: bool) -> Option<String> {
+    let raw = value?.as_str()?.trim();
+    let text = if strip_timestamps {
+        strip_tool_output_timestamps(raw)
+    } else {
+        raw
+    };
     (!text.is_empty()).then(|| {
         bounded(
             &scrub(&goat2_secret_redaction::redact_text(text)),
@@ -244,7 +359,7 @@ pub fn parse_transcript_with(bytes: &[u8], scrub: Scrub<'_>) -> SubagentTranscri
             .filter_map(|call| name(call.get("name")))
             .take(MAX_TOOLS)
             .collect();
-        let text = kept_text(step.get("content"), scrub);
+        let text = kept_text(step.get("content"), scrub, kind == StepKind::ToolOutput);
         if kind == StepKind::Model
             && let Some(text) = &text
         {
@@ -1029,5 +1144,79 @@ mod tests {
             inspect_session_turn(&profile, escaped, TranscriptBaseline::default()),
             None
         );
+    }
+
+    #[test]
+    fn strips_antigravity_timestamp_header_from_tool_outputs() {
+        let transcript = parse_transcript(&lines(&[json!({
+            "step_index": 2,
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-09T11:48:36Z",
+            "content": "Created At: 2026-12-09T20:48:36+09:00\nCompleted At: 2026-12-09T20:48:38+09:00\nShowing lines 1-63 of 63\n1: # Title"
+        })]));
+        assert_eq!(
+            transcript.steps[0].text.as_deref(),
+            Some("Showing lines 1-63 of 63\n1: # Title")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_child_session_by_role_prefers_alive_and_newest_and_blocks_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let parent = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let older_done = "11111111-2222-3333-4444-555555555555";
+        let alive_child = "22222222-3333-4444-5555-666666666666";
+        let subagents_dir = profile.join(format!(
+            "antigravity-acp/brain/{parent}/.system_generated/subagents"
+        ));
+        std::fs::create_dir_all(&subagents_dir).unwrap();
+        std::fs::write(
+            subagents_dir.join(format!("{older_done}.json")),
+            json!({
+                "conversationId": older_done,
+                "subagentDescriptor": {"typeName": "research", "role": "A-Gate Plan Auditor"},
+                "state": "SUBAGENT_STATE_COMPLETED",
+                "spawnStepIndex": 150
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            subagents_dir.join(format!("{alive_child}.json")),
+            json!({
+                "conversationId": alive_child,
+                "subagentDescriptor": {"typeName": "research", "role": "A-Gate Plan Auditor"},
+                "state": "SUBAGENT_STATE_ALIVE",
+                "spawnStepIndex": 110
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            find_child_session_by_role(&profile, parent, "A-Gate Plan Auditor").as_deref(),
+            Some(alive_child)
+        );
+        assert_eq!(
+            find_child_session_by_role(&profile, "../bad", "A-Gate Plan Auditor"),
+            None
+        );
+        // Symlinked descriptor outside profile is ignored.
+        let outside = dir.path().join("escape.json");
+        std::fs::write(
+            &outside,
+            json!({
+                "conversationId": "99999999-2222-3333-4444-555555555555",
+                "subagentDescriptor": {"role": "Other"},
+                "state": "SUBAGENT_STATE_ALIVE",
+                "spawnStepIndex": 999
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, subagents_dir.join("escape.json")).unwrap();
+        assert_eq!(find_child_session_by_role(&profile, parent, "Other"), None);
     }
 }

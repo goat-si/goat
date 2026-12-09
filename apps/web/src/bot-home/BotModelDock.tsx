@@ -27,7 +27,7 @@ import type { OutboxEntry } from "../host/outbox.ts";
 import type { BotRowData } from "../host/store.ts";
 import type { InputModeKnown } from "../host/wire.ts";
 import { useBotModelPolicySupported } from "../host/botModelPolicyCapability.ts";
-import type { WebLocale } from "../i18n/index.ts";
+import { t, type WebLocale } from "../i18n/index.ts";
 import { useProviderEntries } from "../providers/context.tsx";
 import { openProviders } from "../providers/navigation.ts";
 import { Button, FAINT, INK, MUTED, text } from "../providers/ui.tsx";
@@ -120,9 +120,13 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
       : null;
 
   let cause: ModelDockCause | null = null;
-  if (machine && connected && opening.status === "opening") {
+  const pinnedState = fleetMachine ? fleetMachineState(fleetMachine.status) : undefined;
+  // Switched Off here (#4778) wins over an open in flight: no open can reach it, so the dock never shows Check again.
+  if (machine && connected && pinnedState === "switched_off") {
+    cause = { kind: "machine_offline", machineName: machine.name || null, lastCheckedAt: fleetMachine?.status.lastSeenAt ?? null };
+  } else if (machine && connected && opening.status === "opening") {
     cause = { kind: "checking" };
-  } else if (machine && connected && fleetMachine && OFFLINE_STATES.has(fleetMachineState(fleetMachine.status))) {
+  } else if (machine && connected && fleetMachine && pinnedState !== undefined && OFFLINE_STATES.has(pinnedState)) {
     cause = { kind: "machine_offline", machineName: machine.name || null, lastCheckedAt: fleetMachine.status.lastSeenAt ?? null };
   } else if (refusal) {
     cause = { kind: "refusal", unavailable: refusal.unavailable };
@@ -137,6 +141,9 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
   const resendable = refusal?.kind === "outbox" || (refusal?.kind === "run" && refusal.resendable);
   const canOverride = supported === true && resendable && candidates.length > 0;
   const plan = modelDockPlan(cause, { canOverride, hasMachine: machine !== null });
+  // Switched Off here (#4778): this host keeps no link to the machine, so Reconnect cannot reach it; the person switches
+  // it on in Settings > Machines. The draft stays held like any other unreachable machine.
+  const switchedOff = cause.kind === "machine_offline" && pinnedState === "switched_off";
   const chosen = candidates[Math.min(pick, candidates.length - 1)] ?? null;
   const target = { ...(bot.threadId ? { threadId: bot.threadId } : {}), botId: bot.botId, ...(machine ? { machine } : {}) };
   const threadProvider = bot.card?.engine.modelSelection.instanceId ?? unavailable?.selection.instanceId ?? "";
@@ -217,7 +224,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
     if (a === "check_again" && !(refusal?.kind === "run" && refusal.requestId) && refusal?.kind !== "outbox" && !machine) return null;
     return a;
   };
-  const primary = available(plan.primary);
+  const primary = switchedOff ? null : available(plan.primary);
   const secondary = available(plan.secondary);
   const facts2 = {
     provider: unavailable ? providerName(providers, unavailable.selection.instanceId) : providerName(providers, threadProvider),
@@ -226,7 +233,12 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
     machine: machine?.name || null,
     lastChecked: formatChecked(cause.kind === "machine_offline" ? cause.lastCheckedAt : unavailable?.checkedAt, locale),
   };
-  const copy = modelDockText(plan.variant, facts2, locale);
+  const copy = switchedOff
+    ? {
+        title: t("botHome.modelDock.switchedOffTitle", { machine: machine?.name || fleetMachine?.status.machine.name || machine?.nodeId || "" }, webLocale),
+        detail: t("botHome.modelDock.switchedOffDetail", undefined, webLocale),
+      }
+    : modelDockText(plan.variant, facts2, locale);
   const checking = plan.variant === "checking" || plan.variant === "unknown";
   const dockIcon =
     plan.variant === "machine_offline" ? (
@@ -237,7 +249,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
       <StatusAlertGlyph size={16} />
     );
   const element = (
-    <div data-bot-model-dock="" data-variant={plan.variant} role={checking ? "status" : "alert"} aria-live="polite"
+    <div data-bot-model-dock="" data-variant={plan.variant} data-switched-off={switchedOff ? "" : undefined} role={checking ? "status" : "alert"} aria-live="polite"
       aria-busy={checking || busy ? "true" : undefined}
       style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-border, #ECECEE)", borderRadius: 12, boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "space-between", margin: "0 24px 8px", maxWidth: 652, padding: "10px 12px", width: "calc(100% - 48px)" }}>
       <div style={{ alignItems: "flex-start", display: "flex", flex: "1 1 220px", gap: 8, minWidth: 0 }}>

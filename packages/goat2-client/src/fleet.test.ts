@@ -11,6 +11,7 @@ import {
   sameFleetMembers,
   visibleFleetMachines,
 } from "./fleet.ts";
+import { fleetMachineOnline, fleetMachineState } from "./fleetMachineState.ts";
 import { liveScenarioPeer } from "./testing/fleetLiveHeadsScenario.ts";
 
 function summary(
@@ -67,6 +68,25 @@ describe("fleet helpers", () => {
 
     const cachedFalse = fleetMachineOfSummary(summary("m3", "online", { cached: false }));
     expect("cached" in cachedFalse).toBe(false);
+  });
+
+  it("keeps the summary's switch (#4778): a machine switched Off reads switched off from the first summary frame", () => {
+    const off = fleetMachineOfSummary(summary("m1", "online", { enabled: false }));
+    expect(off.status).toEqual({ machine: { nodeId: "m1", name: "M1" }, state: "online", enabled: false });
+    expect(fleetMachineState(off.status)).toBe("switched_off");
+    expect(fleetMachineOnline(off.status)).toBe(false);
+    expect(fleetMachineOfSummary(summary("m2", "online", { enabled: true })).status.enabled).toBe(true);
+    // An older host sends no switch: the status carries none and keeps its presence state.
+    const legacy = fleetMachineOfSummary(summary("m3"));
+    expect("enabled" in legacy.status).toBe(false);
+    expect(fleetMachineState(legacy.status)).toBe("online");
+  });
+
+  it("keeps the summary's hidden flag (#4438), and a hide alone republishes", () => {
+    const hidden = fleetMachineOfSummary(summary("m1", "online", { hidden: true }));
+    expect(hidden.status.hidden).toBe(true);
+    expect("hidden" in fleetMachineOfSummary(summary("m2")).status).toBe(false);
+    expect(sameFleetMembers([fleetMachineOfSummary(summary("m1"))], [hidden])).toBe(false);
   });
 
   it("handles fleet_summary reset, code-unit sorting, and empty summaries", () => {

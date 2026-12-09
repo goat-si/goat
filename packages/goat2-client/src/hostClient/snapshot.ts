@@ -1,17 +1,15 @@
 // HostClient layer 1: the published snapshot, card publishing and card watchers, change notification, the local cache write
 // and the raw frame send. The card draft, the card watcher clock and the cache payload live in @goat2/client snapshotCache.ts.
-import { publishCardRevision } from "../cardRevisions.ts";
-import { goat2PerfHook } from "../perfHook.ts";
-import { clearEndedThreadTransient, type HostState } from "../store.ts";
-import type { ClientFrame, ThreadCard } from "../wire.ts";
-import { addCardWatcher, buildSnapshotCachePayload, markCardWatchers, shouldWakeAllCardWatchers, stageCardWrite, type CardWatchClock, type CardWatchPorts } from "@goat2/client";
-import { CACHE_LINES, type CardChanges, CARD_WATCH_INTERVAL_MS, CARD_PUBLISH_MS, CARD_PUBLISH_HIDDEN_MS, type HostSnapshot, TOOL_OUTPUT_BATCH_MS } from "./shared.ts";
-import { CACHE_CARDS_MAX, CACHE_THREADS_MAX } from "./cache.ts";
+import { publishCardRevision } from "../cardSync.ts";
+import { clearEndedThreadTransient, type HostState } from "../hostStore.ts";
+import type { ClientFrame, ThreadCard } from "@goat2/contracts-rs";
+import type { HostTimer } from "./platform.ts";
+import { addCardWatcher, buildSnapshotCachePayload, markCardWatchers, shouldWakeAllCardWatchers, stageCardWrite, type CardWatchClock, type CardWatchPorts } from "../snapshotCache.ts";
+import { CACHE_LINES, type CardChanges, CARD_WATCH_INTERVAL_MS, CARD_PUBLISH_MS, CARD_PUBLISH_HIDDEN_MS, type HostSnapshot, TOOL_OUTPUT_BATCH_MS } from "../clientSharedTypes.ts";
+import { CACHE_CARDS_MAX, CACHE_THREADS_MAX } from "../snapshotCache.ts";
 import { HostClientState } from "./state.ts";
 
-type Timer = ReturnType<typeof setTimeout>;
-/** The browser's clock, timers and microtasks, looked up on every call (tests swap in fake timers). */
-const BROWSER_CLOCK: CardWatchPorts<Timer> = { now: () => Date.now(), setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: (timer) => clearTimeout(timer), queueMicrotask: (run) => queueMicrotask(run) };
+type Timer = HostTimer;
 
 export abstract class HostClientSnapshot extends HostClientState {
   /** The card watchers and their shared clock (cardWakeAt) as @goat2/client's card watch helpers read them. */
@@ -20,6 +18,13 @@ export abstract class HostClientSnapshot extends HostClientState {
     get wakeAt() { return client.cardWakeAt; },
     set wakeAt(at: number) { client.cardWakeAt = at; },
   }))(this);
+  /** The platform's clock, timers and microtasks, looked up on every call (tests swap in fake timers). */
+  private readonly clock: CardWatchPorts<Timer> = {
+    now: () => Date.now(),
+    setTimeout: (run, ms) => this.platform.timers.setTimeout(run, ms),
+    clearTimeout: (timer) => this.platform.timers.clearTimeout(timer),
+    queueMicrotask: (run) => this.platform.queueMicrotask(run),
+  };
 
   protected clearThreadTransientNow(id: string, ended: ThreadCard) {
     const next = clearEndedThreadTransient(this.snapshot.state, id, ended);
@@ -34,17 +39,17 @@ export abstract class HostClientSnapshot extends HostClientState {
     if (write.reopened) this.clearThreadTransientNow(id, write.reopened);
     // Card watchers wake from the host frames themselves (see watchCards: no animation frame while hidden); they read
     // through getSnapshot, which publishes the draft first. The publish below then does not wake them again.
-    markCardWatchers(this.cardClock, id, BROWSER_CLOCK);
+    markCardWatchers(this.cardClock, id, this.clock);
     if (this.cardPublishTimer !== null) return;
-    const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
-    this.cardPublishTimer = setTimeout(() => this.publishCards(), hidden ? CARD_PUBLISH_HIDDEN_MS : CARD_PUBLISH_MS);
+    const hidden = this.platform.documentHidden();
+    this.cardPublishTimer = this.platform.timers.setTimeout(() => this.publishCards(), hidden ? CARD_PUBLISH_HIDDEN_MS : CARD_PUBLISH_MS);
     // In an animation frame the listeners hear the cards in that same frame (not one frame later).
-    if (typeof requestAnimationFrame === "function") this.cardPublishFrame = requestAnimationFrame(() => { this.publishCards(); this.notifyNow(); });
+    if (this.platform.hasAnimationFrames()) this.cardPublishFrame = this.platform.requestAnimationFrame(() => { this.publishCards(); this.notifyNow(); });
   }
   protected publishCards() {
-    if (this.cardPublishTimer !== null) { clearTimeout(this.cardPublishTimer); this.cardPublishTimer = null; }
+    if (this.cardPublishTimer !== null) { this.platform.timers.clearTimeout(this.cardPublishTimer); this.cardPublishTimer = null; }
     if (this.cardPublishFrame !== null) {
-      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.cardPublishFrame);
+      this.platform.cancelAnimationFrame(this.cardPublishFrame);
       this.cardPublishFrame = null;
     }
     const d = this.cardDraft;
@@ -80,21 +85,21 @@ export abstract class HostClientSnapshot extends HostClientState {
    * intervalMs (one timer), each with what changed since the last wake, so a reader can look at those cards only. Thread
    * lines (a streamed answer) never wake it unless the host also changed the thread's card. */
   watchCards = (cb: (changes: CardChanges) => void, opts: { intervalMs?: number } = {}) =>
-    addCardWatcher(this.cardClock, cb, opts.intervalMs ?? CARD_WATCH_INTERVAL_MS, BROWSER_CLOCK);
+    addCardWatcher(this.cardClock, cb, opts.intervalMs ?? CARD_WATCH_INTERVAL_MS, this.clock);
 
   protected set(patch: Partial<HostSnapshot>) {
     const before = this.snapshot;
     this.snapshot = { ...this.snapshot, ...patch };
     if (this.cardWatchers.size > 0 && shouldWakeAllCardWatchers(before, this.snapshot, this.cardChangeIds !== undefined)) {
-      markCardWatchers(this.cardClock, null, BROWSER_CLOCK);
+      markCardWatchers(this.cardClock, null, this.clock);
     }
     // At most one wake-up per animation frame (perf budget: a streamed answer sends many deltas per frame).
-    // getSnapshot always returns the latest state; only the listeners wait. Without requestAnimationFrame (tests),
-    // listeners run at once.
-    if (typeof requestAnimationFrame !== "function") { this.notify(); return; }
+    // getSnapshot always returns the latest state; only the listeners wait. Without animation frames (tests), listeners
+    // run at once.
+    if (!this.platform.hasAnimationFrames()) { this.notify(); return; }
     if (this.notifyScheduled) return;
     this.notifyScheduled = true;
-    requestAnimationFrame(() => this.notifyNow());
+    this.platform.requestAnimationFrame(() => this.notifyNow());
   }
   /** Run a scheduled notify now (an animation frame that just published cards); the scheduled one then does nothing. */
   private notifyNow() {
@@ -103,13 +108,13 @@ export abstract class HostClientSnapshot extends HostClientState {
     this.notify();
   }
   private notify() {
-    const perf = goat2PerfHook();
-    const t0 = perf ? performance.now() : 0;
+    const perf = this.platform.perfHook();
+    const t0 = perf ? this.platform.monotonicNow() : 0;
     // Listeners now see every tool-output delta received so far: a pending batch has nothing left to deliver.
-    if (this.toolOutputTimer !== null) { clearTimeout(this.toolOutputTimer); this.toolOutputTimer = null; }
+    if (this.toolOutputTimer !== null) { this.platform.timers.clearTimeout(this.toolOutputTimer); this.toolOutputTimer = null; }
     for (const cb of this.listeners) cb();
     // mesh-30: how long the listeners (React's store reads and the renders they trigger) took.
-    if (perf) perf("notify", { ms: performance.now() - t0, listeners: this.listeners.size });
+    if (perf) perf("notify", { ms: this.platform.monotonicNow() - t0, listeners: this.listeners.size });
   }
   /**
    * A tool-output delta (HostState.toolOutput): listeners wake at most once per TOOL_OUTPUT_BATCH_MS (PRD part3
@@ -118,7 +123,7 @@ export abstract class HostClientSnapshot extends HostClientState {
   protected setToolOutput(state: HostState) {
     this.snapshot = { ...this.snapshot, state };
     if (this.notifyScheduled || this.toolOutputTimer !== null) return;
-    this.toolOutputTimer = setTimeout(() => { this.toolOutputTimer = null; this.notify(); }, TOOL_OUTPUT_BATCH_MS);
+    this.toolOutputTimer = this.platform.timers.setTimeout(() => { this.toolOutputTimer = null; this.notify(); }, TOOL_OUTPUT_BATCH_MS);
   }
   protected setState(state: HostState) { this.set({ state }); }
 

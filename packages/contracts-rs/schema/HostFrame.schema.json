@@ -6318,6 +6318,14 @@
           "$ref": "#/$defs/ThreadCounters",
           "description": "The machine's authoritative thread counters (`work.counters`, P1); absent when its host does not send them."
         },
+        "enabled": {
+          "description": "`MachineStatus.enabled`: present when the host supports switching this machine on or off, `false` when it is\nswitched Off here (#4778). A switched-off machine can still read `online` while Pen sees it.",
+          "type": "boolean"
+        },
+        "hidden": {
+          "description": "`MachineStatus.hidden` (#4438): true when this hub hides the machine from its fleet views; omitted when shown.",
+          "type": "boolean"
+        },
         "lastSeenAt": {
           "type": [
             "string",
@@ -8756,6 +8764,15 @@
           "description": "This settings feed's host accepts pullRequestWatchPolicy updates; never inferred for old peers.",
           "type": "boolean"
         },
+        "remoteLiveAccess": {
+          "$ref": "#/$defs/RemoteLiveAccess",
+          "default": {
+            "browser": "control",
+            "desktop": "control",
+            "devices": "control"
+          },
+          "description": "How far people on other machines and paired phones reach this machine's live surfaces\n(devices, desktop, browser: `off`, `view` or `control`; default `control` each, owner\n2026-12-09 opt-out). A person's setting: agents never change it ([crate::live_access])."
+        },
         "showAgentCursor": {
           "default": true,
           "description": "Whether the agent cursor overlay is shown during screen automation (default true).",
@@ -10152,6 +10169,26 @@
         "chore"
       ],
       "type": "string"
+    },
+    "LiveAccessMode": {
+      "description": "How far remote people may reach one live surface. Ordered: `off` < `view` < `control`.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No remote picture and no remote input.",
+          "type": "string"
+        },
+        {
+          "const": "view",
+          "description": "Remote people watch; taking over and input are refused.",
+          "type": "string"
+        },
+        {
+          "const": "control",
+          "description": "Remote people watch, take over and send input (the default).",
+          "type": "string"
+        }
+      ]
     },
     "LiveViewControlState": {
       "additionalProperties": false,
@@ -18464,6 +18501,24 @@
         "nodeId",
         "omittedCards"
       ],
+      "type": "object"
+    },
+    "RemoteLiveAccess": {
+      "description": "[crate::HostSettings::remote_live_access]: one [LiveAccessMode] per surface.",
+      "properties": {
+        "browser": {
+          "$ref": "#/$defs/LiveAccessMode",
+          "default": "control"
+        },
+        "desktop": {
+          "$ref": "#/$defs/LiveAccessMode",
+          "default": "control"
+        },
+        "devices": {
+          "$ref": "#/$defs/LiveAccessMode",
+          "default": "control"
+        }
+      },
       "type": "object"
     },
     "ReplyAddress": {

@@ -7,6 +7,7 @@ import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
+import type { RemoteLiveAccess } from "./RemoteLiveAccess.ts";
 import type { SnoozePreset } from "./SnoozePreset.ts";
 import type { SourceControlWritingStyle } from "./SourceControlWritingStyle.ts";
 import type { StorageCleanupSettings } from "./StorageCleanupSettings.ts";
@@ -239,6 +240,12 @@ cliProxyEndpoint?: string,
  * [MAX_PROVIDER_ORDER] distinct instance ids ([provider_order::clean]).
  */
 providerOrder?: Array<string>,
+/**
+ * How far people on other machines and paired phones reach this machine's live surfaces
+ * (devices, desktop, browser: `off`, `view` or `control`; default `control` each, owner
+ * 2026-12-09 opt-out). A person's setting: agents never change it ([crate::live_access]).
+ */
+remoteLiveAccess?: RemoteLiveAccess,
 /**
  * Policy for watched pull request events.
  */

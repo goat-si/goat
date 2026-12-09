@@ -935,6 +935,17 @@ export function usePortSupport(port: ForgePort, read: (port: ForgePort) => boole
 
 /** Reactive ForgePort handle and monotonic versions (re-renders on capability or `pull_request_changed` updates);
  * `listVersion` skips pushes and falls back to `version` for ports without getListVersion. */
+/** The port's write capabilities. The port keeps one identity while they change, but useForgePort's version moves on
+ * every change, so a caller passes it and React Compiler caches this on (port, version). */
+export function forgeCapabilities(port: ForgePort, _version: number) {
+  return {
+    prTemplates: port.supportsPrTemplates?.() === true,
+    forkCreate: port.supportsForkCreate?.() === true,
+    gitPull: port.supportsGitPull?.() === true,
+    prBaseSelection: port.supportsPrBaseSelection?.() === true,
+  };
+}
+
 export function useForgePort(client: HostClient | null): {
   readonly port: ForgePort;
   readonly enabled: boolean;
