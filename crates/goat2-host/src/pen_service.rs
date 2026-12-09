@@ -1109,6 +1109,25 @@ mod tests {
     use super::*;
     use goat2_mesh::pen::PenChannel;
 
+    // P0 2026-12-09: a signed-out node the zero-relay gate holds off the relays lists its configured relays with the
+    // gate as their uplink; the phone invite still names them (the invite is what opens the uplinks at the node).
+    #[test]
+    fn a_relay_held_by_the_zero_relay_gate_still_reaches_the_phone_invite() {
+        let me = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let relay = "https://goat2-pen-relay.pos090001.workers.dev";
+        let line = serde_json::json!({"t": "snapshot", "gen": 1, "mesh": "mmmmmmmmmmmmmmmmmmmmmmmmmm", "self": me,
+            "members": [{"nodeId": me, "noisePub": "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY", "name": "Me", "online": true}],
+            "revoked": [], "relays": [{"url": relay, "uplink": "anonymous"}]})
+        .to_string();
+        let snapshot = goat2_mesh::pen::parse_snapshot(&line).expect("a held relay parses");
+        let node = PenNode {
+            dir: std::path::PathBuf::from("unused"),
+            channel: PenChannel::Release,
+        };
+        let info = node_info(&node, &snapshot).expect("node info");
+        assert_eq!(info.relays, [relay]);
+    }
+
     // Slice 2a review r1 P1: with the switch not live the host sets no GOAT2_PEN_DIRECT (Pen keeps what the host
     // inherited); when live, every spawn reads the current setting.
     #[test]

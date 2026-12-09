@@ -858,8 +858,16 @@ func (d *Daemon) slotConfigured(sl *uplinkSlot) bool {
 func (d *Daemon) publishRelaysLocked() {
 	d.upMu.Lock()
 	states := make([]SnapshotRelay, 0, len(d.slots))
-	for _, sl := range d.slots {
-		states = append(states, SnapshotRelay{URL: sl.url, Uplink: sl.get(), Source: sl.source})
+	switch {
+	case d.halted == "":
+		for _, sl := range d.slots {
+			states = append(states, SnapshotRelay{URL: sl.url, Uplink: sl.get(), Source: sl.source})
+		}
+	case listsHeldRelays(d.halted):
+		// The gate's halt: the configured relays, whether startUplinks dropped the slots or stopUplinks kept them.
+		for _, u := range d.configuredRelays() {
+			states = append(states, SnapshotRelay{URL: u, Uplink: d.halted})
+		}
 	}
 	d.upMu.Unlock()
 	slices.SortStableFunc(states, func(a, b SnapshotRelay) int { return sourceRank(a.Source) - sourceRank(b.Source) })
@@ -872,6 +880,23 @@ func (d *Daemon) publishRelaysLocked() {
 	if d.lastView != nil {
 		d.publishSnapshotLocked()
 	}
+}
+
+// configuredRelays is config.json's relay list now. Callers hold upMu: cfgMu nests inside it, as in startUplinks'
+// relayPlan.
+func (d *Daemon) configuredRelays() []string {
+	d.cfgMu.Lock()
+	defer d.cfgMu.Unlock()
+	return slices.Clone(d.cfg.RelayList())
+}
+
+// listsHeldRelays reports a halt of the zero-relay gate ("anonymous", "signed-out"): a node halted so with no uplink
+// slot still lists its configured relays, each with the halt reason as its uplink (CONTRACT "Snapshot watch" and
+// "Status"). The host builds a phone's pairing QR from that list, and the pairing invite is what lets the gate open
+// those uplinks (reach.go), so an empty list there left a signed-out host with relays unable to show any QR. After an
+// account deletion no invite opens them (deletionHolds), and a node that stopped or left has none: those list nothing.
+func listsHeldRelays(halted string) bool {
+	return halted == "anonymous" || halted == "signed-out"
 }
 
 // runContext returns the context passed to Run, or nil before Run starts.
@@ -929,6 +954,11 @@ func (d *Daemon) relayStates() []RelayState {
 			r.Uplink = d.halted
 		}
 		out = append(out, r)
+	}
+	if len(d.slots) == 0 && listsHeldRelays(d.halted) {
+		for _, u := range d.configuredRelays() {
+			out = append(out, RelayState{URL: u, Uplink: d.halted})
+		}
 	}
 	slices.SortStableFunc(out, func(a, b RelayState) int { return sourceRank(a.Source) - sourceRank(b.Source) })
 	return out

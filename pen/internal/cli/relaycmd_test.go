@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -328,6 +329,16 @@ func TestRelayAddRmEditTheConfigAndAllowZeroRelay(t *testing.T) {
 	if len(got.RelayList()) != 0 || got.Relay != "" {
 		t.Fatalf("config after removing last relay: %+v, want empty relays", got)
 	}
+	// The removal was on purpose: a host start (goat2-pen up --default-relays) keeps it (P0 2026-12-09).
+	if !got.RelaysOff {
+		t.Fatalf("config after removing last relay: %+v, want relaysOff", got)
+	}
+	if code := RunRelay([]string{"add", "https://a.example"}, &out, &errOut); code != 0 {
+		t.Fatalf("add after rm: %d %s", code, errOut.String())
+	}
+	if got, _ = st.LoadConfig(); got.RelaysOff || !slices.Equal(got.RelayList(), []string{"https://a.example"}) {
+		t.Fatalf("config after adding a relay again: %+v, want the relay and no relaysOff", got)
+	}
 }
 
 func TestRelayRmLastRelaySwitchesRunningDaemonToZeroRelayMode(t *testing.T) {
@@ -405,6 +416,9 @@ func TestRelayRmLastRelaySwitchesRunningDaemonToZeroRelayMode(t *testing.T) {
 	}
 	if len(saved.RelayList()) != 0 || saved.Relay != "" {
 		t.Fatalf("saved config after rm last relay: %+v, want empty relays", saved)
+	}
+	if !saved.RelaysOff {
+		t.Fatalf("saved config after rm last relay on a running daemon: %+v, want relaysOff (P0 2026-12-09)", saved)
 	}
 }
 

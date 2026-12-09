@@ -777,7 +777,7 @@ A push result is `taken`, `offline`, `refused`, `not taken: the relay is busy (4
 
 - `gen` starts at 1 when the node starts and grows by one with every published change (the node already publishes while it starts its uplinks); the first line carries the current value, and each later line on the same watch carries exactly the previous line's `gen` plus one: the node sends a watcher every published line or disconnects it, so a watcher that sees any other step has missed lines.
 - Each member is `{"nodeId","signPub","noisePub","name","user","hostKeys","online"}`; `user` (possibly `""`) and `hostKeys` (possibly `[]`) are always present. Members and revoked keys are sorted by name, then nodeId. `online` is true for the node itself; for others it is how their last session with this node left them.
-- `relays` lists the configured relays in order with their uplink state (`connecting`, `up`, `replaced`).
+- `relays` lists the configured relays in order with their uplink state (`connecting`, `up`, `replaced`). While the zero-relay gate holds a signed-out node's uplinks it still lists its configured relays, each with the halt reason (`anonymous` or `signed-out`) as its uplink: a host names them in a phone's pairing QR, and the pairing invite is what opens them. Any other halt (`account-deleted`, `stopped`, `left`) lists none.
 - A snapshot is published when the view changes, when a member's online state changes, and when the relay list or any uplink's state changes.
 - At most 8 snapshot watchers at once (`{"error":"too many snapshot watchers"}`); a watcher 16 lines behind is disconnected.
 

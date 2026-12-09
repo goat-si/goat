@@ -392,6 +392,7 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 			if changed {
 				d.cfg.SetRelays(cfg.RelayList())
 			}
+			d.cfg.RelaysOff = cfg.RelaysOff
 			d.cfgMu.Unlock()
 			if changed {
 				d.forgetLearnedRelays()
