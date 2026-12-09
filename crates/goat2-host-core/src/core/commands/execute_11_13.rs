@@ -317,16 +317,17 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             {
                 return Err(command_error(Reason::InvalidRequest, msg).into());
             }
-            let deleted = svc
-                .delete_task(&scheduled_task_id, None)
+            let wakes = svc
+                .delete_task_with_wakes(&scheduled_task_id, None)
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
-            if !deleted {
+            let Some(wakes) = wakes else {
                 return Err(command_error(
                     Reason::ScheduledTaskNotFound,
                     format!("scheduled task '{scheduled_task_id}' not found"),
                 )
                 .into());
-            }
+            };
+            svc.purge_wakes(host, &scheduled_task_id, wakes).await;
             Ok(CommandValue {
                 scheduled_task_deleted: Some(true),
                 ..CommandValue::default()

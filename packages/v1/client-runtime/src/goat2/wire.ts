@@ -1,7 +1,6 @@
 import { Cause, Data, Effect, Queue, Stream } from "effect";
 import type * as Socket from "effect/socket/Socket";
 import {
-  hostStatusBotModelPolicy,
   remoteThreadOp,
   remoteThreadOpRefusal,
   type LiveViewInputAck,
@@ -19,9 +18,11 @@ import {
   createSilenceWatchdog,
   exceedsClientFrameLimit,
   exceedsHostFrameLimit,
-  extractRemoteHostCapabilities,
+  UNKNOWN_HOST_STATUS_FLAGS,
   parseInboundFrame,
   parseUsageLedgerSnapshot,
+  readHostStatusFlags,
+  type HostStatusFlags,
   type InboundFrameRejection,
   type PhoneHandshakeStep,
   type RemoteHostCapabilities,
@@ -90,21 +91,11 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const statusWaiters = new Set<() => void>();
   const handshake = createPhoneHandshake(PHONE_WIRE_PROTOCOL_VERSION);
   let latestComputerUseState: ComputerUseStateFrame | undefined;
-  /** The host_status remote* flags (@goat2/client extractRemoteHostCapabilities): which frames naming another machine
-   * the paired host forwards there. null before a host status and after close. */
-  let remoteCaps: RemoteHostCapabilities | null = null;
-  let pullRequestMethods = new Set<string>();
+  /** The host_status flags (@goat2/client readHostStatusFlags, shared with the web host client): remote* capabilities
+   * (which frames naming another machine the paired host forwards there), pull request methods, softDeleteReceipts,
+   * vcsLiveStatus, threadPrTracking, botModelPolicy, slackChannel, fleetUsage. Unknown before a status and after close. */
+  let flags: HostStatusFlags = UNKNOWN_HOST_STATUS_FLAGS;
   let receivedHostStatus = false;
-  let softDeleteReceipts: boolean | null = null;
-  let vcsLiveStatusSupported: boolean | null = null;
-  /** host_status.threadPrTracking: the host serves subscribe_pull_request_refreshes; null before a status. */
-  let threadPrTrackingSupported: boolean | null = null;
-  /** S5c-C1b host_status.botModelPolicy: one-reply model overrides and approved fallbacks; null before a status. */
-  let botModelPolicySupported: boolean | null = null;
-  /** host_status.slackChannel: the host runs Slack (its phone socket serves it only with the slack_channel capability). */
-  let slackChannelSupported: boolean | null = null;
-  /** host_status.fleetUsage: the host serves subscribe_fleet_usage (lane goat2_p6_fleet_usage); null before a status. */
-  let fleetUsageSupported: boolean | null = null;
   let closedError: Goat2WireClosedError | undefined;
   let firstError: Goat2WireError | undefined;
   let count = 0;
@@ -123,16 +114,11 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (closedError) return;
     watchdog.stop();
     closedError = error;
-    remoteCaps = null;
-    pullRequestMethods.clear();
+    // Waiters hear the remote caps and methods gone before the other flags reset, as before the shared reading.
+    flags = { ...flags, remoteCaps: null, pullRequestMethods: UNKNOWN_HOST_STATUS_FLAGS.pullRequestMethods };
     for (const waiter of statusWaiters) waiter();
     statusWaiters.clear();
-    softDeleteReceipts = null;
-    vcsLiveStatusSupported = null;
-    threadPrTrackingSupported = null;
-    botModelPolicySupported = null;
-    slackChannelSupported = null;
-    fleetUsageSupported = null;
+    flags = UNKNOWN_HOST_STATUS_FLAGS;
     for (const cb of helloWaiters) cb(firstError ?? error);
     for (const cb of closeWaiters) cb(error);
     for (const p of requests.values()) p.close(error);
@@ -169,17 +155,13 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (step.kind === "unknown") return;
     const frame = parsed.frame as unknown as HostFrame;
     if (frame.type === "host_status") {
-      remoteCaps = extractRemoteHostCapabilities(frame);
-      pullRequestMethods = new Set(Array.isArray(frame.pullRequestMethods) ? frame.pullRequestMethods.filter((method): method is string => typeof method === "string") : []);
+      const next = readHostStatusFlags(frame, "status");
+      // Status waiters run with the new remote caps and methods and the previous other flags, as before.
+      flags = { ...flags, remoteCaps: next.remoteCaps, pullRequestMethods: next.pullRequestMethods };
       receivedHostStatus = true;
       for (const waiter of statusWaiters) waiter();
       statusWaiters.clear();
-      softDeleteReceipts = typeof frame.softDeleteReceipts === "boolean" ? frame.softDeleteReceipts : null;
-      vcsLiveStatusSupported = frame.vcsLiveStatus === true;
-      threadPrTrackingSupported = frame.threadPrTracking === true;
-      botModelPolicySupported = hostStatusBotModelPolicy(frame);
-      slackChannelSupported = frame.slackChannel === true;
-      fleetUsageSupported = frame.fleetUsage === true;
+      flags = next;
     }
     if (frame.type === "ping") { const error = sendNow({ type: "pong", at: frame.at }); if (error) fail("Could not send pong"); return; }
     if (frame.type === "computer_use_state") {
@@ -439,21 +421,21 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   }), { bufferSize: Infinity });
   const awaitPullRequestMethod = (method: string) => Effect.callback<boolean, Failure | Goat2HostStatusTimeoutError>(resume => {
     if (closedError) return resume(Effect.fail(closedError));
-    if (receivedHostStatus) return resume(Effect.succeed(pullRequestMethods.has(method)));
+    if (receivedHostStatus) return resume(Effect.succeed(flags.pullRequestMethods.has(method)));
     // An unanswered status is unknown, not an unsupported method; retry on this session after
     // the bounded wait. A received old-host status without the list proves non-support.
     const finishWait = () => {
       clearTimeout(deadline);
       statusWaiters.delete(finishWait);
       resume(closedError ? Effect.fail(closedError) : receivedHostStatus
-        ? Effect.succeed(pullRequestMethods.has(method))
+        ? Effect.succeed(flags.pullRequestMethods.has(method))
         : Effect.fail(new Goat2HostStatusTimeoutError()));
     };
     const deadline = setTimeout(finishWait, 2_000);
     statusWaiters.add(finishWait);
     return Effect.sync(() => { clearTimeout(deadline); statusWaiters.delete(finishWait); });
   });
-  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, liveViewControlChanges, hostNodeId: options.hostNodeId, remoteMarkRead: () => remoteCaps?.remoteMarkRead ?? null, remoteThreadCommands: () => remoteCaps?.remoteThreadCommands ?? null, remoteThreadWorkspace: () => remoteCaps?.remoteThreadWorkspace ?? null, remoteRemoveWorktree: () => remoteCaps?.remoteRemoveWorktree ?? null, remoteMergeAndReceipts: () => remoteCaps?.remoteMergeAndReceipts ?? null, remoteSecretAnswers: () => remoteCaps?.remoteSecretAnswers ?? null, remoteAssets: () => remoteCaps?.remoteAssets ?? null, remoteSkills: () => remoteCaps?.remoteSkills ?? null, remotePreview: () => remoteCaps?.remotePreview ?? null, remoteSideChatFork: () => remoteCaps?.remoteSideChatFork ?? null, remoteMoreThreadCommands: () => remoteCaps?.remoteMoreThreadCommands ?? null, remoteComputerUse: () => remoteCaps?.remoteComputerUse ?? null, remoteMemory: () => remoteCaps?.remoteMemory ?? null, remoteArtifacts: () => remoteCaps?.remoteArtifacts ?? null, remoteWorktreeScripts: () => remoteCaps?.remoteWorktreeScripts ?? null, botModelPolicy: () => botModelPolicySupported, slackChannel: () => slackChannelSupported, fleetUsage: () => fleetUsageSupported, remoteDeleteArchive: () => remoteCaps?.remoteDeleteArchive ?? null, remotePanels: () => remoteCaps?.remotePanels ?? null, remoteCapabilities: () => remoteCaps, softDeleteReceipts: () => softDeleteReceipts, vcsLiveStatus: () => vcsLiveStatusSupported, threadPrTracking: () => threadPrTrackingSupported, supportsPullRequestMethod: (method: string) => pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && watchdog.responsive(); }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, liveViewControlChanges, hostNodeId: options.hostNodeId, remoteMarkRead: () => flags.remoteCaps?.remoteMarkRead ?? null, remoteThreadCommands: () => flags.remoteCaps?.remoteThreadCommands ?? null, remoteThreadWorkspace: () => flags.remoteCaps?.remoteThreadWorkspace ?? null, remoteRemoveWorktree: () => flags.remoteCaps?.remoteRemoveWorktree ?? null, remoteMergeAndReceipts: () => flags.remoteCaps?.remoteMergeAndReceipts ?? null, remoteSecretAnswers: () => flags.remoteCaps?.remoteSecretAnswers ?? null, remoteAssets: () => flags.remoteCaps?.remoteAssets ?? null, remoteSkills: () => flags.remoteCaps?.remoteSkills ?? null, remotePreview: () => flags.remoteCaps?.remotePreview ?? null, remoteSideChatFork: () => flags.remoteCaps?.remoteSideChatFork ?? null, remoteMoreThreadCommands: () => flags.remoteCaps?.remoteMoreThreadCommands ?? null, remoteComputerUse: () => flags.remoteCaps?.remoteComputerUse ?? null, remoteMemory: () => flags.remoteCaps?.remoteMemory ?? null, remoteArtifacts: () => flags.remoteCaps?.remoteArtifacts ?? null, remoteWorktreeScripts: () => flags.remoteCaps?.remoteWorktreeScripts ?? null, botModelPolicy: () => flags.botModelPolicySupported, slackChannel: () => flags.slackChannelSupported, fleetUsage: () => flags.fleetUsageSupported, remoteDeleteArchive: () => flags.remoteCaps?.remoteDeleteArchive ?? null, remotePanels: () => flags.remoteCaps?.remotePanels ?? null, remoteCapabilities: () => flags.remoteCaps, softDeleteReceipts: () => flags.softDeleteReceipts, vcsLiveStatus: () => flags.vcsLiveStatusSupported, threadPrTracking: () => flags.threadPrTrackingSupported, supportsPullRequestMethod: (method: string) => flags.pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && watchdog.responsive(); }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };

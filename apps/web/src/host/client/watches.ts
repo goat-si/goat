@@ -20,7 +20,7 @@ export abstract class HostClientWatches extends HostClientFeeds {
     return { isOpen: () => this.snapshot.connection === "open", newId, send: (frame) => this.send(frame), pending: this.pending, timers: { setTimeout: (cb, ms) => setTimeout(cb, ms), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) } };
   }
   private get panelGate(): PanelGate {
-    return { remotePanels: this.remotePanels, remotePanelsSupported: this.remotePanelsSupported, outdatedError: (machine) => this.remotePanelsOutdatedError(machine) };
+    return { remotePanels: this.hostFlags.remotePanels, remotePanelsSupported: this.hostFlags.remotePanelsSupported, outdatedError: (machine) => this.remotePanelsOutdatedError(machine) };
   }
   /** The pending computer-use permission capability, watched only while its page is open. */
   watchPermissionsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb); }
@@ -46,15 +46,15 @@ export abstract class HostClientWatches extends HostClientFeeds {
   /** True when the host advertises live VCS status/branch subscriptions and isolated upstream refresh. */
   watchVcsLiveStatusCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "vcsLiveStatus"); }
   /** Returns whether the current host status advertised `vcsLiveStatus: true`. */
-  hasVcsLiveStatusCapability(): boolean { return this.vcsLiveStatusSupported === true; }
+  hasVcsLiveStatusCapability(): boolean { return this.hostFlags.vcsLiveStatusSupported === true; }
   /** True when the host advertises remote-thread Files, terminal, and Git/Version Control routing (`host_status.remotePanels`). */
   watchRemotePanelsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remotePanels"); }
   /** Returns whether the current host status advertised `remotePanels: true`. */
-  hasRemotePanelsCapability(): boolean { return this.remotePanels; }
+  hasRemotePanelsCapability(): boolean { return this.hostFlags.remotePanels; }
   /** True when the host advertises machine-scoped remote settings & providers (`host_status.remoteSettings`). */
   watchRemoteSettingsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteSettings"); }
   /** Returns whether the current host status advertised `remoteSettings: true`. */
-  hasRemoteSettingsCapability(): boolean { return this.remoteSettings; }
+  hasRemoteSettingsCapability(): boolean { return this.hostFlags.remoteSettings; }
   /** True when the host resolves remote `@thread` composer context records via cross-host peer reads. */
   watchRemoteThreadContextCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "remoteThreadContext"); }
   /** host_status.keybindings: this host keeps Settings > Shortcuts' rules in <dataDir>/keybindings.json (P6-K). */
@@ -78,7 +78,7 @@ export abstract class HostClientWatches extends HostClientFeeds {
   watchTailnetPeersCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "tailnetPeers"); }
   /** host_status.codeJoin: this host answers code_join_start / code_join_finish / code_join_answer (Pen v1.10). */
   watchCodeJoinCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "codeJoin"); }
-  getRemoteThreadContextSupported(): boolean | null { return this.remoteThreadContextSupported; }
+  getRemoteThreadContextSupported(): boolean | null { return this.hostFlags.remoteThreadContextSupported; }
   /** S5c-C1b host_status.botModelPolicy: send modelOverride / approvedFallbacks only while this is true. */
   watchBotModelPolicyCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botModelPolicy"); }
   /** host_status.botTools (goat2_p7_host_events S1): the host keeps BotProfile.tools and takes update_bot.tools. */

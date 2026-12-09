@@ -76,8 +76,8 @@ export abstract class HostClientWorkspace extends HostClientThreads {
 
   protected subscribeWorkspace(watch: WorkspaceWatch) {
     const scope = this.workspaceScope(watch.scope);
-    if (scope.machine && !this.remotePanels) {
-      if (this.remotePanelsSupported === false) {
+    if (scope.machine && !this.hostFlags.remotePanels) {
+      if (this.hostFlags.remotePanelsSupported === false) {
         const err = this.remotePanelsOutdatedError(scope.machine);
         watch.receive({ type: "error", code: err.reason, message: err.message });
       }
@@ -108,8 +108,8 @@ export abstract class HostClientWorkspace extends HostClientThreads {
     }
     const { terminalId, after, grid, scope } = watch;
     const resolved = this.resolveTerminalScope(terminalId, scope);
-    if (resolved.machine && !this.remotePanels) {
-      if (this.remotePanelsSupported === false) {
+    if (resolved.machine && !this.hostFlags.remotePanels) {
+      if (this.hostFlags.remotePanelsSupported === false) {
         const err = this.remotePanelsOutdatedError(resolved.machine);
         watch.receive({ type: "error", code: err.reason, message: err.message });
       }
@@ -133,7 +133,7 @@ export abstract class HostClientWorkspace extends HostClientThreads {
   private openTerminalScope(terminalId: string, scope?: WorkspaceFileScope) {
     if (this.snapshot.connection !== "open") throw new Error("Not connected to the host.");
     const resolved = this.resolveTerminalScope(terminalId, scope);
-    if (resolved.machine && !this.remotePanels) throw new Error(this.remotePanelsOutdatedError(resolved.machine).message);
+    if (resolved.machine && !this.hostFlags.remotePanels) throw new Error(this.remotePanelsOutdatedError(resolved.machine).message);
     return resolved;
   }
 

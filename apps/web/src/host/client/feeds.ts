@@ -87,7 +87,7 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   isStartPending = () => this.startAttempt?.pending != null;
   /** start_thread once per draft (@goat2/client startThreadOnce); context a remote machine cannot take is refused first. */
   startThread(body: CommandBody<"start_thread">): Promise<CommandResult> {
-    const refusal = () => remoteThreadContextUnsupportedError(body.contextRecords ?? [], this.remoteThreadContextSupported, getWebLocale());
+    const refusal = () => remoteThreadContextUnsupportedError(body.contextRecords ?? [], this.hostFlags.remoteThreadContextSupported, getWebLocale());
     return Feeds.startThreadOnce(this.feedSlots.start, body, { command: (b, id) => this.command(b, id), newId, refusal });
   }
   /** Identical pending mutations share one request; after an unknown outcome the same action is refused, because a
@@ -114,7 +114,7 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   /** An older host answers a confirm after the whole run (minutes on a busy machine), so it stays pending while connected;
    * a host with background answers (lane WC) answers at once and the confirm follows its run on the cleanup feed. */
   async respondWorktreeCleanupPreview(input: { previewId: string; response: "seen" | "confirm" }): Promise<CommandResult> {
-    const background = this.storageCleanupBackgroundSupported;
+    const background = this.hostFlags.storageCleanupBackgroundSupported;
     const { body, retainWhileConnected } = Feeds.respondWorktreeCleanupPreviewRequest(input, background);
     if (!background) return this.command(body, undefined, retainWhileConnected ? { retainWhileConnected } : undefined);
     const result = await this.command(body);
@@ -124,7 +124,7 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
    * answers after the run, so the request stays pending while connected. */
   async runStorageCleanup(machine?: MachineRef): Promise<CommandResult> {
     if (machine) return (await this.remoteStorage.run(machine)) as CommandResult;
-    if (!this.storageCleanupBackgroundSupported) return this.command({ type: "run_storage_cleanup" }, undefined, { retainWhileConnected: true });
+    if (!this.hostFlags.storageCleanupBackgroundSupported) return this.command({ type: "run_storage_cleanup" }, undefined, { retainWhileConnected: true });
     return this.untilCleanupRunEnds(await this.command({ type: "run_storage_cleanup", background: true }));
   }
   private untilCleanupRunEnds(result: CommandResult): Promise<CommandResult> { return Feeds.untilStorageCleanupRunEnds(this.feedSlots.cleanup, this.feedSlots.link, result); }

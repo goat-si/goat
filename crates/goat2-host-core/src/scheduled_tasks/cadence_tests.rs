@@ -409,6 +409,112 @@ async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str, mode
     .unwrap();
 }
 
+/// The scheduled firing inputs still waiting in the thread's queue.
+fn queued_firings(host: &Host, thread: &ThreadId) -> usize {
+    let ids: HashSet<_> = (host.inner.store.read_after(thread, 0).unwrap().into_iter())
+        .filter_map(|line| match line.event {
+            LogEvent::InputAccepted(i) if super::is_scheduled_firing_id(&i.client_request_id) => {
+                Some(i.input_id)
+            }
+            _ => None,
+        })
+        .collect();
+    let fold = host.inner.store.fold(thread).unwrap();
+    fold.queued_inputs
+        .iter()
+        .filter(|q| ids.contains(&q.input_id))
+        .count()
+}
+
+#[tokio::test]
+async fn a_task_deleted_after_the_ticker_claimed_it_never_fires() {
+    let (_dir, host, fake) = open_host(false).await;
+    let thread = start_user_thread(&host, "claimed-routine").await;
+    person_says(&host, &thread, "work", "Work on it", InputMode::Followup).await;
+    wait_turn(&fake, &thread).await;
+    let svc = host.scheduled_tasks();
+    let created = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: HOUR as u64,
+            },
+            Some(thread.as_str()),
+        ))
+        .unwrap();
+    // The ticker claimed the task; the delete and its purge run before that dispatch takes the
+    // task's guard.
+    let claimed = svc.task_record_for_test(&created.scheduled_task_id);
+    host.command(ClientFrame::DeleteScheduledTask {
+        req_id: "req-delete-claimed".into(),
+        client_request_id: "cid-delete-claimed".into(),
+        scheduled_task_id: created.scheduled_task_id.clone(),
+    })
+    .await
+    .unwrap();
+    let dispatched = svc.dispatch_claimed_for_test(&host, claimed).await;
+    assert!(
+        matches!(dispatched, Err(ScheduleError::NotFound(_))),
+        "{dispatched:?}"
+    );
+    assert_eq!(
+        queued_firings(&host, &thread),
+        0,
+        "no wake of a deleted task"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn deleting_a_schedule_cancels_its_wake_still_waiting_in_the_queue() {
+    let (_dir, host, fake) = open_host(false).await;
+    let thread = start_user_thread(&host, "ghost-routine").await;
+    person_says(&host, &thread, "work", "Work on it", InputMode::Followup).await;
+    wait_turn(&fake, &thread).await;
+    let svc = host.scheduled_tasks();
+    let created = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: HOUR as u64,
+            },
+            Some(thread.as_str()),
+        ))
+        .unwrap();
+    let other = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: HOUR as u64,
+            },
+            Some(thread.as_str()),
+        ))
+        .unwrap();
+    svc.run_now(&host, &created.scheduled_task_id, None)
+        .await
+        .unwrap();
+    svc.run_now(&host, &other.scheduled_task_id, None)
+        .await
+        .unwrap();
+    assert_eq!(queued_firings(&host, &thread), 2);
+    host.command(ClientFrame::DeleteScheduledTask {
+        req_id: "req-delete".into(),
+        client_request_id: "cid-delete".into(),
+        scheduled_task_id: created.scheduled_task_id.clone(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        queued_firings(&host, &thread),
+        1,
+        "only the deleted task's wake left the queue"
+    );
+    // The other task's wake still runs once the turn ends.
+    assert!(fake.finish_turn(&thread, "done"));
+    wait_turn(&fake, &thread).await;
+    assert_eq!(queued_firings(&host, &thread), 0);
+    assert!(fake.finish_turn(&thread, "done"));
+    wait_settled(svc, &other.scheduled_task_id).await;
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_person_message_to_a_bot_keeps_its_answer_even_when_it_reads_like_a_marker() {
     let (_dir, host, fake) = open_host(false).await;

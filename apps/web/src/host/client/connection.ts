@@ -147,7 +147,7 @@ export abstract class HostClientConnection extends HostClientForge {
   }
 
   protected syncDeferredRemotePanelWatches() {
-    const support = { remotePanels: this.remotePanels, remotePanelsSupported: this.remotePanelsSupported };
+    const support = { remotePanels: this.hostFlags.remotePanels, remotePanelsSupported: this.hostFlags.remotePanelsSupported };
     const outdated = (machine: MachineRef) => {
       const err = this.remotePanelsOutdatedError(machine);
       return { code: err.reason, message: err.message };

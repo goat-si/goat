@@ -1,10 +1,12 @@
 //! Sending a thread's pending pull request watch updates (see the parent module): one input for all
-//! of them, only while the thread is idle, exactly once across restarts.
+//! of them, steered into a running turn the engine can steer or else sent once the thread is idle,
+//! exactly once across restarts.
 //!
 //! The input's client request id is written into every update it carries (`Pending::batch`)
 //! before it is sent, so a sweep after a crash finds it in the thread's log and records the updates
 //! as delivered instead of sending them again. The thread's actor refuses a watch update while a
-//! turn runs ([HELD]); the updates then wait, and the actor calls [flush_soon] once it is idle.
+//! turn runs that it cannot steer into ([HELD]); the updates then wait, and the actor calls
+//! [flush_soon] once it is idle.
 
 use super::{
     Host, Msg, NewInput, PROGRESS_NOTE, Pending, Watch, commands, eligible, path, read,

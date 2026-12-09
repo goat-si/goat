@@ -10,7 +10,7 @@ import type { Transport } from "../transport.ts";
 import type { ClientFrame, CommandBody, CommandResult, FrameOf, HostFrame, HostSettings, ThreadCard, ThreadId, UsageLedgerSnapshot } from "../wire.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { AgentCursorSnapshot, ClientAppearanceSettings, KeybindingEntry, GitActionProgressEvent, MachineInterest, MachineRef } from "@goat2/contracts-rs";
-import { MachineInterestCoordinator, createMachineCounterStore, type InboxPartial, type RemoteHostCapabilities } from "@goat2/client";
+import { MachineInterestCoordinator, UNKNOWN_HOST_STATUS_FLAGS, createMachineCounterStore, type HostStatusFlags, type InboxPartial } from "@goat2/client";
 import { PhonesFeedController } from "../phones.ts";
 import { PullRequestRefreshesFeedController } from "../pullRequestRefreshes.ts";
 import { MemoryStatusFeedController } from "../memory.ts";
@@ -80,76 +80,8 @@ export abstract class HostClientState {
   protected usageSubId: string | null = null;
   protected usagePending = new Map<string, { resolve: (snapshot: UsageLedgerSnapshot | null) => void; timer: ReturnType<typeof setTimeout> }>();
   protected readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
-  protected workspaceFilesThreadScope = false;
-  /** The host_status remote* flags (@goat2/client extractRemoteHostCapabilities) of the latest status; null without one.
-   * The fields below that read a remote* flag derive from it. */
-  protected remoteCaps: RemoteHostCapabilities | null = null;
-  protected remotePanels = false;
-  protected remotePanelsSupported: boolean | null = null;
-  protected vcsLiveStatusSupported: boolean | null = null;
-  protected remoteSettings = false;
-  protected remoteSettingsSupported: boolean | null = null;
-  protected remoteProviderSetup = false;
-  /** host_status.remoteProviderFlows: this host runs provider steps on another machine; null until a status. */
-  protected remoteProviderFlowsSupported: boolean | null = null;
-  /** host_status.remoteStorage: Settings > Storage frames for another machine are forwarded; null before a status. */
-  protected remoteStorageSupported: boolean | null = null;
-  protected remoteSkillsMcp = false;
-  /** host_status.remoteMcpEdit: this host adds and changes MCP servers on another machine (upsert_mcp_server). */
-  protected remoteMcpEdit = false;
-  /** host_status.remoteSourceControl: this host runs Settings > Source Control on another machine (forge_providers
-   * without a thread, forge_github_app). */
-  protected remoteSourceControl = false;
-  /** host_status.remoteComputerUse: this host reads another machine's computer-use permissions and its threads'
-   * always-allowed apps (computer_use_permissions, list_computer_use_apps, revoke_computer_use_app with machine). */
-  protected remoteComputerUse = false;
-  /** host_status.remoteDevices: this host runs Settings > Devices on another machine (device_settings with machine). */
-  protected remoteDevices = false;
-  /** host_status.remoteMemory: this host runs Settings > Memory on another machine (memory frames with machine). */
-  protected remoteMemory = false;
-  /** host_status.remoteSecrets: this host runs Settings > Security & System > Secrets on another machine (secret frames with machine). */
-  protected remoteSecrets = false;
-  protected remoteArtifacts = false;
-  /** host_status.remoteBots: this host runs Settings > Bots & Channels on another machine (bot and Slack frames with machine). */
-  protected remoteBots = false;
-  /** host_status.remoteFleetRouting: this host runs Fleet > Routing's Remote MCP Connect on another machine (fleet_routing with machine). */
-  protected remoteFleetRouting = false;
-  protected remoteThreadContextSupported: boolean | null = null;
-  /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
-  protected botModelPolicySupported: boolean | null = null;
-  /** The host forwards mark_read for another machine's thread (host_status remoteMarkRead); null until a status. */
-  protected remoteMarkReadSupported: boolean | null = null;
-  /** The host forwards the other thread commands naming another machine (host_status remoteThreadCommands). */
-  protected remoteThreadCommandsSupported: boolean | null = null;
-  /** The host forwards delete_thread / archive_thread for another machine's thread (host_status remoteDeleteArchive). */
-  protected remoteDeleteArchiveSupported: boolean | null = null;
-  /** The host's host_status.softDeleteReceipts: false = delete is permanent; null until a status or from an older host. */
-  protected softDeleteReceiptsValue: boolean | null = null;
-  /** host_status.botChatTabs (#4246): the host opens, closes and reopens bot chat tabs (bot_chat_tab). */
-  protected botChatTabsValue = false;
-  /** The host carries a remote thread's secret answer to its machine (host_status remoteSecretAnswers). */
-  protected remoteSecretAnswersSupported: boolean | null = null;
-  /** The host serves images and files of another machine's thread (host_status remoteAssets). */
-  protected remoteAssetsSupported: boolean | null = null;
-  /** The host reads a remote thread's skills from its machine (host_status remoteSkills). */
-  protected remoteSkillsSupported: boolean | null = null;
-  /** The host forwards a side chat start and fork_thread for another machine's thread (host_status remoteSideChatFork). */
-  protected remoteSideChatForkSupported: boolean | null = null;
-  /** The host forwards reorder_pinned_thread and stop_held_turn for another machine's thread (host_status remoteMoreThreadCommands). */
-  protected remoteMoreThreadCommandsSupported: boolean | null = null;
-  protected remoteThreadWorkspaceSupported: boolean | null = null;
-  protected remoteMergeAndReceiptsSupported: boolean | null = null;
-  protected remoteRemoveWorktreeSupported: boolean | null = null;
-  /** The host forwards Approve & Run of another machine's setup script or Git hook (host_status remoteWorktreeScripts). */
-  protected remoteWorktreeScriptsSupported: boolean | null = null;
-  /** host_status.storageCleanupBackground: cleanup commands may ask for an answer at once (lane WC). */
-  protected storageCleanupBackgroundSupported = false;
-  /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
-  protected checkpointRevertMarkersSupported: boolean | null = null;
-  /** The host relays a remote thread's live preview frames from its machine (host_status remotePreview). */
-  protected remotePreviewSupported: boolean | null = null;
-  /** The host takes a typed answer to a durable decision (host_status decisionFreeText). */
-  protected decisionFreeTextSupported: boolean | null = null;
+  /** The latest host_status flags (@goat2/client readHostStatusFlags), published in stages by the status watcher. */
+  protected hostFlags: HostStatusFlags = UNKNOWN_HOST_STATUS_FLAGS;
   protected readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
   protected readonly forwardReadReqIds = new Set<string>();
@@ -185,14 +117,14 @@ export abstract class HostClientState {
   /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
   protected readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry({
     isOpen: () => this.snapshot.connection === "open",
-    capability: () => this.remoteSettingsSupported,
+    capability: () => this.hostFlags.remoteSettingsSupported,
     send: (frame) => this.send(frame),
     nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
   });
   /** Per-machine Settings > Storage cleanup feeds and runs (R2 remote parity S4). */
   protected readonly remoteStorage = new RemoteStorageCleanupRegistry({
     isOpen: () => this.snapshot.connection === "open",
-    capability: () => this.remoteStorageSupported,
+    capability: () => this.hostFlags.remoteStorageSupported,
     send: (frame) => this.send(frame),
     nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
     newKey: () => newId(),
