@@ -57,3 +57,32 @@ NOT RUN (planned): a real Windows update inside a `KILL_ON_JOB_CLOSE` job (no Wi
 |---|---|---|---|
 | `goat2_updater-win-helper-4764` | #4764 lane | this fix | see report |
 
+## Plan audit (codex gpt-6.1-terra xhigh, round 1) and how it was folded in
+- P1 denied breakaway can still be KILL_ON_JOB_CLOSE: the helper starts suspended; after a start without breakaway,
+  `IsProcessInJob` true ends it and the install fails before GOAT quits ("Windows keeps the update helper in the job
+  GOAT runs in"). Breakaway that works needs every job in the chain to allow it, so the helper is in none.
+- P1 exit-7 recovery end to end: `assertDefaultInstallFolder` resolves the default from the existing
+  `%LOCALAPPDATA%\Programs` (long form), accepts `<default>.update-old` only while `<default>` is missing, and the
+  start inspects the default's own `.update-new`. NSIS moves the stranded install back (retried), re-registers
+  `InstallLocation` at once, then the normal update removes the owned `.update-new` or stops at a foreign one (exit 6).
+- P1 script cleanup race: no global cleanup; each start removes only its own `install-helper-<id>.ps1` once the helper
+  answered (ready or busy) or failed to start.
+- P2 handles: explicit NUL standard handles (`STARTF_USESTDHANDLES`) with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` = NUL
+  only; no console reliance. P2 Authenticode policy: a Valid current exe requires a Valid setup.exe (any trusted signer,
+  so renewal or signer change updates; signed -> unsigned refused; unsigned -> anything as before).
+  `InstallLocation`: when set it must equal the folder GOAT runs from (recovery compares `.update-old` with itself).
+  P2 NSIS normalisation: NSIS compares `$INSTDIR` with `$LOCALAPPDATA\Programs\<app>` case-insensitively and both are long
+  paths (registry written by NSIS, shell folder API), so no 8.3 change is needed there.
+
+## Verification (head before review)
+- `node --test apps/desktop/src/updates/*.test.ts`: 219 pass, 0 fail. `node --test scripts/release/windows-nsis-update.test.ts`:
+  30 pass, 0 fail; the four retry/recovery tests failed (exit 4/5/8 instead of 0/5/0/7) before the NSIS change.
+- `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0 (file-lines-over-1000 9/9, ElectronUpdaterAdapter.ts 998 lines);
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings; `tsc --noEmit` of the changed release scripts exit 0.
+- PowerShell 7.4.6 (scratch copy): helper and launcher parse with 0 errors; the C# spawner compiles with Add-Type; the
+  launcher run on Linux reaches the first P/Invoke and prints one `error ...` line, the path GOAT parses.
+
+NOT RUN: real Windows (Windows PowerShell 5.1 Add-Type, a `KILL_ON_JOB_CLOSE` job with and without breakaway, a Defender
+lock, `scripts/release/windows-update-e2e.ts`); no Windows host in this lane.
+
+
