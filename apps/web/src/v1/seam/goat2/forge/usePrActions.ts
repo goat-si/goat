@@ -4,6 +4,9 @@ import { useWebT } from "../../../../i18n/index.ts";
 import { newId } from "../../../../host/client.ts";
 import type { ForgePort } from "./forgePort.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";
+import { raise } from "../../../../lib/raise.ts";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
+import { runThenCleanup } from "../../../../lib/runThenCleanup.ts";
 
 export function usePrActions({ port, enabled, visible, version, refreshTick, cwd, threadId, reference, machineNodeId, machine, externalPending }: { port: ForgePort; enabled: boolean; visible: boolean; version: number; refreshTick: number; cwd: string | null; threadId: string | null; reference: PullRequestRef; machineNodeId: string | null; machine?: MachineRef | undefined; externalPending: boolean }) {
   const t = useWebT();
@@ -17,13 +20,18 @@ export function usePrActions({ port, enabled, visible, version, refreshTick, cwd
   const scopeKey = JSON.stringify([machineNodeId, cwd, threadId, reference.host, reference.repository, reference.number]);
   const scopeRef = useRef(scopeKey);
   const scopeEpoch = useRef(0);
-  if (scopeRef.current !== scopeKey) { scopeRef.current = scopeKey; scopeEpoch.current++; }
+  // Scope refs are written during render on purpose (an in-flight action compares its epoch after a scope switch).
+  useRenderPhase(() => { if (scopeRef.current !== scopeKey) { scopeRef.current = scopeKey; scopeEpoch.current++; } });
   const busy = useRef<string | null>(null);
   const [seenScope, setSeenScope] = useState(scopeKey);
-  if (seenScope !== scopeKey) { setSeenScope(scopeKey); setPending(false); setMessage(null); setUncertain(null); setOwnerUnavailable(null); busy.current = null; }
+  const scopeSwitched = seenScope !== scopeKey;
+  useRenderPhase(() => { if (scopeSwitched) busy.current = null; });
+  if (scopeSwitched) { setSeenScope(scopeKey); setPending(false); setMessage(null); setUncertain(null); setOwnerUnavailable(null); }
   const permissions = permissionSnapshot?.scope === scopeKey && permissionSnapshot.version === version ? permissionSnapshot.value : null;
   const scope: PrActionScope | null = cwd ? { cwd, pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) } : null;
-  const canLoad = enabled && visible && !!cwd && port.supportsPrMethod?.("pull_request_capabilities") === true && !!port.getPrCapabilities;
+  // The port keeps one identity while its supported methods change: read them on every render.
+  const supportsCapabilities = useRenderPhase(() => port.supportsPrMethod?.("pull_request_capabilities") === true && !!port.getPrCapabilities);
+  const canLoad = enabled && visible && !!cwd && supportsCapabilities;
   const permissionsUnavailable = ownerUnavailable === "permissions";
   // ratchet-allow react-effect-hooks -- v1 fetches permissions for the active PR and ignores old scope results.
   useEffect(() => {
@@ -46,10 +54,10 @@ export function usePrActions({ port, enabled, visible, version, refreshTick, cwd
     const epoch = scopeEpoch.current;
     const isCurrent = () => scopeRef.current === scopeKey && scopeEpoch.current === epoch;
     busy.current = scopeKey; setPending(true); setMessage(null);
-    try {
+    return runThenCleanup(async () => { try {
       const id = newId();
-      if (kind === "action") { if (!port.runPrAction) throw new Error("Pull request actions unavailable on this host."); await port.runPrAction({ ...scope, input: input as PullRequestActionWireInput }, id); }
-      else { if (!port.updatePr) throw new Error("Pull request editing unavailable on this host."); await port.updatePr({ ...scope, input: input as PullRequestUpdateWireInput }, id); }
+      if (kind === "action") { if (!port.runPrAction) raise(new Error("Pull request actions unavailable on this host.")); await port.runPrAction({ ...scope, input: input as PullRequestActionWireInput }, id); }
+      else { if (!port.updatePr) raise(new Error("Pull request editing unavailable on this host.")); await port.updatePr({ ...scope, input: input as PullRequestUpdateWireInput }, id); }
       return isCurrent();
     } catch (error: unknown) {
       if (!isCurrent()) return false;
@@ -63,7 +71,7 @@ export function usePrActions({ port, enabled, visible, version, refreshTick, cwd
       else if (details.reason === "owner_unavailable") { setOwnerUnavailable(kind); setMessage(failure.message); }
       else setMessage(details.reason ? `${failure.message} (${details.reason})` : failure.message);
       return false;
-    } finally { if (isCurrent()) { if (busy.current === scopeKey) busy.current = null; setPending(false); } }
+    } }, () => { if (isCurrent()) { if (busy.current === scopeKey) busy.current = null; setPending(false); } });
   };
   return { permissions, permissionError, ownerUnavailable, pending: pending || externalPending, message, uncertain, perform, canLoad, retryPermissions: () => setRefresh((value) => value + 1) };
 }

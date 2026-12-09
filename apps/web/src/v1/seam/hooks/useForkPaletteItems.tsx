@@ -16,12 +16,50 @@ import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort
 import { forkOperation } from "../goat2/forkOperation";
 import { useNavigate } from "../npm/tanstack-react-router";
 import { useCheckpointRollbackStore } from "../state/checkpointRollback.ts";
+import { useRenderPhase } from "../../../lib/renderPhase.ts";
+import type { HostClient } from "../../../host/client.ts";
 
 const EMPTY: ReadonlyArray<CommandPaletteActionItem> = [];
 const SEARCH_TERMS = ["fork", "copy", "duplicate", "branch off", "thread"];
 const NO_SUBSCRIBE = () => () => {};
 const READ_NULL = (): ThreadCard | null => null;
 const READ_FALSE = (): boolean => false;
+
+// React Compiler cannot compile a hook holding try/finally, so the fork runs in this module function. It is the
+// handler's body moved as is: inFlightRef clears in the same microtask as before.
+async function forkFromPalette(
+  client: HostClient,
+  card: ThreadCard,
+  worktree: ForkWorktreeOptions | undefined,
+  { activeThread, navigate, inFlightRef, setForking }: {
+    activeThread: { readonly environmentId: EnvironmentId; readonly id: ThreadId };
+    navigate: ReturnType<typeof useNavigate>;
+    inFlightRef: { current: boolean };
+    setForking: (forking: boolean) => void;
+  },
+): Promise<void> {
+  inFlightRef.current = true;
+  setForking(true);
+  try {
+    // The machine-scoped key: HostClient sends a remote thread's fork to its machine, never a same-id local thread.
+    await forkOperation({ client, threadId: threadKey(card.id, card.machine), ...(worktree ? { worktree } : {}), open: (forkedId) => {
+      const currentPort = currentPalettePort();
+      if (currentPort) {
+        currentPort.openThread(forkedId);
+      } else {
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(
+            scopeThreadRef(activeThread.environmentId, ThreadId.make(forkedId)),
+          ),
+        });
+      }
+    } });
+  } finally {
+    inFlightRef.current = false;
+    setForking(false);
+  }
+}
 
 /** "Fork thread" and, where applicable, "Fork thread in new worktree" for the open thread. */
 export function useForkPaletteItems(
@@ -49,15 +87,19 @@ export function useForkPaletteItems(
   const checkpointsCache = useCheckpointRollbackStore((state) =>
     activeThread ? state.checkpointsByThread[activeThread.id] : undefined,
   );
+  // The palette port's cards and the host flag change outside React: read them on every render, as before this hook
+  // compiled.
+  const portCard = useRenderPhase(() => activeThread === null || hostCard != null ? undefined : port?.cards()[activeThread.id]);
+  const remoteSideChatFork = useRenderPhase(() => client?.remoteSideChatFork());
 
   if (activeThread === null) return EMPTY;
-  const card = hostCard ?? port?.cards()[activeThread.id] ?? null;
+  const card = hostCard ?? portCard ?? null;
   if (card === null || card.sideChatOf || card.kind === "bot") return EMPTY;
 
   const connected = client !== null ? hostConnected : (port?.connected ?? false);
   const forkLabel = card.workspace?.worktreePath ? t("fork.sameWorktree") : t("fork.thread");
   // A thread on another machine forks there when this host forwards fork_thread (host_status remoteSideChatFork).
-  const remoteBlocked = card.machine != null && client?.remoteSideChatFork() !== true;
+  const remoteBlocked = card.machine != null && remoteSideChatFork !== true;
   const disabled = remoteBlocked && card.machine
     ? { disabled: true as const, description: remoteActionDetail(forkLabel, card.machine) }
     : forking
@@ -81,27 +123,7 @@ export function useForkPaletteItems(
       });
       return;
     }
-    inFlightRef.current = true;
-    setForking(true);
-    try {
-      // The machine-scoped key: HostClient sends a remote thread's fork to its machine, never a same-id local thread.
-      await forkOperation({ client, threadId: threadKey(card.id, card.machine), ...(worktree ? { worktree } : {}), open: (forkedId) => {
-        const currentPort = currentPalettePort();
-        if (currentPort) {
-          currentPort.openThread(forkedId);
-        } else {
-          void navigate({
-            to: "/$environmentId/$threadId",
-            params: buildThreadRouteParams(
-              scopeThreadRef(activeThread.environmentId, ThreadId.make(forkedId)),
-            ),
-          });
-        }
-      } });
-    } finally {
-      inFlightRef.current = false;
-      setForking(false);
-    }
+    await forkFromPalette(client, card, worktree, { activeThread, navigate, inFlightRef, setForking });
   };
 
   const current: CommandPaletteActionItem = {

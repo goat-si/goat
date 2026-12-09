@@ -5,6 +5,7 @@ import type {
 } from "@goat/contracts";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { useRenderPhase } from "../../lib/renderPhase.ts";
 
 import { previewBridge } from "~/components/preview/previewBridge";
 import { usePreviewBridge } from "~/components/preview/usePreviewBridge";
@@ -165,7 +166,22 @@ export function HostedBrowserWebview(props: {
   const [posterPaint, setPosterPaint] = useState(false);
   const poster = useSyncExternalStore(subscribeBrowserTabPosters, () => readBrowserTabPoster(runtimeTabId));
   const latestHibernate = useRef({ requested: false, version: 0 });
-  latestHibernate.current = { requested: props.hibernationRequested === true, version: props.warmthVersion ?? 0 };
+  useRenderPhase(() => {
+    latestHibernate.current = { requested: props.hibernationRequested === true, version: props.warmthVersion ?? 0 };
+  });
+  // Declared before the hibernation effect that calls it (React Compiler refuses a use before the declaration).
+  const remountCrashedWebview = useEffectEvent(() => {
+    if (waitTimer.current !== null) clearTimeout(waitTimer.current);
+    if (reloadTimer.current !== null) clearTimeout(reloadTimer.current);
+    waitTimer.current = null;
+    reloadTimer.current = null;
+    setWaitingForGuest(null);
+    setStalledGuestId(null);
+    setSlowGuest(null);
+    setRegisteredGuestId(null);
+    setRecoverySrc(initialUrl ?? initialSrc);
+    setWebviewGeneration((generation) => generation + 1);
+  });
   useEffect(() => {
     const lease = tabLeaseRef.current;
     if (!lease) return;
@@ -217,18 +233,6 @@ export function HostedBrowserWebview(props: {
   }, [props.hibernationRequested, props.warmthVersion, registeredGuestId, runtimeTabId]);
   const shown = active || pictureInPicture;
   const reportedShown = useEffectEvent(() => serverDriven && shown);
-  const remountCrashedWebview = useEffectEvent(() => {
-    if (waitTimer.current !== null) clearTimeout(waitTimer.current);
-    if (reloadTimer.current !== null) clearTimeout(reloadTimer.current);
-    waitTimer.current = null;
-    reloadTimer.current = null;
-    setWaitingForGuest(null);
-    setStalledGuestId(null);
-    setSlowGuest(null);
-    setRegisteredGuestId(null);
-    setRecoverySrc(initialUrl ?? initialSrc);
-    setWebviewGeneration((generation) => generation + 1);
-  });
 
   useEffect(() => {
     if (!previewBridge || registeredGuestId === null) return;
