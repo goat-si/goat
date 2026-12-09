@@ -4069,6 +4069,169 @@ mod removal_tests {
         assert!(!wt.exists());
         host.shutdown().await;
     }
+
+    /// Pauses the next cleanup pass of `host` after its plan, before any move; returns the run and
+    /// the gate's (reached, release) pair.
+    fn pause_after_plan(
+        f: &Fixture,
+        host: &crate::core::Host,
+    ) -> (
+        tokio::task::JoinHandle<Result<goat2_contracts::StorageCleanupReport, String>>,
+        Arc<tokio::sync::Notify>,
+        Arc<tokio::sync::Notify>,
+    ) {
+        use crate::worktree::cleanup_run::{AFTER_GATE, run};
+        use goat2_contracts::storage_cleanup::StorageCleanupTrigger;
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        AFTER_GATE
+            .lock()
+            .unwrap()
+            .insert(f.data.clone(), (reached.clone(), release.clone()));
+        let host = host.clone();
+        let task = tokio::spawn(async move { run(&host, StorageCleanupTrigger::Manual).await });
+        (task, reached, release)
+    }
+
+    fn entry_for<'a>(
+        report: &'a goat2_contracts::StorageCleanupReport,
+        wt: &Path,
+    ) -> &'a goat2_contracts::storage_cleanup::StorageCleanupReportEntry {
+        report
+            .entries
+            .iter()
+            .find(|e| {
+                e.path
+                    .as_ref()
+                    .is_some_and(|p| Path::new(&p.0).file_name() == wt.file_name())
+            })
+            .unwrap_or_else(|| panic!("{} not in the report: {report:?}", wt.display()))
+    }
+
+    // P5-07 gap (v1 storageCleanup.ts hasTerminal :537-547, :637, :760 @ 905c3e48af9): a live
+    // terminal in a worktree keeps it, in the plan and when one opens between the plan and the move.
+    #[tokio::test]
+    async fn an_open_terminal_keeps_its_worktree_in_the_plan_and_before_the_move() {
+        use crate::terminal::TerminalConfig;
+        use crate::terminal::fake_core::FakeCore;
+        use crate::worktree::cleanup_run::{plan, rules, run};
+        use goat2_contracts::storage_cleanup::{StorageCleanupOutcome, StorageCleanupTrigger};
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/term-open").await;
+        let core = FakeCore::start(vec![]).await;
+        let data = f.data.clone();
+        let socket = core.socket.clone();
+        let host = project_host_with(&f, move |opts| {
+            opts.terminal_config = Some(TerminalConfig {
+                data_dir: data,
+                socket,
+                hc_program: None,
+                history_lines: 5_000,
+                history_bytes: 1 << 20,
+            });
+        })
+        .await;
+        age_worktree(&wt);
+        cleanup_rules(&host, false);
+        let terminals = host.inner.files.terminals().clone();
+        let now = chrono::Utc::now().timestamp_millis();
+        let rules = rules(&host.inner.settings.get()).unwrap();
+        assert!(
+            decision_for(&plan(&host, &rules, now).await.unwrap(), &wt)
+                .remove
+                .is_some()
+        );
+
+        let open = terminals
+            .open("thr_shell", &wt.display().to_string(), vec![], 80, 24)
+            .await
+            .unwrap();
+        let planned = plan(&host, &rules, now).await.unwrap();
+        let d = decision_for(&planned, &wt);
+        assert_eq!(d.remove, None, "{d:?}");
+        assert_eq!(d.keep, "open terminal");
+        terminals.close(&open.address).await.unwrap();
+
+        // Opened after the plan reached it, before the move: the recheck keeps it.
+        let (task, reached, release) = pause_after_plan(&f, &host);
+        tokio::time::timeout(std::time::Duration::from_secs(60), reached.notified())
+            .await
+            .expect("the pass planned");
+        let late = terminals
+            .open(
+                "thr_shell",
+                &wt.join("sub").display().to_string(),
+                vec![],
+                80,
+                24,
+            )
+            .await
+            .unwrap();
+        release.notify_one();
+        let report = task.await.unwrap().unwrap();
+        let e = entry_for(&report, &wt);
+        assert_eq!(e.outcome, StorageCleanupOutcome::Kept, "{report:?}");
+        assert_eq!(e.reason.0.as_str(), "open terminal", "{report:?}");
+        assert!(wt.exists());
+
+        terminals.close(&late.address).await.unwrap();
+        // Opening the terminal touched the folder: age it again so the hour rule does not keep it.
+        age_worktree(&wt);
+        let report = run(&host, StorageCleanupTrigger::Manual).await.unwrap();
+        assert_eq!(
+            entry_for(&report, &wt).outcome,
+            StorageCleanupOutcome::Removed,
+            "{report:?}"
+        );
+        assert!(!wt.exists());
+        host.shutdown().await;
+    }
+
+    // P5-07 gap (round-2 review P2 of #4707): an open pull request of the same branch linked between
+    // the plan and the move stops a worktree_on_merge removal; the recheck matches the merge again.
+    #[tokio::test]
+    async fn an_open_pull_request_linked_after_the_plan_keeps_a_merged_worktree() {
+        use goat2_contracts::storage_cleanup::{StorageCleanupOutcome, WorktreeCleanup};
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/merged-late").await;
+        let tid = goat2_contracts::ThreadId::from("thr_merged_late");
+        let host = worktree_thread_host(&f, &wt, "r/merged-late", &tid).await;
+        let _ = host.inner.settings.update(|s| {
+            s.worktree_cleanup = Some(WorktreeCleanup::Custom {
+                rules: only_on_merge(),
+            });
+            s.storage_cleanup.worktree_cleanup_preview = false;
+        });
+        let forge = host.forge();
+        forge.link_thread_pr(
+            tid.clone(),
+            wt.clone(),
+            linked_pr(7, "acme/repo", "r/merged-late", true),
+        );
+
+        let (task, reached, release) = pause_after_plan(&f, &host);
+        tokio::time::timeout(std::time::Duration::from_secs(60), reached.notified())
+            .await
+            .expect("the pass planned");
+        forge.link_thread_pr(
+            tid.clone(),
+            wt.clone(),
+            linked_pr(8, "acme/repo", "r/merged-late", false),
+        );
+        release.notify_one();
+        let report = task.await.unwrap().unwrap();
+        let e = entry_for(&report, &wt);
+        assert_eq!(e.outcome, StorageCleanupOutcome::Kept, "{report:?}");
+        assert_eq!(
+            e.reason.0.as_str(),
+            "pull request changed since check",
+            "{report:?}"
+        );
+        assert!(wt.exists());
+        host.shutdown().await;
+    }
 }
 
 mod worktree_safety_tests {
