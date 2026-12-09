@@ -266,3 +266,45 @@ describe("threadListV2 with GOAT Bot threads", () => {
     expect(shown.items.map((item) => String(item.thread.id))).toEqual(["a", "b"]);
   });
 });
+
+// Web #4739's leak on the phone: a bot's coding thread whose run ended left the fold and was listed with its children.
+describe("threadListV2 with a bot's finished coding work", () => {
+  const session = (() => {
+    const base = makeThread("thr_main");
+    return { ...base, source: { ...base.source, botSession: true, botId: "main" } };
+  })();
+  const coding = (() => {
+    const base = makeThread("fix-login", { status: "idle", activeRunId: null, worktreePath: "/wt/fix-login" }, { by: "thr_main", via: "thread_launch" });
+    return { ...base, source: { ...base.source, botWorkKind: "coding" } };
+  })();
+  const remote = (() => {
+    const base = makeThreadShellFixture({ environmentId: EnvironmentId.make("environment-box"), id: ThreadId.make("remote-fix"), title: "remote-fix", status: "idle", activeRunId: null });
+    return { ...base, source: { ...base.source, botWorkKind: "coding", launchedBy: { kind: "launch" as const, threadId: ThreadId.make("thr_main"), environmentId, environmentLabel: null, threadTitle: null, via: "ssh_thread_launch" as const } } };
+  })();
+  const threads = [
+    session,
+    coding,
+    makeThread("fix-login-task", {}, { by: "fix-login", via: "delegate_task" }),
+    makeThread("fix-login-launch", {}, { by: "fix-login", via: "thread_launch" }),
+    remote,
+    makeThread("mine"),
+  ];
+  const ids = (searchQuery: string, hidden?: ReadonlySet<string>) =>
+    buildThreadListV2Items({ threads, environmentId: null, searchQuery, now: NOW, ...(hidden ? { hiddenBotThreadKeys: hidden } : {}) })
+      .items.map((item) => String(item.thread.id))
+      .toSorted();
+
+  it("keeps it and everything under it out of the list while GOAT Bot threads are hidden", () => {
+    expect(ids("", goatBotObservationThreadKeys({ threads }))).toEqual(["mine"]);
+  });
+
+  it("still finds it in search, and lists it when GOAT Bot threads are shown", () => {
+    const hidden = goatBotObservationThreadKeys({ threads });
+    expect(ids("fix-login", hidden)).toEqual(expect.arrayContaining(["fix-login"]));
+    expect(ids("remote-fix", hidden)).toEqual(["remote-fix"]);
+    // Shown: the bot's row is listed and the coding it launched folds under that row, as any launch does.
+    expect(ids("")).toEqual(expect.arrayContaining(["thr_main", "mine"]));
+    const shown = buildThreadListV2Items({ threads, environmentId: null, searchQuery: "", now: NOW });
+    expect(shown.launchMarkers?.map((marker) => marker.entry.parentKey)).toContain(`${environmentId}:thr_main`);
+  });
+});

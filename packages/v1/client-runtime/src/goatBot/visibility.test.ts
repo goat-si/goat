@@ -564,3 +564,96 @@ it("does not carry the bot observation closure across a delegated child's top-le
     }),
   ]).toContain(key("launch"));
 });
+
+// Web #4739 (apps/web/src/threads/botCodingFold.ts botWorkOwnerOf): with GOAT Bot threads hidden, anything whose
+// lineage reaches bot work stays out of lists, coding work too, running or finished. Before the fix a bot's coding
+// thread left the "Bots · N running" fold when its run ended and showed up in Threads with its children.
+describe("finished bot coding work stays out of lists", () => {
+  const withKind = (base: GoatBotVisibilityThread, botWorkKind: string): GoatBotVisibilityThread => ({
+    ...base,
+    source: { ...base.source, botWorkKind },
+  });
+  const session = (id: string): GoatBotVisibilityThread => {
+    const base = thread(id);
+    return { ...base, source: { ...base.source, botSession: true, botId: "main" } };
+  };
+
+  it("hides GOAT 2 coding work by its own kind, with its subagents, tasks and the threads it launched", () => {
+    const threads = [
+      session("thr_main"),
+      withKind(thread("coding", { launchedBy: "thr_main", worktreePath: "/wt/coding" }), "coding"),
+      thread("coding-subagent", { subagentOf: "coding" }),
+      thread("coding-task", { launchedBy: "coding", via: "delegate_task" }),
+      thread("coding-launch", { launchedBy: "coding", via: "thread_launch" }),
+      thread("mine"),
+      thread("mine-launch", { launchedBy: "mine", via: "thread_launch" }),
+    ];
+    expect(hidden(threads)).toEqual(
+      [key("thr_main"), key("coding"), key("coding-subagent"), key("coding-task"), key("coding-launch")].toSorted(),
+    );
+  });
+
+  it("hides coding work on another machine whose launching bot is not loaded here", () => {
+    const remote = withKind(
+      thread("remote-coding", {
+        environmentId: REMOTE,
+        launchedBy: "thr_main",
+        launcherEnvironment: HOME,
+        via: "ssh_thread_launch",
+      }),
+      "coding",
+    );
+    const sub = thread("remote-sub", { environmentId: REMOTE, subagentOf: "remote-coding" });
+    expect(hidden([remote, sub])).toEqual([key("remote-coding", REMOTE), key("remote-sub", REMOTE)].toSorted());
+  });
+
+  it("hides a kind this client does not know, as web does", () => {
+    expect(hidden([withKind(thread("review", { launchedBy: "thr_main", worktreePath: "/wt/r" }), "review")])).toEqual([
+      key("review"),
+    ]);
+  });
+
+  it("hides coding a bot conversation launched by its launch record, with or without a work kind", () => {
+    const threads = [
+      thread("ssh-coding", { launchedBy: SESSION, via: "ssh_thread_launch", workKind: "coding" }),
+      thread("old-coding", { launchedBy: SESSION, worktreePath: "/wt/old" }),
+      thread("worker-coding", { launchedBy: "channel-worker:a", via: "thread_launch", workKind: "coding" }),
+    ];
+    expect(hidden(threads, [taskRow()])).toEqual(
+      [key("ssh-coding"), key("old-coding"), key("worker-coding")].toSorted(),
+    );
+  });
+
+  it("hides a launch from a loaded bot session that an older peer sent without any kind", () => {
+    const threads = [session("thr_main"), thread("old-peer", { launchedBy: "thr_main", via: "ssh_thread_launch" })];
+    expect(hidden(threads)).toEqual([key("thr_main"), key("old-peer")].toSorted());
+  });
+
+  it("matches a launcher only in its own environment: a same-id person thread elsewhere stays visible", () => {
+    const threads = [
+      session("thr_x"),
+      thread("thr_x", { environmentId: REMOTE }),
+      thread("person-launch", { environmentId: REMOTE, launchedBy: "thr_x", via: "thread_launch" }),
+      thread("bot-launch", { environmentId: REMOTE, launchedBy: "thr_x", launcherEnvironment: HOME, via: "ssh_thread_launch" }),
+    ];
+    expect(hidden(threads)).toEqual([key("thr_x"), key("bot-launch", REMOTE)].toSorted());
+  });
+
+  it("keeps coding work the user promoted, and its children, visible", () => {
+    const threads = [
+      session("thr_main"),
+      withKind(thread("promoted", { launchedBy: "thr_main", promoted: true }), "coding"),
+      thread("promoted-sub", { subagentOf: "promoted" }),
+      thread("promoted-launch", { launchedBy: "promoted", via: "thread_launch" }),
+    ];
+    expect(hidden(threads)).toEqual([key("thr_main")]);
+  });
+
+  it("ends on a launch cycle without hiding people's threads", () => {
+    const threads = [
+      thread("a", { launchedBy: "b", via: "thread_launch" }),
+      thread("b", { launchedBy: "a", via: "thread_launch" }),
+    ];
+    expect(hidden(threads)).toEqual([]);
+  });
+});
