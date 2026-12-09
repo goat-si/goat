@@ -25,6 +25,13 @@ impl CuaAppEngine {
                 "Do this step another way, or ask the person to do it.",
             ));
         }
+        // A remote caller over Pen 2 (`screen.app({ host })`): the owner admitted it under its
+        // `remoteLiveAccess.desktop` right before this call, under an identity no conversation here
+        // has, so this machine's per-conversation desk (approvals, Always allow, FullAccess) is
+        // neither consulted nor asked. Plan mode and excluded apps above still apply.
+        if goat2_contracts::is_remote_app_thread(&ctx.thread) {
+            return Ok(());
+        }
         let pending_key = (ctx.thread.clone(), app_key(app));
         let run_key = (ctx.thread.clone(), ctx.run_id.clone());
         let person = match inner.person_runs.get(&run_key) {

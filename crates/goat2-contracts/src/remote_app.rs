@@ -148,29 +148,33 @@ pub fn remote_app_need(mutating: bool) -> LiveAccessMode {
     }
 }
 
-/// Object keys (lowercase, `_`/`-` removed) that name a secret or a credential fill.
-const SECRET_KEYS: &[&str] = &[
+/// Parts of an object key (lowercase, `_`/`-` removed) that name a secret or a credential fill
+/// anywhere in the key (`secretValue`, `apiKey`, `fillLogin`, `password2`).
+const SECRET_KEY_PARTS: &[&str] = &[
     "secret",
-    "secrets",
-    "secretref",
-    "secretid",
-    "secretname",
     "password",
+    "passwd",
     "passphrase",
     "passcode",
     "credential",
-    "credentials",
+    "apikey",
+    "accesstoken",
+    "authtoken",
     "onetimecode",
-    "otp",
     "vaultref",
-    "fillsecret",
     "filllogin",
     "fillcard",
-    "fillonetimecode",
 ];
 
-/// Whether `value` names a secret anywhere: a secret-like key, or a password manager reference
-/// (`op://`). Remote app commands that do are refused unsent (INV-4).
+/// Whole object keys (folded the same way) that name a secret but are too short to match as parts.
+const SECRET_KEYS: &[&str] = &["otp", "pin", "token", "cvv", "cvc"];
+
+/// Text that is a secret handle wherever it appears: a host secret ref (`secret-ref:<hex>`) or a
+/// password manager reference (`op://`).
+const SECRET_VALUE_MARKERS: &[&str] = &["secret-ref:", "op://"];
+
+/// Whether `value` names a secret anywhere: a secret-like key, or text holding a secret handle.
+/// Remote app commands that do are refused unsent on both machines (INV-4).
 pub fn remote_app_carries_secret(value: &Value) -> bool {
     match value {
         Value::Object(map) => map.iter().any(|(key, inner)| {
@@ -179,12 +183,55 @@ pub fn remote_app_carries_secret(value: &Value) -> bool {
                 .filter(|c| *c != '_' && *c != '-')
                 .flat_map(char::to_lowercase)
                 .collect();
-            SECRET_KEYS.contains(&folded.as_str()) || remote_app_carries_secret(inner)
+            SECRET_KEYS.contains(&folded.as_str())
+                || SECRET_KEY_PARTS.iter().any(|part| folded.contains(part))
+                || remote_app_carries_secret(inner)
         }),
         Value::Array(items) => items.iter().any(remote_app_carries_secret),
-        Value::String(text) => text.trim_start().to_ascii_lowercase().starts_with("op://"),
+        Value::String(text) => {
+            let lower = text.to_ascii_lowercase();
+            SECRET_VALUE_MARKERS
+                .iter()
+                .any(|marker| lower.contains(marker))
+        }
         _ => false,
     }
+}
+
+/// Prefix of the owner-side identity of a remote app caller ([remote_app_owner_ids]).
+pub const REMOTE_APP_THREAD_PREFIX: &str = "remote_app:";
+
+/// Whether `thread` is the owner-side identity of a remote app caller: admitted by the owner under
+/// its `remoteLiveAccess.desktop`, never a conversation of this machine.
+pub fn is_remote_app_thread(thread: &ThreadId) -> bool {
+    thread.as_str().starts_with(REMOTE_APP_THREAD_PREFIX)
+}
+
+/// The owning machine's own thread and run ids for a remote caller. The caller's ids are only
+/// asserted by the peer, so the owner never uses them as its identity: these are namespaced by the
+/// Pen-proved peer node and can never equal a thread or run of the owner (whose ids never hold `:`).
+pub fn remote_app_owner_ids(
+    peer_node: &str,
+    caller_thread: &str,
+    caller_run: &str,
+) -> (String, String) {
+    fn token(raw: &str) -> String {
+        let kept: String = raw
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(64)
+            .collect();
+        if kept.is_empty() {
+            "unknown".to_owned()
+        } else {
+            kept
+        }
+    }
+    let node = token(peer_node);
+    (
+        format!("{REMOTE_APP_THREAD_PREFIX}{node}:{}", token(caller_thread)),
+        format!("{REMOTE_APP_THREAD_PREFIX}{node}:{}", token(caller_run)),
+    )
 }
 
 #[cfg(test)]
@@ -207,6 +254,12 @@ mod tests {
             json!({"steps": [{"fill-secret": true}]}),
             json!({"text": "op://vault/item/field"}),
             json!({"oneTimeCode": "123456"}),
+            json!({"text": "secret-ref:0123456789abcdef0123456789abcdef"}),
+            json!({"value": "paste op://vault/item here"}),
+            json!({"apiKey": "k"}),
+            json!({"secret_value": "v"}),
+            json!({"fillLogin": true}),
+            json!({"token": "t"}),
         ] {
             assert!(remote_app_carries_secret(&bad), "{bad}");
         }
@@ -218,6 +271,22 @@ mod tests {
         ] {
             assert!(!remote_app_carries_secret(&ok), "{ok}");
         }
+    }
+
+    #[test]
+    fn owner_ids_are_namespaced_by_the_peer_and_never_a_local_id() {
+        let (thread, run) = remote_app_owner_ids("node-a", "thr_123", "run:../x");
+        assert_eq!(thread, "remote_app:node-a:thr_123");
+        assert_eq!(run, "remote_app:node-a:runx");
+        let (spoof, _) = remote_app_owner_ids("node-b", "thr_123", "r");
+        assert_ne!(
+            thread, spoof,
+            "another peer naming the same thread gets another identity"
+        );
+        assert_eq!(
+            remote_app_owner_ids("", "", "").0,
+            "remote_app:unknown:unknown"
+        );
     }
 
     #[test]

@@ -252,6 +252,14 @@ async fn control_serves_a_bound_remote_app_on_the_owner_only() {
     assert_eq!(clicked.effect, Effect::Started);
     let calls = pair.b_app.calls();
     assert_eq!(calls.len(), 2, "{calls:?}");
+    for call in &calls {
+        assert_eq!(
+            call.ctx.thread.as_str(),
+            "remote_app:node-a:thr_on_a",
+            "Mac B acts under its own namespaced identity, never the caller's asserted thread"
+        );
+        assert_eq!(call.ctx.run_id.as_str(), "remote_app:node-a:run_on_a");
+    }
     assert_eq!(
         calls[0].args,
         json!({"name": "TextEdit", "window_id": 5}),

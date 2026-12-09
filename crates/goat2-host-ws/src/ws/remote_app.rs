@@ -21,7 +21,7 @@ use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     LiveAccessSurface, REMOTE_APP_CAPABILITY, REMOTE_APP_MAX_TIMEOUT_MS, RemoteAppCommand,
     RemoteAppEffect, RemoteAppImage, RemoteAppOutcome, RemoteAppRefusal, RemoteAppReply, RunId,
-    remote_app_carries_secret, remote_app_codes, remote_app_need,
+    ThreadId, remote_app_carries_secret, remote_app_codes, remote_app_need, remote_app_owner_ids,
 };
 use goat2_host_kit::live_access::REMOTE_LIVE_TICKET;
 use tokio_tungstenite::tungstenite::Message;
@@ -118,15 +118,24 @@ pub(crate) async fn serve(
     else {
         return refused(remote_app_codes::UNAVAILABLE);
     };
-    if let AppReadiness::NotReady { code, .. } = engine.readiness(&command.caller_thread_id).await {
+    // The owner's own identity for this caller: the caller's thread and run ids are only asserted by
+    // the peer, so they never name a thread or run of this machine (approvals, plan mode, leases and
+    // live control are keyed by them in the desktop engine).
+    let (owner_thread, owner_run) = remote_app_owner_ids(
+        &peer.node_id,
+        command.caller_thread_id.as_str(),
+        &command.run_id,
+    );
+    let owner_thread = ThreadId::new(owner_thread);
+    if let AppReadiness::NotReady { code, .. } = engine.readiness(&owner_thread).await {
         return refused(code);
     }
     let defaults = AppLimits::default();
     let timeout = command.timeout_ms.clamp(1, REMOTE_APP_MAX_TIMEOUT_MS);
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout);
     let ctx = AppCallCtx {
-        thread: command.caller_thread_id.clone(),
-        run_id: RunId::new(command.run_id),
+        thread: owner_thread,
+        run_id: RunId::new(owner_run),
         turn_id: command.turn_id,
         cell_id: format!("remote:{}", peer.node_id),
         call_id: 0,
@@ -145,18 +154,43 @@ pub(crate) async fn serve(
         return refused(denied.reason());
     }
     tracing::info!(target: "goat2_host_ws::ws::remote_app", node = %peer.node_id, method = method.wire_name(), "remote app call from another machine");
+    // Watch the fence while the engine runs: a lowering ends the call at once.
+    let mut changes = fence.subscribe();
+    let watched = ticket.clone();
+    let revoked = async move {
+        loop {
+            if changes.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            if let Err(denied) = watched.check() {
+                return denied;
+            }
+        }
+    };
     let call = REMOTE_LIVE_TICKET.scope(
         ticket,
         tokio::time::timeout_at(deadline, engine.call(ctx, method, args)),
     );
-    match call.await {
+    let unknown_if_input = if method.is_effecting() {
+        RemoteAppEffect::Unknown
+    } else {
+        RemoteAppEffect::NotSent
+    };
+    let finished = tokio::select! {
+        finished = call => finished,
+        denied = revoked => {
+            return RemoteAppOutcome::Refused(RemoteAppRefusal {
+                code: denied.reason().to_owned(),
+                effect: unknown_if_input,
+                raw_code: None,
+                retry_after_ms: None,
+            });
+        }
+    };
+    match finished {
         Err(_) => RemoteAppOutcome::Refused(RemoteAppRefusal {
             code: "timeout".into(),
-            effect: if method.is_effecting() {
-                RemoteAppEffect::Unknown
-            } else {
-                RemoteAppEffect::NotSent
-            },
+            effect: unknown_if_input,
             raw_code: None,
             retry_after_ms: None,
         }),
@@ -295,12 +329,15 @@ impl RemoteAppTransport for PenRemoteAppTransport {
                 .and_then(|value| serde_json::from_value::<RemoteAppOutcome>(value).ok())
                 .ok_or(RemoteAppSendError::Lost);
         }
-        // A definite refusal of the stream (trust, bad frame, too many requests): nothing ran.
+        // A definite refusal of the stream before dispatch (trust, bad frame, too many requests):
+        // nothing ran. Any other failure (an answer too large to send, an internal error) can come
+        // after the engine acted, so it is an unknown outcome.
         let reason = resp.error.map(|e| e.reason).unwrap_or_default();
-        Ok(refused(match reason.as_str() {
-            "not_allowed" => remote_app_codes::NOT_ALLOWED,
-            "bad_frame" => remote_app_codes::INVALID,
-            _ => remote_app_codes::UNAVAILABLE,
-        }))
+        match reason.as_str() {
+            "not_allowed" => Ok(refused(remote_app_codes::NOT_ALLOWED)),
+            "bad_frame" => Ok(refused(remote_app_codes::INVALID)),
+            "too_many_requests" => Ok(refused(remote_app_codes::UNAVAILABLE)),
+            _ => Err(RemoteAppSendError::Lost),
+        }
     }
 }

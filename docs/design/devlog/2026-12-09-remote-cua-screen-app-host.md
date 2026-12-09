@@ -61,5 +61,26 @@ Host-core: the exhaustive arm (one line, `goat2_host_peer::rpc::remote_app_off_s
   mcp-catalog, host-peer, `cargo fmt --all --check`, `python3 scripts/v1-lift.py --check` (0 problems),
   `node scripts/check-discipline.ts` (0 findings).
 
-NOT RUN: a live two-Mac run against the real cua-driver (per-app approval for a caller thread the owner does not know is
-decided by the owner's own approval desk; follow-up if it refuses foreign threads in practice).
+NOT RUN: a live two-Mac run against the real cua-driver (the remote path is proven against `CuaAppEngine` without a driver
+and against `FakeApp` across two hosts).
+
+## Review round 1 (Grok 4.7 xhigh, A-Gate and C-Gate on `91ed8458480`) and fixes
+
+Both gates: REQUEST_CHANGES on one P1. The owner put the caller's asserted thread and run ids into `AppCallCtx`. On the
+real `CuaAppEngine` an honest call ended as `run_ended` (no such run on the owner), and a full peer could name an
+owner-local FullAccess thread to borrow its approvals, Always allow, leases and live control.
+
+- Fixed: the owner acts as `remote_app:<peer node>:<caller thread>` / `...:<caller run>`
+  (`goat2_contracts::remote_app_owner_ids`, Pen-proved node, sanitized, never a local id). The desktop engine's approval
+  gate (`goat2-host-cua` `approve_list.rs` `approved`) admits that identity without the per-conversation desk, after
+  Plan mode and excluded apps: the owner already admitted it under `remoteLiveAccess.desktop`. The
+  real-engine test `a_remote_app_caller_skips_the_conversation_desk_but_not_excluded_apps` fails with `run_ended`
+  without the gate change; the two-host test asserts the namespaced identity reaches the owner's engine.
+- P2 fixed: the owner watches the fence during the engine call and ends it as `live_access_off` /
+  `live_access_view_only` / `live_access_revoked` (Unknown for input) on a lowering; INV-4 scan now matches key parts
+  (`secretValue`, `apiKey`, `fillLogin`, `password2`), short keys (`otp`, `pin`, `token`, `cvv`) and `secret-ref:` /
+  `op://` anywhere in text, and the caller also scans `targetRef`; a mixed `Promise.all` keeps the local atomic
+  preflight for its local members; `mentionId` with `host` is refused unsent (mentions resolve only on this machine);
+  an `ok: false` after dispatch (`payload_too_large`, internal) is an unknown outcome instead of NotSent.
+- P3 left: remote calls share one `cell_id` per peer and `call_id: 0` on the owner (cursor labels only);
+  `remote_outdated` text also covers a current host without a desktop engine.

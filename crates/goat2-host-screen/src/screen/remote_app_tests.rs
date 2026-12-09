@@ -172,6 +172,33 @@ async fn secrets_are_refused_before_anything_is_sent() {
 }
 
 #[tokio::test]
+async fn a_mixed_batch_keeps_the_local_preflight_and_mentions_never_go_out() {
+    let (engine, local, transport) = engine();
+    local.push_preflight_batch(Some(vec![(
+        2,
+        AppError::new("target_missing", "fake", Effect::NotSent),
+    )]));
+    let refused = engine
+        .preflight_batch(&[
+            (ctx(1, None), AppMethod::ListApps, json!({"host": "Mac B"})),
+            (ctx(2, None), AppMethod::ListApps, json!({})),
+        ])
+        .await
+        .expect("the local member's refusal holds for the whole group");
+    assert_eq!(refused[0].0, 2);
+    let error = engine
+        .call(
+            ctx(3, None),
+            AppMethod::BindApp,
+            json!({"host": "Mac B", "mentionId": "m1"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "unsupported");
+    assert!(transport.sent().is_empty());
+}
+
+#[tokio::test]
 async fn host_is_taken_only_by_targetless_calls_and_unknown_routes_are_stale() {
     let (engine, _local, transport) = engine();
     let error = engine

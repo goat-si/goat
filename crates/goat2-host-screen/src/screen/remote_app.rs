@@ -168,10 +168,23 @@ impl RoutingAppEngine {
             object.remove("host");
         }
         // INV-4: no secret, secret reference or credential fill ever leaves this machine.
-        if remote_app_carries_secret(&args) {
+        if remote_app_carries_secret(&args)
+            || ctx
+                .target_ref
+                .as_ref()
+                .is_some_and(remote_app_carries_secret)
+        {
             return Err(refusal_error(&RemoteAppRefusal::not_sent(
                 remote_app_codes::SECRET_REFUSED,
             )));
+        }
+        // A mention names an app the person picked on this machine; the other one cannot resolve it.
+        if args.get("mentionId").is_some() || args.get("mention_id").is_some() {
+            return Err(AppError::new(
+                "unsupported",
+                "Mentions name apps on this machine; pass bundleId or windowId with host. Nothing was sent.",
+                Effect::NotSent,
+            ));
         }
         let binding = ctx.binding.map(|b| RemoteAppBinding {
             pid: route.pid,
@@ -395,6 +408,10 @@ const KNOWN_REFUSALS: &[(&str, &str)] = &[
         "screen_paused",
         "The person on the other machine is using it; computer use is paused there.",
     ),
+    (
+        "run_ended",
+        "The other machine approves apps only for its own threads; ask its person to run this there.",
+    ),
 ];
 
 /// The local, fixed-text error for a remote refusal. An unknown code is kept only as a checked token.
@@ -451,12 +468,16 @@ impl AppEngine for RoutingAppEngine {
         calls: &[(AppCallCtx, AppMethod, Value)],
     ) -> Option<Vec<(u64, AppError)>> {
         let mut refused = Vec::new();
-        let mut remote = false;
+        let mut local = Vec::new();
         for (ctx, method, args) in calls {
             match self.remote_target(ctx, *method, args) {
                 Ok(Some(_)) => {
-                    remote = true;
-                    if remote_app_carries_secret(args) {
+                    if remote_app_carries_secret(args)
+                        || ctx
+                            .target_ref
+                            .as_ref()
+                            .is_some_and(remote_app_carries_secret)
+                    {
                         refused.push((
                             ctx.call_id,
                             refusal_error(&RemoteAppRefusal::not_sent(
@@ -465,18 +486,22 @@ impl AppEngine for RoutingAppEngine {
                         ));
                     }
                 }
-                Ok(None) => {}
+                Ok(None) => local.push((ctx.clone(), *method, args.clone())),
                 Err(error) => refused.push((ctx.call_id, *error)),
             }
         }
         if !refused.is_empty() {
             return Some(refused);
         }
-        if remote {
-            // The owning machine checks each member as it runs; the local engine never sees them.
+        if local.is_empty() {
+            // Every member runs on another machine, which checks each one as it runs.
             return None;
         }
-        self.local.preflight_batch(calls).await
+        // The local members keep this machine's atomic preflight; remote ones never reach it.
+        if local.len() == calls.len() {
+            return self.local.preflight_batch(calls).await;
+        }
+        self.local.preflight_batch(&local).await
     }
 
     async fn call_press_key_batch(
