@@ -22,6 +22,7 @@ pub mod updater;
 pub mod windows;
 #[cfg(windows)]
 pub mod windows_console;
+pub mod windows_data_dir;
 pub mod windows_detached;
 pub mod windows_process;
 pub mod windows_stable;

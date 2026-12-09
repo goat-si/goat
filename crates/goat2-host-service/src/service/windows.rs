@@ -708,6 +708,11 @@ pub(crate) fn task_xml_script(name: &str) -> String {
 
 /// Dispatch a Windows user task request.
 pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, String)> {
+    let runner = task::ProcessRunner;
+    // The spelling the existing task was registered with, when `dir` is the same folder in
+    // another case: its task name and junction come from that text (#4763).
+    let adopted = super::windows_data_dir::adopt(&runner, dir).map_err(|e| (1, e))?;
+    let dir = adopted.as_path();
     // A new task gets the plain path a person reads in Task Scheduler; ownership checks accept a
     // task written either way (task::verify_xml_owned).
     let binary = std::env::current_exe()
@@ -723,7 +728,6 @@ pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, Stri
     let exe = stable
         .as_ref()
         .map_or_else(|| binary.clone(), |stable| stable.exe.clone());
-    let runner = task::ProcessRunner;
     let (account, sid) = identity(&runner).map_err(|e| (1, e))?;
     let ctx = Context {
         runner: &runner,
@@ -815,15 +819,17 @@ pub fn update(
     version: &str,
 ) -> Result<Value, (i32, String)> {
     let runner = task::ProcessRunner;
+    let adopted = super::windows_data_dir::adopt(&runner, dir).map_err(|e| (1, e))?;
     let (account, sid) = identity(&runner).map_err(|e| (1, e))?;
-    update_with(&runner, dir, prefix, exe, version, &account, &sid).map_err(|e| (1, e))
+    update_with(&runner, &adopted, prefix, exe, version, &account, &sid).map_err(|e| (1, e))
 }
 
 /// Inspect an installed task from any version under this managed prefix.
 pub fn status_for_update(dir: &Path, prefix: &Path) -> Result<Value, (i32, String)> {
     let runner = task::ProcessRunner;
+    let adopted = super::windows_data_dir::adopt(&runner, dir).map_err(|e| (1, e))?;
     let (account, sid) = identity(&runner).map_err(|e| (1, e))?;
-    status_for_update_with(&runner, dir, prefix, &account, &sid).map_err(|e| (1, e))
+    status_for_update_with(&runner, &adopted, prefix, &account, &sid).map_err(|e| (1, e))
 }
 
 fn status_for_update_with(
@@ -1784,15 +1790,28 @@ mod tests {
                     &format!("<Command>{exe}</Command>"),
                     &format!("<Command>{}</Command>", exe.to_uppercase()),
                 )
-                .replace("<UserId>S-1-5-21-123</UserId>", "<UserId>s-1-5-21-123</UserId>"),
+                .replace(
+                    "<UserId>S-1-5-21-123</UserId>",
+                    "<UserId>s-1-5-21-123</UserId>",
+                ),
             );
         }
         let status = ctx.execute(ServiceCommand::Status).unwrap();
         assert_eq!(status["installed"], true, "{status}");
         // Any other change (here the arguments) is still foreign.
-        let other = fake.0.borrow().xml.clone().unwrap().replace("serve", "SERVE");
+        let other = fake
+            .0
+            .borrow()
+            .xml
+            .clone()
+            .unwrap()
+            .replace("serve", "SERVE");
         fake.0.borrow_mut().xml = Some(other);
-        assert!(ctx.execute(ServiceCommand::Status).unwrap_err().contains("foreign"));
+        assert!(
+            ctx.execute(ServiceCommand::Status)
+                .unwrap_err()
+                .contains("foreign")
+        );
     }
     fn install_no_start() -> ServiceCommand {
         ServiceCommand::Install {
