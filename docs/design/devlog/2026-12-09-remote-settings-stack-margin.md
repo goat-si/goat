@@ -51,18 +51,24 @@ Baseline `f218e68581` (goat2, 2026-12-09).
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_fix_remote_settings_debug_stack_margin` | stack margin lane | host-core peer dispatch, settings, command path | see PR |
+| `goat2_fix_remote_settings_debug_stack_margin` | stack margin lane | host-core peer dispatch, settings, command path | code `664019b8ec`, test fix `d6018258eb` (2026-12-09); PR opened from this branch |
 
 ## Verification Proofs
+
+Production code of every run below is `664019b8ec` (later commits change only the test and this entry);
+"baseline sources" are `f218e68581`.
 
 - Red: `ws::remote_settings::tests::a_peer_settings_command_fits_a_small_thread_stack` (a peer
   provider change through `handle_peer_rpc_with_access` on a 1.25 MiB thread) aborts with a stack
   overflow on the baseline sources; smallest passing stack by bisection 1,659,904 B (1621 KiB).
 - Green: the same test passes; smallest passing stack 845,824 B (826 KiB). Future sizes:
   `handle_peer_rpc_with_access` 6,008 B, `execute_peer_settings_frame` 2,368 B (both asserted
-  <= 16 KiB; they were not the cause: the poll frames were).
-- `RUST_MIN_STACK=1572864`: 18 of 18 `remote_*` binaries pass (baseline 6 of 18).
-- `RUST_MIN_STACK=1048576`: 14 of 18 pass after the admission splits (before them 7 of 18).
+  <= 16 KiB; they were not the cause: the poll frames were). With the inner-result check of
+  `d6018258eb` it passes again.
+- `RUST_MIN_STACK=1572864`: no `remote_*` binary overflows (baseline: 12 of 18 overflow). In the first
+  sweep all 18 passed; in the final sweep 17 passed and `remote_panels` hit the watcher flake below.
+- `RUST_MIN_STACK=1048576`: 14 of 18 run without overflow (the four that overflow: bots, panels,
+  settings_mcp, thread_view; before the pre-lock split and panel changes 7 of 18).
 - `cargo fmt --all --check` -> exit 0; `cargo clippy -p goat2-host-core -p goat2-host --all-targets --locked -- -D warnings` -> exit 0.
 - `pnpm check:ratchets` -> exit 0 (`host-core-src-lines` 170278 / 170313).
 - `node scripts/check-discipline.ts <merge-base> HEAD` -> 0 findings (against the moved `origin/goat2` tip it reports one
