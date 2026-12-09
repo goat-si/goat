@@ -149,7 +149,7 @@ pub(crate) fn android_reported_error(stdout: &str, stderr: &str) -> Option<Strin
                 || line.starts_with("Error type ")
                 || line.starts_with("Exception occurred while executing")
                 || line.starts_with("Security exception:")
-                || (line.starts_with("** ") && line.ends_with("monkey aborted."))
+                || (line.starts_with("** ") && line.to_ascii_lowercase().contains("monkey aborted"))
         })
         .map(super::operations::bound_diagnostics)
 }
@@ -543,6 +543,11 @@ mod tests {
                 "  bash arg: -p\n** No activities found to run, monkey aborted.\n",
                 "",
                 "** No activities found to run, monkey aborted.",
+            ),
+            (
+                "** Monkey aborted due to error.\n",
+                "",
+                "** Monkey aborted due to error.",
             ),
             (
                 "",

@@ -4,7 +4,7 @@
 //! [`DeviceIdleConfig::emulator_idle_timeout`](super::DeviceIdleConfig). It never touches a physical
 //! device, an emulator GOAT did not boot (no `booted_by` record) or a paused one, and waits while an
 //! agent session or a pending release holds the emulator, a device is booting, or any hub lease (a
-//! preview stream, WebRTC peer or hub RPC) is open.
+//! preview stream, WebRTC peer or hub RPC) is open. While it stops one, new hub leases wait.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -12,9 +12,10 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use super::operations::is_android_emulator_serial;
+use super::operations::{self, is_android_emulator_serial};
 use super::{
-    DeviceError, DevicePlatform, DeviceService, LOCAL_DEVICE_HOST_ID, ShutdownGateEntries,
+    DeviceError, DevicePlatform, DeviceService, HubStopClaimGuard, IdleTracker,
+    LOCAL_DEVICE_HOST_ID, ShutdownGateEntries, android_adb,
 };
 
 /// How long a GOAT-booted emulator may sit unused before it is stopped.
@@ -44,7 +45,7 @@ pub(crate) fn emulator_idle_timeout_from(raw: Option<&str>) -> Option<Duration> 
 }
 
 type KillFuture = Pin<Box<dyn Future<Output = Result<(), DeviceError>> + Send>>;
-/// Stops one emulator by serial; production runs `adb -s <serial> emu kill`.
+/// Test stand-in for the stop (hub `/api/devices/shutdown`, then `adb emu kill`).
 pub(crate) type EmulatorKiller = Arc<dyn Fn(String) -> KillFuture + Send + Sync>;
 
 /// When each candidate emulator was first seen idle.
@@ -85,34 +86,11 @@ impl EmulatorIdleClock {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct EmulatorIdleShutdown {
     clock: StdMutex<EmulatorIdleClock>,
-    killer: StdMutex<EmulatorKiller>,
-}
-
-impl Default for EmulatorIdleShutdown {
-    fn default() -> Self {
-        #[cfg(not(test))]
-        let killer: EmulatorKiller = Arc::new(|serial| {
-            Box::pin(async move { super::android_adb::kill_emulator(&serial).await })
-        });
-        // Tests never reach a real adb: a test that expects a stop installs its own killer.
-        #[cfg(test)]
-        let killer: EmulatorKiller = Arc::new(|_| {
-            Box::pin(async {
-                Err(DeviceError::operation_failed(
-                    "shutdown",
-                    "test_killer",
-                    "no emulator killer installed",
-                    false,
-                ))
-            })
-        });
-        Self {
-            clock: StdMutex::new(EmulatorIdleClock::default()),
-            killer: StdMutex::new(killer),
-        }
-    }
+    /// Replaces the real stop in tests; with none set a test build refuses to stop anything.
+    killer: StdMutex<Option<EmulatorKiller>>,
 }
 
 impl EmulatorIdleShutdown {
@@ -122,7 +100,23 @@ impl EmulatorIdleShutdown {
 
     #[cfg(test)]
     pub(crate) fn set_killer(&self, killer: EmulatorKiller) {
-        *self.killer.lock().unwrap_or_else(|p| p.into_inner()) = killer;
+        *self.killer.lock().unwrap_or_else(|p| p.into_inner()) = Some(killer);
+    }
+}
+
+impl IdleTracker {
+    /// Claims the hub the way an idle hub stop does, so every new hub lease (preview stream,
+    /// WebRTC peer, phone relay, hub RPC) waits until the claim drops. Refused while a lease is open.
+    fn try_claim_drain(self: &Arc<Self>) -> Option<HubStopClaimGuard> {
+        let mut state = self.hub.lock().unwrap_or_else(|p| p.into_inner());
+        if state.stopping || state.active_leases > 0 {
+            return None;
+        }
+        state.stopping = true;
+        self.hub_stopping.send_replace(true);
+        Some(HubStopClaimGuard {
+            tracker: self.clone(),
+        })
     }
 }
 
@@ -146,18 +140,17 @@ impl DeviceService {
         }
     }
 
-    fn hub_leases_active(&self) -> bool {
-        self.idle
+    /// Emulators GOAT booted on this machine and still lists as a running, unpaused Android
+    /// emulator under the AVD name it booted, each with whether something still uses it. A record
+    /// whose serial is unlisted or now names another AVD (a reused port) is never a candidate.
+    fn idle_emulator_candidates(&self) -> Vec<(String, bool)> {
+        let hub_busy = self
+            .idle
             .hub
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .active_leases
-            > 0
-    }
-
-    /// Emulators GOAT booted on this machine, each with whether something still uses it.
-    fn idle_emulator_candidates(&self) -> Vec<(String, bool)> {
-        let hub_busy = self.hub_leases_active();
+            > 0;
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let state = &inner.state;
         let booting = state
@@ -173,14 +166,14 @@ impl DeviceService {
                 rec.host_id == LOCAL_DEVICE_HOST_ID && is_android_emulator_serial(&rec.device_id)
             })
             .filter(|rec| {
-                // A listed device must still be a running, unpaused Android emulator.
-                !state.devices.iter().any(|d| {
+                state.devices.iter().any(|d| {
                     d.host_id == rec.host_id
                         && d.id == rec.device_id
-                        && (d.physical
-                            || d.platform != DevicePlatform::Android
-                            || !d.booted
-                            || d.paused == Some(true))
+                        && (rec.device_name.is_empty() || d.name == rec.device_name)
+                        && d.platform == DevicePlatform::Android
+                        && !d.physical
+                        && d.booted
+                        && d.paused != Some(true)
                 })
             })
             .map(|rec| {
@@ -198,34 +191,44 @@ impl DeviceService {
             .collect()
     }
 
+    fn still_idle_candidate(&self, serial: &str) -> bool {
+        self.idle_emulator_candidates()
+            .iter()
+            .any(|(s, busy)| s == serial && !busy)
+    }
+
     async fn stop_idle_emulator(&self, serial: &str, now: Instant) {
         let key = (LOCAL_DEVICE_HOST_ID.to_owned(), serial.to_owned());
         // Same admission rule as a close that shuts a device down: checked and claimed under the
-        // lifecycle lock and the shutdown gate, so no session can open on it while it stops.
-        let _gate = {
+        // lifecycle lock and the shutdown gate, so no session can open on it while it stops. The
+        // hub drain claim is taken in the same critical section: no lease is open now, and a new
+        // one waits until the stop is over.
+        let (_gate, _drain) = {
             let _lifecycle = self.lifecycle_lock.lock().await;
             let mut gate = self.shutdown_gate.lock().unwrap_or_else(|p| p.into_inner());
-            if gate.contains(&key)
-                || self.has_active_or_pending_session_for(serial)
-                || self.hub_leases_active()
-            {
-                self.emulator_idle.clock().restart(serial, now);
+            let drain = (!gate.contains(&key) && !self.has_active_or_pending_session_for(serial))
+                .then(|| self.idle.try_claim_drain())
+                .flatten();
+            let Some(drain) = drain else {
+                self.emulator_idle.clock().forget(serial);
                 return;
-            }
+            };
             gate.insert(key.clone());
-            ShutdownGateEntries {
+            let entries = ShutdownGateEntries {
                 gate: &self.shutdown_gate,
                 keys: vec![key],
-            }
+            };
+            (entries, drain)
         };
         self.android_keep_awake.restore_now(serial).await;
-        let killer = self
-            .emulator_idle
-            .killer
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        match killer(serial.to_owned()).await {
+        let origin = self.host.hub_origin().await;
+        // Last check right before the stop, with no await in between: a person may have paused
+        // it, or it may have exited or changed meanwhile.
+        if !self.still_idle_candidate(serial) {
+            self.emulator_idle.clock().forget(serial);
+            return;
+        }
+        match self.stop_emulator(serial, origin).await {
             Ok(()) => {
                 tracing::info!(serial, "stopped an idle Android emulator GOAT booted");
                 self.emulator_idle.clock().forget(serial);
@@ -245,6 +248,41 @@ impl DeviceService {
                 // Try again after another full idle period.
                 self.emulator_idle.clock().restart(serial, now);
             }
+        }
+    }
+
+    /// The stop `close({ shutdown: true })` uses: the hub's shutdown (it also ends its serve-emu
+    /// session and forwards) when the hub runs, `adb emu kill` when the hub failed or is stopped.
+    async fn stop_emulator(&self, serial: &str, origin: Option<String>) -> Result<(), DeviceError> {
+        let killer = self
+            .emulator_idle
+            .killer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(killer) = killer {
+            return killer(serial.to_owned()).await;
+        }
+        if cfg!(test) {
+            return Err(DeviceError::operation_failed(
+                "shutdown",
+                "test_killer",
+                "no emulator killer installed",
+                false,
+            ));
+        }
+        match origin {
+            Some(origin) => {
+                operations::shutdown_device(
+                    self.host.http(),
+                    &origin,
+                    LOCAL_DEVICE_HOST_ID,
+                    serial,
+                    DevicePlatform::Android,
+                )
+                .await
+            }
+            None => android_adb::kill_emulator(serial).await,
         }
     }
 }

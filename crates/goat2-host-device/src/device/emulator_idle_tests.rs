@@ -77,6 +77,7 @@ fn idle_timeout_reads_the_environment_value() {
 
 struct Fixture {
     svc: Arc<DeviceService>,
+    fake: Arc<FakeDeviceHost>,
     killed: Arc<Mutex<Vec<String>>>,
     fail: Arc<std::sync::atomic::AtomicBool>,
     _tmp: tempfile::TempDir,
@@ -97,7 +98,7 @@ async fn fixture(emulator_idle_timeout: Option<Duration>) -> Fixture {
     let svc = DeviceService::with_host_and_idle_config(
         tmp.path().to_path_buf(),
         "ui".into(),
-        fake,
+        fake.clone(),
         DeviceIdleConfig {
             agent_idle_timeout: Duration::from_secs(3600),
             hub_idle_timeout: Duration::from_secs(3600),
@@ -137,6 +138,7 @@ async fn fixture(emulator_idle_timeout: Option<Duration>) -> Fixture {
     .unwrap();
     Fixture {
         svc,
+        fake,
         killed,
         fail,
         _tmp: tmp,
@@ -236,5 +238,81 @@ async fn no_timeout_means_no_idle_shutdown() {
     f.svc.reclaim_idle_emulators_at(t0 + 100 * TIMEOUT).await;
     assert!(f.killed().is_empty());
     assert_eq!(f.owned_state().await, (true, true));
+    f.svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn a_paused_unlisted_or_reused_serial_is_never_stopped() {
+    let f = fixture(Some(TIMEOUT)).await;
+    f.svc.release_thread_if("t", || true).await;
+    let t0 = Instant::now();
+    f.svc.pause_device(None, OWNED).await.unwrap();
+    f.svc.reclaim_idle_emulators_at(t0).await;
+    f.svc.reclaim_idle_emulators_at(t0 + 2 * TIMEOUT).await;
+    assert!(f.killed().is_empty(), "a paused emulator is the person's");
+    f.svc.resume_device(None, OWNED).await.unwrap();
+
+    // The emulator left adb: its record may linger, but an unlisted serial is not a candidate.
+    assert!(f.fake.hub().remove_device(OWNED));
+    f.svc.list(false, None).await.unwrap();
+    f.svc.reclaim_idle_emulators_at(t0 + 3 * TIMEOUT).await;
+    f.svc.reclaim_idle_emulators_at(t0 + 5 * TIMEOUT).await;
+    assert!(f.killed().is_empty(), "unlisted serial");
+
+    // Someone else's emulator took the port: same serial, another AVD.
+    f.fake
+        .hub()
+        .add_device(FakeHubDevice::android(OWNED, "someone_elses_avd").booted());
+    f.svc.list(false, None).await.unwrap();
+    f.svc.reclaim_idle_emulators_at(t0 + 6 * TIMEOUT).await;
+    f.svc.reclaim_idle_emulators_at(t0 + 8 * TIMEOUT).await;
+    assert!(f.killed().is_empty(), "reused port");
+    f.svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn new_hub_leases_wait_while_an_idle_emulator_stops() {
+    let f = fixture(Some(TIMEOUT)).await;
+    f.svc.release_thread_if("t", || true).await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    f.svc.emulator_idle.set_killer(Arc::new({
+        let (entered, release) = (entered.clone(), release.clone());
+        move |_serial| {
+            let (entered, release) = (entered.clone(), release.clone());
+            Box::pin(async move {
+                entered.notify_one();
+                release.notified().await;
+                Ok(())
+            })
+        }
+    }));
+    let t0 = Instant::now();
+    f.svc.reclaim_idle_emulators_at(t0).await;
+    let svc = f.svc.clone();
+    let sweep = tokio::spawn(async move { svc.reclaim_idle_emulators_at(t0 + TIMEOUT).await });
+    // Bounded wait for the stop to start before checking that leases wait on it.
+    tokio::time::timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .expect("the idle stop must start");
+    let svc = f.svc.clone();
+    let lease = tokio::spawn(async move {
+        let _lease = svc.acquire_hub_lease().await;
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !lease.is_finished(),
+        "a preview must not open on a stopping emulator's hub"
+    );
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), sweep)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), lease)
+        .await
+        .expect("the lease is granted once the stop is over")
+        .unwrap();
+    assert_eq!(f.owned_state().await, (false, false));
     f.svc.shutdown_all().await;
 }

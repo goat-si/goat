@@ -31,11 +31,22 @@ Base `origin/goat2` `96ca4710a1`.
   lease beside its serve-emu viewer guard. The stop rechecks and claims `shutdown_gate` under `lifecycle_lock`
   (the same admission rule as `close({shutdown:true})`), restores keep-awake, kills, then marks the device stopped and
   drops its boot record. A failed kill waits another full timeout. Under `cfg(test)` the default killer refuses.
+- Review round 1 (`xai/grok-4.7` xhigh, BLOCK on one P1) fixed forward:
+  - P1: the stop now takes the hub's stop claim in the same critical section as the gate (refused while a lease is open),
+    so a preview, WebRTC peer, phone relay call or hub RPC that starts during the stop waits until it ends. A last
+    candidate check (listed, booted, unpaused, still GOAT's, no session) runs right before the stop with no await between.
+  - P2: a record is a candidate only while its serial is listed as a booted, unpaused emulator under the AVD name GOAT
+    booted (an unlisted serial or a reused port is never stopped). The stop goes through the hub's
+    `/api/devices/shutdown` like `close({shutdown:true})` (`adb emu kill` fallback, or directly when the hub is stopped).
+    `GOAT2_EMULATOR_IDLE_TIMEOUT_SECS` is in `HOST_RUNTIME_ENV_KEYS` so child hosts keep their own default.
+  - P3: the monkey check matches any `** ... monkey aborted` line. Not changed: any hub lease or boot keeps every
+    GOAT-booted emulator busy (coarse, on the safe side).
 - Android `shell()` actions now fail on such an exit-0 error line (`android_reported_error`).
 
 ## Verification
 Red first: 9 new or updated tests failed against stubs (launch-flag expectations, `android_reported_error`, idle clock,
-three idle-shutdown service tests), then passed.
+three idle-shutdown service tests), then passed. Round 1 regressions (unlisted/reused serial, leases waiting during a stop)
+failed against the first version of `emulator_idle.rs` and pass now.
 
 - `cargo test -p goat2-host-device`: 293 passed, 0 failed, 1 ignored.
 - `cargo fmt --all --check`, `python3 scripts/v1-lift.py --check` (0 problems).
