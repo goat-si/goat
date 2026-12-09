@@ -26,6 +26,14 @@ docs) and the case-sensitive name rules, besides the parity sweep against the v1
 
 ## Verification
 
-See the PR for the exact head. Targeted Vitest (`changes/changedFileKind.test.ts`, `changes/changesFilterStore.test.ts`,
-`forge/`), `pnpm -r typecheck`, `pnpm check:i18n`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`,
-`node scripts/check-discipline.ts origin/goat2 HEAD`.
+At code head `4dd9ea6a69` (the follow-up commit only rewords the test header and this entry), on macOS:
+
+- Vitest `apps/web/src/v1/seam/goat2/changes/` and `forge/`: 76 files, 676 tests passed
+  (`changedFileKind.test.ts`: 29 tests).
+- `pnpm -r typecheck`, `pnpm check:i18n`, `pnpm check:ratchets`: exit 0.
+- `python3 scripts/v1-lift.py --check`: 1571 lifted, 228 bridges, 68 externals, 0 problems.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- C-Gate (Codex gpt-6.1-terra, xhigh) on `4dd9ea6a69`: no P0/P1; the module differs from the v1 file only in type
+  declarations, import and comments. Two P3 wording notes fixed in the follow-up commit.
+
+NOT RUN: full web Vitest suite, Playwright/e2e, cross-platform full CI (pure helper move; fast CI covers the PR).

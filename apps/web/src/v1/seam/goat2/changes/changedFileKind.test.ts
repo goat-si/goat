@@ -1,5 +1,5 @@
-// changedFileKind.ts: GOAT 1's cases (packages/v1/shared/src/changedFileKind.test.ts) and a parity sweep
-// against the GOAT 1 module, so the local copy keeps the same output for every path.
+// changedFileKind.ts: GOAT 1's cases (packages/v1/shared/src/changedFileKind.test.ts), precedence cases, and a
+// parity sweep comparing the local copy with the GOAT 1 module over the sample paths below.
 import type { PullRequestChangeBreakdown } from "@goat/contracts";
 import * as v1 from "@goat/shared/changedFileKind";
 import { describe, expect, expectTypeOf, it } from "vitest";
