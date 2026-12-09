@@ -38,7 +38,8 @@ Baseline `fff2ea78904` (2026-12-09). Observed with `pnpm check:ratchets` and `wc
 ## Verification Proofs
 On the branch tip, Linux:
 
-- `pnpm check:ratchets`: host-core-src-lines 165,559 (was 170,313, -4,754); rust-file-lines-over-1000 227 (was
+- `pnpm check:ratchets`: host-core-src-lines 165,246 after rebasing on `origin/goat2` `ab400a6e8d` (the ceiling there was 170,313;
+  this slice removes 4,754 production lines, measured as 170,313 to 165,559 on `fff2ea78904`); rust-file-lines-over-1000 227 (was
   230); host-core-internal-deps 35 (was 36); crate-layer-violations 0/0; ceilings in `scripts/ratchets.json`
   lowered to those numbers.
 - `cargo check --workspace --all-targets`: exit 0, no warnings.
