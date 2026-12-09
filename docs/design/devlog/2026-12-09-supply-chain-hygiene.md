@@ -68,7 +68,9 @@ Branch `goat2_supply-chain-pin-test` from `origin/goat2` `19bec1be90`.
   no packages) now commits it: 20 cases over temp repos, covering floating tags and branches with and without a
   comment, short and uppercase SHAs, missing or empty version comments, quoted refs and keys, docker images without a
   digest, unreadable expressions, `.yaml` workflows and nested composite actions, plus the real repository.
-- Repo Hygiene's "Reject unpinned GitHub Actions refs" step runs it after the checker.
+- Repo Hygiene runs it in a "Test the workflow pin checker" step after the checker, behind a pinned
+  `actions/setup-node` (26.12.1, no cache): the job can run on a lidge slot (`FAST_CI_LIDGE`) with no system `node`
+  on PATH (A-Gate P1, Grok 4.7 xhigh).
 - Proof the test bites: with `PINNED` loosened to `@.+$` it fails 4 cases (floating tag and branch with a comment,
   short SHA, uppercase SHA); restored, 20/20 pass.
 

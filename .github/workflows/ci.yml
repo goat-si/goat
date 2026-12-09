@@ -672,7 +672,7 @@ jobs:
     name: Repo Hygiene
     # PR merge pushes skip (see the push note at the top); every other event runs it.
     if: "${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) }}"
-    # Pure git/python hygiene checks (0 Rust/pnpm install): ubuntu-latest starts in ~2s instead of waiting for a lidge JIT slot and frees a lidge slot for heavy builds
+    # Pure git/python/node hygiene checks (0 Rust/pnpm install): ubuntu-latest starts in ~2s instead of waiting for a lidge JIT slot and frees a lidge slot for heavy builds
     # (FAST_CI_LIDGE moves it to lidge while the hosted queue is backed up; see above jobs).
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -756,10 +756,18 @@ jobs:
       # '# vX.Y.Z' comment, so a moved tag or a floating @master/@main cannot change what CI runs.
       - name: Reject unpinned GitHub Actions refs
         shell: bash
-        run: |
-          python3 scripts/check-workflow-pins.py
-          # The checker's own regression cases (floating tags, short SHAs, missing comments, composite actions).
-          node --test scripts/check-workflow-pins.test.mjs
+        run: python3 scripts/check-workflow-pins.py
+
+      # A lidge slot has no system node on PATH, so the checker's regression test gets a pinned Node (no pnpm cache).
+      # Matches engines.node ("26.12.1") in root package.json.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      # The checker's own regression cases (floating tags, short SHAs, missing comments, composite actions).
+      - name: Test the workflow pin checker
+        shell: bash
+        run: node --test scripts/check-workflow-pins.test.mjs
 
       # The release script's local gate "v1-lift-check" (scripts/goat2-release.ts): a lifted v1 file must match GOAT 1
       # or its recorded adaptation hash in scripts/v1-lift.d/*.txt. Nightly .2 was refused at 18f04601874 because
