@@ -22,7 +22,7 @@ import {
   trimNonEmpty,
 } from "@goat2/client";
 import type { DecisionItem as HostDecisionItem, MachineRef, UserInputQuestion } from "@goat2/contracts-rs";
-import { resolveLauncherOwnerKey, threadKey } from "../../../../host/threadIdentity.ts";
+import { resolveLauncherOwnerKey, threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import {
   DECISION_QUESTION_ID,
   dockRequests,
@@ -93,8 +93,9 @@ function feedItem(
   } as unknown as FeedItem;
 }
 
-/** The asking thread and the thread that launched it (v1 DecisionItem.from). */
-function fromOf(card: Card, cards: Goat2InboxSource["cards"]): FeedItem["from"] {
+/** The asking thread and the thread that launched it (v1 DecisionItem.from). `localNodeId`: this machine's node id
+ * (Goat2InboxSource.localNodeId); with it a remote launcher never resolves to a same-id local thread. */
+function fromOf(card: Card, cards: Goat2InboxSource["cards"], localNodeId?: string | null): FeedItem["from"] {
   const directParentId = card.parent?.threadId || undefined;
   const launchedParentId =
     card.launchedBy?.threadId && card.launchedBy.threadId !== card.id
@@ -102,9 +103,10 @@ function fromOf(card: Card, cards: Goat2InboxSource["cards"]): FeedItem["from"] 
       : undefined;
   const parentId = directParentId ?? launchedParentId;
   // A held launcher is keyed where this map holds it (resolveLauncherOwnerKey), also when the asking thread's host
-  // named the launcher's machine by its Pen 2 node id; one not held yet keeps the machine the host named.
+  // named the launcher's machine by its Pen 2 node id, or this machine by its own node id; one not held yet keeps the
+  // machine the host named.
   const heldLauncherKey =
-    !directParentId && launchedParentId && card.launchedBy ? resolveLauncherOwnerKey(card, card.launchedBy, cards) : undefined;
+    !directParentId && launchedParentId && card.launchedBy ? resolveLauncherOwnerKey(card, card.launchedBy, cards, localNodeId) : undefined;
   const launcherEnvironment = card.launchedBy?.environmentId?.trim();
   const parentKey = directParentId
     ? threadKey(directParentId, card.machine)
@@ -138,19 +140,25 @@ function sanitizeHostQuestion(question: UserInputQuestion, index: number): Threa
 function projectHostDecisionItem(
   item: HostDecisionItem,
   cards: Goat2InboxSource["cards"],
+  localNodeId: string | null | undefined,
 ): FeedItem | null {
   if (!isOpenHostInboxItem(item)) return null;
   const scopedThreadId = scopedInboxThreadKey(item);
   if (scopedThreadId === null) return null;
   const card = cards[scopedThreadId];
-  const cardFrom = card ? fromOf(card, cards) : null;
+  const cardFrom = card ? fromOf(card, cards, localNodeId) : null;
   const rawParentId = trimNonEmpty(item.from.parentThreadId);
   let parentThreadId: string | undefined;
   if (rawParentId !== undefined) {
     const scopedParent = threadKey(rawParentId, item.machine);
+    // A remote item's parent this map holds only as a local card: the asking thread's own card says where it is (its
+    // launcher may be on this machine, or on a machine whose card is missing, never the same-id local thread then).
+    const cardParent = cardFrom?.parentThreadId;
+    const cardNamesParent =
+      cardParent !== undefined && (cardParent === rawParentId || threadKeyParts(cardParent)?.threadId === rawParentId);
     parentThreadId =
       item.machine !== undefined && !cards[scopedParent] && cards[rawParentId]
-        ? rawParentId
+        ? (cardNamesParent ? cardParent : rawParentId)
         : scopedParent;
   } else {
     parentThreadId = cardFrom?.parentThreadId;
@@ -518,7 +526,7 @@ export function goat2InboxFeed(source: Goat2InboxSource): DecisionFeed {
   const hostIndex = getHostInboxIndex(source);
   if (hostIndex !== null && source.inbox) {
     for (const hostItem of source.inbox.items) {
-      const projected = projectHostDecisionItem(hostItem, source.cards);
+      const projected = projectHostDecisionItem(hostItem, source.cards, source.localNodeId);
       if (projected !== null) items.push(projected);
     }
     // SubscribeInbox is authoritative for all local threads (no watch cap). Keep fallback only for remote
@@ -527,7 +535,7 @@ export function goat2InboxFeed(source: Goat2InboxSource): DecisionFeed {
       if (hostIndex.coveredThreads.has(threadId)) continue;
       const card = source.cards[threadId];
       if (!card || card.machine === undefined) continue;
-      const from = fromOf(card, source.cards);
+      const from = fromOf(card, source.cards, source.localNodeId);
       const thread = source.threads[threadId];
       if (thread?.caughtUp) {
         items.push(...loadedItems(threadId, thread, from));
@@ -539,7 +547,7 @@ export function goat2InboxFeed(source: Goat2InboxSource): DecisionFeed {
       if (hostIndex.coveredThreads.has(threadId)) continue;
       const card = source.cards[threadId];
       if (!card || card.machine === undefined) continue;
-      items.push(...placeholderItems(threadId, card, fromOf(card, source.cards)));
+      items.push(...placeholderItems(threadId, card, fromOf(card, source.cards, source.localNodeId)));
     }
     const feed: DecisionFeed = { items };
     feeds.set(source, feed);
@@ -549,7 +557,7 @@ export function goat2InboxFeed(source: Goat2InboxSource): DecisionFeed {
   for (const threadId of source.waiting) {
     const card = source.cards[threadId];
     if (!card) continue;
-    const from = fromOf(card, source.cards);
+    const from = fromOf(card, source.cards, source.localNodeId);
     const thread = source.threads[threadId];
     if (thread?.caughtUp) {
       items.push(...loadedItems(threadId, thread, from));
@@ -562,7 +570,7 @@ export function goat2InboxFeed(source: Goat2InboxSource): DecisionFeed {
   for (const threadId of source.unwatched ?? []) {
     const card = source.cards[threadId];
     if (!card) continue;
-    items.push(...placeholderItems(threadId, card, fromOf(card, source.cards)));
+    items.push(...placeholderItems(threadId, card, fromOf(card, source.cards, source.localNodeId)));
   }
   const feed: DecisionFeed = { items };
   feeds.set(source, feed);

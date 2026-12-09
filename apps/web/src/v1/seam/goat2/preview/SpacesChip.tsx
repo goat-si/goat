@@ -22,6 +22,7 @@ import {
   collectManageableSpaces,
   DEFAULT_SPACE_IDLE_TTL_MS,
   isIdleSpaceCloseEligible,
+  spaceThreadKey,
   useSpaceThumbnailStore,
   type ThreadSpacePreview,
 } from "./spacePreviewModel";
@@ -29,6 +30,7 @@ import { ThreadHoverPreviewCard, type HoverAnchorRect } from "./ThreadHoverPrevi
 import { useHoverPreviewIntent } from "./useHoverPreviewIntent";
 
 export interface SpacesChipProps {
+  /** The open thread's store key (threadKey), as ThreadMode's ui.threadId. */
   readonly currentThreadId: string | null;
   readonly activeSurfaceKind: string | null;
   readonly mode?: "inline" | "sheet" | undefined;
@@ -224,8 +226,11 @@ export function SpacesChip(props: SpacesChipProps) {
 
   const handleJump = (space: ThreadSpacePreview) => {
     hover.closeImmediately();
-    if (space.threadId !== currentThreadId) {
-      onOpenThread?.(space.threadId);
+    // Open the space's own machine thread: a remote space never opens the local thread with its raw id, and a local
+    // one sharing the current remote thread's raw id still navigates.
+    const key = spaceThreadKey(space);
+    if (key !== currentThreadId) {
+      onOpenThread?.(key);
     }
     if (space.tabId !== null) {
       useRightPanelStore

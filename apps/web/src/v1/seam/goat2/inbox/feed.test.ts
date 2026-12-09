@@ -37,6 +37,39 @@ describe("GOAT 2 inbox feed", () => {
     } };
     expect(goat2InboxFeed(source).items[0]?.from).toMatchObject({ parentThreadId: parentKey, parentThreadTitle: "Remote" });
   });
+  // P2 "Launchers fall back to a colliding local card": with this machine's node id known, a remote launcher whose card
+  // is missing never names or links the local thread that shares its id; one on this machine's own node still does.
+  describe("a remote launcher whose card is missing", () => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const childKey = threadKey("child", machine);
+    const remoteChild = (environmentId: string) =>
+      card("child", { machine, launchedBy: { threadId: "launcher", environmentId, kind: "launch", threadTitle: "Launcher snapshot" } } as Partial<Card>);
+    const cardSource = (environmentId: string): Goat2InboxSource => ({
+      connected: true, waiting: [childKey], threads: {}, localNodeId: "this-mac",
+      cards: { launcher: card("launcher", { title: "Local" }), [childKey]: remoteChild(environmentId) },
+    });
+    it("never falls back to the same-id local thread", () => {
+      const from = goat2InboxFeed(cardSource("studio")).items[0]?.from;
+      expect(from?.parentThreadId).not.toBe("launcher");
+      expect(from?.parentThreadTitle).toBe("Launcher snapshot");
+    });
+    it("still links a launcher on this machine's own mesh node to the local thread", () => {
+      expect(goat2InboxFeed(cardSource("this-mac")).items[0]?.from).toMatchObject({ parentThreadId: "launcher", parentThreadTitle: "Local" });
+    });
+    it("never falls back to the same-id local thread from a host inbox item", () => {
+      const item = {
+        machine, id: "pending:child:req", source: "pending_request", kind: "approval", counted: true,
+        from: { threadId: "child", threadTitle: "Child", parentThreadId: "launcher" },
+        title: "Run it?", context: "", options: [], recommended: null, expiresAt: null, status: "open", answer: null,
+        answeredBy: null, createdAt: "2026-12-06T02:00:00Z", updatedAt: "2026-12-06T02:00:00Z", humanRequired: true,
+        routedTo: "person", pending: { threadId: "child", requestId: "req", questions: [] },
+      };
+      const source = { ...cardSource("studio"), waiting: [], inbox: { loaded: true, items: [item], unavailable: null } } as unknown as Goat2InboxSource;
+      const from = goat2InboxFeed(source).items[0]?.from;
+      expect(from?.parentThreadId).not.toBe("launcher");
+      expect(from?.parentThreadTitle).not.toBe("Local");
+    });
+  });
   it("opens a remote asking thread with its machine-scoped key", () => {
     const machine = { nodeId: "peer", name: "Peer" };
     const key = threadKey("same", machine);

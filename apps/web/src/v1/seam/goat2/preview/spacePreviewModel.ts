@@ -326,6 +326,8 @@ function resolveSpaceStatus(input: {
 }
 
 export interface CollectSpacesInput {
+  /** The open thread's store key (threadKey): its raw id on this machine, machine-scoped on another, so a local and a
+   * remote space with the same raw thread id are told apart (spaceThreadKey). */
   readonly currentThreadId: string | null;
   readonly nowMs?: number;
   readonly idleTtlMs?: number;
@@ -340,8 +342,14 @@ export interface CollectSpacesInput {
   readonly cards: Readonly<Record<string, SpacePreviewCard>>;
 }
 
+/** The store key (threadKey) of the thread a space belongs to: its raw id on this machine, machine-scoped on another.
+ * Spaces compare against the open thread and open their thread by it. */
+export function spaceThreadKey(space: { readonly environmentId: EnvironmentId; readonly threadId: string }): string {
+  return threadKey(space.threadId, space.environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: space.environmentId });
+}
+
 function cardForSpace(input: CollectSpacesInput, threadId: string, environmentId: EnvironmentId): SpacePreviewCard | undefined {
-  return input.cards[threadKey(threadId, environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: environmentId })];
+  return input.cards[spaceThreadKey({ environmentId, threadId })];
 }
 
 export interface ThreadSpaceSliceInput {
@@ -464,7 +472,7 @@ export function collectThreadSpacePreview(
   return buildThreadSpacePreviewFromSlice({
     environmentId: resolvedEnvId,
     threadId,
-    isActiveThread: threadId === input.currentThreadId,
+    isActiveThread: spaceThreadKey({ environmentId: resolvedEnvId, threadId }) === input.currentThreadId,
     browserState,
     surfaces: panelState.surfaces,
     activeSurfaceId: panelState.activeSurfaceId,
@@ -496,7 +504,7 @@ export function collectManageableSpaces(input: CollectSpacesInput): ReadonlyArra
       const preview = buildThreadSpacePreviewFromSlice({
         environmentId: ref.environmentId,
         threadId: ref.threadId,
-        isActiveThread: ref.threadId === input.currentThreadId,
+        isActiveThread: spaceThreadKey(ref) === input.currentThreadId,
         browserState,
         surfaces: panel.surfaces,
         activeSurfaceId: panel.activeSurfaceId,

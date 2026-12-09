@@ -68,3 +68,44 @@ it("resolves remote launcher through colliding local cards in both shell selecto
     expect(quiet?.source.launchedBy?.threadTitle).toBe("Remote launcher");
   } finally { act(() => root.unmount()); client.close(); }
 });
+
+// P2 "Launchers fall back to a colliding local card": a remote launcher whose card is missing never takes the title of
+// the local thread with its id; one on this machine's own mesh node (the fleet's local node) still resolves locally.
+it("never names a missing remote launcher after the same-id local thread", () => {
+  const machine = { nodeId: "peer", name: "Peer" };
+  const card = (id: string, remote: boolean, extra: Partial<ThreadCard> = {}): ThreadCard => ({
+    id, title: id, kind: "user", botId: null, projectId: null, parent: null,
+    engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6" }, runtimeMode: "full-access", cwd: "/" },
+    engineRef: null, status: "idle", needsYou: null, latestAnswerExcerpt: "",
+    children: { running: 0, total: 0 }, followUpMode: "followup", archivedAt: null,
+    updatedAt: "2026-12-01T12:00:00.000Z", epoch: "e1", appliedSeq: 1, cardSeq: 1,
+    ...(remote ? { machine } : {}), ...extra,
+  } as ThreadCard);
+  const launched = (environmentId: string | null) =>
+    ({ kind: "launch", threadId: "launcher", environmentId, environmentLabel: null, threadTitle: null, via: "thread_launch" }) as ThreadCard["launchedBy"];
+  const titleFor = (child: ThreadCard, localNodeId: string | null) => {
+    const cards = [child, card("launcher", false, { title: "Local launcher" })];
+    const transport: Transport = { state: "open", send() {}, close() {}, onState: () => () => {}, onFrame: () => () => {} };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: Object.fromEntries(cards.map(c => [threadKey(c.id, c.machine), c])), bots: {} }), save() {} }, demo: null });
+    if (localNodeId !== null) {
+      const snapshot = { localNodeId, machines: [{ status: { machine: { nodeId: localNodeId, name: "This Mac" }, state: "online" } }] };
+      (client as unknown as { publishFleet(feed: unknown): void }).publishFleet({ snapshot, unavailable: null });
+    }
+    const ref = scopeThreadRef(EnvironmentId.make("peer"), ThreadId.make("child"));
+    let regular: ReturnType<typeof useThreadShell> = null;
+    let quiet: ReturnType<typeof useQuietThreadShell> = null;
+    function Probe() { regular = useThreadShell(ref); quiet = useQuietThreadShell(ref); return null; }
+    const root = createRoot(document.createElement("div"));
+    try {
+      act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null } }, createElement(Probe))));
+      return [regular?.source.launchedBy?.threadTitle ?? null, quiet?.source.launchedBy?.threadTitle ?? null];
+    } finally { act(() => root.unmount()); client.close(); }
+  };
+  // Launched on the child's own machine (no environment id), or on a machine this map holds no card of.
+  for (const environmentId of [null, "studio"]) {
+    const [regular, quiet] = titleFor(card("child", true, { launchedBy: launched(environmentId) }), "this-mac");
+    expect(regular).not.toBe("Local launcher");
+    expect(quiet).not.toBe("Local launcher");
+  }
+  expect(titleFor(card("child", true, { launchedBy: launched("this-mac") }), "this-mac")).toEqual(["Local launcher", "Local launcher"]);
+});

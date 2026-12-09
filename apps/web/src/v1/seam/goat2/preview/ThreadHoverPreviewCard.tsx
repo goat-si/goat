@@ -11,7 +11,7 @@ import { ThreadHoverCard } from "../../../components/ThreadHoverCard";
 import { v1PortalRoot } from "../../base-ui/portalRoot";
 import { FaviconImage } from "../../components/preview/PreviewFaviconIcon";
 import { getCuaCopy } from "../cua/cuaCopy";
-import type { ThreadSpacePreview } from "./spacePreviewModel";
+import { spaceThreadKey, type ThreadSpacePreview } from "./spacePreviewModel";
 
 export interface HoverAnchorRect {
   readonly left: number;
@@ -233,6 +233,9 @@ function PreviewThumbnailFrame({
   );
 }
 
+/** A space row's identity: its thread on its own machine (a local and a remote space may share a raw thread id) and tab. */
+const spaceRowKey = (space: ThreadSpacePreview): string => `${spaceThreadKey(space)}\u0000${space.tabId ?? ""}`;
+
 export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
   const {
     spaces,
@@ -256,7 +259,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
   if ((spaces.length === 0 && closeIdleCount === 0 && !closeResult) || anchorRect === null || typeof document === "undefined") return null;
 
   const featured =
-    spaces.find((space) => `${space.threadId}:${space.tabId ?? ""}` === hoveredKey) ?? spaces[0];
+    spaces.find((space) => spaceRowKey(space) === hoveredKey) ?? spaces[0];
   const nowMs = Date.now();
   const cardStyle = resolveCardPosition(anchorRect, side, zIndex);
   const multiple = spaces.length > 1;
@@ -308,7 +311,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
           className="group flex w-full cursor-pointer flex-col gap-2 rounded-lg text-left transition-opacity focus-visible:outline-2 focus-visible:outline-ring"
         >
           <PreviewThumbnailFrame
-            key={featured.thumbnailUrl ?? `${featured.threadId}:${featured.tabId ?? ""}`}
+            key={featured.thumbnailUrl ?? spaceRowKey(featured)}
             space={featured}
             nowMs={nowMs}
             t={t}
@@ -327,8 +330,8 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
         {multiple ? (
           <div className="mt-1 flex max-h-36 flex-col gap-0.5 overflow-y-auto border-t border-border/60 pt-1.5">
             {spaces.map((space) => {
-              const key = `${space.threadId}:${space.tabId ?? ""}`;
-              const isSelected = key === `${featured.threadId}:${featured.tabId ?? ""}`;
+              const key = spaceRowKey(space);
+              const isSelected = key === spaceRowKey(featured);
               const rowStatusLabel = localizedSpaceStatusLabel(space, t, locale);
               return (
                 <button

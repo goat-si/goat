@@ -39,3 +39,24 @@ it("counts unread failures from the scoped child when a local id collides", () =
     expect(container.querySelector("[data-lineage-previous-open]")?.textContent).toContain("1 failed");
   } finally { act(() => root.unmount()); }
 });
+
+// P2 "Launchers fall back to a colliding local card": a remote launcher whose card is missing shows its own snapshot
+// title and opens nothing, never the local thread that shares its id.
+it("never shows or opens the same-id local thread for a missing remote launcher", () => {
+  const machine = { nodeId: "peer", name: "Peer" };
+  for (const environmentId of [null, "studio"]) {
+    const child = makeCard("child", { machine, launchedBy: { kind: "launch", threadId: "launcher", environmentId, environmentLabel: null, threadTitle: "Launcher snapshot", via: "thread_launch" } });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onOpenThread = vi.fn();
+    try {
+      act(() => root.render(createElement(V1AgentsDetailsSection, { threadId: threadKey("child", machine), card: child, cards: { launcher: makeCard("launcher", { title: "Local launcher" }), [threadKey("child", machine)]: child }, onOpenThread, onClose: vi.fn() })));
+      const text = container.textContent ?? "";
+      expect(text).toContain("Launcher snapshot");
+      expect(text).not.toContain("Local launcher");
+      for (const button of container.querySelectorAll("button")) act(() => button.click());
+      expect(onOpenThread).not.toHaveBeenCalledWith("launcher");
+    } finally { act(() => root.unmount()); container.remove(); }
+  }
+});
