@@ -413,7 +413,16 @@ export class DesktopUpdates {
     this.clearIdleInstallSchedule();
     await this.options.storage.writePendingUpdate(null);
     this.downloadedFile = undefined;
-    this.set({ ...initialState(this.options.currentVersion, channel), installPolicy: this.state.installPolicy, ...this.options.runtimeInfo });
+    // The install record on disk still names the version that did not install: a switch away and back must not
+    // restart for it on its own, and the reason stays shown.
+    const { notAppliedVersion, lastInstallFailure } = this.state;
+    this.set({
+      ...initialState(this.options.currentVersion, channel),
+      installPolicy: this.state.installPolicy,
+      ...this.options.runtimeInfo,
+      ...(notAppliedVersion !== undefined ? { notAppliedVersion } : {}),
+      ...(lastInstallFailure !== undefined ? { lastInstallFailure } : {}),
+    });
     if (channel === "dev") { if (this.configured) this.detach(); return this.state; }
     if (!this.configured) { this.configure(); await this.ready; } else this.applyChannel(channel);
     this.action = "channel"; this.options.updater.allowDowngrade = true;

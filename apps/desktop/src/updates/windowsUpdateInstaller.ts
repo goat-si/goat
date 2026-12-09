@@ -227,8 +227,9 @@ function Get-Blocker([string]$Dir) {
 
 # One line without control characters, at most 300 characters: what GOAT shows of a process name or an error.
 function Format-Line([string]$Text) {
-  if ($null -eq $Text) { return '' }
-  $line = ($Text -split '[\r\n]', 2)[0] -replace '[\x00-\x1F\x7F]', ''
+  if ([string]::IsNullOrEmpty($Text)) { return '' }
+  $parts = @($Text -split '[\r\n]', 2)
+  $line = ([string]$parts[0]) -replace '[\x00-\x1F\x7F]', ''
   if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
   return $line
 }
@@ -255,14 +256,16 @@ function Write-Result([int]$HelperExitCode, [string]$Reason, [string]$Dir = '', 
     if ($folder -ne '') { Write-Log "the installer names the folder $folder" }
   }
   try {
-    $json = ConvertTo-Json -Compress -InputObject @{
-      installerExitCode = $installerCode
+    $record = @{
       folder = $folder
       helperExitCode = $HelperExitCode
       reason = $Reason
       blocker = (Format-Line $Blocker)
       detail = (Format-Line $Detail)
     }
+    # Only the installer's own failure has an installer exit code; the key is left out otherwise.
+    if ($null -ne $installerCode) { $record['installerExitCode'] = $installerCode }
+    $json = ConvertTo-Json -Compress -InputObject $record
     [IO.File]::WriteAllText($ResultPath, $json)
   } catch {
     Write-Log ('could not write the result: ' + $_.Exception.Message)

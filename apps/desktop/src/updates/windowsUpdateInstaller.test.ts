@@ -329,6 +329,9 @@ describe("readWindowsInstallResult", () => {
     });
     await write('{"installerExitCode":null,"folder":"","helperExitCode":3,"reason":"setup-missing","blocker":"","detail":""}');
     assert.deepEqual(await readWindowsInstallResult(dir), { installerExitCode: null, folder: null, helperExitCode: 3, reason: "setup-missing" });
+    // What this helper writes: no installerExitCode key when the installer did not fail.
+    await write('{"folder":"","helperExitCode":3,"reason":"setup-missing","blocker":"","detail":""}');
+    assert.deepEqual(await readWindowsInstallResult(dir), { installerExitCode: null, folder: null, helperExitCode: 3, reason: "setup-missing" });
     await write('{"installerExitCode":null,"folder":"","helperExitCode":6,"reason":"installed-missing","blocker":"","detail":""}');
     assert.deepEqual(await readWindowsInstallResult(dir), { installerExitCode: null, folder: null, helperExitCode: 6, reason: "installed-missing" });
     // An error detail is one line without control characters, at most 300 characters.

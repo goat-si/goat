@@ -93,3 +93,15 @@ test("install-on-quit does not run the install that just failed again at every q
   assert.equal(await updates.installOnQuit(), false);
   assert.equal(installs(), 0);
 });
+
+test("switching channels away and back keeps the version that did not install from restarting on its own", async (t) => {
+  const { updates, installs } = restartedAfterFailure("1.1.0");
+  t.after(() => updates.dispose());
+  await updates.setChannel("nightly");
+  await updates.setChannel("latest");
+  assert.equal(updates.getState().notAppliedVersion, "1.1.0");
+  assert.deepEqual(updates.getState().lastInstallFailure, { version: "1.1.0", ...blocked });
+  await updates.download();
+  await settle();
+  assert.equal(installs(), 0);
+});
