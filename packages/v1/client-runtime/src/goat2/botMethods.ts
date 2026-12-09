@@ -550,7 +550,8 @@ function goat2MainBotId(wire: Goat2Wire) {
     yield* ensureGoat2BotsSnapshot(wire);
     const store = wireBotStores.get(wire);
     for (const bot of store?.bots.values() ?? []) {
-      if (bot.role === "main") return bot.botId;
+      const archived = typeof bot.archivedAt === "string" && bot.archivedAt.trim().length > 0;
+      if (bot.role === "main" && !archived) return bot.botId;
     }
     return MAIN_BOT_ID;
   });
