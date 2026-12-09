@@ -309,9 +309,9 @@ fn path_dirs(path: &OsStr) -> Vec<PathBuf> {
 
 /// Every file on `path` Windows would start for `program`, in PATH order: per absolute folder the
 /// first PATHEXT hit (lower- or upper-case extension, as a case-sensitive folder may hold either).
-/// A `.ps1` hit (PATHEXT listing `.PS1` before `.CMD`) is the `.cmd` npm writes beside it, which
-/// GOAT's launcher starts in its place (goat2-engine-acp windows_shim::resolve); a `.ps1` alone stays
-/// one, and [classify] says why it is not updated.
+/// A `.ps1` hit (PATHEXT listing `.PS1` before `.CMD`) is the npm cmd-shim `.cmd` beside it whose
+/// target exists, which GOAT's launcher starts in its place (goat2-engine-acp windows_shim::resolve);
+/// otherwise the `.ps1` stays, and [classify] says why it is not updated.
 #[must_use]
 pub fn path_hits(program: &str, path: &OsStr, extensions: &[String]) -> Vec<PathBuf> {
     let mut hits = Vec::new();
@@ -330,6 +330,7 @@ pub fn path_hits(program: &str, path: &OsStr, extensions: &[String]) -> Vec<Path
                 .into_iter()
                 .map(|e| dir.join(format!("{program}.{e}")))
                 .find(|p| p.is_file())
+                .filter(|shim| npm_shim_with_target(shim))
                 .unwrap_or(hit)
         });
         if let Some(hit) = hit
@@ -581,28 +582,45 @@ async fn read_output(program: &Path, args: &[&OsStr], path: &OsStr) -> Option<St
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Most non-empty stdout lines of `--version` kept, as the POSIX probe keeps 5 (#4769).
+/// Whether `shim` is an npm cmd-shim ([npm_cmd_shim_target]) whose target file exists.
+fn npm_shim_with_target(shim: &Path) -> bool {
+    use std::io::Read;
+    let (Some(dir), Ok(file)) = (shim.parent(), std::fs::File::open(shim)) else {
+        return false;
+    };
+    let mut head = Vec::new();
+    if file.take(64 * 1024).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    npm_cmd_shim_target(&String::from_utf8_lossy(&head)).is_some_and(|rel| dir.join(rel).is_file())
+}
+
+/// Lines of `--version` stdout the probe keeps, as the POSIX probe's `head -n 5` (#4796).
 const VERSION_LINES: usize = 5;
 
-/// The first [VERSION_LINES] non-empty lines of a `--version` stdout on one line, tabs as spaces,
-/// so a version printed under a banner line is still read (the version reader takes a token from
-/// anywhere in it).
+/// The POSIX probe's transform of a `--version` stdout (`head -n 5 | tr '\t\r\n' '   '`, then the
+/// record's trim): the first [VERSION_LINES] lines, blank ones counted, on one line.
 fn version_lines(out: &str) -> String {
-    out.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
+    out.split('\n')
         .take(VERSION_LINES)
         .collect::<Vec<_>>()
         .join(" ")
-        .replace('\t', " ")
+        .replace(['\t', '\r'], " ")
+        .trim()
+        .to_owned()
 }
 
-/// [version_lines] of `<exe> --version` (an exe or com only), else empty.
-pub async fn native_version(command: &Path, path: &OsStr) -> String {
+/// Stdout of `<exe> --version` (an exe or com only) when it exits 0.
+async fn native_output(command: &Path, path: &OsStr) -> Option<String> {
     if !matches!(extension_of(command).as_str(), "exe" | "com") {
-        return String::new();
+        return None;
     }
-    read_output(command, &[OsStr::new("--version")], path)
+    read_output(command, &[OsStr::new("--version")], path).await
+}
+
+/// [version_lines] of `<exe> --version` (an exe or com only), else empty: the probe's version text.
+pub async fn native_version(command: &Path, path: &OsStr) -> String {
+    native_output(command, path)
         .await
         .map(|out| version_lines(&out))
         .unwrap_or_default()
@@ -971,7 +989,7 @@ pub fn claude_direct_retry(
 }
 
 /// `install`'s version now: its package's `package.json` for an npm install (while the command it
-/// was found by, npm's `.cmd` shim, is still there), else `--version`.
+/// was found by, npm's `.cmd` shim, is still there), else all of `--version`'s stdout.
 pub async fn current_version(install: &RuntimeInstall, login_path: &str) -> Result<String, String> {
     let text = match &install.kind {
         InstallKind::WindowsNpm {
@@ -982,7 +1000,12 @@ pub async fn current_version(install: &RuntimeInstall, login_path: &str) -> Resu
             }
             package_version(Path::new(prefix), package).unwrap_or_default()
         }
-        _ => native_version(Path::new(&install.command), OsStr::new(login_path)).await,
+        // All of stdout, as the POSIX version_command reads it: the version reader looks at every
+        // line (a `{"version":..}` line, a version under a banner).
+        _ => native_output(Path::new(&install.command), OsStr::new(login_path))
+            .await
+            .filter(|out| !out.trim().is_empty())
+            .unwrap_or_default(),
     };
     if text.is_empty() {
         Err("it printed no version".to_owned())

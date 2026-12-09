@@ -26,23 +26,42 @@ at `origin/goat2` `7cc3109adb` and fix what fails only there, plus two Windows f
   84 + 3 passed. `cargo test -p goat2-engine-sdk --lib windows_shim`: 6 passed.
 
 ## Changes
-1. **Native `--version` keeps up to 5 stdout lines** (`runtime_install_windows.rs`, #4796 review
+1. **Native `--version` reads like the POSIX probe** (`runtime_install_windows.rs`, #4796 review
    P3). `native_version` kept only the first non-empty stdout line, so a CLI printing a banner first
-   read as "it printed no version". It now keeps the first 5 non-empty lines on one line (tabs as
-   spaces), as the POSIX probe keeps `head -n 5` after #4796; the version reader takes a token from
-   anywhere in it. Pure helper `version_lines`.
+   read as "it printed no version". The probe's version text is now the POSIX probe's transform
+   after #4796 (`head -n 5 | tr '\t\r\n' '   '`, then trimmed; blank lines count); helper
+   `version_lines`. `current_version` (the read after an update) returns all of stdout, as the POSIX
+   `version_command` does, so #4796's reader sees every line (a `{"version":..}` line included).
 2. **PATHEXT `.PS1` before `.CMD`** (`windows_shim.rs` audit, #4770 open item). A bare program name
    found npm's `<name>.ps1` first; `resolve` returned None, and std, which looks only for
    `<name>.exe`, failed, so an installed npm CLI did not start. The `.ps1` hit is now followed through
-   the npm `.cmd` beside it, as an absolute `.ps1` path already was; a `.ps1` without npm's
-   `.cmd` beside it stays std's. Both byte-identical copies (goat2-engine-acp, goat2-engine-sdk)
-   changed. The updater's `path_hits` (`runtime_install_windows.rs`) agrees: a `.ps1` hit with a
-   `.cmd` beside it is that `.cmd`; a lone `.ps1` is still refused naming PATHEXT. (#4770 C-Gate r1
-   kept `.ps1` hits only because the launcher stopped there.)
+   the npm `.cmd` (or `.CMD`) beside it, as an absolute `.ps1` path already was; a `.ps1` without
+   npm's cmd-shim beside it stays std's. Both byte-identical copies (goat2-engine-acp,
+   goat2-engine-sdk) changed. The updater's `path_hits` (`runtime_install_windows.rs`) agrees: a
+   `.ps1` hit is the sibling `.cmd` only when that is an npm cmd-shim whose target exists; otherwise
+   the `.ps1` stays and is refused naming PATHEXT. (#4770 C-Gate r1 kept `.ps1` hits only because
+   the launcher stopped there.)
 3. **Windows-only test fixes**: the activate test compares `std::path::absolute("/tmp/x")`; the two
    keyring fixtures use `goat2_engine_api::private_fs::restrict_file` on every OS; the junction test
-   asserts an empty folder reads as nothing (#4763) and a folder with a file is refused.
+   asserts an empty folder reads as nothing and is replaced by `point` (#4763), and a folder with a
+   file is refused.
 4. `activate::Plan` and its `PathBuf` import are `cfg(unix)`.
+5. After merging `origin/goat2` `6464016726` (#4791, #4793, #4796), three more Windows-only gate
+   failures from that code: `updater_fence_tests`'s systemd-run test passes `/data/auto-update.log`,
+   which is not absolute on Windows, so it is `cfg(unix)` (systemd only); `auto_update.rs`
+   `placement_here` had an unused `mut` on Windows; `update/activation_tests.rs` `age` and its
+   imports are used only by unix tests. All three failed `cargo test`/`clippy -D warnings` here.
+
+## Review rounds (Grok 4.7 xhigh)
+- A-Gate (plan audit) on f5420ff9cb: approach sound; P2 match the probe's transform exactly and
+  give `current_version` all of stdout; P2 `path_hits` must take the sibling only when the launcher
+  would start it; P3 the junction test should `point` an empty leftover. All folded.
+- C-Gate round 1 on f5420ff9cb: APPROVE; P3 the launcher should also try `.CMD` (folded); P3 the
+  POSIX-probe citation was ahead of base (true after merging #4796).
+- Red for the fold: with round-1 code and the new tests, `a_version_under_a_banner_line_is_kept`
+  (`"Tool CLI v1.2.3"`), `powershell_first_pathext_...` (took a non-npm/targetless `.cmd`) and
+  `a_ps1_first_pathext_...` in acp (`.CMD` only: None) FAILED; the empty-leftover `point` step is a
+  guard of unchanged #4763 code (passes on both).
 
 ## Verification (observed on DESKTOP-7ITA50E, Windows 11 26100, 2026-12-09)
 - Red first: with the new tests and `version_lines` reduced to the old first-line rule, and the
@@ -50,7 +69,8 @@ at `origin/goat2` `7cc3109adb` and fix what fails only there, plus two Windows f
   `powershell_first_pathext_is_refused_and_padded_path_entries_are_folders` FAILED (hit `codex.ps1`),
   `a_ps1_first_pathext_follows_the_cmd_npm_wrote_beside_it` FAILED in acp and sdk (None). The four
   baseline failures above were red on base. All pass after.
-- `cargo test -p goat2-host-service --lib`: 371 passed, 0 failed, 1 ignored.
+- `cargo test -p goat2-host-service --lib`: 371 passed, 0 failed, 1 ignored on 7cc3109adb; after the
+  merge of `origin/goat2` 6464016726 and the review fold: 398 passed, 0 failed, 1 ignored.
 - `cargo test -p goat2-engine-acp --lib`: 478 passed. `cargo test -p goat2-engine-sdk --lib`: 93
   passed. `cargo test -p goat2-engine-api`: 84 + 3 passed.
 - `cargo clippy -p goat2-host-service -p goat2-engine-acp -p goat2-engine-sdk -p goat2-engine-api

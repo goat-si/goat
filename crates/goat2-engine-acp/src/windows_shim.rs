@@ -172,12 +172,12 @@ pub fn resolve(
                 Some(".COM") => Some(ShimLaunch::Program(PathBuf::from(hit))),
                 Some(".CMD" | ".BAT") => follow_cmd_shim(&hit, path, files),
                 Some(".PS1") => {
-                    let shim = format!("{}.cmd", &hit[..hit.len() - 4]);
-                    if (files.is_file)(Path::new(&shim)) {
-                        follow_cmd_shim(&shim, path, files)
-                    } else {
-                        None
-                    }
+                    // `.CMD` too, as the updater's path_hits looks (a case-sensitive folder).
+                    let stem = &hit[..hit.len() - 4];
+                    [format!("{stem}.cmd"), format!("{stem}.CMD")]
+                        .into_iter()
+                        .find(|shim| (files.is_file)(Path::new(shim)))
+                        .and_then(|shim| follow_cmd_shim(&shim, path, files))
                 }
                 _ => None,
             };
@@ -539,6 +539,13 @@ mod tests {
         let mut lone = files.clone();
         lone.remove(&join(NPM, "gemini.cmd"));
         assert_eq!(resolve_with(&lone, ps1_first), None);
+        // Only an upper-case `.CMD` beside it (a case-sensitive folder): that one is read.
+        let mut upper = lone.clone();
+        upper.insert(join(NPM, "gemini.CMD"), NODE_SHIM.to_owned());
+        assert_eq!(
+            resolve_with(&upper, ps1_first),
+            node_launch(r"C:\Program Files\nodejs\node.exe")
+        );
         let mut other = files;
         other.insert(
             join(NPM, "gemini.cmd"),
