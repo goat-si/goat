@@ -42,24 +42,28 @@ export function WelcomePopup({ client, identity, save, replay, onClose, onHome }
   const start = async () => {
     if (starting.current) return;
     starting.current = true; setSaving(true); setError(false);
-    startedAt.current ??= new Date().toISOString();
-    try {
-      const result = await writeWelcomeSettings(client, { onboardingStartedAt: startedAt.current });
-      if (dismissed.current) return;
-      if (result.ok) setStep("identity"); else setError(true);
-    } catch { if (!dismissed.current) setError(true); }
-    finally { starting.current = false; if (!dismissed.current) setSaving(false); }
+    if (startedAt.current === null) startedAt.current = new Date().toISOString();
+    const onboardingStartedAt = startedAt.current;
+    await (async () => {
+      try {
+        const result = await writeWelcomeSettings(client, { onboardingStartedAt });
+        if (dismissed.current) return;
+        if (result.ok) setStep("identity"); else setError(true);
+      } catch { if (!dismissed.current) setError(true); }
+    })().finally(() => { starting.current = false; if (!dismissed.current) setSaving(false); });
   };
   const finish = async () => {
     if (saving) return;
     setSaving(true); setError(false);
-    try {
-      const result = await writeWelcomeSettings(client, { onboardingCompletedAt: new Date().toISOString() });
-      if (dismissed.current) return;
-      if (!result.ok) { setError(true); return; }
-      setStep("done"); onHome(); onClose();
-      requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.focus());
-    } catch { setError(true); } finally { setSaving(false); }
+    await (async () => {
+      try {
+        const result = await writeWelcomeSettings(client, { onboardingCompletedAt: new Date().toISOString() });
+        if (dismissed.current) return;
+        if (!result.ok) { setError(true); return; }
+        setStep("done"); onHome(); onClose();
+        requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.focus());
+      } catch { setError(true); }
+    })().finally(() => setSaving(false));
   };
   return <WelcomeShell onClose={dismiss} machineName={identity?.machineName ?? null} stage={step === "greeting" ? 0 : step === "identity" ? 1 : step === "machines" ? 2 : step === "ready" ? 4 : 3}>
     {step === "loading" ? <p role="status">{t("welcome.flow.saving")}</p> : null}

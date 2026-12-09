@@ -1,6 +1,7 @@
 // Settings › Source Control: live Git service detection (`forge_providers`), host worktree
 // remote-origin toggle (`newWorktreesStartFromOrigin`), and read-only PR panel pointer.
 import { useEffect, useRef, useState } from "react";
+import { useLatestRef } from "../lib/useLatest.ts";
 import type { ForgeProviderStatus } from "../host/wire.ts";
 import type { PullRequestWatchPolicy } from "@goat2/contracts-rs";
 import { DEFAULT_WATCH_POLICY, PullRequestWatchPolicyCard } from "./PullRequestWatchPolicyCard.tsx";
@@ -50,7 +51,8 @@ export function SourceControlSettingsMain() {
   const [savingAccount, setSavingAccount] = useState(false);
   const [accountError, setAccountError] = useState<string | null>(null);
 
-  const watchCapabilityGenerationRef = useRef(0);
+  // The scope generation whose live frame said whether it supports the watch policy (0: none since the last reset).
+  const [watchCapabilityGeneration, setWatchCapabilityGeneration] = useState(0);
   const mountedRef = useRef(true);
   const forgeReqSeqRef = useRef(0);
 
@@ -67,7 +69,7 @@ export function SourceControlSettingsMain() {
     savePatch,
   } = useScopedHostSettingsFeed({
     onReset: () => {
-      watchCapabilityGenerationRef.current = 0;
+      setWatchCapabilityGeneration(0);
       setSavingWatch(false);
       setWatchError(null);
       setSavingOrigin(false);
@@ -76,12 +78,11 @@ export function SourceControlSettingsMain() {
       setAccountError(null);
     },
     onLiveFrame: () => {
-      watchCapabilityGenerationRef.current = scopeGenRef.current;
+      setWatchCapabilityGeneration(scopeGenRef.current);
       setOriginError(null);
     },
   });
-  const scopeGenRef = useRef(scopeGeneration);
-  scopeGenRef.current = scopeGeneration;
+  const scopeGenRef = useLatestRef(scopeGeneration);
   const originSaveSeqRef = useRef(0);
   // Another machine: its own git and forge CLIs and GitHub App sign-in run there when this home host forwards them
   // (host_status remoteSourceControl); an older home host would answer for itself, so the page only says where.
@@ -150,7 +151,7 @@ export function SourceControlSettingsMain() {
 
   const startFromOrigin = hostSettings?.newWorktreesStartFromOrigin ?? true;
   const hostLive = settingsStatus === "live" && hostSettings !== null;
-  const watchSupported = hostLive && watchCapabilityGenerationRef.current === scopeGeneration && hostSettings?.pullRequestWatchPolicySupported === true;
+  const watchSupported = hostLive && watchCapabilityGeneration === scopeGeneration && hostSettings?.pullRequestWatchPolicySupported === true;
 
   const saveWatchPolicy = (policy: PullRequestWatchPolicy) => {
     if (!watchSupported || savingWatch || isAllEnvironments) return;

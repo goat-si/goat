@@ -14,7 +14,7 @@ import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import { BackupModelsCard } from "./bot/BackupModelsCard.tsx";
 import { ArchivedBanner, LifecycleCard } from "./bot/LifecycleCard.tsx";
 import { ToolsCard } from "./bot/ToolsCard.tsx";
-import { hasUnsavedDrafts, orderBots, resolveBot, type BotDrafts } from "./bot/botSettingsModel.ts";
+import { hasUnsavedDrafts, orderBots, resolveBot, updateBotDraft, type BotDrafts } from "./bot/botSettingsModel.ts";
 import { IdentityCard, InstructionsCard } from "./bot/editCards.tsx";
 import { ComputersCard, MemoryCard, VisibilityCard } from "./bot/linkCards.tsx";
 import { BORDER, CardCommandsProvider, SUBTLE } from "./bot/ui.tsx";
@@ -133,11 +133,7 @@ function BotsChannelsInner({
   const updateDraft =
     <K extends keyof BotDrafts>(id: string, key: K) =>
     (update: (current: BotDrafts[K] | undefined) => BotDrafts[K] | undefined) =>
-      setDrafts((all) => {
-        const { [key]: current, ...rest } = all[id] ?? {};
-        const next = update(current as BotDrafts[K] | undefined);
-        return { ...all, [id]: next === undefined ? rest : { ...rest, [key]: next } };
-      });
+      setDrafts((all) => updateBotDraft(all, id, key, update));
 
   const unsavedIds = new Set(
     Object.keys(drafts).filter((id) => {

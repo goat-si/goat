@@ -79,12 +79,12 @@ export function ProviderOrderList({ rows, onMove, status }: {
 
 function SortableProviderRow({ row, hintId, onKey }: { row: ProviderOrderRow; hintId: string; onKey: (id: string, step: -1 | 1) => void }) {
   const tr = useWebT();
-  const sortable = useSortable({ id: row.id });
+  const { isDragging, listeners, setActivatorNodeRef, setNodeRef, transform, transition } = useSortable({ id: row.id });
   return (
-    <div ref={sortable.setNodeRef} data-provider-row-wrap="" data-dragging={sortable.isDragging ? "" : undefined}
-      style={{ flexShrink: 0, position: "relative", transform: CSS.Transform.toString(sortable.transform), transition: sortable.transition, zIndex: sortable.isDragging ? 1 : undefined }}>
+    <div ref={setNodeRef} data-provider-row-wrap="" data-dragging={isDragging ? "" : undefined}
+      style={{ flexShrink: 0, position: "relative", transform: CSS.Transform.toString(transform), transition, zIndex: isDragging ? 1 : undefined }}>
       {row.row}
-      <button type="button" ref={sortable.setActivatorNodeRef} {...sortable.listeners} data-provider-grip={row.id}
+      <button type="button" ref={setActivatorNodeRef} {...listeners} data-provider-grip={row.id}
         aria-label={tr("providers.order.reorder", { name: row.name })} aria-describedby={hintId} aria-keyshortcuts="ArrowUp ArrowDown"
         onKeyDown={(event) => {
           if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -92,7 +92,7 @@ function SortableProviderRow({ row, hintId, onKey }: { row: ProviderOrderRow; hi
           event.preventDefault();
           onKey(row.id, event.key === "ArrowUp" ? -1 : 1);
         }}
-        style={{ all: "unset", alignItems: "center", borderRadius: 6, cursor: sortable.isDragging ? "grabbing" : "grab", display: "flex", height: 28, justifyContent: "center", position: "absolute", right: 4, top: "50%", touchAction: "none", transform: "translateY(-50%)", width: 20 }}>
+        style={{ all: "unset", alignItems: "center", borderRadius: 6, cursor: isDragging ? "grabbing" : "grab", display: "flex", height: 28, justifyContent: "center", position: "absolute", right: 4, top: "50%", touchAction: "none", transform: "translateY(-50%)", width: 20 }}>
         <svg width="10" height="14" viewBox="0 0 10 14" aria-hidden="true" fill={FAINT}>
           <circle cx="3" cy="3" r="1.25" /><circle cx="7" cy="3" r="1.25" /><circle cx="3" cy="7" r="1.25" /><circle cx="7" cy="7" r="1.25" /><circle cx="3" cy="11" r="1.25" /><circle cx="7" cy="11" r="1.25" />
         </svg>

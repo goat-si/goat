@@ -428,18 +428,18 @@ export function AccountSettingsMain({
     const scopeAtStart = sessionScope;
     setBusyAction(kind);
     setScopedActionError(null);
-    try {
-      await task();
-    } catch (error) {
-      if (!mountedRef.current) return;
-      const message =
-        error instanceof Error && error.message.trim().length > 0
-          ? error.message
-          : webT("settings.account.actionErrorFallback");
-      setScopedActionError({ scope: scopeAtStart, message });
-    } finally {
-      if (mountedRef.current) setBusyAction(null);
-    }
+    await (async () => {
+      try {
+        await task();
+      } catch (error) {
+        if (!mountedRef.current) return;
+        const message =
+          error instanceof Error && error.message.trim().length > 0
+            ? error.message
+            : webT("settings.account.actionErrorFallback");
+        setScopedActionError({ scope: scopeAtStart, message });
+      }
+    })().finally(() => { if (mountedRef.current) setBusyAction(null); });
   };
 
   const handleStartSignIn = () => {

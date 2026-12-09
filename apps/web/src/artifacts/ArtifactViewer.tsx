@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ArtifactRecord } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
+import { useLatestRef } from "../lib/useLatest.ts";
 import { ArtifactFrame } from "./ArtifactFrame.tsx";
 import { getArtifact, readArtifactText, restoreArtifactVersion, type ArtifactDetail, type ArtifactRef } from "./api.ts";
 import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
@@ -78,20 +79,21 @@ function useVersionText(client: HostClient, artifact: ArtifactRef, version: numb
   const [state, setState] = useState<TextState | null>(null);
   const cache = useRef(new Map<string, string>());
   const key = artifact.artifactId + "@" + (artifact.machine?.nodeId ?? "") + "#" + String(version);
+  // key names the artifact, machine and version: a new artifact object for the same one reads nothing again.
+  const artifactRef = useLatestRef(artifact);
   // oxlint-disable-next-line goat/react-effect-budget -- Reads one version's text from the host (or another machine) when a tab needs it.
   useEffect(() => {
     if (!wanted || version === null) return;
     const hit = cache.current.get(key);
     if (hit !== undefined) { setState({ version, text: hit }); return; }
     let cancelled = false;
-    void readArtifactText(client, artifact, version).then((answer) => {
+    void readArtifactText(client, artifactRef.current, version).then((answer) => {
       if (cancelled) return;
       if (answer.ok) { cache.current.set(key, answer.value.text); setState({ version, text: answer.value.text }); }
       else setState({ version, error: answer.message, reason: answer.reason });
     });
     return () => { cancelled = true; };
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- key names the artifact, machine and version.
-  }, [client, key, wanted, attempt]);
+  }, [client, key, version, wanted, attempt, artifactRef]);
   return state && state.version === version ? state : null;
 }
 
@@ -110,18 +112,19 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const restoreKey = useRef<{ readonly at: string; readonly key: string } | null>(null);
   const machineKey = artifact.machine?.nodeId ?? "";
   const liveVersion = record?.latestVersion ?? null;
+  // The artifact is named by its id and machineKey: a new object for the same artifact reads nothing again.
+  const artifactRef = useLatestRef(artifact);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Reads the artifact's versions again whenever the live feed reports a new latest version.
   useEffect(() => {
     let cancelled = false;
-    void getArtifact(client, artifact).then((answer) => {
+    void getArtifact(client, artifactRef.current).then((answer) => {
       if (cancelled) return;
       if (answer.ok) { setDetail(answer.value); setLoadError(null); }
       else setLoadError({ message: answer.message, reason: answer.reason });
     });
     return () => { cancelled = true; };
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the artifact is named by its id and machineKey.
-  }, [client, artifact.artifactId, machineKey, liveVersion, attempt]);
+  }, [client, artifact.artifactId, machineKey, liveVersion, attempt, artifactRef]);
 
   const current = record ?? detail?.artifact ?? null;
   const latest = Math.max(current?.latestVersion ?? 0, detail?.artifact.latestVersion ?? 0);

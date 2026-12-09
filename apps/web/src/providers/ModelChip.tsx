@@ -248,11 +248,11 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const [effortOpen, setEffortOpen] = useState(false);
   const [effortHovered, setEffortHovered] = useState(false);
   const effortRef = useRef<HTMLButtonElement>(null);
-  const focusEffortSlider = useRef((input: HTMLInputElement | null) => {
+  const [focusEffortSlider] = useState(() => (input: HTMLInputElement | null) => {
     if (input) queueMicrotask(() => {
       if (input.isConnected && document.activeElement === effortRef.current) input.focus();
     });
-  }).current;
+  });
   const effortPopupRef = useRef<HTMLDivElement>(null);
   const restoreEffortFocus = useRef(false);
   const [deferredSelection, setDeferredSelection] = useState<Selection | null>(null);
@@ -910,14 +910,16 @@ function NeedsYouPanel({ entry, need, onDone }: { entry: ServerProviderEntry; ne
   const can = need === "sign-in" ? entry.setup?.canAuthenticate !== false : entry.setup?.canInstall === true;
   const go = async () => {
     setBusy(true); setFailure(null);
-    try {
-      if (need === "sign-in") await call("providerAuth.start", { instanceId: entry.instanceId });
-      else await call("providerInstall.start", { instanceId: entry.instanceId });
-      onDone();
-      openProviders({ instanceId: entry.instanceId });
-    } catch (e) {
-      setFailure(e instanceof Error ? e.message : String(e));
-    } finally { setBusy(false); }
+    await (async () => {
+      try {
+        if (need === "sign-in") await call("providerAuth.start", { instanceId: entry.instanceId });
+        else await call("providerInstall.start", { instanceId: entry.instanceId });
+        onDone();
+        openProviders({ instanceId: entry.instanceId });
+      } catch (e) {
+        setFailure(e instanceof Error ? e.message : String(e));
+      }
+    })().finally(() => setBusy(false));
   };
   return (
     <>

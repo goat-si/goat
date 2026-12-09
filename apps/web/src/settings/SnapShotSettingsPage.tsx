@@ -270,20 +270,12 @@ export function SnapShotSettingsMain() {
 
   const applySettingsPatch = async (patch: Parameters<typeof updateDesktopSnapShotSettings>[0]) => {
     setSavingSettings(true);
-    try {
-      return await updateDesktopSnapShotSettings(patch);
-    } finally {
-      setSavingSettings(false);
-    }
+    return await (async () => updateDesktopSnapShotSettings(patch))().finally(() => setSavingSettings(false));
   };
 
   const handleOpenPane = async (pane: "screen-recording" | "accessibility") => {
     setOpeningPane(pane);
-    try {
-      await openSnapShotPermissionSettings(pane);
-    } finally {
-      setOpeningPane(null);
-    }
+    await (async () => openSnapShotPermissionSettings(pane))().finally(() => setOpeningPane(null));
   };
 
   const handleApplyShortcut = async (candidate: string) => {

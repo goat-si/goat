@@ -340,15 +340,15 @@ export function CloudAuthGate({
     }
     setHandoffSubmitting(true);
     setHandoffError(null);
-    try {
-      await submitCloudLoginHandoff(trimmed);
-      setHandoffCode("");
-      setHandoffOpen(false);
-    } catch (err) {
-      setHandoffError(err instanceof Error ? err.message : tr("authGate.handoffErrorFallback"));
-    } finally {
-      setHandoffSubmitting(false);
-    }
+    await (async () => {
+      try {
+        await submitCloudLoginHandoff(trimmed);
+        setHandoffCode("");
+        setHandoffOpen(false);
+      } catch (err) {
+        setHandoffError(err instanceof Error ? err.message : tr("authGate.handoffErrorFallback"));
+      }
+    })().finally(() => setHandoffSubmitting(false));
   };
 
   const handleCopy = async (code: string) => {

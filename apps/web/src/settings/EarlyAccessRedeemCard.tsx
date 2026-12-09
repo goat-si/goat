@@ -159,49 +159,49 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
     setSubmitting(true);
     setErrorMessage(null);
     setSuccessMessage(null);
-    try {
-      const outcome = await onRedeemCode(normalized);
-      setCodeInput("");
-      if (outcome && typeof outcome === "object") {
-        setLocalOutcome({
-          status: outcome.status ?? "early_access",
-          relayAllowed: outcome.relayAllowed ?? true,
-          tier: outcome.tier !== undefined ? outcome.tier : (effective?.tier ?? null),
-          hostsUsed: outcome.hostsUsed !== undefined ? outcome.hostsUsed : (effective?.hostsUsed ?? null),
-          maxHosts: outcome.maxHosts !== undefined ? outcome.maxHosts : null,
-          phonesUsed: outcome.phonesUsed !== undefined ? outcome.phonesUsed : (effective?.phonesUsed ?? null),
-          maxPhones: outcome.maxPhones !== undefined ? outcome.maxPhones : null,
-          allowProxy: outcome.allowProxy !== undefined ? outcome.allowProxy : (effective?.allowProxy ?? false),
-          monthlyCapBytes: outcome.monthlyCapBytes !== undefined ? outcome.monthlyCapBytes : null,
-        });
-        setSuccessMessage(
-          outcome.message && outcome.message.trim().length > 0
-            ? outcome.message
-            : webT("settings.account.earlyAccessRedeemSuccess"),
-        );
-      } else {
-        setLocalOutcome({
-          status: "early_access",
-          relayAllowed: true,
-          tier: effective?.tier ?? "free",
-          hostsUsed: effective?.hostsUsed ?? null,
-          maxHosts: effective?.maxHosts ?? null,
-          phonesUsed: effective?.phonesUsed ?? null,
-          maxPhones: effective?.maxPhones ?? null,
-          allowProxy: effective?.allowProxy ?? false,
-          monthlyCapBytes: effective?.monthlyCapBytes ?? null,
-        });
-        setSuccessMessage(webT("settings.account.earlyAccessRedeemSuccess"));
+    await (async () => {
+      try {
+        const outcome = await onRedeemCode(normalized);
+        setCodeInput("");
+        if (outcome && typeof outcome === "object") {
+          setLocalOutcome({
+            status: outcome.status ?? "early_access",
+            relayAllowed: outcome.relayAllowed ?? true,
+            tier: outcome.tier !== undefined ? outcome.tier : (effective?.tier ?? null),
+            hostsUsed: outcome.hostsUsed !== undefined ? outcome.hostsUsed : (effective?.hostsUsed ?? null),
+            maxHosts: outcome.maxHosts !== undefined ? outcome.maxHosts : null,
+            phonesUsed: outcome.phonesUsed !== undefined ? outcome.phonesUsed : (effective?.phonesUsed ?? null),
+            maxPhones: outcome.maxPhones !== undefined ? outcome.maxPhones : null,
+            allowProxy: outcome.allowProxy !== undefined ? outcome.allowProxy : (effective?.allowProxy ?? false),
+            monthlyCapBytes: outcome.monthlyCapBytes !== undefined ? outcome.monthlyCapBytes : null,
+          });
+          setSuccessMessage(
+            outcome.message && outcome.message.trim().length > 0
+              ? outcome.message
+              : webT("settings.account.earlyAccessRedeemSuccess"),
+          );
+        } else {
+          setLocalOutcome({
+            status: "early_access",
+            relayAllowed: true,
+            tier: effective?.tier ?? "free",
+            hostsUsed: effective?.hostsUsed ?? null,
+            maxHosts: effective?.maxHosts ?? null,
+            phonesUsed: effective?.phonesUsed ?? null,
+            maxPhones: effective?.maxPhones ?? null,
+            allowProxy: effective?.allowProxy ?? false,
+            monthlyCapBytes: effective?.monthlyCapBytes ?? null,
+          });
+          setSuccessMessage(webT("settings.account.earlyAccessRedeemSuccess"));
+        }
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message.trim().length > 0
+            ? error.message
+            : webT("settings.account.earlyAccessRedeemErrorFallback");
+        setErrorMessage(message);
       }
-    } catch (error) {
-      const message =
-        error instanceof Error && error.message.trim().length > 0
-          ? error.message
-          : webT("settings.account.earlyAccessRedeemErrorFallback");
-      setErrorMessage(message);
-    } finally {
-      setSubmitting(false);
-    }
+    })().finally(() => setSubmitting(false));
   };
 
   return (

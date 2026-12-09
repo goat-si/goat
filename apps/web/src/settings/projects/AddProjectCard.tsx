@@ -206,6 +206,11 @@ export function AddProjectCard({
       setError(null);
       setBusy(true);
       if (!directCloneHandler) {
+        const failClone = (message: string) => {
+          setError(message);
+          projectSettingsToast("error", webT("settings.projects.add.errCloneToastTitle"), message);
+          setBusy(false);
+        };
         try {
           const result = await client.cloneProject({
             remoteUrl: parsedClone.target.cloneUrl,
@@ -224,38 +229,38 @@ export function AddProjectCard({
             return;
           }
           const started = result.value?.projectCloneStarted;
-          if (!started) throw new Error(webT("settings.projects.add.cloneNoId"));
+          if (!started) {
+            failClone(webT("settings.projects.add.cloneNoId"));
+            return;
+          }
           setCloneUnavailable(false);
           setInitialClone(started.snapshot);
           setActiveCloneId(started.cloneId);
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : webT("settings.projects.add.errCloneFailed");
-          setError(message);
-          projectSettingsToast("error", webT("settings.projects.add.errCloneToastTitle"), message);
-          setBusy(false);
+          failClone(err instanceof Error ? err.message : webT("settings.projects.add.errCloneFailed"));
         }
         return;
       }
-      try {
-        const cloned = await directCloneHandler({
-          ...cloneDraft,
-          destination: parsedClone.target.destinationPath,
-          cloneUrl: parsedClone.target.cloneUrl,
-        });
-        if (!cloned.ok) {
-          const message = cloned.error || webT("settings.projects.add.errCloneFailed");
+      await (async () => {
+        try {
+          const cloned = await directCloneHandler({
+            ...cloneDraft,
+            destination: parsedClone.target.destinationPath,
+            cloneUrl: parsedClone.target.cloneUrl,
+          });
+          if (!cloned.ok) {
+            const message = cloned.error || webT("settings.projects.add.errCloneFailed");
+            setError(message);
+            projectSettingsToast("error", webT("settings.projects.add.errCloneToastTitle"), message);
+            return;
+          }
+          await registerFolderProject(cloned.cwd, false);
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : webT("settings.projects.add.errCloneFailed");
           setError(message);
           projectSettingsToast("error", webT("settings.projects.add.errCloneToastTitle"), message);
-          return;
         }
-        await registerFolderProject(cloned.cwd, false);
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : webT("settings.projects.add.errCloneFailed");
-        setError(message);
-        projectSettingsToast("error", webT("settings.projects.add.errCloneToastTitle"), message);
-      } finally {
-        setBusy(false);
-      }
+      })().finally(() => setBusy(false));
       return;
     }
 
@@ -271,42 +276,44 @@ export function AddProjectCard({
     }
     setError(null);
     setBusy(true);
-    try {
-      const result = await client.command(built.command);
-      if (!result.ok) {
-        const message = result.error?.message ?? webT("settings.projects.add.errAddFailed");
+    await (async () => {
+      try {
+        const result = await client.command(built.command);
+        if (!result.ok) {
+          const message = result.error?.message ?? webT("settings.projects.add.errAddFailed");
+          setError(message);
+          projectSettingsToast("error", webT("settings.projects.add.errAddToastTitle"), message);
+          return;
+        }
+        const created = result.value?.projectCreated ?? result.value?.projectOpened?.project;
+        const commitError = result.value?.projectCreated?.commitError;
+        if (commitError) {
+          projectSettingsToast("warning", webT("settings.projects.add.warnNoCommitTitle"), commitError);
+        }
+        if (created) {
+          onCreated(created.id);
+        } else {
+          onCancel();
+        }
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : webT("settings.projects.add.errAddFailed");
         setError(message);
         projectSettingsToast("error", webT("settings.projects.add.errAddToastTitle"), message);
-        return;
       }
-      const created = result.value?.projectCreated ?? result.value?.projectOpened?.project;
-      const commitError = result.value?.projectCreated?.commitError;
-      if (commitError) {
-        projectSettingsToast("warning", webT("settings.projects.add.warnNoCommitTitle"), commitError);
-      }
-      if (created) {
-        onCreated(created.id);
-      } else {
-        onCancel();
-      }
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : webT("settings.projects.add.errAddFailed");
-      setError(message);
-      projectSettingsToast("error", webT("settings.projects.add.errAddToastTitle"), message);
-    } finally {
-      setBusy(false);
-    }
+    })().finally(() => setBusy(false));
   };
 
   const cancelClone = async () => {
     if (!activeCloneId) return;
-    try {
-      const result = await client.cancelProjectClone(activeCloneId);
-      if (!result.ok) throw new Error(result.error?.message ?? webT("settings.projects.add.cancelCloneError"));
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : webT("settings.projects.add.cancelCloneError");
+    const failCancel = (message: string) => {
       setError(message);
       projectSettingsToast("error", webT("settings.projects.add.cancelCloneToastTitle"), message);
+    };
+    try {
+      const result = await client.cancelProjectClone(activeCloneId);
+      if (!result.ok) failCancel(result.error?.message ?? webT("settings.projects.add.cancelCloneError"));
+    } catch (err: unknown) {
+      failCancel(err instanceof Error ? err.message : webT("settings.projects.add.cancelCloneError"));
     }
   };
 

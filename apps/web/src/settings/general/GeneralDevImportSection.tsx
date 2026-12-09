@@ -24,18 +24,18 @@ export function GeneralDevImportSection() {
     if (importing) return;
     setImporting(true);
     setError(null);
-    try {
-      const outcome = await runImportFromDev(client);
-      if (outcome.ok) {
-        setReport(outcome.report);
-      } else {
-        setError(outcome.message);
+    await (async () => {
+      try {
+        const outcome = await runImportFromDev(client);
+        if (outcome.ok) {
+          setReport(outcome.report);
+        } else {
+          setError(outcome.message);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : webT("settings.general.devImportError"));
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : webT("settings.general.devImportError"));
-    } finally {
-      setImporting(false);
-    }
+    })().finally(() => setImporting(false));
   };
 
   const summaryItems = report ? formatDevImportSummary(report, webT) : null;

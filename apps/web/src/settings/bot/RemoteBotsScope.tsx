@@ -1,8 +1,9 @@
 // Settings > Bots & Channels for another machine of the fleet: the machine the page applies to when this home host can
 // open that machine's bots there (host_status remoteBots), and that machine's bots, read with list_bots every few seconds
 // and again after each change made here. Inside the scope every useClient() command of the page goes to that machine.
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BotProfile, MachineRef } from "@goat2/contracts-rs";
+import type { HostClient } from "../../host/client.ts";
 import { ScopedClientProvider, useHostContext } from "../../host/HostProvider.tsx";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { remoteBotsClient } from "../../host/remoteBotsClient.ts";
@@ -35,15 +36,18 @@ export function useBotsScopeMachine(scopeCtx: SettingsMachineScopeContextValue |
   return { machine: scopeCtx.scope.remoteMachine, openable: capable && scopeCtx.scope.online };
 }
 
-export function RemoteBotsScope({ machine, children }: { readonly machine: MachineRef; readonly children: ReactNode }) {
-  const hostCtx = useHostContext();
-  const [state, setState] = useState<Omit<RemoteBots, "machine">>({ bots: {}, loaded: false, error: null });
-  const seq = useRef(0);
+/** Reads that machine's bots into state; a later read wins and cancel() drops every read still in flight. */
+function createRemoteBotsReader(
+  hostClient: HostClient,
+  machine: MachineRef,
+  setState: Dispatch<SetStateAction<Omit<RemoteBots, "machine">>>,
+): { readonly read: () => void; readonly cancel: () => void } {
+  let seq = 0;
   const read = () => {
-    const n = ++seq.current;
-    void hostCtx.client.command({ type: "list_bots", machine }).then(
+    const n = ++seq;
+    void hostClient.command({ type: "list_bots", machine }).then(
       (result) => {
-        if (n !== seq.current) return;
+        if (n !== seq) return;
         if (result.ok) {
           const bots = result.value?.bots ?? [];
           setState({ bots: Object.fromEntries(bots.map((bot) => [bot.botId, bot])), loaded: true, error: null });
@@ -52,22 +56,29 @@ export function RemoteBotsScope({ machine, children }: { readonly machine: Machi
         }
       },
       (reason: unknown) => {
-        if (n === seq.current) setState((prev) => ({ ...prev, loaded: true, error: reason instanceof Error ? reason.message : null }));
+        if (n === seq) setState((prev) => ({ ...prev, loaded: true, error: reason instanceof Error ? reason.message : null }));
       },
     );
   };
-  const [client] = useState(() => remoteBotsClient(hostCtx.client, machine, read));
+  return { read, cancel: () => { seq += 1; } };
+}
+
+export function RemoteBotsScope({ machine, children }: { readonly machine: MachineRef; readonly children: ReactNode }) {
+  const hostCtx = useHostContext();
+  const [state, setState] = useState<Omit<RemoteBots, "machine">>({ bots: {}, loaded: false, error: null });
+  const [reader] = useState(() => createRemoteBotsReader(hostCtx.client, machine, setState));
+  const [client] = useState(() => remoteBotsClient(hostCtx.client, machine, reader.read));
   // That machine's bots run on its own providers: every model picker on the page lists them.
   const providers = useMachineProviders(machine);
   // oxlint-disable-next-line goat/react-effect-budget -- reads that machine's bots while its page is open; a later read wins
   useEffect(() => {
-    read();
-    const timer = setInterval(read, REMOTE_BOTS_INTERVAL_MS);
+    reader.read();
+    const timer = setInterval(reader.read, REMOTE_BOTS_INTERVAL_MS);
     return () => {
       clearInterval(timer);
-      seq.current += 1;
+      reader.cancel();
     };
-  }, []);
+  }, [reader]);
   return (
     <ScopedClientProvider client={client}>
       <ScopedProviderEntries entries={providers.entries}>

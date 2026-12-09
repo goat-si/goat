@@ -85,34 +85,34 @@ export function DevImportOfferBanner() {
     if (isBusy) return;
     setBusy("import");
     setError(null);
-    try {
-      const outcome = await runImportFromDev(client);
-      if (outcome.ok) {
-        setCompletedReport(outcome.report);
-      } else {
-        setError(outcome.message);
+    await (async () => {
+      try {
+        const outcome = await runImportFromDev(client);
+        if (outcome.ok) {
+          setCompletedReport(outcome.report);
+        } else {
+          setError(outcome.message);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not import settings from GOAT 2 (Dev).");
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not import settings from GOAT 2 (Dev).");
-    } finally {
-      setBusy(null);
-    }
+    })().finally(() => setBusy(null));
   };
 
   const handleDismiss = async () => {
     if (isBusy) return;
     setBusy("dismiss");
     setError(null);
-    try {
-      const outcome = await dismissDevImportOffer(client);
-      if (!outcome.ok) {
-        setError(outcome.message);
+    await (async () => {
+      try {
+        const outcome = await dismissDevImportOffer(client);
+        if (!outcome.ok) {
+          setError(outcome.message);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not dismiss the import offer.");
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not dismiss the import offer.");
-    } finally {
-      setBusy(null);
-    }
+    })().finally(() => setBusy(null));
   };
 
   const handleDone = () => {

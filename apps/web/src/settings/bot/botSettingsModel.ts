@@ -166,6 +166,18 @@ export function settleIdentityEdits(current: IdentityEdits | undefined, submitte
 export const liveInstructions = (profile: BotProfile, edit: FieldEdit<string> | undefined) =>
   liveEdit(edit, profile.instructions ?? "", (a, b) => a === b);
 
+/** One bot's draft field updated (`undefined` drops the field); the other bots' drafts stay as they are. */
+export function updateBotDraft<K extends keyof BotDrafts>(
+  all: Readonly<Record<string, BotDrafts>>,
+  id: string,
+  key: K,
+  update: (current: BotDrafts[K] | undefined) => BotDrafts[K] | undefined,
+): Readonly<Record<string, BotDrafts>> {
+  const { [key]: current, ...rest } = all[id] ?? {};
+  const next = update(current as BotDrafts[K] | undefined);
+  return { ...all, [id]: next === undefined ? rest : { ...rest, [key]: next } };
+}
+
 export function hasUnsavedDrafts(profile: BotProfile, drafts: BotDrafts | undefined): boolean {
   if (!drafts) return false;
   if (Object.keys(identityChanges(profile, drafts.identity)).length > 0) return true;
