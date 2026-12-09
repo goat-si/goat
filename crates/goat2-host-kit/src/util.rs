@@ -129,6 +129,12 @@ pub fn command_tail_slack() -> u64 {
     goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64 / 4
 }
 
+/// A tokio interval whose first tick comes one `period` from now (`tokio::time::interval` ticks
+/// at once): a maintenance loop started with the host does no work at start-up (P4-B).
+pub fn interval_after(period: std::time::Duration) -> tokio::time::Interval {
+    tokio::time::interval_at(tokio::time::Instant::now() + period, period)
+}
+
 #[cfg(test)]
 mod tail_tests {
     use super::keep_utf16_tail;
