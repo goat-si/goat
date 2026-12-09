@@ -18,7 +18,8 @@ console release, busy-page probe, DevTools hand-off) and the guest context menu.
    not exist yet, so every such ask is denied and nothing is remembered: a page gets "denied" for location and the
    clipboard, and `mailto:` / app links do nothing. The fixed allow-list (`clipboard-sanitized-write`, `fullscreen`,
    `pointerLock`, `loopback-network`) is v1's. Removed when the dock ask path lands: `BrowserPermissions.ts` takes the
-   ask as a port (`promptPermission`), and main.ts passes `denyUntilDockAsks` today.
+   ask as a port (`promptPermission`), and main.ts passes the dock bridge's `permissionDock.promptPermission`
+   (`createBrowserPermissionDockBridge`), which denies without remembering while no dock listener is attached.
 2. **One browser session.** v1 derived a partition per environment and browser profile (incognito included). GOAT 2
    has one persistent partition, `persist:goat2-browser`; `getPreviewConfig(environmentId, profileId?)` checks its
    arguments and returns that partition. `will-attach-webview` refuses every other partition.
