@@ -7,6 +7,7 @@ import type { HostClient } from "../host/client.ts";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
 import { tailscaleOffKey } from "../identity/tailscaleReach.ts";
 import { AddMachineDialog, type AddMachineFleet, type AddMachinePort } from "./AddMachineDialog.tsx";
+import { machineOnline } from "./machineState.ts";
 
 type CapabilityStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => boolean };
 type Capability = "sshConnect" | "tailnetPeers";
@@ -54,7 +55,7 @@ export function hostAddMachinePort(client: HostClient, tailnetPeers = false): Ad
  * left out (a peer sharing its name would otherwise open it). */
 export function addMachineFleet(machines: ReadonlyArray<FleetMachine>, open: (nodeId: string) => void): AddMachineFleet {
   return {
-    machines: machines.slice(1).map((m) => ({ nodeId: m.status.machine.nodeId, name: m.status.machine.name, online: m.status.state === "online" })),
+    machines: machines.slice(1).map((m) => ({ nodeId: m.status.machine.nodeId, name: m.status.machine.name, online: machineOnline(m.status) })),
     open,
   };
 }

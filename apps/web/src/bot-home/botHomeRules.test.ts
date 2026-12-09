@@ -98,6 +98,9 @@ describe("Connect Hub status", () => {
     expect(computersHubState({ snapshot, unavailable: null, live: true }, true)).toEqual({ kind: "ready", online: 2, total: 3 });
     expect(computersHubState({ snapshot, unavailable: null, live: false }, true)).toEqual({ kind: "offline" });
     expect(computersHubState({ snapshot: null, unavailable: null, live: false }, false)).toEqual({ kind: "checking" });
+    // #4778: a machine switched Off here still arrives as online while Pen sees it; it is not counted online.
+    const off = { status: { machine: { nodeId: "off", name: "m" }, state: "online", enabled: false } } as unknown as FleetMachine;
+    expect(computersHubState({ snapshot: { machines: [machine("online"), off] }, unavailable: null, live: true }, true)).toEqual({ kind: "ready", online: 1, total: 2 });
     expect(computersHubState({ snapshot: null, unavailable: null, live: true }, true)).toEqual({ kind: "checking" });
     expect(computersHubState({ snapshot, unavailable: "no device id", live: true }, true)).toEqual({ kind: "unavailable" });
   });

@@ -627,6 +627,19 @@ describe("Settings › Machines", () => {
     expect(container.querySelector('[data-peer-connect="remote-off"]')).toBeNull();
   });
 
+  it("reads a machine switched Off here as switched off, never online, though the host still reports it online (#4778)", () => {
+    const off = makeMachine("remote-off", "Laptop", { state: "online", enabled: false, link: { phase: "idle" } });
+    const machines = [makeMachine("local-0", "Studio Box"), off, makeMachine("remote-on", "Mini", { state: "online", enabled: true, link: { phase: "connected" } })];
+    const { container } = mountMachines({ machines }, { initialMachineId: "remote-off" });
+    const rows = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].map((b) => b.textContent ?? "");
+    expect(rows.find((row) => row.includes("Laptop"))).toBe("LaptopSwitched off");
+    expect(rows.find((row) => row.includes("Mini"))).not.toContain("Switched off");
+    const status = container.querySelector('[role="status"]')?.textContent ?? "";
+    expect(status).toContain("Switched off");
+    expect(status).not.toContain("Online");
+    expect(container.querySelector('[data-peer-connect="remote-off"]')).toBeNull();
+  });
+
   it("wires SourceControlSettingsMain to live forge_providers and newWorktreesStartFromOrigin without fake local prefs", async () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryOutbox(), cache: null, demo: null });

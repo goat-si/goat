@@ -10,8 +10,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { FleetMachine, FleetSnapshot, MachineRef, MachineState } from "@goat2/contracts-rs";
+import type { FleetMachine, FleetSnapshot, MachineRef } from "@goat2/contracts-rs";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
+import { fleetMachineState, type FleetMachineState } from "../fleet/machineState.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { t, useWebLocale, useWebT, type WebLocale } from "../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
@@ -56,7 +57,7 @@ export interface SettingsScopeMachine {
   readonly ref: MachineRef;
   readonly isLocal: boolean;
   readonly online: boolean;
-  readonly state: MachineState;
+  readonly state: FleetMachineState;
 }
 
 export type ResolvedSettingsMachineScope =
@@ -113,7 +114,8 @@ function defaultLocalScope(locale?: WebLocale): ResolvedSettingsMachineScope {
 function toScopeMachine(machine: FleetMachine, localNodeId: string | null): SettingsScopeMachine {
   const ref: MachineRef = machine.status.machine;
   const isLocal = localNodeId !== null && ref.nodeId === localNodeId;
-  const state = machine.status.state;
+  // A machine switched Off here has no link, so its settings cannot be read (#4778).
+  const state = fleetMachineState(machine.status);
   const label = ref.name.trim() || ref.nodeId;
   return {
     nodeId: ref.nodeId,
