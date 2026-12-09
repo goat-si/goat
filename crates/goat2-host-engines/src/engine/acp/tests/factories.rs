@@ -1,0 +1,636 @@
+//! Built-in driver factories (Grok, Antigravity), local ACP commands, session pages, MiniMax
+//! usage and the Grok dual-slot toggle.
+
+use super::*;
+
+#[tokio::test]
+async fn grok_factory_enables_in_app_api_key_auth() {
+    let dir = tempfile::tempdir().unwrap();
+    let factory = grok_factory(dir.path(), Some(Path::new("/goat2-no/grok")));
+    assert!(factory.setup().can_authenticate);
+    let target = ProviderTarget {
+        instance_id: "grok".into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let methods = factory.auth_methods(&target).await.unwrap();
+    assert_eq!(methods.len(), 3);
+    assert_eq!(methods[0].id, "api-key");
+    assert_eq!(methods[1].id, "grok-unified-oauth");
+    assert_eq!(methods[2].id, "grok-legacy-sub-oauth");
+
+    // Per-instance stored key isolation: saving a key for "grok" must not leak into "grok-2".
+    let auth = factory.flavor().grok_auth().expect("grok auth");
+    auth.save_key("grok", "xai-key-default").unwrap();
+    auth.save_key("grok-2", "xai-key-second").unwrap();
+    let make_spec = |id: &str| SessionSpec {
+        host_generation: 0,
+        process_generation: 0,
+        ..SessionSpec::new(
+            "t".into(),
+            goat2_contracts::EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: id.into(),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: id.into(),
+                    model: "default".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                cwd: dir.path().display().to_string(),
+            },
+            goat2_engine_api::McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+        )
+    };
+    let target_2 = ProviderTarget {
+        instance_id: "grok-2".into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let target_3 = ProviderTarget {
+        instance_id: "grok-3".into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let cmd_default = factory
+        .for_target(Some(&target))
+        .unwrap()
+        .flavor()
+        .launch(&make_spec("grok"))
+        .unwrap();
+    let cmd_second = factory
+        .for_target(Some(&target_2))
+        .unwrap()
+        .flavor()
+        .launch(&make_spec("grok-2"))
+        .unwrap();
+    let cmd_third = factory
+        .for_target(Some(&target_3))
+        .unwrap()
+        .flavor()
+        .launch(&make_spec("grok-3"))
+        .unwrap();
+    fn key_in(cmd: &LaunchCommand) -> Option<&str> {
+        cmd.env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "XAI_API_KEY")
+            .map(|(_, v)| v.as_str())
+    }
+    assert_eq!(key_in(&cmd_default), Some("xai-key-default"));
+    assert_eq!(key_in(&cmd_second), Some("xai-key-second"));
+    assert_eq!(key_in(&cmd_third), None);
+}
+
+#[tokio::test]
+async fn antigravity_factory_wires_all_four_auth_modes_and_dynamic_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = AntigravityAuthConfig {
+        auth_method: AntigravityAuthMethod::OauthBusiness,
+        api_key: String::new(),
+        gcp_project: "corp-proj".into(),
+        gcp_location: "us-central1".into(),
+    };
+    let _explicit =
+        antigravity_factory_with_auth(dir.path(), Some(Path::new("/goat2-no/agy")), auth);
+    let profile = antigravity_profile(dir.path());
+    let settings = std::fs::read_to_string(profile.join("antigravity-acp/settings.json")).unwrap();
+    assert!(settings.contains("oauth-business"), "{settings}");
+    assert!(settings.contains("corp-proj"), "{settings}");
+    assert!(settings.contains("us-central1"), "{settings}");
+
+    // Dynamic config updates reach an already-built antigravity_factory via for_target.
+    let dir2 = tempfile::tempdir().unwrap();
+    let factory = antigravity_factory(dir2.path(), Some(Path::new("/goat2-no/agy")));
+    let config = BTreeMap::from([
+        ("authMethod".to_owned(), "gemini-api-key".to_owned()),
+        ("apiKey".to_owned(), "AIza-dynamic-key".to_owned()),
+    ]);
+    update_antigravity_auth(dir2.path(), ANTIGRAVITY, &config);
+    let target = ProviderTarget {
+        instance_id: ANTIGRAVITY.into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let methods = factory.auth_methods(&target).await.unwrap();
+    assert_eq!(methods[0].id, "gemini-api-key");
+    let dynamic_settings = std::fs::read_to_string(
+        antigravity_profile(dir2.path()).join("antigravity-acp/settings.json"),
+    )
+    .unwrap();
+    assert!(
+        dynamic_settings.contains("gemini-api-key"),
+        "{dynamic_settings}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_presets_and_custom_local_acp_commands_wire_end_to_end() {
+    // 1. Built-in presets map cleanly via registry_agent_settings and *_from_config.
+    let omp = registry_agent_settings("omp");
+    assert_eq!(omp.source, Source::Local);
+    assert_eq!(omp.command_path, "omp");
+    assert_eq!(omp.command_args, ["acp", "--approval-mode", "always-ask"]);
+
+    let minimax = registry_agent_settings_from_config(
+        Some("minimax-code"),
+        &BTreeMap::from([("readMiniMaxCodeQuota".to_owned(), "true".to_owned())]),
+    );
+    assert_eq!(minimax.source, Source::Local);
+    assert_eq!(minimax.command_path, "mcode");
+    assert_eq!(minimax.command_args, ["acp"]);
+    assert!(minimax.is_minimax_code());
+    assert!(minimax.read_mini_max_code_quota);
+
+    // 2. Custom local ACP command (no acpAgentId) resolves and probes end-to-end without network.
+    let dir = tempfile::tempdir().unwrap();
+    let agent = dir.path().join("custom-local-acp");
+    write_test_script(
+        &agent,
+        r#"#!/usr/bin/env python3
+import json, sys
+
+if sys.argv[1:] != ["acp", "--mode", "fast"]:
+    sys.exit(2)
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    req_id = msg.get("id")
+    method = msg.get("method")
+    if req_id is None:
+        continue
+    if method == "initialize":
+        result = {
+            "protocolVersion": 1,
+            "agentCapabilities": {},
+            "agentInfo": {"name": "custom", "version": "0.1.0"},
+            "authMethods": [],
+        }
+    elif method == "session/new":
+        result = {"sessionId": "local-s1"}
+    elif method == "session/delete":
+        result = {}
+    else:
+        continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": result}) + "\n")
+    sys.stdout.flush()
+"#,
+    );
+
+    let (source, _index) = counting_source(dir.path(), serde_json::json!([]));
+    let config = BTreeMap::from([
+        ("source".to_owned(), "local".to_owned()),
+        (
+            "commandPath".to_owned(),
+            agent.to_string_lossy().into_owned(),
+        ),
+        ("commandArgs".to_owned(), "acp --mode fast".to_owned()),
+        ("authMethodId".to_owned(), "local-auth".to_owned()),
+        ("distribution".to_owned(), "binary".to_owned()),
+    ]);
+    let parsed = registry_agent_settings_from_config(None, &config);
+    assert_eq!(parsed.source, Source::Local);
+    assert_eq!(parsed.command_args, ["acp", "--mode", "fast"]);
+    assert_eq!(parsed.auth_method_id, "local-auth");
+    assert_eq!(parsed.distribution, DistributionPreference::Binary);
+
+    let engine = source
+        .factory_for_instance("my-local", None, &config)
+        .expect("local engine");
+    let target = ProviderTarget {
+        instance_id: "my-local".into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let probed = engine.probe_instance(&target).await.unwrap();
+    assert!(probed.installed, "{probed:?}");
+    assert_eq!(probed.status, ServerProviderState::Ready, "{probed:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn listed_session_pages_stay_with_their_instance_and_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let python = std::process::Command::new("sh")
+        .args(["-c", "command -v python3"])
+        .output()
+        .unwrap();
+    let python = String::from_utf8(python.stdout).unwrap();
+    let agent = dir.path().join("listing-acp");
+    // Lists 300 sessions named after its --name; any cursor it did not hand out is an error.
+    write_test_script(
+        &agent,
+        &format!(
+            r#"#!{python}
+import json, sys
+name = sys.argv[sys.argv.index("--name") + 1]
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    req_id = msg.get("id")
+    method = msg.get("method")
+    if req_id is None:
+        continue
+    reply = {{"jsonrpc": "2.0", "id": req_id}}
+    if method == "initialize":
+        reply["result"] = {{"protocolVersion": 1, "agentCapabilities": {{"sessionCapabilities": {{"list": {{}}}}}}, "authMethods": []}}
+    elif method == "session/list":
+        if (msg.get("params") or {{}}).get("cursor") is None:
+            reply["result"] = {{"sessions": [{{"sessionId": "%s-%d" % (name, i), "cwd": msg["params"]["cwd"]}} for i in range(300)]}}
+        else:
+            reply["error"] = {{"code": -32602, "message": "unknown cursor"}}
+    else:
+        reply["result"] = {{}}
+    sys.stdout.write(json.dumps(reply) + "\n")
+    sys.stdout.flush()
+"#,
+            python = python.trim()
+        ),
+    );
+    let config = |name: &str| {
+        BTreeMap::from([
+            ("source".to_owned(), "local".to_owned()),
+            (
+                "commandPath".to_owned(),
+                agent.to_string_lossy().into_owned(),
+            ),
+            ("commandArgs".to_owned(), format!("acp --name {name}")),
+        ])
+    };
+    let target = |id: &str| ProviderTarget {
+        instance_id: id.into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let (source, _index) = counting_source(dir.path(), serde_json::json!([]));
+    let engine = source
+        .factory_for_instance("inst-a", None, &config("a"))
+        .expect("local engine");
+    source.factory_for_instance("inst-b", None, &config("b"));
+    let cwd = dir.path();
+
+    let page = engine
+        .list_sessions(&target("inst-a"), cwd, None)
+        .await
+        .unwrap();
+    assert_eq!(page.sessions.len(), 256);
+    assert_eq!(page.sessions[0].session_id, "a-0");
+    let token = page.next_cursor.unwrap();
+    let rest = engine
+        .list_sessions(&target("inst-a"), cwd, Some(&token))
+        .await
+        .unwrap();
+    assert_eq!(rest.sessions[0].session_id, "a-256");
+
+    // The same engine serving another instance never reads instance A's pages, even once B
+    // holds pages of its own: the token reaches B's agent as a cursor it does not know.
+    let first_b = engine
+        .list_sessions(&target("inst-b"), cwd, None)
+        .await
+        .unwrap();
+    assert_eq!(first_b.sessions[0].session_id, "b-0");
+    assert_ne!(first_b.next_cursor.as_deref(), Some(token.as_str()));
+    let other = engine
+        .list_sessions(&target("inst-b"), cwd, Some(&token))
+        .await;
+    assert!(
+        matches!(&other, Err(ListSessionsError::Agent(detail)) if detail.contains("unknown cursor")),
+        "{other:?}"
+    );
+
+    // Instance A under other settings starts over: its old token is not served, even once
+    // the new store holds pages.
+    source.factory_for_instance("inst-a", None, &config("a2"));
+    let restarted = engine
+        .list_sessions(&target("inst-a"), cwd, None)
+        .await
+        .unwrap();
+    assert_eq!(restarted.sessions[0].session_id, "a2-0");
+    let changed = engine
+        .list_sessions(&target("inst-a"), cwd, Some(&token))
+        .await;
+    assert!(
+        matches!(&changed, Err(ListSessionsError::Agent(detail)) if detail.contains("unknown cursor")),
+        "{changed:?}"
+    );
+
+    // A deleted instance's pages are forgotten.
+    let page = engine
+        .list_sessions(&target("inst-b"), cwd, None)
+        .await
+        .unwrap();
+    engine.clear_deleted_instance("inst-b");
+    let gone = engine
+        .list_sessions(&target("inst-b"), cwd, page.next_cursor.as_deref())
+        .await;
+    assert!(matches!(gone, Err(ListSessionsError::Agent(_))), "{gone:?}");
+}
+
+#[test]
+fn checked_row_forwards_minimax_usage_to_sink_and_clears_on_sign_out() {
+    use goat2_engine_acp::probe::minimax::UsageWindow;
+
+    #[derive(Default)]
+    struct RecordingSink {
+        epoch: u64,
+        recorded: Mutex<Vec<(u64, goat2_contracts::ProviderUsageSnapshot)>>,
+        cleared: Mutex<Vec<(String, u64)>>,
+    }
+    impl RegistryUsageSink for RecordingSink {
+        fn usage_epoch(&self, _instance_id: &str) -> u64 {
+            self.epoch
+        }
+        fn record(&self, epoch: u64, usage: goat2_contracts::ProviderUsageSnapshot) {
+            self.recorded.lock().unwrap().push((epoch, usage));
+        }
+        fn clear(&self, instance_id: &str, epoch: u64) {
+            self.cleared
+                .lock()
+                .unwrap()
+                .push((instance_id.to_owned(), epoch));
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (source, _index) = counting_source(dir.path(), serde_json::json!([]));
+    let sink = Arc::new(RecordingSink {
+        epoch: 7,
+        ..Default::default()
+    });
+    source.set_usage_sink(sink.clone());
+
+    let engine = source.factory("minimax-code");
+    let settings = RegistrySettings {
+        source: Source::Local,
+        command_path: "mcode".into(),
+        command_args: vec!["acp".into()],
+        read_mini_max_code_quota: true,
+        ..RegistrySettings::default()
+    };
+    let target = ProviderTarget {
+        instance_id: "acpRegistry_minimax_code".into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let base_provider = ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
+        installed: true,
+        version: Some("1.0.0".into()),
+        installed_version: None,
+        cli: None,
+        binary_path: Some("/usr/local/bin/mcode".into()),
+        status: ServerProviderState::Ready,
+        auth: goat2_contracts::ServerProviderAuth {
+            status: ServerProviderAuthStatus::Authenticated,
+            auth_type: None,
+            label: None,
+            email: None,
+            action: None,
+            can_logout: Some(false),
+            subscription_sharing: None,
+            profile_id: None,
+            workspace_id: None,
+            endpoint: None,
+        },
+        models: Vec::new(),
+        checked_at: "2026-11-30T00:00:00Z".into(),
+        message: None,
+    };
+
+    // 1. Reading forwards snapshot with converted windows to the usage sink.
+    let reading = RegistryStatus {
+        provider: base_provider.clone(),
+        inspection: ProbeInspection::Ready {
+            version: Some("1.0.0".into()),
+        },
+        probe: None,
+        error: None,
+        usage: Some(QuotaReading::Reading(UsageLimits {
+            checked_at: "2026-11-30T00:00:01Z".into(),
+            windows: vec![
+                UsageWindow {
+                    id: "5h".into(),
+                    kind: "session".into(),
+                    label: "5h window".into(),
+                    used_percent: 42.5,
+                    window_duration_mins: 300,
+                    resets_at: Some("2026-11-30T05:00:00Z".into()),
+                },
+                UsageWindow {
+                    id: "weekly".into(),
+                    kind: "weekly".into(),
+                    label: "Weekly".into(),
+                    used_percent: 12.0,
+                    window_duration_mins: 10080,
+                    resets_at: None,
+                },
+            ],
+        })),
+    };
+    let _ = engine.checked_row(&source.inner, &settings, &target, reading, None, 7);
+    {
+        let recorded = sink.recorded.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, 7);
+        assert_eq!(
+            recorded[0].1.provider_instance_id.as_str(),
+            "acpRegistry_minimax_code"
+        );
+        assert_eq!(recorded[0].1.checked_at, "2026-11-30T00:00:01Z");
+        assert_eq!(recorded[0].1.windows.len(), 2);
+        assert_eq!(
+            recorded[0].1.windows[0].kind,
+            goat2_contracts::UsageWindowKind::Session
+        );
+        assert_eq!(recorded[0].1.windows[0].used_percent, 42.5);
+        assert_eq!(recorded[0].1.windows[0].window_duration_mins, Some(300));
+        assert_eq!(
+            recorded[0].1.windows[1].kind,
+            goat2_contracts::UsageWindowKind::Weekly
+        );
+    }
+
+    // 2. KeepLast neither records nor clears.
+    let keep_last = RegistryStatus {
+        provider: base_provider.clone(),
+        inspection: ProbeInspection::Ready {
+            version: Some("1.0.0".into()),
+        },
+        probe: None,
+        error: None,
+        usage: Some(QuotaReading::KeepLast),
+    };
+    let _ = engine.checked_row(&source.inner, &settings, &target, keep_last, None, 7);
+    assert_eq!(sink.recorded.lock().unwrap().len(), 1);
+    assert!(sink.cleared.lock().unwrap().is_empty());
+
+    // 3. SignedOut clears usage for that instance with the captured epoch.
+    let signed_out = RegistryStatus {
+        provider: base_provider,
+        inspection: ProbeInspection::Ready {
+            version: Some("1.0.0".into()),
+        },
+        probe: None,
+        error: None,
+        usage: Some(QuotaReading::SignedOut),
+    };
+    let _ = engine.checked_row(&source.inner, &settings, &target, signed_out, None, 7);
+    assert_eq!(
+        sink.cleared.lock().unwrap().as_slice(),
+        [("acpRegistry_minimax_code".to_owned(), 7)]
+    );
+}
+
+#[test]
+fn grok_factory_dual_slot_toggle_persists_both_slots_and_marks_idle_stale() {
+    use goat2_engine_api::ProgramStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let factory = grok_factory(dir.path(), Some(Path::new("/opt/grok-unified/grok")));
+    let auth = factory.flavor().grok_auth().expect("grok auth");
+
+    // Persist independent credentials in both isolated slots.
+    auth.slots()
+        .save_slot_record(
+            GrokAuthSlot::Unified,
+            "grok",
+            Some("Unified Plan".into()),
+            Some("u@example.com".into()),
+        )
+        .unwrap();
+    auth.slots()
+        .save_slot_record(
+            GrokAuthSlot::LegacySub,
+            "grok",
+            Some("Legacy Grok Sub".into()),
+            Some("l@example.com".into()),
+        )
+        .unwrap();
+
+    let target = ProviderTarget {
+        instance_id: "grok".into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let spec = SessionSpec {
+        host_generation: 0,
+        process_generation: 0,
+        instance: Some(target.clone()),
+        ..SessionSpec::new(
+            "thr-grok-host".into(),
+            goat2_contracts::EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "grok".into(),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: "grok".into(),
+                    model: "grok-build".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                cwd: dir.path().display().to_string(),
+            },
+            goat2_engine_api::McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+        )
+    };
+
+    // Initial config: Slot A (Unified), Private Inference off.
+    update_grok_config(dir.path(), "grok", &BTreeMap::new());
+    let scoped_a = factory.for_target(Some(&target)).unwrap();
+    let cmd_a = scoped_a.flavor().launch(&spec).unwrap();
+    assert_eq!(cmd_a.program, PathBuf::from("/opt/grok-unified/grok"));
+    assert!(
+        cmd_a.env.contains(&(
+            "GROK_HOME".to_owned(),
+            dir.path()
+                .join("auth")
+                .join("grok-unified")
+                .to_string_lossy()
+                .into_owned()
+        ))
+    );
+    assert!(!scoped_a.flavor().is_private_inference());
+    let monitor_a = scoped_a
+        .flavor()
+        .session_program_status_check(&spec)
+        .expect("slot staleness monitor");
+    assert_eq!(monitor_a(), ProgramStatus::Current);
+
+    // Toggle ON legacy Grok subscription + custom legacy binary + Private Inference.
+    let legacy_cfg = BTreeMap::from([
+        (
+            crate::providers::settings::GROK_LEGACY_SUB.to_owned(),
+            "true".to_owned(),
+        ),
+        (
+            crate::providers::settings::GROK_LEGACY_BINARY_PATH.to_owned(),
+            "/opt/grok-legacy/grok".to_owned(),
+        ),
+        (
+            crate::providers::settings::GROK_PRIVATE_INFERENCE.to_owned(),
+            "true".to_owned(),
+        ),
+    ]);
+    update_grok_config(dir.path(), "grok", &legacy_cfg);
+
+    // Existing Slot A session is marked Stale for idle recycling while in-flight turns stay pinned.
+    assert_eq!(monitor_a(), ProgramStatus::Stale);
+
+    let scoped_b = factory.for_target(Some(&target)).unwrap();
+    let cmd_b = scoped_b.flavor().launch(&spec).unwrap();
+    assert_eq!(cmd_b.program, PathBuf::from("/opt/grok-legacy/grok"));
+    assert!(
+        cmd_b.env.contains(&(
+            "GROK_HOME".to_owned(),
+            dir.path()
+                .join("auth")
+                .join("grok-legacy-sub")
+                .to_string_lossy()
+                .into_owned()
+        ))
+    );
+    assert!(scoped_b.flavor().is_private_inference());
+
+    // Switching back to Unified preserves BOTH slots with zero re-login.
+    update_grok_config(dir.path(), "grok", &BTreeMap::new());
+    let dual = auth.dual_slot_status("grok");
+    assert!(dual.unified.signed_in);
+    assert!(dual.legacy_sub.signed_in);
+    remove_grok_config(dir.path(), "grok");
+}
