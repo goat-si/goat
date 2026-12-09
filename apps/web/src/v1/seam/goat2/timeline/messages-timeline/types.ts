@@ -56,6 +56,8 @@ type MessagesTimelineRowContent =
       groupedEntries: WorkLogEntry[];
       isExpandedToolGroup: boolean;
       displayLabel?: string;
+      /** The changed files of a run that failed before any assistant text, drawn under the row with its error. */
+      turnDiffSummary?: TurnDiffSummary | undefined;
     }
   | {
       kind: "work-live";
@@ -190,6 +192,8 @@ type MessagesTimelineRowContent =
       createdAt: string;
       projectedItem: OrchestrationV2ProjectedTurnItem;
       subagents?: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+      /** The changed files of a run that ended before any assistant text, drawn under its end row. */
+      turnDiffSummary?: TurnDiffSummary | undefined;
     }
   | {
       kind: "proposed-plan";

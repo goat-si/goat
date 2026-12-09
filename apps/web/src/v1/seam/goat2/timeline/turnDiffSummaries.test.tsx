@@ -96,6 +96,32 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     const done = projectGoat2Lines("t", [...lines, makeLine(4, t, { type: "run.finished", runId: "r", outcome: "completed" })]);
     expect(deriveTurnDiffSummaries(done.visibleTurnItems, done.runs)[0]?.assistantMessageId).toBe("final");
   });
+
+  it("attaches failed and host-lost runs to their last assistant message, as v1 does for every run end", () => {
+    const t = "2026-11-30T00:00:00.000Z";
+    const lines: LogLine[] = [
+      makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
+      makeLine(2, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "note", t, { type: "assistant_message", messageId: "note", text: "Editing", phase: "commentary", streaming: false }) }),
+    ];
+    for (const outcome of ["failed", "unknown"] as const) {
+      const ended = projectGoat2Lines("t", [...lines, makeLine(3, t, { type: "run.finished", runId: "r", outcome })]);
+      expect(deriveTurnDiffSummaries(ended.visibleTurnItems, ended.runs)[0]?.assistantMessageId).toBe("note");
+    }
+  });
+
+  it("reads a host turn whose capture is reserved or was cancelled as not ready", () => {
+    const t = "2026-11-30T00:00:00.000Z";
+    const ended = projectGoat2Lines("t", [
+      makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
+      makeLine(2, t, { type: "run.finished", runId: "r", outcome: "interrupted" }),
+    ]);
+    const statusFor = (status: string) =>
+      deriveTurnDiffSummaries(ended.visibleTurnItems, ended.runs, undefined, [{ turn: 1, runId: "r", status, capturedAt: t }] as never)[0]?.status;
+    expect(statusFor("ready")).toBe("ready");
+    expect(statusFor("running")).toBe("stale");
+    expect(statusFor("pending")).toBe("stale");
+    expect(statusFor("cancelled")).toBe("missing");
+  });
   it("keeps a stopped run's checkpoint when its edit was cut off by the stop", () => {
     const t = "2026-11-30T00:00:00.000Z";
     const lines: LogLine[] = [
