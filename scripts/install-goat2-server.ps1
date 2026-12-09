@@ -47,13 +47,156 @@ if ($SelfCheckShim) { Test-InstalledShim $Prefix $Version; return }
 if ($Archive -and $Binary) { Fail 'choose either -Archive or -Binary' }
 if ($Channel -notin @('stable', 'nightly')) { Fail "invalid -Channel '$Channel' (expected stable or nightly)" }
 if ($Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' -or $Repo.Contains('..')) { Fail "invalid -Repo '$Repo' (expected owner/repo)" }
-function Assert-SafeDownloadUrl([string]$url) {
-  if ($url -match '^https://') { return }
-  if (($env:GOAT2_RELEASE_FEED_BASE_URL -or $env:GOAT2_GITHUB_API_BASE) -and $url -match '^(http://(127\.0\.0\.1|localhost)(:|/)|file://)') { return }
-  Fail "unsafe or non-HTTPS download URL: $url"
-}
 function Assert-SafeAssetName([string]$name) {
   if ($name -notmatch '^[A-Za-z0-9._-]+$' -or $name -in @('.', '..') -or $name.Contains('..')) { Fail "unsafe asset name: $name" }
+}
+# Ed25519 release keys this installer trusts (raw 32-byte public keys, base64), so a SHA256SUMS is believed only when one
+# of them signed it (issue #4762). The first is apps/desktop/resources/release-public-key.pem, the key the release signs
+# with and goat2-host compiles in (crates/goat2-host-service/src/update/signature.rs EMBEDDED_RELEASE_ED25519_PUBLIC_KEYS);
+# a new key is added here beside it before releases are signed with it. scripts/release/install-script-trust.test.ts
+# keeps the first equal to that file.
+$releaseEd25519Keys = @('FLzv+wXrvx+EKAmcbKvFchCHrDM3iIkFmxHE0Nhud38=')
+# RFC 8032 Ed25519 verification in plain PowerShell (System.Numerics.BigInteger and SHA-512): Windows PowerShell 5.1 has
+# no Ed25519 of its own, and Add-Type may be blocked where this runs.
+Add-Type -AssemblyName System.Numerics -ErrorAction SilentlyContinue
+$edBI = [Numerics.BigInteger]
+$edP = $edBI::Subtract($edBI::Pow(2, 255), 19)
+$edL = $edBI::Add($edBI::Pow(2, 252), $edBI::Parse('27742317777372353535851937790883648493'))
+$edD = $edBI::Parse('37095705934669439343138083508754565189542113879843219016388785533085940283555')
+$edD2 = $edBI::Remainder($edBI::Multiply($edD, 2), $edP)
+$edI = $edBI::Parse('19681161376707505956807079304988542015446066515923890162744021073123829784752')
+$edBx = $edBI::Parse('15112221349535400772501151409588531511454012693041857206046113283949847762202')
+$edBy = $edBI::Parse('46316835694926478169428394003475163141307993866256225615783033603165251855960')
+function EdMod($x) { $r = [Numerics.BigInteger]::Remainder($x, $edP); if ($r.Sign -lt 0) { $r = [Numerics.BigInteger]::Add($r, $edP) }; return $r }
+function EdMul($a, $b) { return EdMod ([Numerics.BigInteger]::Multiply($a, $b)) }
+function EdFromLE([byte[]]$bytes) { $buf = New-Object byte[] ($bytes.Length + 1); [Array]::Copy($bytes, $buf, $bytes.Length); return New-Object Numerics.BigInteger (,$buf) }
+function EdAdd($P1, $P2) {
+  $a = EdMul (EdMod ([Numerics.BigInteger]::Subtract($P1[1], $P1[0]))) (EdMod ([Numerics.BigInteger]::Subtract($P2[1], $P2[0])))
+  $b = EdMul ([Numerics.BigInteger]::Add($P1[1], $P1[0])) ([Numerics.BigInteger]::Add($P2[1], $P2[0]))
+  $c = EdMul (EdMul $P1[3] $edD2) $P2[3]
+  $d = EdMul ([Numerics.BigInteger]::Multiply($P1[2], 2)) $P2[2]
+  $e = EdMod ([Numerics.BigInteger]::Subtract($b, $a)); $f = EdMod ([Numerics.BigInteger]::Subtract($d, $c))
+  $g = EdMod ([Numerics.BigInteger]::Add($d, $c)); $h = EdMod ([Numerics.BigInteger]::Add($b, $a))
+  return ,@((EdMul $e $f), (EdMul $g $h), (EdMul $f $g), (EdMul $e $h))
+}
+function EdScalarMul($point, $k) {
+  $q = @([Numerics.BigInteger]::Zero, [Numerics.BigInteger]::One, [Numerics.BigInteger]::One, [Numerics.BigInteger]::Zero)
+  while ($k.Sign -gt 0) {
+    if (-not $k.IsEven) { $q = EdAdd $q $point }
+    $point = EdAdd $point $point
+    $k = [Numerics.BigInteger]::Divide($k, 2)
+  }
+  return ,$q
+}
+# A point from its 32-byte encoding, or $null when it is not a canonical point on the curve.
+function EdDecode([byte[]]$enc) {
+  $bytes = [byte[]]$enc.Clone(); $sign = ($bytes[31] -shr 7) -band 1; $bytes[31] = $bytes[31] -band 0x7f
+  $y = EdFromLE $bytes
+  if ($y.CompareTo($edP) -ge 0) { return $null }
+  $y2 = EdMul $y $y
+  $u = EdMod ([Numerics.BigInteger]::Subtract($y2, 1)); $v = EdMod ([Numerics.BigInteger]::Add((EdMul $edD $y2), 1))
+  $v3 = EdMul (EdMul $v $v) $v; $v7 = EdMul (EdMul $v3 $v3) $v
+  $exp = [Numerics.BigInteger]::Divide([Numerics.BigInteger]::Subtract($edP, 5), 8)
+  $x = EdMul (EdMul $u $v3) ([Numerics.BigInteger]::ModPow((EdMul $u $v7), $exp, $edP))
+  $vx2 = EdMul $v (EdMul $x $x)
+  if (-not $vx2.Equals($u)) {
+    if ($vx2.Equals((EdMod ([Numerics.BigInteger]::Negate($u))))) { $x = EdMul $x $edI } else { return $null }
+  }
+  if ($x.IsZero -and $sign -eq 1) { return $null }
+  if ([int]$(if ($x.IsEven) { 0 } else { 1 }) -ne $sign) { $x = EdMod ([Numerics.BigInteger]::Subtract($edP, $x)) }
+  return ,@($x, $y, [Numerics.BigInteger]::One, (EdMul $x $y))
+}
+function Test-Ed25519Signature([byte[]]$Message, [byte[]]$Signature, [byte[]]$PublicKey) {
+  if ($null -eq $Message) { $Message = [byte[]]@() }
+  if ($null -eq $Signature -or $null -eq $PublicKey -or $Signature.Length -ne 64 -or $PublicKey.Length -ne 32) { return $false }
+  $rBytes = [byte[]]$Signature[0..31]; $sBytes = [byte[]]$Signature[32..63]
+  $s = EdFromLE $sBytes
+  if ($s.CompareTo($edL) -ge 0) { return $false }
+  $A = EdDecode $PublicKey; $R = EdDecode $rBytes
+  if ($null -eq $A -or $null -eq $R) { return $false }
+  $sha = [Security.Cryptography.SHA512]::Create()
+  try { $hash = $sha.ComputeHash([byte[]]($rBytes + $PublicKey + $Message)) } finally { $sha.Dispose() }
+  $k = [Numerics.BigInteger]::Remainder((EdFromLE $hash), $edL)
+  $B = @($edBx, $edBy, [Numerics.BigInteger]::One, (EdMul $edBx $edBy))
+  $left = EdScalarMul $B $s
+  $right = EdAdd $R (EdScalarMul $A $k)
+  $sameX = (EdMod ([Numerics.BigInteger]::Subtract((EdMul $left[0] $right[2]), (EdMul $right[0] $left[2])))).IsZero
+  $sameY = (EdMod ([Numerics.BigInteger]::Subtract((EdMul $left[1] $right[2]), (EdMul $right[1] $left[2])))).IsZero
+  return ($sameX -and $sameY)
+}
+# Refuses a SHA256SUMS no trusted release key signed: its SHA256SUMS.sig is the base64 Ed25519 signature of its exact bytes.
+function Assert-SignedSums([string]$sumsPath, [string]$sigPath) {
+  if (-not (Test-Path -LiteralPath $sigPath -PathType Leaf)) { Fail 'SHA256SUMS.sig is missing: the release checksums are not signed' }
+  try { $signature = [Convert]::FromBase64String(([IO.File]::ReadAllText($sigPath)).Trim()) } catch { Fail 'SHA256SUMS.sig is not a valid signature' }
+  $message = [IO.File]::ReadAllBytes($sumsPath)
+  foreach ($key in $releaseEd25519Keys) {
+    if (Test-Ed25519Signature $message $signature ([Convert]::FromBase64String($key))) { return }
+  }
+  Fail 'SHA256SUMS signature verification failed: these checksums were not signed by a GOAT 2 release key'
+}
+# This machine, as the host updater counts it (crates/goat2-host-service/src/update/release_source.rs is_local).
+function Test-LocalHost([string]$hostName) {
+  $name = $hostName.Trim('[', ']').TrimEnd('.').ToLowerInvariant()
+  if ($name -eq 'localhost' -or $name.EndsWith('.localhost')) { return $true }
+  $ip = $null
+  if (-not [Net.IPAddress]::TryParse($name, [ref]$ip)) { return $false }
+  if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
+  return [Net.IPAddress]::IsLoopback($ip) -or $ip.Equals([Net.IPAddress]::Any) -or $ip.Equals([Net.IPAddress]::IPv6Any)
+}
+# What a release source at $origin may lead to, a feed entry or a redirect (release_source.rs target_allowed): from a
+# remote origin only https to a host that is not this machine; from a local mirror also this machine over http. file://
+# only for the installer's own tests (GOAT2_RELEASE_FEED_BASE_URL or GOAT2_GITHUB_API_BASE set), and only to file://.
+function Test-AllowedTarget([Uri]$origin, [Uri]$target) {
+  if (-not $target.IsAbsoluteUri -or $target.UserInfo) { return $false }
+  if ($target.Scheme -eq 'file' -or $origin.Scheme -eq 'file') {
+    return ($target.Scheme -eq 'file' -and $origin.Scheme -eq 'file' -and [bool]($env:GOAT2_RELEASE_FEED_BASE_URL -or $env:GOAT2_GITHUB_API_BASE))
+  }
+  if (-not $target.Host) { return $false }
+  if (Test-LocalHost $origin.DnsSafeHost) { return $target.Scheme -eq 'https' -or ($target.Scheme -eq 'http' -and (Test-LocalHost $target.DnsSafeHost)) }
+  return $target.Scheme -eq 'https' -and -not (Test-LocalHost $target.DnsSafeHost)
+}
+function Assert-SafeDownloadUrl([string]$url, [string]$origin = $url) {
+  $parsed = $null; $from = $null
+  if (-not [Uri]::TryCreate($url, [UriKind]::Absolute, [ref]$parsed) -or -not [Uri]::TryCreate($origin, [UriKind]::Absolute, [ref]$from) -or -not (Test-AllowedTarget $from $parsed)) {
+    Fail "unsafe or non-HTTPS download URL: $url"
+  }
+}
+# Downloads $url to $outFile, following at most 3 redirects by hand and checking each one against $origin first, so a
+# release URL can never lead to plain http or to a service on this machine.
+function Invoke-ReleaseDownload([string]$url, [string]$outFile, [string]$origin = $url) {
+  Assert-SafeDownloadUrl $origin
+  Assert-SafeDownloadUrl $url $origin
+  $from = [Uri]$origin; $current = [Uri]$url
+  for ($hop = 0; $hop -lt 4; $hop++) {
+    if ($current.Scheme -eq 'file') { Copy-Item -LiteralPath $current.LocalPath -Destination $outFile; return }
+    $request = [Net.WebRequest]::Create($current)
+    $request.AllowAutoRedirect = $false
+    try { $response = $request.GetResponse() } catch [Net.WebException] {
+      $response = $_.Exception.Response
+      if ($null -eq $response) { Fail "download of $current failed: $($_.Exception.Message)" }
+    }
+    try {
+      $code = [int]$response.StatusCode
+      if ($code -ge 300 -and $code -lt 400) {
+        $location = $response.Headers['Location']
+        if (-not $location) { Fail "download of $current redirected without a target" }
+        $next = [Uri]::new($current, $location)
+        if (-not (Test-AllowedTarget $from $next)) { Fail "download of $current redirected to a URL that is not https on another host: $next" }
+        $current = $next
+        continue
+      }
+      if ($code -lt 200 -or $code -ge 300) { Fail "download of $current answered HTTP $code" }
+      $body = $response.GetResponseStream(); $file = [IO.File]::Create($outFile)
+      try { $body.CopyTo($file) } finally { $file.Dispose(); $body.Dispose() }
+      return
+    } finally { $response.Close() }
+  }
+  Fail "too many redirects downloading $url"
+}
+function Get-ReleaseText([string]$url, [string]$origin = $url) {
+  $path = Join-Path $work ('.dl-' + [Guid]::NewGuid().ToString('N'))
+  Invoke-ReleaseDownload $url $path $origin
+  try { return [IO.File]::ReadAllText($path) } finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
 }
 $cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 switch ($cpu) { 'AMD64' { $arch = 'x64' } 'ARM64' { $arch = 'arm64' } default { Fail "unsupported CPU $cpu" } }
@@ -68,8 +211,9 @@ try {
   if (-not ($Archive -or $Binary)) {
     if ($BaseUrl) {
       $base = $BaseUrl.TrimEnd('/')
+      Assert-SafeDownloadUrl $base
       if ($base -match '\.json$') {
-        $feedObj = (Invoke-WebRequest -UseBasicParsing -Uri $base).Content | ConvertFrom-Json
+        $feedObj = (Get-ReleaseText $base) | ConvertFrom-Json
         if (-not $feedObj.tag -or -not $feedObj.sha256sumsUrl -or -not $feedObj.archives) { Fail "invalid release feed JSON ($base)" }
         $platformKey = "windows-$arch"
         $entry = $feedObj.archives.$platformKey
@@ -80,26 +224,25 @@ try {
         $sumsUrl = [string]$feedObj.sha256sumsUrl
         if ($feedVersion -notmatch '^[A-Za-z0-9_+.-]+$' -or $feedVersion -in @('.', '..')) { Fail 'invalid version in release feed' }
         Assert-SafeAssetName $asset
-        $localFeed = $base -match '^(http://(127\.0\.0\.1|localhost)(:|/)|file://)'
         if ($Version -eq 'latest' -or $Version -eq $feedVersion) {
           $Version = $feedVersion
-          if (-not $localFeed) { Assert-SafeDownloadUrl $assetUrl; Assert-SafeDownloadUrl $sumsUrl }
           $Archive = Join-Path $work $asset
-          Invoke-WebRequest -UseBasicParsing -Uri $assetUrl -OutFile $Archive
-          Invoke-WebRequest -UseBasicParsing -Uri $sumsUrl -OutFile (Join-Path $work 'SHA256SUMS')
+          Invoke-ReleaseDownload $assetUrl $Archive $base
+          Invoke-ReleaseDownload $sumsUrl (Join-Path $work 'SHA256SUMS') $base
+          Invoke-ReleaseDownload "$sumsUrl.sig" (Join-Path $work 'SHA256SUMS.sig') $base
         } else {
           if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
           $suffix = "/$feedVersion/SHA256SUMS"
           if (-not $sumsUrl.EndsWith($suffix)) { Fail "release feed ($base) names $feedVersion, not $Version" }
           $dlBase = $sumsUrl.Substring(0, $sumsUrl.Length - $suffix.Length) + "/$Version"
           $asset = "goat2-host-windows-$arch.zip"
-          if (-not $localFeed) { Assert-SafeDownloadUrl "$dlBase/$asset"; Assert-SafeDownloadUrl "$dlBase/SHA256SUMS" }
           $Archive = Join-Path $work $asset
-          Invoke-WebRequest -UseBasicParsing -Uri "$dlBase/$asset" -OutFile $Archive
-          Invoke-WebRequest -UseBasicParsing -Uri "$dlBase/SHA256SUMS" -OutFile (Join-Path $work 'SHA256SUMS')
+          Invoke-ReleaseDownload "$dlBase/$asset" $Archive $base
+          Invoke-ReleaseDownload "$dlBase/SHA256SUMS" (Join-Path $work 'SHA256SUMS') $base
+          Invoke-ReleaseDownload "$dlBase/SHA256SUMS.sig" (Join-Path $work 'SHA256SUMS.sig') $base
         }
       } else {
-        if ($Version -eq 'latest') { $Version = (Invoke-WebRequest -UseBasicParsing -Uri "$base/latest").Content.Trim() }
+        if ($Version -eq 'latest') { $Version = (Get-ReleaseText "$base/latest").Trim() }
         if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
         if ($base.EndsWith('/releases/latest/download')) {
           $dlBase = $base.Substring(0, $base.Length - '/releases/latest/download'.Length) + "/releases/download/$Version"
@@ -108,14 +251,15 @@ try {
         }
         $asset = "goat2-host-windows-$arch.zip"
         $Archive = Join-Path $work $asset
-        Invoke-WebRequest -UseBasicParsing -Uri "$dlBase/$asset" -OutFile $Archive
-        Invoke-WebRequest -UseBasicParsing -Uri "$dlBase/SHA256SUMS" -OutFile (Join-Path $work 'SHA256SUMS')
+        Invoke-ReleaseDownload "$dlBase/$asset" $Archive $base
+        Invoke-ReleaseDownload "$dlBase/SHA256SUMS" (Join-Path $work 'SHA256SUMS') $base
+        Invoke-ReleaseDownload "$dlBase/SHA256SUMS.sig" (Join-Path $work 'SHA256SUMS.sig') $base
       }
     } elseif ($Version -eq 'latest') {
       $feedChannel = if ($Channel -eq 'nightly') { 'nightly' } else { 'latest' }
       $feedBase = if ($env:GOAT2_RELEASE_FEED_BASE_URL) { $env:GOAT2_RELEASE_FEED_BASE_URL.TrimEnd('/') } else { "https://raw.githubusercontent.com/$Repo/main/feeds" }
       $feedUrl = "$feedBase/host-$feedChannel.json"
-      $feedObj = (Invoke-WebRequest -UseBasicParsing -Uri $feedUrl).Content | ConvertFrom-Json
+      $feedObj = (Get-ReleaseText $feedUrl) | ConvertFrom-Json
       if (-not $feedObj.tag -or -not $feedObj.sha256sumsUrl -or -not $feedObj.archives) { Fail "invalid release feed JSON ($feedUrl)" }
       $platformKey = "windows-$arch"
       $entry = $feedObj.archives.$platformKey
@@ -126,30 +270,29 @@ try {
       $sumsUrl = [string]$feedObj.sha256sumsUrl
       if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version in release feed' }
       Assert-SafeAssetName $asset
-      Assert-SafeDownloadUrl $assetUrl
-      Assert-SafeDownloadUrl $sumsUrl
       $Archive = Join-Path $work $asset
-      Invoke-WebRequest -UseBasicParsing -Uri $assetUrl -OutFile $Archive
-      Invoke-WebRequest -UseBasicParsing -Uri $sumsUrl -OutFile (Join-Path $work 'SHA256SUMS')
+      Invoke-ReleaseDownload $assetUrl $Archive $feedUrl
+      Invoke-ReleaseDownload $sumsUrl (Join-Path $work 'SHA256SUMS') $feedUrl
+      Invoke-ReleaseDownload "$sumsUrl.sig" (Join-Path $work 'SHA256SUMS.sig') $feedUrl
     } else {
       if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
       $apiBase = if ($env:GOAT2_GITHUB_API_BASE) { $env:GOAT2_GITHUB_API_BASE.TrimEnd('/') } else { 'https://api.github.com' }
-      $relObj = (Invoke-WebRequest -UseBasicParsing -Uri "$apiBase/repos/$Repo/releases/tags/$Version").Content | ConvertFrom-Json
+      $apiUrl = "$apiBase/repos/$Repo/releases/tags/$Version"
+      $relObj = (Get-ReleaseText $apiUrl) | ConvertFrom-Json
       $exact = "goat2-host-windows-$arch.zip"
       $suffix = "-windows-$arch.zip"
       $matched = @($relObj.assets | Where-Object { $_.name -eq $exact -or ($_.name -like "goat2-host*$suffix") })
       $sumsAssets = @($relObj.assets | Where-Object { $_.name -eq 'SHA256SUMS' })
+      $sigAssets = @($relObj.assets | Where-Object { $_.name -eq 'SHA256SUMS.sig' })
       if ($matched.Count -eq 0) { Fail "platform windows-$arch asset is not published in release $Version" }
       if ($matched.Count -ne 1 -or $sumsAssets.Count -ne 1) { Fail "invalid or ambiguous assets in release $Version" }
+      if ($sigAssets.Count -ne 1) { Fail "release $Version has no signed checksums (SHA256SUMS.sig)" }
       $asset = [string]$matched[0].name
-      $assetUrl = [string]$matched[0].browser_download_url
-      $sumsUrl = [string]$sumsAssets[0].browser_download_url
       Assert-SafeAssetName $asset
-      Assert-SafeDownloadUrl $assetUrl
-      Assert-SafeDownloadUrl $sumsUrl
       $Archive = Join-Path $work $asset
-      Invoke-WebRequest -UseBasicParsing -Uri $assetUrl -OutFile $Archive
-      Invoke-WebRequest -UseBasicParsing -Uri $sumsUrl -OutFile (Join-Path $work 'SHA256SUMS')
+      Invoke-ReleaseDownload ([string]$matched[0].browser_download_url) $Archive $apiUrl
+      Invoke-ReleaseDownload ([string]$sumsAssets[0].browser_download_url) (Join-Path $work 'SHA256SUMS') $apiUrl
+      Invoke-ReleaseDownload ([string]$sigAssets[0].browser_download_url) (Join-Path $work 'SHA256SUMS.sig') $apiUrl
     }
   }
   if ($Version -notmatch '^[A-Za-z0-9_+.-]+$' -or $Version -in @('.', '..')) { Fail 'invalid version' }
@@ -157,6 +300,9 @@ try {
   $file = (Resolve-Path -LiteralPath $file).Path
   $sums = Join-Path (Split-Path $file -Parent) 'SHA256SUMS'
   if (-not $Sha256 -and (Test-Path -LiteralPath $sums)) {
+    # A checksum read from SHA256SUMS counts only once a GOAT 2 release key signed that SHA256SUMS. An explicit -Sha256
+    # is the caller's own trust decision (goat2-host's SSH install passes the hash of the archive it verified and sent).
+    Assert-SignedSums $sums "$sums.sig"
     $name = [regex]::Escape((Split-Path $file -Leaf))
     $lines = @(Get-Content -LiteralPath $sums | Where-Object { $_ -match "^([0-9a-fA-F]{64})\s+\*?$name\s*$" })
     if ($lines.Count -ne 1) { Fail 'missing or duplicate checksum' }
