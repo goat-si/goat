@@ -1419,6 +1419,7 @@ impl FileIdentity {
     #[cfg(unix)]
     // `libc::stat` field types differ by platform (dev_t is i32 on macOS, nsec fields are c_long);
     // the casts match what `std::os::unix::fs::MetadataExt` returns on each.
+    // discipline-allow: suppression-reason the casts are needed where libc::stat field types differ
     #[allow(clippy::unnecessary_cast)]
     fn of_stat(st: &libc::stat) -> Self {
         Self {

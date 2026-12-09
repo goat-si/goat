@@ -199,6 +199,7 @@ impl Env {
                 start.elapsed() < Duration::from_secs(15),
                 "no live MCP token"
             );
+            // discipline-allow: test-fixed-sleep poll interval of a bounded wait for the live token (15 s outer timeout)
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
         (tid, token)
