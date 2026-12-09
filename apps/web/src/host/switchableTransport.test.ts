@@ -9,7 +9,7 @@ import { SwitchableTransport } from "./switchableTransport.ts";
 import type { AccessRefusal, ConnectionState, Transport } from "./transport.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
 
-const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+const caughtUp = (client: HostClient) => vi.waitFor(() => expect(client.getSnapshot().state.cardsCaughtUp).toBe(true));
 
 /** A transport the test drives by hand. Like a socket whose handlers outlive their removal, it keeps calling back after
  * unsubscribe, so only the generation fence can keep a retired one quiet. */
@@ -52,21 +52,19 @@ describe("SwitchableTransport", () => {
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
     const stop = client.watchThread("t-main");
     const entry = client.sendMessage({ threadId: "t-main" }, "typed on frame 1", "followup");
-    await tick(5);
     expect(transport.state).toBe("connecting");
     expect(client.getSnapshot().outbox[0]!.status).toBe("queued");
     expect(sendInputs(fake.received)).toHaveLength(0);
 
     fake.reconnect();
-    await tick(40);
+    await vi.waitFor(() => expect(client.getSnapshot().outbox).toHaveLength(0));
     expect(sendInputs(fake.received, entry.clientRequestId)).toHaveLength(1);
     expect(accepted(fake, "t-main")).toHaveLength(1);
-    expect(client.getSnapshot().outbox).toHaveLength(0);
 
     // A later reconnect writes nothing again.
     fake.drop();
     fake.reconnect();
-    await tick(20);
+    await caughtUp(client);
     expect(sendInputs(fake.received, entry.clientRequestId)).toHaveLength(1);
     stop();
     client.close();
@@ -77,19 +75,18 @@ describe("SwitchableTransport", () => {
     const transport = new SwitchableTransport(fake);
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
     const stop = client.watchThread("t-main");
-    await tick(10);
+    await caughtUp(client);
     fake.failWrites = true;
     const entry = client.sendMessage({ threadId: "t-main" }, "sent while the socket closes", "followup");
     expect(sendInputs(fake.received)).toHaveLength(0);
     expect(transport.heldCount).toBe(1);
 
     fake.drop();
-    await tick(5);
     // The outbox does not know whether it left, so it says unconfirmed; the draft is kept.
     expect(client.getSnapshot().outbox[0]!.status).toBe("unconfirmed");
     fake.failWrites = false;
     fake.reconnect();
-    await tick(40);
+    await vi.waitFor(() => expect(accepted(fake, "t-main")).toHaveLength(1));
     expect(transport.heldCount).toBe(0);
     expect(sendInputs(fake.received, entry.clientRequestId)).toHaveLength(1);
     expect(accepted(fake, "t-main")).toHaveLength(1);
@@ -185,11 +182,11 @@ describe("SwitchableTransport", () => {
     const transport = new SwitchableTransport(fake);
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
     const stop = client.watchThread("t-main");
-    await tick(10);
+    await caughtUp(client);
     const entry = client.sendMessage({ threadId: "t-main" }, "once", "followup");
     const frame = sendInputs(fake.received, entry.clientRequestId)[0]!;
     transport.send({ ...frame, reqId: "double-click" } as ClientFrame);
-    await tick(40);
+    await vi.waitFor(() => expect(accepted(fake, "t-main")).toHaveLength(1));
     expect(sendInputs(fake.received, entry.clientRequestId)).toHaveLength(1);
     expect(accepted(fake, "t-main")).toHaveLength(1);
     stop();
