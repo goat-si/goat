@@ -2385,6 +2385,11 @@ pub enum TurnItemBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         engine: Option<crate::screen::BrowserEngine>,
+        /// Why `engine` was picked and every engine tried before it (the engine pill's details).
+        /// Host-written from a fixed vocabulary: never a URL or page text. Absent on older rows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        engine_choice: Option<crate::screen::EngineChoice>,
         #[serde(with = "crate::serde_util::safe_u64")]
         #[ts(as = "u64")]
         #[schemars(with = "u64")]

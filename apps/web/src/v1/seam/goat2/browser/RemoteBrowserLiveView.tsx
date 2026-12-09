@@ -13,7 +13,7 @@ import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useDocumentVisible, useHostConnectionEpoch, useLiveDesktopFrame } from "../preview-sessions/livePictureSource";
-import { BrowserEnginePill } from "./BrowserEnginePill";
+import { ThreadBrowserEnginePill } from "./ThreadBrowserEnginePill";
 import { remoteBrowserTabLabelKey, useRemoteBrowserTabLabels } from "./remoteBrowserTabs";
 
 /** A thread on another machine: its id there and the machine. */
@@ -163,7 +163,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
       data-remote-browser-state={state}
     >
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3 text-xs text-muted-foreground">
-        <BrowserEnginePill engine="builtin" device={machineName} isRemote />
+        <ThreadBrowserEnginePill threadId={thread.threadId} device={machineName} isRemote />
         <span className="min-w-0 flex-1 truncate">
           {label ? <span className="font-medium text-foreground">{label}</span> : null}
           {label ? " · " : null}

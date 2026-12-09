@@ -108,6 +108,7 @@ fn item(item: &TurnItem) -> Option<&'static str> {
             cell_status,
             action,
             engine,
+            engine_choice,
             images,
             ..
         } => {
@@ -122,6 +123,15 @@ fn item(item: &TurnItem) -> Option<&'static str> {
             require_known!(action, "item.action");
             if let Some(engine) = engine {
                 require_known!(engine, "item.engine");
+            }
+            if let Some(choice) = engine_choice {
+                require_known!(choice.engine, "item.engineChoice.engine");
+                if choice.attempts.len() > goat2_contracts::SCREEN_ENGINE_MAX_ATTEMPTS {
+                    return Some("item.engineChoice.attempts");
+                }
+                for attempt in &choice.attempts {
+                    require_known!(attempt.engine, "item.engineChoice.attempts.engine");
+                }
             }
             for image in images {
                 if !goat2_contracts::is_valid_screen_cell_attachment_id(&image.attachment_id) {

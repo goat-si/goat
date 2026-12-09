@@ -214,6 +214,7 @@ impl Host {
                 .collect(),
             None => Vec::new(),
         };
+        let engine_mark = self.inner.screen.engine_router().choice_mark();
         let outcome = self
             .inner
             .screen
@@ -236,6 +237,18 @@ impl Host {
                 },
             )
             .await;
+        // The engine behind the cell's last tab call, named after this machine.
+        let engine_choice = self
+            .inner
+            .screen
+            .engine_router()
+            .choice_since(&caller.thread_id, engine_mark)
+            .map(|mut choice| {
+                if let Some(machine) = crate::api::WsHost::this_machine(self) {
+                    choice.device = machine.name;
+                }
+                choice
+            });
         let (frame, waited, reset) = match outcome {
             Ok(result) => (result.frame, result.waited, result.context_reset),
             Err(error) => {
@@ -426,7 +439,8 @@ impl Host {
                 // From the calls the cell made (v1 ScreenCellRow verbs): an effect the label
                 // cannot name still never reads as observe-only.
                 action: action_kind,
-                engine: None,
+                engine: engine_choice.as_ref().map(|choice| choice.engine.clone()),
+                engine_choice: engine_choice.clone(),
                 duration_ms,
                 images: thumbnails,
             },
@@ -520,6 +534,9 @@ impl Host {
             "status":status, "console":frame["console"], "availability":availability, "possiblyLandedCallIds":possibly_landed});
         if let Some(result) = frame.get("value") {
             value["value"] = result.clone();
+        }
+        if let Some(choice) = &engine_choice {
+            value["engine"] = json!(choice);
         }
         if !truncated.is_empty() {
             value["truncated"] = json!(truncated);

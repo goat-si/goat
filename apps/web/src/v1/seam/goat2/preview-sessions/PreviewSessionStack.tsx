@@ -39,7 +39,7 @@ import {
 } from "../browser/personHold.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
 import { useDocumentVisible } from "./livePictureSource.ts";
-import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
+import { ThreadBrowserEnginePill } from "../browser/ThreadBrowserEnginePill.tsx";
 import { useLocalMachineName } from "../browser/localMachineName.ts";
 import {
   deviceAndroidResume,
@@ -517,8 +517,8 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
               className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/35 to-transparent"
             />
             {card.kind === "browser" ? (
-              <BrowserEnginePill
-                engine="builtin"
+              <ThreadBrowserEnginePill
+                threadId={card.threadId}
                 device={machineName}
                 variant="card"
                 thread={card.thread}

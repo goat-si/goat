@@ -1,0 +1,406 @@
+//! [RoutingTabPort]: the [TabPort] screen cells use. It sends each `openTab` to the first ready
+//! engine in the [routing::plan] order, keeps every later call on the engine that opened the tab
+//! and records the [EngineChoice] the cell reports.
+//!
+//! No tab ever moves between engines. When an external engine stops answering, calls on its tabs
+//! are refused (`disconnected`, `tab_closed`) and never retried in GOAT browser. A new tab may
+//! open in another engine, and its choice then names every engine skipped and the engine the
+//! thread used before.
+
+use super::routing::{self, EngineSelection};
+use crate::screen::browser_helper::request_tab;
+use crate::screen::relay::{TabPort, TabSend, TabUnavailableReason};
+use async_trait::async_trait;
+use goat2_contracts::screen_relay::{
+    ScreenRelayThreadKey, ScreenTabOutcome, ScreenTabRefusalReason, ScreenTabRequest,
+};
+use goat2_contracts::{
+    BrowserEngine, EngineAttempt, EngineChoice, EngineDiagnosis, EngineDiagnosisState, ThreadId,
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::time::Instant;
+
+/// Most tabs and threads remembered; the least recently used are forgotten first.
+const MAX_TRACKED: usize = 4096;
+
+/// A browser engine other than GOAT browser that can serve agent tabs.
+#[async_trait]
+pub trait ExternalTabEngine: Send + Sync {
+    fn engine(&self) -> BrowserEngine;
+    /// This engine's readiness on this machine. Asked only when a tab needs the engine, never at
+    /// host start; an implementation may answer from a recent check.
+    async fn diagnose(&self) -> EngineDiagnosis;
+    /// Serves an `open` or a call on a tab this engine opened. Tab ids it mints never collide
+    /// with GOAT browser's.
+    async fn send(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+    ) -> TabSend;
+}
+
+#[derive(Clone)]
+struct TabRoute {
+    engine: BrowserEngine,
+    choice: EngineChoice,
+    seq: u64,
+}
+
+#[derive(Default)]
+struct RouteState {
+    /// Bumped by every recorded choice.
+    seq: u64,
+    /// (thread key, tab id) -> the engine that opened the tab.
+    tabs: HashMap<(String, String), TabRoute>,
+    /// Thread key -> the last choice and its seq.
+    threads: HashMap<String, (u64, EngineChoice)>,
+}
+
+impl RouteState {
+    fn next(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
+    }
+
+    fn record_thread(&mut self, thread_key: &str, choice: EngineChoice) {
+        let seq = self.next();
+        self.threads.insert(thread_key.to_owned(), (seq, choice));
+        if self.threads.len() > MAX_TRACKED
+            && let Some(oldest) = self
+                .threads
+                .iter()
+                .min_by_key(|(_, (seq, _))| *seq)
+                .map(|(key, _)| key.clone())
+        {
+            self.threads.remove(&oldest);
+        }
+    }
+
+    fn record_tab(&mut self, key: (String, String), engine: BrowserEngine, choice: EngineChoice) {
+        let seq = self.next();
+        self.tabs.insert(key, TabRoute { engine, choice, seq });
+        if self.tabs.len() > MAX_TRACKED
+            && let Some(oldest) = self
+                .tabs
+                .iter()
+                .min_by_key(|(_, route)| route.seq)
+                .map(|(key, _)| key.clone())
+        {
+            self.tabs.remove(&oldest);
+        }
+    }
+}
+
+/// Routes agent tabs across Aside, Ego and GOAT browser (PRD part3/engines.md section 2).
+pub struct RoutingTabPort {
+    builtin: Arc<dyn TabPort>,
+    externals: Vec<Arc<dyn ExternalTabEngine>>,
+    selection: EngineSelection,
+    device: String,
+    state: Mutex<RouteState>,
+}
+
+impl std::fmt::Debug for RoutingTabPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RoutingTabPort")
+            .field("selection", &self.selection)
+            .field("externals", &self.externals.len())
+            .finish()
+    }
+}
+
+impl RoutingTabPort {
+    /// `builtin` serves GOAT browser tabs; `externals` are the other engines this host can
+    /// drive; `device` names this machine in each [EngineChoice].
+    pub fn new(
+        builtin: Arc<dyn TabPort>,
+        externals: Vec<Arc<dyn ExternalTabEngine>>,
+        selection: EngineSelection,
+        device: impl Into<String>,
+    ) -> Self {
+        Self {
+            builtin,
+            externals,
+            selection,
+            device: device.into(),
+            state: Mutex::new(RouteState::default()),
+        }
+    }
+
+    pub fn selection(&self) -> &EngineSelection {
+        &self.selection
+    }
+
+    /// A mark to pass to [Self::choice_since] after a cell ran.
+    pub fn choice_mark(&self) -> u64 {
+        self.lock().seq
+    }
+
+    /// The engine choice behind the thread's latest tab call after `mark`: None when the thread
+    /// used no tab since then.
+    pub fn choice_since(&self, thread: &ThreadId, mark: u64) -> Option<EngineChoice> {
+        let key = self.builtin.thread_key(thread)?;
+        self.lock()
+            .threads
+            .get(key.as_str())
+            .filter(|(seq, _)| *seq > mark)
+            .map(|(_, choice)| choice.clone())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, RouteState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn external(&self, engine: &BrowserEngine) -> Option<&Arc<dyn ExternalTabEngine>> {
+        self.externals.iter().find(|e| e.engine() == *engine)
+    }
+
+    fn builtin_tab_choice(&self) -> EngineChoice {
+        EngineChoice {
+            device: self.device.clone(),
+            engine: BrowserEngine::Builtin,
+            reason: "This tab is open in GOAT browser".to_owned(),
+            attempts: Vec::new(),
+        }
+    }
+
+    async fn open(
+        &self,
+        thread: &ThreadId,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+        upload_roots: &[PathBuf],
+    ) -> TabSend {
+        let url = match &request {
+            ScreenTabRequest::Open { url } => url.as_str().to_owned(),
+            _ => return TabSend::Unavailable,
+        };
+        let plan = routing::plan(&self.selection, &url);
+        let previous = self
+            .lock()
+            .threads
+            .get(thread_key.as_str())
+            .map(|(_, choice)| choice.engine.clone());
+        let mut attempts = Vec::new();
+        for engine in &plan.order {
+            if *engine == BrowserEngine::Builtin {
+                let sent = self
+                    .builtin
+                    .send_with_upload_roots(thread, request.clone(), deadline, upload_roots)
+                    .await;
+                attempts.push(attempt(engine, &sent));
+                return self.settle(thread_key, &plan, engine, previous, attempts, sent);
+            }
+            let Some(external) = self.external(engine) else {
+                attempts.push(EngineAttempt {
+                    engine: engine.clone(),
+                    ok: false,
+                    reason: Some(routing::NO_ADAPTER_REASON.to_owned()),
+                });
+                continue;
+            };
+            let diagnosis = external.diagnose().await;
+            if diagnosis.state != EngineDiagnosisState::Ready {
+                attempts.push(EngineAttempt {
+                    engine: engine.clone(),
+                    ok: false,
+                    reason: Some(routing::diagnosis_reason(&diagnosis)),
+                });
+                continue;
+            }
+            let sent = external.send(thread_key, request.clone(), deadline).await;
+            attempts.push(attempt(engine, &sent));
+            if nothing_reached_a_page(&sent) {
+                continue;
+            }
+            // Opened, or possibly opened: the tab stays here and is never opened twice.
+            return self.settle(thread_key, &plan, engine, previous, attempts, sent);
+        }
+        TabSend::Unavailable
+    }
+
+    fn settle(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        plan: &routing::EnginePlan,
+        engine: &BrowserEngine,
+        previous: Option<BrowserEngine>,
+        attempts: Vec<EngineAttempt>,
+        sent: TabSend,
+    ) -> TabSend {
+        let choice = EngineChoice {
+            device: self.device.clone(),
+            engine: engine.clone(),
+            reason: routing::choice_reason(plan, engine, previous.as_ref()),
+            attempts,
+        };
+        let mut state = self.lock();
+        state.record_thread(thread_key.as_str(), choice.clone());
+        if let TabSend::Answered(ScreenTabOutcome::Ok {
+            tab_ref: Some(tab), ..
+        }) = &sent
+        {
+            state.record_tab(
+                (
+                    tab.thread_id.as_str().to_owned(),
+                    tab.tab_id.as_str().to_owned(),
+                ),
+                engine.clone(),
+                choice,
+            );
+        }
+        sent
+    }
+}
+
+/// True when a send provably changed nothing, so trying the next engine opens no second tab.
+fn nothing_reached_a_page(sent: &TabSend) -> bool {
+    matches!(
+        sent,
+        TabSend::Unavailable
+            | TabSend::NotSent
+            | TabSend::Answered(ScreenTabOutcome::Refused { .. })
+    )
+}
+
+fn attempt(engine: &BrowserEngine, sent: &TabSend) -> EngineAttempt {
+    let reason = match sent {
+        TabSend::Answered(ScreenTabOutcome::Ok { .. }) => None,
+        TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => {
+            Some(format!("refused the tab ({})", reason.as_str()))
+        }
+        TabSend::Unavailable => Some("no browser was available".to_owned()),
+        TabSend::NotSent => Some("the request was not sent in time".to_owned()),
+        TabSend::NoAnswer
+        | TabSend::Answered(ScreenTabOutcome::Unknown { .. } | ScreenTabOutcome::Other(_)) => {
+            Some("no answer; the tab may have opened".to_owned())
+        }
+    };
+    EngineAttempt {
+        engine: engine.clone(),
+        ok: reason.is_none(),
+        reason,
+    }
+}
+
+fn refused(reason: ScreenTabRefusalReason) -> TabSend {
+    TabSend::Answered(ScreenTabOutcome::Refused {
+        reason,
+        receipt: None,
+    })
+}
+
+fn is_ok(sent: &TabSend) -> bool {
+    matches!(sent, TabSend::Answered(ScreenTabOutcome::Ok { .. }))
+}
+
+#[async_trait]
+impl TabPort for RoutingTabPort {
+    fn enabled(&self) -> bool {
+        self.builtin.enabled()
+            || (self.selection.uses_external_engines() && !self.externals.is_empty())
+    }
+
+    fn unavailable_reason(&self) -> Option<TabUnavailableReason> {
+        self.builtin.unavailable_reason()
+    }
+
+    fn thread_key(&self, thread: &ThreadId) -> Option<ScreenRelayThreadKey> {
+        self.builtin.thread_key(thread)
+    }
+
+    async fn send(
+        &self,
+        thread: &ThreadId,
+        request: ScreenTabRequest,
+        deadline: Instant,
+    ) -> TabSend {
+        self.send_with_upload_roots(thread, request, deadline, &[])
+            .await
+    }
+
+    async fn send_with_upload_roots(
+        &self,
+        thread: &ThreadId,
+        request: ScreenTabRequest,
+        deadline: Instant,
+        upload_roots: &[PathBuf],
+    ) -> TabSend {
+        let Some(thread_key) = self.builtin.thread_key(thread) else {
+            return TabSend::Unavailable;
+        };
+        if matches!(request, ScreenTabRequest::Open { .. }) {
+            return self
+                .open(thread, &thread_key, request, deadline, upload_roots)
+                .await;
+        }
+        let target = request_tab(&request)
+            .map(|tab| {
+                (
+                    tab.thread_id.as_str().to_owned(),
+                    tab.tab_id.as_str().to_owned(),
+                )
+            })
+            .or_else(|| match &request {
+                ScreenTabRequest::SelectTab {
+                    tab_id: Some(id), ..
+                } => Some((thread_key.as_str().to_owned(), id.as_str().to_owned())),
+                _ => None,
+            });
+        let own_tab = target
+            .as_ref()
+            .filter(|(tab_thread, _)| tab_thread == thread_key.as_str());
+        let route = own_tab.and_then(|key| self.lock().tabs.get(key).cloned());
+        let is_close = matches!(request, ScreenTabRequest::Close { .. });
+        let engine = route
+            .as_ref()
+            .map_or(BrowserEngine::Builtin, |r| r.engine.clone());
+        if engine != BrowserEngine::Builtin {
+            // A tab of an external engine stays there; GOAT browser never takes it over.
+            let Some(external) = self.external(&engine) else {
+                return refused(ScreenTabRefusalReason::Disconnected);
+            };
+            if let Some(route) = &route {
+                self.lock()
+                    .record_thread(thread_key.as_str(), route.choice.clone());
+            }
+            let sent = external.send(&thread_key, request, deadline).await;
+            let gone = is_close && is_ok(&sent)
+                || matches!(
+                    sent,
+                    TabSend::Answered(ScreenTabOutcome::Refused {
+                        reason: ScreenTabRefusalReason::TabClosed,
+                        ..
+                    })
+                );
+            if gone && let Some(key) = own_tab {
+                self.lock().tabs.remove(key);
+            }
+            return sent;
+        }
+        if own_tab.is_some() {
+            let choice = route.map_or_else(|| self.builtin_tab_choice(), |r| r.choice);
+            self.lock().record_thread(thread_key.as_str(), choice);
+        }
+        let sent = self
+            .builtin
+            .send_with_upload_roots(thread, request, deadline, upload_roots)
+            .await;
+        if is_close
+            && is_ok(&sent)
+            && let Some(key) = own_tab
+        {
+            self.lock().tabs.remove(key);
+        }
+        sent
+    }
+}
+
+#[cfg(test)]
+#[path = "port_tests.rs"]
+mod tests;
+

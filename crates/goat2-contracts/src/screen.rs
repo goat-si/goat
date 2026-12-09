@@ -140,6 +140,9 @@ pub struct EngineAttempt {
     pub reason: Option<String>,
 }
 
+/// Most attempts one [EngineChoice] records (aside, ego, builtin, plus headroom), checked on write.
+pub const SCREEN_ENGINE_MAX_ATTEMPTS: usize = 8;
+
 /// GOAT 2: the engine picked for a cell and every attempt before it. Shown on the control pill
 /// and the work row; the host never switches engines without recording it here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
