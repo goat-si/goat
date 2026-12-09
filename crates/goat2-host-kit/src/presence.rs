@@ -217,7 +217,7 @@ fn system_idle() -> Option<Duration> {
     let session_id = std::env::var("XDG_SESSION_ID")
         .ok()
         .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())?;
+        .filter(|s| !s.is_empty() && !s.starts_with('-'))?;
 
     let mut cmd = Command::new("loginctl");
     cmd.args([

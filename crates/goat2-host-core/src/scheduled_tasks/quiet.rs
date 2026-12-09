@@ -20,30 +20,16 @@ use super::{
     defer_into_active_hours, is_scheduled_firing_id,
 };
 use crate::core::Host;
-
-const SILENT_MARKER: &str = "[SILENT]";
-const NOTHING_TO_DO_MARKERS: [&str; 2] = ["nothing_to_do", "[NOTHING_TO_DO]"];
+pub(crate) use goat2_host_kit::push::silence::is_silent_reply;
+use goat2_host_kit::push::silence::{TriageDecision, parse_triage_decision};
 
 /// First retry delay after a failed automatic firing.
 pub(crate) const BACKOFF_FIRST_MS: i64 = 2 * 60 * 1000;
 /// Longest retry delay.
 pub(crate) const BACKOFF_MAX_MS: i64 = 2 * 60 * 60 * 1000;
 
-/// Whether a reply is a silent marker (see the module docs). Trimmed whole-reply matches only.
-pub(crate) fn is_silent_reply(text: &str) -> bool {
-    let trimmed = text.trim();
-    if NOTHING_TO_DO_MARKERS
-        .iter()
-        .any(|marker| trimmed.eq_ignore_ascii_case(marker))
-    {
-        return true;
-    }
-    trimmed
-        .strip_prefix(SILENT_MARKER)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-}
-
-/// Whether a settled run notifies the person under its policy. A successful silent run never does.
+/// Whether a settled run notifies the person under its policy. A successful silent run never does,
+/// and `ImportantUpdates` honors standalone `<decision>DONT_NOTIFY</decision>` outside code blocks.
 pub(crate) fn should_notify_for_run(
     policy: StoredNotificationPolicy,
     succeeded: bool,
@@ -53,7 +39,13 @@ pub(crate) fn should_notify_for_run(
         return false;
     }
     match policy {
-        StoredNotificationPolicy::AllRuns | StoredNotificationPolicy::ImportantUpdates => true,
+        StoredNotificationPolicy::AllRuns => true,
+        StoredNotificationPolicy::ImportantUpdates => {
+            if !succeeded {
+                return true;
+            }
+            reply.and_then(parse_triage_decision) != Some(TriageDecision::DontNotify)
+        }
         StoredNotificationPolicy::FailedRunsOnly => !succeeded,
     }
 }

@@ -650,4 +650,72 @@ describe("ThreadNotifications audio unlock and dock badge across all 4 modes (S1
 
     stopBadge();
   });
+
+  it("renders and updates the host Delivery & quiet hours section when hostNotifications props are provided", async () => {
+    const onHostChange = vi.fn();
+    const initial = {
+      quietHours: { enabled: false, start: "22:00", end: "08:00" },
+      turnCompleteMode: "unfocused" as const,
+      phoneOnlyWhenAway: true,
+      awayAfterSecs: 60,
+      heldEscalationSecs: 30,
+      muteExemptNeedsYou: true,
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+    const renderWith = (hostNotifications: typeof initial) => {
+      act(() => {
+        root.render(
+          createElement(
+            V1I18n,
+            null,
+            createElement(NotificationSettingsScreen, {
+              threadAlerts: "needs_you",
+              onThreadAlertsChange: vi.fn(),
+              botAlerts: "needs_you",
+              onBotAlertsChange: vi.fn(),
+              botAlertsStatus: null,
+              botAlertsSaving: false,
+              hostNotifications,
+              onHostNotificationsChange: onHostChange,
+              hostNotificationsSaving: false,
+              hostNotificationsStatus: null,
+            }),
+          ),
+        );
+      });
+    };
+    renderWith(initial);
+    expect(container.querySelector("#host-delivery-quiet-hours")).not.toBeNull();
+    expect(container.querySelector("#quiet-hours-exempt-needs-you")).toBeNull();
+
+    // Toggling Quiet hours calls onHostChange with enabled=true.
+    const quietSwitch = container.querySelector<HTMLElement>('[aria-label="Quiet hours"]');
+    expect(quietSwitch).not.toBeNull();
+    await act(async () => {
+      quietSwitch!.click();
+    });
+    expect(onHostChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        quietHours: expect.objectContaining({ enabled: true, start: "22:00", end: "08:00" }),
+      }),
+    );
+
+    // Re-rendering with quietHours.enabled=true reveals Start/End inputs and Needs you bypasses quiet hours.
+    renderWith({ ...initial, quietHours: { enabled: true, start: "22:00", end: "08:00" } });
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Start"]')?.value).toBe("22:00");
+    expect(container.querySelector<HTMLInputElement>('[aria-label="End"]')?.value).toBe("08:00");
+    expect(container.querySelector("#quiet-hours-exempt-needs-you")).not.toBeNull();
+
+    // Changing Finished turns to "Always" calls onHostChange with turnCompleteMode="always".
+    await selectOption(container, "Finished turns notification policy", "Always");
+    expect(onHostChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ turnCompleteMode: "always" }),
+    );
+  });
 });

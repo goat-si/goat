@@ -819,6 +819,10 @@
       "types": "./src/goat2/memoryMethods.ts",
       "default": "./src/goat2/memoryMethods.ts"
     },
+    "./goat2/notifications": {
+      "types": "./src/goat2/notificationsMethods.ts",
+      "default": "./src/goat2/notificationsMethods.ts"
+    },
     "./goat2/phone-hello": {
       "types": "./src/goat2/phoneHello.ts",
       "default": "./src/goat2/phoneHello.ts"

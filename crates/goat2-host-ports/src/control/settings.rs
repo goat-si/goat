@@ -42,11 +42,12 @@ pub const AGENT_WRITABLE_KEYS: [&str; 19] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 26] = [
+pub const PERSON_ONLY_KEYS: [&str; 27] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
     "goatBotAlerts",
+    "notifications",
     "keepAwakeWhileAgentsWork",
     "lanConnections",
     "directMode",
@@ -71,7 +72,7 @@ pub const PERSON_ONLY_KEYS: [&str; 26] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 45] = [
+pub const ALL_KNOWN_KEYS: [&str; 46] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
@@ -117,6 +118,7 @@ pub const ALL_KNOWN_KEYS: [&str; 45] = [
     "cliProxyEndpoint",
     "providerOrder",
     "remoteLiveAccess",
+    "notifications",
 ];
 
 /// Metadata describing one `HostSettings` field for CLI discovery and documentation.
@@ -129,7 +131,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 45] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 46] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -400,6 +402,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 45] = [
         agent_writable: false,
         description: "How far other devices reach this machine's live devices, desktop and browser (off, view or control each; default control).",
     },
+    SettingDescriptor {
+        key: "notifications",
+        value_type: "object",
+        agent_writable: false,
+        description: "Host-owned cross-surface notification policy (quiet hours, turn completion mode, phone-away and desktop-hold timing).",
+    },
 ];
 
 /// Returns static descriptors for every field defined on `HostSettings`.
@@ -425,6 +433,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
     match key {
         "mcpServers" => "External MCP server configuration is person-only.",
         "goatBotAlerts" => "Bot notification routing is person-only.",
+        "notifications" => "Cross-surface notification policy is person-only.",
         "keepAwakeWhileAgentsWork" => "Machine sleep policy is person-only.",
         "lanConnections" | "directMode" => "Connections on this network are person-only.",
         "automaticRuntimeUpdates" | "automaticServerUpdates" => {
@@ -1054,6 +1063,7 @@ pub fn build_update_frame(
         automatic_git_fetch_interval,
         provider_order: None,
         remote_live_access: None,
+        notifications: None,
         machine: None,
     })
 }
@@ -1189,6 +1199,11 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_remote_live_access(key, value)?;
             Ok(())
         }
+        "notifications" => {
+            let _: goat2_contracts::HostNotificationSettings =
+                serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+            Ok(())
+        }
         "cursorNameLabel" => {
             parse_cursor_name_label(key, value)?;
             Ok(())
@@ -1315,6 +1330,7 @@ pub fn build_human_update_frame(
     let mut disabled_built_in_skills = None;
     let mut provider_order = None;
     let mut remote_live_access = None;
+    let mut notifications = None;
 
     for (key, value) in patch {
         match key.as_str() {
@@ -1451,6 +1467,11 @@ pub fn build_human_update_frame(
             "remoteLiveAccess" => {
                 remote_live_access = Some(parse_remote_live_access(key, value)?);
             }
+            "notifications" => {
+                let parsed: goat2_contracts::HostNotificationSettings =
+                    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+                notifications = Some(parsed.normalized());
+            }
             "providerOrder" => {
                 provider_order = Some(parse_provider_order(key, value)?);
             }
@@ -1505,6 +1526,7 @@ pub fn build_human_update_frame(
         disabled_built_in_skills,
         provider_order,
         remote_live_access,
+        notifications,
         machine: None,
     })
 }

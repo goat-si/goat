@@ -3,6 +3,7 @@ import type { AgentToolListing } from "./AgentToolListing.ts";
 import type { CursorNameLabel } from "./CursorNameLabel.ts";
 import type { DirectMode } from "./DirectMode.ts";
 import type { GoatBotAlerts } from "./GoatBotAlerts.ts";
+import type { HostNotificationSettings } from "./HostNotificationSettings.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
@@ -253,4 +254,8 @@ pullRequestWatchPolicy?: PullRequestWatchPolicy,
 /**
  * This settings feed's host accepts pullRequestWatchPolicy updates; never inferred for old peers.
  */
-pullRequestWatchPolicySupported?: boolean, };
+pullRequestWatchPolicySupported?: boolean,
+/**
+ * Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing).
+ */
+notifications?: HostNotificationSettings, };

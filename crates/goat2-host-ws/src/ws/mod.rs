@@ -1557,6 +1557,33 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 else if !goat2_contracts::valid_coalesce_ms(coalesce_ms) { error(&tx,None,None,"bad_frame","coalesceMs must be 0 or 100..=2000"); }
                                 else { push_policy.set(coalesce_ms); }
                             }
+                            ClientFrame::SetClientPresence {
+                                seq,
+                                device_kind,
+                                focused,
+                                visible,
+                                mode,
+                                active_thread_ids,
+                                selected_inbox_request_id,
+                                voice_active,
+                                banners_deliverable,
+                            } => {
+                                app.host.update_presence(
+                                    conn_id,
+                                    phone.is_some(),
+                                    goat2_host_kit::presence_registry::PresenceUpdate {
+                                        seq,
+                                        device_kind,
+                                        focused,
+                                        visible,
+                                        mode,
+                                        active_thread_ids,
+                                        selected_inbox_request_id,
+                                        voice_active,
+                                        banners_deliverable,
+                                    },
+                                );
+                            }
                             ClientFrame::SubscribeThread {
                                 sub_id,
                                 thread_id,

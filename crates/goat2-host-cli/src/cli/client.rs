@@ -1627,6 +1627,7 @@ fn update_settings_frame(
         automatic_git_fetch_interval: None,
         provider_order: None,
         remote_live_access: None,
+        notifications: None,
         machine: None,
     }
 }

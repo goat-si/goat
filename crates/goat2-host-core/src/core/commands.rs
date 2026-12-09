@@ -1945,7 +1945,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::DismissDevImportOffer { .. } => 13,
         Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }
-        | Command::WatchThreadPullRequest { .. } => 16,
+        | Command::WatchThreadPullRequest { .. }
+        | Command::SetClientPresence { .. } => 16,
     }
 }
 
@@ -2403,8 +2404,26 @@ impl WsHost for Host {
 
     fn disconnect_ui(&self, conn_id: u64) {
         self.artifact_render_disconnect(conn_id);
+        if self.inner.bot.presence().disconnect(conn_id)
+            && let Some(doorbell) = self.inner.doorbell.get()
+        {
+            doorbell.flush_held_on_away();
+        }
         if let Some(links) = self.inner.mesh.pen_links_expect() {
             links.disconnect_ui(conn_id);
+        }
+    }
+
+    fn update_presence(
+        &self,
+        conn_id: u64,
+        is_phone: bool,
+        update: goat2_host_kit::presence_registry::PresenceUpdate,
+    ) {
+        if self.inner.bot.presence().update(conn_id, is_phone, update)
+            && let Some(doorbell) = self.inner.doorbell.get()
+        {
+            doorbell.flush_held_on_away();
         }
     }
 

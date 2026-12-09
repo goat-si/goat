@@ -18,6 +18,7 @@ export {
   isDesktopComputerUseCursor,
   selectPrimaryDesktopAgentCursor,
 } from "./agentCursor.ts";
+export { DEFAULT_HOST_NOTIFICATION_SETTINGS, isMutedByQuietHours, isQuietWindowActive, parseQuietHoursTime } from "./quietHours.ts";
 export { approvalRequestKind, type ApprovalRequestKind } from "./approvalKind.ts";
 export { askAnswer } from "./askAnswer.ts";
 export {

@@ -48,6 +48,54 @@
         }
       ]
     },
+    "HostNotificationSettings": {
+      "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
+      "properties": {
+        "awayAfterSecs": {
+          "default": 60,
+          "description": "Seconds of desktop HID inactivity before treating the person as away (`5..=3600`).",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 5,
+          "type": "integer"
+        },
+        "heldEscalationSecs": {
+          "default": 30,
+          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding).",
+          "format": "uint32",
+          "maximum": 300,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "muteExemptNeedsYou": {
+          "default": true,
+          "description": "When `true` (default), `needs_you` asks bypass quiet hours.",
+          "type": "boolean"
+        },
+        "phoneOnlyWhenAway": {
+          "default": true,
+          "description": "Only send non-urgent mobile pushes when the person is away from desktop (default `true`).",
+          "type": "boolean"
+        },
+        "quietHours": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuietHoursSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional quiet hours window evaluated across host doorbell and desktop notifier."
+        },
+        "turnCompleteMode": {
+          "$ref": "#/$defs/TurnCompleteNotificationMode",
+          "default": "unfocused",
+          "description": "Policy for finished-turn notifications across desktop and mobile."
+        }
+      },
+      "type": "object"
+    },
     "HostSettings": {
       "description": "Settings the host applies. Each field has a default, so a file written by an older build reads.",
       "properties": {
@@ -217,6 +265,17 @@
           "default": true,
           "description": "Default for new worktrees whose strategy leaves `startFromOrigin` out (v1\n`newWorktreesStartFromOrigin`, packages/contracts/src/settings.ts:1307-1309 @916b5ccc1b2):\ntrue creates them from the remote-tracking base ref. Default true, so a settings.json\nwritten before this field reads as true. An older build that rewrites the file drops it,\nand it then reads back as true. A per-project override is not in this contract yet.",
           "type": "boolean"
+        },
+        "notifications": {
+          "$ref": "#/$defs/HostNotificationSettings",
+          "default": {
+            "awayAfterSecs": 60,
+            "heldEscalationSecs": 30,
+            "muteExemptNeedsYou": true,
+            "phoneOnlyWhenAway": true,
+            "turnCompleteMode": "unfocused"
+          },
+          "description": "Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing)."
         },
         "providerOrder": {
           "default": [],
@@ -606,6 +665,34 @@
       ],
       "type": "string"
     },
+    "QuietHoursSettings": {
+      "description": "Optional wall-clock quiet hours window.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Whether quiet hours suppression is active.",
+          "type": "boolean"
+        },
+        "end": {
+          "default": "08:00",
+          "description": "End wall-clock time in 24-hour `HH:MM` format (for example `\"08:00\"`).\nWhen `start == end`, quiet hours fail open (inactive).",
+          "type": "string"
+        },
+        "start": {
+          "default": "22:00",
+          "description": "Start wall-clock time in 24-hour `HH:MM` format (for example `\"22:00\"`).",
+          "type": "string"
+        },
+        "timezone": {
+          "description": "IANA timezone (for example `\"America/New_York\"`), `\"UTC\"`, `±HH:MM`, or `\"local\"` / `None`\nfor the host's local timezone. Invalid values fail open (inactive).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "RemoteLiveAccess": {
       "description": "[crate::HostSettings::remote_live_access]: one [LiveAccessMode] per surface.",
       "properties": {
@@ -772,6 +859,31 @@
         }
       },
       "type": "object"
+    },
+    "TurnCompleteNotificationMode": {
+      "description": "When finished turns notify across surfaces.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Never notify for turn completions.",
+          "type": "string"
+        },
+        {
+          "const": "unfocused",
+          "description": "Notify when the person is unfocused or away from the thread (default).",
+          "type": "string"
+        },
+        {
+          "const": "long_only",
+          "description": "Notify only for long-running turns (>= 60 s) when unfocused or away.",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "Notify for finished turns on any thread not currently open on screen.",
+          "type": "string"
+        }
+      ]
     },
     "WorktreeCleanup": {
       "description": "Per-host cleanup mode; an absent override uses host-wide settings.",

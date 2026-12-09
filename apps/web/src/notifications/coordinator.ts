@@ -17,6 +17,8 @@
 //   reconnect resumes after the newest sequence seen, and the history a cursorless subscription replays alerts only for
 //   events that happened after the coordinator started. What the host feed does not cover keeps the card rules: relayed
 //   bots on other machines, deeper workers, a bot's own failed run, and every bot alert on a host without the feed.
+import { DEFAULT_HOST_NOTIFICATION_SETTINGS, isMutedByQuietHours } from "@goat2/client";
+import type { HostNotificationSettings } from "@goat2/contracts-rs";
 import { cardsSettled } from "../host/store.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
@@ -98,6 +100,8 @@ export interface NotificationDeps {
   readonly env: NotificationEnv;
   readonly threadAlerts: () => ThreadAlerts;
   readonly botAlerts: () => BotAlerts;
+  /** Host-owned cross-surface notification settings (quiet hours, turn completion mode). */
+  readonly hostNotifications?: () => HostNotificationSettings | undefined;
   /** Per-kind sound presets; defaults to the browser's notificationPrefs store. */
   readonly soundPresets?: () => NotificationSoundPresets;
   /** Threads on screen now: the thread in thread mode, a bot's chat, the worker in the right panel, split thread, or selected inbox item. */
@@ -289,8 +293,33 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     return handle;
   };
 
-  // Whether a thread banner may show now: banners on, the window not in front, permission (v1 :476-482).
-  const threadBannerOk = () => kit.hasDesktopNotifications(kit.mode()) && !env.focused() && env.permission() === "granted";
+  const LONG_TURN_THRESHOLD_MS = 60_000;
+  const runStartedAt = new Map<string, number>();
+  const lastRunDurationMs = new Map<string, number>();
+  const readHostNotifications = () => deps.hostNotifications?.() ?? DEFAULT_HOST_NOTIFICATION_SETTINGS;
+  const quietMuted = (kind: "needs_you" | "bot_reply" | "turn_completed" | "turn_failed") =>
+    isMutedByQuietHours(readHostNotifications(), kind, new Date(env.now()));
+  const turnCompletionAllowed = (
+    key: string,
+    kind: "input" | "completion",
+    status: CardAttentionStatus | null,
+  ): boolean => {
+    const mode = readHostNotifications().turnCompleteMode;
+    if (kind === "completion") {
+      if (mode === "off") return false;
+      if (mode === "long_only" && status !== "failed") {
+        return (lastRunDurationMs.get(key) ?? 0) >= LONG_TURN_THRESHOLD_MS;
+      }
+      return true;
+    }
+    if (status === "failed" && mode === "off") return false;
+    return true;
+  };
+  // Whether a thread banner may show now: banners on, window not in front (or turnCompleteMode === "always" for completions), permission.
+  const threadBannerOk = (kind: "input" | "completion" = "input") =>
+    kit.hasDesktopNotifications(kit.mode()) &&
+    (!env.focused() || (kind === "completion" && readHostNotifications().turnCompleteMode === "always" && !viewingInbox())) &&
+    env.permission() === "granted";
   // Owner exception 1 (docs/design/os-side-effects.md): bot banners still show when thread notifications are off,
   // silent, unless the person is already viewing that thread or actively triaging Inbox.
   const botBannerOk = () => !viewingInbox() && env.permission() === "granted";
@@ -315,11 +344,19 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   const presentThread = (state: State, kind: "input" | "completion") => {
     const { status } = state;
     if (!allowsThreadAlert(deps.threadAlerts(), kind, status) || viewing(state.key)) return;
+    if (!turnCompletionAllowed(state.key, kind, status)) return;
+    const quietKind =
+      kind === "input" && asking(state)
+        ? "needs_you"
+        : status === "failed"
+          ? "turn_failed"
+          : "turn_completed";
+    if (quietMuted(quietKind)) return;
     const mode: V1NotificationMode = kit.mode();
     if (kit.hasNotificationSound(mode) && !(kind === "completion" && viewingInbox())) {
       playSound(kind);
     }
-    if (threadBannerOk()) threadBanner(state, kind);
+    if (threadBannerOk(kind)) threadBanner(state, kind);
   };
   const threadBanner = (state: State, kind: "input" | "completion") => {
     const { card, status } = state;
@@ -347,6 +384,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (route.kind !== "bot") return;
     const event = botAttentionKind(route, card, kind, status);
     if (event === null || !allowsBotAlert(deps.botAlerts(), event) || viewing(state.key)) return;
+    const quietKind = kind === "input" && asking(state) ? "needs_you" : "bot_reply";
+    if (quietMuted(quietKind)) return;
     // v1 let the OS play its default sound on bot banners; GOAT plays its own sound under the person's sound mode instead,
     // and the banner stays silent (OS-SOUND, docs/design/os-side-effects.md).
     if (kit.hasNotificationSound(kit.mode()) && !(kind === "completion" && viewingInbox())) playSound(kind);
@@ -382,9 +421,12 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   const resultAllowed = ({ state, kind }: { readonly state: State; readonly kind: "input" | "completion" }) => {
     if (viewing(state.key)) return false;
     if (state.route.kind === "bot") {
+      if (quietMuted("bot_reply")) return false;
       const event = botAttentionKind(state.route, state.card, kind, state.status);
       return event !== null && allowsBotAlert(deps.botAlerts(), event);
     }
+    if (!turnCompletionAllowed(state.key, kind, state.status)) return false;
+    if (quietMuted(state.status === "failed" ? "turn_failed" : "turn_completed")) return false;
     return allowsThreadAlert(deps.threadAlerts(), kind, state.status);
   };
   const flushResults = (held: ReadonlyArray<{ readonly state: State; readonly kind: "input" | "completion" }>) => {
@@ -471,6 +513,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       const result = event.kind === "finished" || event.kind === "failed";
       if (card && (card.archivedAt !== null || (result && cardSnoozed(card, now)))) continue;
       if (!isAttentionKind(event.kind) || !allowsBotAlert(mode, event.kind) || viewing(event.threadId)) continue;
+      if (quietMuted(result ? "bot_reply" : "needs_you")) continue;
       (result ? results : asks).push({ event, kind: event.kind });
     }
     // Events the host lost: what the card rules left to them is shown from the cards, once the pages after the gap have
@@ -559,6 +602,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     asks.delete(threadId);
     announced.delete(threadId);
     deferred.delete(threadId);
+    runStartedAt.delete(threadId);
+    lastRunDurationMs.delete(threadId);
     closeAsks(threadId);
   };
 
@@ -652,6 +697,15 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       }
       const seen = observeCard(card, asks.get(key));
       asks.set(key, seen.memory);
+      if (card.status === "running") {
+        if (!runStartedAt.has(key)) runStartedAt.set(key, now);
+      } else {
+        const started = runStartedAt.get(key);
+        if (started !== undefined) {
+          lastRunDurationMs.set(key, Math.max(0, now - started));
+          runStartedAt.delete(key);
+        }
+      }
       const state: State = { ...seen.observation, key, card, route, status: seen.status };
       changed.push([prior, state, recreated]);
       // The background announcer, stepped for this card only: v1's fold (backgroundThreadAnnouncement.ts:76-113) on

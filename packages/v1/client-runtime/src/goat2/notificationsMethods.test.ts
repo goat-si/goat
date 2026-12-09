@@ -1,0 +1,145 @@
+import { it } from "@effect/vitest";
+import { Effect } from "effect";
+import { describe, expect } from "vite-plus/test";
+import {
+  readGoat2NotificationSettings,
+  sendGoat2ClientPresence,
+  updateGoat2NotificationSettings,
+} from "./notificationsMethods.ts";
+import { makeHostDouble } from "./testing/hostDouble.ts";
+import type { Goat2Wire } from "./threadRegistry.ts";
+import { makeGoat2Wire } from "./wire.ts";
+
+describe("goat2 notificationsMethods", () => {
+  it.effect("reads host notification settings and reflects settings:write scope", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const host = makeHostDouble({
+          hello: {
+            type: "phone_hello",
+            hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" },
+            environmentId: "env-1",
+            label: "Machine",
+            phoneId: "abcdefghijklmnopqrstuvwxyz",
+            scopes: ["orchestration:read", "settings:write"],
+          },
+          subscriptions: {
+            subscribe_settings: [
+              {
+                type: "settings",
+                settings: {
+                  goatBotAlerts: "needs_you",
+                  notifications: {
+                    quietHours: { enabled: true, start: "22:00", end: "07:30", timezone: "UTC" },
+                    turnCompleteMode: "long_only",
+                    phoneOnlyWhenAway: true,
+                    awayAfterSecs: 90,
+                    heldEscalationSecs: 15,
+                    muteExemptNeedsYou: true,
+                  },
+                } as never,
+              },
+            ],
+          },
+        });
+        const wire = yield* makeGoat2Wire(host.socket);
+        const res = yield* readGoat2NotificationSettings(wire as unknown as Goat2Wire);
+        expect(res).toEqual({
+          ok: true,
+          canWrite: true,
+          goatBotAlerts: "needs_you",
+          notifications: {
+            quietHours: { enabled: true, start: "22:00", end: "07:30", timezone: "UTC" },
+            turnCompleteMode: "long_only",
+            phoneOnlyWhenAway: true,
+            awayAfterSecs: 90,
+            heldEscalationSecs: 15,
+            muteExemptNeedsYou: true,
+          },
+        });
+        expect(host.sent.some((f) => f.type === "subscribe_settings")).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect("sends narrow update_settings with only notification fields and rejects empty patch", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const host = makeHostDouble({
+          hello: {
+            type: "phone_hello",
+            hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" },
+            environmentId: "env-1",
+            label: "Machine",
+            phoneId: "abcdefghijklmnopqrstuvwxyz",
+            scopes: ["settings:write"],
+          },
+          command: (frame) =>
+            frame.type === "update_settings"
+              ? { type: "command_result", ok: true }
+              : undefined,
+        });
+        const wire = yield* makeGoat2Wire(host.socket);
+        const empty = yield* updateGoat2NotificationSettings(wire as unknown as Goat2Wire, {});
+        expect(empty.ok).toBe(false);
+        expect(host.sent.filter((f) => f.type === "update_settings")).toHaveLength(0);
+
+        const updated = yield* updateGoat2NotificationSettings(wire as unknown as Goat2Wire, {
+          notifications: {
+            turnCompleteMode: "always",
+            phoneOnlyWhenAway: false,
+            awayAfterSecs: 60,
+            heldEscalationSecs: 0,
+            muteExemptNeedsYou: true,
+          },
+        });
+        expect(updated.ok).toBe(true);
+        const sent = host.sent.find((f) => f.type === "update_settings");
+        expect(sent).toMatchObject({
+          type: "update_settings",
+          notifications: { turnCompleteMode: "always", phoneOnlyWhenAway: false, heldEscalationSecs: 0 },
+        });
+        expect(Object.keys(sent ?? {}).sort()).toEqual(["clientRequestId", "notifications", "reqId", "type"]);
+      }),
+    ),
+  );
+
+  it.effect("sends fire-and-forget set_client_presence with monotonic seq and mobile deviceKind", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const host = makeHostDouble();
+        const wire = yield* makeGoat2Wire(host.socket);
+        yield* sendGoat2ClientPresence(wire as unknown as Goat2Wire, {
+          focused: true,
+          visible: true,
+          activeThreadIds: ["thr-1"],
+          viewingInbox: false,
+          bannersDeliverable: true,
+        });
+        yield* sendGoat2ClientPresence(wire as unknown as Goat2Wire, {
+          focused: true,
+          visible: true,
+          activeThreadIds: [],
+          viewingInbox: true,
+          bannersDeliverable: true,
+        });
+        const frames = host.sent.filter((f) => f.type === "set_client_presence");
+        expect(frames).toHaveLength(2);
+        expect(frames[0]).toMatchObject({
+          type: "set_client_presence",
+          seq: 1,
+          deviceKind: "mobile",
+          mode: "threads",
+          activeThreadIds: ["thr-1"],
+        });
+        expect(frames[1]).toMatchObject({
+          type: "set_client_presence",
+          seq: 2,
+          deviceKind: "mobile",
+          mode: "inbox",
+          activeThreadIds: [],
+        });
+      }),
+    ),
+  );
+});
