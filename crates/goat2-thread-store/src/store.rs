@@ -61,6 +61,9 @@ fn segment_read_decompressed_cap(first: u64, last: u64) -> Option<usize> {
     usize::try_from(max_records.saturating_mul(MAX_RECOVERY_LINE_BYTES as u64)).ok()
 }
 
+/// The callback [Store::set_flush_waker] registers.
+pub type FlushWaker = Arc<dyn Fn() + Send + Sync>;
+
 /// Store settings.
 #[derive(Debug, Clone)]
 pub struct StoreOptions {
@@ -639,6 +642,8 @@ pub struct Store {
     sync_group: SyncGroup,
     /// Open append handles, at most [StoreOptions::max_open_logs] (least recently used closed).
     writers: Mutex<crate::writers::Writers>,
+    /// Called when something waits for [Store::flush] ([Store::set_flush_waker]).
+    flush_waker: Mutex<Option<FlushWaker>>,
     /// Declared last so it drops last: the lock is released only after every log file and the
     /// index connection above have closed.
     /// None only for a read-only store whose data folder has no lock file (it creates none).
@@ -1221,6 +1226,23 @@ fn read_card_file(dir: &Path) -> Result<Option<CardFile>> {
 }
 
 impl Store {
+    /// Register the callback the store makes whenever something waits for [Store::flush]: an
+    /// append (a batched card, an index row), a cache write to retry, or a thread still stale or
+    /// poisoned after a flush. It is called once at registration, so whatever `open` left is
+    /// flushed too. A host can then sleep between flushes instead of polling (P4-B, 0 Hz idle).
+    pub fn set_flush_waker(&self, waker: FlushWaker) {
+        *lock(&self.flush_waker) = Some(waker);
+        self.want_flush();
+    }
+
+    /// Tell the registered flusher there is something to flush (no-op without one).
+    pub(crate) fn want_flush(&self) {
+        let waker = lock(&self.flush_waker).clone();
+        if let Some(waker) = waker {
+            waker();
+        }
+    }
+
     /// Whether a store holds `root`'s lock right now, for a caller that waits without blocking
     /// its thread (an async runtime) before [Store::open], which keeps its own wait and stays the
     /// authority. A probe: a free lock is taken for a moment and let go at once, a held one is
@@ -1343,6 +1365,7 @@ impl Store {
             compact_pause: Mutex::new(None),
             sync_group: SyncGroup::default(),
             writers: Mutex::new(crate::writers::Writers::new(max_open_logs)),
+            flush_waker: Mutex::new(None),
         };
         let mut report = StartupReport::empty();
         report.read_only = store.read_only.as_ref().map(|p| p.message.clone());

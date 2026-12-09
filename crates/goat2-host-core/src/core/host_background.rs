@@ -3,13 +3,22 @@
 use super::*;
 
 impl Host {
-    /// Lane A batches in-run card writes until `flush`.
+    /// Lane A batches in-run card writes until `flush`. P4-B: the flusher sleeps until the store
+    /// has something to write (0 Hz idle), then gives it 500 ms to batch.
     pub(super) fn spawn_flusher(&self) {
         let host = self.clone();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let waker = wake.clone();
+        let parks = self
+            .inner
+            .store
+            .set_flush_waker(Arc::new(move || waker.notify_one()));
         let task = tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_millis(500));
             loop {
-                tick.tick().await;
+                if parks {
+                    wake.notified().await;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
                 let store = host.inner.store.clone();
                 if let Ok(Err(err)) = tokio::task::spawn_blocking(move || store.flush()).await {
                     tracing::warn!(target: "goat2_host_core::core", %err, "card flush failed");
