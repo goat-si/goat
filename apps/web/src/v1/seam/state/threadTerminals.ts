@@ -13,7 +13,7 @@
 // dropped from every later list too, the drawer adopts only live terminals it does not already hold
 // (adoptDrawerTerminalIds), and a finished terminal keeps its host watch only while a place holds it (keep): a shell that
 // exited on its own in the drawer layout or a tab stays readable there, as in v1.
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 import { resolveTerminalSessionLabel } from "@goat/shared/terminalLabels";
 import type { HostClient } from "../../../host/client.ts";
 import type { CommandResult, TerminalSummary } from "../../../host/wire.ts";
@@ -349,19 +349,8 @@ export function threadTerminals(client: HostClient, threadId: string): ThreadTer
 /** Uses the thread's terminal registry while mounted (no host or no thread: none). */
 export function useThreadTerminals(client: HostClient | null, threadId: string | null) {
   const registry = client === null || threadId === null ? null : threadTerminals(client, threadId);
-  const state = useSyncExternalStore(
-    (listener) => {
-      if (registry === null) return () => {};
-      const unsubscribe = registry.subscribe(listener);
-      const release = registry.acquire();
-      return () => {
-        unsubscribe();
-        release();
-      };
-    },
-    registry?.getState ?? initialState,
-    initialState,
-  );
+  useLayoutEffect(() => registry?.acquire(), [registry]);
+  const state = useSyncExternalStore(registry?.subscribe ?? noSubscribe, registry?.getState ?? initialState);
   return { registry, state };
 }
 

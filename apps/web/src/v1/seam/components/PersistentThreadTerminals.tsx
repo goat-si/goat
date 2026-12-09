@@ -11,7 +11,7 @@ import { effectiveWritableThreadCwd } from "../../../host/threadCwd.ts";
 // Each place shows its own open and close failures (and both the list failure); terminal tabs drop terminals the host
 // no longer lists (useReconcilePanelTerminals).
 import type { ScopedThreadRef, ThreadId, ResolvedKeybindingsConfig } from "@goat/contracts";
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
 import type { TerminalSummary } from "../../../host/wire.ts";
 import { isImeComposingEvent } from "../../../ui-state/ime.ts";
@@ -136,14 +136,7 @@ export function PersistentThreadTerminalDrawer({
 
   // The saved layout's terminals keep their host watch while the drawer is mounted, finished ones included.
   const keptKey = layout.terminalIds.join("\0");
-  useSyncExternalStore(
-    () => {
-      const release = registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0"));
-      return () => release?.();
-    },
-    () => null,
-    () => null,
-  );
+  useLayoutEffect(() => registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0")), [registry, owner, keptKey]);
 
   // The server owns the IDs. Keep v1's order and split layout for the IDs it still serves, minus the ones a panel tab
   // holds, and adopt only live terminals (adoptDrawerTerminalIds). Runs for each host list, also one the registry made
@@ -265,14 +258,7 @@ export function PersistentThreadTerminalPanel({
   const owner = `panel:${surface.id}:${useId()}`;
   // The tab's terminals keep their host watch while it is mounted, finished ones included (a tab never adopts).
   const keptKey = surface.terminalIds.join("\0");
-  useSyncExternalStore(
-    () => {
-      const release = registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0"));
-      return () => release?.();
-    },
-    () => null,
-    () => null,
-  );
+  useLayoutEffect(() => registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0")), [registry, owner, keptKey]);
   const shownKey = visible ? terminalIds.join("\0") : "";
   useLayoutEffect(() => {
     setTerminalsVisible(threadId, owner, shownKey === "" ? [] : shownKey.split("\0"));
