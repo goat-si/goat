@@ -105,6 +105,14 @@ the capabilities probe (`apps/server/src/provider/ClaudeProvider.ts:296`) does.
 - [x] C-Gate round 1 (codex xai/grok-4.7 xhigh) on `75149559742`: FAIL, 1 P0 (a committed `.claude` link to a
   tracked folder made its `settings.local.json` look untracked and approve), 2 P2 (glob characters in the
   folder name; Claude keeps the approval at the git root for subfolder sessions). All fixed with tests.
-- [ ] C-Gate round 2
-- [ ] Check
-- [ ] PR
+- [x] C-Gate round 2 on `dfbcd46eb2a`: PASS (P0 and both P2 closed, nothing new).
+- [x] Check (Linux lane machine, on `dfbcd46eb2a`): `cargo fmt --all --check` 0; `cargo check --workspace
+  --all-targets` 0; `cargo clippy --all-targets --no-deps -D warnings` on goat2-engine-claude, goat2-engine-acp,
+  goat2-engine-codex 0; `pnpm check:ratchets` 0 (host-core-src-lines unchanged); `python3 scripts/v1-lift.py
+  --check` 0; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings; `project_mcp_trust` 16/16 with
+  the live Claude test; `cargo test` for the three crates all pass except two tests in
+  `crates/goat2-engine-codex/tests/items.rs` (`goat_direct_goat_call_extracts_target_and_preserves_screen_and_secret_redaction`,
+  `nested_goat_calls_survive_screen_redaction_only_when_route_is_known_non_screen`), which fail the same way on
+  plain `origin/goat2` @ `ba58f9924a4`.
+  NOT RUN: macOS, Windows; Gemini CLI live.
+- [x] PR (see the branch `goat2_perf_p0_09_project_mcp_trust`).
