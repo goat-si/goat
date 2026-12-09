@@ -55,7 +55,9 @@ mod candidates;
 mod claim_gate;
 mod cycle;
 mod episodic;
+mod l1_plan;
 mod maintenance;
+pub mod model_tier;
 mod recovery;
 mod scheduler;
 mod sentences;
@@ -70,7 +72,10 @@ pub use candidates::*;
 pub use claim_gate::*;
 use cycle::*;
 pub use episodic::*;
+use l1_plan::*;
+pub use l1_plan::{USER_L1_DEMOTION_TARGET_CHARS, USER_L1_MAX_CHARS};
 use maintenance::*;
+pub use model_tier::*;
 pub use scheduler::*;
 pub use sentences::*;
 pub use stores::*;
@@ -85,9 +90,10 @@ const DREAM_PENDING_L1_REL_PATH: &str = ".dream/pending_l1_approval.json";
 const WATERMARK_SCHEMA_VERSION: u32 = 1;
 const CURSOR_SCHEMA_VERSION: u32 = 1;
 const MAX_CANDIDATE_CHARS: usize = 400;
-/// On-disk maintenance threshold, independent of the smaller prompt slot budget.
-pub const L1_MAX_CHARS: usize = 12_000;
-pub const L1_DEMOTION_TARGET_CHARS: usize = 10_800;
+/// On-disk maintenance threshold for `MEMORY.md`, aligned to its prompt slot budget (`2,500` chars).
+pub const L1_MAX_CHARS: usize = MEMORY_RULES_L1_MAX_CHARS;
+/// Target size after demoting dream-owned `MEMORY.md` bullets (90% of slot budget).
+pub const L1_DEMOTION_TARGET_CHARS: usize = 2_250;
 pub const CONTRADICTION_SHARE_MAX: f64 = 0.20;
 pub const MIN_ENTRIES_FOR_CONTRADICTION_CAP: usize = 5;
 
@@ -281,6 +287,8 @@ pub struct MemoryDreamEngine {
     cancel_flag: Arc<AtomicBool>,
     stage_tx: watch::Sender<Option<DreamStage>>,
     leader_oracle: Mutex<Arc<dyn DreamLeaderOracle>>,
+    provider_pool: Mutex<Arc<dyn DreamProviderPool>>,
+    semantic_consolidator: Mutex<Arc<dyn DreamSemanticConsolidator>>,
     last_report: Mutex<Option<MemoryDreamReport>>,
     pending_l1_lock: tokio::sync::Mutex<()>,
 }
@@ -306,9 +314,45 @@ impl MemoryDreamEngine {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             stage_tx,
             leader_oracle: Mutex::new(Arc::new(LocalStandaloneLeaderOracle::new("local"))),
+            provider_pool: Mutex::new(Arc::new(EmptyDreamProviderPool)),
+            semantic_consolidator: Mutex::new(Arc::new(NoopDreamSemanticConsolidator)),
             last_report: Mutex::new(None),
             pending_l1_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Replaces the provider pool queried during model-unpinned Dreaming resolution.
+    pub fn set_provider_pool(&self, pool: Arc<dyn DreamProviderPool>) {
+        *self.provider_pool.lock().unwrap_or_else(|p| p.into_inner()) = pool;
+    }
+
+    /// Returns the currently configured provider pool.
+    pub fn provider_pool(&self) -> Arc<dyn DreamProviderPool> {
+        self.provider_pool
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Replaces the sandboxed read-only semantic consolidator invoked for Tier 1 / Tier 2 runs.
+    pub fn set_semantic_consolidator(&self, consolidator: Arc<dyn DreamSemanticConsolidator>) {
+        *self
+            .semantic_consolidator
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = consolidator;
+    }
+
+    /// Returns the currently configured semantic consolidator.
+    pub fn semantic_consolidator(&self) -> Arc<dyn DreamSemanticConsolidator> {
+        self.semantic_consolidator
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Returns the persistent fail-closed memory-egress consent & model policy store.
+    pub fn model_consent_store(&self) -> DreamModelConsentStore {
+        DreamModelConsentStore::new(self.memory_root.clone())
     }
 
     /// Replaces the single-leader oracle (e.g., wiring [`HostDreamLeaderOracle`] in `core/mod.rs`).
@@ -437,6 +481,9 @@ pub struct TransactionalDreamOptions {
     pub max_entries_per_run: usize,
     pub auto_interval_secs: u64,
     pub auto_min_sessions: u32,
+    /// Optional per-run override of the persistent [`DreamModelPolicy`] (default `None` → uses
+    /// `.dream/model_policy.json`, which defaults to `DreamModelPolicy::Auto`).
+    pub model_policy: Option<DreamModelPolicy>,
 }
 
 impl Default for TransactionalDreamOptions {
@@ -449,6 +496,7 @@ impl Default for TransactionalDreamOptions {
             max_entries_per_run: MEMORY_DREAM_MAX_ENTRIES_PER_RUN,
             auto_interval_secs: MEMORY_DREAM_INTERVAL_SECS,
             auto_min_sessions: MEMORY_DREAM_MIN_SESSIONS,
+            model_policy: None,
         }
     }
 }
@@ -479,6 +527,9 @@ pub struct TransactionalDreamResult {
     pub file_changes: Vec<DreamRunFileChange>,
     pub cancelled: bool,
     pub note: Option<String>,
+    pub executed_tier: DreamExecutionTier,
+    pub resolved_model: Option<String>,
+    pub fallback_reason: Option<String>,
 }
 
 /// Recovery summary returned by [`MemoryDreamEngine::recover_incomplete_dreams`].
@@ -511,6 +562,13 @@ struct StagedFileEntry {
     family: Option<String>,
     #[serde(default)]
     allow_shrink: bool,
+    /// L2 target paths whose commit MUST succeed before crash recovery may apply this entry.
+    #[serde(default)]
+    archive_deps: BTreeSet<String>,
+    /// Canonical keys of demoted L1 bullets whose SHA-256-verified archive must exist on disk
+    /// before crash recovery may apply an L1 shrink.
+    #[serde(default)]
+    archived_demoted_keys: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -553,119 +611,6 @@ struct ParsedTopicSections {
     current_claims: Vec<TopicClaim>,
     extra_sections: Vec<Vec<String>>,
     history_lines: Vec<String>,
-}
-
-/// Appends deduplicated `src:user` claims to an L1 file (`USER.md` or `MEMORY.md`) under its
-/// fixed character budget while preserving EVERY existing non-tombstoned hand-written line
-/// (headings, prose paragraphs, numbered lists, and bullets) in original order.
-///
-/// If the existing file is already at/over `max_chars` (or no new bullet fits without truncating
-/// existing content), leaves `base_content` completely untouched and returns `budget_full = true`
-/// so the caller records `l1_budget_full` instead of deleting user content (Invariant #1 & #2).
-fn regenerate_bounded_l1(
-    heading: &str,
-    base_content: &str,
-    new_user_claims: &[(String, String)],
-    max_chars: usize,
-    tombstones: &[ForgetTombstone],
-) -> (String, u32, bool) {
-    let mut seen_norms: BTreeSet<String> = BTreeSet::new();
-    let mut preserved_lines: Vec<String> = Vec::new();
-
-    // Preserve ALL existing non-tombstoned lines verbatim (headings, prose, numbered lists,
-    // bullets, blank spacing) in original order.
-    for raw in base_content.lines() {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty()
-            && tombstones
-                .iter()
-                .any(|t| t.matches_item(None, None, None, trimmed))
-        {
-            continue;
-        }
-        if is_bullet_line(raw) {
-            let body = strip_bullet_prefix(trimmed);
-            let norm = normalize_for_dedup(body);
-            if !norm.is_empty() {
-                seen_norms.insert(norm);
-            }
-        } else if !trimmed.is_empty() {
-            let norm = normalize_for_dedup(trimmed);
-            if !norm.is_empty() {
-                seen_norms.insert(norm);
-            }
-        }
-        preserved_lines.push(raw.to_owned());
-    }
-
-    // Collect deduplicated, clean new `src:user` bullets (excluding run-log / "UPDATE supersedes..." noise).
-    let mut new_bullets: Vec<String> = Vec::new();
-    for (observed, claim) in new_user_claims {
-        let clean = neutralize_memory_tags(claim.trim());
-        if clean.is_empty() || scan_for_secrets_and_pii(&clean).is_err() {
-            continue;
-        }
-        let lower = clean.to_lowercase();
-        if lower.contains("update supersedes") || lower.starts_with("dream run ") {
-            continue;
-        }
-        if tombstones
-            .iter()
-            .any(|t| t.matches_item(None, None, None, &clean))
-        {
-            continue;
-        }
-        let norm = normalize_for_dedup(&clean);
-        if norm.is_empty() || !seen_norms.insert(norm) {
-            continue;
-        }
-        let formatted = if observed.is_empty() {
-            format!("- {clean}")
-        } else {
-            format!("- [{observed}] {clean}")
-        };
-        new_bullets.push(formatted);
-    }
-
-    if new_bullets.is_empty() {
-        return (base_content.to_owned(), 0, false);
-    }
-
-    // Start from exact preserved content (or heading for a brand-new L1 file).
-    let mut out = if preserved_lines.is_empty() {
-        format!("{heading}\n\n")
-    } else {
-        let mut s = preserved_lines.join("\n");
-        if !s.ends_with('\n') {
-            s.push('\n');
-        }
-        s
-    };
-
-    // If existing hand-written file is already at or over budget, NEVER truncate it: skip update
-    // and report `l1_budget_full`.
-    if out.chars().count() >= max_chars || out.len() >= 8 * 1024 {
-        return (base_content.to_owned(), 0, true);
-    }
-
-    let mut added: u32 = 0;
-    let mut budget_full = false;
-    for bullet in new_bullets {
-        let candidate_chars = out.chars().count() + bullet.chars().count() + 1;
-        let candidate_bytes = out.len() + bullet.len() + 1;
-        if candidate_chars > max_chars || candidate_bytes > 8 * 1024 {
-            budget_full = true;
-            break;
-        }
-        out.push_str(&bullet);
-        out.push('\n');
-        added = added.saturating_add(1);
-    }
-
-    if added == 0 {
-        return (base_content.to_owned(), 0, budget_full);
-    }
-    (out, added, budget_full)
 }
 
 /// Builds a concise unified diff between `before` and `after` (ignoring `updated:` frontmatter churn).

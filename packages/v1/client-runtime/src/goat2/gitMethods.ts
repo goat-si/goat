@@ -36,6 +36,7 @@ import type {
   GitStatusResult,
   PullRequestSummary,
 } from "@goat2/contracts-rs";
+import { normalizePullRequestState } from "@goat2/client";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -93,12 +94,6 @@ function wireDetail(error: unknown, fallback: string): string {
   if (error instanceof Goat2ReadError || error instanceof Goat2WireError) return error.message || fallback;
   if (error instanceof Goat2WireClosedError || error instanceof Goat2ResultUnknownError) return error.reason || fallback;
   return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback;
-}
-
-function mapPullRequestState(state: PullRequestSummary["state"]): "open" | "closed" | "merged" {
-  if (state === "closed") return "closed";
-  if (state === "merged") return "merged";
-  return "open";
 }
 
 function mapBranchStepStatus(
@@ -174,7 +169,7 @@ function splitGitStatus(status: GitStatusResult): {
           url: status.pr.url,
           baseRef: status.pr.baseBranch,
           headRef: status.pr.headBranch,
-          state: mapPullRequestState(status.pr.state),
+          state: normalizePullRequestState(status.pr.state),
           isDraft: status.pr.isDraft,
           updatedAt: status.pr.updatedAt,
         }

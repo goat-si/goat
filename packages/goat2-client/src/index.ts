@@ -11,6 +11,13 @@ export {
   type ReconnectBackoffController,
   type ReconnectBackoffOptions,
 } from "./backoff.ts";
+export {
+  extractBrowserTabIdFromCursorTargetId,
+  extractRuntimeTabId,
+  isBrowserTabCursorTargetId,
+  isDesktopComputerUseCursor,
+  selectPrimaryDesktopAgentCursor,
+} from "./agentCursor.ts";
 export { approvalRequestKind, type ApprovalRequestKind } from "./approvalKind.ts";
 export { askAnswer } from "./askAnswer.ts";
 export {
@@ -73,6 +80,7 @@ export {
 } from "./cardSync.ts";
 export { cardSnoozed, type SnoozeFields } from "./cardSnooze.ts";
 export { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
+export * from "./hostClientCore.ts";
 export {
   DEFAULT_FAKE_COMPOSER_SKILLS,
   DEFAULT_FAKE_COMPUTER_USE_TARGETS,
@@ -212,6 +220,64 @@ export {
 } from "./deriveThread.ts";
 export { FAILED_START_SUMMARY, isFailedStartHold } from "./failedStart.ts";
 export {
+  IDLE_MACHINE_OPEN,
+  NO_STORAGE_CLEANUP_FEED,
+  armInboxPartialStall,
+  clearInboxPartial,
+  clearInboxResync,
+  clearMachineOpen,
+  openMachineTracked,
+  providerSubscriberCount,
+  publishInboxFeed,
+  publishProviderFeed,
+  publishReplayedFeed,
+  refreshUsageLedgerOnce,
+  releaseProviderFeed,
+  resetMachineOpens,
+  resetStorageCleanupRuns,
+  respondWorktreeCleanupPreviewRequest,
+  revertCheckpointCommand,
+  scheduleInboxResync,
+  setStorageCleanupFeed,
+  startThreadOnce,
+  subscribeInboxFeed,
+  subscribeProviderFeed,
+  subscribeReplayedFeed,
+  subscribeStorageCleanupFeed,
+  subscribeUsageLedgerFeed,
+  trackedMutationOnce,
+  unsubscribeFeed,
+  untilStorageCleanupRunEnds,
+  waitForStorageCleanupRun,
+  watchInboxFeed,
+  watchMachineOpen,
+  watchProviderFeed,
+  watchProviderList,
+  watchReplayedFeed,
+  watchStorageCleanupFeed,
+  watchUsageLedgerFeed,
+  type FeedCommandBody,
+  type FeedFrame,
+  type FeedLink,
+  type InboxFeedDeps,
+  type InboxFeedSlot,
+  type InboxFeedState,
+  type InboxResyncPolicy,
+  type MachineOpenSlot,
+  type MachineOpenStatus,
+  type MutationAttempt,
+  type ProviderFeedSlot,
+  type ProviderFeedSnapshot,
+  type ReplayedFeedKind,
+  type ReplayedFeedSlot,
+  type RevertCheckpointInput,
+  type StartAttempt,
+  type StartThreadSlot,
+  type StorageCleanupFeedState,
+  type StorageCleanupSlot,
+  type UsageFeedSlot,
+} from "./feedCommands.ts";
+export {
   FORGE_PANEL_COMMANDS,
   createForgeCommands,
   dispatchCommand,
@@ -241,6 +307,7 @@ export {
   type PhoneHelloRefusal,
   type RawHostFrame,
 } from "./handshake.ts";
+export { HostStatusFeed, type HostStatus, type HostStatusEvent } from "./hostStatus.ts";
 export {
   apply,
   appendStream as hostAppendStream,
@@ -280,6 +347,41 @@ export {
   type FleetLiveHeadRow,
   type FleetLiveHeadRowsOptions,
 } from "./fleetLiveHeads.ts";
+export {
+  FakeFleetUpdateController,
+  createDefaultFakeFleetUpdateSnapshot,
+  parseFleetUpdateApplyResult,
+  parseFleetUpdateCheckResult,
+  parseOpenCodexSyncResult,
+  parseSshHostPrepareResult,
+  type FleetAppOrServerUpdateItem,
+  type FleetAppOrServerUpdateStatus,
+  type FleetAutoUpdateOutcome,
+  type FleetAutoUpdateState,
+  type FleetHostError,
+  type FleetMachineAutoUpdate,
+  type FleetRuntimeKind,
+  type FleetRuntimeUpdateItem,
+  type FleetRuntimeUpdateStatus,
+  type FleetUpdateApplyAnswer,
+  type FleetUpdateApplyInput,
+  type FleetUpdateApplyItemResult,
+  type FleetUpdateApplyResult,
+  type FleetUpdateApplyTarget,
+  type FleetUpdateCheckAnswer,
+  type FleetUpdateCheckInput,
+  type FleetUpdateCheckResult,
+  type FleetUpdateCommandType,
+  type OpenCodexSyncAnswer,
+  type OpenCodexSyncDeferred,
+  type OpenCodexSyncFailure,
+  type OpenCodexSyncInput,
+  type OpenCodexSyncResult,
+  type OpenCodexSyncUnknown,
+  type SshHostPrepareAnswer,
+  type SshHostPrepareInput,
+  type SshHostPrepareResult,
+} from "./fleetUpdateRpc.ts";
 export {
   applyFleetUsageFrame,
   createFleetUsageState,
@@ -447,6 +549,7 @@ export {
   trimNonEmpty,
   type DroppedProviderFields,
 } from "./providerSanitize.ts";
+export { PullRequestRefreshesFeedController, type PullRequestRefreshesFeed } from "./pullRequestRefreshes.ts";
 export {
   normalizePullRequestCheckStatus,
   normalizePullRequestChecksState,
@@ -490,6 +593,27 @@ export {
   type MachineProjectsFeed,
   type MachineProjectsState,
 } from "./remoteProjectsFeed.ts";
+export {
+  RemoteSettingsFeedRegistry,
+  remoteMachineLabel,
+  remoteOutdatedCommandError,
+  remoteSettingsOutdatedError,
+  remoteSettingsOutdatedMessage,
+  type RemoteProviderFeedState,
+  type RemoteSettingsFeedPlatform,
+  type RemoteSettingsFeedState,
+  type RemoteSettingsFeedStatus,
+  type RemoteSettingsFeedTransport,
+} from "./remoteSettingsFeeds.ts";
+export {
+  REMOTE_STORAGE_RETRY_MS,
+  RemoteStorageCleanupRegistry,
+  remoteStorageOutdatedError,
+  type RemoteRunFrame,
+  type RemoteStorageCleanupFeed,
+  type RemoteStorageCommandResult,
+  type RemoteStorageTransport,
+} from "./remoteStorageCleanup.ts";
 export { safeHttpUrl } from "./safeHttpUrl.ts";
 export {
   DEFAULT_HOST_SETTINGS,
@@ -500,6 +624,27 @@ export {
   nextDisabledBuiltInSkills,
   type UpdateSettingsBody,
 } from "./settings.ts";
+export {
+  FLEET_COMMAND_TIMEOUT_MS,
+  MACHINE_COMMAND_TIMEOUT_MS,
+  awaitHostAnswer,
+  commandTimeoutFor,
+  composerSkillsBody,
+  fleetUpdateApplyBody,
+  fleetUpdateCheckBody,
+  forwardReadKind,
+  openCodexSyncBody,
+  parsedAnswer,
+  patchMcpServerBody,
+  rescanGlobalSkillsBody,
+  sshHostPrepareBody,
+  type FleetCommandType,
+  type ForwardReadType,
+  type HostAnswer,
+  type PendingAnswerPort,
+  type PendingAnswerRequest,
+  type RescanGlobalSkillsOptions,
+} from "./settingsCommands.ts";
 export {
   createSilenceWatchdog,
   type SilenceWatchdog,
@@ -606,6 +751,17 @@ export {
   type VcsWaiter,
 } from "./threadCommands.ts";
 export {
+  EFFECTIVE_CWD_CAPABILITY,
+  LEGACY_WORKTREE_UPDATE_REASON,
+  WORKTREE_PREPARATION_FAILED_REASON,
+  WORKTREE_PREPARING_REASON,
+  effectiveThreadCwd,
+  effectiveWritableThreadCwd,
+  isLegacyWorktreeCard,
+  isWorktreeCardNotReady,
+  worktreeNotReadyReason,
+} from "./threadCwd.ts";
+export {
   FINISHED_OUTPUTS_KEPT,
   appendStream,
   applyTextAppendUpdate,
@@ -647,6 +803,43 @@ export {
 } from "./threadIdentity.ts";
 export { utf8ByteLength } from "./utf8.ts";
 export { parseUsageLedgerCommandValue, parseUsageLedgerSnapshot } from "./usageLedger.ts";
+export {
+  LIVE_VIEW_DISCONNECTED_ERROR,
+  LIVE_VIEW_INPUT_TIMEOUT_ERROR,
+  attachWatch,
+  createPreviewFrameWatch,
+  createPullRequestWatch,
+  createVcsBranchWatch,
+  createVcsStatusWatch,
+  keybindingsSaveBody,
+  listDesktopAppsBody,
+  liveViewControlBody,
+  liveViewControlOf,
+  liveViewInputFrame,
+  notifyListeners,
+  openWatchSubscription,
+  previewFramesSubscribeFrame,
+  pullRequestSubscribeFrame,
+  remotePanelAllows,
+  stopComputerUseBody,
+  subscribePanelWatch,
+  vcsBranchSubscribeFrame,
+  vcsStatusSubscribeFrame,
+  type LiveViewTargetInput,
+  type PanelGate,
+  type PanelScope,
+  type PreviewFrameSubscribeInput,
+  type PreviewFrameWatch,
+  type PullRequestWatch,
+  type SubscriptionWatch,
+  type VcsBranchUpdateEvent,
+  type VcsBranchWatch,
+  type VcsStatusUpdateEvent,
+  type VcsStatusWatch,
+  type WatchError,
+  type WatchLifecyclePort,
+  type WatchRegistry,
+} from "./watchCommands.ts";
 export {
   TERMINAL_INPUT_CHUNK_UNITS,
   TERMINAL_INPUT_MAX_QUEUED_UNITS,

@@ -59,6 +59,7 @@ import {
 } from "./threadProjectionQueue.ts";
 import {
   appendStream,
+  approvalRequestKind,
   applyChildReportedDraft,
   applyChildStartedDraft,
   applyTextAppendUpdate,
@@ -69,6 +70,7 @@ import {
   newestRunId,
   outputPersisted,
   reopenedNative,
+  trimNonEmpty,
   type StreamBuffer,
   type ToolOutput,
   type ToolOutputKind,
@@ -173,7 +175,6 @@ export function decodeScopedTurnItemId(id: string): { readonly runId: string; re
   }
 }
 
-const REQUEST_KINDS: ReadonlySet<string> = new Set<ProviderRequestKind>(["command", "file-read", "file-change", "mcp-elicitation", "permission"]);
 const DECISIONS: ReadonlySet<string> = new Set<ProviderApprovalDecision>(["accept", "acceptForSession", "acceptAlways", "decline", "cancel"]);
 const SINGLE_CALL_APPROVAL_DECISIONS: ReadonlySet<string> = new Set<ProviderApprovalDecision>(["accept", "decline", "cancel"]);
 const CUA_PERMISSION_REQUEST_KINDS: ReadonlySet<string> = new Set(["computer_use_permission", "permission_needed"]);
@@ -233,12 +234,12 @@ function singleCallApprovalOptions(
 }
 
 function extractCuaApprovalTarget(opened: RequestOpened): string | null {
-  const structured = optStr(opened.computerUseApp?.app);
+  const structured = trimNonEmpty(opened.computerUseApp?.app);
   if (structured !== undefined) return structured;
-  const fromSummary = optStr(CUA_SUMMARY_APP_PATTERN.exec(opened.summary.trim())?.[1]);
+  const fromSummary = trimNonEmpty(CUA_SUMMARY_APP_PATTERN.exec(opened.summary.trim())?.[1]);
   if (fromSummary !== undefined) return fromSummary;
   const fromContext = opened.context
-    ? optStr(CUA_CONTEXT_APP_PATTERN.exec(opened.context)?.[1])
+    ? trimNonEmpty(CUA_CONTEXT_APP_PATTERN.exec(opened.context)?.[1])
     : undefined;
   return fromContext ?? null;
 }
@@ -327,18 +328,12 @@ const parseDate = (v: string | null | undefined): DateTime.Utc | null => {
   if (v == null) return null;
   try { return DateTime.makeUnsafe(v); } catch { return null; }
 };
-const optStr = (v: string | null | undefined): string | undefined => {
-  const s = typeof v === "string" ? v.trim() : "";
-  return s.length > 0 ? s : undefined;
-};
-const nonBlank = (v: string | null | undefined, fb: string): string => optStr(v) ?? fb;
-const optNull = (v: string | null | undefined): string | null => optStr(v) ?? null;
+const nonBlank = (v: string | null | undefined, fb: string): string => trimNonEmpty(v) ?? fb;
+const optNull = (v: string | null | undefined): string | null => trimNonEmpty(v) ?? null;
 const slug = (v: string | null | undefined, fb: string): string => {
-  const s = optStr(v) ?? "";
+  const s = trimNonEmpty(v) ?? "";
   return s.length > 0 && s.length <= 64 && SLUG_RE.test(s) ? s : fb;
 };
-const clampReqKind = (k: string | undefined): ProviderRequestKind =>
-  k !== undefined && REQUEST_KINDS.has(k) ? (k as ProviderRequestKind) : "permission";
 
 const sanitizeAttachments = (items: ReadonlyArray<unknown> | undefined): Array<ChatAttachment> => {
   if (!Array.isArray(items)) return [];
@@ -851,7 +846,7 @@ const mapRunOutcome = (o: string): OrchestrationV2RunStatus =>
   o === "failed" ? "failed" : o === "interrupted" || o === "unknown" ? "interrupted" : "completed";
 
 const mapReqKind = (k: string, item: TurnItem | undefined): ProviderRequestKind | "user_input" | "auth_refresh" | null =>
-  k === "approval" ? (item !== undefined && isKnownTurnItem(item) && item.type === "approval_request" ? clampReqKind(item.requestKind) : "permission")
+  k === "approval" ? (item !== undefined && isKnownTurnItem(item) && item.type === "approval_request" ? approvalRequestKind(item.requestKind ?? "") : "permission")
     : CUA_PERMISSION_REQUEST_KINDS.has(k) ? "permission"
     : k === "secret" || k === "handoff" ? "permission"
     : k === "question" || k === "decision" || k === "resend" ? "user_input"
@@ -946,8 +941,8 @@ export function projectGoat2Thread(
     readonly senderThreadId?: string | undefined;
     readonly attachments?: ReadonlyArray<unknown> | undefined;
   }): Goat2InputDraft => {
-    const childThreadId = params.from.kind === "child" ? optStr(params.from.threadId) : undefined;
-    const sender = optStr(params.senderThreadId) ?? childThreadId;
+    const childThreadId = params.from.kind === "child" ? trimNonEmpty(params.from.threadId) : undefined;
+    const sender = trimNonEmpty(params.senderThreadId) ?? childThreadId;
     const reportedStatusAtAccept =
       childThreadId !== undefined ? childReportStatusById.get(childThreadId) : undefined;
     const wake = classifyChildCompletionWake({
@@ -1701,7 +1696,7 @@ export function projectGoat2Thread(
                 ...base,
                 type: "approval_request",
                 requestId: nonBlank(req.opened.requestId, cardId),
-                requestKind: clampReqKind(kind),
+                requestKind: approvalRequestKind(kind ?? ""),
                 ...(isSignin ? { appName: "Sign in" } : {}),
                 prompt: isSignin ? nonBlank(req.opened.summary, "Sign in required") : req.opened.summary,
                 reason: req.opened.context,

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/magicdns"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
@@ -67,12 +68,19 @@ func peerKeyOf(c relay.Conn) string {
 
 // validateCodeJoinAddress restricts outbound code-join targets fail-closed to private LAN (RFC 1918, ULA fc00::/7)
 // and Tailscale CGNAT (100.64.0.0/10) literal ip:port endpoints. Loopback, unspecified, link-local / cloud metadata,
-// multicast, IPv4-mapped IPv6, zoned IPv6, port 0, hostnames, and public routed IPs are rejected.
+// multicast, IPv4-mapped IPv6, zoned IPv6, port 0, hostnames, and public routed IPs are rejected. The one name it takes
+// is a MagicDNS name (`<node>.<tailnet>.ts.net:<port>`, returned lowercase), which codeJoinDirect resolves only at the
+// tailnet's resolver and dials pinned to a tailnet address (package magicdns).
 // allowLoopback is strictly for package-internal unit tests.
 func validateCodeJoinAddress(raw string, allowLoopback bool) (string, error) {
 	ap, err := netip.ParseAddrPort(raw)
+	if err != nil {
+		if name, port, nerr := magicdns.SplitHostPort(raw); nerr == nil {
+			return magicdns.JoinHostPort(name, port), nil
+		}
+	}
 	if err != nil || ap.Port() == 0 {
-		return "", errors.New("address must be an IP address and port")
+		return "", errors.New("address must be an IP address and port, or a MagicDNS name and port")
 	}
 	addr := ap.Addr()
 	if addr.Zone() != "" || addr.Is4In6() {
@@ -541,7 +549,8 @@ func (d *Daemon) codeJoinOpen(ctx context.Context, target, rendezvous string) (r
 	if err == nil {
 		return conn, nodeID, noise, "direct", nil
 	}
-	if rendezvous == "" || ctx.Err() != nil {
+	// A MagicDNS answer outside the tailnet is a rebinding attempt or a broken tailnet: the join ends there.
+	if rendezvous == "" || ctx.Err() != nil || errors.Is(err, magicdns.ErrNotTailnet) {
 		return nil, "", nil, "", err
 	}
 	d.opt.Logf("code join: %s did not answer directly (%v); trying its rendezvous on the relays", target, err)
@@ -552,10 +561,24 @@ func (d *Daemon) codeJoinOpen(ctx context.Context, target, rendezvous string) (r
 	return conn, nodeID, noise, "relay", nil
 }
 
-// codeJoinDirect reads /v1/node at target's direct listener (within 5 s) and opens a client socket there.
+// codeJoinDirect reads /v1/node at target's direct listener (within 5 s) and opens a client socket there. A MagicDNS
+// target is resolved once, at the tailnet's resolver, and both the read and the socket dial its checked tailnet
+// addresses (magicdns.Dialer.Pinned), so nothing resolves the name again or through the system resolver.
 func (d *Daemon) codeJoinDirect(ctx context.Context, target string) (relay.Conn, string, []byte, error) {
 	dialCtx := d.codeJoinDial
-	if dialCtx == nil {
+	var wsDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	if name, port, nerr := magicdns.SplitHostPort(target); nerr == nil {
+		md := d.magicDNS
+		if md == nil {
+			md = &magicdns.Dialer{}
+		}
+		addrs, err := md.Resolve(ctx, name, magicdns.Any)
+		if err != nil {
+			return nil, "", nil, fmt.Errorf("MagicDNS lookup of %s: %w", name, err)
+		}
+		dialCtx = md.Pinned(name, port, addrs)
+		wsDial = dialCtx
+	} else if dialCtx == nil {
 		baseDialer := &net.Dialer{Timeout: 5 * time.Second}
 		dialCtx = func(dctx context.Context, network, address string) (net.Conn, error) {
 			checked, err := validateCodeJoinAddress(address, d.allowLoopbackCodeJoin)
@@ -589,7 +612,12 @@ func (d *Daemon) codeJoinDirect(ctx context.Context, target string) (relay.Conn,
 	if err != nil || ident.B64.EncodeToString(noise) != node.NoisePub {
 		return nil, "", nil, errors.New("invalid node discovery key")
 	}
-	conn, err := relay.DialDirect(ctx, "ws://"+target, node.Node)
+	var conn relay.Conn
+	if wsDial != nil {
+		conn, err = relay.DialDirectVia(ctx, "ws://"+target, node.Node, wsDial)
+	} else {
+		conn, err = relay.DialDirect(ctx, "ws://"+target, node.Node)
+	}
 	if err != nil {
 		return nil, "", nil, err
 	}

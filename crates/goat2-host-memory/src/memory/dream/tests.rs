@@ -151,6 +151,14 @@ async fn l1_demotion_sends_portal_mentions_without_url_to_concepts() {
 #[tokio::test]
 async fn oversized_l1_demotes_oldest_facts_without_losing_pins() {
     let (_dir, svc, root) = open_test_service(true);
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        false,
+        false,
+    );
     let mut original = String::from(
         "## Current\n<!-- mem:pin provenance:dream_verified_pinned@2026-06-01 -->\n- [pinned] Always keep this preference.\n",
     );
@@ -1186,6 +1194,14 @@ async fn respects_forget_tombstones_gracefully() {
 #[tokio::test]
 async fn maintenance_prunes_duplicates_and_decays_stale_unpinned_entries() {
     let (_dir, svc, mem_root) = open_test_service(true);
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        false,
+        false,
+    );
 
     let seed = "\
 # Memory
@@ -1378,6 +1394,14 @@ async fn scheduler_single_flight_disabled_skip_and_clean_shutdown() {
 #[tokio::test]
 async fn decay_never_removes_user_authored_bullets_with_old_dates() {
     let (_dir, svc, mem_root) = open_test_service(true);
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        false,
+        false,
+    );
 
     let seed = "\
 # Memory
@@ -2255,6 +2279,8 @@ async fn crash_recovery_and_episodic_retention_pruning() {
             is_l1: false,
             family: None,
             allow_shrink: false,
+            archive_deps: BTreeSet::new(),
+            archived_demoted_keys: BTreeSet::new(),
         }],
     };
     fs::write(
@@ -2281,6 +2307,8 @@ async fn crash_recovery_and_episodic_retention_pruning() {
             is_l1: false,
             family: None,
             allow_shrink: false,
+            archive_deps: BTreeSet::new(),
+            archived_demoted_keys: BTreeSet::new(),
         }],
     };
     fs::write(
@@ -2907,4 +2935,1003 @@ async fn pending_l1_approval_accumulates_across_runs_and_refuses_stale_base() {
         svc.dream_engine().pending_l1_approval().unwrap().is_none(),
         "explicitly dismissed proposal entries must not reappear on subsequent runs"
     );
+}
+
+#[tokio::test]
+async fn red_first_user_md_four_way_dated_duplicates_are_collapsed_and_new_date_deduped() {
+    let (_dir, svc, root) = open_test_service(true);
+    fs::write(
+        root.join("USER.md"),
+        "# User Profile\n\
+         - [2026-12-06] 나는 한국어를 선호한다.\n\
+         - [2026-12-07] 나는 한국어를 선호한다.\n\
+         - [2026-12-08] 나는 한국어 선호한다.\n\
+         - [2026-12-09] 나는 한국어를 선호한다.\n\
+         - [2026-12-09] 내 타임존은 Asia/Seoul이다.\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("episodic/2026-12-09")).unwrap();
+    fs::write(
+        root.join("episodic/2026-12-09/dev.md"),
+        "# Episodic Log — 2026-12-09 (device: dev)\n\n\
+         ## 10:00 UTC · thread:t-dup\n\
+         <!-- e:01JDXDUP000000000000000001 src:user observed:2026-12-09 scope:shared -->\n\
+         - 나는 한국어를 선호한다.\n",
+    )
+    .unwrap();
+
+    svc.run_transactional_dream_now(TransactionalDreamOptions {
+        force: true,
+        require_l1_approval: false,
+        episodic_retention: MemoryEpisodicRetention::Never,
+        ..TransactionalDreamOptions::default()
+    })
+    .await
+    .unwrap();
+
+    let user_md = svc
+        .read_file("USER.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    let pref_count = user_md
+        .lines()
+        .filter(|l| l.contains("한국어") && l.contains("선호"))
+        .count();
+    assert_eq!(
+        pref_count, 1,
+        "USER.md must collapse 4-way dated/particle duplicates into 1 bullet:\n{user_md}"
+    );
+    assert!(user_md.contains("Asia/Seoul"));
+}
+
+#[tokio::test]
+async fn red_first_one_off_colloquial_imperatives_are_blocked_from_l1_promotion() {
+    let (_dir, svc, root) = open_test_service(true);
+    let mut digest = crate::memory::extract::TurnDigest {
+        source_kind: TurnOriginKind::HumanDirect,
+        thread_id: "t-imp".to_owned(),
+        run_id: "r-imp".to_owned(),
+        project_key: Some("goat2".to_owned()),
+        bot_id: None,
+        exclude_shared_memory: false,
+        is_incognito: false,
+        access_ceiling: goat2_contracts::MemoryAccessCeiling::ReadWrite,
+        user_messages: vec![
+            "계속 루프 돌려".to_owned(),
+            "한번 푸시해봐".to_owned(),
+            "내 브랜치 지금 푸시해줘".to_owned(),
+            "이거 먼저 테스트 돌려봐".to_owned(),
+            "keep looping until tests pass".to_owned(),
+        ],
+        final_assistant_answer: None,
+        explicit_decisions: Vec::new(),
+        touched_paths: Vec::new(),
+        observed_at: test_now(),
+    };
+    let extracted =
+        crate::memory::extract::extract_digest_now(&root, "dev", true, &digest).unwrap();
+    assert!(
+        !extracted.appended,
+        "one-off colloquial imperatives must not extract into episodic memory: {:?}",
+        extracted.entries
+    );
+
+    // Even if an episodic shard already contains one-off imperatives, dreaming must never promote them to USER.md or MEMORY.md.
+    fs::create_dir_all(root.join("episodic/2026-12-09")).unwrap();
+    fs::write(
+        root.join("episodic/2026-12-09/dev.md"),
+        "# Episodic Log — 2026-12-09 (device: dev)\n\n\
+         ## 11:00 UTC · thread:t-imp\n\
+         <!-- e:01JDXIMP000000000000000001 src:user observed:2026-12-09 scope:shared -->\n\
+         - 내 브랜치 지금 푸시해줘\n\
+         - 계속 루프 돌려봐\n\
+         - 한번 푸시해봐\n",
+    )
+    .unwrap();
+    digest.user_messages.clear();
+    svc.run_transactional_dream_now(TransactionalDreamOptions {
+        force: true,
+        require_l1_approval: false,
+        episodic_retention: MemoryEpisodicRetention::Never,
+        ..TransactionalDreamOptions::default()
+    })
+    .await
+    .unwrap();
+
+    let user_md = svc
+        .read_file("USER.md".into(), false)
+        .await
+        .map(|d| d.content)
+        .unwrap_or_default();
+    let mem_md = svc
+        .read_file("MEMORY.md".into(), false)
+        .await
+        .map(|d| d.content)
+        .unwrap_or_default();
+    assert!(
+        !user_md.contains("푸시해"),
+        "USER.md leaked imperative: {user_md}"
+    );
+    assert!(
+        !mem_md.contains("루프 돌려"),
+        "MEMORY.md leaked imperative: {mem_md}"
+    );
+}
+
+#[tokio::test]
+async fn red_first_memory_md_over_2500_chars_demotes_dream_bullets_preserving_history_and_handwritten()
+ {
+    let (_dir, svc, root) = open_test_service(true);
+    let mut original = String::from(
+        "# Global Operating Rules\n\
+         - [2026-12-01] Hand-written dated manual note must stay untouched.\n\
+         <!-- pinned -->\n\
+         <!-- mem:pin1 provenance:dream_verified_pinned@2026-06-01 -->\n\
+         - [pinned] Always preserve pinned operating rule.\n",
+    );
+    // ~3,400 chars: exceeds MEMORY_RULES_L1_MAX_CHARS (2,500) but is far below old 12,000!
+    for i in 0..24 {
+        original.push_str(&format!(
+            "<!-- mem:rule{i:02} provenance:dream_verified@2026-06-{:02} -->\n\
+             - Operating rule {i:02}: always enforce strict deterministic verification before shipping release artifacts.\n",
+            1 + (i % 20)
+        ));
+    }
+    original.push_str("\n## History\n- [2026-01-01] Legacy immutable history line.\n");
+    assert!(original.chars().count() > MEMORY_RULES_L1_MAX_CHARS);
+    assert!(original.chars().count() < 12_000);
+    fs::write(root.join("MEMORY.md"), &original).unwrap();
+
+    // First verify with require_l1_approval = true: MEMORY.md must NOT be mutated directly!
+    let pending_res = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: true,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    let mem_before_approve = svc
+        .read_file("MEMORY.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(
+        mem_before_approve, original,
+        "require_l1_approval=true must not mutate MEMORY.md directly"
+    );
+    assert!(
+        pending_res.pending_l1_approval.is_some(),
+        "oversized MEMORY.md must stage a pending L1 approval proposal"
+    );
+
+    // Approving the staged proposal applies the demotion cleanly!
+    let approved = svc.approve_pending_l1_approval(None).await.unwrap();
+    assert!(approved.applied);
+
+    let mem_after = svc
+        .read_file("MEMORY.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert!(
+        mem_after.chars().count() <= MEMORY_RULES_L1_MAX_CHARS,
+        "MEMORY.md after demotion must fit prompt budget ({} > {}):\n{mem_after}",
+        mem_after.chars().count(),
+        MEMORY_RULES_L1_MAX_CHARS
+    );
+    assert!(mem_after.contains("Hand-written dated manual note must stay untouched."));
+    assert!(mem_after.contains("Always preserve pinned operating rule."));
+    assert!(mem_after.contains("Legacy immutable history line."));
+
+    // Verify the demoted dream-owned bullet was archived into L2 `## History` under `concepts/`.
+    let concept_files = svc
+        .list_files(Some("concepts/".into()), false)
+        .await
+        .unwrap();
+    let mut found_archived = false;
+    for entry in concept_files {
+        let content = svc.read_file(entry.path, false).await.unwrap().content;
+        if content.contains("## History") && content.contains("Operating rule 00") {
+            found_archived = true;
+            break;
+        }
+    }
+    assert!(
+        found_archived,
+        "demoted dream-owned bullet must be archived in L2 ## History"
+    );
+}
+
+#[test]
+fn ordered_equivalence_never_merges_swapped_roles_negation_numbers_or_repeated_words() {
+    // Equivalent: date tag difference + Korean particle difference in exact same word order.
+    assert!(are_ordered_equivalent_claims(
+        "[2026-12-06] 나는 한국어를 선호한다.",
+        "[2026-12-09] 나는 한국어 선호한다"
+    ));
+    // Swapped roles MUST NOT merge!
+    assert!(!are_ordered_equivalent_claims(
+        "Service A depends on Service B.",
+        "Service B depends on Service A."
+    ));
+    assert!(!are_ordered_equivalent_claims(
+        "갑이 을을 호출한다.",
+        "을이 갑을 호출한다."
+    ));
+    // Polarity / negation MUST NOT merge!
+    assert!(!are_ordered_equivalent_claims(
+        "Always use pnpm for workspace installs.",
+        "Never use pnpm for workspace installs."
+    ));
+    // Differing numbers MUST NOT merge!
+    assert!(!are_ordered_equivalent_claims(
+        "Staging service listens on port 8080.",
+        "Staging service listens on port 8081."
+    ));
+    // Repeated words MUST NOT merge!
+    assert!(!are_ordered_equivalent_claims(
+        "Check build pipeline step.",
+        "Check build build pipeline step."
+    ));
+    // Differing paths MUST NOT merge!
+    assert!(!are_ordered_equivalent_claims(
+        "Config lives in config/prod.toml.",
+        "Config lives in config/dev.toml."
+    ));
+}
+
+#[tokio::test]
+async fn legacy_cycle_respects_require_l1_approval_and_dry_run_never_mutates() {
+    let (_dir, svc, root) = open_test_service(true);
+    // Default `dream_require_l1_approval == true`.
+    assert!(svc.dream_require_l1_approval());
+    let mut oversized = String::from("# Global Operating Rules\n");
+    for i in 0..24 {
+        oversized.push_str(&format!(
+            "<!-- mem:r{i:02} provenance:dream_verified@2026-06-{:02} -->\n\
+             - Consistent verification rule {i:02}: check formatting and tests carefully before merging.\n",
+            1 + (i % 20)
+        ));
+    }
+    fs::write(root.join("MEMORY.md"), &oversized).unwrap();
+
+    // Legacy `run_cycle` must NOT mutate MEMORY.md directly while `require_l1_approval` is true.
+    let engine = MemoryDreamEngine::new(root.clone(), DreamConfig::default());
+    let _ = engine.run_cycle(&svc, &[], test_now()).await.unwrap();
+    let after_cycle = svc
+        .read_file("MEMORY.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(after_cycle, oversized);
+
+    // Dry-run transactional dream must also leave MEMORY.md and L2 untouched.
+    let dry = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: true,
+            force: true,
+            require_l1_approval: false,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(dry.note.as_deref(), Some("dry_run"));
+    let after_dry = svc
+        .read_file("MEMORY.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(after_dry, oversized);
+}
+
+struct StaticPool {
+    candidates: Vec<DreamProviderCandidate>,
+    hint: Option<DreamActiveProviderHint>,
+}
+
+impl DreamProviderPool for StaticPool {
+    fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
+        self.candidates.clone()
+    }
+    fn active_provider_hint(&self) -> Option<DreamActiveProviderHint> {
+        self.hint.clone()
+    }
+}
+
+struct FailingSemanticConsolidator;
+
+#[async_trait::async_trait]
+impl DreamSemanticConsolidator for FailingSemanticConsolidator {
+    async fn propose(
+        &self,
+        _req: DreamSemanticRequest,
+    ) -> Result<DreamSemanticProposal, DreamSemanticError> {
+        Err(DreamSemanticError::ModelFailure {
+            reason: "quota_exceeded_429".to_owned(),
+        })
+    }
+}
+
+struct UnsafeProposalConsolidator;
+
+#[async_trait::async_trait]
+impl DreamSemanticConsolidator for UnsafeProposalConsolidator {
+    async fn propose(
+        &self,
+        _req: DreamSemanticRequest,
+    ) -> Result<DreamSemanticProposal, DreamSemanticError> {
+        Ok(DreamSemanticProposal {
+            files: vec![
+                // Disallowed path escape attempt
+                DreamSemanticFileProposal {
+                    path: "../outside.md".to_owned(),
+                    proposed_content: "escape".to_owned(),
+                },
+                // Attempt to delete USER.md content
+                DreamSemanticFileProposal {
+                    path: "USER.md".to_owned(),
+                    proposed_content: "# User Profile\n".to_owned(),
+                },
+            ],
+        })
+    }
+}
+
+#[tokio::test]
+async fn model_unpinned_3tier_zero_providers_consent_fallback_and_unsafe_proposal_rejection() {
+    let (_dir, svc, root) = open_test_service(true);
+    fs::create_dir_all(root.join("episodic/2026-12-09")).unwrap();
+    fs::write(
+        root.join("episodic/2026-12-09/dev.md"),
+        "# Episodic Log — 2026-12-09 (device: dev)\n\n\
+         ## 10:00 UTC · thread:t-tier\n\
+         <!-- e:01JDXT00000000000000000001 src:user observed:2026-12-09 scope:shared -->\n\
+         - I prefer concise bullet summaries.\n",
+    )
+    .unwrap();
+
+    // 1. Zero providers / offline -> Auto completes cleanly at Tier 0 without error.
+    let res0 = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: false,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res0.report.status, MemoryDreamStatus::Completed);
+    assert_eq!(res0.executed_tier, DreamExecutionTier::Tier0Deterministic);
+    assert_eq!(
+        res0.fallback_reason.as_deref(),
+        Some("no_authenticated_ready_provider")
+    );
+    let user_md = svc
+        .read_file("USER.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert!(user_md.contains("I prefer concise bullet summaries."));
+
+    // 2. Authenticated & isolated provider WITHOUT explicit egress consent -> fail-closed Tier 0!
+    let pool = Arc::new(StaticPool {
+        candidates: vec![DreamProviderCandidate {
+            provider_instance_id: "primary-inst".to_owned(),
+            driver_kind: "generic".to_owned(),
+            authenticated: true,
+            ready: true,
+            supports_tool_disabled_isolation: true,
+            models: vec![
+                DreamModelDescriptor {
+                    id: "large-pro".to_owned(),
+                    is_lightweight: false,
+                    cost_rank: Some(10),
+                },
+                DreamModelDescriptor {
+                    id: "fast-mini".to_owned(),
+                    is_lightweight: true,
+                    cost_rank: Some(1),
+                },
+            ],
+        }],
+        hint: Some(DreamActiveProviderHint {
+            provider_instance_id: "primary-inst".to_owned(),
+            model_id: Some("large-pro".to_owned()),
+        }),
+    });
+    svc.dream_engine().set_provider_pool(pool.clone());
+
+    let consent_store = svc.dream_engine().model_consent_store();
+    let resolved_unconsented = resolve_dream_model(
+        &DreamModelPolicy::Auto,
+        &consent_store.load().unwrap(),
+        &pool.list_candidates(),
+        pool.active_provider_hint().as_ref(),
+    );
+    assert_eq!(
+        resolved_unconsented.tier,
+        DreamExecutionTier::Tier0Deterministic
+    );
+    assert_eq!(
+        resolved_unconsented.fallback_reason.as_deref(),
+        Some("no_authorized_memory_egress_provider")
+    );
+
+    // 3. Explicit consent granted -> Auto selects lightweight model (`fast-mini`) on active provider.
+    let granted = consent_store.grant_provider_egress("primary-inst").unwrap();
+    let resolved_consented = resolve_dream_model(
+        &DreamModelPolicy::Auto,
+        &granted,
+        &pool.list_candidates(),
+        pool.active_provider_hint().as_ref(),
+    );
+    assert_eq!(
+        resolved_consented.tier,
+        DreamExecutionTier::Tier1AutoProvider {
+            provider_instance_id: "primary-inst".to_owned(),
+            driver_kind: "generic".to_owned(),
+            model_id: "fast-mini".to_owned(),
+            selection_reason: "active_provider_lightweight".to_owned(),
+        }
+    );
+
+    // 4. Model failure falls back uninterrupted to Tier 0 while preserving Tier 0 output.
+    svc.dream_engine()
+        .set_semantic_consolidator(Arc::new(FailingSemanticConsolidator));
+    fs::write(
+        root.join("episodic/2026-12-09/dev2.md"),
+        "# Episodic Log — 2026-12-09 (device: dev2)\n\n\
+         ## 11:00 UTC · thread:t-tier2\n\
+         <!-- e:01JDXT00000000000000000002 src:user observed:2026-12-09 scope:shared -->\n\
+         - I prefer dark theme in editors.\n",
+    )
+    .unwrap();
+    let res_fail = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: false,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res_fail.report.status, MemoryDreamStatus::Completed);
+    assert_eq!(
+        res_fail.executed_tier,
+        DreamExecutionTier::Tier0Deterministic
+    );
+    assert_eq!(
+        res_fail.fallback_reason.as_deref(),
+        Some("model_failure:quota_exceeded_429")
+    );
+    let user_md2 = svc
+        .read_file("USER.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert!(user_md2.contains("I prefer dark theme in editors."));
+
+    // 5. Unsafe proposal is explicitly recorded as `rejected_unsafe_semantic_proposal` & blocked!
+    svc.dream_engine()
+        .set_semantic_consolidator(Arc::new(UnsafeProposalConsolidator));
+    fs::write(
+        root.join("episodic/2026-12-09/dev3.md"),
+        "# Episodic Log — 2026-12-09 (device: dev3)\n\n\
+         ## 12:00 UTC · thread:t-tier3\n\
+         <!-- e:01JDXT00000000000000000003 src:user observed:2026-12-09 scope:shared -->\n\
+         - I prefer UTC timestamps in logs.\n",
+    )
+    .unwrap();
+    let res_unsafe = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: false,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        res_unsafe
+            .report
+            .conflicts
+            .iter()
+            .any(|c| c.resolution == "rejected_unsafe_semantic_proposal"),
+        "unsafe semantic proposals must be recorded as explicit conflicts: {:?}",
+        res_unsafe.report.conflicts
+    );
+    let user_md3 = svc
+        .read_file("USER.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert!(user_md3.contains("I prefer concise bullet summaries."));
+    assert!(user_md3.contains("I prefer UTC timestamps in logs."));
+
+    // 6. Revoking egress consent immediately drops back to fail-closed Tier 0.
+    let revoked = consent_store
+        .revoke_provider_egress("primary-inst")
+        .unwrap();
+    let resolved_revoked = resolve_dream_model(
+        &DreamModelPolicy::Auto,
+        &revoked,
+        &pool.list_candidates(),
+        pool.active_provider_hint().as_ref(),
+    );
+    assert_eq!(
+        resolved_revoked.tier,
+        DreamExecutionTier::Tier0Deterministic
+    );
+}
+
+#[test]
+fn bounded_backlog_progress_exponential_backoff_and_fair_traversal_past_500_failures() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("memory");
+    fs::create_dir_all(root.join("episodic/2026-12-09")).unwrap();
+
+    // Seed 520 entries: first 510 fail/remain unconsumed, last 10 are healthy.
+    let mut shard = String::from("# Episodic Log — 2026-12-09 (device: dev)\n\n");
+    for i in 0..520 {
+        shard.push_str(&format!(
+            "## 10:00 UTC · thread:t{i:04}\n\
+             <!-- e:01JFAIR{i:019} src:user observed:2026-12-09 scope:shared -->\n\
+             - Durable preference item {i:04}.\n\n"
+        ));
+    }
+    fs::write(root.join("episodic/2026-12-09/dev.md"), shard).unwrap();
+
+    // Fair round-robin collector advances strictly past 510 unconsumed failing entries to reach 510..520!
+    let mut consumed = BTreeSet::new();
+    let (batch1, b1_bounded, b1_reached_tail) =
+        collect_unconsumed_episodic_after(&root, &consumed, 200, None, None).unwrap();
+    assert!(b1_bounded);
+    assert!(!b1_reached_tail);
+    assert_eq!(batch1.len(), 200);
+    let wm1_key = batch1.last().map(entry_sort_key);
+    let wm1_id = batch1.last().map(|e| e.entry_id.clone());
+
+    // Even when the last item of batch1 succeeds (so its ID disappears from the unconsumed set!),
+    // the sortable watermark MUST still advance to entry 200 rather than restarting at entry 0.
+    consumed.insert(wm1_id.clone().unwrap());
+
+    let (batch2, _, b2_reached_tail) = collect_unconsumed_episodic_after(
+        &root,
+        &consumed,
+        200,
+        wm1_key.as_deref(),
+        wm1_id.as_deref(),
+    )
+    .unwrap();
+    assert!(!b2_reached_tail);
+    assert_eq!(
+        batch2.first().unwrap().entry_id,
+        format!("01JFAIR{:019}", 200),
+        "fair traversal must resume strictly after consumed tail item without restarting at failing head"
+    );
+    let wm2_key = batch2.last().map(entry_sort_key);
+    let wm2_id = batch2.last().map(|e| e.entry_id.clone());
+    consumed.insert(wm2_id.clone().unwrap());
+
+    let (batch3, _, b3_reached_tail) = collect_unconsumed_episodic_after(
+        &root,
+        &consumed,
+        200,
+        wm2_key.as_deref(),
+        wm2_id.as_deref(),
+    )
+    .unwrap();
+    assert!(
+        b3_reached_tail,
+        "batch3 reaches the tail of the 520-entry queue"
+    );
+    assert!(
+        batch3
+            .iter()
+            .any(|e| e.entry_id == format!("01JFAIR{:019}", 515)),
+        "fair traversal must reach entry 515 without starvation past 510 unconsumed entries"
+    );
+
+    // Cursor progress & exponential backoff:
+    // 1. Forward progress (`unique_consumed_count > 0`) schedules short 5m drain cooldown.
+    let mut cursor = DreamCursor::default();
+    let t0 = test_now();
+    cursor.record_run_progress(t0, 50, true, false, wm1_key.clone(), wm1_id.clone());
+    assert!(cursor.backlog_remaining);
+    assert_eq!(cursor.consecutive_stalled_runs, 0);
+    assert_eq!(cursor.consecutive_stalled_sweeps, 0);
+    assert!(!cursor.should_auto_dream(t0 + chrono::Duration::minutes(2), true, 86_400, 5));
+    assert!(cursor.should_auto_dream(t0 + chrono::Duration::minutes(6), true, 86_400, 5));
+
+    // 2. Three all-failing bounded batches with `reached_tail = false` (e.g., first 1,500 entries
+    //    failing at max_entries=500 before reaching healthy tail entries) MUST NOT halt automatic
+    //    draining before the sweep reaches the tail!
+    cursor.record_run_progress(t0, 0, true, false, wm1_key.clone(), wm1_id.clone());
+    cursor.record_run_progress(t0, 0, true, false, wm2_key.clone(), wm2_id.clone());
+    cursor.record_run_progress(t0, 0, true, false, wm2_key.clone(), wm2_id.clone());
+    assert_eq!(cursor.consecutive_stalled_runs, 3);
+    assert_eq!(cursor.consecutive_stalled_sweeps, 0);
+    assert!(
+        cursor.backlog_remaining,
+        "incomplete sweep across failing prefix must stay active so healthy tail entries are never starved"
+    );
+    assert!(!cursor.should_auto_dream(t0 + chrono::Duration::hours(2), true, 86_400, 5));
+    assert!(cursor.should_auto_dream(t0 + chrono::Duration::hours(5), true, 86_400, 5));
+
+    // 3. Three complete stalled sweeps (`reached_tail = true`, 0 progress across entire backlog)
+    //    apply exponential backoff and halt automatic backlog drain cleanly.
+    cursor.record_run_progress(t0, 0, true, true, wm2_key.clone(), wm2_id.clone());
+    assert_eq!(cursor.consecutive_stalled_sweeps, 1);
+    assert!(cursor.backlog_remaining);
+    cursor.record_run_progress(t0, 0, true, true, wm2_key.clone(), wm2_id.clone());
+    assert_eq!(cursor.consecutive_stalled_sweeps, 2);
+    assert!(cursor.backlog_remaining);
+    cursor.record_run_progress(t0, 0, true, true, wm2_key.clone(), wm2_id);
+    assert_eq!(cursor.consecutive_stalled_sweeps, 3);
+    assert!(
+        !cursor.backlog_remaining,
+        "3 complete stalled sweeps must halt automatic backlog drain to prevent tight loops"
+    );
+    assert_eq!(
+        cursor.last_attempted_sort_key, wm2_key,
+        "halting auto-drain preserves sortable watermark for next normal-cadence resume"
+    );
+}
+
+#[test]
+fn semantic_proposal_cannot_drop_tier0_staged_facts_or_demoted_archive_blocks() {
+    let pre_tier0_base =
+        "# Topic\n\n## Current\n- Existing baseline fact.\n\n## History\n- Older history line.\n";
+    let demoted_bullet = build_parsed_bullet(
+        Some("<!-- dream:l1 observed:2026-06-01 -->".to_owned()),
+        vec!["- [2026-06-01] Demoted operating rule from MEMORY.md.".to_owned()],
+    );
+    let tier0_with_new_fact = "# Topic\n\n## Current\n- Existing baseline fact.\n- Newly consolidated episodic fact from this run.\n\n## History\n- Older history line.\n";
+    let (tier0_with_archive, changed) =
+        append_demoted_bullets_to_l2_content(tier0_with_new_fact, &[demoted_bullet]);
+    assert!(changed);
+
+    let allowed = BTreeSet::from(["concepts/topic.md".to_owned()]);
+
+    // A semantic model returning pre-Tier0 base drops BOTH the newly staged episodic fact AND the
+    // staged `<!-- demoted:<sha256> -->` archive block — MUST be rejected!
+    let revert_to_base = DreamSemanticFileProposal {
+        path: "concepts/topic.md".to_owned(),
+        proposed_content: pre_tier0_base.to_owned(),
+    };
+    let err = validate_semantic_file_proposal(
+        &revert_to_base,
+        &allowed,
+        &tier0_with_archive,
+        &[],
+        12_000,
+    )
+    .expect_err("returning pre-Tier0 base must be rejected");
+    assert_eq!(err, "proposal_dropped_demoted_archive");
+
+    // Dropping only the newly staged episodic fact while keeping the archive block ALSO fails!
+    let (base_with_archive_only, _) = append_demoted_bullets_to_l2_content(
+        pre_tier0_base,
+        &[build_parsed_bullet(
+            Some("<!-- dream:l1 observed:2026-06-01 -->".to_owned()),
+            vec!["- [2026-06-01] Demoted operating rule from MEMORY.md.".to_owned()],
+        )],
+    );
+    let drop_new_fact = DreamSemanticFileProposal {
+        path: "concepts/topic.md".to_owned(),
+        proposed_content: base_with_archive_only,
+    };
+    let err2 =
+        validate_semantic_file_proposal(&drop_new_fact, &allowed, &tier0_with_archive, &[], 12_000)
+            .expect_err("dropping newly staged Tier 0 episodic fact must fail claim gate");
+    assert!(
+        err2.starts_with("claim_gate_failed:"),
+        "expected claim_gate_failed, got {err2}"
+    );
+
+    // Preserving both Tier 0 staged fact AND verified archive block passes cleanly.
+    let valid_proposal = DreamSemanticFileProposal {
+        path: "concepts/topic.md".to_owned(),
+        proposed_content: tier0_with_archive.clone(),
+    };
+    validate_semantic_file_proposal(&valid_proposal, &allowed, &tier0_with_archive, &[], 12_000)
+        .expect("proposal preserving Tier 0 facts and demoted archive must pass");
+}
+
+#[tokio::test]
+async fn bounded_dream_does_not_prune_unconsumed_expired_shards() {
+    let dir = TempDir::new().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "dev", true, false).unwrap();
+    let root = dir.path().join("memory");
+    // Write 12 expired episodic entries (> 30d old relative to test_now() = 2026-06-15).
+    let shard_dir = root.join("episodic/2026-04-01");
+    fs::create_dir_all(&shard_dir).unwrap();
+    let mut shard = String::from("# Episodic Log — 2026-04-01 (device: dev)\n\n");
+    let subjects = [
+        "alpha_cache",
+        "bravo_queue",
+        "charlie_index",
+        "delta_router",
+        "echo_metrics",
+        "foxtrot_logger",
+        "golf_scheduler",
+        "hotel_storage",
+        "india_gateway",
+        "juliet_worker",
+        "kilo_tracer",
+        "lima_watcher",
+    ];
+    for (i, subj) in subjects.iter().enumerate() {
+        shard.push_str(&format!(
+            "## 10:00 UTC · thread:t{i:02}\n\
+             <!-- e:01JEXP{i:020} src:user observed:2026-04-01 scope:shared -->\n\
+             - Always keep {subj} enabled in staging environments.\n\n"
+        ));
+    }
+    let shard_path = shard_dir.join("dev.md");
+    fs::write(&shard_path, &shard).unwrap();
+
+    // First run is bounded to 5 entries: all 5 selected entries succeed, but 7 remain unscanned!
+    let opts = TransactionalDreamOptions {
+        force: true,
+        max_entries_per_run: 5,
+        episodic_retention: MemoryEpisodicRetention::Days30,
+        require_l1_approval: false,
+        ..Default::default()
+    };
+    let r1 = svc
+        .dream_engine()
+        .run_transactional_dream(&svc, test_now(), &opts)
+        .await
+        .unwrap();
+    assert!(r1.report.bounded);
+    assert_eq!(r1.entries_consumed, 5);
+    assert_eq!(
+        r1.pruned_episodic_shards, 0,
+        "bounded run with remaining backlog must NEVER prune expired episodic shards"
+    );
+    let raw_after_r1 = fs::read_to_string(&shard_path).unwrap();
+    assert!(
+        !raw_after_r1.contains("<!-- pruned:"),
+        "expired shard must stay intact while unconsumed entries remain"
+    );
+
+    // Drain remaining 7 entries across bounded runs; pruning happens ONLY once backlog hits 0.
+    let r2 = svc
+        .dream_engine()
+        .run_transactional_dream(&svc, test_now(), &opts)
+        .await
+        .unwrap();
+    assert!(r2.report.bounded);
+    assert_eq!(r2.pruned_episodic_shards, 0);
+
+    let r3 = svc
+        .dream_engine()
+        .run_transactional_dream(&svc, test_now(), &opts)
+        .await
+        .unwrap();
+    assert!(!r3.report.bounded);
+    assert_eq!(r3.entries_consumed, 2);
+    assert_eq!(
+        r3.pruned_episodic_shards, 1,
+        "once entire backlog is consumed, expired shard is safely pruned"
+    );
+}
+
+#[test]
+fn l1_claim_gate_rejects_stripping_pin_comment_while_keeping_bullet_text() {
+    let base = "# Global Memory\n\n\
+                <!-- mem:pin42 pinned -->\n\
+                - Always verify release checksums before deploy.\n";
+    let unpinned = "# Global Memory\n\n\
+                    - Always verify release checksums before deploy.\n";
+    let err = validate_claim_level_diff_gate_with_archive(
+        "MEMORY.md",
+        base,
+        unpinned,
+        &[],
+        &BTreeSet::new(),
+    )
+    .expect_err("dropping <!-- mem:... pinned --> while leaving raw bullet text must fail L1 gate");
+    assert!(
+        matches!(err, ClaimGateFailure::L1ContentDeleted { .. }),
+        "expected L1ContentDeleted, got {err:?}"
+    );
+
+    // Retaining the pin comment passes cleanly.
+    validate_claim_level_diff_gate_with_archive("MEMORY.md", base, base, &[], &BTreeSet::new())
+        .expect("preserving pinned comment must pass");
+}
+
+#[test]
+fn dedup_preserves_operators_and_case_sensitive_paths_and_urls() {
+    // Operators: `=` vs `!=`, `<` vs `>=`, prefix `!flag` vs `flag`.
+    assert!(
+        !are_ordered_equivalent_claims("use FLAG=1 in prod", "use FLAG!=1 in prod"),
+        "`=` and `!=` must NEVER collapse"
+    );
+    assert_ne!(
+        canonical_dedup_key("use FLAG=1 in prod"),
+        canonical_dedup_key("use FLAG!=1 in prod")
+    );
+    assert!(!are_ordered_equivalent_claims(
+        "retry when count < 10",
+        "retry when count >= 10"
+    ));
+    assert!(!are_ordered_equivalent_claims(
+        "enable when !dry_run",
+        "enable when dry_run"
+    ));
+
+    // Case-sensitive paths and URLs must NEVER collapse.
+    assert!(
+        !are_ordered_equivalent_claims(
+            "config lives at /var/App/Config.toml",
+            "config lives at /var/app/config.toml"
+        ),
+        "case-distinct paths must not collapse on case-sensitive filesystems"
+    );
+    assert_ne!(
+        canonical_dedup_key("config lives at /var/App/Config.toml"),
+        canonical_dedup_key("config lives at /var/app/config.toml")
+    );
+    assert!(!are_ordered_equivalent_claims(
+        "fetch from https://example.com/API/V1",
+        "fetch from https://example.com/api/v1"
+    ));
+    assert!(!are_ordered_equivalent_claims(
+        "keep `MyToken` secret",
+        "keep `mytoken` secret"
+    ));
+
+    // Ordinary trailing exclamation mark punctuation does not break valid dedup.
+    assert!(are_ordered_equivalent_claims(
+        "[2026-12-01] Always use pnpm for workspace installs.",
+        "[2026-12-09] Always use pnpm for workspace installs!"
+    ));
+}
+
+#[test]
+fn archive_proof_verifies_digest_and_multiline_bullets() {
+    let multiline = build_parsed_bullet(
+        Some("<!-- dream:l1 observed:2026-12-01 -->".to_owned()),
+        vec![
+            "- [2026-12-01] Keep primary database on port 5432".to_owned(),
+            "  and replica on port 5433.".to_owned(),
+        ],
+    );
+    let expected_key = canonical_dedup_key(&multiline.clean_text);
+    let (l2, changed) = append_demoted_bullets_to_l2_content("# Topic\n", &[multiline]);
+    assert!(changed);
+
+    // Valid multiline archive with matching digest produces exact full-bullet key.
+    let mut keys = BTreeSet::new();
+    collect_demoted_keys_from_markdown(&l2, &mut keys);
+    assert!(
+        keys.contains(&expected_key),
+        "valid multiline archive with matching SHA-256 digest must verify cleanly"
+    );
+
+    // Tampering with the archived bullet text invalidates the SHA-256 digest!
+    let tampered = l2.replace("5433", "9999");
+    let mut tampered_keys = BTreeSet::new();
+    collect_demoted_keys_from_markdown(&tampered, &mut tampered_keys);
+    assert!(
+        tampered_keys.is_empty(),
+        "tampered archived bullet must fail digest verification and produce zero archive proofs"
+    );
+
+    // Forged non-hex or wrong digest marker is also rejected.
+    let forged = "# Topic\n\n## History\n<!-- demoted:not-a-valid-sha -->\n- Fake bullet.\n";
+    let mut forged_keys = BTreeSet::new();
+    collect_demoted_keys_from_markdown(forged, &mut forged_keys);
+    assert!(forged_keys.is_empty());
+}
+
+#[test]
+fn ephemeral_imperative_filter_preserves_recurring_durable_instructions() {
+    // Recurring durable instructions MUST NOT be filtered out as ephemeral commands.
+    assert!(!is_ephemeral_session_imperative("매 PR마다 테스트 돌려줘"));
+    assert!(!is_ephemeral_session_imperative(
+        "커밋 전에 항상 테스트 돌려줘"
+    ));
+    assert!(!is_ephemeral_session_imperative(
+        "Before pushing, run tests."
+    ));
+    assert!(!is_ephemeral_session_imperative(
+        "Every PR must run the tests."
+    ));
+
+    // One-off session imperatives without durable/recurrence anchors remain filtered.
+    assert!(is_ephemeral_session_imperative("테스트 돌려줘"));
+    assert!(is_ephemeral_session_imperative("내 브랜치 지금 푸시해줘"));
+    assert!(is_ephemeral_session_imperative("계속 루프 돌려봐"));
+}
+
+#[tokio::test]
+async fn crash_recovery_blocks_l1_shrink_when_l2_archive_conflicts() {
+    let dir = TempDir::new().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "dev", true, false).unwrap();
+    let root = dir.path().join("memory");
+
+    // Seed original L1 and L2 files.
+    let l1_orig = "# Global Memory\n\n\
+                   <!-- dream:l1 observed:2026-06-01 -->\n\
+                   - [2026-06-01] Demotable operating rule to archive into L2.\n\
+                   <!-- dream:l1 observed:2026-06-10 -->\n\
+                   - [2026-06-10] Newer operating rule kept in L1.\n";
+    let l1_shrunk = "# Global Memory\n\n\
+                     <!-- dream:l1 observed:2026-06-10 -->\n\
+                     - [2026-06-10] Newer operating rule kept in L1.\n";
+    let l2_orig = "# Inbox\n\n## Current\n- Existing inbox item.\n";
+    let demoted_bullet = build_parsed_bullet(
+        Some("<!-- dream:l1 observed:2026-06-01 -->".to_owned()),
+        vec!["- [2026-06-01] Demotable operating rule to archive into L2.".to_owned()],
+    );
+    let demoted_key = canonical_dedup_key(&demoted_bullet.clean_text);
+    let (l2_staged, _) = append_demoted_bullets_to_l2_content(l2_orig, &[demoted_bullet]);
+
+    fs::create_dir_all(root.join("concepts")).unwrap();
+    fs::write(root.join("MEMORY.md"), l1_orig).unwrap();
+    // Simulate a concurrent user edit to L2 AFTER staging (before crash recovery runs):
+    // L2's on-disk hash no longer matches `base_sha256`, so L2 recovery conflicts!
+    let l2_concurrent =
+        "# Inbox\n\n## Current\n- Existing inbox item.\n- User edited concurrently.\n";
+    fs::write(root.join("concepts/inbox.md"), l2_concurrent).unwrap();
+
+    // Stage a `Committing` manifest representing a crash right after flipping state to Committing.
+    let run_dir = root.join(".dream/run-crash-archive-conflict");
+    let files_dir = run_dir.join("files");
+    fs::create_dir_all(&files_dir).unwrap();
+    fs::write(files_dir.join("0000-l2.md"), &l2_staged).unwrap();
+    fs::write(files_dir.join("0001-l1.md"), l1_shrunk).unwrap();
+    let manifest = DreamStagingManifest {
+        run_id: "run-crash-archive-conflict".to_owned(),
+        epoch: 1,
+        state: StagingState::Committing,
+        created_at: "2026-06-15T12:00:00Z".to_owned(),
+        entries: vec![
+            StagedFileEntry {
+                path: "concepts/inbox.md".to_owned(),
+                staged_rel: "files/0000-l2.md".to_owned(),
+                base_sha256: sha256_str_hex(l2_orig),
+                new_sha256: sha256_str_hex(&l2_staged),
+                is_l1: false,
+                family: None,
+                allow_shrink: false,
+                archive_deps: BTreeSet::new(),
+                archived_demoted_keys: BTreeSet::new(),
+            },
+            StagedFileEntry {
+                path: "MEMORY.md".to_owned(),
+                staged_rel: "files/0001-l1.md".to_owned(),
+                base_sha256: sha256_str_hex(l1_orig),
+                new_sha256: sha256_str_hex(l1_shrunk),
+                is_l1: true,
+                family: None,
+                allow_shrink: true,
+                archive_deps: BTreeSet::from(["concepts/inbox.md".to_owned()]),
+                archived_demoted_keys: BTreeSet::from([demoted_key]),
+            },
+        ],
+    };
+    fs::write(
+        run_dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    // Run crash recovery: L2 conflicts due to concurrent edit -> L1 shrink MUST be blocked!
+    svc.recover_incomplete_dreams().await.unwrap();
+    let l1_after = fs::read_to_string(root.join("MEMORY.md")).unwrap();
+    assert_eq!(
+        l1_after, l1_orig,
+        "crash recovery must NEVER shrink L1 when its L2 archive target conflicted or lacks on-disk archive proof"
+    );
+    let l2_after = fs::read_to_string(root.join("concepts/inbox.md")).unwrap();
+    assert_eq!(l2_after, l2_concurrent);
 }

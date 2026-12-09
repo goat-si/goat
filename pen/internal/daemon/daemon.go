@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/magicdns"
 	"github.com/goat-si/goat/apps/pen/internal/mdns"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
@@ -293,6 +294,8 @@ type Daemon struct {
 	pushFunc func(context.Context, mesh.Member, time.Duration) string
 	// allowLoopbackCodeJoin permits loopback join.code targets in package daemon tests only.
 	allowLoopbackCodeJoin bool
+	// magicDNS resolves and dials a join.code MagicDNS address; nil is magicdns.Dialer's defaults (tests replace it).
+	magicDNS *magicdns.Dialer
 	// codeJoinDial, when set by package daemon tests, replaces the TCP dialer used for /v1/node discovery.
 	codeJoinDial func(ctx context.Context, network, addr string) (net.Conn, error)
 	lastView     *mesh.View

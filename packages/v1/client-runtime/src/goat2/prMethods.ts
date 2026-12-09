@@ -36,6 +36,7 @@ import {
   normalizePullRequestState,
   readOnlyPullRequestCapabilities,
   readOnlyPullRequestViewerPermissions,
+  THREAD_WRONG_FRAME_MESSAGE,
 } from "@goat2/client";
 import type {
   DiffList,
@@ -841,7 +842,7 @@ export function getGoat2ReviewDiffFileContents(
         changeType: input.changeType,
       });
       if (frame.type !== "vcs_diff_file_contents") {
-        return yield* Effect.fail(new Error("The host answered with the wrong frame."));
+        return yield* Effect.fail(new Error(THREAD_WRONG_FRAME_MESSAGE));
       }
       return Schema.decodeUnknownSync(ReviewDiffFileContentsResult)({
         oldContents: frame.contents.oldContents,
