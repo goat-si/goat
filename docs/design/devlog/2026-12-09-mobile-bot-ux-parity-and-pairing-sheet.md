@@ -36,3 +36,15 @@ Bring `apps/mobile/` Bot Activity surfaces to parity with `#4820` and fix the `#
   - **P1-2 (`mobileBotPeekPresentation.ts`):** Preferred server-classified `commandActions` ahead of raw `presentCommand` when `!failed` (GOAT 1 parity for piped read/search/list commands).
   - **P1-3 (`mobileBotPeekPresentation.ts`):** Resolved `resolveGoatMcpShippedToolId(resolveGoatMcpItemCall(...).toolName)` plus `goat_call` `path`/`name` normalization to exclude all report-tool variants (`goat_thread_report_result`, `channel_task_report`, `goat_channel_task_report`, wrapped `goat_call`).
   - **P2s folded:** Skip empty/whitespace `assistant_message` text, support `input.name` in `resolveCodeModeCall`, bound PR chip with `max-w-[140px]` and `shrink` in `MobileBotWorkRow.tsx`, call `revealPairingCardAtTop()` on held-link re-submit in `ConnectionsNewRouteScreen.tsx`, and guard `limit <= 0`.
+
+## Verification Proofs
+- Red-first proof (before implementation): all 5 targeted suites (`mobileBotPeekPresentation.test.ts`, `MobileBotPeek.test.tsx`, `MobileBotTaskList.test.tsx`, `MobileBotWork.details.test.tsx`, `ConnectionsNewRouteScreen.test.tsx`) failed on baseline `d04009cf6be` for the expected missing behaviors, then passed after implementation.
+- Full `apps/mobile` test suite (`pnpm --filter @goat/mobile run test`): PASS (`845/845` files, `8,102` passed, `1` skipped, including `hermesRuntimeSafety.test.ts` 4/4, `colorClassCoverage.test.ts` 7/7, and `reactCompilerCoverage.test.ts` 1700/1700).
+- Typecheck (`pnpm --filter @goat/mobile run typecheck`): PASS (`0` errors).
+- Ratchets (`pnpm check:ratchets`): PASS (`0` failures across 8,380 scanned files; `file-lines-over-1000` 4/4, `casts-to-any` 0/0, `non-null-assertions` 224/224).
+- Lift integrity (`python3 scripts/v1-lift.py --check`): PASS (`1571 lifted, 228 bridges, 68 externals, 0 problems`).
+- Discipline (`node scripts/check-discipline.ts d04009cf6be HEAD`): PASS (`0 finding(s)`).
+- Release Hermes iOS Simulator gate (`node scripts/mobile-testflight.ts --simulator --variant production --build-number 29947051` on `GOAT Dev iPhone`): PASS (`BUILD SUCCEEDED`, ad hoc signature + `keychain-access-groups` verified, booted past splash into live UI with 0 JS errors, `goat2://pair?pen=...` deep link verified `<PairingViewCard>` above `<PairingScanCard>` in the half-height sheet). Simulator shut down and build artifacts removed.
+- `NOT RUN:`
+  - External Grok 4.7 `xhigh` review via `goat_call` (`task.create` MCP permission was denied by the approval gate in this session; independent A-Gate and C-Gate Round 1/2 reviews were run via local read-only `research` subagents).
+  - Pre-change Release Hermes Xcode rebuild for a before-screenshot (after-change Release Hermes live UI + half-height pairing sheet screenshots captured on `GOAT Dev iPhone` and uploaded via `scripts/pr-evidence-upload.sh`).
