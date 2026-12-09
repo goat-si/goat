@@ -20,9 +20,10 @@ Baseline `origin/goat2` fa78adffd9 (2026-12-09).
   this path.
 
 ## Decisions
-- Only a running screen cell that already has a screenshot stays prominent
-  (`isRunningScreenCellWithImages`), so live view keeps working; completed cells group and fold
-  like other tool calls (this lane, 2026-12-09).
+- Only a running screen cell stays prominent (`isRunningScreenCell`), so its inline live view card
+  keeps its own variable-height row; completed cells group and fold like other tool calls (this
+  lane, 2026-12-09). The first version also required a screenshot; the C-Gate review (P2) showed an
+  imageless running card would then be clipped inside a fixed-height group row.
 - A collapsed completed cell with screenshots shows a monochrome `photo` glyph, hidden from
   accessibility, in the row's trailing slot; no new copy, so no i18n catalog change.
 
@@ -31,8 +32,15 @@ Baseline `origin/goat2` fa78adffd9 (2026-12-09).
 |---|---|---|---|
 | `goat2_mobile-phone-use-fold` | mobile phone use fold thread | `apps/mobile/src/features/threads`, `apps/mobile/src/lib` | 45bbd48e21 (2026-12-09) |
 
+## Reviews
+- A-Gate (Grok 4.7 xhigh), 2026-12-09: no P0/P1. Confirmed root cause; finished phone use steps
+  arrive as completed `screen_run` items. Noted (P2) the host only records finished cells today, so
+  the running exception is not reached in production.
+- C-Gate (Grok 4.7 xhigh), 2026-12-09: no P0/P1. P2 (imageless running card clipped) fixed
+  forward on this branch; P3 (tests do not render the presented group) left open.
+
 ## Verification Proofs
-On 45bbd48e21:
+On 45bbd48e21, then again after the P2 fix:
 
 - Red first: the new tests in `threadActivity.test.ts`, `threadComputerUseEntry.test.tsx` and
   `thread-work-log.screenCellFold.test.tsx` failed before the fix (screenshot steps prominent,

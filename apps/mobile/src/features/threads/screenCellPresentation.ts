@@ -541,14 +541,13 @@ export function parseScreenCellEntry(
 }
 
 /**
- * Returns true while a ScreenCell is still running and already carries a screenshot, so its live
- * card stays visible on its own. Completed cells fold into their tool group like any other call
- * and show their screenshots only when the person expands the row.
+ * Returns true while a ScreenCell is still running, so its live card stays visible on its own
+ * (the row renders that card inline). Completed cells fold into their tool group like any other
+ * call and show their screenshots only when the person expands the row.
  */
-export function isRunningScreenCellWithImages(
+export function isRunningScreenCell(
   item: OrchestrationV2ProjectedTurnItem["item"] | undefined,
 ): boolean {
   if (item?.type !== "dynamic_tool") return false;
-  const parsed = parseScreenCellEntry(item);
-  return parsed !== null && parsed.status === "running" && parsed.images.length > 0;
+  return parseScreenCellEntry(item)?.status === "running";
 }

@@ -2304,11 +2304,12 @@ it("folds completed phone use / screen_run steps with screenshots into one colla
   expect(leaked).toEqual([]);
 });
 
-it("keeps a running screen_run step with a screenshot visible for its live view", () => {
+it("keeps a running screen_run step on its own row for its live view, with or without a screenshot", () => {
   const feed = buildThreadFeed([
     projected(userMessage(), 0),
     projected(screenRunStep("sc-done", 1, "completed", ["sc-done.0"]), 1),
     projected(screenRunStep("sc-live", 2, "running", ["sc-live.0"]), 2),
+    projected(screenRunStep("sc-live-blank", 3, "running", []), 3),
   ]);
   const activities = feed.flatMap((entry) =>
     entry.type === "activity-group" ? entry.activities : [],
@@ -2317,6 +2318,13 @@ it("keeps a running screen_run step with a screenshot visible for its live view"
     activities.find((activity) => activity.projectedItem.item.id === TurnItemId.make(id));
   expect(byId("sc-done")?.prominent).toBe(false);
   expect(byId("sc-live")?.prominent).toBe(true);
+  expect(byId("sc-live-blank")?.prominent).toBe(true);
+  const ownGroup = feed.find(
+    (entry) =>
+      entry.type === "activity-group" &&
+      entry.activities.some((activity) => activity.projectedItem.item.id === TurnItemId.make("sc-live-blank")),
+  );
+  expect(ownGroup?.type === "activity-group" ? ownGroup.activities.length : 0).toBe(1);
 });
 
 it("promotes completed image_gen.imagegen output images below a collapsed run fold without duplicating when expanded", () => {
