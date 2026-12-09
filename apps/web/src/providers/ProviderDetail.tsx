@@ -82,6 +82,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     onSelect(instanceId);
   });
   const { signInAfterInstall, markStarted } = useSignInAfterInstall(e);
+  const driverCloud = DRIVERS[e.driver]?.cloud;
   const install = () => act.run("install", async () => { markStarted(); await call("providerInstall.start", { instanceId: e.instanceId }); });
   const cancelInstall = () => act.run("install-cancel", () => call("providerInstall.cancel", { instanceId: e.instanceId, operationId: e.install?.operationId ?? "" }));
 
@@ -135,7 +136,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
           </span>
         </Row>
       </Section>
-      {DRIVERS[e.driver]?.cloud ? <CloudSection cloud={DRIVERS[e.driver]!.cloud!} /> : null}
+      {driverCloud ? <CloudSection cloud={driverCloud} /> : null}
       <DetailsRow e={e} open={details} onToggle={() => setDetails((d) => !d)} />
     </div>
   );
@@ -211,7 +212,7 @@ function InstallCard({ e, onInstall, busy }: { e: ServerProviderEntry; onInstall
 
 function InstallProgress({ e, onCancel, onRetry }: { e: ServerProviderEntry; onCancel: () => void; onRetry: () => void }) {
   const tr = useWebT();
-  const i = e.install!;
+  const i = e.install; if (!i) return null;
   const name = titleParts(e).name;
   const pct = i.totalBytes ? Math.min(100, Math.round((i.downloadedBytes / i.totalBytes) * 100)) : null;
   // Shown while downloading, extracting or verifying (failed shows its message instead).
@@ -279,7 +280,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     if (flow?.flowId && started.current.has(flow.flowId) && flow.phase === "waiting" && !needsConsent(flow)) openOnce(flow.flowId, flow.authorizationUrl);
   }, [flow?.flowId, flow?.phase, flow?.authorizationUrl, flow?.interaction]); // eslint-disable-line react-hooks/exhaustive-deps -- open authorization URL once on flow state transitions without depending on openOnce identity
   const acceptUrl = () => act.run("accept", async () => {
-    const action = a.action!;
+    const action = a.action; if (!action) return;
     const r = await call<{ accepted: boolean }>("server.acceptAcpRegistryUrlAuth", { instanceId: e.instanceId, elicitationId: action.elicitationId });
     if (!r?.accepted) throw new Error(tr("providers.auth.linkInvalid"));
     openUrl(action.url);
@@ -588,7 +589,7 @@ function DisabledLifecycleButton({ method, children }: { method: UnservedProvide
 /** Board 2LET-2: the cloud counterpart, off; GOAT 2 runs cloud work in a later part. */
 function CloudSection({ cloud }: { cloud: string }) {
   const tr = useWebT();
-  const c = CLOUD[cloud]!;
+  const c = CLOUD[cloud]; if (!c) return null;
   return (
     <Section title={tr("providers.cloud.section")}>
       <div style={{ alignItems: "start", borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", gap: 12, padding: 14 }}>

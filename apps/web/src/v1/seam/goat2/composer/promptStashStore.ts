@@ -124,8 +124,9 @@ export function stashEntrySnippet(entry: PromptStashEntry): string {
     return `${trimmed.slice(0, end).trimEnd()}…`;
   }
   if (entry.largePastes.length > 0) {
-    return entry.largePastes.length === 1
-      ? entry.largePastes[0]!.label
+    const onlyPaste = entry.largePastes[0];
+    return entry.largePastes.length === 1 && onlyPaste !== undefined
+      ? onlyPaste.label
       : `(${entry.largePastes.length} pasted text blocks)`;
   }
   return "(empty)";

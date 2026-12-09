@@ -1,6 +1,5 @@
 // Bridges terminal "Add to chat" selections (ThreadTerminalDrawer) into GOAT 2's published main composer
 // (threads/mainComposer.ts), formatting a safe fenced block with the terminal label and line range.
-import { useCallback } from "react";
 import { useMainComposer, type MainComposerSend } from "../../../../threads/mainComposer.ts";
 import { queryActiveComposerInput } from "../../composerHandleContext.ts";
 import {
@@ -101,10 +100,7 @@ export function useTerminalContextInserter(
   threadId: string | null,
 ): (selection: TerminalContextSelection) => void {
   const mainComposer = useMainComposer(threadId);
-  return useCallback(
-    (selection: TerminalContextSelection) => {
+  return (selection: TerminalContextSelection) => {
       insertTerminalContextIntoComposer(mainComposer, selection);
-    },
-    [mainComposer],
-  );
+    };
 }

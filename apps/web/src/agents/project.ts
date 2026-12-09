@@ -156,11 +156,12 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   if (valid && recoveredNative.epoch === epoch) for (const record of recoveredNative.entries.values()) add(record)
   const fromItem = (item: TurnItem, seq: number): NativeAgentRecord | null => {
     if (!isKnownTurnItem(item) || item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== parentId) return null
-    return { epoch: epoch!, nativeKey: keyOf(item.driver, item.subagentId), itemId: item.id, runId: item.runId, ordinal: item.ordinal, driver: item.driver, subagentId: item.subagentId,
+    if (!epoch) return null
+    return { epoch, nativeKey: keyOf(item.driver, item.subagentId), itemId: item.id, runId: item.runId, ordinal: item.ordinal, driver: item.driver, subagentId: item.subagentId,
       childThreadId: item.childThreadId, status: item.status, title: item.title, task: item.prompt, provider: item.providerInstanceId, model: item.model ?? null, summary: item.result ?? item.progress ?? null,
       firstSeq: seq, lastSeq: seq, firstAt: time(item.startedAt) ?? time(item.updatedAt) ?? 0, lastAt: time(item.updatedAt) ?? 0 }
   }
-  if (valid) for (const line of view!.lines) if (line.type === 'item.completed') {
+  if (valid && view) for (const line of view.lines) if (line.type === 'item.completed') {
     const record = fromItem(line.item, line.seq)
     if (record) { itemKeys.set(record.itemId, record.nativeKey); add(record) }
   }
@@ -170,8 +171,8 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     const old = candidates.get(keyOf(record.driver, record.subagentId))
     const currentRun = !!record.runId && record.runId === state.cards[parentThreadId]?.activeRunId
     const newItem = !!old?.itemId && !!record.itemId && old.itemId !== record.itemId
-    const advancesCurrentRun = currentRun && newItem && lifecycle(record.status) === 'running'
-      && (old!.runId !== record.runId || (old!.ordinal != null && record.ordinal != null && record.ordinal >= old!.ordinal))
+    const advancesCurrentRun = old != null && currentRun && newItem && lifecycle(record.status) === 'running'
+      && (old.runId !== record.runId || (old.ordinal != null && record.ordinal != null && record.ordinal >= old.ordinal))
     const reopensSameItem = !!old && old.status === 'completed' && lifecycle(record.status) === 'running'
       && !!record.itemId && record.itemId === old.itemId && record.runId === old.runId && record.lastAt > old.lastAt
     if (old && !advancesCurrentRun && !reopensSameItem && (terminal(old.status) || newItem || (old.runId && record.runId && old.runId !== record.runId) || old.lastAt > record.lastAt)) continue
