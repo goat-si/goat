@@ -247,6 +247,7 @@ const reactTests = [
   "src/features/keyboard/hardwareKeyboardCommandPriority.test.tsx",
   "src/features/conversation-find/ConversationFindBar.test.tsx",
   "src/features/conversation-find/HistorySearchSheet.test.tsx",
+  "src/features/conversation-find/ConversationFind.test.tsx",
   "src/native/NativeHeaderToolbar.test.tsx",
   "src/native/V5StackHeader.ios.test.tsx",
   "src/native/createV5StackNavigator.ios.test.tsx",

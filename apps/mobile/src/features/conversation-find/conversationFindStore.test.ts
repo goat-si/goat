@@ -45,3 +45,16 @@ describe("conversation find store", () => {
     expect(calls).toBe(2);
   });
 });
+
+describe("a history hit's start", () => {
+  it("is kept on open and dropped when the person types", () => {
+    openConversationFind("env:t1", "find", "m7");
+    expect(readConversationFind().start).toBe("m7");
+    setConversationFindQuery("env:t1", "find");
+    expect(readConversationFind().start).toBe("m7");
+    setConversationFindQuery("env:t1", "finds");
+    expect(readConversationFind().start).toBeNull();
+    openConversationFind("env:t1");
+    expect(readConversationFind().start).toBeNull();
+  });
+});

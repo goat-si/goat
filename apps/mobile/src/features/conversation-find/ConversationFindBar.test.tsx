@@ -46,7 +46,12 @@ import {
 } from "./conversationFindStore";
 
 const KEY = "env:t1";
-const entries: FindEntry[] = [
+const ALL_ENTRIES = (): FindEntry[] => [
+  { id: "m1", text: "first find here" },
+  { id: "m2", text: "nothing" },
+  { id: "m3", text: "find twice: find" },
+];
+let entries: FindEntry[] = [
   { id: "m1", text: "first find here" },
   { id: "m2", text: "nothing" },
   { id: "m3", text: "find twice: find" },
@@ -92,6 +97,7 @@ beforeEach(async () => {
   history.length = 0;
   screenRenders = 0;
   focused.count = 0;
+  entries = ALL_ENTRIES();
   root = createRoot(container);
 });
 afterEach(() => {
@@ -165,4 +171,18 @@ it("hands its words to Search history, refocuses on a second open and closes", a
   await act(async () => button("Close find").click());
   expect(container.querySelector("input")).toBeNull();
   expect(readConversationFind().key).toBeNull();
+});
+
+it("reveals once when Load older brings the first matches in, and not again as more arrive", async () => {
+  entries = [{ id: "m9", text: "nothing yet" }];
+  await mount({ hasMore: true, loading: false, onLoad: () => {} });
+  await type("find");
+  await settle();
+  expect(revealed).toEqual([]);
+  entries = [{ id: "m1", text: "an old find" }, { id: "m9", text: "nothing yet" }];
+  await act(async () => root?.render(<Screen older={{ hasMore: false, loading: false, onLoad: () => {} }} />));
+  expect(revealed).toEqual([["m1", 0]]);
+  entries = [...entries, { id: "m10", text: "a new find streams in" }];
+  await act(async () => root?.render(<Screen older={{ hasMore: false, loading: false, onLoad: () => {} }} />));
+  expect(revealed).toEqual([["m1", 0]]);
 });

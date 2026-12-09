@@ -32,8 +32,8 @@ function openElsewhere(
   openThread: OpenHistoryThread,
 ) {
   const key = scopedThreadKey(environmentId, ThreadId.make(hit.threadId));
+  openConversationFind(key, query, hit.messageId ?? undefined);
   if (hit.messageId !== null) requestThreadMessageJump(key, hit.messageId as MessageId);
-  openConversationFind(key, query);
   openThread(environmentId, hit.threadId);
 }
 
@@ -85,7 +85,8 @@ export function ThreadConversationFind(props: {
           onOpenHit={(hit, query) => {
             setHistoryQuery(null);
             if (hit.threadId === props.threadId) {
-              openConversationFind(findKey, query);
+              // The bar starts on the hit; the jump scrolls there, loading older history when it must.
+              openConversationFind(findKey, query, hit.messageId ?? undefined);
               if (hit.messageId !== null) requestThreadMessageJump(findKey, hit.messageId as MessageId);
               return;
             }
@@ -120,7 +121,18 @@ function ThreadFindBar(props: {
   );
 }
 
-type BotItem = { readonly kind: string; readonly id: string; readonly text?: unknown };
+type BotItem = {
+  readonly kind: string;
+  readonly id: string;
+  readonly text?: unknown;
+  /** The message id search hits name; `id` is the turn item's. */
+  readonly messageId?: string;
+};
+
+/** The chat row of a history hit: hits name the message, rows are keyed by turn item. */
+export function botRowIndexOfMessage(items: ReadonlyArray<BotItem>, messageId: string): number {
+  return items.findIndex((item) => item.messageId === messageId);
+}
 
 /**
  * Find in a GOAT Bot chat: as in a thread, over the chat's rows; a match scrolls the chat list to its row.
@@ -155,8 +167,7 @@ function BotChatFind(props: {
   const [historyQuery, setHistoryQuery] = useState<string | null>(null);
   const client = useHistorySearchClient(props.environmentId);
   const historyClient = decodeRemoteMachineThreadId(props.threadId) === null ? client : null;
-  const revealId = (id: string) => {
-    const index = props.items.findIndex((item) => item.id === id);
+  const revealRow = (index: number) => {
     if (index >= 0) props.onRevealIndex(index);
   };
   return (
@@ -167,7 +178,7 @@ function BotChatFind(props: {
             findKey={findKey}
             items={props.items}
             placeholder={gt("Find in chat")}
-            onReveal={(match) => revealId(match.entryId)}
+            onReveal={(match) => revealRow(props.items.findIndex((item) => item.id === match.entryId))}
             onSearchHistory={historyClient ? setHistoryQuery : null}
           />
         </View>
@@ -182,8 +193,11 @@ function BotChatFind(props: {
           onOpenHit={(hit, query) => {
             setHistoryQuery(null);
             if (hit.threadId === props.threadId) {
-              openConversationFind(findKey, query);
-              if (hit.messageId !== null) revealId(hit.messageId);
+              const index = hit.messageId === null ? -1 : botRowIndexOfMessage(props.items, hit.messageId);
+              const row = props.items[index];
+              // The bar starts on the hit's row (find entries are keyed by row id) and the list scrolls to it.
+              openConversationFind(findKey, query, row?.id);
+              revealRow(index);
               return;
             }
             openElsewhere(props.environmentId, hit, query, props.openThread);

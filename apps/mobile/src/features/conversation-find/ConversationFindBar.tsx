@@ -16,6 +16,7 @@ import {
   setConversationFindQuery,
   useConversationFindOpenId,
   useConversationFindQuery,
+  useConversationFindStart,
 } from "./conversationFindStore";
 
 /** Matching waits for a pause in typing, so a keystroke costs one bar render and no scan. */
@@ -79,6 +80,7 @@ export function ConversationFindBar(props: {
   const { findKey, entries } = props;
   const query = useConversationFindQuery();
   const openId = useConversationFindOpenId();
+  const start = useConversationFindStart();
   const settled = useSettledQuery(query);
   const matches = useMemo(() => findConversationMatches(entries, settled), [entries, settled]);
   const [selected, setSelected] = useState<{
@@ -92,19 +94,29 @@ export function ConversationFindBar(props: {
           (match) => match.entryId === selected.entryId && match.occurrence === selected.occurrence,
         )
       : -1;
-  const index = selectedIndex >= 0 ? selectedIndex : matches.length - 1;
+  // A history hit's message when the bar opened on one, else the newest match.
+  const startIndex = start === null ? -1 : matches.findIndex((match) => match.entryId === start);
+  const index = selectedIndex >= 0 ? selectedIndex : startIndex >= 0 ? startIndex : matches.length - 1;
   const active = matches[index] ?? null;
   const hasQuery = settled.trim().length > 0;
   const pending = query !== settled;
   const inputRef = useRef<TextInputInstance>(null);
 
+  // Revealed once per settled query that has matches: when typing settles, or when Load older brings the first
+  // matches in. New messages arriving later never move the view the reader is on.
+  const revealedFor = useRef<string | null>(null);
   const revealSettled = useEffectEvent(() => {
-    if (active !== null) props.onReveal(active);
+    if (active === null || revealedFor.current === settled) return;
+    revealedFor.current = settled;
+    // The history hit's own jump moves the conversation (and loads older history for it).
+    if (start !== null) return;
+    props.onReveal(active);
   });
-  // oxlint-disable-next-line goat/react-effect-budget -- moves the conversation to the newest match once typing settles
+  const hasMatches = matches.length > 0;
+  // oxlint-disable-next-line goat/react-effect-budget -- moves the conversation to the newest match once typing settles or matches first load
   useEffect(() => {
     if (settled.trim().length > 0) revealSettled();
-  }, [settled]);
+  }, [settled, hasMatches]);
   // oxlint-disable-next-line goat/react-effect-budget -- a second Cmd+F or header tap focuses the open bar again
   useEffect(() => {
     inputRef.current?.focus();
@@ -205,7 +217,7 @@ export function ConversationFindBar(props: {
               accessibilityRole="button"
               disabled={props.older.loading}
               onPress={props.older.onLoad}
-              className="min-h-[36px] justify-center px-1 active:opacity-70 disabled:opacity-40"
+              className="min-h-[44px] android:min-h-[48px] justify-center px-1 active:opacity-70 disabled:opacity-40"
             >
               <Text className="text-sm font-semibold text-foreground">
                 {props.older.loading ? gt("Loading…") : gt("Load older")}
@@ -217,7 +229,7 @@ export function ConversationFindBar(props: {
               accessibilityRole="button"
               accessibilityLabel={gt("Search history")}
               onPress={() => props.onSearchHistory?.(trimmed)}
-              className="min-h-[36px] flex-row items-center gap-1 px-1 active:opacity-70"
+              className="min-h-[44px] android:min-h-[48px] flex-row items-center gap-1 px-1 active:opacity-70"
             >
               <SymbolView name="clock.arrow.circlepath" size={15} tintColorClassName="accent-icon" />
               <Text className="text-sm font-semibold text-foreground">{gt("Search history")}</Text>

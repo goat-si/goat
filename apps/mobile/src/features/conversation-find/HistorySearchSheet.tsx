@@ -142,7 +142,7 @@ export function HistorySearchSheet(props: {
             onPress={() => search(query, scope)}
             className="min-h-[44px] justify-center"
           >
-            <Text className="text-sm text-danger-foreground">{gt("Couldn't search history. Try again")}</Text>
+            <Text className="text-sm text-foreground-muted">{gt("Couldn't search history. Try again")}</Text>
           </Pressable>
         ) : outcome.status === "done" && outcome.hits.length === 0 ? (
           <Text className="text-sm text-foreground-muted">{gt("No results")}</Text>
