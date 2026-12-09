@@ -1,9 +1,9 @@
 // HostClient layer 4: workspace files and watches, terminals, ref listing and thread search. The commands and terminal
 // input queue are the shared core (@goat2/client workspaceCommands.ts); this layer keeps the watches and dispatch.
-import { createWorkspaceCommands, writeTerminalInput, type WorkspaceCommands } from "@goat2/client";
+import { createWorkspaceCommands, writeTerminalInput, type WorkspaceCommands } from "../workspaceCommands.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "../threadCwd.ts";
 import type { CommandBody } from "../wire.ts";
-import { type WorkspaceFileScope, newId, type TerminalGrid, type TerminalWatch, type WorkspaceWatch, capWatch } from "./shared.ts";
+import { type WorkspaceFileScope, newId, type TerminalGrid, type TerminalWatch, type WorkspaceWatch, capWatch } from "../clientSharedTypes.ts";
 import { HostClientThreads } from "./threads.ts";
 
 type Workspace<K extends keyof WorkspaceCommands> = Parameters<WorkspaceCommands[K]>;
@@ -45,7 +45,7 @@ export abstract class HostClientWorkspace extends HostClientThreads {
   terminalClear(...a: Workspace<"terminalClear">) { return this.workspaceCommands.terminalClear(...a); }
   terminalRestart(...a: Workspace<"terminalRestart">) { return this.workspaceCommands.terminalRestart(...a); }
   /** search_threads (P5-S): the palette passes an AbortSignal; an aborted search resolves with its result ignored. */
-  searchThreads(input: Workspace<"searchThreads">[0], _signal?: AbortSignal) { return this.workspaceCommands.searchThreads(input); }
+  searchThreads(input: Workspace<"searchThreads">[0], _signal?: { readonly aborted: boolean }) { return this.workspaceCommands.searchThreads(input); }
 
   /** Watches exactly `directories` of `cwd` (subscribe_workspace): `receive` gets workspace_watching once the host
    * watches new folders (read them again), workspace_changed when listings may differ, and refusals. `update` replaces
@@ -140,7 +140,7 @@ export abstract class HostClientWorkspace extends HostClientThreads {
   async writeTerminal(terminalId: string, data: string, scope?: WorkspaceFileScope) {
     if (data.length === 0) return;
     const resolved = this.openTerminalScope(terminalId, scope);
-    const port = { queues: this.terminalInput, send: this.send.bind(this), yieldToEventLoop: () => new Promise<void>((resolve) => setTimeout(resolve, 0)) };
+    const port = { queues: this.terminalInput, send: this.send.bind(this), yieldToEventLoop: () => new Promise<void>((resolve) => { this.platform.timers.setTimeout(resolve, 0); }) };
     await writeTerminalInput(port, terminalId, data, resolved);
   }
 }

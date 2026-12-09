@@ -32,6 +32,8 @@
   "botHome.liveThinking": "考え中",
   "botHome.liveWorking": "作業中",
   "botHome.liveWrappingUp": "まとめ中",
+  "botHome.modelDock.switchedOffDetail": "このボットはこのマシンで応答します。設定 > マシンでオンにするとメッセージを送れます。",
+  "botHome.modelDock.switchedOffTitle": "{machine} はオフにしています",
   "botHome.newDivider": "新着",
   "botHome.newDividerLabel": "ここから新着メッセージ",
   "botHome.newMessagesMany": "新着メッセージ {count} 件",

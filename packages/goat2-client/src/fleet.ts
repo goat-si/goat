@@ -36,6 +36,10 @@ export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachin
       ...(summary.path !== undefined ? { path: summary.path } : {}),
       ...(summary.lastSeenAt !== undefined ? { lastSeenAt: summary.lastSeenAt } : {}),
       ...(summary.version !== undefined ? { version: summary.version } : {}),
+      // Switched Off here (#4778) reads as switched off from the first summary frame, before the full fleet sync.
+      ...(summary.enabled !== undefined ? { enabled: summary.enabled } : {}),
+      // Hidden on this hub (#4438): the phone keeps only the summary feed, so it must learn it here.
+      ...(summary.hidden !== undefined ? { hidden: summary.hidden } : {}),
     },
     ...(summary.cached === true ? { cached: true } : {}),
     ...(workKnown
@@ -144,7 +148,7 @@ export function visibleFleetMachines(
 }
 
 /**
- * Compares the visible fleet membership, online state (switched off here included, `fleetMachineState`), work/busy
+ * Compares the visible fleet membership, online state (switched off here included, `fleetMachineState`), hidden, work/busy
  * counts, `ThreadCounters` and live heads (by their
  * `contentHash`) of two machine lists so reading-only updates (CPU, `lastSeenAt`) do not trigger unnecessary
  * republishes. A counter-order change with the same counts still compares changed: dropping it would let a later stale
@@ -164,6 +168,7 @@ export function sameFleetMembers(
       left?.machine.nodeId !== right?.machine.nodeId ||
       left?.machine.name !== right?.machine.name ||
       fleetMachineState(left) !== fleetMachineState(right) ||
+      (left?.hidden === true) !== (right?.hidden === true) ||
       leftMachine?.work?.running !== rightMachine?.work?.running ||
       leftMachine?.work?.attention !== rightMachine?.work?.attention ||
       !sameThreadCounters(leftMachine?.work?.counters, rightMachine?.work?.counters) ||

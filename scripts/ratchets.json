@@ -2,7 +2,7 @@
   "baselineCommit": "8a536f23a4a",
   "ratchets": {
     "rust-file-lines-over-1000": {
-      "max": 230,
+      "max": 227,
       "description": "Production Rust files exceeding 1000 lines"
     },
     "rust-file-lines-over-5000": {
@@ -126,11 +126,11 @@
       "description": "Fields of struct Inner declared pub (not pub(crate)): the facade reads Host methods (PART_HOT_W4.md A0)"
     },
     "host-core-internal-deps": {
-      "max": 36,
+      "max": 35,
       "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md §3)"
     },
     "host-core-src-lines": {
-      "max": 170313,
+      "max": 165331,
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)"
     },
     "forge-helper-v1-files": {
@@ -146,7 +146,7 @@
       "description": "Lifted non-seam apps/web/src/v1 files importing GOAT 2 code in apps/web/src, v1/i18n/locales.ts allowed (PART_HOT_W4.md §6)"
     },
     "host-client-lines": {
-      "max": 2502,
+      "max": 178,
       "description": "Production lines in apps/web/src/host/client.ts and apps/web/src/host/client/: the web host client only shrinks while its domains move into @goat2/client (Part 3)"
     },
     "goat2-client-impure-imports": {

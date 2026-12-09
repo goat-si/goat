@@ -1115,6 +1115,25 @@ pub struct FleetMachineSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub version: Option<String>,
+    /// `MachineStatus.enabled`: present when the host supports switching this machine on or off, `false` when it is
+    /// switched Off here (#4778). A switched-off machine can still read `online` while Pen sees it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub enabled: Option<bool>,
+    /// `MachineStatus.hidden` (#4438): true when this hub hides the machine from its fleet views; omitted when shown.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub hidden: Option<bool>,
     /// The machine's authoritative thread counters (`work.counters`, P1); absent when its host does not send them.
     #[serde(
         default,
