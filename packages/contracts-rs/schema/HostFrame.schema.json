@@ -13158,6 +13158,16 @@
             "array",
             "null"
           ]
+        },
+        "videoInput": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VideoInputCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "type": "object"
@@ -28330,6 +28340,38 @@
         "remote"
       ],
       "type": "string"
+    },
+    "VideoInputCapabilities": {
+      "description": "Native video input support advertised by a model on its active runtime.",
+      "properties": {
+        "maxBytes": {
+          "description": "Maximum raw byte size of one video attachment sent natively to the model.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxTotalBytes": {
+          "description": "Maximum cumulative inline media bytes per turn when video attachments are included.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mimeTypes": {
+          "description": "Canonical MIME types the runtime sends natively for this model.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "maxBytes",
+        "maxTotalBytes",
+        "mimeTypes"
+      ],
+      "type": "object"
     },
     "WebSearchResult": {
       "description": "v1 `OrchestrationV2WebSearchResult`.",

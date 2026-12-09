@@ -159,6 +159,20 @@ pub enum ProviderOptionDescriptor {
     },
 }
 
+/// Native video input support advertised by a model on its active runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoInputCapabilities {
+    /// Maximum raw byte size of one video attachment sent natively to the model.
+    #[ts(type = "number")]
+    pub max_bytes: u64,
+    /// Maximum cumulative inline media bytes per turn when video attachments are included.
+    #[ts(type = "number")]
+    pub max_total_bytes: u64,
+    /// Canonical MIME types the runtime sends natively for this model.
+    pub mime_types: Vec<String>,
+}
+
 /// v1 `ModelCapabilities`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -166,6 +180,9 @@ pub struct ModelCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub option_descriptors: Option<Vec<ProviderOptionDescriptor>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub video_input: Option<VideoInputCapabilities>,
 }
 
 /// v1 model `badge`.

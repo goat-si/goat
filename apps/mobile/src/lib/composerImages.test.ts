@@ -516,3 +516,19 @@ describe("discardPastedImages", () => {
     expect(files.get(userOwned)?.deleted).toBe(false);
   });
 });
+
+describe("resolvePickedFileMimeType", () => {
+  it("normalizes generic MIME types and Apple UTIs for video files without altering documents", async () => {
+    const { resolvePickedFileMimeType } = await import("./composerImages");
+    expect(resolvePickedFileMimeType("clip.mp4", "")).toBe("video/mp4");
+    expect(resolvePickedFileMimeType("clip.mp4", "application/octet-stream")).toBe("video/mp4");
+    expect(resolvePickedFileMimeType("clip.mp4", "public.mpeg-4")).toBe("video/mp4");
+    expect(resolvePickedFileMimeType("clip.mov", "com.apple.quicktime-movie")).toBe(
+      "video/quicktime",
+    );
+    expect(resolvePickedFileMimeType("clip.m4v", "video/x-m4v")).toBe("video/mp4");
+    expect(resolvePickedFileMimeType("clip.webm", "video/webm")).toBe("video/webm");
+    expect(resolvePickedFileMimeType("spec.pdf", "application/pdf")).toBe("application/pdf");
+    expect(resolvePickedFileMimeType("unknown.bin", "")).toBe("application/octet-stream");
+  });
+});

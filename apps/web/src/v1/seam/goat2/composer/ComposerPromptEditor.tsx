@@ -12,6 +12,7 @@ import { TextSelection } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
+import { videoMimeType } from "@goat/shared/video";
 import { cn, isMacPlatform } from "../../../lib/utils";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import {
@@ -148,6 +149,10 @@ function isPastedImageFile(file: Pick<File, "name" | "type">): boolean {
   if (isDngOrSvgFile(file)) return false;
   const mime = file.type.toLowerCase();
   return mime.startsWith("image/") || /\.(?:png|jpe?g|gif|webp|heic|heif)$/i.test(file.name);
+}
+
+function isPastedVideoFile(file: Pick<File, "name" | "type">): boolean {
+  return videoMimeType({ name: file.name, mimeType: file.type }) !== null;
 }
 
 function buildExtensions(
@@ -448,13 +453,15 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             // rich-text copies (Word/Pages/Excel/web) put a bitmap alongside text; never swallow prose text.
             if (files.length > 0 && cb.onPasteFiles && !(pasteAsPlainText && plainText.length > 0)) {
               const imageFiles = files.filter(isPastedImageFile);
+              const videoFiles = files.filter(isPastedVideoFile);
               const hasSpecialAttachFile = files.some(isDngOrSvgFile);
               const htmlImageContent = html ? clipboardHtmlImageContent(html) : "none";
               const attachOnly =
                 hasSpecialAttachFile ||
                 plainText.length === 0 ||
                 (imageFiles.length > 0 &&
-                  (htmlImageContent === "only-image" || isOnlyFileNames(plainText, files)));
+                  (htmlImageContent === "only-image" || isOnlyFileNames(plainText, files))) ||
+                (videoFiles.length > 0 && isOnlyFileNames(plainText, files));
               if (attachOnly) {
                 event.preventDefault();
                 cb.onPasteFiles(files);

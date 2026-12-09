@@ -973,3 +973,11 @@ export {
   type ManualRouteRefusal,
   type ManualRouteResult,
 } from "./directRoutes.ts";
+export {
+  classifyVideoDelivery,
+  resolveModelVideoInput,
+  type VideoCapableModelLike,
+  type VideoDeliveryReason,
+  type VideoDeliveryStatus,
+  type VideoInputCapabilitiesLike,
+} from "./videoInput.ts";
