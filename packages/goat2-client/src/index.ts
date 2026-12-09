@@ -13,6 +13,12 @@ export {
 } from "./backoff.ts";
 export { approvalRequestKind, type ApprovalRequestKind } from "./approvalKind.ts";
 export {
+  ATTENTION_PAGE_SIZE,
+  AttentionFeedController,
+  type AttentionBatch,
+  type AttentionWatcher,
+} from "./attentionFeed.ts";
+export {
   BUILT_IN_SKILLS,
   isBuiltInSkillName,
   isMessageInvocableBuiltInSkill,
@@ -124,6 +130,12 @@ export {
   type FleetUsageFrame,
   type FleetUsageState,
 } from "./fleetUsage.ts";
+export {
+  FleetUsageFeedController,
+  type FleetUsageFeed,
+  type HostStatusSource,
+  type HostStatusSourceEvent,
+} from "./fleetUsageFeed.ts";
 export {
   LIVE_HEADS_STALE_AFTER_MS,
   applyLiveHeadsFrame,
@@ -255,6 +267,12 @@ export {
   type RemoteHostCapabilities,
   type RemoteHostCapabilityFlag,
 } from "./remoteCaps.ts";
+export {
+  RemoteProjectsFeedController,
+  hostOutdatedMessage,
+  type MachineProjectsFeed,
+  type MachineProjectsState,
+} from "./remoteProjectsFeed.ts";
 export { safeHttpUrl } from "./safeHttpUrl.ts";
 export {
   DEFAULT_HOST_SETTINGS,
