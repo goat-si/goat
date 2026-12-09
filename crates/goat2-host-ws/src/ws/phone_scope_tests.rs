@@ -53,7 +53,16 @@ fn project_script_edits_need_settings_write_and_other_project_edits_do_not() {
         "type": "update_project", "reqId": "r", "clientRequestId": "c",
         "projectId": "p", "scripts": []
     }));
-    for edit in [&create_with_scripts, &update_scripts, &clear_scripts] {
+    let create_empty_scripts = frame(json!({
+        "type": "create_project", "reqId": "r", "clientRequestId": "c",
+        "title": "P", "workspaceRoot": "/repo", "scripts": []
+    }));
+    for edit in [
+        &create_with_scripts,
+        &create_empty_scripts,
+        &update_scripts,
+        &clear_scripts,
+    ] {
         assert!(!phone_frame_allowed_for_scopes(edit, &operate), "{edit:?}");
         assert!(
             !phone_frame_allowed_for_scopes(edit, &["settings:write"]),
@@ -71,15 +80,11 @@ fn project_script_edits_need_settings_write_and_other_project_edits_do_not() {
         "type": "create_project", "reqId": "r", "clientRequestId": "c",
         "title": "P", "workspaceRoot": "/repo"
     }));
-    let create_no_scripts = frame(json!({
-        "type": "create_project", "reqId": "r", "clientRequestId": "c",
-        "title": "P", "workspaceRoot": "/repo", "scripts": []
-    }));
     let rename = frame(json!({
         "type": "update_project", "reqId": "r", "clientRequestId": "c",
         "projectId": "p", "title": "Q"
     }));
-    for edit in [&plain_create, &create_no_scripts, &rename] {
+    for edit in [&plain_create, &rename] {
         assert!(phone_frame_allowed_for_scopes(edit, &operate), "{edit:?}");
         assert!(
             !phone_frame_allowed_for_scopes(edit, &["orchestration:read"]),

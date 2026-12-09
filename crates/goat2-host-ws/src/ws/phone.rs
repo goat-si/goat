@@ -1490,7 +1490,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         } => {
             if machine.is_some() {
                 PhoneFramePolicy::LocalUiOnly
-            } else if scripts.as_ref().is_some_and(|s| !s.is_empty()) {
+            } else if scripts.is_some() {
+                // Any scripts value, `[]` included, is a script save (it can revoke setup-script
+                // approvals for the root), as GOAT 1 `requiredScopesForProjectMutation` gates it.
                 PhoneFramePolicy::Scopes(PROJECT_SCRIPT_EDIT_SCOPES)
             } else {
                 PhoneFramePolicy::Scope("orchestration:operate")

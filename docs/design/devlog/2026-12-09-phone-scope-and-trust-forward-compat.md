@@ -21,8 +21,9 @@ Baseline `b3a2e624ee` (`origin/goat2`, 2026-12-09).
 ## Decisions
 - Speech scope is `orchestration:operate` (GOAT 1 parity), checked by a route layer on the three speech routes from the
   live grant; same-account clients get owner scopes as on `/ws`.
-- Script edits need `orchestration:operate` + `settings:write`. `create_project` with an empty or absent `scripts` list
-  sets no script and keeps operate only, so the existing mobile create flow is unchanged.
+- Script edits need `orchestration:operate` + `settings:write`. `create_project` with any `scripts` value (`[]` included, which can revoke
+  setup-script approvals) needs both, as GOAT 1 `requiredScopesForProjectMutation` does; without `scripts` it keeps operate.
+  Review P3 1 (Grok 4.7) moved `[]` into the gated case.
 - The open type lives in the store (`StoredTrustLevel`, `crates/goat2-host-mesh/src/phones.rs`), not on the wire: the
   host never sends an unknown level because such a row never gets a session. No contract or TS binding changed.
 - Unknown rows stay in the Pen client list. Dropping them would let a vouched list (Pen v1.8) tell the phone it is
@@ -42,6 +43,9 @@ Baseline `b3a2e624ee` (`origin/goat2`, 2026-12-09).
 - Green after `7cd6861f5a`: see the PR for the full command list and counts.
 
 ## Open Gaps
+- Review P3 2 (Grok 4.7, fix forward): a trust level longer than 64 bytes, a non-string level or any other invalid
+  row still moves the whole `phones.json` aside, with its owner rows. Nothing in it is authorized afterwards; a
+  per-row quarantine would keep the siblings.
 - The mobile client does not yet hide script editing or voice input for pairings without these scopes; the host refuses
   them. Today every pairing is an owner pairing, so no user sees the refusal.
 
