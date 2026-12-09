@@ -1983,6 +1983,7 @@ async fn a_fenced_stop_that_waits_past_its_deadline_on_the_thread_fence_does_not
                 _ => crate::core::commands::ask(&h, &t, |tx| Msg::CancelTask {
                     reason: None,
                     stopped_by: None,
+                    hold: false,
                     reply: tx,
                 })
                 .await

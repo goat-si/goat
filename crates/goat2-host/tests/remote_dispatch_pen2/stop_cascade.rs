@@ -60,6 +60,24 @@ async fn ended(host: &Host, tid: &ThreadId, run: &RunId) -> RunOutcome {
     .unwrap_or_else(|_| panic!("run {run} never ended on {tid}"))
 }
 
+/// Queues a follow-up behind the running turn.
+async fn queue_follow_up(host: &Host, tid: &ThreadId, key: &str) {
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        model_override: None,
+        thread_id: tid.clone(),
+        text: "and then this".into(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+    })
+    .await
+    .unwrap();
+}
+
 async fn start_child(host: &Host, caller: &Caller) -> ThreadId {
     let started = host
         .thread_start(
@@ -141,6 +159,7 @@ async fn a_local_stop_cascade_stops_the_thread_and_the_threads_it_started() {
         "nothing was stopped"
     );
 
+    queue_follow_up(&a.host, &launched, "sc-local-after").await;
     let value = unwrap_ok(
         a.host
             .thread_interrupt(&coord, cascade(&launched, None, None, "sc-local-1"))
@@ -149,10 +168,12 @@ async fn a_local_stop_cascade_stops_the_thread_and_the_threads_it_started() {
     assert_eq!(value["stopCascade"], true, "{value}");
     assert_eq!(value["threadId"], launched.as_str());
     assert_eq!(value["runId"], worker.run_id.as_str());
+    assert_eq!(value["status"], "interrupt_requested");
     assert_eq!(
         value["childrenStopped"],
         serde_json::json!([child.as_str()])
     );
+    assert!(a.host.is_queue_held(&launched), "the queue stays held");
     assert_eq!(
         ended(&a.host, &launched, &worker.run_id).await,
         RunOutcome::Interrupted
@@ -194,6 +215,7 @@ async fn a_remote_stop_cascade_stops_the_thread_and_its_threads_on_the_owning_ma
     assert_eq!(refused.reason, "invalid_params", "{refused:?}");
     assert!(outcome(&b.host, &tid, &run).is_none(), "nothing was sent");
 
+    queue_follow_up(&b.host, &tid, "sc-remote-after").await;
     let value = unwrap_ok(
         a.host
             .thread_interrupt(&coord, cascade(&tid, Some("peer-b"), None, "sc-remote-1"))
@@ -203,10 +225,12 @@ async fn a_remote_stop_cascade_stops_the_thread_and_its_threads_on_the_owning_ma
     assert_eq!(value["threadId"], tid.as_str());
     assert_eq!(value["runId"], run.as_str());
     assert_eq!(value["host"], "peer-b");
+    assert_eq!(value["status"], "interrupt_requested");
     assert_eq!(
         value["childrenStopped"],
         serde_json::json!([child.as_str()])
     );
+    assert!(b.host.is_queue_held(&tid), "the queue stays held there");
     assert_eq!(ended(&b.host, &tid, &run).await, RunOutcome::Interrupted);
     assert_eq!(
         ended(&b.host, &child, &child_run).await,

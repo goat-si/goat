@@ -242,10 +242,11 @@ impl Actor {
                 Msg::CancelTask {
                     reason,
                     stopped_by,
+                    hold,
                     reply,
                 } => {
                     // Refused (nothing cancelled) when the fence wait outlasted the brain permit.
-                    let outcome = self.cancel_task(reason, stopped_by).await;
+                    let outcome = self.cancel_task(reason, stopped_by, hold).await;
                     let _ = reply.send(outcome);
                 }
                 Msg::StopIdleForWorkspace(expected_generation, reply) => {
@@ -313,6 +314,7 @@ impl Actor {
                         .cancel_task(
                             Some(reason.clone()),
                             Some(goat2_contracts::StoppedBy::CapabilitiesChanged),
+                            false,
                         )
                         .await;
                     if result.is_ok() {

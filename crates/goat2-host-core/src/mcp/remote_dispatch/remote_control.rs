@@ -368,6 +368,9 @@ pub async fn thread_interrupt_remote(
     peer_host: &str,
     args: crate::api::ThreadInterruptArgs,
 ) -> SurfaceResult {
+    if args.stop_cascade {
+        return stop_cascade_remote(host, caller, peer_host, args).await;
+    }
     // An outside MCP client carries its runtime-mode ceiling to the owning machine, which checks it
     // against the thread's current mode in the thread's actor (local: interrupt_thread_with_ceiling).
     let ceiling = match crate::core::mcp_ops::outside_client_for_caller(caller) {
@@ -384,14 +387,6 @@ pub async fn thread_interrupt_remote(
             }
         },
     };
-    if args.stop_cascade {
-        if ceiling.is_some() {
-            // The owning machine's cancel takes no client ceiling; task.cancel is for threads too.
-            let m = "stopCascade with host is for GOAT threads; interrupt without it.";
-            return SurfaceResult::err(ErrorCode::PermissionDenied, "capability_denied", m, false);
-        }
-        return stop_cascade_remote(host, caller, peer_host, args).await;
-    }
     let body = PeerRpcBody::InterruptThread {
         caller_thread_id: caller.thread_id.clone(),
         thread_id: args.thread_id,
@@ -411,21 +406,59 @@ pub(crate) async fn stop_cascade_here(
     id: &ThreadId,
     reason: Option<String>,
 ) -> SurfaceResult {
-    let outcome = match host.cancel_task(id, reason.clone(), None).await {
+    let outcome = match cancel_and_hold(host, id, reason.clone(), None).await {
         Ok(outcome) => outcome,
         Err(r) => {
             let e = crate::api::command_error(r.code, r.message);
             return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
         }
     };
-    let descendants = descendants_here(host, id);
-    for child in &descendants {
-        let _ = host.cancel_task(child, reason.clone(), None).await;
+    let (stopped, failed) = cancel_descendants(host, id, &reason, None).await;
+    let mut out = json!({
+        "threadId": id, "runId": outcome.stopped_run_id, "stopCascade": true,
+        "status": cascade_status(outcome.stopped_run_id.is_some()), "childrenStopped": stopped,
+    });
+    if !failed.is_empty() {
+        out["childrenNotStopped"] = json!(failed);
     }
-    SurfaceResult::ok(json!({
-        "threadId": id, "runId": outcome.stopped_run_id, "status": outcome.status,
-        "stopCascade": true, "childrenStopped": descendants,
-    }))
+    SurfaceResult::ok(out)
+}
+
+/// GOAT 1's statuses for a whole-thread stop (`OrchestratorMcpService.ts:3647-3650`).
+fn cascade_status(stopped_a_run: bool) -> &'static str {
+    if stopped_a_run {
+        "interrupt_requested"
+    } else {
+        "no_active_run"
+    }
+}
+
+/// [Host::cancel_task] with the queue held, as a Stop holds it: a plain cancel holds a running
+/// thread's queue only for a named stopper.
+pub(super) async fn cancel_and_hold(
+    host: &Host,
+    id: &ThreadId,
+    reason: Option<String>,
+    stopped_by: Option<goat2_contracts::StoppedBy>,
+) -> Result<crate::core::actor::CancelTaskOutcome, crate::core::actor::Refusal> {
+    host.cancel_task_with(id, reason, stopped_by, true).await
+}
+
+/// [cancel_and_hold] for each thread `root` started or launched here: (stopped, not stopped).
+pub(super) async fn cancel_descendants(
+    host: &Host,
+    root: &ThreadId,
+    reason: &Option<String>,
+    stopped_by: Option<goat2_contracts::StoppedBy>,
+) -> (Vec<ThreadId>, Vec<ThreadId>) {
+    let (mut stopped, mut failed) = (Vec::new(), Vec::new());
+    for child in descendants_here(host, root) {
+        match cancel_and_hold(host, &child, reason.clone(), stopped_by.clone()).await {
+            Ok(_) => stopped.push(child),
+            Err(_) => failed.push(child),
+        }
+    }
+    (stopped, failed)
 }
 
 /// `thread.interrupt` with `stopCascade` and `host`: the owning machine cancels the thread and
@@ -440,12 +473,15 @@ async fn stop_cascade_remote(
     let (id, reason) = (args.thread_id, args.reason);
     match task_cancel_remote(host, caller, peer_host, id.clone(), reason.clone()).await {
         RemoteCancelOutcome::Answered(SurfaceResult::Ok { value, .. }) => {
+            let stopped_a_run = !value["stoppedRunId"].is_null();
             let mut out = json!({
-                "threadId": id, "runId": value["stoppedRunId"], "status": value["status"],
+                "threadId": id, "runId": value["stoppedRunId"], "status": cascade_status(stopped_a_run),
                 "stopCascade": true, "host": value["host"],
             });
-            if let Some(children) = value.get("childrenStopped") {
-                out["childrenStopped"] = children.clone();
+            for key in ["childrenStopped", "childrenNotStopped"] {
+                if let Some(children) = value.get(key) {
+                    out[key] = children.clone();
+                }
             }
             SurfaceResult::ok(out)
         }

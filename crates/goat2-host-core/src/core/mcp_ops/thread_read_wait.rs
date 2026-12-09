@@ -389,6 +389,11 @@ impl Host {
             let m = crate::api::STOP_CASCADE_WITH_RUN_ID;
             return err(ErrorCode::InvalidRequest, "invalid_params", m);
         }
+        if args.stop_cascade && outside_client_for_caller(caller).is_some() {
+            // A cancel takes no client ceiling into the thread's actor, as an interrupt does.
+            let m = "stopCascade is for GOAT threads; interrupt without it.";
+            return err(ErrorCode::PermissionDenied, "capability_denied", m);
+        }
         match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
             Ok(Some(peer_host)) => {
                 return crate::mcp::remote_dispatch::thread_interrupt_remote(
