@@ -42,3 +42,25 @@ export function directModeNotes(lan: LanConnectionsStatus, current: DirectMode):
   else if (address !== null && (current !== "off" || lan.leased === true)) notes.push({ kind: "listening", address });
   return notes;
 }
+
+const DIRECT_MODE_SET: ReadonlySet<string> = new Set(DIRECT_MODES);
+
+/**
+ * host_status.lanConnections, checked against the contract (LanConnectionsStatus); null for a host without the switch
+ * (the field absent) or a value that does not fit. Unknown fields are dropped.
+ */
+export function readLanConnections(status: object | null | undefined): LanConnectionsStatus | null {
+  const raw = (status as { readonly lanConnections?: unknown } | null | undefined)?.lanConnections;
+  if (typeof raw !== "object" || raw === null) return null;
+  const value = raw as Readonly<Record<string, unknown>>;
+  if (typeof value.enabled !== "boolean") return null;
+  const out: { -readonly [K in keyof LanConnectionsStatus]: LanConnectionsStatus[K] } = { enabled: value.enabled };
+  if (typeof value.setting === "boolean") out.setting = value.setting;
+  if (typeof value.mode === "string" && DIRECT_MODE_SET.has(value.mode)) out.mode = value.mode as DirectMode;
+  if (typeof value.leased === "boolean") out.leased = value.leased;
+  if (typeof value.reason === "string") out.reason = value.reason;
+  if (typeof value.relayOnly === "boolean") out.relayOnly = value.relayOnly;
+  if (typeof value.direct === "string") out.direct = value.direct;
+  if (typeof value.directError === "string") out.directError = value.directError;
+  return out;
+}

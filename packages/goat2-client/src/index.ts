@@ -936,6 +936,7 @@ export {
   directModeNotes,
   directModeOf,
   listenerAddress,
+  readLanConnections,
   type DirectModeNote,
 } from "./directMode.ts";
 export {
