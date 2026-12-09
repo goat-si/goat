@@ -5,8 +5,12 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use goat2_contracts::ReplyAddress;
+use goat2_contracts::{ReplyAddress, UserInputQuestion};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+
+/// How long a request card's record is kept: a request open longer than this may get a second
+/// card after a restart, a bound on the table rather than a promise.
+pub const CARD_KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// One Slack conversation and the bot thread that answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +51,26 @@ impl SlackStreamedText {
     }
 }
 
+/// A request card Slack confirmed: where it is and what it shows (so settling it can clear its
+/// buttons after a restart).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackPostedCard {
+    pub channel_id: String,
+    pub ts: String,
+    pub text: String,
+    pub question: Option<UserInputQuestion>,
+}
+
+/// The answer of [SlackConversationStore::claim_card].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlackCardClaim {
+    /// No card was claimed for the request before: the caller posts it.
+    Claimed,
+    /// A card was claimed before (by this host before a restart, or a post whose outcome is
+    /// unknown): never posted again. `posted` holds it once Slack confirmed it.
+    Held { posted: Option<SlackPostedCard> },
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SlackConversationError {
     #[error("sqlite error: {0}")]
@@ -57,7 +81,8 @@ pub enum SlackConversationError {
     Io(#[from] std::io::Error),
 }
 
-/// SQLite tables `slack_conversations` and `slack_streamed` beside the outbox and dedup tables.
+/// SQLite tables `slack_conversations`, `slack_streamed` and `slack_cards` beside the outbox and
+/// dedup tables.
 pub struct SlackConversationStore {
     conn: Mutex<Connection>,
 }
@@ -271,6 +296,125 @@ impl SlackConversationStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Claims the card of an open request before it is posted, like the outbox claims a row
+    /// before its send: a request that already has a record is never posted again. Records older
+    /// than [CARD_KEEP_MS] go first.
+    pub fn claim_card(
+        &self,
+        thread_id: &str,
+        request_id: &str,
+        now_ms: u64,
+    ) -> Result<SlackCardClaim, SlackConversationError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM slack_cards WHERE created_at_ms < ?1",
+            params![to_i64(now_ms.saturating_sub(CARD_KEEP_MS))],
+        )?;
+        let held = tx
+            .query_row(
+                "SELECT channel_id, ts, text, question_json FROM slack_cards
+                 WHERE thread_id = ?1 AND request_id = ?2",
+                params![thread_id, request_id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let claim = match held {
+            Some((Some(channel_id), Some(ts), text, question)) => SlackCardClaim::Held {
+                posted: Some(SlackPostedCard {
+                    channel_id,
+                    ts,
+                    text: text.unwrap_or_default(),
+                    question: question.map(|q| serde_json::from_str(&q)).transpose()?,
+                }),
+            },
+            Some(_) => SlackCardClaim::Held { posted: None },
+            None => {
+                tx.execute(
+                    "INSERT INTO slack_cards (thread_id, request_id, created_at_ms)
+                     VALUES (?1, ?2, ?3)",
+                    params![thread_id, request_id, to_i64(now_ms)],
+                )?;
+                SlackCardClaim::Claimed
+            }
+        };
+        tx.commit()?;
+        Ok(claim)
+    }
+
+    /// Drops the thread's card records of requests no longer `open` (a scan's read of the fold).
+    pub fn retain_cards(
+        &self,
+        thread_id: &str,
+        open: &[String],
+    ) -> Result<(), SlackConversationError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let closed: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT request_id FROM slack_cards WHERE thread_id = ?1")?;
+            let ids = stmt.query_map(params![thread_id], |row| row.get::<_, String>(0))?;
+            ids.collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter(|id| !open.contains(id))
+                .collect()
+        };
+        for id in closed {
+            tx.execute(
+                "DELETE FROM slack_cards WHERE thread_id = ?1 AND request_id = ?2",
+                params![thread_id, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records the card Slack confirmed for a claimed request.
+    pub fn card_posted(
+        &self,
+        thread_id: &str,
+        request_id: &str,
+        card: &SlackPostedCard,
+    ) -> Result<(), SlackConversationError> {
+        let question = card
+            .question
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        self.lock().execute(
+            "UPDATE slack_cards SET channel_id = ?3, ts = ?4, text = ?5, question_json = ?6
+             WHERE thread_id = ?1 AND request_id = ?2",
+            params![
+                thread_id,
+                request_id,
+                card.channel_id,
+                card.ts,
+                card.text,
+                question
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Drops the claim of a card whose post surely never reached Slack, so it is posted again.
+    pub fn release_card(
+        &self,
+        thread_id: &str,
+        request_id: &str,
+    ) -> Result<(), SlackConversationError> {
+        self.lock().execute(
+            "DELETE FROM slack_cards WHERE thread_id = ?1 AND request_id = ?2",
+            params![thread_id, request_id],
+        )?;
+        Ok(())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn
             .lock()
@@ -300,7 +444,17 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             shown_len INTEGER NOT NULL,
             created_at_ms INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS slack_streamed_by_thread ON slack_streamed (thread_id);",
+        CREATE INDEX IF NOT EXISTS slack_streamed_by_thread ON slack_streamed (thread_id);
+        CREATE TABLE IF NOT EXISTS slack_cards (
+            thread_id TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            channel_id TEXT,
+            ts TEXT,
+            text TEXT,
+            question_json TEXT,
+            created_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (thread_id, request_id)
+        );",
     )
 }
 
@@ -418,5 +572,51 @@ mod tests {
         let left = store.streamed("thr_a").unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].run_id, "run_3");
+    }
+
+    #[test]
+    fn a_claimed_card_is_held_across_a_restart_until_its_request_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        let store = SlackConversationStore::open(&path).unwrap();
+        let held = |store: &SlackConversationStore, request: &str, now: u64| {
+            store.claim_card("thr_a", request, now).unwrap()
+        };
+        assert_eq!(held(&store, "req_posted", 1_000), SlackCardClaim::Claimed);
+        let card = SlackPostedCard {
+            channel_id: "C0123456789".into(),
+            ts: "1700000000.000200".into(),
+            text: "Restart the worker?".into(),
+            question: None,
+        };
+        store.card_posted("thr_a", "req_posted", &card).unwrap();
+        // Outcome unknown: claimed, never confirmed.
+        assert_eq!(held(&store, "req_unknown", 1_000), SlackCardClaim::Claimed);
+        // Surely never sent: released, so it is claimed again.
+        assert_eq!(held(&store, "req_unsent", 1_000), SlackCardClaim::Claimed);
+        store.release_card("thr_a", "req_unsent").unwrap();
+        drop(store);
+
+        let store = SlackConversationStore::open(&path).unwrap();
+        assert_eq!(
+            held(&store, "req_posted", 2_000),
+            SlackCardClaim::Held { posted: Some(card) }
+        );
+        assert_eq!(
+            held(&store, "req_unknown", 2_000),
+            SlackCardClaim::Held { posted: None }
+        );
+        assert_eq!(held(&store, "req_unsent", 2_000), SlackCardClaim::Claimed);
+
+        // A closed request's record goes with the scan that read it closed.
+        store
+            .retain_cards("thr_a", &["req_unknown".into(), "req_unsent".into()])
+            .unwrap();
+        assert_eq!(held(&store, "req_posted", 3_000), SlackCardClaim::Claimed);
+        // Records past CARD_KEEP_MS go too.
+        assert_eq!(
+            held(&store, "req_unknown", 3_000 + CARD_KEEP_MS),
+            SlackCardClaim::Claimed
+        );
     }
 }
