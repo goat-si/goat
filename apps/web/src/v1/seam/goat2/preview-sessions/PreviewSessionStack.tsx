@@ -852,9 +852,10 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       return;
     }
     const targetThreadId = card?.threadId ?? threadId;
-    if (card?.kind === "desktop" && !card.machine && targetThreadId && useDesktopHolds.getState().held[targetThreadId] && !stopped) {
+    if (card?.kind === "desktop" && !card.machine && targetThreadId && useDesktopHolds.getState().held[targetThreadId]) {
       releaseDesktopThread(targetThreadId, client, reportResumeError);
-      return;
+      // An emergency stop that came on top of the hold still needs its own resume below.
+      if (!stopped) return;
     }
     if (targetThreadId) {
       for (const tabId of explicitTakeoverTabIdsForThread(targetThreadId)) {
