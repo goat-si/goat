@@ -341,7 +341,7 @@ export interface AutomationPort extends AutomationInspectPort {
   ): Promise<{ readonly receipt: AutomationReceipt; readonly kept?: true; readonly reason?: string }>;
   /** Reads live tab status with masked URL and title. */
   tabStatus(ref: AgentTabRef): Promise<AgentTabSummary | AutomationRefusal>;
-  /** Resolves a CSS selector inside a tab to a backendNodeId without running page JS. */
+  readTabFavicon?(ref: AgentTabRef): { readonly origin: string; readonly dataUrl: string } | null;
   querySelector(ref: AgentTabRef, selector: string): Promise<{ readonly backendNodeId: number | null } | AutomationRefusal>;
   /** Selects <option>(s) inside a <select> element by value, label, or values array. */
   selectOption(

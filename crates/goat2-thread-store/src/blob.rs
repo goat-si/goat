@@ -1360,6 +1360,7 @@ mod seal_tests {
                                     label: "Bearer abcdefgh12345678".into(),
                                     bundle_id: None,
                                     tab_id: None,
+                                    icon_hash: None,
                                     extra: Default::default(),
                                 },
                                 ScreenTargetLabel {
@@ -1367,6 +1368,7 @@ mod seal_tests {
                                     label: "example.com".into(),
                                     bundle_id: None,
                                     tab_id: None,
+                                    icon_hash: None,
                                     extra: Default::default(),
                                 },
                             ]),

@@ -8,6 +8,7 @@ import {
   type ProtocolHandlers,
 } from "./protocol.ts";
 import { TabManager } from "./tabManager.ts";
+import { setTabFaviconEmitter } from "./tabFavicon.ts";
 
 function optionalPositiveInt(value: unknown, name: string): number | undefined {
   if (value === undefined) return undefined;
@@ -136,6 +137,9 @@ export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
 /** Starts the stdio NDJSON browser-helper daemon with bounded signal and EOF cleanup. */
 export function runMain(): void {
   const stdio = installStdioGuards();
+  setTabFaviconEmitter((frame) => {
+    stdio.writeFrame(JSON.stringify(frame));
+  });
   const manager = new TabManager();
   let exitScheduled = false;
 

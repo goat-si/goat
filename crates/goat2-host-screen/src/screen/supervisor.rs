@@ -373,13 +373,14 @@ mod tests {
         actions.note_tab_url(
             "https://user:secret@preview-token-123.user.example.com:8443/private/path?token=abc#h",
             None,
+            None,
         );
-        actions.note_tab_url("http://docs.example.com/other", None);
-        actions.note_tab_url("http://127.0.0.1:3000/secret", None);
-        actions.note_tab_url("https://192.168.1.50/admin", None);
-        actions.note_tab_url("file:///etc/passwd", None);
-        actions.note_tab_url("javascript:alert(1)", None);
-        actions.note_tab_url("data:text/html,hi", None);
+        actions.note_tab_url("http://docs.example.com/other", None, None);
+        actions.note_tab_url("http://127.0.0.1:3000/secret", None, None);
+        actions.note_tab_url("https://192.168.1.50/admin", None, None);
+        actions.note_tab_url("file:///etc/passwd", None, None);
+        actions.note_tab_url("javascript:alert(1)", None, None);
+        actions.note_tab_url("data:text/html,hi", None, None);
         assert_eq!(actions.targets.len(), 3);
         assert_eq!(actions.targets[0].kind, "tab");
         assert_eq!(actions.targets[0].label, "example.com");
@@ -407,12 +408,26 @@ mod tests {
     fn note_tab_url_attaches_clean_tab_id_and_updates_same_tab_in_place() {
         let mut actions = super::CellActions::default();
         let runtime_id = r#"["goat2-local","thread-1",null,"tab-uuid-1"]"#;
-        actions.note_tab_url("https://example.com/", Some(runtime_id));
-        actions.note_tab_url("https://www.naver.com/search", Some("tab-uuid-1"));
-        actions.note_tab_url("https://docs.example.com/", Some("tab-uuid-2"));
+        let h1 = "1".repeat(64);
+        let h2 = "2".repeat(64);
+        actions.note_tab_url("https://example.com/", Some(runtime_id), Some(h1.clone()));
+        assert_eq!(actions.targets[0].icon_hash.as_deref(), Some(h1.as_str()));
+        // Same-origin follow-up without icon keeps existing hash.
+        actions.note_tab_url("https://example.com/settings", Some("tab-uuid-1"), None);
+        assert_eq!(actions.targets[0].icon_hash.as_deref(), Some(h1.as_str()));
+        // Subdomain change clears stale hash unless a matching icon arrived.
+        actions.note_tab_url("https://sub.example.com/", Some("tab-uuid-1"), None);
+        assert_eq!(actions.targets[0].icon_hash, None);
+        actions.note_tab_url(
+            "https://www.naver.com/search",
+            Some("tab-uuid-1"),
+            Some(h2.clone()),
+        );
+        actions.note_tab_url("https://docs.example.com/", Some("tab-uuid-2"), None);
         assert_eq!(actions.targets.len(), 2);
         assert_eq!(actions.targets[0].label, "naver.com");
         assert_eq!(actions.targets[0].tab_id.as_deref(), Some("tab-uuid-1"));
+        assert_eq!(actions.targets[0].icon_hash.as_deref(), Some(h2.as_str()));
         assert_eq!(actions.targets[1].label, "example.com");
         assert_eq!(actions.targets[1].tab_id.as_deref(), Some("tab-uuid-2"));
     }
@@ -448,7 +463,7 @@ mod tests {
         }
 
         let mut actions = super::CellActions::default();
-        actions.note_tab_url("https://www.kakao.com/login", Some(popup_runtime_id));
+        actions.note_tab_url("https://www.kakao.com/login", Some(popup_runtime_id), None);
         assert_eq!(actions.targets.len(), 1);
         assert_eq!(actions.targets[0].kind, "tab");
         assert_eq!(actions.targets[0].label, "kakao.com");
@@ -1342,6 +1357,66 @@ impl Ticket {
     }
 }
 
+/// Callback storing a validated PNG data URL into the host's bounded surface-icon cache and
+/// returning its 64-hex SHA-256 digest.
+pub type SurfaceIconStoreFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// Returns the canonical `scheme://host[:port]` origin of an `http`/`https` URL, or `None`.
+pub fn safe_http_origin(raw_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let origin = parsed.origin();
+    if !origin.is_tuple() {
+        return None;
+    }
+    Some(origin.ascii_serialization())
+}
+
+/// Drops any `ScreenCallMeta` subject or error code altered by secret redaction.
+pub fn scrub_screen_calls(
+    calls: Vec<goat2_contracts::ScreenCallMeta>,
+    redact: impl Fn(&str) -> String,
+) -> Vec<goat2_contracts::ScreenCallMeta> {
+    calls
+        .into_iter()
+        .map(|mut call| {
+            if call
+                .subject
+                .as_ref()
+                .is_some_and(|subject| redact(&subject.label) != subject.label)
+            {
+                call.subject = None;
+            }
+            if call
+                .error_code
+                .as_ref()
+                .is_some_and(|code| redact(code) != *code)
+            {
+                call.error_code = None;
+            }
+            call
+        })
+        .collect()
+}
+
+/// Drops any `ScreenTargetLabel` whose display label, bundle id, or tab id is altered by secret
+/// redaction. Extracted here so `goat2-host-core` stays below its line-count ratchet.
+pub fn scrub_screen_targets(
+    raw_targets: Vec<goat2_contracts::ScreenTargetLabel>,
+    redact: impl Fn(&str) -> String,
+) -> Vec<goat2_contracts::ScreenTargetLabel> {
+    raw_targets
+        .into_iter()
+        .filter(|t| {
+            redact(&t.label) == t.label
+                && t.bundle_id.as_deref().is_none_or(|b| redact(b) == b)
+                && t.tab_id.as_deref().is_none_or(|id| redact(id) == id)
+        })
+        .collect()
+}
+
 /// The kinds of call a cell made, plus GOAT 1-grade safe metadata (action count, bounded
 /// fixed-vocabulary step verbs, and sanitized app/tab target labels; never raw DOM/code/secrets).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -1356,6 +1431,9 @@ pub struct CellActions {
     pub steps: Vec<String>,
     pub targets: Vec<goat2_contracts::ScreenTargetLabel>,
     pub calls: Vec<goat2_contracts::ScreenCallMeta>,
+    /// Internal-only full origin per `"tab"` target index so subdomain/origin changes clear stale
+    /// favicons (never serialized or persisted).
+    tab_origins: HashMap<usize, String>,
 }
 
 const MAX_CELL_STEPS: usize = 16;
@@ -1586,6 +1664,7 @@ impl CellActions {
             label,
             bundle_id,
             tab_id: None,
+            icon_hash: None,
             extra: std::collections::BTreeMap::new(),
         });
     }
@@ -1667,6 +1746,7 @@ impl CellActions {
             label,
             bundle_id,
             tab_id: None,
+            icon_hash: None,
             extra: std::collections::BTreeMap::new(),
         });
     }
@@ -1676,7 +1756,12 @@ impl CellActions {
     /// for loopback hosts, and `"web page"` for raw IP addresses or single-label intranet hosts.
     /// When `raw_tab_id` identifies a bound tab, updates that tab's target label in place so a
     /// single tab navigating across domains stays 1:1 with one target entry.
-    pub(super) fn note_tab_url(&mut self, raw_url: &str, raw_tab_id: Option<&str>) {
+    pub(super) fn note_tab_url(
+        &mut self,
+        raw_url: &str,
+        raw_tab_id: Option<&str>,
+        icon_hash: Option<String>,
+    ) {
         let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
             return;
         };
@@ -1686,6 +1771,9 @@ impl CellActions {
         let Some(host) = parsed.host() else {
             return;
         };
+        let origin = safe_http_origin(raw_url);
+        let clean_hash =
+            icon_hash.filter(|h| goat2_contracts::tool_output_meta::is_valid_surface_icon_hash(h));
         let label = match host {
             url::Host::Ipv4(ip) if ip.is_loopback() => "localhost".to_owned(),
             url::Host::Ipv6(ip) if ip.is_loopback() => "localhost".to_owned(),
@@ -1718,29 +1806,54 @@ impl CellActions {
         };
         let tab_id = clean_tab_id(raw_tab_id);
         if let Some(ref id) = tab_id {
-            if let Some(existing) = self
+            if let Some(idx) = self
                 .targets
-                .iter_mut()
-                .find(|t| t.kind == "tab" && t.tab_id.as_deref() == Some(id.as_str()))
+                .iter()
+                .position(|t| t.kind == "tab" && t.tab_id.as_deref() == Some(id.as_str()))
             {
+                let same_origin = origin.is_some()
+                    && self.tab_origins.get(&idx).map(String::as_str) == origin.as_deref();
+                let existing = &mut self.targets[idx];
                 existing.label = label;
+                if same_origin {
+                    if clean_hash.is_some() {
+                        existing.icon_hash = clean_hash;
+                    }
+                } else {
+                    existing.icon_hash = clean_hash;
+                    if let Some(next_origin) = origin {
+                        self.tab_origins.insert(idx, next_origin);
+                    } else {
+                        self.tab_origins.remove(&idx);
+                    }
+                }
                 return;
             }
-        } else if self.targets.iter().any(|t| {
+        } else if let Some(idx) = self.targets.iter().position(|t| {
             t.kind == "tab" && t.label == label && t.bundle_id.is_none() && t.tab_id.is_none()
         }) {
+            let same_origin = origin.is_some()
+                && self.tab_origins.get(&idx).map(String::as_str) == origin.as_deref();
+            if same_origin && clean_hash.is_some() {
+                self.targets[idx].icon_hash = clean_hash;
+            }
             return;
         }
         if self.targets.len() >= MAX_CELL_TARGETS {
             return;
         }
+        let idx = self.targets.len();
         self.targets.push(goat2_contracts::ScreenTargetLabel {
             kind: "tab".to_owned(),
             label,
             bundle_id: None,
             tab_id,
+            icon_hash: clean_hash,
             extra: std::collections::BTreeMap::new(),
         });
+        if let Some(next_origin) = origin {
+            self.tab_origins.insert(idx, next_origin);
+        }
     }
 
     /// The row's label: the one kind it did, mixed for more than one, observe for none.

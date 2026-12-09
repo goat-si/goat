@@ -1233,6 +1233,10 @@
         "bundleId": {
           "type": "string"
         },
+        "iconHash": {
+          "description": "Optional 64-hex SHA-256 hash of a cached PNG icon on the host (minted via\n`surface_icon_url`, never raw base64 bytes).",
+          "type": "string"
+        },
         "kind": {
           "type": "string"
         },

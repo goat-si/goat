@@ -103,6 +103,7 @@ fn key_lists_match_the_structs() {
         label: "Calculator".into(),
         bundle_id: Some("com.apple.calculator".into()),
         tab_id: Some("tab-1".into()),
+        icon_hash: Some("0".repeat(64)),
         extra: BTreeMap::new(),
     };
     let screen_run = ScreenRunMeta {

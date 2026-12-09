@@ -52,10 +52,14 @@ for (const scheme of ["dark", "light"] as const) {
     // ZERO indented second-line meta strips while collapsed.
     await expect(page.locator("[data-screen-run-meta]")).toHaveCount(0);
 
-    // Leading icon slot contains the bespoke surface icon (ZERO goat-horn GoatWordmark SVG).
+    // Leading icon slot shows real site favicon (Browser), real app icon (Computer), and bespoke
+    // fallback SVG (Phone when no real icon exists) — ZERO goat-horn GoatWordmark SVG on any row.
     await expect(browserRow.locator('svg[viewBox="2 2 20 20"]')).toHaveCount(0);
-    await expect(browserRow.locator("svg").first()).toHaveAttribute("data-surface-icon", "browser");
-    await expect(browserRow.locator('[data-surface-icon="browser"]')).toHaveCount(1);
+    const browserRealImg = browserRow.locator('img[data-surface-real-icon="browser"]');
+    await expect(browserRealImg).toBeVisible();
+    expect(
+      await browserRealImg.evaluate((el) => (el as HTMLImageElement).naturalWidth),
+    ).toBeGreaterThanOrEqual(16);
     await expect(browserRow).toContainText("github.com");
     await expect(browserRow).toContainText("Navigated");
     await expect(browserRow).toContainText("2 actions");
@@ -63,8 +67,11 @@ for (const scheme of ["dark", "light"] as const) {
     await expect(browserRow).not.toContainText("confirmed");
 
     await expect(computerRow.locator('svg[viewBox="2 2 20 20"]')).toHaveCount(0);
-    await expect(computerRow.locator("svg").first()).toHaveAttribute("data-surface-icon", "computer");
-    await expect(computerRow.locator('[data-surface-icon="computer"]')).toHaveCount(1);
+    const computerRealImg = computerRow.locator('img[data-surface-real-icon="computer"]');
+    await expect(computerRealImg).toBeVisible();
+    expect(
+      await computerRealImg.evaluate((el) => (el as HTMLImageElement).naturalWidth),
+    ).toBeGreaterThanOrEqual(16);
     await expect(computerRow).toContainText("Notes");
     await expect(computerRow).toContainText("Clicked");
     await expect(computerRow).toContainText("3 actions");

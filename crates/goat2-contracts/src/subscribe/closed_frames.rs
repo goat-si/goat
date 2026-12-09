@@ -693,6 +693,35 @@ closed_frame!(closed_native_app_icon_url, (String, String, crate::desktop_apps::
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     app: crate::desktop_apps::NativeAppIconRef
 }, |r: Raw| (r.req_id, r.client_request_id, r.app));
+fn closed_surface_icon_hash<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let raw = String::deserialize(d)?;
+    if crate::tool_output_meta::is_valid_surface_icon_hash(&raw) {
+        Ok(raw)
+    } else {
+        Err(serde::de::Error::custom("invalid surface icon hash"))
+    }
+}
+closed_frame!(closed_surface_icon_url, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "closed_surface_icon_hash")] icon_hash: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.icon_hash));
+fn closed_tab_favicon_origin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let raw = String::deserialize(d)?;
+    if raw.is_empty()
+        || raw.len() > 512
+        || (!raw.starts_with("http://") && !raw.starts_with("https://"))
+    {
+        return Err(serde::de::Error::custom("invalid tab favicon origin"));
+    }
+    Ok(raw)
+}
+closed_frame!(closed_screen_tab_favicon, (crate::screen_relay::ScreenRelayThreadKey, String, String, crate::screen_relay::SurfaceFaviconDataUrl), {
+    thread_key: crate::screen_relay::ScreenRelayThreadKey,
+    #[serde(deserialize_with = "client_frame_id")] tab_id: String,
+    #[serde(deserialize_with = "closed_tab_favicon_origin")] origin: String,
+    data_url: crate::screen_relay::SurfaceFaviconDataUrl
+}, |r: Raw| (r.thread_key, r.tab_id, r.origin, r.data_url));
 closed_frame!(closed_revoke_computer_use_app, (String, String, ThreadId, String, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

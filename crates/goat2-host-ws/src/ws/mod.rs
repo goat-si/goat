@@ -1542,6 +1542,12 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
                                 }
                             }
+                            ClientFrame::ScreenTabFavicon { thread_key, tab_id, origin, data_url } => {
+                                match (app.host.screen_relay(), relay_seq) {
+                                    (Some(relay), Some(_seq)) => { relay.record_tab_favicon(thread_key.as_str(), &tab_id, &origin, data_url.as_str()); }
+                                    _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
+                                }
+                            }
                             ClientFrame::SubscribeCards { include_remote, sub_id, after, options } => {
                                 // A host without push/1 ignores options, as an older host does.
                                 let options = options.filter(|_| app.options.push);

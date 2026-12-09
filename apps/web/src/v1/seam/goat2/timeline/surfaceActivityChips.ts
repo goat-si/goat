@@ -26,8 +26,16 @@ export interface SurfaceActivityChipItem {
   readonly targetKind: "tab" | "app" | "phone";
   readonly targetLabel: string;
   readonly bundleId?: string | undefined;
+  readonly iconHash?: string | undefined;
   readonly actionKey: SurfaceActivityActionKey | null;
   readonly running: boolean;
+}
+
+export interface PrimarySurfaceIconTarget {
+  readonly surface: SurfaceUseKind;
+  readonly iconHash?: string | undefined;
+  readonly bundleId?: string | undefined;
+  readonly appName?: string | undefined;
 }
 
 export interface SurfaceActivityModel {
@@ -327,6 +335,25 @@ export function inferScreenRunSurface(screenRun: ScreenRunMeta): SurfaceUseKind 
   return inferPrimarySurface(collectSafeTargets(screenRun), screenRun);
 }
 
+export function primarySurfaceIconTarget(screenRun: ScreenRunMeta): PrimarySurfaceIconTarget {
+  const targets = collectSafeTargets(screenRun);
+  const surface = inferPrimarySurface(targets, screenRun);
+  const lastTarget = targets.at(-1);
+  if (!lastTarget) {
+    return { surface };
+  }
+  return {
+    surface,
+    ...(lastTarget.iconHash ? { iconHash: lastTarget.iconHash } : {}),
+    ...(lastTarget.kind === "app"
+      ? {
+          ...(lastTarget.bundleId ? { bundleId: lastTarget.bundleId } : {}),
+          appName: lastTarget.label,
+        }
+      : {}),
+  };
+}
+
 export function deriveSurfaceActivity(
   screenRun: ScreenRunMeta,
 ): SurfaceActivityModel | null {
@@ -354,6 +381,7 @@ export function deriveSurfaceActivity(
           ? { bundleId: target.bundleId }
           : {}
         : {}),
+      ...(target.iconHash ? { iconHash: target.iconHash } : {}),
       actionKey: isPrimary ? resolvePrimaryAction(screenRun, surface) : null,
       running: running && isPrimary,
     };

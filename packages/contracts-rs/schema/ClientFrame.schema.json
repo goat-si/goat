@@ -5555,6 +5555,12 @@
       },
       "type": "object"
     },
+    "SurfaceFaviconDataUrl": {
+      "description": "Bounded PNG `data:image/png;base64,...` favicon sent over the desktop screen relay side channel.\nCustom `Debug` always redacts raw bytes so image payloads never enter trace/debug logs.",
+      "maxLength": 12288,
+      "minLength": 23,
+      "type": "string"
+    },
     "TerminalCursor": {
       "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
       "properties": {
@@ -12017,6 +12023,38 @@
     },
     {
       "additionalProperties": false,
+      "description": "Mint a private capability URL (`/api/assets/{token}/surface-icon.png`) for a cached\nsurface tool icon PNG identified by its 64-hex SHA-256 `iconHash` on a\n`ScreenTargetLabel`. Strictly read-only, bounded lookup inside\n`<dataDir>/cache/surface-icons/`, answered afresh (never replayed).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "iconHash": {
+          "maxLength": 64,
+          "minLength": 64,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "surface_icon_url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "iconHash"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one\nwith `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`\nwith `assetUrl`, the same shape and rules as `create_asset_url` (the host's one asset service,\nshared with P3-R). A read: answered afresh, never replayed. A refused file carries its v1\n`ProjectFileFailure` reason; a host without an asset service answers `not_available`.",
       "properties": {
         "clientRequestId": {
@@ -14434,6 +14472,40 @@
         "threadKey",
         "tabRef",
         "kind"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Side-channel desktop relay frame reporting a captured PNG favicon for a bound tab\nand page origin. Bounded to <= 12 KiB, redacted in `Debug`, live-only, and never\nreturned to screen cells or logged on turn items.",
+      "properties": {
+        "dataUrl": {
+          "$ref": "#/$defs/SurfaceFaviconDataUrl"
+        },
+        "origin": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "tabId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadKey": {
+          "$ref": "#/$defs/ScreenRelayThreadKey"
+        },
+        "type": {
+          "const": "screen_tab_favicon",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "threadKey",
+        "tabId",
+        "origin",
+        "dataUrl"
       ],
       "type": "object"
     },

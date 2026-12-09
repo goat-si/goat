@@ -129,6 +129,16 @@ pub trait TabPort: Send + Sync {
     ) -> TabSend {
         self.send(thread, request, deadline).await
     }
+    /// Looks up a previously captured surface-icon SHA-256 hash for `tab_id` whose recorded
+    /// `http`/`https` origin exactly matches `url`'s origin.
+    fn favicon_hash_for_tab(
+        &self,
+        _thread: &ThreadId,
+        _tab_id: &str,
+        _url: &str,
+    ) -> Option<String> {
+        None
+    }
 }
 
 /// A structured reason for [TabSend::Unavailable], surfaced to agents as the error code.
@@ -422,6 +432,10 @@ pub struct TabRelay {
     /// or indeterminate owner transitions so mid-flight/queued live browser JPEGs are fenced
     /// without waiting for an async broadcast consumer.
     live_frames_signal: OnceLock<Arc<super::live_frames::LiveStateSignal>>,
+    surface_icon_store: OnceLock<super::supervisor::SurfaceIconStoreFn>,
+    /// Bounded in-memory `(thread_key, tab_id) -> (origin, sha256_hash)` map populated by
+    /// side-channel `ScreenTabFavicon` frames; never retains raw base64 bytes.
+    tab_favicons: Mutex<HashMap<(String, String), (String, String)>>,
 }
 
 impl std::fmt::Debug for TabRelay {
@@ -584,6 +598,31 @@ impl TabRelay {
         let _ = self.live_frames_signal.set(signal);
     }
 
+    /// Attaches the bounded host PNG surface-icon store callback (called once at host startup).
+    pub fn set_surface_icon_store(&self, store: super::supervisor::SurfaceIconStoreFn) {
+        let _ = self.surface_icon_store.set(store);
+    }
+
+    /// Stores a side-channel desktop tab favicon PNG by SHA-256 hash and remembers `(origin, hash)`
+    /// for `(thread_key, tab_id)`. Never retains raw base64 bytes in memory.
+    pub fn record_tab_favicon(&self, thread_key: &str, tab_id: &str, origin: &str, data_url: &str) {
+        let Some(clean_origin) = super::supervisor::safe_http_origin(origin) else {
+            return;
+        };
+        let Some(store) = self.surface_icon_store.get() else {
+            return;
+        };
+        let Some(hash) = store(data_url) else {
+            return;
+        };
+        let mut map = self.tab_favicons.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (thread_key.to_owned(), tab_id.to_owned());
+        if map.len() >= 512 && !map.contains_key(&key) {
+            map.clear();
+        }
+        map.insert(key, (clean_origin, hash));
+    }
+
     /// A relay that takes attachments (tests, and the switch on).
     pub fn with_credential(credential: String) -> Self {
         Self {
@@ -601,6 +640,8 @@ impl TabRelay {
             state: Arc::default(),
             owners_tx: tokio::sync::broadcast::channel(4096).0,
             live_frames_signal: OnceLock::new(),
+            surface_icon_store: OnceLock::new(),
+            tab_favicons: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1193,6 +1234,15 @@ impl TabPort for TabRelay {
     fn thread_key(&self, thread: &ThreadId) -> Option<ScreenRelayThreadKey> {
         let environment = self.environment.get()?;
         ScreenRelayThreadKey::new(format!("{environment}:{}", thread.as_str()))
+    }
+
+    fn favicon_hash_for_tab(&self, thread: &ThreadId, tab_id: &str, url: &str) -> Option<String> {
+        let origin = super::supervisor::safe_http_origin(url)?;
+        let thread_key = self.thread_key(thread)?;
+        let map = self.tab_favicons.lock().unwrap_or_else(|e| e.into_inner());
+        let (stored_origin, hash) =
+            map.get(&(thread_key.as_str().to_owned(), tab_id.to_owned()))?;
+        (stored_origin == &origin).then(|| hash.clone())
     }
 
     async fn send(

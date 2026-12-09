@@ -263,6 +263,20 @@ export async function mintNativeAppIconUrl(
   return { url, expiresAt: minted.expiresAt };
 }
 
+/** One fresh capability URL for a cached surface tool icon PNG (site favicon or desktop app icon). */
+export async function mintSurfaceIconUrl(
+  client: HostClient,
+  iconHash: string,
+): Promise<MintedAssetUrl | null> {
+  const result = await client.command({ type: "surface_icon_url", iconHash });
+  if (!result.ok) return null;
+  const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
+  if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
+  const url = resolveMintedUrl(minted.relativeUrl, false);
+  if (!url) return null;
+  return { url, expiresAt: minted.expiresAt };
+}
+
 function normalizeNativeAppIconRef(app: Extract<AssetResource, { _tag: "native-app-icon" }>["app"] | NativeAppIconRef): NativeAppIconRef | null {
   switch (app._tag) {
     case "app-path": {
