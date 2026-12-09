@@ -74,6 +74,16 @@ impl Manager for task::ProcessRunner {}
 
 const FOREIGN: &str = "foreign or changed scheduled task; refusing change";
 
+/// Whether a host status answer names `dir`: Windows paths ignore case, so a host started with
+/// another spelling of the same folder is this service (#4763). Windows rules on every OS, so the
+/// scripted tests exercise them.
+fn same_dir(host: &Value, dir: &Path) -> bool {
+    match (host["dataDir"].as_str(), dir.to_str()) {
+        (Some(recorded), Some(dir)) => crate::windows_system::same_path_text(recorded, dir, true),
+        _ => false,
+    }
+}
+
 struct Context<'a> {
     runner: &'a dyn Manager,
     dir: &'a Path,
@@ -127,10 +137,15 @@ impl Context<'_> {
     /// path existed. Every other definition is foreign.
     fn owned_command(&self, xml: &str) -> Result<PathBuf, String> {
         let command = task::plain_windows_path(&task::task_executable(xml).map_err(|_| FOREIGN)?);
-        let accepted = command == task::plain_windows_path(&self.spec.exe)
+        // Windows paths ignore case (#4763).
+        let same = |a: &Path, b: &Path| {
+            crate::windows_system::same_path_text(&a.to_string_lossy(), &b.to_string_lossy(), true)
+        };
+        let accepted = same(&command, &self.spec.exe)
             || self.stable.as_ref().is_some_and(|stable| {
-                command == stable.exe
-                    || managed_exe(&stable.prefix, &command, None).is_ok_and(|exe| exe == command)
+                same(&command, &stable.exe)
+                    || managed_exe(&stable.prefix, &command, None)
+                        .is_ok_and(|exe| same(&exe, &command))
             });
         if !accepted {
             return Err(FOREIGN.into());
@@ -226,7 +241,7 @@ impl Context<'_> {
             && host["running"] == true
             && host["owner"] == "service"
             && host["pid"].as_u64() == Some(pid.into())
-            && host["dataDir"].as_str() == self.dir.to_str();
+            && same_dir(&host, self.dir);
         let mut problems = Vec::new();
         if installed && !enabled {
             problems.push("service-disabled");
@@ -302,7 +317,7 @@ impl Context<'_> {
             if host["running"] != true
                 || host["owner"] != "service"
                 || host["pid"].as_u64() != Some(old.into())
-                || host["dataDir"].as_str() != self.dir.to_str()
+                || !same_dir(&host, self.dir)
             {
                 return Err("running task does not match the service host; refusing stop".into());
             }
@@ -1278,6 +1293,9 @@ mod tests {
         query_denied: bool,
         /// Scripted answers for the next task definition queries: true fails that query once.
         xml_query_failures: VecDeque<bool>,
+        /// The host reports its data dir spelled in upper case (it was started with another
+        /// spelling of the same folder, #4763).
+        host_dir_upper: bool,
         /// The console's OEM code page is CP949 (a Korean Windows whose console is not UTF-8):
         /// every non-ASCII character a scheduler query prints arrives as CP949 bytes (#4763).
         oem_console: bool,
@@ -1477,6 +1495,11 @@ mod tests {
         }
         fn host_status(&self, dir: &Path, _: Duration) -> Value {
             let state = self.0.borrow();
+            let dir = if state.host_dir_upper {
+                json!(dir.to_string_lossy().to_uppercase())
+            } else {
+                json!(dir)
+            };
             json!({"running":state.host_pid != 0,"owner":"service","pid":state.host_pid,"dataDir":dir,"version":state.version})
         }
         fn stop_host(&self, _: &Path, pid: u32, _: Duration) -> Result<Value, String> {
@@ -1744,11 +1767,53 @@ mod tests {
         assert_eq!(removed["installed"], false);
         assert_eq!(mutations(&fake), ["/Create", "/Delete"]);
     }
+    /// #4763: Task Scheduler and people write a task's command and account in any case; a task that
+    /// names this executable and account in another case is still this service's.
+    #[test]
+    fn a_task_naming_the_exe_and_account_in_another_case_is_owned() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let ctx = context(&fake, tmp.path());
+        ctx.execute(install_no_start()).unwrap();
+        {
+            let mut state = fake.0.borrow_mut();
+            let exe = ctx.spec.exe.to_string_lossy().into_owned();
+            let xml = state.xml.take().unwrap();
+            state.xml = Some(
+                xml.replace(
+                    &format!("<Command>{exe}</Command>"),
+                    &format!("<Command>{}</Command>", exe.to_uppercase()),
+                )
+                .replace("<UserId>S-1-5-21-123</UserId>", "<UserId>s-1-5-21-123</UserId>"),
+            );
+        }
+        let status = ctx.execute(ServiceCommand::Status).unwrap();
+        assert_eq!(status["installed"], true, "{status}");
+        // Any other change (here the arguments) is still foreign.
+        let other = fake.0.borrow().xml.clone().unwrap().replace("serve", "SERVE");
+        fake.0.borrow_mut().xml = Some(other);
+        assert!(ctx.execute(ServiceCommand::Status).unwrap_err().contains("foreign"));
+    }
     fn install_no_start() -> ServiceCommand {
         ServiceCommand::Install {
             no_start: true,
             allow_dev_binary: true,
         }
+    }
+    /// #4763: Windows paths ignore case. A host that records its data dir as C:\USERS\... serves
+    /// the task registered for c:\users\...: status says running and restart stops and starts it.
+    #[test]
+    fn a_host_reporting_another_case_of_the_data_dir_is_the_service() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let ctx = context(&fake, tmp.path());
+        ctx.execute(install()).unwrap();
+        fake.0.borrow_mut().host_dir_upper = true;
+        let status = ctx.execute(ServiceCommand::Status).unwrap();
+        assert_eq!(status["running"], true, "{status}");
+        let restarted = ctx.execute(ServiceCommand::Restart).unwrap();
+        assert_eq!(restarted["running"], true, "{restarted}");
+        assert!(mutations(&fake).ends_with(&["/Run".to_owned(), "/Run".to_owned()]));
     }
     #[test]
     fn mismatched_pid_is_not_running() {

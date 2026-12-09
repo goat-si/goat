@@ -438,6 +438,10 @@ pub fn verify_xml_owned(
         .and_then(|e| e.children.iter_mut().find(|e| e.name == "UserId"))
         .ok_or("missing rendered principal")?;
     principal.text = sid.to_owned();
+    // Task Scheduler and people write an account and a path in any case (#4763): every UserId and
+    // the task's command compare ignoring case; every other element stays exact.
+    fold_case(&mut actual, &["UserId", "Command"]);
+    fold_case(&mut expected, &["UserId", "Command"]);
     if !xml_equal(&actual, &expected, "") {
         return Err("foreign or changed scheduled task; refusing change".into());
     }
@@ -492,6 +496,16 @@ fn plain_task_commands(task: &mut XmlElement) {
         command.text = plain_windows_path(Path::new(&command.text))
             .to_string_lossy()
             .into_owned();
+    }
+}
+
+/// Lower-cases the text of every element named in `names`, at any depth.
+fn fold_case(element: &mut XmlElement, names: &[&str]) {
+    if names.contains(&element.name.as_str()) {
+        element.text = element.text.chars().flat_map(char::to_lowercase).collect();
+    }
+    for child in &mut element.children {
+        fold_case(child, names);
     }
 }
 

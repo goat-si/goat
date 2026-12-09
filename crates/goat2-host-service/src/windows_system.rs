@@ -60,9 +60,55 @@ fn system_dir() -> PathBuf {
     PathBuf::new()
 }
 
+/// Whether two path texts name one folder: on Windows ignoring case (Unicode lower case, close to
+/// NTFS's upper-case table for every letter a profile name holds) and a local verbatim `\\?\`
+/// prefix; elsewhere byte for byte (#4763). Pure, tested on every OS.
+#[must_use]
+pub fn same_path_text(a: &str, b: &str, windows: bool) -> bool {
+    if !windows {
+        return a == b;
+    }
+    let fold = |s: &str| -> String {
+        let plain = crate::service::task::plain_windows_path(Path::new(s));
+        plain
+            .to_string_lossy()
+            .chars()
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    fold(a) == fold(b)
+}
+
+/// Whether a recorded data dir (host.json or a /health answer) names `data_dir` on this OS.
+#[must_use]
+pub fn same_data_dir(recorded: Option<&str>, data_dir: &Path) -> bool {
+    match (recorded, data_dir.to_str()) {
+        (Some(recorded), Some(dir)) => same_path_text(recorded, dir, cfg!(windows)),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_paths_compare_without_case_and_unix_paths_exactly() {
+        let (a, b) = (r"C:\Users\Alice\.goat2", r"c:\users\ALICE\.GOAT2");
+        assert!(same_path_text(a, b, true));
+        assert!(same_path_text(a, &format!(r"\\?\{b}"), true));
+        assert!(same_path_text(r"C:\Users\Ärger", r"c:\users\ärger", true));
+        assert!(!same_path_text(a, r"C:\Users\Alicia\.goat2", true));
+        assert!(!same_path_text(a, &format!(r"{a}\x"), true));
+        assert!(!same_path_text(a, b, false));
+        assert!(same_path_text(a, a, false));
+        assert!(!same_data_dir(None, Path::new(a)));
+        assert_eq!(
+            same_data_dir(Some(b), Path::new(a)),
+            cfg!(windows),
+            "host_process follows this OS"
+        );
+    }
 
     #[test]
     fn windows_system_tools_resolve_under_system32_and_nothing_else_changes() {
