@@ -917,7 +917,7 @@ if (!app.requestSingleInstanceLock()) {
     desktopTray = installDesktopTraySafe({
       DISPLAY_NAME, pickTrayAction, liveAppWindows, stopAllComputerUseFromMain,
       onComputerUseCleared: () => desktopTray?.updateComputerUse(null),
-      activateTrayWindow, identity: CHANNEL, lazy, log,
+      activateTrayWindow, identity: CHANNEL, install: (options) => lazy.installDesktopTray(options), log,
     });
     app.once('will-quit', () => desktopTray?.destroy());
     const stopSystemWake = lazy.installDesktopSystemWake(
