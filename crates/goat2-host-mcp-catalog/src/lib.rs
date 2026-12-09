@@ -75,11 +75,11 @@ interface TargetBase { kind: "app" | "tab"; identity: string; environment: strin
   scroll(t: Target | null, direction: "up" | "down" | "left" | "right", amount?: number): Promise<Done | RefusedResult>;
   setValue(t: Target, value: string): Promise<Done | RefusedResult>;
   drag(from: Target | { x: number; y: number }, to: Target | { x: number; y: number }, o?: { send?: boolean; verify?: boolean; steps?: number; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>;
-  waitFor(c: Condition, o?: number | { timeoutMs?: number }): Promise<{ met: boolean }>; // tabs 15 s default, apps 10 s max; answers within the cell; tabs refuse waitFor({ download }) as unsupported
+  waitFor(c: Condition, o?: number | { timeoutMs?: number }): Promise<{ met: boolean }>; // tabs 15 s default, apps 10 s max; answers within the cell; tabs: waitFor({ download: true | { filename?, url? } }) answers a download the tab started after your latest action (30 s default, 120 s max) with { download: { filename, path, bytes, mimeType, state } }
   verify(c: Condition): Promise<{ met: boolean }> }
 // Tab Condition: { text } | { url } | { load: "load" | "domContentLoaded" | "networkIdle" } | { target } | { role, name? },
 // and with target or role: enabled?, value?, checked?, selected? (true/false or exact value of the one match) and state?: "attached" | "detached" | "visible" | "hidden".
-// url: a substring, or with * a glob of the whole URL (* spans anything, / included). Tabs refuse { download } as unsupported.
+// url: a substring, or with * a glob of the whole URL (* spans anything, / included). { download } alone waits for a download (verify checks for one now).
 // text is visible page text, not the title. After goto, back, forward or reload the same tab acts on the new page.
 // Never click a file input: upload() it. Custom dropdown: click, observe(), click the option.
 // Read typed CJK or autocomplete text back before Enter.
@@ -100,7 +100,14 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
   emulate(o: { viewport?: { width: number; height: number; deviceScaleFactor?: number; isMobile?: boolean; hasTouch?: boolean }; colorScheme?: "light" | "dark" | "no-preference"; reducedMotion?: "reduce" | "no-preference"; offline?: boolean; latencyMs?: number; reset?: true }): Promise<object>; // lasts until the cell ends
   network(o?: { url?: string; method?: string; status?: number; resourceType?: string; failedOnly?: boolean; limit?: number }): Promise<object>; // recorded HTTP requests, redacted
   wsFrames(o?: { url?: string; direction?: "sent" | "received"; limit?: number }): Promise<object>; // recorded WebSocket frames, redacted previews
-  analyze(): Promise<object> } // one call: page, timing, endpoints, failures, DOM counts, storage key names, emulation
+  analyze(): Promise<object>; // one call: page, timing, endpoints, failures, DOM counts, storage key names, emulation
+  getByText(s: string, o?: { exact?: boolean }): Locator; getByLabel(s: string, o?: { exact?: boolean }): Locator; getByPlaceholder(s: string, o?: { exact?: boolean }): Locator; getByTestId(id: string): Locator; // like getByRole/locator: chainable, then click/type/fill/press/hover/select/text/count; getByText picks the innermost element with the text
+  waitForFunction(expression: string, o?: number | { timeoutMs?: number; pollingMs?: number }): Promise<{ met: boolean; value?: unknown }>; // polled until truthy (15 s default, 30 s max); read-only: the browser refuses any side effect (evaluation_failed) and cookies are refused; the value is masked
+  annotatedScreenshot(): Promise<Shot & { marks: { n: number; box: object }[] }>; // a fresh observation whose image has numbered boxes: mark n is element [n] (tab.click(n))
+  pdf(o?: { landscape?: boolean; printBackground?: boolean; scale?: number; paper?: "letter" | "legal" | "a4" | "a3" | "tabloid"; pageRanges?: string }): Promise<{ path: string; bytes: number; pages?: number }>; // up to 4 MiB, saved on the host (owner-only, newest 16 per thread); refused (redaction_refused) when any DOM string or the printed text holds a secret, or the page embeds a frame from another site
+  exportHar(o?: { url?: string; limit?: number }): Promise<{ har: object; truncated: boolean }>; // HAR 1.2 from the redacted network record: no query values, cookies or bodies; other headers "[redacted]"
+  route(pattern: string, spec: "abort" | "continue" | { abort: true | string } | { fulfill: { status?: number; headers?: object; body?: string; json?: unknown; contentType?: string } } | { continue: { headers?: object; removeHeaders?: string[] } } | { delay: number }, o?: { times?: number }): Promise<object>; // intercepts the tab's requests until the cell ends (the newest route wins); never sign-in or payment hosts (or their parent domains), cookie, credential, Origin, Referer or Sec-* headers (set or removed), or url rewrites
+  unroute(pattern?: string): Promise<object> } // removes one route, or every route; held requests go on
 // App Condition: { role?, name?, value?, enabled?, selected? } | { window: "exists" | "gone" | "hidden" }. "gone" is met, and bound "closed", only when the driver proves the window closed.
 // waitFor({gone: true, role?, name?}) is met only when a complete check of the window finds no match; name matches labels and values too. Otherwise { met: false, reason: "still_present" | "incomplete_read" }; on Windows the check is never complete.
 // Narrow waitFor/verify with { role: "AXStaticText", value: "702" } or { value: "702" } when several elements share a role, or { name, value } when named.
@@ -134,7 +141,7 @@ declare const screen: {
   launch(q: { bundle_id?: string; bundleId?: string; name?: string; path?: string }): Promise<{ pid: number; windows: object[] }>; // starts it, binds nothing
   menuBarExtras(o?: { pid?: number; owner_pid?: number }): Promise<object>; // lists menu bar extras (macOS, read-only)
   tab(q: string | { tabId?: string; url?: string; mentionId?: string; identity?: string } | object): Promise<Tab>; // accepts a listTabs() summary entry directly; reuse a matching open tab
-  openTab(q: { url: string }): Promise<Tab>; // http(s) only; serve local files over http://127.0.0.1; an address that does not connect throws and closes its tab, or names it if it could not
+  openTab(q: { url: string; profileId?: string; incognito?: true }): Promise<Tab>; // profileId: a browser profile the person set up; incognito: the in-memory profile (the tab opens only if the profile is confirmed); http(s) only; serve local files over http://127.0.0.1; an address that does not connect throws and closes its tab, or names it if it could not
   listTabs(): Promise<object[]>; // lists live browser tabs without listing desktop apps
   discover(): Promise<{ apps: unknown; windows: unknown; tabs: unknown; unavailable: object }>; // app and window rows another thread now uses carry inUse: true and holderThreadId (it may have just finished); holdersUnknown: true: some rows were not checked
   state: object; // state values survive later turns until reset; targets survive cells of one turn, but targets must be bound again each turn; rebinding the same unmoved window returns the same target within a turn. A refused stale target names why and the call to bind it again.
@@ -178,7 +185,7 @@ type RefusedResult = {ok:false;verdict:"refused";recoverable:true;effectStarted:
 type Shot = {imageRef:string;pixelWidth:number;pixelHeight:number;omitted?:boolean};
 // Tier 2/unknown -> RefusedResult ({throwOnRefusal:true} throws); Tier 1 -> ScreenError.
 interface TargetBase {kind:"app"|"tab";identity:string;capabilities:string[];note?:string;observe(o?);screenshot():Promise<Shot>;click(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c)}
-interface Tab extends TargetBase {status();claim();keep(r?);hover(t,o?);goto(u);back();forward();reload();close();select(t,v);read(): Promise<object>;fetch(u,o?);fillLogin(r,t?);fillCard(r,t?);fillOneTimeCode(r,t?);fillSecret(t,r);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze()}
+interface Tab extends TargetBase {status();claim();keep(r?);hover(t,o?);goto(u);back();forward();reload();close();select(t,v);read(): Promise<object>;fetch(u,o?);fillLogin(r,t?);fillCard(r,t?);fillOneTimeCode(r,t?);fillSecret(t,r);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze();waitForFunction(e,o?);pdf(o?);route(p,s);unroute(p?)}
 interface App extends TargetBase {menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);windowId?:number;launched:boolean}
 interface Phone {kind:"phone";deviceId?:string;controlEpoch?:number;describe();observe(o?);tap(t);type(t,text:string);swipe(a,b,o?);press(btn);pressKey(k);openApp(id);fillSecret(h,m?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);waitAuth(r,o?);claimControl();releaseControl();releaseHid();emergencyStop()}
 declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover(): Promise<any>;state: object;values:object;debug: boolean;cursor:{state();setEnabled(on)}};
@@ -189,11 +196,12 @@ declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launc
 pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract screen-target/36): browser tabs via screen.tab() / screen.openTab().
 // Never drive web pages with screen.app(). Reuse a matching open tab from screen.discover() or screen.listTabs() before opening one.
 // screen.tab(...) accepts { tabId }, { url }, { mentionId }, { identity }, or a listTabs() summary entry directly; <a target="_blank"> / window.open popups appear in listTabs() as :popup:<n> (bind via entry or { tabId: entry.tabId }, not bare string).
-// openTab({ url }): http(s) only; serve local files over http://127.0.0.1; an address that does not connect throws and closes its tab.
+// openTab({ url, profileId? | incognito? }): http(s) only; serve local files over http://127.0.0.1; an address that does not connect throws and closes its tab. profileId: a profile the person set up; incognito: true: in-memory (confirmed before the page loads).
+// Locators: getByRole, locator, getByText, getByLabel, getByPlaceholder, getByTestId (chainable; .first(), .nth(i), .filter({ hasText })).
 // Tab.observe({ diff?, screenshot?, interactiveOnly?, fullPage?, scope?, selector?, baseObservationId? }): defaults to diff: true after the first observe (+/~/- rows); pass { diff: false } for a fresh full snapshot; selector aliases scope.
-// Tab Condition: { text } | { url } | { load: "load" | "domContentLoaded" | "networkIdle" } | { target } | { role, name? },
+// Tab Condition: { text } | { url } | { load: "load" | "domContentLoaded" | "networkIdle" } | { target } | { role, name? } | { download: true | { filename?, url? } },
 // and with target or role: enabled?, value?, checked?, selected? (true/false or exact value of the one match) and state?: "attached" | "detached" | "visible" | "hidden".
-// url: a substring, or with * a glob of the whole URL (* spans anything, / included). Tabs refuse waitFor({ download }) as unsupported.
+// url: a substring, or with * a glob of the whole URL (* spans anything, / included). { download } answers a download started after your latest action (120 s max).
 // text is visible page text, not the title. After goto, back, forward or reload the same tab acts on the new page.
 // Never click a file input: upload(target, files) it. Native <select>: tab.select(target, value | string[] | { value?, label?, values? }). Custom dropdown: click, observe(), click the option.
 // Dialogs (alert/confirm/prompt): non-blocking; observe() returns { dialog: { type, message } } immediately; answer via tab.dialog("accept" | "dismiss", promptText?) without retrying the click.
@@ -208,7 +216,8 @@ pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract scr
 // Tab.logs({ since }): since is an inclusive ISO 8601 instant. Tab.close(): closes a tab this agent opened. Tabs you opened need no claim().
 // Tab.emulate({ viewport?: { width, height (100..4096), deviceScaleFactor? (0.5..4), isMobile?, hasTouch? }, colorScheme?, reducedMotion?, offline?, latencyMs? (0..10000) } | { reset: true }): emulation lasts until the cell ends (then GOAT clears it) or a person takes the tab; emulate, act and screenshot in one cell.
 // Tab.network({ url?, method?, status?, resourceType?, failedOnly?, limit? (1..200) }) / Tab.wsFrames({ url?, direction?, limit? }): requests and frames recorded since the tab opened, newest last; URLs lose query values and credentials, only safe header values show (others by name), no bodies, payload previews masked. Refused (redaction_refused) after a secret fill on that page.
-// Tab.analyze(): { page, timing, endpoints, failures, consoleErrors, dom, storageKeys (names only), emulation } in one call; same secret-fill refusal."#;
+// Tab.analyze(): { page, timing, endpoints, failures, consoleErrors, dom, storageKeys (names only), emulation } in one call; same secret-fill refusal.
+// waitForFunction(expr) polls read-only; annotatedScreenshot(): mark n is element [n]; pdf() -> { path } (refused on a secret or a cross-site frame); exportHar() redacted; route(pattern, spec) / unroute() until the cell ends, never sign-in or payment hosts. See the browser skill's references/sites.md."#;
 
 /// Detailed desktop / `App` topic notes for `goat_describe { path: "screen.run", topic: "app" }`.
 pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract screen-target/36): native apps & browser dialogs via screen.app().

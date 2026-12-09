@@ -18,6 +18,16 @@
   }
 }
 
+/* P4-E (GPU surfaces): the inline thread details card floats over the timeline, so Chrome gives its scroll viewport a
+   composited scroller of its own (3 layers, 4-5 GPU shared images on macOS Metal) even when nothing in it overflows.
+   Until Base UI marks the viewport as overflowing (data-has-overflow-x / -y, which it measures from scrollWidth and
+   scrollHeight, so a hidden viewport still reports them) the viewport does not scroll; !important because Base UI sets
+   overflow: scroll inline. Scoped to the inline card: a short menu or popover keeps its scroll container, so a wheel
+   over it never reaches the page behind. */
+[data-thread-details-panel="inline"] [data-slot="scroll-area-viewport"]:not([data-has-overflow-x]):not([data-has-overflow-y]) {
+  overflow: hidden !important;
+}
+
 /* Wave 2C: calm bot prose mode for BotChat's V1ThreadTimeline, strictly scoped inside [data-v1] so Paper bot-home
    shell tokens are never affected. Shares GOAT 2's 52rem comfortable reading lane and honors wide/full settings. */
 [data-v1] [data-bot-calm-timeline] {

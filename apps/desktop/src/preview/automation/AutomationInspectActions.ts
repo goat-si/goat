@@ -14,6 +14,7 @@ import { refusal, type AgentTabRef, type AutomationReceipt, type AutomationRefus
 import type { ActionContext } from "./AutomationActions.ts";
 import { EMULATION_STEP_TIMEOUT_MS, runEmulationPlan, setAgentMedia } from "./AutomationEmulation.ts";
 import type { HttpEntry, NetworkQuery, NetworkRecorder, WsEntry, WsQuery } from "./AutomationNetworkRecorder.ts";
+import type { AutomationLeapfrogPort } from "./AutomationLeapfrogActions.ts";
 import type { AutomationCdpSession } from "./AutomationPortsContract.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
 import { maskAndCapSlots, scrubLogUrl, type Slot } from "./Observation.ts";
@@ -51,7 +52,7 @@ export interface SiteSnapshot {
 }
 
 /** The browser test methods of AutomationPort (tab.emulate / network / wsFrames / analyze); all optional for older builds. */
-export interface AutomationInspectPort {
+export interface AutomationInspectPort extends AutomationLeapfrogPort {
   /** Applies (or with reset clears) viewport, media and network emulation; cell-scoped (ScreenTabEmulate.ts). */
   emulateTab?(requestId: string, ref: AgentTabRef, request: TabEmulationRequest, options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly emulation?: TabEmulationState | null; readonly clearPending?: true }>;
   /** The tab's recorded HTTP requests, redacted and masked (AutomationNetworkRecorder.ts). */

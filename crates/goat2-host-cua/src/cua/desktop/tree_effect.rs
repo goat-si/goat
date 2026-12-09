@@ -57,6 +57,11 @@ pub fn tree_change(before: &[DesktopRow], after: &[DesktopRow]) -> Option<String
         serde_json::to_string(utf16_prefix(name, 40)).expect("string serialization")
     ))
 }
+/// Reads the window again after a write the driver reported as a likely no-op and, when its tree
+/// changed, promotes the write. `written` is the value a typed or set-value write sent (None for
+/// every other tool): such a write is confirmed only when a changed row holds that value. Any other
+/// change says input went somewhere, possibly into another control, so the write becomes
+/// unverifiable instead. The value is compared in memory and never written into evidence.
 pub async fn confirm_by_tree<F, Fut>(
     mut result: DispatchResult,
     baseline: Option<&TreeBaseline>,
@@ -64,6 +69,7 @@ pub async fn confirm_by_tree<F, Fut>(
     deadline_millis: i64,
     now: i64,
     closing: bool,
+    written: Option<&str>,
 ) -> Result<DispatchResult, ScreenRunError>
 where
     F: FnOnce() -> Fut,
@@ -91,16 +97,31 @@ where
         }
         Err(_) => None,
     };
-    let change = after
-        .filter(|a| {
-            a.window_id == baseline.window_id
-                && a.connection_generation == baseline.connection_generation
-        })
-        .and_then(|a| tree_change(&baseline.rows, &a.rows));
-    if let Some(change) = change {
-        result.category = DispatchCategory::Confirmed;
+    let Some(after) = after.filter(|a| {
+        a.window_id == baseline.window_id
+            && a.connection_generation == baseline.connection_generation
+    }) else {
+        return Ok(result);
+    };
+    if let Some(change) = tree_change(&baseline.rows, &after.rows) {
+        let value_seen = match written {
+            None => true,
+            Some(value) => {
+                !value.is_empty()
+                    && unmatched(&after.rows, &baseline.rows).iter().any(|row| {
+                        row.text.as_deref().is_some_and(|text| text.contains(value))
+                            || row.name.contains(value)
+                    })
+            }
+        };
+        let (category, status) = if value_seen {
+            (DispatchCategory::Confirmed, OutcomeStatus::Completed)
+        } else {
+            (DispatchCategory::Unverifiable, OutcomeStatus::Indeterminate)
+        };
+        result.category = category;
         result.safety = classify_action_outcome(
-            ActionOutcomeInput::new(EffectKind::Write, OutcomeStatus::Completed).dispatched(true),
+            ActionOutcomeInput::new(EffectKind::Write, status).dispatched(true),
         );
         result.evidence.push(change);
         result.evidence.truncate(16);
@@ -141,6 +162,7 @@ mod tests {
                 60000,
                 0,
                 false,
+                None,
             )
             .await
             .unwrap_err();
@@ -149,5 +171,84 @@ mod tests {
             assert!(safety.possible_commit);
             assert_eq!(safety.retry_class, RetryClass::Never);
         }
+    }
+
+    fn row(role: &str, name: &str, text: Option<&str>, token: &str) -> DesktopRow {
+        DesktopRow {
+            role: role.into(),
+            name: name.into(),
+            text: text.map(str::to_owned),
+            driver_token: token.into(),
+            ..Default::default()
+        }
+    }
+
+    fn tree(rows: Vec<DesktopRow>) -> TreeBaseline {
+        TreeBaseline {
+            rows,
+            window_id: 7,
+            connection_generation: "driver".into(),
+        }
+    }
+
+    /// A typed or set value the driver read back as unchanged is promoted by the tree only when a
+    /// changed row holds the value; an unrelated change (focus moved, another row changed) leaves it
+    /// unverifiable, and a pointer action keeps the old promotion on any change.
+    #[tokio::test]
+    async fn a_value_write_is_confirmed_by_the_tree_only_when_a_changed_row_holds_the_value() {
+        let before = tree(vec![
+            row("AXTextArea", "Body", Some(""), "t1"),
+            row("AXButton", "Send", None, "t2"),
+        ]);
+        let field_holds_it = tree(vec![
+            row("AXTextArea", "Body", Some("hello draft"), "t1"),
+            row("AXButton", "Send", None, "t2"),
+        ]);
+        let something_else = tree(vec![
+            row("AXTextArea", "Body", Some(""), "t1"),
+            row("AXButton", "Sending…", None, "t2"),
+        ]);
+        let noop = || {
+            driver_result(
+                "type_text",
+                &json!({"result":{"structuredContent":{"effect":"suspected_noop"}}}),
+            )
+        };
+        let run = |after: TreeBaseline, written: Option<&'static str>| {
+            let before = before.clone();
+            async move {
+                confirm_by_tree(
+                    noop(),
+                    Some(&before),
+                    || async move { Ok(Some(after)) },
+                    60000,
+                    0,
+                    false,
+                    written,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let seen = run(field_holds_it.clone(), Some("draft")).await;
+        assert_eq!(seen.category, DispatchCategory::Confirmed);
+        assert_eq!(seen.safety.code, "write_committed");
+
+        let unrelated = run(something_else.clone(), Some("draft")).await;
+        assert_eq!(unrelated.category, DispatchCategory::Unverifiable);
+        assert_eq!(unrelated.safety.code, "write_indeterminate");
+        assert!(unrelated.safety.possible_commit);
+        assert!(
+            unrelated
+                .evidence
+                .iter()
+                .any(|e| e.starts_with("observed:tree_changed:"))
+        );
+
+        let empty_value = run(field_holds_it, Some("")).await;
+        assert_eq!(empty_value.category, DispatchCategory::Unverifiable);
+
+        let pointer = run(something_else, None).await;
+        assert_eq!(pointer.category, DispatchCategory::Confirmed);
     }
 }

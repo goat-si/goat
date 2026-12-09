@@ -359,6 +359,47 @@ const __siteNoteOrigin = (origin) => {
   return { origin };
 };
 
+// tab.route specs: 'abort' | 'continue' | { abort: true | errorReason } | { fulfill: { status?, headers?, body?, json?,
+// contentType? } } | { continue: { headers?, removeHeaders? } } | { delay: ms }. Header objects become name/value lists.
+const __routeHeaders = (what, headers) => {
+  if (headers === undefined) return undefined;
+  if (headers === null || typeof headers !== 'object' || Array.isArray(headers))
+    throw new ScreenError('invalid_argument', what + ' is an object of header names to string values; nothing was sent.', true);
+  return Object.entries(headers).map(([name, value]) => {
+    if (typeof value !== 'string')
+      throw new ScreenError('invalid_argument', what + ' values are strings; nothing was sent.', true);
+    return { name, value };
+  });
+};
+const __routeAction = (spec) => {
+  if (spec === 'abort') return { action: { kind: 'abort' } };
+  if (spec === 'continue') return { action: { kind: 'continue' } };
+  const kinds = spec !== null && typeof spec === 'object' && !Array.isArray(spec) ? Object.keys(spec) : [];
+  if (kinds.length !== 1 || !['abort', 'fulfill', 'continue', 'delay'].includes(kinds[0]))
+    throw new ScreenError('invalid_argument', "route takes one of 'abort', 'continue', { abort }, { fulfill: {...} }, { continue: {...} } or { delay: ms }; nothing was sent.", true);
+  const kind = kinds[0];
+  const given = spec[kind];
+  if (kind === 'abort') {
+    if (given === true) return { action: { kind } };
+    if (typeof given === 'string') return { action: { kind, errorReason: given } };
+    throw new ScreenError('invalid_argument', 'abort takes true or an error reason such as "connection_refused"; nothing was sent.', true);
+  }
+  if (kind === 'delay') return { action: { kind, ms: given } };
+  if (kind === 'continue') {
+    const opts = __only('continue options', given, ['headers', 'removeHeaders']);
+    const setHeaders = __routeHeaders('continue headers', opts.headers);
+    return { action: { kind, ...(setHeaders ? { setHeaders } : {}), ...(opts.removeHeaders === undefined ? {} : { removeHeaders: opts.removeHeaders }) } };
+  }
+  const opts = __only('fulfill options', given, ['status', 'headers', 'body', 'json', 'contentType']);
+  if (opts.body !== undefined && opts.json !== undefined)
+    throw new ScreenError('invalid_argument', 'fulfill takes body or json, not both; nothing was sent.', true);
+  if (opts.body !== undefined && typeof opts.body !== 'string')
+    throw new ScreenError('invalid_argument', 'fulfill body is a string (use json for objects); nothing was sent.', true);
+  const headers = __routeHeaders('fulfill headers', opts.headers);
+  const body = opts.json !== undefined ? __safeStringify(opts.json) : opts.body;
+  const contentType = opts.contentType ?? (opts.json !== undefined ? 'application/json' : undefined);
+  return { action: { kind, status: opts.status ?? 200, ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }), ...(contentType === undefined ? {} : { contentType }) } };
+};
 const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   fillLogin: async (secretRef, target) => {
     if (!tab) throw new ScreenError('unsupported', 'Login fill is only available on tabs.', true);
@@ -438,6 +479,34 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   analyze: () => {
     if (!tab) throw new ScreenError('unsupported', 'Site analysis is only available on tabs.', true);
     return call('tab_analyze', {});
+  },
+  // Polls a read-only expression (the browser refuses side effects) until it is truthy; cookies are refused.
+  waitForFunction: (expression, options = {}) => {
+    if (!tab) throw new ScreenError('unsupported', 'waitForFunction is only available on tabs.', true);
+    if (typeof expression !== 'string' || expression.trim().length === 0)
+      throw new ScreenError('invalid_argument', 'waitForFunction takes an expression string (not a function); nothing was sent.', true);
+    const opts = typeof options === 'number' ? { timeoutMs: options } : __only('waitForFunction options', options, ['timeoutMs', 'pollingMs']);
+    return call('tab_wait_for_function', { expression, ...opts });
+  },
+  pdf: (options = {}) => {
+    if (!tab) throw new ScreenError('unsupported', 'PDF printing is only available on tabs.', true);
+    return call('tab_pdf', __only('pdf options', options, ['landscape', 'printBackground', 'scale', 'paper', 'pageRanges']));
+  },
+  exportHar: (options = {}) => {
+    if (!tab) throw new ScreenError('unsupported', 'HAR export is only available on tabs.', true);
+    return call('tab_export_har', __only('exportHar options', options, ['url', 'limit']));
+  },
+  route: (pattern, spec, options = {}) => {
+    if (!tab) throw new ScreenError('unsupported', 'Routes are only available on tabs.', true);
+    if (typeof pattern !== 'string' || pattern.length === 0)
+      throw new ScreenError('invalid_argument', 'route takes a url glob string such as "*/api/*"; nothing was sent.', true);
+    return call('tab_route', { pattern, ...__routeAction(spec), ...__only('route options', options, ['times']) });
+  },
+  unroute: (pattern) => {
+    if (!tab) throw new ScreenError('unsupported', 'Routes are only available on tabs.', true);
+    if (pattern !== undefined && (typeof pattern !== 'string' || pattern.length === 0))
+      throw new ScreenError('invalid_argument', 'unroute takes the pattern of a route, or nothing to remove every route; nothing was sent.', true);
+    return call('tab_unroute', pattern === undefined ? {} : { pattern });
   },
   readSiteNote: (origin) => {
     if (!tab) throw new ScreenError('unsupported', 'Site notes are only available on tabs.', true);
@@ -574,6 +643,40 @@ const __buildLocatorEvalExpr = (steps, mode) => {
             }
             seen.add(el);
             next.push(el);
+          }
+        }
+        nodes = next;
+      } else if (step.kind === 'text' || step.kind === 'label' || step.kind === 'placeholder' || step.kind === 'testid') {
+        const wanted = step.kind === 'testid' ? '' : norm(step.text);
+        const matches = (value) => {
+          const got = norm(value);
+          if (got.length === 0) return false;
+          return step.exact ? got === wanted : got.toLowerCase().includes(wanted.toLowerCase());
+        };
+        const skipped = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'META', 'LINK']);
+        const labelsOf = (el) => {
+          const out = [];
+          const aria = el.getAttribute && el.getAttribute('aria-label');
+          if (aria) out.push(aria);
+          const labelledBy = el.getAttribute && el.getAttribute('aria-labelledby');
+          if (labelledBy) {
+            const joined = labelledBy.trim().split(/\s+/).map((id) => document.getElementById(id)).filter(Boolean).map(textOf).join(' ');
+            if (joined) out.push(joined);
+          }
+          if (el.labels) for (const label of Array.from(el.labels)) out.push(textOf(label));
+          return out;
+        };
+        const next = [];
+        const seen = new Set();
+        for (const root of nodes) {
+          for (const el of root.querySelectorAll('*')) {
+            if (seen.has(el) || skipped.has(el.tagName)) continue;
+            let ok;
+            if (step.kind === 'testid') ok = el.getAttribute('data-testid') === step.id;
+            else if (step.kind === 'placeholder') ok = el.hasAttribute('placeholder') && matches(el.getAttribute('placeholder'));
+            else if (step.kind === 'label') ok = labelsOf(el).some(matches);
+            else ok = matches(textOf(el)) && !Array.from(el.children).some((child) => !skipped.has(child.tagName) && matches(textOf(child)));
+            if (ok) { seen.add(el); next.push(el); }
           }
         }
         nodes = next;
@@ -982,7 +1085,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           true,
         );
     }
-    __only('observe options', arg, tab ? ['diff', 'screenshot', 'interactiveOnly', 'fullPage', 'scope', 'selector', 'baseObservationId'] : ['diff', 'screenshot', 'interactiveOnly', 'after', 'query', 'depth', 'within']);
+    __only('observe options', arg, tab ? ['diff', 'screenshot', 'interactiveOnly', 'fullPage', 'scope', 'selector', 'baseObservationId', 'annotate'] : ['diff', 'screenshot', 'interactiveOnly', 'after', 'query', 'depth', 'within']);
     if (tab && arg.diff !== undefined && typeof arg.diff !== 'boolean')
       throw new ScreenError('invalid_argument', 'diff must be a boolean; nothing was sent.', true);
     if (tab && arg.scope !== undefined && (typeof arg.scope !== 'string' || arg.scope.length === 0))
@@ -1009,7 +1112,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       ? { mode: 'diff', baseObservationId: explicitBase ?? seen.observation.observationId, ...(tab && arg.diff === true ? { diff: true } : {}) }
       : (tab && arg.diff === true ? { diff: true } : {});
     const options = tab
-      ? { ...base, ...(arg.screenshot ? { screenshot: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}) }
+      ? { ...base, ...(arg.screenshot ? { screenshot: true } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}) }
       : arg.within !== undefined ? { within: arg.within, withinBase: seen.observation.observationId }
       : page ? { after: arg.after, ...(seen.observation ? { baseObservationId: seen.observation.observationId } : {}) }
       : arg.query ? { mode: 'query', query: arg.query }
@@ -1414,6 +1517,19 @@ const __target = (binding, note, owner, extraProps = {}) => {
         throw new ScreenError('invalid_argument', 'getByRole exact must be a boolean; nothing was sent.', true);
       return { kind: 'role', role: role.trim(), ...(opts.name !== undefined ? { name: opts.name } : {}), exact: opts.exact === true };
     };
+    const parseTextStep = (kind, what, text, options = {}) => {
+      if (typeof text !== 'string' || text.trim().length === 0)
+        throw new ScreenError('invalid_argument', what + ' requires a nonempty text string; nothing was sent.', true);
+      const opts = __only(what + ' options', options, ['exact']);
+      if (opts.exact !== undefined && typeof opts.exact !== 'boolean')
+        throw new ScreenError('invalid_argument', what + ' exact must be a boolean; nothing was sent.', true);
+      return { kind, text, exact: opts.exact === true };
+    };
+    const parseTestIdStep = (id) => {
+      if (typeof id !== 'string' || id.length === 0 || id.length > 256)
+        throw new ScreenError('invalid_argument', 'getByTestId requires a test id string of 1 to 256 characters; nothing was sent.', true);
+      return { kind: 'testid', id };
+    };
     const parseCssStep = (selector) => {
       if (typeof selector !== 'string' || selector.trim().length === 0)
         throw new ScreenError('invalid_argument', 'locator requires a nonempty CSS selector string; nothing was sent.', true);
@@ -1588,6 +1704,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
     });
     loc.locator = wrapMethod((selector) => makeTabLocator([...steps, parseCssStep(selector)]));
     loc.getByRole = wrapMethod((role, options = {}) => makeTabLocator([...steps, parseRoleStep(role, options)]));
+    loc.getByText = wrapMethod((text, options = {}) => makeTabLocator([...steps, parseTextStep('text', 'getByText', text, options)]));
+    loc.getByLabel = wrapMethod((text, options = {}) => makeTabLocator([...steps, parseTextStep('label', 'getByLabel', text, options)]));
+    loc.getByPlaceholder = wrapMethod((text, options = {}) => makeTabLocator([...steps, parseTextStep('placeholder', 'getByPlaceholder', text, options)]));
+    loc.getByTestId = wrapMethod((id) => makeTabLocator([...steps, parseTestIdStep(id)]));
     loc.click = wrapMethod(async (options = {}) => {
       __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', 'timeoutMs', 'checked']);
       const target = await resolveTarget();
@@ -1652,6 +1772,19 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (typeof selector !== 'string' || selector.trim().length === 0)
         throw new ScreenError('invalid_argument', 'locator requires a nonempty CSS selector string; nothing was sent.', true);
       return makeTabLocator([{ kind: 'css', selector: selector.trim() }]);
+    },
+    // Text, label, placeholder and data-testid locators resolve through the same read-only DOM chain.
+    getByText: (text, options = {}) => makeTabLocator([]).getByText(text, options),
+    getByLabel: (text, options = {}) => makeTabLocator([]).getByLabel(text, options),
+    getByPlaceholder: (text, options = {}) => makeTabLocator([]).getByPlaceholder(text, options),
+    getByTestId: (id) => makeTabLocator([]).getByTestId(id),
+    // A fresh viewport observation whose screenshot carries numbered boxes: mark n is element [n],
+    // so tab.click(n) acts on it. Drawn by GOAT on the redacted capture; the page is not touched.
+    annotatedScreenshot: async (...extra) => {
+      if (extra.length > 0 && extra[0] !== undefined)
+        throw new ScreenError('invalid_argument', 'annotatedScreenshot() takes no arguments; nothing was sent.', true);
+      const shown = await observe({ diff: false, screenshot: true, annotate: true });
+      return { ...(shown.image ?? {}), marks: Array.isArray(shown.marks) ? shown.marks : [], observationId: shown.observationId, text: shown.text };
     },
     status: () => call('tab_status'),
     read: (arg = {}) => call('read_page', __only('read options', arg, ['format', 'offset', 'revision', 'maxBytes', 'maxChars', 'settleMs', 'timeoutMs', 'scope'])),
@@ -2302,7 +2435,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
   }),
   tab: async (query = {}) =>
     __tab(await __call('select_tab', __tabQuery(query))),
-  openTab: async (arg = {}) => __tab(await __call('open_tab', __only('openTab', arg, ['url']))),
+  openTab: async (arg = {}) => __tab(await __call('open_tab', __only('openTab', arg, ['url', 'profileId', 'incognito']))),
   listTabs: () => __call('list_tabs', {}),
   ...Object.fromEntries([
     'list_apps', 'list_windows', 'list_menu_bar_extras', 'bind_app', 'get_window_state',
@@ -2313,7 +2446,8 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'fetch_tab',
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
     'tab_fill_card', 'tab_fill_one_time_code', 'tab_emulate', 'tab_network', 'tab_ws_frames',
-    'tab_analyze', 'read_site_note', 'write_site_note',
+    'tab_analyze', 'tab_wait_for_function', 'tab_pdf', 'tab_export_har', 'tab_route', 'tab_unroute',
+    'read_site_note', 'write_site_note',
     'phone_bind', 'phone_describe', 'phone_observe', 'phone_tap', 'phone_type', 'phone_swipe',
     'phone_press', 'phone_open_app', 'phone_fill_secret', 'phone_claim_control',
     'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',

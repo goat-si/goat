@@ -95,14 +95,17 @@ impl LiveControlProvider for FakeE2eControlProvider {
     }
 }
 
+/// What [`FakeE2eFrameSource::from_env`] hands the host: the fake preview's hub, and the emergency
+/// stop flag and state signal the host wires to it.
+pub type FakePreviewWiring = (
+    Arc<super::LiveFramesHub>,
+    (Arc<AtomicBool>, Arc<LiveStateSignal>),
+);
+
 impl FakeE2eFrameSource {
     /// The fake preview of a test host (`GOAT2_TEST_FAKE_PREVIEW_FRAMES=1`, unpackaged builds only):
     /// its hub, and the emergency stop flag and state signal the host wires to it.
-    #[allow(clippy::type_complexity)]
-    pub fn from_env() -> Option<(
-        Arc<super::LiveFramesHub>,
-        (Arc<AtomicBool>, Arc<LiveStateSignal>),
-    )> {
+    pub fn from_env() -> Option<FakePreviewWiring> {
         let enabled = std::env::var("GOAT2_TEST_FAKE_PREVIEW_FRAMES").as_deref() == Ok("1")
             && std::env::current_exe()
                 .ok()

@@ -226,6 +226,9 @@ pub struct WorkspaceListArgs {
     pub path: Option<String>,
     pub limit: Option<u32>,
     pub cursor: Option<String>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// Agent workspace file page arguments (v1 agentWorkspace.ts:14).
@@ -237,6 +240,9 @@ pub struct WorkspaceReadArgs {
     pub path: String,
     pub offset: Option<u64>,
     pub max_bytes: Option<u32>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// Conditional agent workspace write (v1 agentWorkspace.ts:61).
@@ -277,6 +283,9 @@ pub struct WorkspaceSearchArgs {
     pub case_sensitive: Option<bool>,
     pub whole_word: Option<bool>,
     pub use_regex: Option<bool>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 impl WorkspaceSearchArgs {

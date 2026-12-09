@@ -493,6 +493,60 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(harness.onData).not.toHaveBeenCalled();
   });
 
+  function compose(surface: GhosttyTerminalSurface, type: string, data: string) {
+    surface.input.dispatchEvent(Object.assign(new Event(type), { data }));
+  }
+
+  it("shows a Korean IME composition at the cursor until it commits, then sends it once", async () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    const surface = await harness.create();
+    surface.write("$ ");
+    harness.flushFrame();
+    const preedit = surface.preedit;
+    expect(preedit.hidden).toBe(true);
+
+    compose(surface, "compositionstart", "");
+    compose(surface, "compositionupdate", "ㅎ");
+    expect(preedit.hidden).toBe(false);
+    expect(preedit.textContent).toBe("ㅎ");
+    compose(surface, "compositionupdate", "하");
+    compose(surface, "compositionupdate", "한");
+    expect(preedit.textContent).toBe("한");
+    // The composition sits on the cursor cell in the terminal's own font and colors.
+    expect(preedit.style.left).toBe(surface.input.style.left);
+    expect(preedit.style.top).toBe(surface.input.style.top);
+    expect(preedit.style.font).toContain("px");
+    expect(preedit.style.color).toBe("rgb(255, 255, 255)");
+    expect(preedit.style.backgroundColor).toBe("rgb(0, 0, 0)");
+    expect(harness.onData).not.toHaveBeenCalled();
+
+    surface.input.value = "한";
+    compose(surface, "compositionend", "한");
+    expect(preedit.hidden).toBe(true);
+    expect(preedit.textContent).toBe("");
+    expect(harness.onData.mock.calls.map(([data]) => data)).toEqual(["한"]);
+  });
+
+  it("hides an abandoned composition when the input loses focus or the surface is disposed", async () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    const surface = await harness.create();
+    harness.flushFrame();
+    compose(surface, "compositionstart", "");
+    compose(surface, "compositionupdate", "に");
+    expect(surface.preedit.hidden).toBe(false);
+    surface.input.dispatchEvent(new Event("blur"));
+    expect(surface.preedit.hidden).toBe(true);
+
+    compose(surface, "compositionstart", "");
+    compose(surface, "compositionupdate", "に");
+    const preedit = surface.preedit;
+    surface.dispose();
+    expect(preedit.parentElement).toBeNull();
+    expect(harness.onData).not.toHaveBeenCalled();
+  });
+
   function paste(surface: GhosttyTerminalSurface, text: string) {
     surface.input.dispatchEvent(
       Object.assign(new Event("paste", { cancelable: true }), {

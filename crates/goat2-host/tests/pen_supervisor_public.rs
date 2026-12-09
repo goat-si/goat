@@ -3,7 +3,11 @@
 
 use std::time::Duration;
 
-use goat2_host::pen_supervisor::{BackoffPolicy, ControlSocketProbe, HealthProbe};
+use goat2_host::pen_supervisor::BackoffPolicy;
+#[cfg(unix)]
+use goat2_host::pen_supervisor::{ControlSocketProbe, HealthProbe};
+use goat2_host_testkit as _;
+#[cfg(unix)]
 use goat2_mesh::pen::{PenChannel, PenNode};
 
 #[test]

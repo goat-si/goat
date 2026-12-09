@@ -328,7 +328,7 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		return d.setDirect(mode)
 	case "status":
 		s := d.status()
-		s.Direct, s.DirectError, s.DirectMode = d.directReport()
+		s.Direct, s.DirectError, s.DirectErrorCode, s.DirectMode = d.directStatus()
 		s.LANAdvice = d.currentLANAdvice()
 		s.Version = Version
 		s.Features = statusFeatures()
@@ -529,6 +529,9 @@ type Status struct {
 	// carries them, ahead of Features, so every other op keeps its shape (docs/design/pen-lan-off.md).
 	Direct      string `json:"direct,omitempty"`
 	DirectError string `json:"directError,omitempty"`
+	// DirectErrorCode is DirectError's code (v1.19; lanaddrs.go): absent when none applies. With a listening address
+	// in direct, DirectError and this code are lan mode's warning that nothing on the LAN can reach the listener.
+	DirectErrorCode string `json:"directErrorCode,omitempty"`
 	// DirectMode is the direct listener's mode in force: "off", "tailnet" or "lan" (v1.16; status op only).
 	DirectMode string `json:"directMode,omitempty"`
 	LANAdvice  string `json:"lanAdvice,omitempty"`
