@@ -257,7 +257,7 @@ impl Doorbell {
         }
         let Some(shared) = &self.shared else { return };
         let mut state = shared.state.lock().unwrap();
-        if state.queue.len() == 256 {
+        if state.queue.len() >= 256 {
             state.stats.dropped_overflow += 1;
             if let Some(i) = state
                 .queue
@@ -443,7 +443,7 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
                 continue;
             }
         };
-        let event_id = random_event_id();
+        let mut event_id = random_event_id();
         let routing = NotifyRouting {
             thread_id: Some(ev.thread_id.as_str().to_owned()),
             bot_id: ev.bot_id.clone(),
@@ -452,6 +452,10 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
         let badge = gate.badge_hint(ev.kind);
         let mut success = false;
         for attempt in 1..=3 {
+            // A dismiss retry gets a new event id: the relay may have marked a device seen without queueing it.
+            if attempt > 1 && ev.kind == PushKind::Dismiss {
+                event_id = random_event_id();
+            }
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -534,21 +538,24 @@ fn finish_send(state: &mut State, ev: &DoorbellEvent, success: bool) -> bool {
         DismissAction::None => false,
     }
 }
-/// A relay 2xx answer counts for a dismiss only when no device was rate limited or unavailable
-/// (`PushNotifyResult`); an answer without that body (an older relay) counts as accepted.
+/// A relay 2xx answer counts for a dismiss only when its whole `PushNotifyResult` shows no rate-limited
+/// or unavailable device.
 async fn all_devices_accepted(response: reqwest::Response) -> bool {
+    // Every counter must be there (a relay that serves dismiss always answers the whole result); anything else is
+    // not proof the dismiss reached every device, so it stays pending.
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
+    #[allow(dead_code)] // discipline-allow: suppression-reason the counters are read only to prove the body is whole.
     struct Result {
-        #[serde(default)]
+        accepted: u64,
+        coalesced: u64,
+        duplicate: u64,
         rate_limited: u64,
-        #[serde(default)]
         unavailable: u64,
     }
     match response.bytes().await {
-        Ok(body) if body.is_empty() => true,
         Ok(body) => serde_json::from_slice::<Result>(&body)
-            .map_or(true, |r| r.rate_limited == 0 && r.unavailable == 0),
+            .is_ok_and(|r| r.rate_limited == 0 && r.unavailable == 0),
         Err(_) => false,
     }
 }

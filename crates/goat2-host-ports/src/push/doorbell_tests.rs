@@ -532,7 +532,7 @@ async fn settle_during_the_in_flight_alert_dismisses_after_delivery() {
     task.abort();
 }
 #[tokio::test]
-async fn dismiss_partial_acceptance_retries_with_the_same_event_id() {
+async fn dismiss_partial_acceptance_retries_with_a_new_event_id() {
     let (url, mut rx, task) = relay(vec![
         accepted(ALL_ACCEPTED),
         accepted(RATE_LIMITED),
@@ -549,9 +549,9 @@ async fn dismiss_partial_acceptance_retries_with_the_same_event_id() {
     assert_eq!(first["kind"], "dismiss");
     let (_, retry) = receive(&mut rx).await;
     assert_eq!(retry["kind"], "dismiss");
-    assert_eq!(
+    assert_ne!(
         retry["eventId"], first["eventId"],
-        "a retry keeps the event id"
+        "a retry gets a new event id"
     );
     wait_for(&d, |s| s.sent == 2).await;
     task.abort();
@@ -575,4 +575,32 @@ async fn cancels_never_drop_a_queued_dismiss() {
     assert_eq!(state.queue[0].kind, PushKind::Dismiss);
     // discipline-allow: test-wall-clock is_cancelled answers false for a dismiss before it reads the time.
     assert!(!state.is_cancelled(&state.queue[0], Instant::now()));
+}
+
+#[tokio::test]
+async fn dismiss_without_a_whole_relay_result_stays_pending() {
+    let partial = r#"{"accepted":1}"#;
+    let (url, mut rx, task) = relay(vec![
+        accepted(ALL_ACCEPTED),
+        response("202 Accepted", ""),
+        accepted(partial),
+        accepted(partial),
+        accepted(ALL_ACCEPTED),
+    ])
+    .await;
+    let d = setup(url, Arc::new(Gate::with_badge(0)), None);
+    d.ring(event(PushKind::BotReply));
+    assert_eq!(receive(&mut rx).await.1["kind"], "bot_reply");
+    wait_for(&d, |s| s.sent == 1).await;
+    d.dismiss(&tid(), 0);
+    // An empty body and two partial results are three refused attempts: the dismiss stays pending.
+    for _ in 0..3 {
+        assert_eq!(receive(&mut rx).await.1["kind"], "dismiss");
+    }
+    wait_for(&d, |s| s.failed == 1).await;
+    // The next settle sends it again, and a whole result retires it.
+    d.dismiss(&tid(), 0);
+    assert_eq!(receive(&mut rx).await.1["kind"], "dismiss");
+    wait_for(&d, |s| s.sent == 2).await;
+    task.abort();
 }

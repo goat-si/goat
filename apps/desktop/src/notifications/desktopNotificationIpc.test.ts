@@ -8,7 +8,7 @@ class Contents implements NotificationContents {
   readonly id: number;
   destroyed = false;
   readonly sent: Array<[string, unknown]> = [];
-  readonly listeners = new Map<string, () => void>();
+  readonly listeners = new Map<string, (details?: { isMainFrame?: boolean; isSameDocument?: boolean }) => void>();
   constructor(id: number) {
     this.id = id;
   }
@@ -21,7 +21,7 @@ class Contents implements NotificationContents {
   send(channel: string, payload: unknown) {
     this.sent.push([channel, payload]);
   }
-  on(event: string, listener: () => void) {
+  on(event: string, listener: (details?: { isMainFrame?: boolean; isSameDocument?: boolean }) => void) {
     this.listeners.set(event, listener);
     return this;
   }
@@ -95,9 +95,11 @@ describe("desktopNotificationIpc", () => {
     const w = s.window(1);
     s.call(IPC_CHANNELS.NOTIFICATION_CLICK_READY, w.webContents);
     s.call(IPC_CHANNELS.NOTIFICATION_SHOW, w.webContents, show);
-    w.webContents.listeners.get("did-navigate")?.();
+    // An in-page navigation keeps the listener; a reload that only started already does not.
+    w.webContents.listeners.get("did-start-navigation")?.({ isMainFrame: true, isSameDocument: true });
+    w.webContents.listeners.get("did-start-navigation")?.({ isMainFrame: true, isSameDocument: false });
     s.clicks[0]?.();
-    assert.deepEqual(w.webContents.sent, [], "not ready after the reload");
+    assert.deepEqual(w.webContents.sent, [], "not ready once the reload started");
     assert.deepEqual(s.revealed, [1], "the window still comes forward");
     s.call(IPC_CHANNELS.NOTIFICATION_CLICK_READY, w.webContents);
     assert.deepEqual(w.webContents.sent, [[IPC_CHANNELS.NOTIFICATION_CLICK, { id: "n1", threadId: "t1" }]]);

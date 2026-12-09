@@ -14,6 +14,7 @@ export interface NotificationContents {
   getURL(): string;
   send(channel: string, payload: unknown): void;
   on(event: "did-navigate" | "render-process-gone", listener: () => void): unknown;
+  on(event: "did-start-navigation", listener: (details?: { readonly isMainFrame?: boolean; readonly isSameDocument?: boolean }) => void): unknown;
   once(event: "destroyed", listener: () => void): unknown;
 }
 export interface NotificationWindow {
@@ -77,6 +78,10 @@ export function installDesktopNotificationIpc<W extends NotificationWindow>(ipc:
     if (tracked.has(contents)) return;
     tracked.add(contents);
     const reset = () => ready.delete(contents);
+    // A reload stops listening when it starts, not when it commits: clicks in between wait for the new page.
+    contents.on("did-start-navigation", (details) => {
+      if (details?.isMainFrame !== false && details?.isSameDocument !== true) reset();
+    });
     contents.on("did-navigate", reset);
     contents.on("render-process-gone", reset);
     contents.once("destroyed", reset);
