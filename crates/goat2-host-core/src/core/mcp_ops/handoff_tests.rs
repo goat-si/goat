@@ -178,10 +178,13 @@ async fn screen_images_attach_only_when_the_cell_returns_their_ref() {
         "an image the cell did not return is dropped"
     );
     assert!(
-        value["screenshotHint"]
-            .as_str()
-            .is_some_and(|hint| hint.contains("imageRef")),
-        "unreturned screenshot must include actionable screenshotHint: {value}"
+        value["screenshotHint"].as_str().is_some_and(|hint| {
+            hint.contains("imageRef")
+                && hint.contains("app.screenshot()")
+                && hint.contains("phone.observe({ screenshot: true })")
+                && hint.contains("tab.observe({ screenshot: true })")
+        }),
+        "unreturned screenshot must include actionable screenshotHint for app/phone/tab: {value}"
     );
 }
 
