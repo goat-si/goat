@@ -43,6 +43,9 @@ struct FakeState {
     run_envs: Vec<Value>,
     /// Answer every `terminal.run` with an error (a core that cannot start a program).
     fail_runs: bool,
+    /// Answer every `terminal.run` with hc 0.1.22's holder build mismatch while this file is
+    /// missing (a core whose `hc` file an update replaced; the fake `hc server restart` makes it).
+    holder_mismatch_until: Option<PathBuf>,
     /// How many `terminal.list` calls were answered.
     lists: Option<Arc<tokio::sync::watch::Sender<usize>>>,
     /// Holds the reply to the next `terminal.get`: tells the first sender once it is held and sends
@@ -134,6 +137,12 @@ impl FakeCore {
     /// From now on every `terminal.run` fails.
     pub fn fail_runs(&self) {
         self.state.lock().unwrap().fail_runs = true;
+    }
+
+    /// Every `terminal.run` fails as hc 0.1.22 does when its `hc` file was replaced under it
+    /// (`runtime/holders.rs` `take_over`), until `path` exists.
+    pub fn refuse_holders_until(&self, path: PathBuf) {
+        self.state.lock().unwrap().holder_mismatch_until = Some(path);
     }
 
     /// From now on `hello` reports the trimmed contents of `path` as the core's version (the
@@ -399,6 +408,22 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                 "terminal.run" if st.fail_runs => {
                     st.log.push("run refused".into());
                     error(&id, "spawn_failed", "cannot start".into())
+                }
+                "terminal.run"
+                    if st
+                        .holder_mismatch_until
+                        .as_ref()
+                        .is_some_and(|path| !path.exists()) =>
+                {
+                    st.log.push("run refused: holder build".into());
+                    error(
+                        &id,
+                        "unavailable",
+                        "no holder: holder build 16777229:119302848:1796800051:6563712 / login None \
+                         is not current for core build 16777229:108570864:1796600365:6563712 / login None \
+                         (draining=false)"
+                            .into(),
+                    )
                 }
                 "terminal.run" => {
                     st.tui_runs.extend(tui_run);

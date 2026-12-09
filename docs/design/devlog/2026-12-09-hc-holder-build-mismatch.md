@@ -33,40 +33,50 @@ After a GOAT 2 update, `terminal.open` must never stay stuck on
 ## Plan
 
 C3 (terminal core lifecycle, one crate: `crates/goat2-host-terminal`). No contract, store or UI change.
+Revised after plan audit round 1 (Codex terra xhigh: FAIL, three P1s, two P2s; answers inline).
 
-1. Reactive (every OS). `open_with` is the only `terminal.run` call site (open, agent open, TUI open, restart all go
-   through it). When `terminal.run` fails with an `HcError::Rpc` whose message contains
-   `is not current for core build`, the host runs `hc server restart` from the hc it starts cores from
-   (`program_to_start`: the data dir's stable copy on macOS), sets up the new connection as `connect_client` does
-   (diagnostics, `events.subscribe`, label watcher), and runs the same `terminal.run` once more. The restart is done
-   whatever runs in the core: the core cannot open anything in this state, and `server restart` keeps running programs
-   (evidence above); `server.stop` is never used. Bounded: one restart per failing open, and at most one until a
-   `terminal.run` succeeds again (`holder_mismatch_restart_tried`, cleared on success), so a restart that does not
-   help leaves the original error (with hc's hint) instead of a restart loop.
-2. Proactive (every update path). `adopt_core` (first contact by a caller that may start a core, once per host
-   start, the flag `older_core_restart_tried` shared) also restarts the core when the hc this host runs was replaced
-   after the core started: the change time of `config.hc_program` (symlinks followed; Unix `max(mtime, ctime)`,
-   Windows `max(created, modified)`) is later than `now - server.status.uptime_ms` (2 s slack). Same guards as #4477:
-   zero running terminals (else keep it; step 1 covers the next open), a version not newer than ours, a count that
-   fails or a status without `uptime_ms` keeps the core. The never-start paths (close, reap) mark their connection
-   pending whenever the check has not run yet (today only when the version is older).
-   Every server update ends in a host start from the new version (`install-goat2-server.sh`/`.ps1` restart the
-   service, `goat2-host update` restarts the host, the desktop app relaunches), so this runs at the first terminal
-   use after each update, before any `terminal.run`. The installer scripts are left alone: they would have to repeat
-   hc's endpoint resolution (`HC_SOCKET`, config `socket`, `XDG_RUNTIME_DIR`), the macOS stable-copy choice
-   (TCC) and the idle count in sh and PowerShell, and a core they restart from `current/hc` would be the next update's
-   stale core again.
-3. Tests (red first), `crates/goat2-host-terminal/src/terminal/tests.rs` with a fake-core switch that answers
-   `terminal.run` with the hc 0.1.22 mismatch error until the fake `hc server restart` ran:
-   - mismatch -> one `server restart`, the open succeeds on the new connection;
-   - mismatch with someone's live terminal -> still restarted, nothing killed;
-   - a restart that does not help -> the open fails with the core's message, one restart only; a second open does
-     not restart again;
-   - proactive: idle core started before the hc file changed -> restarted at first contact; core started after it ->
-     kept; busy -> kept; no `uptime_ms` -> kept;
-   - real hc (ignored, Linux, `GOAT2_HC_SMOKE_BIN` + `objcopy`): the lidge reproduction above through
-     `TerminalService::open`, with a person's live terminal surviving.
-4. Gates: `cargo fmt --check`, `cargo clippy -p goat2-host-terminal --all-targets -- -D warnings`,
+1. Reactive (every OS). `open_with` is the only `terminal.run` call site. hc's refusal
+   (`HcError::Rpc` whose message contains `is not current for core build`) is definitive: the core refuses before it
+   creates a record (observed: `live 0, finished 0` after the refused run), so running again cannot duplicate a
+   terminal. No other error is retried (a `Closed` or timed-out run may have taken effect).
+   - Single flight (audit P1-1): recovery takes the connection lock. When the cached connection is no longer the one
+     the refused run used (another caller already restarted or reconnected), it only runs again on the current one.
+     Otherwise it runs `hc server restart` from `program_to_start` (the data dir's stable copy on macOS), connects,
+     sets the connection up as `connect_client` does (diagnostics, `events.subscribe`, label watcher) and caches it;
+     `server.stop` is never used. Other users of the old connection see `Closed` exactly as on any core restart or
+     lost connection today: attached views reattach (`watch_labels`/subscribe paths), close and reap report their
+     usual core error. Each open runs at most twice.
+   - Bound (audit P1-3): at most one mismatch restart per 30 s per host (time of the last one, under the connection
+     lock). A refusal inside that window, with no newer connection to retry on, returns the core's error with its
+     hint; a later replacement (the next update) or a transient restart failure is retried after the window.
+   - TUI opens (audit P1-2): `open_tui` keeps its fence marker for the whole call and binds a new relay for each
+     attempt, so the relay's 15 s handshake never runs across a restart; the first attempt's relay is dropped with its
+     refused run (the launcher was never started).
+2. Proactive (audit P2-1: no file timestamps). At the first contact by a caller that may start a core
+   (`adopt_core`, once per host start, sharing `older_core_restart_tried`), a core that started before this host
+   process (`server.status.uptime_ms` > this service's age), has no current holder (`server.status.holder` null:
+   the next open must spawn one from the core's file, the only moment the mismatch can bite), counts zero running
+   terminals, and is not newer than this host's `hc` is restarted onto this host's `hc`. Missing or malformed fields
+   keep it. A core that still has a current holder keeps serving opens through that holder and is left alone; when
+   that holder is gone later, step 1 handles the refusal. The never-start paths mark their connection pending whenever
+   this check has not run (today only when the version is older).
+3. Update paths (audit P2-2). The fix lives in the host, so it acts whenever a host built from this change runs:
+   after `install-goat2-server.sh`/`.ps1` restarts the service, after `goat2-host update` switches `current` and the
+   service restarts, after the desktop app relaunches. Staged installs (`--no-start`, a pending update) change nothing
+   until that host starts. The installer scripts and `crates/goat2-host-service/src/update` are not changed: they would
+   repeat hc's endpoint resolution (`HC_SOCKET`, config `socket`, `XDG_RUNTIME_DIR`), the macOS stable-copy choice
+   (TCC) and the idle count in sh and PowerShell, and a core they restart from `current/hc` would be the next
+   update's stale core again.
+4. Tests (red first), `crates/goat2-host-terminal/src/terminal/tests.rs`, fake core answering `terminal.run` with
+   hc 0.1.22's refusal until the fake `hc server restart` ran:
+   - refusal -> one `server restart`, the open succeeds; also with someone's live terminal (nothing killed);
+   - a restart that does not help -> the core's error, one restart; a second open inside the window does not restart;
+   - two concurrent opens refused -> one restart, both succeed;
+   - a TUI open refused -> one restart, the TUI launches through a fresh relay;
+   - proactive: old idle holder-less core -> restarted at first contact (also via close first); a current holder,
+     a running terminal, a newer version, a core younger than the host, or a status without `uptime_ms` -> kept;
+   - real hc (ignored, Linux, `GOAT2_HC_SMOKE_BIN` + `objcopy`): the lidge reproduction through `TerminalService::open`.
+5. Gates: `cargo fmt --check`, `cargo clippy -p goat2-host-terminal --all-targets -- -D warnings`,
    `cargo test -p goat2-host-terminal`, the real-hc ignored tests on lidge, `pnpm check:ratchets`,
    `node scripts/check-discipline.ts origin/goat2 HEAD`; Terra xhigh C-gate review.
 
