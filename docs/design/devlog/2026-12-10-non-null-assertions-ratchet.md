@@ -79,7 +79,7 @@ a full review on its own; a follow-up slice there can bring them to 0.
 
 Measured after: 15; ceiling lowered 27 -> 15.
 
-Review: A-gate Codex gpt-6.1-terra xhigh on the plan: PASS, no P0/P1.
+Review: A-gate Codex gpt-6.1-terra xhigh on the plan: PASS, no P0/P1. C-gate Codex gpt-6.1-terra xhigh on `91f2542824`: APPROVE, no P0/P1; it reran `pnpm check:ratchets` (15 / 15, bailouts 0 / 0).
 
 Observed on the working tree (each exited 0 unless noted): `pnpm check:ratchets` (`non-null-assertions` 15 / 15,
 `react-compiler-bailouts` 0 / 0), `pnpm -r typecheck`, `pnpm check:i18n`, `python3 scripts/v1-lift.py --check`
