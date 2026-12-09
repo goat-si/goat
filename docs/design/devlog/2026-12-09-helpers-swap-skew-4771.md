@@ -82,9 +82,11 @@ machine; those are recorded as NOT RUN with the reason.
 ## What landed (branch `goat/41384187`)
 
 Slice A (helpers): `1a7e4525e3`, `e8ba66cef5`, `372f196060`, rustfmt.
-- `Host::shutdown` stops the live frames hub (its capture source process) and the computer use engine
-  (`AppEngine::shutdown`, bounded 8 s): the driver as when disabled, then `HelperServiceManager::shutdown_all`, which
-  ends each service's whole process group while its leader is unreaped.
+- `Running::shutdown` (goat2-host; the desktop host and the server binary both stop through it) calls
+  `CuaAppEngine::shutdown` after `Host::shutdown`, once no session can call a tool: the live frames hub the engine
+  built stops its capture process, then (bounded 8 s) the driver as when disabled and
+  `HelperServiceManager::shutdown_all`, which ends each service's whole process group while its leader is unreaped.
+  It moved out of goat2-host-core so that crate's line budget (`host-core-src-lines`) is untouched.
 - Windows `cua-driver.exe` starts `CREATE_SUSPENDED`, joins its kill-on-close job, then resumes
   (`windows_job::resume_suspended`).
 - `ProcessTree` for browser-helper, forge-helper, speech-helper, the device hub, agent-iphone and the iOS sidecar;

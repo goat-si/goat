@@ -265,7 +265,7 @@ pub struct Running {
     pub lifecycle: Arc<crate::lifecycle::Lifecycle>,
     /// Voice PCM16 WebSocket relay & speech sidecar lifecycle handle (`/ws/speech/{session_id}`).
     pub speech: Arc<crate::speech::SpeechService>,
-    cua_engine: Option<Arc<crate::cua::engine::CuaAppEngine>>, // stopped after the engines (#4771)
+    cua: Option<Arc<crate::cua::engine::CuaAppEngine>>, // stopped after the engines (#4771)
 }
 
 impl Running {
@@ -277,9 +277,7 @@ impl Running {
         let _ = self.keep_awake.await;
         self.speech.shutdown().await;
         self.host.shutdown().await;
-        if let Some(engine) = &self.cua_engine {
-            engine.shutdown().await;
-        }
+        futures_util::future::OptionFuture::from(self.cua.as_ref().map(|e| e.shutdown())).await;
         self.server.abort();
         self.ticker.abort();
         // The listener lives in the server task: wait until it is dropped, so the port is free
@@ -941,7 +939,7 @@ async fn start_inner(
         _drain_listener: drain_listener,
         lifecycle,
         speech,
-        cua_engine,
+        cua: cua_engine,
     })
 }
 

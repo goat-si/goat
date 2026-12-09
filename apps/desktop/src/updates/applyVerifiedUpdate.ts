@@ -99,8 +99,7 @@ async function validateLinuxArchive(deps: InPlaceUpdateDeps, archive: string): P
   const safe = (name: string) => name.length > 0 && !name.startsWith("/") && !name.includes("\\") &&
     !name.split("/").includes("..");
   if (names.length !== kinds.length || names.some((name) => !safe(name))) fail("unsafe update archive entry");
-  for (let i = 0; i < names.length; i++) {
-    const line = kinds[i]!;
+  for (const [i, line] of kinds.entries()) {
     if (line.startsWith("-") || line.startsWith("d")) continue;
     // Restrict links to downward paths. This also prevents chains of links from escaping staging.
     const marker = `${names[i]} -> `;
