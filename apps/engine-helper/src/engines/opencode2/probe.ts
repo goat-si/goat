@@ -216,7 +216,11 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
   let installed = Boolean(extUrl);
   let version: string | null = null;
   const now = dependencies.now ?? Date.now; const budgetDeadline = (dependencies.startedAt ?? now()) + 25_000;
-  const pending = (): ProbeResult => ({ installed, version, status: "warning", auth: { status: "unknown" }, models: [], checkedAt: host.now(), capabilities: capabilitiesForOpenCode2(version!), message: "OpenCode is still starting its plugins; models will appear on the next check." });
+  const pending = (): ProbeResult => {
+    // Every caller runs after selection set version.
+    if (version === null) throw new Error("OpenCode 2 probe: pending before the server version is known");
+    return { installed, version, status: "warning", auth: { status: "unknown" }, models: [], checkedAt: host.now(), capabilities: capabilitiesForOpenCode2(version), message: "OpenCode is still starting its plugins; models will appear on the next check." };
+  };
   try {
     let selected: ProbedOpenCode;
     try {

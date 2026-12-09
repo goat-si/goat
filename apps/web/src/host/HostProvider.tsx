@@ -72,7 +72,8 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
     return { client, now: () => new Date(), desktop: true, build: injected.build ?? null };
   }
   if (injected || hostParam) {
-    const url = injected?.wsUrl ?? hostParam!;
+    const url = injected?.wsUrl ?? hostParam;
+    if (!url) return { client: new HostClient(new OfflineTransport(), { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null }), now: () => new Date(), desktop: injected !== undefined, build: injected?.build ?? null };
     const token = injected ? injected.token : (urlToken ?? "");
     // SwitchableTransport: frames that never left are written once on open, duplicates in flight are dropped, and an
     // endpoint switch (P4-A) replaces the socket under the same HostClient.
@@ -126,8 +127,9 @@ export function HostProvider({ value, children }: { value: HostContextValue; chi
   }, [value.client]);
   useEffect(() => {
     const bridge = window.goat2Desktop;
-    if (!bridge?.onSystemWake || !value.transport) return;
-    return desktopWakeups({ onSystemWake: bridge.onSystemWake.bind(bridge), window, document, nowMs: Date.now }, (reason) => value.transport!.wake(reason));
+    const transport = value.transport;
+    if (!bridge?.onSystemWake || !transport) return;
+    return desktopWakeups({ onSystemWake: bridge.onSystemWake.bind(bridge), window, document, nowMs: Date.now }, (reason) => transport.wake(reason));
   }, [value.transport]);
   // oxlint-disable-next-line goat/react-effect-budget -- syncs document visibility to HostClient machine-interest coordinator
   useEffect(() => {

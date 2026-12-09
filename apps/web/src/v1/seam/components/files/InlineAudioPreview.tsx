@@ -5,7 +5,7 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useWebT } from "../../../../i18n/index";
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { RotateCwIcon, TriangleAlertIcon, VolumeIcon } from "../../../components/solar";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
 import { sanitizeMediaUrl } from "../../goat2/timeline/assetUrl.ts";
@@ -20,30 +20,12 @@ export function InlineAudioPreview(props: {
   readonly onOpen?: () => void;
 }) {
   const t = useWebT();
-  const containerRef = useRef<HTMLSpanElement>(null);
   // Without IntersectionObserver (e.g. unit tests) or when a direct src is given, resolve immediately.
   const [visible, setVisible] = useState(
     () => !props.resource || typeof IntersectionObserver === "undefined",
   );
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
-
-  useEffect(() => {
-    if (visible || !props.resource) return;
-    const element = containerRef.current;
-    if (!element || typeof IntersectionObserver === "undefined") {
-      setVisible(true);
-      return;
-    }
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        setVisible(true);
-        observer.disconnect();
-      }
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [visible, props.resource]);
 
   const asset = useAssetUrlState(
     visible ? (props.environmentId ?? null) : null,
@@ -65,7 +47,7 @@ export function InlineAudioPreview(props: {
   const loadFailed = safeSrc !== null && failedSrc === safeSrc;
   const unavailable = !isLoading && (safeSrc === null || loadFailed);
 
-  const handleRetry = useCallback(() => {
+  const handleRetry = () => {
     if (retrying) return;
     if (!props.resource) {
       setFailedSrc(null);
@@ -77,11 +59,27 @@ export function InlineAudioPreview(props: {
         if (nextUrl) setFailedSrc(null);
       })
       .finally(() => setRetrying(false));
-  }, [props.resource, refreshAsset, retrying]);
+  };
+
+  const setContainer = (element: HTMLSpanElement | null) => {
+    if (element === null || visible || !props.resource) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  };
 
   return (
     <span
-      ref={containerRef}
+      ref={setContainer}
       data-inline-audio-preview=""
       data-audio-state={isLoading ? "loading" : unavailable ? "unavailable" : "ready"}
       data-markdown-copy={props.copyMarkdown}
@@ -127,11 +125,11 @@ export function InlineAudioPreview(props: {
             </button>
           ) : null}
         </span>
-      ) : (
+      ) : safeSrc === null ? null : (
         <audio
           controls
           preload="metadata"
-          src={safeSrc!}
+          src={safeSrc}
           aria-label={props.name}
           className="h-8 w-full min-w-[12rem]"
           onError={() => setFailedSrc(safeSrc)}

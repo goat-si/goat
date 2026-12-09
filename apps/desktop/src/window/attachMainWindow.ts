@@ -1,0 +1,155 @@
+import { screen, type BrowserWindow } from "electron";
+import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+import { type MainWindowZoomDirection } from "./DesktopApplicationMenu.ts";
+import { syncMacosWindowButtons } from "./DesktopWindowAppearance.ts";
+import {
+  MIN_MAIN_WINDOW_HEIGHT,
+  MIN_MAIN_WINDOW_WIDTH,
+  normalBoundsOnWindowDisplay,
+} from "./mainWindowPlacement.ts";
+import { createMainWindowNavigationGuard } from "./rendererNavigation.ts";
+import { MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS } from "./rendererLoadPolicy.ts";
+
+type Subsystems = typeof import("../mainSubsystems.ts");
+
+export function displayBounds(log: (line: string) => void): Electron.Rectangle[] {
+  try {
+    return screen.getAllDisplays().map((display) => display.bounds);
+  } catch (error) {
+    log(`failed to read connected displays; using defaults: ${String(error)}`);
+    return [];
+  }
+}
+
+export function reveal(win: BrowserWindow, reconcile: (win: BrowserWindow) => void): void {
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  // Keep normal background throttling enabled unless an explicit recording/screencast hold is active.
+  reconcile(win);
+}
+
+/** v1 DesktopWindow.zoomWindow: half-step zoom, buttons follow the scaled top bar. */
+export function zoomMain(direction: MainWindowZoomDirection, win: BrowserWindow | undefined): void {
+  if (win === undefined) return;
+  const contents = win.webContents;
+  contents.setZoomLevel(direction === "reset" ? 0 : contents.getZoomLevel() + (direction === "in" ? 0.5 : -0.5));
+  if (process.platform === "darwin") syncMacosWindowButtons(win);
+}
+
+export function attachPreviewWebviews(
+  win: BrowserWindow,
+  deps: {
+    readonly guestPreload: string;
+    readonly log: (line: string) => void;
+    readonly browserSessions: {
+      isPartition(partition: string): boolean;
+      getSessionByPartition(partition: string): unknown;
+    };
+    readonly installGuestContextMenu: Subsystems["installGuestContextMenu"];
+    readonly prepareWebview: (contents: Electron.WebContents) => void | Promise<void>;
+  },
+): void {
+  const { log, browserSessions, guestPreload, installGuestContextMenu, prepareWebview } = deps;
+  // v1 DesktopWindow.ts:465-490: only our browser partition may attach, and the guest always runs the app's own
+  // preload, whatever the element asked for.
+  win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
+    if (
+      typeof params.partition !== "string" ||
+      !browserSessions.isPartition(params.partition) ||
+      browserSessions.getSessionByPartition(params.partition) === undefined
+    ) {
+      log(`refused <webview> with partition ${String(params.partition)}`);
+      event.preventDefault();
+      return;
+    }
+    webPreferences.preload = guestPreload;
+    webPreferences.sandbox = true;
+    webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.disableHtmlFullscreenWindowResize = true;
+    // A drop must never navigate the tab around the automation port's navigate() (review on c29c7e5).
+    webPreferences.navigateOnDragDrop = false;
+  });
+  // v1 DesktopWindow.ts:585-588.
+  win.webContents.on("did-attach-webview", (_event, contents) => {
+    installGuestContextMenu(win, contents, log);
+    void prepareWebview(contents);
+  });
+}
+
+export function attachMainWindowNavigation(
+  win: BrowserWindow,
+  deps: {
+    readonly isAppUrl: (url: string | undefined) => boolean;
+    readonly openExternalIfSafe: (url: unknown) => Promise<boolean>;
+    readonly log: (line: string) => void;
+  },
+): void {
+  const { isAppUrl, openExternalIfSafe, log } = deps;
+  win.on("page-title-updated", (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    void openExternalIfSafe(url);
+    return { action: "deny" };
+  });
+  const guard = createMainWindowNavigationGuard({ isAppUrl, openExternal: openExternalIfSafe, log });
+  win.webContents.on("will-navigate", guard("navigate"));
+  win.webContents.on("will-redirect", guard("redirect"));
+}
+
+export function attachMacSwipe(win: BrowserWindow): void {
+  if (process.platform === "darwin") {
+    // Mouse drivers can deliver Back/Forward as macOS swipe gestures instead of buttons.
+    win.on("swipe", (_event, direction) => {
+      const history = win.webContents.navigationHistory;
+      if (direction === "left" && history.canGoBack()) history.goBack();
+      else if (direction === "right" && history.canGoForward()) history.goForward();
+    });
+  }
+}
+
+export function attachMainWindowBounds(
+  win: BrowserWindow,
+  deps: {
+    readonly windowStateFile: string;
+    readonly log: (line: string) => void;
+    readonly displayBounds: () => Electron.Rectangle[];
+  },
+): void {
+  const { windowStateFile, log, displayBounds } = deps;
+  // v1 persists main window bounds (debounced, flushed on close) and restores them on display changes.
+  let persistTimer: ReturnType<typeof setTimeout> | null = null;
+  const persistBounds = () => {
+    if (persistTimer !== null) clearTimeout(persistTimer);
+    persistTimer = null;
+    if (win.isDestroyed() || win.isFullScreen() || win.isMinimized()) return;
+    const maximized = win.isMaximized();
+    const bounds = maximized
+      ? normalBoundsOnWindowDisplay(win.getNormalBounds(), win.getBounds(), displayBounds())
+      : win.getBounds();
+    try {
+      DesktopAppSettings.writeMainWindowState(windowStateFile, {
+        mainWindowBounds: {
+          x: Math.round(bounds.x),
+          y: Math.round(bounds.y),
+          width: Math.max(MIN_MAIN_WINDOW_WIDTH, Math.round(bounds.width)),
+          height: Math.max(MIN_MAIN_WINDOW_HEIGHT, Math.round(bounds.height)),
+        },
+        mainWindowMaximized: maximized,
+      });
+    } catch (error) {
+      log(`failed to save window bounds: ${String(error)}`);
+    }
+  };
+  const scheduleBoundsPersist = () => {
+    if (persistTimer !== null) clearTimeout(persistTimer);
+    persistTimer = setTimeout(persistBounds, MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS);
+  };
+  win.on("resize", scheduleBoundsPersist);
+  win.on("move", scheduleBoundsPersist);
+  win.on("maximize", scheduleBoundsPersist);
+  win.on("unmaximize", scheduleBoundsPersist);
+  win.on("close", persistBounds);
+}
+

@@ -1,7 +1,7 @@
 // GOAT 2 seam (G23 Item B / Issue #1): vertical resize handle for the second sidebar (Threads, Bots, Settings).
 // Powered by verbatim-lifted v1 hooks/useResizeDrag.ts: mutates `--goat2-sidebar-width` at 60fps via rAF with zero
 // React re-render thrash during pointer drag, committing final clamped width to React state & localStorage on pointer-up.
-import { useCallback, type KeyboardEvent } from "react";
+import { type KeyboardEvent } from "react";
 import { useResizeDrag } from "../../../hooks/useResizeDrag.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
@@ -88,8 +88,7 @@ export function SidebarResizeHandle({
     };
   });
 
-  const handleKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key === "ArrowLeft") {
         event.preventDefault();
         onCommitWidth(Math.max(minWidth, Math.round(width) - KEYBOARD_STEP_PX));
@@ -100,9 +99,7 @@ export function SidebarResizeHandle({
         event.preventDefault();
         onReset();
       }
-    },
-    [maxWidth, minWidth, onCommitWidth, onReset, width],
-  );
+    };
 
   return (
     <HintTooltip label={t("sidebar.resize.title")} side="right" describe>

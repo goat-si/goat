@@ -69,6 +69,36 @@ describe("goatBotModelMenu", () => {
       "Goaty model: GPT-6-Luna (automatic)",
     );
   });
+
+  it("infers provider driver and formats raw slugs cleanly before the provider catalog arrives", () => {
+    const customClaude = ProviderInstanceId.make("work-claude");
+    const settings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [customClaude]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          config: {},
+        },
+      },
+      defaultModelSelection: { instanceId: customClaude, model: "openrouter/anthropic/claude-opus-5-5" },
+      goatBotModelSelection: { instanceId: customClaude, model: "openrouter/anthropic/claude-opus-5-5" },
+    };
+    const cold = deriveGoatBotModelSettings({ settings, providers: [] });
+    const menu = goatBotModelMenu(cold, "GOAT Bot", settings.providerInstances);
+    expect(menu.provider).toBe("claudeAgent");
+    expect(menu.label).toBe("Claude Opus 5.5");
+
+    const builtinSettings: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultModelSelection: { instanceId: codex, model: "gpt-5-codex" },
+      goatBotModelSelection: { instanceId: codex, model: "gpt-5-codex" },
+    };
+    const coldBuiltin = deriveGoatBotModelSettings({ settings: builtinSettings, providers: [] });
+    const builtinMenu = goatBotModelMenu(coldBuiltin, "GOAT Bot");
+    expect(builtinMenu.provider).toBe("codex");
+    expect(builtinMenu.label).toBe("GPT-5-Codex");
+  });
 });
 
 describe("goatBotModelMenuPatch", () => {

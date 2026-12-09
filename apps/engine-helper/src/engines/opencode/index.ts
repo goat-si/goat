@@ -149,13 +149,13 @@ export async function probeOpenCode1(
   }
 }
 
-const opencode1Engine: EngineModule = {
+const opencode1Engine = {
   async start(params, host) {
     try { return await OpenCodeSession.create(await sdk(), params, host); }
     catch (error) { if (error instanceof HelperError) throw error; throw new Error("OpenCode engine initialization failed"); }
   },
   probe: (params, host) => probeOpenCode1(params, host),
-};
+} satisfies EngineModule;
 
 // driver.ts:176-240: select from the external server or installed runtime; the server verifies its own version.
 async function generation(
@@ -197,11 +197,11 @@ export const opencodeEngine: EngineModule = {
         let clock = 0;
         return await probeOpenCode2(params, host, { select: async () => selected, startedAt: fake?.trim() ? 0 : startedAt, ...(fake?.trim() ? { now: () => clock, sleep: async (milliseconds: number) => { clock += milliseconds; } } : {}) });
       }
-      return await opencode1Engine.probe!(params, host);
+      return await opencode1Engine.probe(params, host);
     } catch (error) {
       if (extUrl) return externalProbeFailure(error, host.now());
       // Preserve v1's installed/missing classification if the CLI did not identify itself.
-      return opencode1Engine.probe!(params, host);
+      return opencode1Engine.probe(params, host);
     }
   },
   async generateText(params, host, signal) {

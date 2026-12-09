@@ -425,6 +425,8 @@ pub use remote_task_cancel::*;
 mod remote_diagnostics;
 use remote_diagnostics::handle_remote_diagnostics;
 pub use remote_diagnostics::host_diagnostics_remote;
+mod remote_phone;
+pub(crate) use remote_phone::PeerPhoneTransport;
 
 #[cfg(test)]
 mod remote_diagnostics_tests;

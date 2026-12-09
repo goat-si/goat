@@ -130,6 +130,7 @@ pub struct Guards {
     child_reports: HashMap<InputId, ChildReport>,
     promise_nudged_chains: HashMap<ThreadId, ChainState>,
     scheduled_runs: HashSet<RunId>,
+    fast_tier_runs: HashSet<RunId>,
 }
 
 #[derive(Debug)]
@@ -235,20 +236,31 @@ pub(crate) fn schedule_finished(host: &Host, run: &RunId) {
         .remove(run);
 }
 
+pub(crate) fn mark_fast_tier(host: &Host, run: &RunId) {
+    host.inner
+        .bot
+        .state()
+        .guards
+        .lock()
+        .expect("guards")
+        .fast_tier_runs
+        .insert(run.clone());
+}
+
 pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: &str) {
-    use super::async_promise::{OpenObligations, PromiseCheck, check_unbacked_async_promise};
+    use super::async_promise::{
+        OpenObligations, PromiseCheck, check_unbacked_async_promise,
+        check_unexecuted_immediate_intent, reply_may_be_unexecuted_immediate_intent,
+    };
     let fence = host.fence_lock(thread);
     let _held = fence.lock_owned().await;
-    let scheduled = usize::from(
-        host.inner
-            .bot
-            .state()
-            .guards
-            .lock()
-            .expect("guards")
-            .scheduled_runs
-            .remove(run),
-    );
+    let (scheduled, is_fast_tier) = {
+        let mut guards = host.inner.bot.state().guards.lock().expect("guards");
+        (
+            usize::from(guards.scheduled_runs.remove(run)),
+            guards.fast_tier_runs.remove(run),
+        )
+    };
     let Some(fold) = host.store().fold(thread) else {
         return;
     };
@@ -298,15 +310,35 @@ pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, a
             .filter(|r| super::asks::is_agent_ask(r))
             .count(),
     };
-    if !matches!(
-        check_unbacked_async_promise(answer, open),
-        PromiseCheck::UnbackedPromise { .. }
-    ) {
+    if open.any() {
+        return;
+    }
+    let async_check = check_unbacked_async_promise(answer, open);
+    let needs_immediate_check = matches!(async_check, PromiseCheck::Clean)
+        && reply_may_be_unexecuted_immediate_intent(answer, open, is_fast_tier);
+    if matches!(async_check, PromiseCheck::Clean) && !needs_immediate_check {
         return;
     }
     let Ok(lines) = host.store().read_after(thread, 0) else {
         return;
     };
+    let mut in_run = false;
+    let mut did_real_work = false;
+    if needs_immediate_check {
+        for line in &lines {
+            match &line.event {
+                LogEvent::RunStarted(started) if &started.run_id == run => in_run = true,
+                LogEvent::RunFinished(finished) if &finished.run_id == run => in_run = false,
+                LogEvent::ChildStarted(_) if in_run => did_real_work = true,
+                LogEvent::ItemCompleted(done)
+                    if &done.run_id == run && work_step(&done.item.body).is_some() =>
+                {
+                    did_real_work = true;
+                }
+                _ => {}
+            }
+        }
+    }
     let inputs = lines.iter().find_map(|line| match &line.event {
         LogEvent::RunStarted(started) if &started.run_id == run => Some(&started.input_ids),
         _ => None,
@@ -328,6 +360,22 @@ pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, a
             _ => None,
         })
         .collect();
+    let user_text = accepted
+        .iter()
+        .rev()
+        .find(|input| input.from.is_human())
+        .map_or("", |input| input.text.as_str());
+    let check = match async_check {
+        PromiseCheck::Clean => {
+            check_unexecuted_immediate_intent(user_text, answer, open, did_real_work, is_fast_tier)
+        }
+        other => other,
+    };
+    let is_immediate = match check {
+        PromiseCheck::Clean => return,
+        PromiseCheck::UnbackedPromise { .. } => false,
+        PromiseCheck::UnexecutedIntent { .. } => true,
+    };
     let guard_input = accepted.iter().any(|input| {
         input
             .client_request_id
@@ -372,15 +420,35 @@ pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, a
         }
         chain.violation()
     };
+    let (nudge_text, notice_text) = if is_immediate {
+        (
+            "Your last reply said you would perform an edit or lookup, but no tool ran. Execute the owed edit or lookup now, or clarify directly if this reply is already the complete answer or a question for the person.",
+            "Note: no tool ran for this request yet.",
+        )
+    } else {
+        (
+            "Your last reply promised background work or a later report, but nothing is running. Start the real work now (task.create, thread.wait, pull_request.watch, schedule.create, or a human ask), or reply honestly that nothing is running in the background.",
+            "Note: no background task or watcher is currently running for this request.",
+        )
+    };
     match action {
         PromiseAction::Nudge => {
             let input = crate::core::actor::NewInput {
-                caller_run: None, from: goat2_contracts::InputSource::System, created_by: None,
-                sender_thread_id: None, creation_source: None,
-                text: "Your last reply promised background work or a later report, but nothing is running. Start the real work now (task.create, thread.wait, pull_request.watch, schedule.create, or a human ask), or reply honestly that nothing is running in the background.".into(),
-                attachments: Vec::new(), context_records: Vec::new(), mode: Some(goat2_contracts::InputMode::Followup),
-                client_request_id: format!("guard:fake-async-promise:{run}"), kind: None, source: None,
-                request_hash: None, target_boundary: None, model_override: None,
+                caller_run: None,
+                from: goat2_contracts::InputSource::System,
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                text: nudge_text.into(),
+                attachments: Vec::new(),
+                context_records: Vec::new(),
+                mode: Some(goat2_contracts::InputMode::Followup),
+                client_request_id: format!("guard:fake-async-promise:{run}"),
+                kind: None,
+                source: None,
+                request_hash: None,
+                target_boundary: None,
+                model_override: None,
             };
             let (tx, _rx) = tokio::sync::oneshot::channel();
             if !host.send(thread, crate::core::actor::Msg::Input(input, tx)) {
@@ -392,8 +460,7 @@ pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, a
                 stall: None,
                 run_id: Some(run.clone()),
                 kind: NotifyKind::Notice,
-                text: "Note: no background task or watcher is currently running for this request."
-                    .into(),
+                text: notice_text.into(),
                 source: Some(NotificationSource::Fixed),
             });
             if let Err(err) = host.append(thread, vec![event]) {
@@ -792,6 +859,7 @@ pub fn work_step(body: &TurnItemBody) -> Option<Step> {
             if tool_name
                 .as_deref()
                 .is_some_and(|n| n.ends_with("send_to_user"))
+                || input.get("path").and_then(serde_json::Value::as_str) == Some("user.send")
             {
                 return None;
             }
@@ -1746,6 +1814,13 @@ mod tests {
             )),
             None
         );
+        assert_eq!(
+            work_step(&tool(
+                "mcp__goat__goat_call",
+                serde_json::json!({"path": "user.send"})
+            )),
+            None
+        );
         let line = progress_line(&Progress::Working(vec![Step::WebSearch, Step::Delegated]))
             .expect("a working line");
         assert_eq!(
@@ -1756,5 +1831,177 @@ mod tests {
             assert!(!line.contains(raw), "{raw:?} leaked into {line:?}");
         }
         assert!(!line.to_lowercase().contains("stuck"), "{line}");
+    }
+
+    #[tokio::test]
+    async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
+        let (_dir, host) = test_host();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let thread = host
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == goat2_contracts::BotRole::Main)
+            .unwrap()
+            .session_thread_id;
+
+        // 1. Fast-tier run: never nudges even if reply contains an immediate-intent phrase.
+        let fast_in = InputId::new("in-fast");
+        let fast_run = RunId::new("run-fast");
+        host.append(
+            &thread,
+            vec![
+                LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                    input_id: fast_in.clone(),
+                    from: goat2_contracts::InputSource::User,
+                    mode: goat2_contracts::InputMode::Followup,
+                    text: "파일 수정해줘".into(),
+                    attachments: vec![],
+                    context_records: vec![],
+                    client_request_id: "ui-fast".into(),
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run: true,
+                    model_override: None,
+                }),
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: fast_run.clone(),
+                    input_ids: vec![fast_in.clone()],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::InputDelivered(goat2_contracts::InputDelivered {
+                    input_id: fast_in,
+                    run_id: fast_run.clone(),
+                    delivered_as: goat2_contracts::DeliveredAs::Turn,
+                    outcome: goat2_contracts::DeliveryOutcome::Accepted,
+                }),
+                LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    run_id: fast_run.clone(),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                    model_unavailable: None,
+                }),
+            ],
+        )
+        .unwrap();
+        mark_fast_tier(&host, &fast_run);
+        check_promise(&host, &thread, &fast_run, "파일에 추가할게.").await;
+        let lines_after_fast = host.store().read_after(&thread, 0).unwrap();
+        assert!(!lines_after_fast.iter().any(|l| matches!(
+            &l.event,
+            LogEvent::InputAccepted(i) if i.client_request_id.starts_with("guard:fake-async-promise:")
+        )));
+
+        // 2. Standard work turn with ONLY a goat_call {path: "user.send"} ack -> nudges with
+        // immediate-intent wording (not background-work wording).
+        let work_in = InputId::new("in-work");
+        let work_run = RunId::new("run-work");
+        host.append(
+            &thread,
+            vec![
+                LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                    input_id: work_in.clone(),
+                    from: goat2_contracts::InputSource::User,
+                    mode: goat2_contracts::InputMode::Followup,
+                    text: "아니 출처 고트 대화를 써달라고".into(),
+                    attachments: vec![],
+                    context_records: vec![],
+                    client_request_id: "ui-work".into(),
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run: true,
+                    model_override: None,
+                }),
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: work_run.clone(),
+                    input_ids: vec![work_in.clone()],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::InputDelivered(goat2_contracts::InputDelivered {
+                    input_id: work_in,
+                    run_id: work_run.clone(),
+                    delivered_as: goat2_contracts::DeliveredAs::Turn,
+                    outcome: goat2_contracts::DeliveryOutcome::Accepted,
+                }),
+                LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
+                    run_id: work_run.clone(),
+                    blob: None,
+                    engine_locator: None,
+                    item: goat2_contracts::TurnItem {
+                        id: goat2_contracts::ItemId::new("it-ack"),
+                        thread_id: thread.clone(),
+                        run_id: Some(work_run.clone()),
+                        provider_thread_id: None,
+                        provider_turn_id: None,
+                        native_item_ref: None,
+                        parent_item_id: None,
+                        ordinal: 1,
+                        status: goat2_contracts::TurnItemStatus::Completed,
+                        title: None,
+                        started_at: None,
+                        updated_at: "2026-12-09T00:00:00Z".into(),
+                        completed_at: None,
+                        body: TurnItemBody::DynamicTool {
+                            tool_name: Some("goat_call".into()),
+                            input: serde_json::json!({"path": "user.send"}),
+                            output: None,
+                            output_omitted: None,
+                            tool_summary: None,
+                            output_meta: None,
+                        },
+                    },
+                })),
+                LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    run_id: work_run.clone(),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                    model_unavailable: None,
+                }),
+            ],
+        )
+        .unwrap();
+        check_promise(
+            &host,
+            &thread,
+            &work_run,
+            "각 대화 사례에 원본 GOAT 스레드 링크를 직접 표기할게.",
+        )
+        .await;
+        let nudge_text = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let lines = host.store().read_after(&thread, 0).unwrap();
+                if let Some(found) = lines.iter().find_map(|line| match &line.event {
+                    LogEvent::InputAccepted(input)
+                        if input.client_request_id
+                            == format!("guard:fake-async-promise:{work_run}") =>
+                    {
+                        Some(input.text.clone())
+                    }
+                    _ => None,
+                }) {
+                    break found;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("immediate-intent nudge enqueued");
+        assert!(nudge_text.contains("owed edit or lookup now"));
+        assert!(!nudge_text.contains("pull_request.watch"));
+        host.shutdown().await;
     }
 }

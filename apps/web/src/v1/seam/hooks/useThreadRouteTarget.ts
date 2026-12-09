@@ -3,7 +3,6 @@
 // (such as "Toggle right panel") and thread toasts auto-dismiss when viewing that thread.
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { useMemo } from "react";
 
 import type { DraftId } from "../composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
@@ -15,14 +14,10 @@ export type ThreadRouteTarget =
 
 export function useThreadRouteTarget(): ThreadRouteTarget | null {
   const activeThreadId = usePalettePort()?.activeThreadId ?? null;
-  return useMemo<ThreadRouteTarget | null>(
-    () =>
-      activeThreadId
+  return activeThreadId
         ? {
             kind: "server",
             threadRef: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(activeThreadId)),
           }
-        : null,
-    [activeThreadId],
-  );
+        : null;
 }

@@ -485,6 +485,38 @@ fn resolve_describe_path(obj: &serde_json::Map<String, Value>) -> Result<Option<
     Ok(Some(first))
 }
 
+/// A `screen.run` topic answer over the caller's tool-result cap (the 22 KB v1 `"all"` topic
+/// on Antigravity's 8 KiB) is refused with the topics that fit, in place of a truncated preview
+/// whose "smaller limit" hint cannot help a single document.
+pub(super) fn refuse_screen_topic_over_cap(
+    args: &Value,
+    result: SurfaceResult,
+    max_bytes: usize,
+) -> SurfaceResult {
+    let Some(topic) = args.get("topic").and_then(Value::as_str).map(str::trim) else {
+        return result;
+    };
+    if !matches!(result, SurfaceResult::Ok { .. }) {
+        return result;
+    }
+    let bytes = serde_json::to_string(&result).map_or(0, |s| s.len());
+    if bytes <= max_bytes {
+        return result;
+    }
+    let fitting: Vec<&str> = goat2_host_mcp_catalog::SCREEN_TARGET_API_TOPICS
+        .iter()
+        .copied()
+        .filter(|t| *t != "all" && *t != topic)
+        .collect();
+    invalid(
+        entry("surface.describe").expect("registry has surface.describe"),
+        format!(
+            "topic \"{topic}\" is {bytes} B, over this engine's {max_bytes} B tool-result cap; read topics {} one at a time.",
+            fitting.join(", ")
+        ),
+    )
+}
+
 pub(super) fn describe_with_proposals(
     args: &Value,
     caller: &api::Caller,
@@ -614,7 +646,7 @@ pub(super) fn describe_with_proposals(
                     if e["path"] != "screen.run" {
                         return invalid(
                             describe_entry,
-                            "topic is supported only for screen.run (core, tab, app, errors, all)"
+                            "topic is supported only for screen.run (core, tab, app, phone, errors, all)"
                                 .into(),
                         );
                     }
@@ -622,7 +654,7 @@ pub(super) fn describe_with_proposals(
                         return invalid(
                             describe_entry,
                             format!(
-                                "Unknown topic \"{t}\" for screen.run; use core, tab, app, errors, or all"
+                                "Unknown topic \"{t}\" for screen.run; use core, tab, app, phone, errors, or all"
                             ),
                         );
                     }
@@ -867,7 +899,7 @@ pub(super) fn describe_with_proposals(
                 if e["path"] != "screen.run" {
                     return invalid(
                         describe_entry,
-                        "topic is supported only for screen.run (core, tab, app, errors, all)"
+                        "topic is supported only for screen.run (core, tab, app, phone, errors, all)"
                             .into(),
                     );
                 }
@@ -875,7 +907,7 @@ pub(super) fn describe_with_proposals(
                     return invalid(
                         describe_entry,
                         format!(
-                            "Unknown topic \"{t}\" for screen.run; use core, tab, app, errors, or all"
+                            "Unknown topic \"{t}\" for screen.run; use core, tab, app, phone, errors, or all"
                         ),
                     );
                 }
@@ -888,7 +920,8 @@ pub(super) fn describe_with_proposals(
         if topic.is_some() {
             return invalid(
                 describe_entry,
-                "topic is supported only for screen.run (core, tab, app, errors, all)".into(),
+                "topic is supported only for screen.run (core, tab, app, phone, errors, all)"
+                    .into(),
             );
         }
         let selected: Vec<_> = entries

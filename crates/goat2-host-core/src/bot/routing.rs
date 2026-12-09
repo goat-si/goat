@@ -921,4 +921,55 @@ mod tests {
 
         host.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn usage_limit_never_rings_doorbell_and_badge_hint_counts_open_asks() {
+        use crate::push::doorbell::OutputGate;
+        let (host, _dir) = test_host().await;
+        let thread = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                title: "User thread".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                engine: test_engine(),
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        assert!(
+            host.set_doorbell(crate::push::doorbell::Doorbell::recording(recorded.clone()))
+                .is_ok()
+        );
+        let limit = open_request("req-limit", RequestKind::UsageLimit, "Rate limit");
+        host.append(&thread.id, vec![LogEvent::RequestOpened(limit)])
+            .unwrap();
+        assert!(
+            recorded.lock().unwrap().is_empty(),
+            "UsageLimit must never ring PushKind::NeedsYou"
+        );
+        let approval = open_request("req-approve", RequestKind::Approval, "Run tests?");
+        host.append(&thread.id, vec![LogEvent::RequestOpened(approval)])
+            .unwrap();
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            vec![crate::push::sign::PushKind::NeedsYou]
+        );
+        let gate = host.doorbell_gate();
+        assert_eq!(
+            gate.badge_hint(crate::push::sign::PushKind::NeedsYou),
+            Some(1)
+        );
+        assert_eq!(
+            gate.badge_hint(crate::push::sign::PushKind::BotReply),
+            Some(1)
+        );
+        host.shutdown().await;
+    }
 }

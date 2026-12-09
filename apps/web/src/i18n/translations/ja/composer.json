@@ -66,6 +66,8 @@
   "composer.noWorkspace": "ワークスペースなし",
   "composer.pastedTextOne": "貼り付けたテキスト（{size} · {count}行）",
   "composer.pastedTextOther": "貼り付けたテキスト（{size} · {count}行）",
+  "composer.phone": "Phone",
+  "composer.phoneDescription": "このターンで接続済みの端末やシミュレーターを見て操作します",
   "composer.pr.ariaLabel": "プルリクエストをメンション",
   "composer.pr.empty": "プルリクエストが見つかりません。",
   "composer.pr.emptyQuery": "「#{query}」に一致するプルリクエストはありません。",

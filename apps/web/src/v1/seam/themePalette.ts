@@ -45,7 +45,8 @@ export function getThemeColorsForMode(
   theme: ThemeDefinition,
   mode: ThemeAppearance,
 ): ThemeColors | null {
-  if (theme.variants?.[mode]) return theme.variants[mode]!;
+  const variant = theme.variants?.[mode];
+  if (variant) return variant;
   return theme.appearance === mode ? theme.colors : null;
 }
 

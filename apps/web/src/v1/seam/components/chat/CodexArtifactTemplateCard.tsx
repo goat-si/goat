@@ -3,7 +3,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // Renders Codex artifact template cards in assistant markdown with kind-specific iconography, template metadata,
 // prompt preview, safe copy-prompt action, and optional onUse callback.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   codexArtifactTemplatePresentationLabel,
   codexArtifactTemplateUsePrompt,
@@ -57,7 +57,7 @@ export function CodexArtifactTemplateCard(props: {
     [],
   );
 
-  const handleCopyPrompt = useCallback(() => {
+  const handleCopyPrompt = () => {
     const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
     if (!clipboard?.writeText) return;
     void clipboard.writeText(usePrompt).then(
@@ -70,7 +70,7 @@ export function CodexArtifactTemplateCard(props: {
         // Ignore clipboard errors when denied or unavailable.
       },
     );
-  }, [usePrompt]);
+  };
 
   return (
     <div

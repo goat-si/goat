@@ -2,7 +2,7 @@
 // and keyboard routing for GOAT 2's TipTap composer (W5-S2).
 // Wraps lifted read-only packages/v1/shared/src/composerTrigger.ts and adapts GOAT v1
 // apps/web/src/components/chat/useComposerTriggerState.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
-import { useCallback, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { EditorState } from "@tiptap/pm/state";
 import { isCursorInMarkdownCodeContext } from "./composerMarkdownCodeContext.ts";
 import {
@@ -329,7 +329,7 @@ export function useComposerTriggerState<T extends ComposerTrigger = EditorTrigge
   }
   const [trigger, setTrigger] = useState<T | null>(initialTrigger);
 
-  const sync = useCallback((next: T | null) => {
+  const sync = (next: T | null) => {
     setTrigger((prev) => {
       if (prev === next) return prev;
       if (
@@ -346,38 +346,26 @@ export function useComposerTriggerState<T extends ComposerTrigger = EditorTrigge
       }
       return next;
     });
-  }, []);
+  };
 
-  const getActiveTrigger = useCallback(() => machineRef.current!.getActive(), []);
+  const getActiveTrigger = () => machineRef.current!.getActive();
 
-  const onEdit = useCallback(
-    (candidate: T | null) => {
-      sync(machineRef.current!.onEdit(candidate));
-    },
-    [sync],
-  );
+  const onEdit = (candidate: T | null) => {
+    sync(machineRef.current!.onEdit(candidate));
+  };
 
-  const onCaretMove = useCallback(
-    (candidate: T | null) => {
-      sync(machineRef.current!.onCaretMove(candidate));
-    },
-    [sync],
-  );
+  const onCaretMove = (candidate: T | null) => {
+    sync(machineRef.current!.onCaretMove(candidate));
+  };
 
-  const dismissTrigger = useCallback(
-    (candidate?: T | null) => {
-      machineRef.current!.dismiss(candidate);
-      sync(null);
-    },
-    [sync],
-  );
+  const dismissTrigger = (candidate?: T | null) => {
+    machineRef.current!.dismiss(candidate);
+    sync(null);
+  };
 
-  const resetTrigger = useCallback(
-    (candidate?: T | null) => {
-      sync(machineRef.current!.reset(candidate ?? null));
-    },
-    [sync],
-  );
+  const resetTrigger = (candidate?: T | null) => {
+    sync(machineRef.current!.reset(candidate ?? null));
+  };
 
   return {
     trigger,

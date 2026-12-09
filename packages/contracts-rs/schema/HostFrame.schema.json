@@ -2907,6 +2907,14 @@
           "$ref": "#/$defs/LiveViewInputAck",
           "description": "Result of `live_view_input` (carries `editable` for `probe` events)."
         },
+        "machineInvite": {
+          "$ref": "#/$defs/MachineInvite",
+          "description": "Result of `machine_invite_create`."
+        },
+        "machineJoin": {
+          "$ref": "#/$defs/MachineJoinResult",
+          "description": "Result of `machine_join_invite`."
+        },
         "machineNewThreadOptions": {
           "$ref": "#/$defs/MachineNewThreadOptions"
         },
@@ -10957,6 +10965,74 @@
       ],
       "type": "object"
     },
+    "MachineInvite": {
+      "additionalProperties": false,
+      "description": "A single-use Pen 2 machine invite minted by this host for another computer to join this fleet.",
+      "properties": {
+        "command": {
+          "description": "Shell one-liner for macOS / Linux to install (if needed) and join with this token.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "description": "When the invite expires (RFC 3339).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "relay": {
+          "description": "Relay URL embedded in the invite token.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        },
+        "token": {
+          "description": "Single-use Pen 2 join token (`goat2pen1_...` or `goat2devpen1_...`).",
+          "maxLength": 512,
+          "minLength": 8,
+          "pattern": "^[\\x21-\\x7e]{8,512}$",
+          "type": "string"
+        },
+        "windowsCommand": {
+          "description": "PowerShell one-liner for Windows to install (if needed) and join with this token.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "token",
+        "relay",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "MachineJoinResult": {
+      "additionalProperties": false,
+      "description": "Result of `machine_join_invite` after this standalone machine joins another machine's fleet.",
+      "properties": {
+        "machines": {
+          "description": "Total machines in the fleet after joining (this machine included), when known.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "MachineLinkPhase": {
       "anyOf": [
         {
@@ -16090,6 +16166,21 @@
       ],
       "type": "object"
     },
+    "ProviderUsageRoute": {
+      "description": "[ProviderWireUsage::route].",
+      "oneOf": [
+        {
+          "const": "native",
+          "description": "The provider's own login on this machine.",
+          "type": "string"
+        },
+        {
+          "const": "custom",
+          "description": "A custom endpoint (`auth.endpoint`): the limits are its upstream account's.",
+          "type": "string"
+        }
+      ]
+    },
     "ProviderUsageStatus": {
       "anyOf": [
         {
@@ -16271,6 +16362,17 @@
         },
         "providerInstanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderUsageRoute"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the instance reached its provider when these limits were read (Track C-2): its own\nlogin, or a custom endpoint whose limits belong to an upstream account the host cannot name\n(Codex through OpenCodex). With the window resets, a UI may say two custom-route readings\nwithout an account key are likely one account; it never merges them on this alone. Names no\nendpoint, plan or account. Absent from older hosts; a value this build cannot read reads as\nabsent."
         },
         "status": {
           "$ref": "#/$defs/ProviderUsageStatus",
@@ -24480,6 +24582,25 @@
           "pattern": "^[0-9A-Fa-f:.]+$",
           "type": "string"
         },
+        "dnsName": {
+          "description": "Its Tailscale MagicDNS name (lowercased, without trailing dot), when Tailscale reports one.",
+          "maxLength": 253,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x20\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fleetNodeId": {
+          "description": "Authoritative device id of the already-connected fleet member this peer corresponds to, when\nmatched 1:1 on the host (absent for unlinked peers or older hosts).",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "goat": {
           "description": "GOAT 2 answers there: its Pen node's direct listener on this channel's port says it is one.",
           "type": "boolean"
@@ -30212,6 +30333,10 @@
         },
         "machineIdentity": {
           "description": "True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).\nOmitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "machineInvite": {
+          "description": "True when this host answers `machine_invite_create` and `machine_join_invite` (Pen 2 desktop-to-desktop\ninvite token pairing). Omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
         "phones": {

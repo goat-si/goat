@@ -66,6 +66,8 @@
   "composer.noWorkspace": "작업 공간 없음",
   "composer.pastedTextOne": "붙여넣은 텍스트 ({size} · {count}줄)",
   "composer.pastedTextOther": "붙여넣은 텍스트 ({size} · {count}줄)",
+  "composer.phone": "Phone",
+  "composer.phoneDescription": "이번 턴에서 연결된 기기나 시뮬레이터를 보고 조작합니다",
   "composer.pr.ariaLabel": "풀 리퀘스트 멘션",
   "composer.pr.empty": "풀 리퀘스트를 찾지 못했어요.",
   "composer.pr.emptyQuery": "\"#{query}\"와 일치하는 풀 리퀘스트가 없어요.",

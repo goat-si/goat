@@ -234,11 +234,13 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 // Modifiers: cmd/option on macOS; ctrl/alt on Windows and Linux. Set macOS pop-up buttons via setValue rather than clicking them open in background. Windows pixel clicks require proven window geometry (stale_basis/stale_reference after move/resize/DPI change -> re-screenshot); Linux Wayland may return background_unavailable (adapt with app.bringToFront() when permitted).
 // screen.menuBarExtras({ pid?, owner_pid? }) lists menu bar extras (macOS, read-only; clicking menu bar extras is refused).
 // App.selectText (macOS): selects text by number/id/role+name (never point) without modifying value; occurrence/prefix/suffix disambiguate; selection: "text" | "cursor_before" | "cursor_after".
-// App verify: true reads window list before/after (plus acted element when uniquely named), relisting up to 3x (100 ms apart); a suspected_noop right after a whole observe gets one extra window read."#;
+// App verify: true reads window list before/after (plus acted element when uniquely named), relisting up to 3x (100 ms apart); a suspected_noop right after a whole observe gets one extra window read.
+// Another machine: screen.app({ host, bundleId?, name?, windowId? }) binds an app on that trusted machine over Pen 2 (host = its name or device id); later calls on the bound app go there. Its person decides: remoteLiveAccess.desktop off -> live_access_off, view -> reads only (live_access_view_only on input), control -> all; computer use off there -> computer_use_disabled; workers -> remote_app_not_allowed. Secrets never cross machines (remote_secret_refused)."#;
 
 /// Detailed mobile / `Phone` topic notes for `goat_describe { path: "screen.run", topic: "phone" }`.
 pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (contract screen-target/36): physical iPhone (USB/Wi-Fi), iOS Simulator, and Android / foldable via screen.phone().
-// Bind: const phone = await screen.phone() (auto) or await screen.phone(deviceId) / await screen.phone({ deviceId?, device_id?, target? }).
+// Bind: const phone = await screen.phone() (auto) or await screen.phone(deviceId) / await screen.phone({ deviceId?, device_id?, target?, host? }).
+// Another machine (Pen 2): await screen.phone({ host: "<machine name or id>", deviceId? }) binds a simulator or emulator there; every call of that phone runs there (result.host). That machine decides by its Remote access for Devices (off: live_access_off; view: describe/observe/waits only, input live_access_view_only; control: all), its agent device access, pauses and stops. No deviceId: a booted simulator or emulator. Physical phones there: remote_physical_phone_refused unless its owner allowed them. fillSecret/waitAuth never cross machines (secret_fill_remote_refused / remote_phone_unsupported); emergencyStop({ all: true }) on a remote phone is refused (stop it with emergencyStop()). Older machine: remote_outdated. A lost answer after input is unknown_outcome (taint_abort).
 // Read-only by default until device support & operator control are enabled. Call await phone.claimControl() with ZERO arguments (no guest preempt/owner) before any mutating call; release with await phone.releaseControl() or halt with await phone.emergencyStop().
 // CRITICAL ARG-ORDER TRAP: phone.type(target, text) is TARGET FIRST, TEXT SECOND — OPPOSITE of tab.type(text, target) and app.type(text, target)! target must be an @eN ref, { ref, snapshotId? }, or obs.ref(n) handle (never { x, y }).
 // Methods:
@@ -454,6 +456,28 @@ pub fn unknown_name_search(name: &str, detail: &str, args: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Most bytes of one tool as an engine lists it (name, description, input schema; what the
+    /// Full tool listing sends per tool). Codex cuts the middle out of a resident entry over
+    /// 4,000 B, and Antigravity's 8 KiB tool-result cap (goat_describe detail:"full") is held by
+    /// goat2-host-mcp's describe tests, so every listed tool stays under the tighter one.
+    const LISTED_TOOL_MAX_BYTES: usize = 4_000;
+
+    #[test]
+    fn every_listed_tool_fits_the_4_000_byte_ceiling() {
+        let over: Vec<(String, usize)> = registry()
+            .iter()
+            .map(|e| {
+                let tool = json!({"name": e["name"], "description": e["description"], "inputSchema": e["inputSchema"]});
+                (e["path"].as_str().unwrap_or_default().to_owned(), tool.to_string().len())
+            })
+            .filter(|(_, bytes)| *bytes > LISTED_TOOL_MAX_BYTES)
+            .collect();
+        assert!(
+            over.is_empty(),
+            "listed tools over {LISTED_TOOL_MAX_BYTES} B: {over:?}"
+        );
+    }
 
     /// R1-L2: project.read/create/update output schemas stay typed contracts after the Antigravity
     /// 8 KiB compaction: every `Project` field, its required set, and a type on every field.

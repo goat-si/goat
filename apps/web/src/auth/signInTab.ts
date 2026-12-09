@@ -37,8 +37,24 @@ export function hasDesktopOpener(): boolean {
 }
 
 /**
- * How starting sign-in ended: the page opened (or no page to open), the browser blocked the tab (the waiting state's
- * link opens it), no host to ask, or the start failed (the account store holds the error).
+ * Opens url in the OS browser through the desktop bridge and says whether the OS took it. A refusal is reported, never
+ * retried through window.open: in the desktop app that lands on the same OS opener, and when the first launch did open a
+ * tab, a second /v1/oauth/<provider>/start replaces the sign-in cookie the first tab needs.
+ */
+export async function openInDesktopBrowser(url: string): Promise<boolean> {
+  const bridge = (window as { goat2Desktop?: { openExternal?: (url: string) => Promise<boolean> } }).goat2Desktop;
+  if (typeof bridge?.openExternal !== "function") return false;
+  try {
+    return (await bridge.openExternal(url)) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * How starting sign-in ended: the page opened (or no page to open), the browser blocked the tab or the desktop app could
+ * not open the OS browser (the waiting state says so and offers the link), no host to ask, or the start failed (the
+ * account store holds the error).
  */
 export type SignInStart = "opened" | "blocked" | "unavailable" | "failed";
 
@@ -46,14 +62,18 @@ export type SignInStart = "opened" | "blocked" | "unavailable" | "failed";
 export function startSignInFromTap(provider: CloudAuthProvider, onOpenExternalUrl?: (url: string) => void): Promise<SignInStart> {
   // The desktop app (and an embedder's hook) opens the system browser over IPC at any time; only a plain browser needs
   // the tab now.
-  const usesOpener = onOpenExternalUrl !== undefined || hasDesktopOpener();
+  const usesDesktop = onOpenExternalUrl === undefined && hasDesktopOpener();
+  const usesOpener = onOpenExternalUrl !== undefined || usesDesktop;
   const tab = usesOpener ? null : reserveSignInTab();
   return beginCloudSignIn(provider).then(
-    (flow): SignInStart => {
+    (flow): SignInStart | Promise<SignInStart> => {
       const url = flow?.verificationUrl ? sanitizeExternalUrl(flow.verificationUrl) : null;
       if (url === null) {
         closeReservedTab(tab);
         return "opened";
+      }
+      if (usesDesktop) {
+        return openInDesktopBrowser(url).then((opened): SignInStart => (opened ? "opened" : "blocked"));
       }
       if (usesOpener) {
         openSafeExternalUrl(url, onOpenExternalUrl);

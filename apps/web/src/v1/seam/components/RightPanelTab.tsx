@@ -27,10 +27,12 @@ import { restrictToFirstScrollableAncestor, restrictToHorizontalAxis } from "@dn
 import { horizontalListSortingStrategy, SortableContext, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
-  SmartphoneIcon as Smartphone,
+  BrowserUseIcon as Globe2,
+  PhoneUseIcon as Smartphone,
+} from "../../../components/icons/SurfaceUseIcons.tsx";
+import {
   FileDiffIcon as FileDiff,
   FilesIcon as Files,
-  GlobeIcon as Globe2,
   MessagesSquareIcon,
   TerminalIcon as TerminalSquare,
   XIcon,

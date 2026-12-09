@@ -1682,9 +1682,9 @@ async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
         .unwrap();
     assert_eq!(browser_restored["enabled"], true);
 
-    // 4. Every registered built-in skill toggles the same way, including the ones that are not
-    // BuiltInSkillName variants (code-mode, phone-use, artifacts), with and without an explicit
-    // scope, and skill.list lists them.
+    // 4. Every registered built-in skill toggles the same way, including the GOAT 2 additions
+    // (code-mode, phone-use, artifacts), with and without an explicit scope, and skill.list lists
+    // them.
     for (i, name) in ["code-mode", "phone-use", "artifacts"]
         .into_iter()
         .enumerate()

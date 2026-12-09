@@ -78,6 +78,20 @@ export {
   type LocalLauncherIds,
   type PersistThrottle,
 } from "./cardSync.ts";
+export {
+  buildOfflineProblemReport,
+  fetchBundledHelpDocs,
+  fetchProblemReport,
+  type BundledHelpDoc,
+  type ProblemReportBundle,
+  type ProblemReportCategory,
+  type ProblemReportRequest,
+  type RedactedTranscript,
+  type RedactedTranscriptTurn,
+  type RedactionSummary,
+  type ThreadOutline,
+  type ToolOutcomeSummary,
+} from "./problemReport.ts";
 export { cardSnoozed, type SnoozeFields } from "./cardSnooze.ts";
 export { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
 export * from "./hostClientCore.ts";
@@ -981,3 +995,14 @@ export {
   type VideoDeliveryStatus,
   type VideoInputCapabilitiesLike,
 } from "./videoInput.ts";
+export {
+  freshPrWatchEvents,
+  parsePrWatchWake,
+  summarizePrWatchWake,
+  type PrWatchDetail,
+  type PrWatchEvent,
+  type PrWatchItem,
+  type PrWatchStatus,
+  type PrWatchSummary,
+  type PrWatchWake,
+} from "./prWatchWake.ts";

@@ -1428,6 +1428,10 @@ export function projectGoat2Thread(
         const matchedInput = inputs.get(entry.item.messageId) ?? inputs.get(entry.item.id);
         if (matchedInput?.isChildWake === true) continue;
         source = withEchoReadTime(entry.item, entry.runId, matchedInput);
+        // The echo of GOAT's own input (a pull request watch update) stays GOAT's, as the input row it replaces.
+        if (matchedInput?.createdBy === "system" && isKnownTurnItem(source) && source.type === "user_message") {
+          source = { ...source, createdBy: "system" };
+        }
       }
       const targetId = allocId(source.id, entry.runId);
       const matched = requestForItem(source, entry.runId);

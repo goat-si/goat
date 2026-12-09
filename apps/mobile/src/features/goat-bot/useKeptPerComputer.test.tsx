@@ -520,3 +520,71 @@ it("a bot list refused while the computer is starting over still restarts asks t
   await env.asks.answer(env.registry, fresh);
   expect(needsYou.shown).toBe(fresh.value);
 });
+
+it("keeps stored bots across offline -> connected while live query is in flight, and drops to null on a settled failure", async () => {
+  using follow = following();
+  const { registry } = follow;
+  const cached = { bots: [bot("scout")] };
+  let shown: unknown = null;
+  function Probe(props: {
+    readonly offline: boolean;
+    readonly data: typeof cached | null;
+    readonly isPending: boolean;
+    readonly isSuccess: boolean;
+    readonly error?: string | null;
+  }) {
+    shown = useKeptPerComputer(
+      "bots",
+      EnvironmentId.make("env"),
+      {
+        data: props.data,
+        successResult: null,
+        cause: props.error ? new Error(props.error) : null,
+        error: props.error ?? null,
+        isPending: props.isPending,
+        isSuccess: props.isSuccess,
+        refresh: () => {},
+      },
+      props.offline,
+    );
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  // Connected initial load stores cached answer.
+  await act(async () =>
+    root.render(
+      <RegistryContext value={registry}>
+        <Probe offline={false} data={cached} isPending={false} isSuccess={true} />
+      </RegistryContext>,
+    ),
+  );
+  expect(shown).toBe(cached);
+  // Goes offline: stored stays visible.
+  await act(async () =>
+    root.render(
+      <RegistryContext value={registry}>
+        <Probe offline={true} data={null} isPending={false} isSuccess={false} />
+      </RegistryContext>,
+    ),
+  );
+  expect(shown).toBe(cached);
+  // Reconnects while listBots is still in flight (offline=false, data=null, isPending=true): stored MUST hold.
+  await act(async () =>
+    root.render(
+      <RegistryContext value={registry}>
+        <Probe offline={false} data={null} isPending={true} isSuccess={false} />
+      </RegistryContext>,
+    ),
+  );
+  expect(shown).toBe(cached);
+  // Settled failure (offline=false, data=null, isPending=false): MUST return null (never stick stale).
+  await act(async () =>
+    root.render(
+      <RegistryContext value={registry}>
+        <Probe offline={false} data={null} isPending={false} isSuccess={false} error="boom" />
+      </RegistryContext>,
+    ),
+  );
+  expect(shown).toBeNull();
+  await act(async () => root.unmount());
+});

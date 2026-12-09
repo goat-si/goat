@@ -106,6 +106,11 @@ export const MESSAGE_INVOCABLE_BUILTIN_SKILLS: ReadonlySet<BuiltInSkillName> = n
   "goat-docs",
 ]);
 
+/** Narrows a built-in skill to one a composer message may invoke as `$<name>`. */
+function isMessageInvocableBuiltInSkill(name: BuiltInSkillName): name is "goat-discipline" | "goat-docs" {
+  return MESSAGE_INVOCABLE_BUILTIN_SKILLS.has(name);
+}
+
 function globalEntryToProviderSkill(skill: GlobalSkillEntry): ServerProviderSkill {
   return {
     name: skill.name,
@@ -435,7 +440,7 @@ export function buildSkillTriggerItems(
 
   if (allowsBuiltInAndGoat) {
     for (const builtIn of BUILTIN_SKILL_ITEMS) {
-      if (!MESSAGE_INVOCABLE_BUILTIN_SKILLS.has(builtIn.name)) continue;
+      if (!isMessageInvocableBuiltInSkill(builtIn.name)) continue;
       if (disabledBuiltIn.has(builtIn.name)) continue;
       if (
         deliveredBuiltInSkills !== undefined &&

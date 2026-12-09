@@ -793,3 +793,40 @@ it("preserves model videoInput capabilities through v1 ServerProvider decoding",
   );
   expect(decoded.models[0]?.capabilities?.videoInput).toEqual(videoInput);
 });
+
+it("emits an empty providerStatuses sentinel if subscribe_providers ends without emitting any frame", async () => {
+  const { subscribeGoat2ProviderUpdates } = await import("./providersConfig.ts");
+  const emptyWire = {
+    subscribe: () => Stream.empty,
+  } as unknown as Parameters<typeof subscribeGoat2ProviderUpdates>[0];
+  const collected = await Effect.runPromise(
+    Stream.runCollect(subscribeGoat2ProviderUpdates(emptyWire)),
+  );
+  expect(Array.from(collected)).toEqual([
+    {
+      providerHandoff: false,
+      event: {
+        version: 1,
+        type: "providerStatuses",
+        payload: { providers: [] },
+      },
+    },
+  ]);
+
+  const errorWire = {
+    subscribe: () => Stream.fail(new Error("transport closed before providers")),
+  } as unknown as Parameters<typeof subscribeGoat2ProviderUpdates>[0];
+  const fromError = await Effect.runPromise(
+    Stream.runCollect(subscribeGoat2ProviderUpdates(errorWire)),
+  );
+  expect(Array.from(fromError)).toEqual([
+    {
+      providerHandoff: false,
+      event: {
+        version: 1,
+        type: "providerStatuses",
+        payload: { providers: [] },
+      },
+    },
+  ]);
+});
