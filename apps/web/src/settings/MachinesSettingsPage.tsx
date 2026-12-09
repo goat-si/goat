@@ -382,7 +382,7 @@ function Detail({
       )}
 
       {current ? <OnThisMachineSection /> : null}
-      <MachineSchedulingSection machine={machine} control={scheduling} />
+      <MachineSchedulingSection key={machine.status.machine.nodeId} machine={machine} control={scheduling} />
       {/* A host without a phone list shows no Devices section here; System › Devices says why. */}
       {current ? <DevicesSection unavailable={null} /> : null}
 

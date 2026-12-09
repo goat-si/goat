@@ -99,3 +99,14 @@ per state, reverse states, host error shown). Playwright Light/Dark screenshots 
 
 NOT RUN: full `cargo test --workspace`; cross-platform full CI (batch-only by policy); a real two-host Pen 2 run of the
 fleet usage feed with `route` from an updated peer.
+
+## C-gate (codex xai/grok-4.7 xhigh): PASS, no P0/P1
+
+P2s fixed before the PR opened: the scheduling section is keyed by node and refuses a second change while one is in
+flight (a pending change never spills onto another machine, a double click posts once); it offers no action until the
+host's first `GET /api/fleet/drain-state` answer (`FleetControlSyncResult.drainStatesKnown`). Tests added for a failed
+read, a double click, and a drain with nothing running landing on Drained.
+
+Known limit (P2, fix forward): Refresh on the Usage page asks remote machines to re-read their providers, and the new
+readings arrive with their next status read (every 15 s while the machine has interest), so remote numbers can lag one
+status interval after Refresh. Before this change the per-machine stream showed them at once.

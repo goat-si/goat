@@ -466,7 +466,9 @@ const FALLBACK_NOTICE = {
 /** Settings › Machines: whether new runs start on this machine (Track C-2), with the host's cordon and drain
  * (machine.cordon / uncordon / drain / complete_drain, POST /api/fleet/*) as Fleet offers them. The state is the host's
  * (GET /api/fleet/drain-state, read again after every change, so a drain with nothing running shows Drained); each
- * action waits for the host and shows its reason when refused. Absent on a host without that control surface. */
+ * action waits for the host and shows its reason when refused. No action is offered until the host's first answer, and
+ * one change at a time (the caller keys the section by node, so a pending change never spills onto another machine).
+ * Absent on a host without that control surface. */
 export function MachineSchedulingSection({
   machine,
   control,
@@ -477,11 +479,14 @@ export function MachineSchedulingSection({
   const webT = useWebT();
   const [pending, setPending] = useState<SchedulingAction | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Set synchronously: a second click before the disabled render must not send a second change.
+  const inFlight = useRef(false);
   const { onCordonMachine, onDrainMachine, onCompleteDrain } = control;
   if (onCordonMachine === undefined || onDrainMachine === undefined || onCompleteDrain === undefined) return null;
   const nodeId = machine.status.machine.nodeId;
   const label = machine.status.machine.name.trim() || nodeId;
   const state: HostDrainState = readHostDrainStates(control.snapshot).get(nodeId) ?? "active";
+  const known = control.drainStatesKnown;
   const notice = control.fallbackNotices[nodeId];
   const actionLabel = {
     cordon: webT("fleet.controls.cordon"),
@@ -495,6 +500,8 @@ export function MachineSchedulingSection({
     finish: webT("fleet.controls.finishDrain"),
   } satisfies Record<SchedulingAction, string>;
   const run = async (action: SchedulingAction) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setPending(action);
     setError(null);
     try {
@@ -505,11 +512,12 @@ export function MachineSchedulingSection({
       const reason = err instanceof Error ? err.message : String(err);
       setError(webT(action === "finish" ? "fleet.controls.errorFinishDrain" : "fleet.controls.errorMutation", { label, reason }));
     }
+    inFlight.current = false;
     setPending(null);
   };
   const title = webT("settings.machines.scheduling.title");
   return (
-    <section aria-label={title} data-machine-scheduling={state} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+    <section aria-label={title} data-machine-scheduling={known ? state : "reading"} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ alignItems: "center", display: "flex", height: 24 }}>
         <div style={mText(13, 18, INK, 600)}>{title}</div>
       </div>
@@ -523,12 +531,12 @@ export function MachineSchedulingSection({
         }}
       >
         <Row
-          title={webT(SCHEDULING_STATE[state].title)}
-          line={webT(SCHEDULING_STATE[state].line)}
+          title={known ? webT(SCHEDULING_STATE[state].title) : webT("settings.machines.reading")}
+          line={known ? webT(SCHEDULING_STATE[state].line) : ""}
           last
           control={
             <div style={{ display: "flex", flexShrink: 0, gap: 6 }}>
-              {SCHEDULING_ACTIONS[state].map((action) => (
+              {(known ? SCHEDULING_ACTIONS[state] : []).map((action) => (
                 <button
                   key={action}
                   type="button"

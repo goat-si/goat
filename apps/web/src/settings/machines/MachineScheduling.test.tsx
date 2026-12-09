@@ -35,20 +35,20 @@ const SNAPSHOT: FleetSnapshot = {
 } as FleetSnapshot;
 
 /** The host's /api/fleet surface as goat2-host answers it: drain state per node, and each change's answer. */
-function fakeFleetHttp(refuse: Partial<Record<string, string>> = {}) {
+function fakeFleetHttp(refuse: Partial<Record<string, string>> = {}, opts: { readonly failRead?: boolean; readonly idle?: boolean } = {}) {
   const states: Record<string, string> = {};
   const posts: Array<{ action: string; nodeId: string }> = [];
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname;
-    if (path === "/api/fleet/drain-state") return json({ drainStates: { ...states } });
+    if (path === "/api/fleet/drain-state") return opts.failRead ? json({ error: { message: "unauthorized" } }, 401) : json({ drainStates: { ...states } });
     const action = path.startsWith("/api/fleet/") ? path.slice("/api/fleet/".length) : null;
     if (init?.method === "POST" && action !== null && ["cordon", "uncordon", "drain", "complete-drain"].includes(action)) {
       const { nodeId } = JSON.parse(String(init.body)) as { nodeId: string };
       posts.push({ action, nodeId });
       const reason = refuse[action];
       if (reason !== undefined) return json({ status: "error", error: { message: reason } }, 409);
-      const next = action === "cordon" ? "cordoned" : action === "uncordon" ? "active" : action === "drain" ? "draining" : "drained";
+      const next = action === "cordon" ? "cordoned" : action === "uncordon" ? "active" : action === "drain" ? (opts.idle ? "drained" : "draining") : "drained";
       if (next === "active") delete states[nodeId];
       else states[nodeId] = next;
       return json({ status: "ok", value: { nodeId, drainState: next, fleetWide: true } });
@@ -146,6 +146,25 @@ describe("Settings › Machines scheduling (cordon and drain)", () => {
       "Could not finish draining Studio Box: 2 runs are still active",
     );
     expect(section(c)?.dataset.machineScheduling).toBe("draining");
+  });
+
+  it("offers no action until the host has answered with its drain states", async () => {
+    vi.stubGlobal("fetch", fakeFleetHttp({}, { failRead: true }).fetchImpl);
+    const c = await mount("mac-b");
+    expect(section(c)?.dataset.machineScheduling).toBe("reading");
+    expect(actions(c)).toEqual([]);
+  });
+
+  it("sends one change for a double click, and a drain with nothing running lands on Drained", async () => {
+    const http = fakeFleetHttp({}, { idle: true });
+    vi.stubGlobal("fetch", http.fetchImpl);
+    const c = await mount("mac-b");
+    const drain = c.querySelector<HTMLButtonElement>('[data-machine-scheduling-action="drain"]')!;
+    await act(async () => { drain.click(); drain.click(); });
+    await settle();
+    expect(http.posts).toEqual([{ action: "drain", nodeId: "mac-b" }]);
+    expect(section(c)?.dataset.machineScheduling).toBe("drained");
+    expect(actions(c)).toEqual(["Resume scheduling"]);
   });
 
   it("is absent on a host without the control surface (no host HTTP address)", async () => {
