@@ -180,6 +180,8 @@ export function locateOutcome(answer: Awaited<ReturnType<HostClient["locateThrea
     return { kind: "error", title: webT("chat.threadAmbiguous"), ...(owners.length > 0 ? { description: owners.join(", ") } : {}) };
   }
   const unreachable = (location.unreachable ?? []).map((machine) => webT("chat.machineUnreachable", { machine: machineName(machine) }));
+  // Past the answer's 16 names the host counts the other machines that did not answer (locate_thread.rs fold).
+  if ((location.unreachableOmitted ?? 0) > 0) unreachable.push(webT("chat.machinesUnreachableMore", { count: String(location.unreachableOmitted) }));
   return { kind: "info", title: webT("chat.threadNotFound"), ...(unreachable.length > 0 ? { description: unreachable.join("\n") } : {}) };
 }
 

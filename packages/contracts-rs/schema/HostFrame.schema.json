@@ -26172,6 +26172,13 @@
           },
           "maxItems": 16,
           "type": "array"
+        },
+        "unreachableOmitted": {
+          "description": "Machines that did not answer beyond the ones listed in `unreachable` (its 16-machine cap):\nabsent when every machine that did not answer is listed (null is invalid).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
         }
       },
       "required": [

@@ -22,6 +22,9 @@ import (
 type tunnelRelay struct {
 	rs                     *relaytest.Server
 	sockets, tunnels, live atomic.Int32
+	served                 atomic.Int32 // tunnels handed to the relay (live counts the ones still open)
+	// hold, while set, keeps each /v2/tunnel upgrade waiting until the channel is closed.
+	hold atomic.Pointer[chan struct{}]
 }
 
 func newTunnelRelay(t *testing.T, mode string) *tunnelRelay {
@@ -34,6 +37,9 @@ func newTunnelRelay(t *testing.T, mode string) *tunnelRelay {
 			tr.sockets.Add(1)
 		case strings.HasPrefix(r.URL.Path, "/v2/tunnel/"):
 			tr.tunnels.Add(1)
+			if h := tr.hold.Load(); h != nil {
+				<-*h
+			}
 			if mode == "mismatch" {
 				if ws, err := websocket.Accept(w, r, nil); err == nil {
 					_ = ws.Close(websocket.StatusCode(wire.CodeRelayProtocol), "")
@@ -60,6 +66,7 @@ func newTunnelRelay(t *testing.T, mode string) *tunnelRelay {
 				return
 			}
 			tr.live.Add(1)
+			tr.served.Add(1)
 			defer tr.live.Add(-1)
 		}
 		tr.rs.Relay.ServeHTTP(w, r)
@@ -313,5 +320,129 @@ func TestAStalledTunnelWriteEndsTheTunnelForEverySession(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("closing a session of a stalled tunnel blocked")
+	}
+}
+
+// A tunnel dial is shared: when the dial that started it is given up (a path race lost to the direct path, a cancelled
+// open), the upgrade still finishes for the other sessions waiting on it, which ride it instead of each opening a
+// client socket of its own and the next dial starting a second tunnel.
+func TestASharedTunnelDialOutlivesTheDialThatStartedIt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tr := newTunnelRelay(t, "on")
+	id := newID(t)
+	u, _, _ := startUplink(t, ctx, tr.rs, id)
+	tunnels := relay.NewTunnels()
+	tctx := relay.WithTunnels(ctx, tunnels)
+	session(t, tctx, tr.rs.URL, id.NodeID(), u)
+	eventually(t, "the probe to find the tunnel", func() bool { return tunnels.Supported(tr.rs.URL) })
+	// The probe's tunnel has no session: retired, it closes, and the next dial must upgrade a new one.
+	tunnels.Retire()
+	eventually(t, "the probe's tunnel to close", func() bool { return tr.live.Load() == 0 })
+
+	hold := make(chan struct{})
+	tr.hold.Store(&hold)
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			tr.hold.Store(nil)
+			close(hold)
+		}
+	}
+	defer release()
+
+	// The first dial starts the upgrade, which the relay holds; then it is given up.
+	actx, acancel := context.WithCancel(tctx)
+	aerr := make(chan error, 1)
+	go func() {
+		c, err := relay.Dial(actx, tr.rs.URL, id.NodeID())
+		if c != nil {
+			_ = c.Close(wire.CodeNormal)
+		}
+		aerr <- err
+	}()
+	eventually(t, "the second tunnel upgrade to reach the relay", func() bool { return tr.tunnels.Load() == 2 })
+	acancel()
+	if err := <-aerr; err == nil {
+		t.Fatal("the given-up dial returned a session")
+	}
+
+	// A second session dials while the shared upgrade is still held, then the relay lets it through.
+	berr := make(chan error, 1)
+	var bconn relay.Conn
+	go func() {
+		c, err := relay.Dial(tctx, tr.rs.URL, id.NodeID())
+		bconn = c
+		berr <- err
+	}()
+	release()
+	n, err := u.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-berr; err != nil {
+		t.Fatal(err)
+	}
+	answer(t, ctx, bconn, n)
+	if s, tn := tr.sockets.Load(), tr.tunnels.Load(); s != 1 || tn != 2 {
+		t.Fatalf("client sockets %d, tunnel upgrades %d; want 1 (the first dial before the probe) and 2 (probe + the shared one)", s, tn)
+	}
+}
+
+// A shared upgrade whose every waiting dial was given up still ends: once up with no session it idles out, and a
+// Retire during the upgrade ends it as soon as it is up.
+func TestAnAbandonedSharedTunnelUpgradeDoesNotStayOpen(t *testing.T) {
+	for _, retire := range []bool{false, true} {
+		t.Run(map[bool]string{false: "idle", true: "retired"}[retire], func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			tr := newTunnelRelay(t, "on")
+			id := newID(t)
+			u, _, _ := startUplink(t, ctx, tr.rs, id)
+			tunnels := relay.NewTunnels()
+			if retire {
+				tunnels.IdleClose = time.Hour // only Retire can end it in time
+			} else {
+				tunnels.IdleClose = 50 * time.Millisecond
+			}
+			tctx := relay.WithTunnels(ctx, tunnels)
+			session(t, tctx, tr.rs.URL, id.NodeID(), u)
+			eventually(t, "the probe to find the tunnel", func() bool { return tunnels.Supported(tr.rs.URL) })
+			tunnels.Retire()
+			eventually(t, "the probe's tunnel to close", func() bool { return tr.live.Load() == 0 })
+
+			hold := make(chan struct{})
+			tr.hold.Store(&hold)
+			released := false
+			release := func() {
+				if !released {
+					released = true
+					tr.hold.Store(nil)
+					close(hold)
+				}
+			}
+			defer release()
+			actx, acancel := context.WithCancel(tctx)
+			aerr := make(chan error, 1)
+			go func() {
+				c, err := relay.Dial(actx, tr.rs.URL, id.NodeID())
+				if c != nil {
+					_ = c.Close(wire.CodeNormal)
+				}
+				aerr <- err
+			}()
+			eventually(t, "the shared upgrade to reach the relay", func() bool { return tr.tunnels.Load() == 2 })
+			acancel()
+			if err := <-aerr; err == nil {
+				t.Fatal("the given-up dial returned a session")
+			}
+			if retire {
+				tunnels.Retire()
+			}
+			release()
+			eventually(t, "the upgraded tunnel to be served", func() bool { return tr.served.Load() == 2 })
+			eventually(t, "the abandoned tunnel to close", func() bool { return tr.live.Load() == 0 })
+		})
 	}
 }

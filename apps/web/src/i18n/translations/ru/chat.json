@@ -47,6 +47,7 @@
   "chat.loadingImage": "Загрузка изображения…",
   "chat.loadingVideo": "Загрузка видео…",
   "chat.machineUnreachable": "На {machine} · недоступно",
+  "chat.machinesUnreachableMore": "Ещё {count} машин не ответили",
   "chat.mediaAudioUnavailable": "Аудио недоступно",
   "chat.mediaAudioUnavailableAlt": "Аудио недоступно: {name}",
   "chat.mediaCopyImage": "Копировать изображение",

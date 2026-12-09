@@ -116,6 +116,11 @@ describe("RemoteThreadPending follows its own locate_thread answer only on proof
     const unlisted = renderPending(MACHINE_A, "t-3", [THIS_MACHINE, MACHINE_B]);
     await unlisted.reply({ threadId: "t-3", outcome: "remote", machine: MACHINE_B });
     expect(unlisted.redirects).toEqual([]);
+    cleanup?.();
+    // A fleet of 100: A is not among the 16 listed, but the host counts machines it left out, so A may be one of them.
+    const omitted = renderPending(MACHINE_A, "t-4");
+    await omitted.reply({ threadId: "t-4", outcome: "remote", machine: MACHINE_B, unreachable: [MACHINE_C], unreachableOmitted: 83 });
+    expect(omitted.redirects).toEqual([]);
   });
 
   it("stays on its machine when the answer names that machine", async () => {
@@ -136,5 +141,11 @@ describe("RemoteThreadPending follows its own locate_thread answer only on proof
     await view.reply({ threadId: "t-gone", outcome: "not_found" });
     expect(view.redirects).toEqual([]);
     expect(view.status()).toBe("On Machine A · this thread isn't there");
+  });
+
+  it("does not say the thread isn't there when the answer left out machines that did not answer (A may be one)", async () => {
+    const view = renderPending(MACHINE_A, "t-far");
+    await view.reply({ threadId: "t-far", outcome: "not_found", unreachable: [MACHINE_C], unreachableOmitted: 83 });
+    expect(view.status()).not.toBe("On Machine A · this thread isn't there");
   });
 });

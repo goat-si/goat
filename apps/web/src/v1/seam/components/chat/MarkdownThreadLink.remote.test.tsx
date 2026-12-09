@@ -153,6 +153,13 @@ describe("goat-thread links to a thread on another machine", () => {
     await answer(offline.emit, locates(offline.sent)[0]!.reqId, { threadId: "t-far", outcome: "not_found", unreachable: [STUDIO] });
     expect(offline.navigated).toEqual([]);
     expect(toasts.mock.calls.at(-1)?.[0]).toMatchObject({ title: "This thread isn't on any machine that answered", description: "On Mac Studio · can't reach it" });
+    cleanup?.();
+
+    // A fleet of 100: past the 16 names the host counts the other machines that did not answer, and the card says so.
+    const fleet = renderLink([], "t-fleet");
+    act(() => fleet.button().click());
+    await answer(fleet.emit, locates(fleet.sent)[0]!.reqId, { threadId: "t-fleet", outcome: "not_found", unreachable: [STUDIO], unreachableOmitted: 83 });
+    expect(toasts.mock.calls.at(-1)?.[0]).toMatchObject({ description: "On Mac Studio · can't reach it\n83 more machines didn't answer" });
   });
 
   it("a scoped link opens the machine it names, never another machine's card with that id", () => {

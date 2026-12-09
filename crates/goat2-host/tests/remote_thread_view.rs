@@ -4096,6 +4096,11 @@ async fn locate_finds_a_remote_child_in_a_fleet_of_100() {
         .as_array()
         .expect("the 99 silent machines are reported");
     assert_eq!(unreachable.len(), 16, "{result}");
+    // The 83 past the wire cap are counted, never silently cut (H9 fix-forward).
+    assert_eq!(
+        result["value"]["threadLocation"]["unreachableOmitted"], 83,
+        "{result}"
+    );
     eprintln!("locate over 100 machines: {elapsed:?}");
 }
 
@@ -4417,6 +4422,10 @@ async fn locate_asks_every_candidate_and_caps_only_the_reported_list() {
     assert_eq!(unreachable.len(), 16, "{result}");
     assert!(
         unreachable.iter().any(|m| m["nodeId"] == "node-00"),
+        "{result}"
+    );
+    assert_eq!(
+        result["value"]["threadLocation"]["unreachableOmitted"], 1,
         "{result}"
     );
     *mesh.fleet_machines.lock().unwrap() = (0..33)

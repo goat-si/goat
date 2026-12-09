@@ -444,6 +444,16 @@ pub struct ThreadLocation {
     #[ts(optional)]
     #[schemars(with = "Vec<crate::MachineRef>", length(max = 16))]
     pub unreachable: Option<Vec<crate::MachineRef>>,
+    /// Machines that did not answer beyond the ones listed in `unreachable` (its 16-machine cap):
+    /// absent when every machine that did not answer is listed (null is invalid).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u32", range(min = 1))]
+    pub unreachable_omitted: Option<u32>,
 }
 
 fn location_machines<'de, D: serde::Deserializer<'de>>(

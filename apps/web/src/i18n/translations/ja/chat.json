@@ -47,6 +47,7 @@
   "chat.loadingImage": "画像を読み込み中…",
   "chat.loadingVideo": "動画を読み込み中…",
   "chat.machineUnreachable": "{machine} 上 · 到達できません",
+  "chat.machinesUnreachableMore": "ほかに {count} 台のマシンが応答しませんでした",
   "chat.mediaAudioUnavailable": "オーディオが利用できません",
   "chat.mediaAudioUnavailableAlt": "オーディオが利用できません：{name}",
   "chat.mediaCopyImage": "画像をコピー",

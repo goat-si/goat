@@ -47,6 +47,7 @@
   "chat.loadingImage": "正在加载图片……",
   "chat.loadingVideo": "正在加载视频……",
   "chat.machineUnreachable": "位于 {machine} · 无法连接",
+  "chat.machinesUnreachableMore": "另有 {count} 台机器没有响应",
   "chat.mediaAudioUnavailable": "音频不可用",
   "chat.mediaAudioUnavailableAlt": "音频不可用：{name}",
   "chat.mediaCopyImage": "复制图片",

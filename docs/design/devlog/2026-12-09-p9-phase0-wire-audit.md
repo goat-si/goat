@@ -1,0 +1,60 @@
+# Part 9 Phase 0: /v2/tunnel reuse, launch fold index and the 100-machine phone fleet (wire audit)
+
+## Goal
+
+Confirm on clean `origin/goat2` what already landed for three Part 9 Phase 0 backend items (the phone's
+`/v2/tunnel` connection reuse, the launch-fold compact index for cold starts past 512 KiB, and F4, the
+100-machine phone fleet), and fix only the gaps the audit confirms, each with a deterministic red-first test.
+
+## Baseline & Audit Evidence
+
+Baseline `origin/goat2` 425d32ebd2 (2026-12-09). Read: `crates/goat2-host-ws`, `crates/goat2-host-mesh`,
+`pen/internal/relayserver`, `pen/internal/relay`, `pen/mobile`, `packages/goat2-client`,
+`packages/v1/client-runtime/src/goat2`; `apps/mobile` read only (owned by another lane).
+
+| Item | State on the baseline | Evidence (inferred from reading code unless marked) |
+|---|---|---|
+| `/v2/tunnel` relay endpoint | LANDED | `pen/internal/relayserver/tunnel.go` (stream caps, open rate, reject decay, CLOSE reservations); production unit runs `--enable-v2-tunnel` (`pen/install/goat2-pen-relay.service:25`) |
+| `/v2/tunnel` phone client | LANDED | `pen/internal/relay/tunnel.go` (probe, shared socket per relay/node/channel, idle close, retire, stale and sleep checks); `pen/mobile/mobile.go` `phoneTunnels` + `RetireTunnels`, called from `apps/mobile/modules/goat-pen/go/session_pool.go:72` |
+| Phone HTTP tunnel session pool | LANDED | 8d5bdd143e (single-flight dial, <= 2 per node), da30c81140 (one idle session per node) |
+| `launch_fold` / `LaunchFold` wire frames | RETIRED | `docs/design/devlog/2026-12-09-unwired-frames-ratchet-lock.md` P2: no client ever opted in; every client folds client-side (`packages/v1/client-runtime/src/state/launchFold.ts`); `packages/goat2-client/src/wire.test.ts:30` pins the absence |
+| Cold start past 512 KiB | SAFE, not compact | `apps/mobile/src/connection/runtime.ts:94,416-424` drops baseline and cursor together past 512 KiB, so the next cold start is a full cursorless subscribe (correct, larger); the host already serves `subscribe_cards.options.known` (`crates/goat2-contracts/src/push.rs:94-155`, `crates/goat2-host-ws/src/ws/cards_feed.rs:30`) but no client sends it. A compact persisted card index is phone persistence (`apps/mobile`): out of this lane's scope, see Open Gaps |
+| F4 phone holds and counts | LANDED | a431f966dc5 (every busy machine held visible, cap 128; cold start busy first), 77afa5318bd (FleetMachineWork counts); `docs/lanes/goat2_fleet_scale_100.md` |
+| F1/F2/F5/F7 host side of the 100-machine fleet | LANDED | same lane doc; its NOT RUN records one fix-forward: "locate reports no count of unasked machines (needs a contract field)" |
+
+Confirmed gaps (both observed by reading code, then pinned by the red tests below):
+
+1. **A shared tunnel dial dies with the first caller's context.** `pen/internal/relay/tunnel.go` `Tunnels.open` starts
+   `s.connect(ctx, false)` with the context of whichever dial created the socket. When that dial is cancelled (a
+   path race lost to the direct path, a cancelled open, a short deadline) the upgrade aborts, the socket is dropped
+   and every other session waiting on it gets `errTunnelUnsupported` and opens a client socket of its own, the reuse
+   the tunnel exists for; the next dial then dials a second tunnel.
+2. **`locate_thread` at 100 machines hides how many machines did not answer.** `crates/goat2-host-ws/src/ws/locate_thread.rs`
+   truncates `unreachable` to the wire cap of 16 and says nothing about the rest, so "not found" with 16 names
+   reads the same as "not found, 84 machines never answered"; the web guesses from `unreachable.length >= 16`
+   (`apps/web/src/threads/thread-mode/remotePending.tsx:34`).
+
+## Decisions
+
+- Fix 1: the shared upgrade runs under its own deadline (`ProbeTimeout`, else `DialRaceTimeout`) on a context that keeps
+  the caller's values (the entitlement) but not its cancellation; each waiter still returns on its own context.
+- Fix 2: `ThreadLocation.unreachableOmitted` (absent when 0, null invalid): machines that did not answer beyond the
+  16 listed. The web link card says how many more did not answer, and the pending view treats a listed cap or any
+  omitted count as "not everyone answered".
+- Out of scope by the no-overlap rules: `apps/mobile`, `crates/goat2-host-core/src`, `pen/internal/daemon/account*`.
+
+## Active Branches/SHAs
+
+| Branch | Owner | Scope | Tip |
+|---|---|---|---|
+| goat2_p9_phase0_wire_hardening | P9 Phase 0 wire lane | the two fixes above | (filled at push) |
+
+## Verification Proofs
+
+(filled as checks run)
+
+## Open Gaps
+
+1. Compact persisted card index for cold starts past 512 KiB: needs phone persistence (`apps/mobile/src/connection/runtime.ts`
+   baseline store) to keep card bodies in a compact form so `subscribe_cards.options.known` can be sent; owner: the
+   `apps/mobile` lane. The host half is ready.
