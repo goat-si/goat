@@ -676,7 +676,7 @@ async fn proxy_http_request(
     response
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: the socket pump owns every guard that must live as long as it
 async fn proxy_websocket(
     mut client: WebSocket,
     upstream_url: String,

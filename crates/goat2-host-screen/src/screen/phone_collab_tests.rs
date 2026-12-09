@@ -81,7 +81,7 @@ async fn phone_tap_yields_to_a_person_then_resumes_after_a_fresh_observe() {
         "nothing reached the phone"
     );
 
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    engine.advance_collab_clock_for_test(800);
     let stale = run(&supervisor, "cell-stale", TAP_CELL).await;
     assert_eq!(
         stale.frame["value"]["code"],

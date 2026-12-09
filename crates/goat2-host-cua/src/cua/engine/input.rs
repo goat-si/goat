@@ -249,6 +249,7 @@ impl CuaAppEngine {
                 bound.window_id,
             )
         };
+        self.refuse_window_yield(Some(target_window_id))?;
         self.approved(inner, ctx, &app).await?;
         self.activity_handle().touch_session(&ctx.thread);
         // Promote the admitted target window before driver dispatch (matching `input`) so live

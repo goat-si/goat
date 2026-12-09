@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { newAutomationEpoch, refusal, type AgentTabRef, type AutomationPort } from "../preview/automation/AutomationPort.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 
-const tabRef: AgentTabRef = { threadKey: "env:t", tabId: "tab-1", generation: 1 } as AgentTabRef;
+const tabRef: AgentTabRef = { threadId: "env:t", tabId: "tab-1", generation: 1 };
 
 function guardedPort(touched: string[]): AutomationPort {
   const base: Partial<AutomationPort> = {

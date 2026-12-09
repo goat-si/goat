@@ -150,6 +150,7 @@ impl CuaAppEngine {
             cursor_emitter: Arc::new(tokio::sync::Mutex::new(HostCursorEmitter::new())),
             control_observer: Arc::new(std::sync::RwLock::new(None)),
             pause: Arc::default(),
+            window_yield: Arc::new(super::window_yield::WindowYield::default()),
             active_until: Arc::default(),
             session_expiries: Arc::new(std::sync::Mutex::new(HashMap::new())),
             lease_expiries: Arc::new(std::sync::Mutex::new(HashMap::new())),

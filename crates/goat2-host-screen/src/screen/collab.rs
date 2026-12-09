@@ -239,6 +239,8 @@ impl<K: Eq + Hash + Clone> CollabBoard<K> {
 #[derive(Debug)]
 pub struct LiveCollabBoard {
     origin: Instant,
+    /// Added to the clock by tests so they step past a settle time without sleeping.
+    skew_ms: std::sync::atomic::AtomicU64,
     board: Mutex<CollabBoard<String>>,
 }
 
@@ -246,6 +248,7 @@ impl Default for LiveCollabBoard {
     fn default() -> Self {
         Self {
             origin: Instant::now(),
+            skew_ms: std::sync::atomic::AtomicU64::new(0),
             board: Mutex::new(CollabBoard::default()),
         }
     }
@@ -253,7 +256,16 @@ impl Default for LiveCollabBoard {
 
 impl LiveCollabBoard {
     fn now_ms(&self) -> u64 {
-        u64::try_from(self.origin.elapsed().as_millis()).unwrap_or(u64::MAX)
+        u64::try_from(self.origin.elapsed().as_millis())
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.skew_ms.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Moves this board's clock forward (tests only).
+    #[cfg(test)]
+    pub fn advance_for_test(&self, ms: u64) {
+        self.skew_ms
+            .fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut CollabBoard<String>, u64) -> T) -> T {

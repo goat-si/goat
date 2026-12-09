@@ -2510,6 +2510,8 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/device/DeviceStreamView.tsx | ./DeviceDuoControls | LIFT | apps/web/src/components/device/DeviceDuoControls.tsx |
 | apps/web/src/components/device/DeviceStreamView.tsx | ./DeviceAndroidFoldControls | LIFT | apps/web/src/components/device/DeviceAndroidFoldControls.tsx |
 | apps/web/src/components/device/DeviceStreamView.tsx | ./useDocumentVisible | BRIDGE | apps/web/src/components/device/useDocumentVisible.ts |
+| apps/web/src/components/device/DeviceStreamView.tsx | ~/seam/components/device/useElementVisible | SEAM | apps/web/src/v1/seam/components/device/useElementVisible.ts |
+| apps/web/src/components/device/DeviceStreamView.tsx | ~/seam/goat2/cua/useEscapeLayer | SEAM | apps/web/src/v1/seam/goat2/cua/useEscapeLayer.ts |
 | apps/web/src/components/device/DeviceStreamView.tsx | ./DeviceLoadingView | LIFT | apps/web/src/components/device/DeviceLoadingView.tsx |
 | apps/web/src/components/device/DeviceStreamView.tsx | ./deviceHubApi | LIFT | apps/web/src/components/device/deviceHubApi.ts |
 | apps/web/src/components/device/DeviceStreamView.tsx | ./deviceHubAtoms | LIFT | apps/web/src/components/device/deviceHubAtoms.ts |

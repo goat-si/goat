@@ -177,6 +177,7 @@ impl CuaAppEngine {
         let overlay_bridge_hi = self.overlay_bridge.clone();
         let live_frames_signal_hi = self.live_frames_signal.clone();
         let live_control_state_hi = self.live_control_state.clone();
+        let window_yield_hi = self.window_yield.clone();
         let on_human_input: crate::cua::driver::HumanInputCallback = Arc::new(move |at, kind| {
             let has_live_lease = live_control_state_hi.has_any_lease();
             if !ORDINARY_INPUT_PAUSES && !has_live_lease {
@@ -188,12 +189,17 @@ impl CuaAppEngine {
             if !within_lease && !in_flight && !has_live_lease {
                 return;
             }
-            let paused = {
+            let noted = {
                 let mut pause = pause_hi.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = pause.human_input(now, &[(at, kind)]);
-                pause.is_paused()
+                let judged = pause.human_input(now, &[(at, kind)]);
+                if judged == crate::cua::leases::HumanInput::Paused {
+                    window_yield_hi.note_human(super::window_yield::human_kind(kind));
+                    true
+                } else {
+                    false
+                }
             };
-            if paused {
+            if noted {
                 // Privacy Rule 4: local desktop human input ALWAYS wins over remote live view.
                 live_control_state_hi.revoke_all();
                 pause_all_cursors_with(
@@ -300,26 +306,7 @@ impl CuaAppEngine {
         if !within_lease && !in_flight && !has_live_lease {
             return false;
         }
-        let paused = {
-            let mut pause = self.pause.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = pause.human_input(now, &[(at, kind)]);
-            pause.is_paused()
-        };
-        if paused {
-            self.live_control_state.revoke_all();
-            pause_all_cursors_with(
-                &self.cursor_phases,
-                &self.active_cursor_targets,
-                CursorHideReason::HumanInput,
-            );
-            let mut bridge = self
-                .overlay_bridge
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            bridge.clear_active_for_suppression();
-            hide_active_overlay_with_reason(&self.active_kill, "human_input");
-            self.live_frames_signal.bump();
-        }
+        let _ = self.ingest_person_input(now, at, kind);
         true
     }
 

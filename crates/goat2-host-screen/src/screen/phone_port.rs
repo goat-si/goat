@@ -173,7 +173,8 @@ pub struct PhoneError {
     raw_code: Option<SafeRefusalCode>,
     detail: Option<SafeRefusalCode>,
     recovery_action: Option<&'static str>,
-    retry_after_ms: Option<u64>,
+    /// u32 keeps the error small enough to return by value (clippy result_large_err).
+    retry_after_ms: Option<std::num::NonZeroU32>,
 }
 
 impl PhoneError {
@@ -219,8 +220,10 @@ impl PhoneError {
     }
 
     /// Tells the agent how long to wait before retrying (a person is using the phone).
+    /// Zero means "now" and sets nothing; values past u32::MAX ms saturate.
     pub fn with_retry_after_ms(mut self, retry_after_ms: u64) -> Self {
-        self.retry_after_ms = Some(retry_after_ms);
+        self.retry_after_ms =
+            std::num::NonZeroU32::new(u32::try_from(retry_after_ms).unwrap_or(u32::MAX));
         self
     }
 
@@ -253,7 +256,7 @@ impl PhoneError {
     }
 
     pub fn retry_after_ms(&self) -> Option<u64> {
-        self.retry_after_ms
+        self.retry_after_ms.map(|ms| u64::from(ms.get()))
     }
 
     /// True only when the engine is certain nothing reached the phone.

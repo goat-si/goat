@@ -50,6 +50,11 @@ impl Goat2PhoneEngine {
         SurfaceCollabState::strongest(states)
     }
 
+    #[cfg(test)]
+    pub(in crate::screen) fn advance_collab_clock_for_test(&self, ms: u64) {
+        self.collab.advance_for_test(ms);
+    }
+
     pub(super) fn collab_note_human_input(&self, device_id: &str, kind: HumanInputKind) -> bool {
         self.collab.note_human_input(&collab_key(device_id), kind)
     }
