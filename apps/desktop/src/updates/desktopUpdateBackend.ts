@@ -609,6 +609,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
           execPath: options.execPath,
           macAppBundlePath,
           ...(channelBundleId !== undefined ? { expectedBundleId: channelBundleId } : {}),
+          expectedVersion: info.version,
           ...(options.hostProcessId !== undefined ? { hostProcessId: options.hostProcessId() } : {}),
           env,
           ...(automatic ? { relaunchInBackground: true, beforeHandoff: personAway } : {}),
