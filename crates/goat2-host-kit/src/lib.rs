@@ -2,6 +2,8 @@
 //! `docs/structure/41_host_crates.md`). goat2-host re-exports each module at its old path.
 
 pub mod alias;
+// The appearance CSS and theme color sanitizer (Wave B, out of goat2-host-core).
+pub mod appearance_sanitizer;
 pub mod auth;
 pub mod build_info;
 pub mod chromium;

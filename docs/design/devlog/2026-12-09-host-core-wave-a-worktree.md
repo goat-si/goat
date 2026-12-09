@@ -52,8 +52,8 @@ On the branch head before this entry (observed):
 - C-Gate (codex `xai/grok-4.7` xhigh, fresh runs on `ad53abb7ce`): fmt, workspace check, clippy, worktree tests,
   ratchets, discipline all PASS; `scripts/v1-lift.py --check` against a GOAT 1 checkout at `916b5ccc1b2` ->
   1571 lifted, 0 problems.
-- After merging `origin/goat2` once: host-core-src-lines measures 165755 (goat2's own changes included),
-  locked at that number; the cut from this change alone is 4328 lines.
+- After merging `origin/goat2` (with Wave B, #4826): host-core-src-lines 161003 (Wave B's 165331 minus this
+  change's 4328), rust-file-lines-over-1000 223 (227 minus 4), host-core-internal-deps 35 / 35; locked at those.
 NOT RUN: Windows build of `managed_record.rs` (`windows_file_id` copy); no Windows target on this machine.
 
 ## Open Gaps
