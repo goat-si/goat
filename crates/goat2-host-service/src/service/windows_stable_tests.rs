@@ -139,6 +139,10 @@ fn a_junction_points_repoints_in_place_and_is_removed_alone() {
 
     let folder = root_path.join(CURRENT_DIR).join("real");
     std::fs::create_dir(&folder).unwrap();
+    // An empty plain folder is an older build's leftover and reads as nothing (#4763); one with
+    // anything in it is refused.
+    assert_eq!(read(&folder).unwrap(), None);
+    std::fs::write(folder.join("keep"), "").unwrap();
     assert!(read(&folder).is_err());
     assert!(point(&folder, &one).is_err());
     assert!(remove(&folder).is_err());

@@ -309,8 +309,9 @@ fn path_dirs(path: &OsStr) -> Vec<PathBuf> {
 
 /// Every file on `path` Windows would start for `program`, in PATH order: per absolute folder the
 /// first PATHEXT hit (lower- or upper-case extension, as a case-sensitive folder may hold either).
-/// A `.ps1` hit (PATHEXT listing `.PS1` before `.CMD`) stays one: GOAT's launcher stops there too
-/// (goat2-engine-acp windows_shim::resolve), and [classify] says why it is not updated.
+/// A `.ps1` hit (PATHEXT listing `.PS1` before `.CMD`) is the `.cmd` npm writes beside it, which
+/// GOAT's launcher starts in its place (goat2-engine-acp windows_shim::resolve); a `.ps1` alone stays
+/// one, and [classify] says why it is not updated.
 #[must_use]
 pub fn path_hits(program: &str, path: &OsStr, extensions: &[String]) -> Vec<PathBuf> {
     let mut hits = Vec::new();
@@ -320,6 +321,16 @@ pub fn path_hits(program: &str, path: &OsStr, extensions: &[String]) -> Vec<Path
                 .into_iter()
                 .map(|e| dir.join(format!("{program}.{e}")))
                 .find(|p| p.is_file())
+        });
+        let hit = hit.map(|hit| {
+            if extension_of(&hit) != "ps1" {
+                return hit;
+            }
+            ["cmd", "CMD"]
+                .into_iter()
+                .map(|e| dir.join(format!("{program}.{e}")))
+                .find(|p| p.is_file())
+                .unwrap_or(hit)
         });
         if let Some(hit) = hit
             && !hits.contains(&hit)
@@ -570,19 +581,30 @@ async fn read_output(program: &Path, args: &[&OsStr], path: &OsStr) -> Option<St
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// First non-empty line of `<exe> --version` (an exe or com only), else empty.
+/// Most non-empty stdout lines of `--version` kept, as the POSIX probe keeps 5 (#4769).
+const VERSION_LINES: usize = 5;
+
+/// The first [VERSION_LINES] non-empty lines of a `--version` stdout on one line, tabs as spaces,
+/// so a version printed under a banner line is still read (the version reader takes a token from
+/// anywhere in it).
+fn version_lines(out: &str) -> String {
+    out.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(VERSION_LINES)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('\t', " ")
+}
+
+/// [version_lines] of `<exe> --version` (an exe or com only), else empty.
 pub async fn native_version(command: &Path, path: &OsStr) -> String {
     if !matches!(extension_of(command).as_str(), "exe" | "com") {
         return String::new();
     }
     read_output(command, &[OsStr::new("--version")], path)
         .await
-        .and_then(|out| {
-            out.lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .map(|l| l.replace('\t', " "))
-        })
+        .map(|out| version_lines(&out))
         .unwrap_or_default()
 }
 
