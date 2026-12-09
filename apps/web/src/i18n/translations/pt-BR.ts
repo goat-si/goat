@@ -54,6 +54,7 @@ import ns_outbox from "./pt-BR/outbox.json";
 import ns_passkeys from "./pt-BR/passkeys.json";
 import ns_planned from "./pt-BR/planned.json";
 import ns_prLink from "./pt-BR/prLink.json";
+import ns_prWatch from "./pt-BR/prWatch.json";
 import ns_preview from "./pt-BR/preview.json";
 import ns_previewSessions from "./pt-BR/previewSessions.json";
 import ns_providers from "./pt-BR/providers.json";
@@ -177,6 +178,7 @@ const catalog = {
   ...ns_passkeys,
   ...ns_planned,
   ...ns_prLink,
+  ...ns_prWatch,
   ...ns_preview,
   ...ns_previewSessions,
   ...ns_providers,

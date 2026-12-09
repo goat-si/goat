@@ -62,6 +62,7 @@ import { cn } from "~/lib/utils";
 import { markdownProseDirection } from "~/textDirection";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { WorkflowOpeningBlock } from "./WorkflowOpeningBlock";
+import { PrWatchEventRow, prWatchWakeOf } from "../../seam/components/chat/PrWatchEventRow";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
 import { TimelineCheckpointPendingContext } from "../../state/checkpointPendingContext";
 import { useTimelineThreadId } from "../../state/checkpointPendingContext";
@@ -94,12 +95,16 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
 
 function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  // A pull request watch update is GOAT's own event, never a person's message.
+  const prWatchWake = prWatchWakeOf(row.message);
   return ctx.workflowOpening?.messageId === row.message.id ? (
     <WorkflowOpeningBlock
       opening={ctx.workflowOpening}
       environmentId={ctx.activeThreadEnvironmentId}
       onOpenThread={(threadId) => ctx.onOpenThread(ThreadId.make(threadId))}
     />
+  ) : prWatchWake !== null ? (
+    <PrWatchEventRow row={row} wake={prWatchWake} />
   ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
     <AutomationMessageRow row={row} />
   ) : (
