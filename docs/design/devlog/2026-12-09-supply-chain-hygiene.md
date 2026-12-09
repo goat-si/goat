@@ -65,7 +65,7 @@ Branch `goat2_supply-chain-pin-test` from `origin/goat2` `19bec1be90`.
   `workflow-lint.yml`) are HTTPS-only and `sha256sum -c` checked; `@clerk/expo` and `goat-websocket` have 0 matches
   in any `package.json`, `pnpm-workspace.yaml` or `pnpm-lock.yaml`. Nothing left to pin or remove.
 - The 2026-12-09 checker proof was a scratch fixture. `scripts/check-workflow-pins.test.mjs` (`node --test`, Node 20+,
-  no packages) now commits it: 20 cases over temp repos, covering floating tags and branches with and without a
+  no packages) now commits it: 19 cases over temp repos plus one on the real repository, covering floating tags and branches with and without a
   comment, short and uppercase SHAs, missing or empty version comments, quoted refs and keys, docker images without a
   digest, unreadable expressions, `.yaml` workflows and nested composite actions, plus the real repository.
 - Repo Hygiene runs it in a "Test the workflow pin checker" step after the checker, behind a pinned
