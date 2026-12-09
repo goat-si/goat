@@ -2950,5 +2950,12 @@
   "efe6ca37623b1d3b": "Los portátiles se suspenden al cerrarse — el Hub funciona mejor en una máquina siempre encendida como un Mac Studio, Mac mini o servidor Linux.",
   "f4b9eb821d758d89": "¿Establecer {target} como Hub principal? {current} seguirá guardado en este teléfono y se reconectará al volver.",
   "f54067c4081c96ed": "Usar {name}",
-  "fc03f98b8462409c": "Ningún Hub seleccionado"
+  "fc03f98b8462409c": "Ningún Hub seleccionado",
+  "74fed222a72f86bc": "Fototeca",
+  "a21fcfe973803872": "Tomar foto",
+  "f47273372ba4ed5c": "Elegir archivos",
+  "dff5f171d2cdc1af": "No se pudo tomar la foto",
+  "81cca8276de014a2": "Cámara no disponible",
+  "f00d83e300350a9d": "Este dispositivo no tiene cámara para tomar fotos. Elige una de tu Fototeca.",
+  "d5919f892e9ae425": "El acceso a la cámara está desactivado. Toca Tomar foto de nuevo para permitirlo."
 }

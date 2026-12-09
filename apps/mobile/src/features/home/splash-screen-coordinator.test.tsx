@@ -101,6 +101,9 @@ vi.mock("../goat-bot/keptSummaryPersistence", () => ({
 vi.mock("../goat-bot/useKeptPerComputer", () => ({
   followKeptPerComputerCatalog: () => () => {},
 }));
+vi.mock("../../state/composerCameraRecovery", () => ({
+  recoverPendingComposerCameraPhoto: async () => {},
+}));
 vi.mock("../../state/use-composer-drafts", () => ({
   subscribeComposerDraftModelReconciliation: () => () => {},
 }));

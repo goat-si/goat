@@ -52,6 +52,9 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("react", () => ({
+  // useSafeGT reads its context through use(); the default context is the English translator.
+  createContext: <A>(value: A) => ({ value }),
+  use: <A>(context: { value: A }) => context.value,
   useCallback: <A>(callback: A) => callback,
   useEffect: () => {},
   useLayoutEffect: () => {},

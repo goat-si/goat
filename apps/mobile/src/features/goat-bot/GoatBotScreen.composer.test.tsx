@@ -61,7 +61,13 @@ async function open(element: ReactElement, rows: GoatBotRow[] = []) {
   const labels = () =>
     [...(surface()?.querySelectorAll("button") ?? [])]
       .map((item) => item.getAttribute("aria-label"))
-      .filter((label) => label !== null && !label.includes(": Photo") && !label.includes(": New"));
+      .filter(
+        (label) =>
+          label !== null &&
+          !label.includes(": Photo") &&
+          !label.includes(": Take") &&
+          !label.includes(": New"),
+      );
   const send = () => surface()?.querySelector<HTMLButtonElement>('button[aria-label="Send message"]');
   const box = () => view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]');
   return { view, surface, labels, send, box };
