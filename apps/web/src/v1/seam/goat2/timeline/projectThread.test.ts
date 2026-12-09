@@ -266,6 +266,17 @@ describe("projectGoat2Thread", () => {
     expect(p.visibleTurnItems.map((r) => r.item)).toMatchObject([{ type: "system_notice", message: "Continue: the background task finished.", runId: "r1" }]);
   });
 
+  it("shows a pull request watch update as one message row for PrWatchEventRow, never a raw notice", () => {
+    const text = "Pull request #4833 (https://github.com/goat-si/goat/pull/4833) was merged, so GOAT stopped watching it.";
+    const p = project([
+      line(1, at(1), { type: "input.accepted", inputId: "w1", from: { kind: "system" }, mode: "followup", text, clientRequestId: "pr-watch:terminal:w1" }),
+      started(2, "r1", ["w1"]),
+    ]);
+    expect(p.undecodable).toEqual([]);
+    expect(p.visibleTurnItems.map((r) => r.item)).toMatchObject([{ type: "user_message", createdBy: "system", text, runId: "r1" }]);
+    expect(p.visibleTurnItems.some((r) => r.item.type === "system_notice")).toBe(false);
+  });
+
   it("knows inputs accepted before the replay's checkpoint from its fold (the default load path)", () => {
     const card = blankCard("t", "user", "t", at(4), { botId: null, parent: null, model: "m", cwd: "~" });
     const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], openRequests: [], runningChildIds: [], lastRunOutcome: "completed" as const, counters: { inputs: 2, runs: 1, items: 1 },

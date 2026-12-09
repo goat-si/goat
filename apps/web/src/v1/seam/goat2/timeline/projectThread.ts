@@ -34,7 +34,7 @@ import {
   isEscEmergencyStopReason,
   type ComputerUseHistoryEntry,
 } from "./cuaReceipts.ts";
-import { classifyChildCompletionWake } from "@goat2/client";
+import { classifyChildCompletionWake, parsePrWatchWake } from "@goat2/client";
 import {
   appendOrCoalesceChildWakeNotification,
   applyChildReportedSubagentItem,
@@ -481,7 +481,9 @@ export function projectGoat2Lines(
     if (echoed.has(inputId)) return; // the engine's own user_message item already shows it
     // A system input (engine continuation 'continuation:<key>', a wake after a late child result) is never a
     // person's message: owner rule, a quiet system line, which in v1 is a system_notice event row.
-    if (a.from === "system") {
+    // A pull request watch update (goat2-host-core core/pr_watch.rs) is a system input too, but it shows as the same
+    // folded event row as its engine echo (PrWatchEventRow), so it reads the same whether the engine echoed it or not.
+    if (a.from === "system" && parsePrWatchWake(a.text) === null) {
       order.push({ ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++), type: "system_notice", message: a.text, severity: "info" });
       return;
     }
@@ -522,7 +524,7 @@ export function projectGoat2Lines(
       withExtractedCapabilityContext({
         ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++),
         type: "user_message",
-        createdBy: a.from === "child" ? "agent" : "user",
+        createdBy: a.from === "child" ? "agent" : a.from === "system" ? "system" : "user",
         creationSource: "web",
         messageId: a.clientRequestId ? userMessageIdForRequest(a.clientRequestId) : inputId,
         inputIntent: intent,

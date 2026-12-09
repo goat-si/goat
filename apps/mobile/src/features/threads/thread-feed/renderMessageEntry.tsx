@@ -51,6 +51,8 @@ import { MarkdownImageAvailableWidthContext } from "../ThreadMarkdownImage";
 import { USER_BUBBLE_HORIZONTAL_PADDING, WIDE_MARKDOWN_BLOCK_OPTIONS } from "./constants";
 import { MessageAttachmentFile, MessageAttachmentList } from "./MessageAttachments";
 import { ThreadAutomationMessageRow } from "./ThreadAutomationMessageRow";
+import { PrWatchEventRow } from "./PrWatchEventRow";
+import { parsePrWatchWake } from "@goat2/client";
 import type { FeedEntryRenderProps } from "./types";
 import { UserMessageContent } from "./UserMessageContent";
 
@@ -108,6 +110,21 @@ export function renderMessageEntry(
         icon="arrow.down.right.and.arrow.up.left"
         iconColor={iconSubtleColor}
         active={active}
+      />
+    );
+  }
+  // A pull request watch update is GOAT's own event, never a person's message (goat2-host-core core/pr_watch.rs).
+  const prWatchWake = isUser ? parsePrWatchWake(message.text) : null;
+  if (prWatchWake !== null) {
+    const rowId = `pr-watch:${message.id}`;
+    return (
+      <PrWatchEventRow
+        wake={prWatchWake}
+        timestampLabel={timestampLabel}
+        expanded={props.expandedWorkRows[rowId] ?? false}
+        onToggle={() => props.onToggleWorkRow(rowId, entry.id)}
+        onOpenLink={props.markdownLinkHandlers.onLinkPress}
+        iconSubtleColor={iconSubtleColor}
       />
     );
   }
