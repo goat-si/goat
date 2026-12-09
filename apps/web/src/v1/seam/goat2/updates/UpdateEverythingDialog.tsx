@@ -1,6 +1,7 @@
 import { localizeHostError } from "../../../../i18n/hostErrors";
 // GOAT 1 parity Fleet Update modal (`App & servers` | `Runtimes` + `Sync OpenCodex` + `Update N` + SSH prepare).
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { useDesktopUpdates } from "../../../../desktop/desktopUpdates.ts";
 import type {
   FleetAppOrServerUpdateItem,
@@ -75,6 +76,46 @@ export interface UpdateEverythingDialogProps {
 
 const TAB_ORDER: ReadonlyArray<FleetUpdateTab> = ["app_and_servers", "runtimes"];
 
+// React Compiler cannot compile a component holding try/finally, so the dialog's two host requests keep theirs in
+// these module functions. The answer and error handlers run in the same microtask as before: a check's answer inside
+// the try (its errors reach onError), an apply's answer after the finally.
+async function requestFleetCheck(
+  request: () => Promise<FleetUpdateCheckAnswer>,
+  isCurrent: () => boolean,
+  onAnswer: (answer: FleetUpdateCheckAnswer) => void,
+  onError: (cause: unknown) => void,
+  settle: () => void,
+): Promise<void> {
+  try {
+    const answer = await request();
+    if (!isCurrent()) return;
+    onAnswer(answer);
+  } catch (cause) {
+    if (!isCurrent()) return;
+    onError(cause);
+  } finally {
+    settle();
+  }
+}
+
+async function requestFleetApply<A>(
+  request: () => Promise<A>,
+  onError: (cause: unknown) => void,
+  settle: () => void,
+  onAnswer: (answer: A) => void,
+): Promise<void> {
+  let answer: A;
+  try {
+    answer = await request();
+  } catch (cause) {
+    onError(cause);
+    return;
+  } finally {
+    settle();
+  }
+  onAnswer(answer);
+}
+
 export function UpdateEverythingDialog({
   open,
   onOpenChange,
@@ -133,10 +174,13 @@ export function UpdateEverythingDialog({
   const userPickedTabRef = useRef<boolean>(userPickedTab);
   const onSnapshotChangeRef = useRef(onSnapshotChange);
 
-  checkRef.current = check;
-  rowProgressRef.current = rowProgress;
-  userPickedTabRef.current = userPickedTab;
-  onSnapshotChangeRef.current = onSnapshotChange;
+  // Latest-value refs written during render, as before this component compiled.
+  useRenderPhase(() => {
+    checkRef.current = check;
+    rowProgressRef.current = rowProgress;
+    userPickedTabRef.current = userPickedTab;
+    onSnapshotChangeRef.current = onSnapshotChange;
+  });
 
   const publishSnapshot = (nextCheck: FleetUpdateCheckResult, nextProgress: RowProgressMap) => {
     const total = countFleetUpdateMachines(nextCheck, nextProgress);
@@ -166,24 +210,25 @@ export function UpdateEverythingDialog({
         setRowProgress(cleaned);
       }
     }
-    try {
-      const answer = await fleetUpdateProbe(client).request(opts?.force ? { force: true, ...(opts.hosts ? { hosts: opts.hosts } : {}) } : undefined);
-      if (seq !== checkSeqRef.current) return;
-      applyAnswer(answer, opts);
-    } catch (cause) {
-      if (seq !== checkSeqRef.current) return;
-      setLoadingCheck(false);
-      const raw = cause instanceof Error ? cause.message : "";
-      setCheckError(
-        raw ||
-          (opts?.silent
-            ? t("fleetUpdates.dialog.checkingMoreFailed")
-            : t("fleetUpdates.dialog.checkError")),
-      );
-      if (opts?.silent) setPollStopped(true);
-    } finally {
-      if (seq === checkSeqRef.current) forcedCheckRef.current = false;
-    }
+    await requestFleetCheck(
+      () => fleetUpdateProbe(client).request(opts?.force ? { force: true, ...(opts.hosts ? { hosts: opts.hosts } : {}) } : undefined),
+      () => seq === checkSeqRef.current,
+      (answer) => applyAnswer(answer, opts),
+      (cause) => {
+        setLoadingCheck(false);
+        const raw = cause instanceof Error ? cause.message : "";
+        setCheckError(
+          raw ||
+            (opts?.silent
+              ? t("fleetUpdates.dialog.checkingMoreFailed")
+              : t("fleetUpdates.dialog.checkError")),
+        );
+        if (opts?.silent) setPollStopped(true);
+      },
+      () => {
+        if (seq === checkSeqRef.current) forcedCheckRef.current = false;
+      },
+    );
   };
 
   const applyAnswer = (answer: FleetUpdateCheckAnswer, opts?: { readonly silent?: boolean; readonly hosts?: ReadonlyArray<string> }) => {
@@ -379,97 +424,98 @@ export function UpdateEverythingDialog({
       return next;
     });
 
-    let answer: Awaited<ReturnType<typeof client.fleetUpdateApply>>;
-    try {
-      answer = await client.fleetUpdateApply(force ? { ...payload, force: true } : payload);
-    } catch (cause) {
-      const message = (cause instanceof Error && cause.message) || t("fleetUpdates.dialog.applyError");
-      setApplyError(message);
-      setRowProgress((prev) => {
-        const next: Record<string, RowProgressState> = { ...prev };
-        for (const id of payload.itemIds) {
-          next[id] = { status: "failed", error: message };
-        }
-        rowProgressRef.current = next;
-        return next;
-      });
-      return;
-    } finally {
-      applyingRef.current = false;
-      setIsApplying(false);
-    }
-
-    if (!answer.ok) {
-      if (answer.error?.code === "unknown_outcome") {
-        setApplyUnknownOutcome(true);
-        setApplyError(null);
+    await requestFleetApply(
+      () => client.fleetUpdateApply(force ? { ...payload, force: true } : payload),
+      (cause) => {
+        const message = (cause instanceof Error && cause.message) || t("fleetUpdates.dialog.applyError");
+        setApplyError(message);
         setRowProgress((prev) => {
           const next: Record<string, RowProgressState> = { ...prev };
           for (const id of payload.itemIds) {
-            next[id] = { status: "unknown_outcome" };
+            next[id] = { status: "failed", error: message };
           }
           rowProgressRef.current = next;
           return next;
         });
-        return;
-      }
+      },
+      () => {
+        applyingRef.current = false;
+        setIsApplying(false);
+      },
+      (answer) => {
+        if (!answer.ok) {
+          if (answer.error?.code === "unknown_outcome") {
+            setApplyUnknownOutcome(true);
+            setApplyError(null);
+            setRowProgress((prev) => {
+              const next: Record<string, RowProgressState> = { ...prev };
+              for (const id of payload.itemIds) {
+                next[id] = { status: "unknown_outcome" };
+              }
+              rowProgressRef.current = next;
+              return next;
+            });
+            return;
+          }
 
-      const message = answer.error?.message || t("fleetUpdates.dialog.applyError");
-      setApplyError(message);
-      setRowProgress((prev) => {
-        const next: Record<string, RowProgressState> = { ...prev };
-        for (const id of payload.itemIds) {
-          next[id] = { status: "failed", error: message };
+          const message = answer.error?.message || t("fleetUpdates.dialog.applyError");
+          setApplyError(message);
+          setRowProgress((prev) => {
+            const next: Record<string, RowProgressState> = { ...prev };
+            for (const id of payload.itemIds) {
+              next[id] = { status: "failed", error: message };
+            }
+            rowProgressRef.current = next;
+            return next;
+          });
+          return;
         }
-        rowProgressRef.current = next;
-        return next;
-      });
-      return;
-    }
 
-    const resultById = new Map(answer.value.results.map((entry) => [entry.id, entry]));
-    const nextProgress: Record<string, RowProgressState> = { ...rowProgressRef.current };
-    const settledIds = new Set<string>();
+        const resultById = new Map(answer.value.results.map((entry) => [entry.id, entry]));
+        const nextProgress: Record<string, RowProgressState> = { ...rowProgressRef.current };
+        const settledIds = new Set<string>();
 
-    for (const id of payload.itemIds) {
-      const entry = resultById.get(id);
-      if (!entry) {
-        nextProgress[id] = { status: "failed", error: t("fleetUpdates.dialog.applyError") };
-      } else if (entry.ok && entry.status === "succeeded") {
-        settledIds.add(id);
-        nextProgress[id] = {
-          status: "succeeded",
-          ...(entry.updatedVersion !== undefined ? { version: entry.updatedVersion } : {}),
-        };
-      } else if (entry.waiting !== undefined) {
-        // Threads work on its machine: the row stays selected, and Force update now runs it.
-        nextProgress[id] = { status: "waiting", waiting: entry.waiting, error: entry.error ?? null };
-      } else if (entry.ok && entry.status === "skipped") {
-        settledIds.add(id);
-        nextProgress[id] = { status: "skipped" };
-      } else {
-        nextProgress[id] = {
-          status: "failed",
-          error: entry.error ?? t("fleetUpdates.dialog.applyError"),
-        };
-      }
-    }
+        for (const id of payload.itemIds) {
+          const entry = resultById.get(id);
+          if (!entry) {
+            nextProgress[id] = { status: "failed", error: t("fleetUpdates.dialog.applyError") };
+          } else if (entry.ok && entry.status === "succeeded") {
+            settledIds.add(id);
+            nextProgress[id] = {
+              status: "succeeded",
+              ...(entry.updatedVersion !== undefined ? { version: entry.updatedVersion } : {}),
+            };
+          } else if (entry.waiting !== undefined) {
+            // Threads work on its machine: the row stays selected, and Force update now runs it.
+            nextProgress[id] = { status: "waiting", waiting: entry.waiting, error: entry.error ?? null };
+          } else if (entry.ok && entry.status === "skipped") {
+            settledIds.add(id);
+            nextProgress[id] = { status: "skipped" };
+          } else {
+            nextProgress[id] = {
+              status: "failed",
+              error: entry.error ?? t("fleetUpdates.dialog.applyError"),
+            };
+          }
+        }
 
-    rowProgressRef.current = nextProgress;
-    setRowProgress(nextProgress);
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const id of settledIds) {
-        next.delete(id);
-      }
-      return next;
-    });
-    if (answer.value.openCodexOrderEnforced && includedOpenCodex) {
-      setOrderEnforced(true);
-    }
-    if (checkRef.current) {
-      publishSnapshot(checkRef.current, nextProgress);
-    }
+        rowProgressRef.current = nextProgress;
+        setRowProgress(nextProgress);
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of settledIds) {
+            next.delete(id);
+          }
+          return next;
+        });
+        if (answer.value.openCodexOrderEnforced && includedOpenCodex) {
+          setOrderEnforced(true);
+        }
+        if (checkRef.current) {
+          publishSnapshot(checkRef.current, nextProgress);
+        }
+      },
+    );
   };
 
   const handleApplySelected = () => {
