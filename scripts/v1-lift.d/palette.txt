@@ -1,8 +1,8 @@
 # G20: GOAT 1 CommandPalette cluster (@916b5ccc1b2), built on P5-U's palette_add_project.txt.
 # CommandPalette.tsx & CommandPaletteThemeItems.tsx adapted to gate unsupported GOAT 2 palette actions cleanly.
-adapted:apps/web/src/components/CommandPalette.tsx e5e2d8a38bc045e58589adc749fbba14c618016a7a9f06d855001af9b2b532f8
+adapted:apps/web/src/components/CommandPalette.tsx af080bc5ab3f6036fdb84a8ffc5a7b570cdd576fe10bc361b88f15f50e476deb
 # The adaptation keeps CommandPalette as the entry; its dialog body lives in GOAT 2 seam modules scanned as part of it.
-split:apps/web/src/components/CommandPalette.tsx apps/web/src/v1/seam/goat2/palette/command-palette 257660bd366a35618fa75738c013f86317848e55df3a39d138b8afaeb4d232ca
+split:apps/web/src/components/CommandPalette.tsx apps/web/src/v1/seam/goat2/palette/command-palette 3ffcdec41d0e8bf7050fb31071412050b4bfeb532ed93dfcf5d0fe1e61e4078d
 apps/web/src/components/CommandPalette.logic.ts
 apps/web/src/components/CommandPalette.escape.ts
 apps/web/src/components/CommandPalette.drag.ts

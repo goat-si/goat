@@ -386,7 +386,7 @@ func (s *Server) handlePushNotify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "malformed body", http.StatusBadRequest)
 		return
 	}
-	if !ValidAccountID(q.AccountID) || !validPushEventID(q.EventID) || (q.Kind != PushKindBotReply && q.Kind != PushKindNeedsYou) {
+	if !ValidAccountID(q.AccountID) || !validPushEventID(q.EventID) || !ValidPushKind(q.Kind) {
 		http.Error(w, "bad notify request", http.StatusBadRequest)
 		return
 	}

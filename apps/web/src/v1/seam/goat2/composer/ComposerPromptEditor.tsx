@@ -358,7 +358,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
               return false;
             }
 
-            // Mod+S stashes the current draft without opening browser save dialog.
+            // Composer stash shortcut (default Mod+S; honors custom rebinds and unassigns).
             if (isPromptStashShortcut(event, cb.macPlatform)) {
               event.preventDefault();
               event.stopPropagation();

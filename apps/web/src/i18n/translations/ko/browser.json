@@ -37,6 +37,7 @@
   "browser.find.noMatches": "일치 없음",
   "browser.find.placeholder": "페이지에서 찾기",
   "browser.find.previous": "이전 결과",
+  "browser.live.thisHost": "GOAT 2 호스트",
   "browser.loadToAnnotate": "주석을 달 페이지를 불러와 주세요",
   "browser.pageUnreachable": "페이지에 연결할 수 없어요",
   "browser.permissions.allowOnce": "한 번 허용",

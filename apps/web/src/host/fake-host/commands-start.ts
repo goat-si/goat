@@ -282,6 +282,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         const instructions = frame.threadTitleInstructions?.trim();
         if (instructions !== undefined && instructions.length > 4096) return this.fail("invalid_request", "invalid client frame");
         if (frame.goatBotAlerts) this.settings = { ...this.settings, goatBotAlerts: frame.goatBotAlerts };
+        if (frame.notifications !== undefined) this.settings = { ...this.settings, notifications: frame.notifications };
         if (frame.newWorktreesStartFromOrigin !== undefined) this.settings = { ...this.settings, newWorktreesStartFromOrigin: frame.newWorktreesStartFromOrigin };
         if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
         if (frame.sourceControlWritingStyle !== undefined) this.settings = { ...this.settings, sourceControlWritingStyle: frame.sourceControlWritingStyle };

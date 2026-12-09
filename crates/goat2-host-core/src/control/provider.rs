@@ -348,6 +348,7 @@ fn default_selection_update_frame(
         automatic_git_fetch_interval: None,
         provider_order: None,
         remote_live_access: None,
+        notifications: None,
         machine: None,
     }
 }

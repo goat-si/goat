@@ -931,14 +931,6 @@ function ThreadDetailBody(
   const userInputToggled =
     userInputToggle !== null && userInputToggle.requestId === activeUserInputRequestId;
   const userInputCollapsed = userInputToggled && userInputToggle.collapsed;
-  // A height React sets from keyboard state lags the sticky translation by a Yoga pass and
-  // flashes over the nav header on the way up, so the usage panel reserves the keyboard instead.
-  const [lastKnownKeyboardHeight, setLastKnownKeyboardHeight] = useState(0);
-  if (liveKeyboardHeight > 0 && liveKeyboardHeight !== lastKnownKeyboardHeight) {
-    setLastKnownKeyboardHeight(liveKeyboardHeight);
-  }
-  const reservedKeyboardHeight =
-    lastKnownKeyboardHeight > 0 ? lastKnownKeyboardHeight : ESTIMATED_KEYBOARD_HEIGHT;
   // Waiting for a visibility render misses the first keyboard frames.
   const keyboardStickyEnabled =
     Platform.OS === "ios"
@@ -997,6 +989,16 @@ function ThreadDetailBody(
   // whatever room they leave below the header. Measured only while it is open
   // so typing in the composer does not re-render the screen.
   const usageLimitsOpen = usageLimitsReport !== null && activeUserInputRequestId === null;
+  // A height React sets from keyboard state lags the sticky translation by a Yoga pass and
+  // flashes over the nav header on the way up, so the usage panel reserves the keyboard instead.
+  // Gated on `usageLimitsOpen` so opening the keyboard during ordinary chat does not trigger
+  // an extra render of the entire screen.
+  const [lastKnownKeyboardHeight, setLastKnownKeyboardHeight] = useState(0);
+  if (usageLimitsOpen && liveKeyboardHeight > 0 && liveKeyboardHeight !== lastKnownKeyboardHeight) {
+    setLastKnownKeyboardHeight(liveKeyboardHeight);
+  }
+  const reservedKeyboardHeight =
+    lastKnownKeyboardHeight > 0 ? lastKnownKeyboardHeight : ESTIMATED_KEYBOARD_HEIGHT;
   const [usageLimitsLayout, setUsageLimitsLayout] = useState({ overlay: 0, panel: 0 });
   const handleComposerOverlayLayout = useCallback(
     (event: LayoutChangeEvent) => {

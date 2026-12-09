@@ -1,0 +1,11 @@
+{
+  "type": "set_client_presence",
+  "seq": 1,
+  "deviceKind": "desktop",
+  "focused": true,
+  "visible": true,
+  "mode": "threads",
+  "activeThreadIds": ["thr_00000000000000000000000000000001"],
+  "voiceActive": false,
+  "bannersDeliverable": true
+}

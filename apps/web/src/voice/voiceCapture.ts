@@ -30,6 +30,28 @@ const FLUSH_WAIT_MS = 250;
 /** GOAT 1 voiceRecorder.ts:9-10: a working microphone delivers its first non-zero sample well within this. */
 const FIRST_AUDIO_SIGNAL_TIMEOUT_MS = 4_000;
 
+let activeVoiceCaptures = 0;
+const voiceActivityListeners = new Set<() => void>();
+
+export function isVoiceActive(): boolean {
+  return activeVoiceCaptures > 0;
+}
+
+export function subscribeVoiceActivity(listener: () => void): () => void {
+  voiceActivityListeners.add(listener);
+  return () => {
+    voiceActivityListeners.delete(listener);
+  };
+}
+
+function noteVoiceCaptureDelta(delta: 1 | -1): void {
+  const prev = activeVoiceCaptures > 0;
+  activeVoiceCaptures = Math.max(0, activeVoiceCaptures + delta);
+  if ((activeVoiceCaptures > 0) !== prev) {
+    for (const listener of voiceActivityListeners) listener();
+  }
+}
+
 export function voiceCaptureSupported(): boolean {
   return typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function" &&
     typeof AudioContext !== "undefined" && typeof AudioWorkletNode !== "undefined";
@@ -39,12 +61,14 @@ export async function startVoiceCapture(options: VoiceCaptureOptions): Promise<V
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
   });
+  noteVoiceCaptureDelta(1);
   let context: AudioContext | null = null;
   let released = false;
   let firstSignalDeadline: ReturnType<typeof setTimeout> | null = null;
   const release = () => {
     if (released) return;
     released = true;
+    noteVoiceCaptureDelta(-1);
     if (firstSignalDeadline !== null) clearTimeout(firstSignalDeadline);
     firstSignalDeadline = null;
     stream.getTracks().forEach((track) => track.stop());

@@ -66,5 +66,6 @@
   "welcome.providers.setupAction": "Set up",
   "welcome.providers.skip": "Skip for now",
   "welcome.providers.title": "Connect your agents",
-  "welcome.providers.unknown": "Status unknown"
+  "welcome.providers.unknown": "Status unknown",
+  "welcome.providers.zeroConnectedHint": "No agents connected yet. You can skip for now and install or sign in anytime from the model picker or Settings › Providers."
 }

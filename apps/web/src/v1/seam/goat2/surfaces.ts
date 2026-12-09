@@ -428,6 +428,13 @@ export const cardActiveRun: typeof Api.cardActiveRun = cardActiveRunFn;
 export { startWorkspaceFocus, moveWorkspaceFocus, workspaceAreaProps } from "../../lib/workspaceFocus";
 export { toggleThreadRightPanelMaximized } from "./rightPanel/rightPanelControls.ts";
 export { requestThreadRename } from "./RenameThreadDialog";
+export { KeyboardShortcutsDialog } from "./KeyboardShortcutsDialog.tsx";
+export {
+  closeShortcutsHelp,
+  openShortcutsHelp,
+  toggleShortcutsHelp,
+  useShortcutsHelpOpen,
+} from "./shortcutsHelpStore.ts";
 
 // PART_HOT W4 §6 W3-W6: what single GOAT 2 callers and their tests took from seam files by path.
 import { openPaletteProject as openPaletteProjectFn } from "./palette/openPaletteProject.ts";

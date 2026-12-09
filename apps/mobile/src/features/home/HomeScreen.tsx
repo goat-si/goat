@@ -116,7 +116,8 @@ import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
 import { WorkspaceTabHeaderAboveContext } from "../workspace/workspace-tab-header-context";
 import { ThreadListFilters } from "./ThreadListFilters";
 import { DecisionInboxRow } from "../decisions/DecisionInboxRow";
-import { deriveHomeEmptyState, NO_THREADS_DETAIL } from "./home-empty-state";
+import { useRetryEnvironment } from "../connection/useRetryEnvironment";
+import { deriveHomeEmptyState } from "./home-empty-state";
 
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. Absent means on screen. */
@@ -296,7 +297,7 @@ export function HomeScreen(props: HomeScreenProps) {
       animated: false,
     });
   });
-  const swipeRowActivation = createSwipeRowActivation();
+  const [swipeRowActivation] = useState(createSwipeRowActivation);
   const activateVisibleRows = (rows: ReadonlyArray<ThreadListV2ListItem>) => {
     const state = listRef.current?.getState();
     if (state === undefined || !(state.end >= 0)) return;
@@ -763,7 +764,37 @@ export function HomeScreen(props: HomeScreenProps) {
       ? null
       : (props.savedConnectionsById[props.selectedEnvironmentId]?.environmentLabel ??
         "this environment");
-  const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length);
+  const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length, gt);
+  const retryEnvironment = useRetryEnvironment();
+  const handleEmptyStateRetry = () => {
+    const failedIds = props.environments
+      .filter(
+        (environment) =>
+          environment.connectionState === "error" || environment.connectionState === "offline",
+      )
+      .map((environment) => environment.environmentId);
+    const retryIds =
+      failedIds.length > 0
+        ? failedIds
+        : props.environments.map((environment) => environment.environmentId);
+    if (retryIds.length === 0) {
+      props.onAddConnection();
+      return;
+    }
+    for (const environmentId of retryIds) {
+      void retryEnvironment(environmentId);
+    }
+  };
+  const emptyAction =
+    emptyState.actionKind === "pair"
+      ? { label: gt("Scan QR code"), icon: "qrcode.viewfinder" as const, onPress: props.onAddConnection }
+      : emptyState.actionKind === "manage-machines"
+        ? { label: gt("Change hub"), icon: "plus" as const, onPress: props.onAddConnection }
+        : emptyState.actionKind === "retry"
+          ? { label: gt("Retry"), icon: "arrow.clockwise" as const, onPress: handleEmptyStateRetry }
+          : emptyState.actionKind === "new-thread"
+            ? { label: gt("New thread"), icon: "square.and.pencil" as const, onPress: props.onStartNewTask }
+            : null;
 
   if (!hasAnyThreads) {
     return (
@@ -798,24 +829,16 @@ export function HomeScreen(props: HomeScreenProps) {
                 <EmptyState
                   title={emptyState.title}
                   detail={emptyState.detail}
-                  actionLabel={
-                    emptyState.showsAddEnvironment
-                      ? props.catalogState.hasConnections
-                        ? gt("Change hub")
-                        : gt("Scan QR code")
-                      : undefined
-                  }
-                  onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
+                  actionLabel={emptyAction?.label}
+                  onAction={emptyAction?.onPress}
                   action={
-                    usesAndroidSheetChrome && emptyState.showsAddEnvironment ? (
+                    usesAndroidSheetChrome && emptyAction ? (
                       <FloatingActionButton
-                        label={
-                          props.catalogState.hasConnections ? gt("Change hub") : gt("Scan QR code")
-                        }
-                        icon={props.catalogState.hasConnections ? "plus" : "qrcode.viewfinder"}
+                        label={emptyAction.label}
+                        icon={emptyAction.icon}
                         variant="extended"
                         tone="primary"
-                        onPress={props.onAddConnection}
+                        onPress={emptyAction.onPress}
                       />
                     ) : undefined
                   }
@@ -890,7 +913,13 @@ export function HomeScreen(props: HomeScreenProps) {
         variant="plain"
       />
     ) : (
-      <EmptyState title={gt("No threads yet")} detail={NO_THREADS_DETAIL} variant="plain" />
+      <EmptyState
+        title={gt("No threads yet")}
+        detail={gt("Start a thread and an agent gets to work on one of your machines.")}
+        actionLabel={gt("New thread")}
+        onAction={props.onStartNewTask}
+        variant="plain"
+      />
     );
 
   if (Platform.OS === "android" && threadListV2Items.length === 0) {

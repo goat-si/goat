@@ -884,3 +884,21 @@ it("reports active browser control only while a browser screen cell runs or a br
   expect(hasActiveBrowserControl(state, [{ threadId: "t", targetId: runtimeTabId, phase: "acting", runId: "old" }])).toBe(false);
   expect(CELL_END_LINGER_MS).toBe(5_000);
 });
+
+it("Track 6A-3: a browser card carries the engine and EngineChoice its screen_run cell recorded", () => {
+  const at = new Date().toISOString();
+  const choice = { device: "mac-studio", engine: "aside", reason: "Signed in to the site in Aside", attempts: [{ engine: "aside", ok: true }] };
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Web task", status: "running", activeRunId: "r1", archivedAt: null, fenced: null, machine: null } as never;
+  const call = item("t", "r1", "call-1", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    completedAt: at,
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "example.com", tabId: "tab-1" }] } },
+    output: { structuredContent: { status: "ok", value: { cellId: "cell-1", engine: choice } } },
+  });
+  state.threads.t = { ...emptyThread("t", null), lines: [line(1, at, { type: "item.completed", runId: "r1", engineLocator: null, item: call })] } as never;
+  const [card] = collectComputerUseSessions(state, [], Date.parse(at) + 1);
+  expect(card).toMatchObject({ kind: "browser", tabId: "tab-1", engine: "aside", engineChoice: choice });
+});
+

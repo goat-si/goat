@@ -60,7 +60,11 @@
       "tailscaleProxyRouting": false,
       "cliProxyEnabled": false,
       "providerOrder": [],
-      "remoteLiveAccess": { "devices": "control", "desktop": "control", "browser": "control" },
+      "remoteLiveAccess": {
+        "devices": "control",
+        "desktop": "control",
+        "browser": "control"
+      },
       "keepAwakeWhileAgentsWork": true,
       "automaticRuntimeUpdates": true,
       "automaticServerUpdates": true,
@@ -103,6 +107,13 @@
         "allowedBotLogins": [],
         "conflicts": "react",
         "conflictMaxIdleDays": 3
+      },
+      "notifications": {
+        "turnCompleteMode": "unfocused",
+        "phoneOnlyWhenAway": true,
+        "awayAfterSecs": 60,
+        "heldEscalationSecs": 30,
+        "muteExemptNeedsYou": true
       }
     }
   }

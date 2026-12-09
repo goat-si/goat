@@ -20,6 +20,7 @@
   "app.errorBoundary.title": "문제가 생겼어요",
   "app.errorBoundary.tryAgain": "다시 시도",
   "app.hostRefused": "호스트가 이 요청을 처리하지 못했어요.",
+  "app.hostStartMenuHint": "문제를 해결한 뒤 앱 메뉴(GOAT › 호스트 시작)에서 다시 시도하세요.",
   "app.loading": "불러오는 중…",
   "app.loadingBots": "봇을 불러오는 중…",
   "app.reload": "다시 불러오기"

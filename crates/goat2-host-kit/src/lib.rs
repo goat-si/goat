@@ -22,6 +22,7 @@ pub mod owner_log;
 pub use goat2_engine_api::owner_acl;
 pub mod power;
 pub mod presence;
+pub mod presence_registry;
 pub mod pressure;
 #[cfg(target_os = "linux")]
 pub mod pressure_events;

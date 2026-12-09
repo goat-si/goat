@@ -8,6 +8,7 @@ import {
 /** Pen push doorbells name one of these channels (FCM `android.notification.channel_id`). */
 export const BOT_REPLIES_CHANNEL_ID = "bot_replies";
 export const NEEDS_YOU_CHANNEL_ID = "needs_you";
+export const TURN_UPDATES_CHANNEL_ID = "turn_updates";
 export const PUSH_CHANNEL_GROUP_ID = "goat_bots";
 
 // Android vibration patterns are [wait, buzz, wait, buzz, ...] in ms.
@@ -20,6 +21,8 @@ export interface PushChannelCopy {
   readonly botRepliesDescription: string;
   readonly needsYou: string;
   readonly needsYouDescription: string;
+  readonly turnUpdates: string;
+  readonly turnUpdatesDescription: string;
 }
 
 // Channels are created outside React (before any screen renders), so their names cannot go through the GT
@@ -31,6 +34,8 @@ const COPY: Readonly<Record<string, PushChannelCopy>> = {
     botRepliesDescription: "New replies from your bots.",
     needsYou: "Needs you",
     needsYouDescription: "Approvals and questions waiting for you.",
+    turnUpdates: "Finished turns",
+    turnUpdatesDescription: "Completed or failed agent turns.",
   },
   es: {
     group: "Bots de GOAT",
@@ -38,6 +43,8 @@ const COPY: Readonly<Record<string, PushChannelCopy>> = {
     botRepliesDescription: "Nuevas respuestas de tus bots.",
     needsYou: "Te necesita",
     needsYouDescription: "Aprobaciones y preguntas que te esperan.",
+    turnUpdates: "Turnos terminados",
+    turnUpdatesDescription: "Turnos completados o con error.",
   },
   zh: {
     group: "GOAT 机器人",
@@ -45,6 +52,8 @@ const COPY: Readonly<Record<string, PushChannelCopy>> = {
     botRepliesDescription: "来自你的机器人的新回复。",
     needsYou: "需要你处理",
     needsYouDescription: "等待你处理的审批和问题。",
+    turnUpdates: "完成的回合",
+    turnUpdatesDescription: "已完成或失败的代理回合。",
   },
   "pt-BR": {
     group: "Bots do GOAT",
@@ -52,6 +61,8 @@ const COPY: Readonly<Record<string, PushChannelCopy>> = {
     botRepliesDescription: "Novas respostas dos seus bots.",
     needsYou: "Precisa de você",
     needsYouDescription: "Aprovações e perguntas aguardando você.",
+    turnUpdates: "Turnos concluídos",
+    turnUpdatesDescription: "Turnos de agente concluídos ou com falha.",
   },
   fr: {
     group: "Bots GOAT",
@@ -59,6 +70,8 @@ const COPY: Readonly<Record<string, PushChannelCopy>> = {
     botRepliesDescription: "Nouvelles réponses de vos bots.",
     needsYou: "Vous attend",
     needsYouDescription: "Approbations et questions qui vous attendent.",
+    turnUpdates: "Tours terminés",
+    turnUpdatesDescription: "Tours d'agent terminés ou en échec.",
   },
   de: {
     group: "GOAT-Bots",
@@ -66,6 +79,8 @@ const COPY: Readonly<Record<string, PushChannelCopy>> = {
     botRepliesDescription: "Neue Antworten deiner Bots.",
     needsYou: "Braucht dich",
     needsYouDescription: "Freigaben und Fragen, die auf dich warten.",
+    turnUpdates: "Abgeschlossene Durchläufe",
+    turnUpdatesDescription: "Abgeschlossene oder fehlgeschlagene Agenten-Durchläufe.",
   },
   ja: {
     group: "GOAT ボット",
@@ -73,6 +88,8 @@ const COPY: Readonly<Record<string, PushChannelCopy>> = {
     botRepliesDescription: "ボットからの新しい返信。",
     needsYou: "対応が必要",
     needsYouDescription: "あなたを待っている承認と質問。",
+    turnUpdates: "完了したターン",
+    turnUpdatesDescription: "完了または失敗したエージェントターン。",
   },
   ko: {
     group: "GOAT 봇",
@@ -80,6 +97,8 @@ const COPY: Readonly<Record<string, PushChannelCopy>> = {
     botRepliesDescription: "봇이 보낸 새 답장입니다.",
     needsYou: "확인 필요",
     needsYouDescription: "나를 기다리는 승인과 질문입니다.",
+    turnUpdates: "완료된 턴",
+    turnUpdatesDescription: "완료되었거나 실패한 에이전트 턴입니다.",
   },
   ru: {
     group: "Боты GOAT",
@@ -87,6 +106,8 @@ const COPY: Readonly<Record<string, PushChannelCopy>> = {
     botRepliesDescription: "Новые ответы ваших ботов.",
     needsYou: "Нужны вы",
     needsYouDescription: "Одобрения и вопросы, которые ждут вас.",
+    turnUpdates: "Завершённые ходы",
+    turnUpdatesDescription: "Завершённые или завершившиеся ошибкой ходы агента.",
   },
 };
 
@@ -127,6 +148,19 @@ export function goatPushChannels(
         enableVibrate: true,
         vibrationPattern: NEEDS_YOU_VIBRATION,
         enableLights: true,
+        showBadge: true,
+        lockscreenVisibility: AndroidNotificationVisibility.PRIVATE,
+      },
+    },
+    {
+      id: TURN_UPDATES_CHANNEL_ID,
+      input: {
+        name: copy.turnUpdates,
+        description: copy.turnUpdatesDescription,
+        importance: AndroidImportance.DEFAULT,
+        groupId: PUSH_CHANNEL_GROUP_ID,
+        enableVibrate: true,
+        vibrationPattern: BOT_REPLIES_VIBRATION,
         showBadge: true,
         lockscreenVisibility: AndroidNotificationVisibility.PRIVATE,
       },
