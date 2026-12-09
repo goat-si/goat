@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { bootChunk, bundleMain } from "../scripts/bundle-main.ts";
+import { Script } from "node:vm";
+import { bootChunk, bundleMain, bundlePreloads } from "../scripts/bundle-main.ts";
 
 // SB-02 (P4-A2) budget for the desktop boot chunk: dist/main.js and every chunk it imports statically, which Electron
 // loads and evaluates before main.ts's first line and before the ready event. It bundles in memory with the same
@@ -47,5 +48,33 @@ describe("desktop boot bundle", async () => {
     const chunk = output.output.find((item) => item.type === "chunk" && item.moduleIds.some((id) => id.endsWith("/src/mainSubsystems.ts")));
     assert.ok(chunk !== undefined && chunk.type === "chunk" && chunk.isDynamicEntry, "mainSubsystems.ts is not a dynamic chunk");
     assert.ok(!boot.files.includes(chunk.fileName));
+  });
+
+  it("imports @goat2/secret-redaction as a package and never inlines it", () => {
+    // dist/node_modules/@goat2/secret-redaction is the copy the app ships (scripts/emit-secret-redaction.ts).
+    const chunks = output.output.filter((item) => item.type === "chunk");
+    assert.ok(chunks.some((chunk) => chunk.code.includes('from "@goat2/secret-redaction"')), "no chunk imports @goat2/secret-redaction");
+    for (const chunk of chunks) {
+      assert.ok(!chunk.moduleIds.some((id) => id.includes("packages/secret-redaction")), chunk.fileName + " inlines @goat2/secret-redaction");
+    }
+  });
+});
+
+describe("desktop preload bundles", async () => {
+  const preloads = await bundlePreloads(false);
+
+  it("builds the three preloads at the paths main.ts and the permission guide load", () => {
+    assert.deepEqual(preloads.map(([file]) => file), ["preload.cjs", "mac-permission-preload.cjs", "preview/guestPreload.cjs"]);
+  });
+
+  it("parses each preload as Electron runs a sandboxed preload: the body of a function with these parameters", () => {
+    // A top-level declaration named like one of them would be a SyntaxError and the window would never load.
+    const parameters = "exports, require, module, __filename, __dirname, process, global, Buffer, setImmediate, clearImmediate";
+    for (const [file, code] of preloads) {
+      assert.ok(code.startsWith('"use strict";'), file + " lost strict mode");
+      assert.doesNotThrow(() => new Script("(function (" + parameters + ") {\n" + code + "\n})", { filename: file }), file);
+      const requires = [...code.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/gu)].map((match) => match[1]);
+      assert.deepEqual([...new Set(requires)], ["electron"], file + " requires more than electron");
+    }
   });
 });

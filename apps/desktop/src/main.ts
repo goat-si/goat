@@ -2049,6 +2049,9 @@ async function confirmQuitOnce(ask: boolean): Promise<"stop" | "keep" | "cancel"
 app.on("before-quit", (event) => {
   if (hostStopped) return;
   event.preventDefault();
+  // A quit while whenReady still awaits the subsystem chunk: no host was started yet, so nothing can cancel this quit
+  // (no question is asked), and whenReady must not install the subsystems or open a window after it.
+  if (!subsystemsInstalled) subsystemsAbandoned = true;
   if (quitting || supervisor.state.phase === "stopping") return;
   quitting = true;
   const ask = !quitFromSignal && !(subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate());

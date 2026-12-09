@@ -52,16 +52,22 @@ export async function bundleMain(write: boolean): Promise<RolldownOutput> {
   });
 }
 
-async function bundlePreloads(): Promise<void> {
+/** The three sandboxed preloads, each one CommonJS file; returns [dist-relative file, code]. */
+export async function bundlePreloads(write: boolean): Promise<Array<readonly [string, string]>> {
+  const built: Array<readonly [string, string]> = [];
   for (const preload of PRELOADS) {
-    await build({
+    const output = await build({
       ...shared,
       input: join(SRC, preload.input),
-      write: true,
+      write,
       // strict: the tsc build emitted "use strict" for the .cts preloads; keep their semantics.
       output: { ...sharedOutput, file: join(DIST, preload.file), format: "cjs", codeSplitting: false, strict: true },
     });
+    const chunks = output.output.filter((item) => item.type === "chunk");
+    if (chunks.length !== 1 || chunks[0] === undefined) throw new Error(preload.input + " did not bundle to one file");
+    built.push([preload.file, chunks[0].code]);
   }
+  return built;
 }
 
 export interface BootChunk {
@@ -100,7 +106,7 @@ async function main(): Promise<void> {
     if (entry !== "node_modules") await rm(join(DIST, entry), { recursive: true, force: true });
   }
   const output = await bundleMain(true);
-  await bundlePreloads();
+  await bundlePreloads(true);
   if (process.argv.includes("--report")) {
     const boot = bootChunk(output);
     const lazy = output.output.filter((item) => item.type === "chunk" && !boot.files.includes(item.fileName));

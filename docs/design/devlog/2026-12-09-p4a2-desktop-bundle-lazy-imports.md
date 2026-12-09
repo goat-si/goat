@@ -63,8 +63,18 @@ subsystem is in the boot chunk (a static `preview/Manager.ts` import added to ma
 now keys on `dist/main.js` (it would have skipped forever on the old `dist/preview/CaptureRedaction.js`).
 
 Gates: `pnpm --filter @goat2/desktop build` exit 0; `pnpm --filter @goat2/desktop typecheck` exit 0;
-`cd apps/desktop && pnpm test` 1207 tests, 1207 pass, 0 skipped, 0 fail (base 1201); `pnpm check:ratchets` pass;
+`cd apps/desktop && pnpm test` 1210 tests, 1210 pass, 0 skipped, 0 fail (base 1201); `pnpm check:ratchets` pass;
 `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+
+## Review (Codex xai/grok-4.7, read-only, one round on 655689837d)
+
+No P0/P1. P2s taken: a quit while whenReady awaits the chunk now marks the boot abandoned in before-quit (no host
+exists yet, so that quit cannot be cancelled); `bootBundle.test.ts` bundles the preloads in memory and parses each one
+as Electron runs a sandboxed preload (strict, only `require("electron")`), and checks `@goat2/secret-redaction` stays an
+import (CI tests without a dist build, so `secretRedactionDist.test.ts` skips there). Rolldown renames a top-level
+binding that would shadow a wrapper parameter (a `const process` added to a preload still parsed), so v1's IIFE wrapper is
+not needed for that. Fix forward (P3): sourcemaps for desktop.log frames; runtime guards on the post-install IPC
+handlers (no renderer exists before install today).
 
 NOT RUN: `scripts/build-dev-app.sh` full Dev app build and install (heavy; the ASAR smoke covers the dist layout it packs);
 Windows and Linux packaged runs (`scripts/release/package-platform-release.ts` copies the same `dist`).
