@@ -32,12 +32,14 @@ nothing sent.
   through the existing point-tap path (`tap_point` in `phone_engine.rs`). The reply carries
   `refId` and `coverRecheck: { sidecarRefusal, ignoredContainers }`.
 - Over the target's center, set aside: the target's own label/icon/wrapper inside its bounds; a
-  layout container (`tab`, `window`, `navigation_bar`, `other`, `group`, `*layout`, ...) that
-  encloses the target and either comes before it in tree order (an ancestor) or spans the whole
-  screen. Refusal kept for: any modal surface (alert, dialog, sheet, popover, modal, menu) the target
-  is not inside; the keyboard band (top of the highest keyboard/key element down, gaps included);
-  a control inside the target; a non-screen container after the target; anything else over the
-  center.
+  layout container (`navigation_bar`, `other`, `group`, `*layout`, ...) that encloses the target and
+  comes before it in tree order (an ancestor; React Native puts full-screen `other` roots there);
+  a window root (`tab`, `tab_group`, `window`, `application`) that encloses the target and spans
+  the whole screen, before or after it. Refusal kept for: any modal surface (alert, dialog, sheet,
+  popover, modal, menu) anywhere in the snapshot, since the sidecar refuses under a higher window
+  layer whatever the list order; the keyboard band (top of the highest keyboard/key element down,
+  gaps included); a control inside the target; any other container drawn after the target, a
+  full-screen `other` / `view` / `FrameLayout` included; anything else over the center.
 - The recheck refuses to judge (refusal kept) without the exact snapshot the tap resolved against, on a
   truncated or malformed tree, a locked or secure screen, an active privacy curtain or taint, and for a
   missing, duplicate, disabled, secure or degenerate target.
@@ -50,6 +52,12 @@ nothing sent.
   failed `ref_tap_on_header_button_above_keyboard_lands_despite_full_screen_tab_container` with
   `phone_refused` / raw `target_covered` (the #4777 symptom); the keyboard and stale-snapshot negatives passed.
 - After the fix: `cargo test -p goat2-phone -p goat2-host-screen`: 75 and 337 passed, 0 failed.
+- Review round 1 (Codex `xai/grok-4.7`, xhigh): two P1s, both fixed. A later full-screen generic
+  container (`other`, `view`, `FrameLayout`) was set aside, and an earlier enclosing alert or sheet
+  counted as the target's ancestor. The new tests
+  `a_full_screen_generic_container_drawn_after_the_target_keeps_the_refusal` and
+  `a_modal_that_comes_before_and_encloses_the_target_still_keeps_the_refusal` failed on the round-1
+  `cover.rs` and pass after.
 - Gates and review results are in the pull request description.
 
 NOT RUN: a live iOS simulator or Android device run of the #4777 screen (this lane runs on Linux).

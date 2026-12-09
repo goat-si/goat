@@ -10,6 +10,12 @@
 //!
 //! The snapshot is a flat list in accessibility tree order (pre-order), so an ancestor always comes
 //! before its descendants; elements carry no parent links or window layers.
+//!
+//! The sidecar also refuses a target under an element of a higher window layer whatever its place
+//! in the list, so list order alone never clears a modal surface: any alert, sheet, dialog, popover
+//! or menu in the snapshot keeps the refusal. Of the containers that come after the target, only
+//! window-root roles that draw nothing (`tab`, `window`, `application`, ...) are set aside, and
+//! only when they span the whole screen.
 
 use serde_json::Value;
 
@@ -141,6 +147,15 @@ fn is_structural(role: &str) -> bool {
     ) || role.ends_with("layout")
 }
 
+/// Window-root containers that draw nothing themselves: the only roles set aside when they come
+/// after the target. A generic `other`, `view` or `*layout` drawn later may be a real overlay.
+fn is_window_root(role: &str) -> bool {
+    matches!(
+        role,
+        "tab" | "tabgroup" | "tablist" | "tabpanel" | "window" | "application"
+    )
+}
+
 /// Passive content a control draws inside itself (its label, icon or image).
 fn is_content(role: &str) -> bool {
     matches!(role, "statictext" | "text" | "label" | "image" | "icon")
@@ -198,11 +213,10 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
             .filter(move |(j, e)| *j != ti && positive(&e.bounds))
     };
 
-    // A modal surface takes every touch outside itself (a sheet's dimmed backdrop dismisses it),
-    // so the target must sit inside it: a modal that encloses it and comes first is its ancestor.
-    if let Some((_, m)) =
-        others().find(|(j, e)| is_modal(&norm(&e.role)) && !(*j < ti && encloses(&e.bounds, t)))
-    {
+    // A modal surface takes every touch outside itself (a sheet's dimmed backdrop dismisses it) and
+    // may sit in a higher window layer whatever its place in the list, so any modal keeps the
+    // refusal.
+    if let Some((_, m)) = others().find(|(_, e)| is_modal(&norm(&e.role))) {
         return covered(m, "modal_surface");
     }
 
@@ -254,12 +268,10 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
             continue;
         }
         // A container around the target: its ancestor when it comes first, or a screen-sized
-        // root (a window or the full-screen `tab` of #4777) that draws nothing over it.
-        let ancestor_modal = is_modal(&role) && j < ti;
-        if encloses(&o.bounds, t)
-            && (ancestor_modal || is_structural(&role))
-            && (j < ti || encloses(&o.bounds, &screen))
-        {
+        // window root (the full-screen `tab` of #4777) that draws nothing over it.
+        let ancestor = j < ti && is_structural(&role);
+        let window_root = is_window_root(&role) && encloses(&o.bounds, &screen);
+        if encloses(&o.bounds, t) && (ancestor || window_root) {
             if !ignored_containers.contains(&o.role) {
                 ignored_containers.push(o.role.clone());
             }

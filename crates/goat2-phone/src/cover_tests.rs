@@ -142,7 +142,9 @@ fn any_alert_or_sheet_the_target_is_not_inside_keeps_the_refusal() {
 }
 
 #[test]
-fn a_button_inside_the_alert_is_clear_when_only_the_alert_encloses_it() {
+fn a_modal_that_comes_before_and_encloses_the_target_still_keeps_the_refusal() {
+    // The sidecar refuses under a higher window layer whatever the list order, so an alert or sheet
+    // listed before the target is never taken for its ancestor.
     let elements = vec![
         el("@e1", "tab", 0.0, 0.0, 402.0, 874.0),
         el("@e2", "button", 346.0, 66.0, 36.0, 36.0),
@@ -150,13 +152,63 @@ fn a_button_inside_the_alert_is_clear_when_only_the_alert_encloses_it() {
         el("@e4", "static_text", 80.0, 350.0, 242.0, 40.0),
         el("@e5", "button", 70.0, 460.0, 262.0, 44.0),
     ];
-    assert_eq!(
-        recheck_ref_tap_cover(&elements, "@e5"),
-        CoverRecheck::Clear {
-            x: 201.0,
-            y: 482.0,
-            ignored_containers: vec!["tab".to_owned(), "alert".to_owned()],
-        }
+    let verdict = recheck_ref_tap_cover(&elements, "@e5");
+    assert!(
+        matches!(
+            verdict,
+            CoverRecheck::Covered {
+                reason: "modal_surface",
+                ..
+            }
+        ),
+        "{verdict:?}"
+    );
+    let sheet_first = vec![
+        el("@e1", "sheet", 0.0, 0.0, 402.0, 874.0),
+        el("@e2", "button", 346.0, 66.0, 36.0, 36.0),
+    ];
+    let verdict = recheck_ref_tap_cover(&sheet_first, "@e2");
+    assert!(
+        matches!(
+            verdict,
+            CoverRecheck::Covered {
+                reason: "modal_surface",
+                ..
+            }
+        ),
+        "{verdict:?}"
+    );
+}
+
+#[test]
+fn a_full_screen_generic_container_drawn_after_the_target_keeps_the_refusal() {
+    // Only window roots (tab, window, application) are set aside after the target; a later
+    // full-screen `other`, `view` or Android `FrameLayout` may be a real overlay.
+    for role in ["other", "view", "FrameLayout", "cell"] {
+        let mut overlay = issue_4777(false);
+        overlay.push(el("@e40", role, 0.0, 0.0, 402.0, 874.0));
+        let verdict = recheck_ref_tap_cover(&overlay, "@e3");
+        assert_eq!(
+            verdict,
+            CoverRecheck::Covered {
+                by_ref: "@e40".to_owned(),
+                by_role: role.to_owned(),
+                reason: "container_above_target",
+            },
+            "{role}"
+        );
+    }
+    // The same overlay with the keys reported as plain buttons and the center in a key gap.
+    let gap = vec![
+        el("@e1", "button", 160.0, 700.0, 80.0, 40.0),
+        el("@e2", "other", 0.0, 0.0, 402.0, 874.0),
+        el("@e3", "button", 4.0, 690.0, 150.0, 60.0),
+        el("@e4", "button", 246.0, 690.0, 150.0, 60.0),
+    ];
+    let verdict = recheck_ref_tap_cover(&gap, "@e1");
+    assert!(
+        matches!(verdict, CoverRecheck::Covered { reason: "container_above_target", ref by_ref, .. } if by_ref == "@e2"),
+        "{verdict:?}"
     );
 }
 
