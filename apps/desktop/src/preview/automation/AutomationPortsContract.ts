@@ -57,7 +57,8 @@ export interface AutomationTabSource {
   withAgentInputInjection?<T>(runtimeTabId: string, run: () => Promise<T>, options?: AgentInputInjectionOptions): Promise<T>;
   isIncidentalHumanInput?(runtimeTabId: string): boolean;
   isExplicitHumanTakeover?(runtimeTabId: string): boolean;
-  dispatchDirectInput?(runtimeTabId: string, method: string, params: Record<string, unknown>): Promise<boolean>;
+  /** `admit` throws when the input may no longer go out; it runs right before the guest receives it. */
+  dispatchDirectInput?(runtimeTabId: string, method: string, params: Record<string, unknown>, admit?: () => void): Promise<boolean>;
   answerJavaScriptDialog?(runtimeTabId: string, answer: { readonly accept: boolean; readonly promptText?: string }): boolean;
   hasOpenDialog?(runtimeTabId: string): boolean; waitForDialogOpen?(runtimeTabId: string): { readonly promise: Promise<{ readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string }>; readonly cancel: () => void };
   observedDialog?(runtimeTabId: string): { readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null;

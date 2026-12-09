@@ -1,0 +1,323 @@
+package daemon
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/login"
+	"github.com/goat-si/goat/apps/pen/internal/logintest"
+	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/relaytest"
+	"github.com/goat-si/goat/apps/pen/mobile"
+)
+
+func issuePhoneAssertionJSON(t *testing.T, f *logintest.Server, acct login.Account, phoneID *mobile.Identity) string {
+	t.Helper()
+	noisePub, err := ident.B64.DecodeString(phoneID.NoisePub())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signPub, err := ident.B64.DecodeString(phoneID.SignPub())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := login.IssueWithAccount(f.Signer(), f.URL, acct.Sub, acct.Email, acct.AccountID, acct.Provider, signPub, noisePub, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestPhoneAccountAdmitSecurityAndLifecycle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	rs := relaytest.New()
+	defer rs.Close()
+
+	f := loginFake(t)
+	f.Interval = 1
+	acct := login.Account{
+		AccountID: "acct_phone_admit_01",
+		Sub:       "google-sub-phone-01",
+		Email:     "mobile@trygoat.ai",
+		Provider:  login.ProviderGoogle,
+	}
+	f.AutoApprove = &acct
+
+	// Desktop Machine A signs into account (locked by default; even if unlocked, T6 requires Desktop approval + listed client).
+	a := founder(t, ctx, rs, "desktop-a", nil)
+	if _, err := a.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL); err != nil {
+		t.Fatalf("desktop A login: %v", err)
+	}
+	unlockMesh(t, a)
+
+	// Register goat2 service on Desktop A with zero clients initially.
+	svcKey := newKey(t)
+	prog := newProgram(t, "goat2", svcKey)
+	prog.serve()
+	h := register(t, a, "goat2", prog.port(), svcKey)
+	if m := h.op(t, listOp(1)); m["t"] != "clients" {
+		t.Fatalf("initial service.clients failed: %v", m)
+	}
+
+	// Open phone.account.watch on Desktop A.
+	watchConn, err := net.Dial("unix", SocketPath(a.st))
+	if err != nil {
+		t.Fatalf("dial phone.account.watch: %v", err)
+	}
+	defer watchConn.Close()
+	if _, err := watchConn.Write([]byte(`{"op":"phone.account.watch"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	watchReader := bufio.NewReader(watchConn)
+	_ = watchConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	initLine, err := watchReader.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read initial phone.account.watch: %v", err)
+	}
+	if !strings.Contains(initLine, `"t":"phone-account-admits"`) || !strings.Contains(initLine, `"requests":[]`) {
+		t.Fatalf("unexpected initial watch line: %s", initLine)
+	}
+
+	phoneID, err := mobile.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	desktopNode, err := mobile.NewNode(a.d.NodeID(), ident.B64.EncodeToString(a.d.id.NoisePub), rs.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Negative T6 check: Before Desktop approval, dialing goat2 service as listed client MUST fail with 4401!
+	if _, err := mobile.Dial(phoneID, desktopNode, "goat2", 3000); err == nil {
+		t.Fatal("unapproved phone was allowed to dial goat2 service before Desktop approval")
+	}
+
+	// 2. Negative T6 check: Stolen assertion (bound to another NoisePub) MUST fail closed!
+	otherPhone, err := mobile.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stolenAssertion := issuePhoneAssertionJSON(t, f, acct, otherPhone)
+	if _, err := mobile.RequestAccountPhoneAdmit(phoneID, desktopNode, stolenAssertion, "Attacker iPhone", "ios", 3000); err == nil {
+		t.Fatal("stolen assertion with mismatched NoisePub succeeded")
+	}
+
+	// 3. Valid phone OAuth admission request queues 6-digit SAS card, NEVER commits accountVerified!
+	validAssertion := issuePhoneAssertionJSON(t, f, acct, phoneID)
+	admitRes, err := mobile.RequestAccountPhoneAdmit(phoneID, desktopNode, validAssertion, "Jun's iPhone", "ios", 5000)
+	if err != nil {
+		t.Fatalf("RequestAccountPhoneAdmit failed: %v", err)
+	}
+	if admitRes.RequestID == "" || len(admitRes.Code) != 6 || admitRes.NodeID != a.d.NodeID() {
+		t.Fatalf("unexpected admitRes: %+v", admitRes)
+	}
+
+	// Watch stream receives sanitized view (ZERO assertion/sig/signPub/card bytes).
+	_ = watchConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	queuedLine, err := watchReader.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read queued phone.account.watch: %v", err)
+	}
+	for _, forbidden := range []string{`"assertion"`, `"sig"`, `"signPub"`, `"card"`, `"eyJ"`} {
+		if strings.Contains(queuedLine, forbidden) {
+			t.Fatalf("phone.account.watch leaked forbidden field %s: %s", forbidden, queuedLine)
+		}
+	}
+	if !strings.Contains(queuedLine, admitRes.RequestID) || !strings.Contains(queuedLine, admitRes.Code) {
+		t.Fatalf("watch line missing requestID/code: %s", queuedLine)
+	}
+
+	// Still NOT admitted before Desktop approves (T6: never committed as accountVerified even on unlocked mesh!).
+	if _, err := mobile.Dial(phoneID, desktopNode, "goat2", 2000); err == nil {
+		t.Fatal("queued phone bypassed Desktop approval and dialed goat2 service")
+	}
+
+	// 4. Desktop approves via phone.account.answer -> returns NoisePub -> host lists phone in service.clients.
+	var ans PhoneAccountAdmitAnswer
+	if err := Call(a.st, Request{Op: "phone.account.answer", ID: admitRes.RequestID, Accept: true}, &ans); err != nil {
+		t.Fatalf("phone.account.answer approve: %v", err)
+	}
+	if ans.State != "approved" || ans.NoisePub != phoneID.NoisePub() || ans.DeviceName != "Jun's iPhone" || ans.Platform != "ios" {
+		t.Fatalf("unexpected approve answer: %+v", ans)
+	}
+	if m := h.op(t, listOp(2, entry(clientID(0), ans.NoisePub))); m["t"] != "clients" {
+		t.Fatalf("add approved phone to service.clients failed: %v", m)
+	}
+
+	// Now phone dials as an ordinary listed client and connects cleanly!
+	st, err := mobile.Dial(phoneID, desktopNode, "goat2", 5000)
+	if err != nil {
+		t.Fatalf("approved listed phone Dial failed: %v", err)
+	}
+	if err := st.Send([]byte("hello-from-oauth-phone\n")); err != nil {
+		t.Fatalf("listed phone send: %v", err)
+	}
+	got, err := st.Recv()
+	if err != nil || !strings.Contains(string(got), "hello-from-oauth-phone") {
+		t.Fatalf("listed phone recv = %q err=%v", string(got), err)
+	}
+
+	// 5. Instant 1-tap Revoke (T6): removing phone from service.clients immediately closes live session and blocks re-dial!
+	if m := h.op(t, listOp(3)); m["t"] != "clients" {
+		t.Fatalf("revoke phone from service.clients failed: %v", m)
+	}
+	if _, err := mobile.Dial(phoneID, desktopNode, "goat2", 2000); err == nil {
+		t.Fatal("revoked phone was still able to dial goat2 service")
+	}
+	st.Close()
+
+	// 6. Deny cooldown (T1): denying a phone blocks its key for 24 hours.
+	phone2, err := mobile.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2 := issuePhoneAssertionJSON(t, f, acct, phone2)
+	admit2, err := mobile.RequestAccountPhoneAdmit(phone2, desktopNode, a2, "Unknown iPhone", "ios", 5000)
+	if err != nil {
+		t.Fatalf("phone2 admit request: %v", err)
+	}
+	var denyAns PhoneAccountAdmitAnswer
+	if err := Call(a.st, Request{Op: "phone.account.answer", ID: admit2.RequestID, Accept: false}, &denyAns); err != nil {
+		t.Fatalf("phone.account.answer deny: %v", err)
+	}
+	if denyAns.State != "denied" {
+		t.Fatalf("deny answer = %+v, want denied", denyAns)
+	}
+	if _, err := mobile.RequestAccountPhoneAdmit(phone2, desktopNode, a2, "Unknown iPhone", "ios", 2000); err == nil {
+		t.Fatal("denied phone was allowed to re-request admission within 24h cooldown")
+	}
+
+	// 7. E2EE Account Room Key (T4/T5): minted when signed in, stable across calls, zeroed & deleted on logout.
+	var rk1, rk2 AccountRoomKeyResult
+	if err := Call(a.st, Request{Op: "account.room.key"}, &rk1); err != nil {
+		t.Fatalf("account.room.key 1: %v", err)
+	}
+	if err := Call(a.st, Request{Op: "account.room.key"}, &rk2); err != nil {
+		t.Fatalf("account.room.key 2: %v", err)
+	}
+	if rk1.AccountID != acct.AccountID || rk1.RoomKey == "" || rk1.RoomKey != rk2.RoomKey {
+		t.Fatalf("unexpected roomKey results: rk1=%+v rk2=%+v", rk1, rk2)
+	}
+	if dec, err := ident.B64.DecodeString(rk1.RoomKey); err != nil || len(dec) != 32 {
+		t.Fatalf("roomKey decoded len=%d err=%v, want 32", len(dec), err)
+	}
+
+	// Logout clears roomKey file and refuses subsequent account.room.key calls.
+	if _, err := a.d.AccountLogoutContext(ctx); err != nil {
+		t.Fatalf("desktop A logout: %v", err)
+	}
+	var rkAfter AccountRoomKeyResult
+	if err := Call(a.st, Request{Op: "account.room.key"}, &rkAfter); err == nil {
+		t.Fatalf("account.room.key succeeded after logout: %+v", rkAfter)
+	}
+}
+
+func TestMobileSignedDeviceLoginAndReplaceMeshRoomKeyFencing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	rs := relaytest.New()
+	defer rs.Close()
+
+	f := loginFake(t)
+	f.Interval = 1
+	acct := login.Account{
+		AccountID: "acct_mobile_signed_01",
+		Sub:       "google-sub-mobile-signed-01",
+		Email:     "signed@trygoat.ai",
+		Provider:  login.ProviderGoogle,
+	}
+	f.AutoApprove = &acct
+
+	a := founder(t, ctx, rs, "desktop-signed", nil)
+	if _, err := a.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL); err != nil {
+		t.Fatalf("desktop login: %v", err)
+	}
+
+	// 1. Mobile completes canonical Ed25519-signed device start + poll against logintest.Server (P1 #1).
+	phoneID, err := mobile.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := mobile.StartMobileDeviceLogin(phoneID, f.URL, "google", "Jun's iPhone", 5000)
+	if err != nil {
+		t.Fatalf("StartMobileDeviceLogin: %v", err)
+	}
+	if started.DeviceCode == "" || started.UserCode == "" {
+		t.Fatalf("unexpected started: %+v", started)
+	}
+	var polled *mobile.MobileDeviceTokenResult
+	waitUntil(t, 5*time.Second, "signed mobile poll returns verified token", func() bool {
+		res, err := mobile.PollMobileDeviceToken(phoneID, f.URL, started.DeviceCode, 5000)
+		if err != nil {
+			t.Fatalf("PollMobileDeviceToken: %v", err)
+		}
+		if res != nil && !res.Pending {
+			polled = res
+			return true
+		}
+		return false
+	})
+	var members []struct {
+		NodeID string   `json:"nodeId"`
+		Relays []string `json:"relays"`
+	}
+	if err := json.Unmarshal([]byte(polled.MembersJSON), &members); err != nil {
+		t.Fatalf("unmarshal MembersJSON: %v", err)
+	}
+	if polled.AccountID != acct.AccountID || polled.AssertionJSON == "" || len(members) != 1 || len(members[0].Relays) == 0 {
+		t.Fatalf("unexpected polled token: %+v members=%+v", polled, members)
+	}
+
+	// 2. Mint roomKey, queue phone admit, then simulate replaceMesh -> MUST zero RoomKey & clear pending admits (P1 #4 & #5).
+	var rkBefore AccountRoomKeyResult
+	if err := Call(a.st, Request{Op: "account.room.key"}, &rkBefore); err != nil {
+		t.Fatalf("account.room.key before replaceMesh: %v", err)
+	}
+	desktopNode, err := mobile.NewNode(a.d.NodeID(), ident.B64.EncodeToString(a.d.id.NoisePub), rs.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitRes, err := mobile.RequestAccountPhoneAdmit(phoneID, desktopNode, polled.AssertionJSON, "Jun's iPhone", "ios", 5000)
+	if err != nil {
+		t.Fatalf("RequestAccountPhoneAdmit with signed poll assertion: %v", err)
+	}
+
+	// Replace mesh on Desktop A -> MUST zero in-memory RoomKey AND drop queued phone admit!
+	stNew := shortDir(t)
+	newMesh, err := mesh.Found(stNew, a.d.id, "desktop-signed-new", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.d.replaceMesh(newMesh, nil, "desktop-signed-new"); err != nil {
+		t.Fatalf("replaceMesh: %v", err)
+	}
+	a.d.mu.Lock()
+	var roomKeyAfterReplace []byte
+	if a.d.localAcct != nil {
+		roomKeyAfterReplace = a.d.localAcct.RoomKey
+	}
+	a.d.mu.Unlock()
+	if len(roomKeyAfterReplace) != 0 {
+		t.Fatalf("replaceMesh left in-memory RoomKey populated (%d bytes)", len(roomKeyAfterReplace))
+	}
+	var ans PhoneAccountAdmitAnswer
+	if err := Call(a.st, Request{Op: "phone.account.answer", ID: admitRes.RequestID, Accept: true}, &ans); err != nil {
+		t.Fatalf("answer after replaceMesh returned err: %v", err)
+	}
+	if ans.State != "absent" {
+		t.Fatalf("stale phone admit survived replaceMesh: %+v", ans)
+	}
+}

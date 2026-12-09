@@ -68,6 +68,8 @@ const info = ipcRenderer.sendSync("goat2:host-info") as {
   status?: unknown;
   build: Goat2Build | null;
 };
+type DesktopNotificationShow = { id: string; title: string; body?: string; silent?: boolean; requireInteraction?: boolean; threadId: string; ask?: boolean };
+
 interface Goat2HostEndpoint {
   readonly wsUrl: string | null;
   readonly token: string | null;
@@ -957,6 +959,17 @@ contextBridge.exposeInMainWorld(
     revealWindow: (): Promise<void> => ipcRenderer.invoke("goat2:reveal-window"),
     setNotificationBadge: (badge: { count: number; image: string | null }): Promise<void> =>
       ipcRenderer.invoke("goat2:set-notification-badge", { count: badge.count, image: badge.image }),
+    // N-2: OS notifications owned by main (they outlive a reload and close on a cross-device dismissal).
+    showNotification: (request: DesktopNotificationShow): Promise<boolean> => ipcRenderer.invoke("goat2:notification-show", request),
+    closeNotification: (id: string): Promise<void> => ipcRenderer.invoke("goat2:notification-close", id),
+    dismissNotifications: (threadId: string, kind: "ask" | "other"): Promise<number> =>
+      ipcRenderer.invoke("goat2:notification-dismiss", { threadId, kind }),
+    onNotificationClick: (listener: (click: { id: string; threadId: string }) => void): (() => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, click: { id: string; threadId: string }) => listener(click);
+      ipcRenderer.on("goat2:notification-click", wrapped);
+      ipcRenderer.send("goat2:notification-click-ready");
+      return () => ipcRenderer.removeListener("goat2:notification-click", wrapped);
+    },
     openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke("goat2:open-external", url),
     ...(info.build === null ? {} : trustedDesktopApi),
   }),

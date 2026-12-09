@@ -2,5 +2,7 @@
 //! moved for host-core-src-lines; goat2-host-core re-exports both at `push::{sign, credentials}`).
 
 pub mod credentials;
+pub mod dismiss;
 pub mod doorbell;
+pub mod ring;
 pub mod sign;

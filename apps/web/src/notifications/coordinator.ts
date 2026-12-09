@@ -72,6 +72,15 @@ export interface NotificationSource {
   watchCards?(listener: (changes: CardChanges) => void): () => void;
   /** HostClient.watchAttention: the host's bot attention events. A source without it alerts bots from cards only. */
   watchAttention?(watcher: AttentionWatcher): () => void;
+  /** HostClient.watchNotificationDismissed (N-2): a request resolved or a thread was read on some surface. */
+  watchNotificationDismissed?(cb: (frame: NotificationDismissal) => void): () => void;
+}
+
+/** What the coordinator reads from a host `notification_dismissed` frame (N-2). */
+export interface NotificationDismissal {
+  readonly threadId: string;
+  readonly reason: "request_resolved" | "thread_read";
+  readonly threadOpenAsks: number;
 }
 
 export interface NotificationHandle {
@@ -87,7 +96,21 @@ export interface NotificationEnv {
   windows(): boolean;
   permission(): "granted" | "denied" | "default" | "unsupported";
   /** Shows a system notification, or null when the platform refuses it. */
-  show(title: string, options: { readonly body?: string; readonly tag: string; readonly silent?: boolean; readonly requireInteraction?: boolean }, onClick: () => void): NotificationHandle | null;
+  show(
+    title: string,
+    options: {
+      readonly body?: string;
+      readonly tag: string;
+      readonly silent?: boolean;
+      readonly requireInteraction?: boolean;
+      /** The thread the banner is about and whether it is a needs-you ask (N-2: dismissal across devices). */
+      readonly threadId?: string;
+      readonly ask?: boolean;
+    },
+    onClick: () => void,
+  ): NotificationHandle | null;
+  /** Closes the thread's notifications the desktop main process still holds (asks, or replies and completions). */
+  dismiss?(threadId: string, kind: "ask" | "other"): void;
   /** Brings the app window forward (window.focus + the desktop shell's revealWindow). */
   reveal(): void;
   /** Called when the window gains focus; returns the unsubscribe. */
@@ -281,15 +304,37 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   const viewing = (threadId: string) => env.focused() && deps.openThreadIds().includes(threadId);
   const viewingInbox = () => env.focused() && (deps.inboxFocused?.() ?? false);
 
+  // Each tracked banner's thread (N-2), so a read elsewhere closes its reply and completion banners.
+  const tagThread = new Map<string, string>();
+  const closeThreadBanners = (threadId: string) => {
+    for (const [tag, handle] of [...pending]) {
+      if (tagThread.get(tag) !== threadId || askOwner.has(handle)) continue;
+      pending.delete(tag);
+      tagThread.delete(tag);
+      handle.close();
+    }
+  };
+  const onDismissed = (frame: NotificationDismissal) => {
+    if (frame.reason === "thread_read") {
+      closeThreadBanners(frame.threadId);
+      env.dismiss?.(frame.threadId, "other");
+    } else if (frame.threadOpenAsks === 0) {
+      closeAsks(frame.threadId);
+      env.dismiss?.(frame.threadId, "ask");
+    }
+  };
   const show = (title: string, options: Parameters<NotificationEnv["show"]>[1], threadId: string, tracked: boolean) => {
-    const handle = env.show(title, options, () => {
+    const handle = env.show(title, { ...options, threadId }, () => {
       handle?.close();
       pending.delete(options.tag);
       if (handle) dropAsk(handle);
       env.reveal();
       deps.open(threadId);
     });
-    if (handle && tracked) track(options.tag, handle);
+    if (handle && tracked) {
+      track(options.tag, handle);
+      tagThread.set(options.tag, threadId);
+    }
     return handle;
   };
 
@@ -370,6 +415,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
         tag,
         silent: true,
         requireInteraction: env.windows(),
+        ask: kind === "input" && asking(state),
       },
       state.key,
       true,
@@ -402,7 +448,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     // v1 apps/web/src/components/goatBot/GoatBotAttentionNotifier.tsx:36-39 left the OS sound on.
     const handle = show(
       botAttentionTitle(route.botName, event),
-      { tag, silent: true, requireInteraction: env.windows() },
+      { tag, silent: true, requireInteraction: env.windows(), ask: kind === "input" && asking(state) },
       state.key,
       true,
     );
@@ -531,7 +577,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       rememberAsk(
         event.threadId,
         tag,
-        show(botAttentionTitle(event.botName, kind), { tag, silent: true, requireInteraction: env.windows() }, event.threadId, true),
+        show(botAttentionTitle(event.botName, kind), { tag, silent: true, requireInteraction: env.windows(), ask: true }, event.threadId, true),
       );
     }
     const first = results[0];
@@ -784,6 +830,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       }
     },
   });
+  const stopDismissed = source.watchNotificationDismissed?.(onDismissed);
   const stopFocus = env.onFocus(clearPending);
   // v1 applyMode (ThreadNotificationCoordinator.tsx:715-725): clear pending desktop notifications when the mode changes.
   let appliedMode = kit.mode();
@@ -798,6 +845,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     stopped = true;
     unsubscribe();
     stopAttention?.();
+    stopDismissed?.();
     stopFocus();
     stopMode?.();
     for (const gate of gates.values()) gate.clear();

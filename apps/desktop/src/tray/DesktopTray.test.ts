@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { installDesktopTray, type MenuPort } from './DesktopTray.ts';
+import { installDesktopTray, trayToolTip, type MenuPort } from './DesktopTray.ts';
 import type { MenuItemConstructorOptions, NativeImage } from 'electron';
 
 it('builds gated menus, routes picks and updates the tooltip independently', () => {
@@ -44,7 +44,7 @@ it('builds gated menus, routes picks and updates the tooltip independently', () 
     bots: [{ botId: 'main', threadId: 't-main', name: 'Main', role: 'main' }],
   });
   assert.equal(menus.length, 1);
-  assert.equal(tips.at(-1), 'GOAT 2 (Dev) · 3 running');
+  assert.equal(tips.at(-1), 'GOAT 2 (Dev) · 3 running · Needs you 2');
   menus[0]!.events['menu-will-close']!();
   assert.equal(menus.length, 2);
   const items = menus[1]!.items;
@@ -111,4 +111,9 @@ it('WL-313: updates active Computer Use stop and status via updateComputerUse wi
   assert.equal(clearedMenu.some((i) => i.label?.includes('Stop all computer use')), false);
   assert.ok(clearedMenu.some((i) => i.label === 'Task 1'));
   tray.destroy();
+});
+
+it('adds Needs you N to the tooltip while anything waits on the person', () => {
+  assert.equal(trayToolTip('GOAT', { running: 2, needsYou: 0 }), 'GOAT · 2 running');
+  assert.equal(trayToolTip('GOAT', { running: 2, needsYou: 3 }), 'GOAT · 2 running · Needs you 3');
 });

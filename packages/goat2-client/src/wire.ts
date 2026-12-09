@@ -110,6 +110,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   live_view_control_changed: true,
   memory_status: true,
   mesh_hello: true,
+  notification_dismissed: true,
   page: true,
   phone_pairing: true,
   phone_pairing_ended: true,

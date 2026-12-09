@@ -60,6 +60,30 @@ describe("liveViewStatus pure helpers (P3-18)", () => {
     expect(classifyLiveViewError(new Error("boom"))).toBe("unavailable");
   });
 
+  it("keeps the owner's live access refusals apart from a missing permission", () => {
+    // A refused preview subscription (Goat2SubscriptionError) carries the reason as its code.
+    expect(classifyLiveViewError({ _tag: "Goat2SubscriptionError", code: "live_access_off", message: "x" })).toBe(
+      "live_access_off",
+    );
+    // A refused command carries code permission_denied and the live access reason.
+    expect(
+      classifyLiveViewError({ code: "permission_denied", reason: "live_access_view_only", message: "x" }),
+    ).toBe("live_access_view_only");
+    expect(classifyLiveViewError({ code: "live_access_revoked", reason: "live_access_revoked" })).toBe(
+      "live_access_revoked",
+    );
+    expect(describeLiveViewUnavailable("live_access_off", "browser", identityGt)).toEqual({
+      icon: "lock",
+      message: "This machine does not share its browser tabs with other devices.",
+    });
+    expect(describeLiveViewUnavailable("live_access_view_only", "desktop", identityGt).message).toBe(
+      "View only. This machine lets other devices watch its desktop but not control it.",
+    );
+    expect(describeLiveViewUnavailable("live_access_revoked", "desktop", identityGt).message).toBe(
+      "Live access on this machine changed. Open the live view again.",
+    );
+  });
+
   it("maps every PreviewFrameNoPicture and host/permission reason to honest copy without generic collapse", () => {
     const cases: ReadonlyArray<readonly [string, "browser" | "desktop", string]> = [
       ["private", "browser", "Hidden for privacy while sensitive content is on screen."],

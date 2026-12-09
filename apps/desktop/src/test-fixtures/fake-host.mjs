@@ -47,6 +47,11 @@
 //   FAKE_HOST_STOP_IDLE_LOG   append a line for every stop-if-idle request
 //   FAKE_HOST_LIFECYCLE_LOG   append a line for every lifecycle status request
 //   FAKE_HOST_ENV_LOG         write the allocator variables this host received (JSON) to this file
+//   FAKE_HOST_ENGINE=1        start an engine in its own process group that ignores SIGTERM (as goat2-host starts
+//                             codex), log "engine <pid>" and record it in host.json engineGroups with its leader
+//                             identity; the clean stop paths (SIGTERM, stop-if-owned) end it before host.json goes
+//   FAKE_HOST_STOP_HANGS=1    stop-if-owned answers 200 and then never exits (a shutdown still running when the
+//                             app's grace ends)
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -79,6 +84,20 @@ if (modes.has("already-running")) {
   if (held) process.exit(75);
 }
 if (modes.has("exit-clean")) process.exit(0);
+// As goat2-host's process_identity: fixed locale and time zone, whatever this host's own.
+const identityOf = (pid) =>
+  execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }).trim();
+let engine = null;
+if (process.env.FAKE_HOST_ENGINE === "1") {
+  engine = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore", detached: true });
+  engine.unref();
+  record("engine", engine.pid);
+}
+const endEngine = () => {
+  try {
+    if (engine !== null) process.kill(-engine.pid, "SIGKILL");
+  } catch {}
+};
 const dataDir = process.env.GOAT2_DATA_DIR;
 const instance = `fake-${process.pid}-${Date.now()}`;
 const generation = Number(process.env.FAKE_HOST_GENERATION ?? 1);
@@ -98,6 +117,7 @@ function currentRecord() {
 if (modes.has("ignore-term")) process.on("SIGTERM", () => {});
 else if (hostJson)
   process.on("SIGTERM", () => {
+    endEngine();
     try {
       if (JSON.parse(readFileSync(hostJson, "utf8")).instance === instance) rmSync(hostJson);
     } catch {}
@@ -199,7 +219,9 @@ const server = createServer((req, res) => {
       stopping = true;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ stopping: true }));
+      if (process.env.FAKE_HOST_STOP_HANGS === "1") return;
       return void setTimeout(() => {
+        endEngine();
         try {
           if (JSON.parse(readFileSync(hostJson, "utf8")).instance === instance) rmSync(hostJson);
         } catch {}
@@ -236,6 +258,7 @@ server.listen(port, "127.0.0.1", () => {
   if (hostJson && process.env.FAKE_HOST_NO_RECORD !== "1") {
     const legacy = process.env.FAKE_HOST_LEGACY === "1";
     const record = { pid: process.pid, pgid: Number(process.env.FAKE_HOST_PGID ?? process.pid), port, generation };
+    if (engine !== null) record.engineGroups = [{ pgid: engine.pid, identity: identityOf(engine.pid) }];
     if (process.env.FAKE_HOST_NO_TOKEN !== "1") record.token = `fake-token-${process.pid}`;
     if (legacy) {
       if (process.env.FAKE_HOST_NO_IDENTITY !== "1")

@@ -94,12 +94,13 @@ pub fn is_quiet_window_active(quiet: &QuietHoursSettings, now: DateTime<Utc>) ->
 /// Returns `true` when `kind` should be suppressed by `settings.quiet_hours` at `now`.
 /// `PushKind::NeedsYou` bypasses quiet hours when `settings.mute_exempt_needs_you` is `true`.
 /// `PushKind::TurnFailed`, `PushKind::BotReply`, and `PushKind::TurnCompleted` are muted.
+/// `PushKind::Dismiss` (a silent badge sync) is never muted.
 pub fn is_muted_by_quiet_hours(
     settings: &HostNotificationSettings,
     kind: PushKind,
     now: DateTime<Utc>,
 ) -> bool {
-    if kind == PushKind::NeedsYou && settings.mute_exempt_needs_you {
+    if kind == PushKind::Dismiss || (kind == PushKind::NeedsYou && settings.mute_exempt_needs_you) {
         return false;
     }
     settings
@@ -144,6 +145,7 @@ mod tests {
         assert!(is_muted_by_quiet_hours(&s, PushKind::TurnCompleted, late));
         assert!(is_muted_by_quiet_hours(&s, PushKind::TurnFailed, late));
         assert!(!is_muted_by_quiet_hours(&s, PushKind::NeedsYou, late));
+        assert!(!is_muted_by_quiet_hours(&s, PushKind::Dismiss, late));
 
         // 00:00 and 07:59 are inside; 08:00 and 21:59 are outside.
         assert!(is_muted_by_quiet_hours(

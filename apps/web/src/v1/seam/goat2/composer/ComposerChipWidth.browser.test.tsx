@@ -81,8 +81,12 @@ for (const [kind, chip, fullText] of cases) it(`a long ${kind} chip hugs its tru
   // The wrapper that carries the selection ring and the click area is the chip's box.
   expect(Math.abs(w.right - b.right), JSON.stringify(measured)).toBeLessThanOrEqual(1);
   expect(Math.abs(w.left - b.left), JSON.stringify(measured)).toBeLessThanOrEqual(1);
-  // The box ends at the ellipsis plus its padding.
-  expect(b.right - l.right, JSON.stringify(measured)).toBeLessThanOrEqual(10);
+  // The box ends at its visible content plus its padding: the ellipsis, or what follows it (a thread chip's remove
+  // button, #4872), with no empty stretch between the label and that content.
+  const parts = Array.from(box.children).map((child) => child.getBoundingClientRect()).filter((r) => r.width > 0);
+  const after = parts.filter((r) => r.left >= l.right - 1);
+  for (const [i, r] of after.entries()) expect(r.left - (i === 0 ? l.right : after[i - 1]!.right), JSON.stringify(measured)).toBeLessThanOrEqual(8);
+  expect(b.right - Math.max(l.right, ...after.map((r) => r.right)), JSON.stringify(measured)).toBeLessThanOrEqual(10);
   // Typed text starts right after the chip.
   expect(measured.typedGap, JSON.stringify(measured)).toBeLessThanOrEqual(8);
   // The full text stays available: a tooltip, or for a thread chip its accessible name (INLINE-THREAD-REF-01 keeps

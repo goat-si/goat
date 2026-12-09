@@ -51,6 +51,7 @@ import { splitEnvironmentSections } from "./environmentSections";
 import { buildPairingUrl, looksLikeGoat2Pairing, parsePairingUrl } from "./pairing";
 import { classifyPairingInput, penChannelForVariant } from "./pairingClipboard";
 import { PairingDiagnostics } from "./PairingDiagnostics";
+import { MobileAccountSignInCard } from "./MobileAccountSignInCard";
 import {
   formatPenChannelMismatch,
   formatPenPairingError,
@@ -189,7 +190,7 @@ export function ConnectionsNewRouteScreen({
   // Deep-link prefill exists for development automation only. Pen QR links (`goat2://pair?pen=…`)
   // are allowed in production because they require interactive 6-digit SAS confirmation on both devices.
   const routePairingUrl = __DEV__ ? (params.pairingUrl?.trim() ?? "") : "";
-  const routePenDeepLink = resolvePenPairingDeepLink(params.pen);
+  const routePenDeepLink = resolvePenPairingDeepLink(params.pen, currentPenChannel);
   const shouldAutoConnect =
     __DEV__ &&
     routePairingUrl.length > 0 &&
@@ -876,7 +877,7 @@ export function ConnectionsNewRouteScreen({
           className="flex-1"
           contentContainerStyle={{
             paddingHorizontal: 16,
-            paddingTop: 4,
+            paddingTop: Platform.OS === "ios" && (routeName === "ConnectionsNew" || routeName === "Pair") ? 64 : 8,
             paddingBottom: Math.max(insets.bottom, 18) + 18,
           }}
         >
@@ -900,7 +901,7 @@ export function ConnectionsNewRouteScreen({
                 onDone={handlePenDone}
               />
             ) : null}
-
+            <MobileAccountSignInCard disabled={isSubmitting || penPairingActive} />
             <View collapsable={false} className="gap-2">
               <PairingScanCard
                 disabled={isSubmitting || penPairingActive || !pairingReady}

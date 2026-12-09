@@ -30,6 +30,11 @@ the descriptors and `person_only_reason` (`crates/goat2-host-ports/src/control/s
 ## Branch
 `goat2_hostcore_notifications_schema`: `976ef8edf4`, `db9545d98e`, plus this entry.
 
+2026-12-09 update: goat2 gained the same three contract fixtures and their `fixtures.gen.ts` entries
+independently (landed before #4931 made this PR conflict). The merge of origin/goat2 keeps goat2's fixture
+files and generated module, so this branch's remaining diff is the `SETTINGS_SCHEMA` entry, the count
+updates and this entry.
+
 ## Verification (observed)
 goat2-host-core --lib 1411 passed / 0 failed; goat2-host control_cli 2/0 and mcp_control_extended 10/0;
 goat2-host-cli all pass; goat2-contracts all pass; clippy (`-p goat2-host-core -p goat2-contracts -p goat2-host-ports

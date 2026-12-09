@@ -154,6 +154,89 @@ case "$incremental" in
     "unset CARGO_INCREMENTAL in the agent's launch environment and remove incremental = true from cargo config (Cargo.toml [profile.dev] sets incremental = false)" ;;
 esac
 
+# Dev and test builds carry no debug info (AGENTS.md section 1): on macOS rustc or kache writes a .dSYM next to every
+# test or bin executable built with any debug info (line-tables-only included), and on 2026-11-29 hundreds of them
+# filled the build Macs. Root Cargo.toml sets [profile.dev] debug = false; refuse whatever turns it back on, in
+# cargo's order: CARGO_PROFILE_DEV_DEBUG, then profile.dev.debug in cargo config, then the workspace Cargo.toml; and
+# rustc flags with -g, a nonzero -C debuginfo or -C split-debuginfo=packed.
+debug=""; debug_from=""
+if [ -n "${CARGO_PROFILE_DEV_DEBUG+set}" ]; then debug="$CARGO_PROFILE_DEV_DEBUG"; debug_from="CARGO_PROFILE_DEV_DEBUG"
+elif got="$(cargo_config_get profile.dev.debug)"; then debug="$(sed -n 1p <<<"$got")"; debug_from="profile.dev.debug in $(sed -n 2p <<<"$got")"
+elif debug="$(toml_get "$repo_root/Cargo.toml" profile.dev.debug)"; then debug_from="[profile.dev] in Cargo.toml"
+else debug="true"; debug_from="cargo's dev default"
+fi
+case "$debug" in
+  0 | false | none) ;;
+  *) add "dev builds carry debug info ($debug_from = $debug): on macOS every test and bin build writes a .dSYM" \
+    "unset CARGO_PROFILE_DEV_DEBUG and remove profile.dev.debug from cargo config (Cargo.toml [profile.dev] sets debug = false); for file:line in backtrace frames use CARGO_PROFILE_DEV_DEBUG=line-tables-only for one cargo run, then cargo clean -p <crate>" ;;
+esac
+# debug_flag <rustflags>: prints the first flag that brings debug info back. Flags may be separated by spaces, the
+# CARGO_ENCODED_RUSTFLAGS 0x1f byte, or written as a TOML array; "-C x" and "--codegen x" read as "-Cx".
+debug_flag() {
+  printf '%s' "$1" | tr '\037' ' ' | sed -e "s/[][,\"']/ /g" | awk '{
+    for (i = 1; i <= NF; i++) {
+      t = $i
+      if ((t == "-C" || t == "--codegen") && i < NF) { i++; t = "-C" $i }
+      else if (t ~ /^--codegen=/) t = "-C" substr(t, 11)
+      if (t == "-g" || t == "-Csplit-debuginfo=packed") { print t; exit }
+      if (t ~ /^-Cdebuginfo=/) { v = substr(t, 13); if (v != "0" && v != "none" && v != "false") { print t; exit } }
+    }
+  }'
+}
+# rustflags_entries <file>: "<key><TAB><value>" for every build.rustflags and target.<triple or cfg>.rustflags in a
+# cargo config file: table, dotted and inline-table keys, multiline arrays joined onto one line. scan() drops a
+# comment and counts brackets only outside "basic" and 'literal' strings, so "-C", # note / "debuginfo=2" or a ] in a
+# comment cannot hide a flag.
+rustflags_entries() {
+  awk -v q="'" '
+    function norm(x) { gsub(/"/, "", x); gsub(q, "", x); gsub(/[[:space:]]*\.[[:space:]]*/, ".", x); sub(/^[[:space:]]+/, "", x); sub(/[[:space:]]+$/, "", x); return x }
+    function scan(s,   i, c, n, inq, out, d) {
+      n = length(s); inq = ""; out = ""; d = 0
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (inq != "") {
+          if (inq == "\"" && c == "\\") { out = out c substr(s, i + 1, 1); i++; continue }
+          if (c == inq) inq = ""
+        } else if (c == "#") break
+        else if (c == "\"" || c == q) inq = c
+        else if (c == "[") d++
+        else if (c == "]") d--
+        out = out c
+      }
+      CODE = out; D = d
+    }
+    function emit() { if (key ~ /^(build\.rustflags$|target\.)/) print key "\t" val }
+    open > 0 { scan($0); val = val " " CODE; open += D; if (open <= 0) { open = 0; emit() } next }
+    /^[[:space:]]*(#|$)/ { next }
+    /^[[:space:]]*\[/ { s = $0; sub(/^[[:space:]]*\[/, "", s); sub(/\][^\]]*$/, "", s); sect = norm(s); next }
+    { scan($0); line = CODE }
+    match(line, /(^|[^A-Za-z0-9_-])rustflags[[:space:]"\047]*=/) {
+      lhs = norm(substr(line, 1, index(line, "=") - 1)); key = (sect == "" ? lhs : sect "." lhs)
+      if (key !~ /rustflags$/) key = key ".rustflags"
+      val = substr(line, RSTART + RLENGTH); scan(val); open = D
+      if (open <= 0) { open = 0; emit() }
+    }' "$1" 2>/dev/null
+}
+# Precedence (cargo): CARGO_ENCODED_RUSTFLAGS, then RUSTFLAGS, then every matching target.<triple>/<cfg>.rustflags
+# (CARGO_TARGET_<TRIPLE>_RUSTFLAGS included), then build.rustflags (CARGO_BUILD_RUSTFLAGS included), array values merged
+# across every config layer. Which target tables apply depends on the target, so below the two variables every target
+# and build entry in every layer counts (fail closed).
+bad_flag=""; flags_from=""
+check_flags() { local f; f="$(debug_flag "$2")"; [ -n "$f" ] && [ -z "$bad_flag" ] && { bad_flag="$f"; flags_from="$1"; }; return 0; }
+if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ]; then check_flags CARGO_ENCODED_RUSTFLAGS "$CARGO_ENCODED_RUSTFLAGS"
+elif [ -n "${RUSTFLAGS+set}" ]; then check_flags RUSTFLAGS "$RUSTFLAGS"
+else
+  for name in $(compgen -e | grep -E '^CARGO_TARGET_.+_RUSTFLAGS$'); do check_flags "$name" "${!name}"; done
+  [ -n "${CARGO_BUILD_RUSTFLAGS+set}" ] && check_flags CARGO_BUILD_RUSTFLAGS "$CARGO_BUILD_RUSTFLAGS"
+  while IFS= read -r file; do
+    while IFS="$(printf '\t')" read -r key val; do check_flags "$key in $file" "$val"; done < <(rustflags_entries "$file")
+  done < <(cargo_config_files)
+fi
+if [ -n "$bad_flag" ]; then
+  add "dev builds carry debug info ($flags_from has $bad_flag): on macOS every test and bin build writes a .dSYM" \
+    "remove $bad_flag from $flags_from (AGENTS.md section 1: no RUSTFLAGS that bring debug info back)"
+fi
+
 # Linux: goat2-host links OpenSSL through openssl-sys, which needs its headers through pkg-config. Without
 # them a build fails half way, so a new machine fails here first (owner 2026-11-30).
 if [ "$(uname -s)" = "Linux" ]; then

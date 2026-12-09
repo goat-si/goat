@@ -364,15 +364,15 @@ type fcmAndroidNotification struct {
 }
 
 type fcmAndroid struct {
-	Priority     string                 `json:"priority"`
-	TTL          string                 `json:"ttl"`
-	CollapseKey  string                 `json:"collapse_key,omitempty"`
-	Notification fcmAndroidNotification `json:"notification"`
+	Priority     string                  `json:"priority"`
+	TTL          string                  `json:"ttl"`
+	CollapseKey  string                  `json:"collapse_key,omitempty"`
+	Notification *fcmAndroidNotification `json:"notification,omitempty"`
 }
 
 type fcmMessage struct {
 	Token        string            `json:"token"`
-	Notification fcmNotification   `json:"notification"`
+	Notification *fcmNotification  `json:"notification,omitempty"`
 	Data         map[string]string `json:"data"`
 	Android      fcmAndroid        `json:"android"`
 }
@@ -422,21 +422,31 @@ func (p *FCMProvider) Send(ctx context.Context, t PushTarget, m PushMessage) (Pu
 	if m.EnvironmentID != "" {
 		data["environmentId"] = m.EnvironmentID
 	}
-	body, err := json.Marshal(fcmSendBody{Message: fcmMessage{
+	msg := fcmMessage{
 		Token:        t.Token,
-		Notification: fcmNotification{Title: m.Title, Body: m.Body},
+		Notification: &fcmNotification{Title: m.Title, Body: m.Body},
 		Data:         data,
 		Android: fcmAndroid{
 			Priority:    "HIGH",
 			TTL:         strconv.FormatInt(pushTTLSeconds(ttl), 10) + "s",
 			CollapseKey: collapse,
-			Notification: fcmAndroidNotification{
+			Notification: &fcmAndroidNotification{
 				ChannelID:         fcmChannel(m.Kind),
 				Tag:               tag,
 				NotificationCount: m.Badge,
 			},
 		},
-	}})
+	}
+	if m.Kind == PushKindDismiss {
+		// Data-only: nothing shows; the app syncs its badge and clears the thread's notifications.
+		msg.Notification, msg.Android.Notification = nil, nil
+		msg.Android.Priority = "NORMAL"
+		msg.Android.CollapseKey = pushDismissCollapseID(m.ThreadID)
+		if m.Badge != nil {
+			data["badge"] = strconv.Itoa(*m.Badge)
+		}
+	}
+	body, err := json.Marshal(fcmSendBody{Message: msg})
 	if err != nil {
 		return PushFailed, errors.New("fcm: encoding message failed")
 	}

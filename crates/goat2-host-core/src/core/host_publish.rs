@@ -1,6 +1,7 @@
 //! The write path: append, tool-output sealing, publish and live streams: [Host] methods moved out of `core/mod.rs` unchanged (PART_HOT W3 slice 8).
 
 use super::*;
+use goat2_host_ports::push::{dismiss::Settle, ring::ring_for_lines};
 
 impl Host {
     /// Append and broadcast. Every log write goes through here.
@@ -35,10 +36,18 @@ impl Host {
         crate::push::doorbell::HostOutputGate(Arc::downgrade(&self.inner))
     }
 
-    pub(crate) fn cancel_doorbell_thread_read(&self, thread: &ThreadId) {
-        if let Some(doorbell) = self.inner.doorbell.get() {
-            doorbell.cancel_thread_read(thread);
-        }
+    /// Settles a thread's notifications on every surface (N-2; goat2-host-ports `push::dismiss`).
+    pub(crate) fn settle(&self, thread: &ThreadId, open_asks: u32, run: impl FnOnce(&Settle)) {
+        let gate = self.doorbell_gate();
+        let hub = self.inner.bot.presence().dismissals();
+        let doorbell = self.inner.doorbell.get();
+        run(&Settle {
+            hub,
+            doorbell,
+            gate: &gate,
+            thread,
+            open_asks,
+        });
     }
 
     pub(crate) fn append_replay(
@@ -448,72 +457,23 @@ impl Host {
     }
 
     pub(super) fn publish_inner(&self, id: &ThreadId, appended: &Appended, ring: bool) {
+        if ring {
+            self.settle(id, appended.card.open_asks, |s| s.resolved(&appended.lines));
+        }
         if ring && let Some(doorbell) = self.inner.doorbell.get() {
-            use crate::push::{doorbell::DoorbellEvent, sign::PushKind};
-            let bot = appended.card.kind == goat2_contracts::ThreadKind::Bot;
-            let bot_id = appended.card.bot_id.as_ref().map(|b| b.as_str().to_owned());
-            let thread_quiet_or_archived = appended.card.archived_at.is_some()
-                || appended.card.snoozed_until.as_deref().is_some_and(|until| {
+            let card = &appended.card;
+            let quiet = card.archived_at.is_some()
+                || card.snoozed_until.as_deref().is_some_and(|until| {
                     crate::thread_actions::rules::parse_ms(until)
                         .is_some_and(|ms| ms > crate::thread_actions::rules::now_ms())
                 });
-            for line in &appended.lines {
-                match &line.event {
-                    LogEvent::RunStarted(_) => doorbell.note_run_started(id),
-                    LogEvent::RequestResolved(resolved) => {
-                        doorbell.cancel_request(id, resolved.request_id.as_str());
-                    }
-                    LogEvent::UserNotified(n)
-                        if bot
-                            && !thread_quiet_or_archived
-                            && n.kind == goat2_contracts::NotifyKind::Result =>
-                    {
-                        doorbell.ring(DoorbellEvent::new(
-                            PushKind::BotReply,
-                            id.clone(),
-                            bot_id.clone(),
-                        ));
-                    }
-                    LogEvent::RunFinished(done)
-                        if !bot
-                            && appended.card.parent.is_none()
-                            && !thread_quiet_or_archived
-                            && matches!(
-                                done.outcome,
-                                goat2_contracts::RunOutcome::Completed
-                                    | goat2_contracts::RunOutcome::Failed
-                            ) =>
-                    {
-                        let kind = if done.outcome == goat2_contracts::RunOutcome::Failed {
-                            PushKind::TurnFailed
-                        } else {
-                            PushKind::TurnCompleted
-                        };
-                        let mut ev = DoorbellEvent::new(kind, id.clone(), bot_id.clone());
-                        ev.turn_duration_ms = doorbell.take_run_duration_ms(id);
-                        doorbell.ring(ev);
-                    }
-                    // Only direct-child turn requests are routed by the engine callback.
-                    // Runless requests and launched threads have no such callback.
-                    // Usage limits are strip-only and never ring a needs-you push.
-                    LogEvent::RequestOpened(request)
-                        if request.kind != goat2_contracts::RequestKind::UsageLimit
-                            && (appended.card.parent.is_none()
-                                || request.item_id.as_ref().is_some_and(|item| {
-                                    item.as_str()
-                                        .starts_with(actor::SESSION_REQUEST_ITEM_PREFIX)
-                                })
-                                || crate::bot::decisions::human_required(&request.kind)
-                                || request.kind == goat2_contracts::RequestKind::Resend) =>
-                    {
-                        let mut ev =
-                            DoorbellEvent::new(PushKind::NeedsYou, id.clone(), bot_id.clone());
-                        ev.request_id = Some(request.request_id.as_str().to_owned());
-                        doorbell.ring(ev);
-                    }
-                    _ => {}
-                }
-            }
+            ring_for_lines(doorbell, id, card, &appended.lines, quiet, |request| {
+                request.item_id.as_ref().is_some_and(|item| {
+                    item.as_str()
+                        .starts_with(actor::SESSION_REQUEST_ITEM_PREFIX)
+                }) || crate::bot::decisions::human_required(&request.kind)
+                    || request.kind == goat2_contracts::RequestKind::Resend
+            });
         }
         if ring
             && appended.lines.iter().any(|line| match &line.event {

@@ -1898,6 +1898,10 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         if actor.deferred_bot_switch.is_some() && matches!(actor.phase, Phase::Idle) {
             actor.apply_deferred_bot_switch().await;
         }
+        // P4-D: an actor that never starts an engine still leaves after its retention.
+        if let Some(after) = actor.host.inner.opts.actor_idle_retention {
+            actor.arm_idle_in(after);
+        }
         while let Some(msg) = rx.recv().await {
             let started = Instant::now();
             // The Pool's main bot (GOAT2_POOL=1): a message taken after its brain deadline is

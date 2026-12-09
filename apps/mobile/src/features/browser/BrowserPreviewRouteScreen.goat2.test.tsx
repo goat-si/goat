@@ -32,6 +32,8 @@ const mocks = vi.hoisted(() => ({
   hostComputerUseState: null as { readonly emergencyStopped: boolean; readonly reason?: string | null } | null,
   owners: null as Record<string, unknown> | null,
   lastLiveViewParams: null as Record<string, unknown> | null,
+  remoteLiveAccess: { status: "loading" } as Record<string, unknown>,
+  remoteLiveAccessEnabled: [] as boolean[],
   interruptTurn: vi.fn(async () => AsyncResult.success(undefined) as AsyncResult.AsyncResult<unknown, unknown>),
   stopComputerUse: vi.fn(async () => AsyncResult.success({ stopped: true }) as AsyncResult.AsyncResult<unknown, unknown>),
   liveView: {
@@ -192,6 +194,12 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   }),
 }));
 vi.mock("./BrowserTabMenu", () => ({ BrowserTabMenu: () => null }));
+vi.mock("../settings/remoteLiveAccess/useRemoteLiveAccess", () => ({
+  useRemoteLiveAccess: (_environmentId: unknown, enabled: boolean) => {
+    mocks.remoteLiveAccessEnabled.push(enabled);
+    return mocks.remoteLiveAccess;
+  },
+}));
 vi.mock("./PreviewStreamWebView", () => ({ PreviewStreamWebView: () => null }));
 vi.mock("./useGoat2LiveView", () => ({
   mapLiveViewTouchToPoint: (
@@ -241,6 +249,8 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
     };
     mocks.hostComputerUseState = null;
     mocks.lastLiveViewParams = null;
+    mocks.remoteLiveAccess = { status: "loading" };
+    mocks.remoteLiveAccessEnabled = [];
     mocks.interruptTurn.mockReset().mockResolvedValue(AsyncResult.success(undefined));
     mocks.stopComputerUse.mockReset().mockResolvedValue(AsyncResult.success({ stopped: true }));
     mocks.owners = {
@@ -717,5 +727,73 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
     expect(tabsAttr).toContain("tab-person-2");
 
     act(() => root.unmount());
+  });
+
+  describe("remote live access (owner 2026-12-09)", () => {
+    const access = (desktop: string, browser: string) => ({
+      status: "supported",
+      access: { devices: "control", desktop, browser },
+    });
+    const render = (params: Record<string, string>) => {
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      act(() => {
+        root.render(
+          <BrowserPreviewRouteScreen
+            route={{ key: "r1", name: "ThreadBrowserPreview", params: { environmentId: "env-goat2", ...params } } as never}
+          />,
+        );
+      });
+      return { container, unmount: () => act(() => root.unmount()) };
+    };
+    const takeControl = (container: HTMLElement) =>
+      container.querySelector('[data-testid="goat2-live-view-take-control"]') as HTMLButtonElement | null;
+
+    it("view only on the paired host hides Take control, keeps the frames and says so", () => {
+      mocks.remoteLiveAccess = access("control", "view");
+      const view = render({ threadId: "t-1", tabId: "tab-1", surface: "browser" });
+      expect(takeControl(view.container)).toBeNull();
+      expect(view.container.querySelector('[data-testid="goat2-live-view-image"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-testid="goat2-live-view-status-notice"]')?.textContent).toBe(
+        "View only. This machine lets other devices watch its browser tabs but not control them.",
+      );
+      expect(mocks.lastLiveViewParams).toMatchObject({ canStream: true, canControl: false });
+      view.unmount();
+    });
+
+    it("off on the paired host never opens the stream and names the surface", () => {
+      mocks.remoteLiveAccess = access("off", "control");
+      const view = render({ threadId: "t-1", surface: "desktop" });
+      expect(mocks.lastLiveViewParams).toMatchObject({ canStream: false });
+      expect(view.container.querySelector('[data-testid="goat2-live-view-image"]')).toBeNull();
+      expect(view.container.querySelector('[data-testid="goat2-live-view-unavailable"]')?.textContent).toContain(
+        "This machine does not share its desktop with other devices.",
+      );
+      expect(takeControl(view.container)?.disabled).toBe(true);
+      view.unmount();
+    });
+
+    it("control (the default) and a host that does not enforce it leave Take control alone", () => {
+      for (const state of [access("control", "control"), { status: "outdated" }, { status: "loading" }]) {
+        mocks.remoteLiveAccess = state;
+        const view = render({ threadId: "t-1", tabId: "tab-1", surface: "browser" });
+        expect(takeControl(view.container)?.disabled).toBe(false);
+        expect(view.container.querySelector('[data-testid="goat2-live-view-status-notice"]')).toBeNull();
+        view.unmount();
+      }
+    });
+
+    it("another machine's thread ignores the paired host's setting and shows that machine's refusal", () => {
+      mocks.remoteLiveAccess = access("off", "off");
+      mocks.liveView = { ...mocks.liveView, frame: null, unavailableReason: "live_access_revoked" };
+      const view = render({ threadId: "goat2-remote:peer-studio:t-99", tabId: "tab-1", surface: "browser" });
+      expect(mocks.remoteLiveAccessEnabled.every((enabled) => !enabled)).toBe(true);
+      expect(mocks.lastLiveViewParams).toMatchObject({ canStream: true });
+      expect(view.container.querySelector('[data-testid="goat2-live-view-unavailable"]')?.textContent).toContain(
+        "Live access on this machine changed. Open the live view again.",
+      );
+      expect(takeControl(view.container)?.disabled).toBe(true);
+      view.unmount();
+    });
   });
 });

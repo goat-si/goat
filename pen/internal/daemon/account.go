@@ -1175,6 +1175,8 @@ type AccountEarlyAccess struct {
 type AccountStatus struct {
 	Bound       bool                    `json:"bound"`
 	SignedIn    bool                    `json:"signedIn"`
+	MeshID      string                  `json:"meshId,omitempty"`
+	AcctGen     uint64                  `json:"acctGen"`
 	AccountID   string                  `json:"accountId,omitempty"`
 	Sub         string                  `json:"sub,omitempty"`
 	LoginURL    string                  `json:"loginUrl,omitempty"`
@@ -1290,11 +1292,19 @@ func decodeEntitlementEarlyAccess(rawJWT string) *AccountEarlyAccess {
 // AccountID from delete_intent.json -> localAcct -> mesh.Account without silently overwriting a
 // canonical AccountID with a provider Sub.
 func (d *Daemon) AccountStatus() AccountStatus {
+	// Read mesh view, acctGen, localAcct, signedIn, and deletion/signout markers atomically under
+	// acctSave (lock order: acctSave -> meshMu -> mu) so AccountStatus never mixes two epochs.
+	d.acctSave.Lock()
 	v := d.view()
 	intent, hasIntent, _ := d.loadDeleteIntent()
+	acctGen := d.acctGen
+	deleting := d.isAccountDeleting() || hasIntent
+	signedOutMarker := d.isSignedOutMarker()
+	signedIn := d.signedIn()
 	out := AccountStatus{
-		Deleting: d.isAccountDeleting() || hasIntent,
-		Uplink:   d.uplinkState(),
+		MeshID:   v.MeshID,
+		AcctGen:  acctGen,
+		Deleting: deleting,
 	}
 	if hasIntent && intent != nil {
 		if intent.AccountID != "" {
@@ -1337,7 +1347,9 @@ func (d *Daemon) AccountStatus() AccountStatus {
 	if out.Bound || out.AccountID != "" {
 		out.EarlyAccess = decodeEntitlementEarlyAccess(d.entitlementToken())
 	}
-	out.SignedIn = d.signedIn() && !out.Deleting && !d.isSignedOutMarker()
+	out.SignedIn = signedIn && !out.Deleting && !signedOutMarker
+	d.acctSave.Unlock()
+	out.Uplink = d.uplinkState()
 	out.MeshJoin = d.accountJoinStatus()
 	return out
 }
@@ -1765,6 +1777,8 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	d.mu.Unlock()
 	acctErr := d.persistLocalAccountState(nil)
 	entErr := d.persistEntitlementToken(nil)
+	roomKeyErr := d.clearAccountRoomKeyFile()
+	d.phoneAdmits.clearAll()
 	d.setSignedOutMarker(true)
 	// Cancel and mark all live login flights and any background account-join worker BEFORE releasing
 	// acctSave or closing clients so no racing redeemDeviceCode or worker can clear account-signed-out
@@ -1773,7 +1787,7 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	d.cancelAccountJoinNonBlocking(true)
 	d.acctSave.Unlock()
 	d.closeAccountVerifiedClients()
-	persistErr := errors.Join(acctErr, entErr)
+	persistErr := errors.Join(acctErr, entErr, roomKeyErr)
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
 		if accountID == "" {
 			if v := d.view(); v != nil && v.Account != nil {
@@ -1989,6 +2003,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	d.acctSave.Lock()
 	d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
+	d.phoneAdmits.clearAll()
 	d.acctSave.Unlock()
 	closedAcct := d.closeAllAccountSessions()
 	clearedPending, pendErr := d.pending.clearAll()
@@ -2190,6 +2205,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
 	entFileErr := d.persistEntitlementToken(nil)
+	roomKeyErr := d.clearAccountRoomKeyFile()
 	var loginFileErr error
 	if d.st != nil {
 		if err := os.Remove(d.st.Path("login.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -2203,7 +2219,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	if intent.RemoteDeleted && acctFileErr == nil && entFileErr == nil {
 		intentRmErr = d.removeDeleteIntent()
 	}
-	if err := errors.Join(forgetErr, pendErr2, acctFileErr, entFileErr, loginFileErr, intentRmErr); err != nil {
+	if err := errors.Join(forgetErr, pendErr2, acctFileErr, entFileErr, roomKeyErr, loginFileErr, intentRmErr); err != nil {
 		recordErr(err)
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "clear_local_state",

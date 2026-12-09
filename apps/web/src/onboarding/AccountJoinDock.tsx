@@ -6,6 +6,7 @@ import type { AccountJoinApprovalRequest } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
+import { phoneAccountAdmitsStore } from "./phoneAccountAdmitsStore.ts";
 
 const NO_APPROVALS: ReadonlyArray<AccountJoinApprovalRequest> = [];
 type ApprovalsStore = {
@@ -39,6 +40,11 @@ export function AccountJoinDock() {
   const client = useOptionalHostClient();
   const store = client ? approvalsStore(client) : NONE;
   const requests = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const phoneAdmits = useSyncExternalStore(
+    phoneAccountAdmitsStore.subscribe,
+    phoneAccountAdmitsStore.getSnapshot,
+    phoneAccountAdmitsStore.getSnapshot,
+  );
   const [answered, setAnswered] = useState<Readonly<Record<string, "allow" | "deny">>>({});
   const [absentIds, setAbsentIds] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -61,8 +67,27 @@ export function AccountJoinDock() {
     }
   };
 
+  const answerPhoneAdmit = async (id: string, accept: boolean) => {
+    setAnswered((prev) => ({ ...prev, [id]: accept ? "allow" : "deny" }));
+    const result = await phoneAccountAdmitsStore.answer(id, accept);
+    if (!result.ok) {
+      setAnswered((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    } else if (result.state === "absent") {
+      setAbsentIds((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+    }
+  };
+
   const visibleRequests = requests.filter((request) => !absentIds.has(request.id));
-  if (client === null || visibleRequests.length === 0) return null;
+  const visiblePhoneAdmits = phoneAdmits.filter((request) => !absentIds.has(request.id));
+  if (client === null || (visibleRequests.length === 0 && visiblePhoneAdmits.length === 0)) return null;
 
   return (
     <div
@@ -93,6 +118,23 @@ export function AccountJoinDock() {
           pendingAction={answered[request.id] ?? null}
           onAllow={(id) => void answer(id, true)}
           onDeny={(id) => void answer(id, false)}
+        />
+      ))}
+      {visiblePhoneAdmits.map((phoneReq) => (
+        <HomeAdmissionCard
+          key={`phone-${phoneReq.id}`}
+          request={{
+            id: phoneReq.id,
+            machineName: phoneReq.deviceName,
+            platform: phoneReq.platform,
+            source: "account",
+            sasCode: phoneReq.code,
+            accountEmail: phoneReq.email ?? null,
+            fingerprint: phoneReq.fingerprint,
+          }}
+          pendingAction={answered[phoneReq.id] ?? null}
+          onAllow={(id) => void answerPhoneAdmit(id, true)}
+          onDeny={(id) => void answerPhoneAdmit(id, false)}
         />
       ))}
     </div>

@@ -33,13 +33,51 @@ export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "b
   return ids;
 }
 
-function domEnv(): NotificationEnv {
-  return {
+/** A notification id the desktop main process takes as a Windows toast tag (<= 64 safe chars): the tag itself when it fits. */
+export function desktopNotificationId(tag: string): string {
+  if (/^[A-Za-z0-9._:-]{1,64}$/u.test(tag)) return tag;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < tag.length; i++) hash = Math.imul(hash ^ tag.charCodeAt(i), 0x01000193) >>> 0;
+  return "n-" + hash.toString(16) + "-" + tag.length.toString(36);
+}
+
+/** The page's notification port: the desktop main process owns OS notifications when the shell offers it (N-2: they
+ * survive a reload and close on a dismissal from another device), else DOM notifications. */
+function domEnv(open: (threadId: string) => void): { readonly env: NotificationEnv; readonly dispose: () => void } {
+  const bridge = window.goat2Desktop;
+  const reveal = () => {
+    window.focus();
+    void bridge?.revealWindow().catch(() => undefined);
+  };
+  const clicks = new Map<string, () => void>();
+  const stopClicks = bridge?.showNotification
+    ? bridge.onNotificationClick?.(({ id, threadId }) => {
+        const onClick = clicks.get(id);
+        clicks.delete(id);
+        if (onClick) return onClick();
+        // A banner shown before this page loaded: open its thread.
+        reveal();
+        open(threadId);
+      })
+    : undefined;
+  const env: NotificationEnv = {
     now: () => Date.now(),
     focused: () => document.visibilityState === "visible" && document.hasFocus(),
-    windows: () => (window.goat2Desktop?.platform ?? navigator.platform).toLowerCase().startsWith("win"),
+    windows: () => (bridge?.platform ?? navigator.platform).toLowerCase().startsWith("win"),
     permission: () => (typeof Notification === "undefined" ? "unsupported" : Notification.permission),
     show: (title, options, onClick) => {
+      if (bridge?.showNotification && options.threadId) {
+        const id = desktopNotificationId(options.tag);
+        clicks.set(id, onClick);
+        const { body, silent, requireInteraction, threadId, ask } = options;
+        void bridge.showNotification({ id, title, body, silent, requireInteraction, threadId, ask }).catch(() => undefined);
+        return {
+          close: () => {
+            clicks.delete(id);
+            void bridge.closeNotification?.(id).catch(() => undefined);
+          },
+        };
+      }
       try {
         const notification = new Notification(title, options);
         notification.addEventListener("click", onClick);
@@ -49,15 +87,14 @@ function domEnv(): NotificationEnv {
         return null;
       }
     },
-    reveal: () => {
-      window.focus();
-      void window.goat2Desktop?.revealWindow().catch(() => undefined);
-    },
+    reveal,
     onFocus: (listener) => {
       window.addEventListener("focus", listener);
       return () => window.removeEventListener("focus", listener);
     },
+    dismiss: (threadId, kind) => void bridge?.dismissNotifications?.(threadId, kind).catch(() => undefined),
   };
+  return { env, dispose: () => stopClicks?.() };
 }
 
 const HIDDEN = { position: "absolute", width: 1, height: 1, margin: -1, padding: 0, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap", border: 0 } as const;
@@ -72,18 +109,20 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
   useEffect(() => notificationPrefs.attach(client), [client]);
 
   useEffect(() => {
+    const open = (threadId: string) => ui.set(openThreadPatch(threadId, client.getSnapshot().state));
+    const port = domEnv(open);
     const stopNotif = startThreadNotifications({
       kit: v1Notifications,
       // The client itself: watchCards wakes it from host frames, also while the window is hidden or covered (no
       // animation frames then; S19), coalesced and with the changed cards only.
       source: client,
-      env: domEnv(),
+      env: port.env,
       threadAlerts: notificationPrefs.threadAlerts,
       botAlerts: notificationPrefs.botAlerts,
       hostNotifications: notificationPrefs.hostNotifications,
       openThreadIds: () => threadsOnScreen(ui.get(), client.getSnapshot().state),
       inboxFocused: () => ui.get().mode === "inbox",
-      open: (threadId) => ui.set(openThreadPatch(threadId, client.getSnapshot().state)),
+      open,
       announce: region.announce,
     });
     const stopPresence = startClientPresence({
@@ -99,6 +138,7 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
     return () => {
       stopNotif();
       stopPresence();
+      port.dispose();
     };
   }, [client, ui, region]);
 

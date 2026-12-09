@@ -215,15 +215,14 @@ describe("useThreadSearch seam (queries.ts)", () => {
           at: updatedAt,
           type: "item.completed" as const,
           runId: `run-${id}`,
+          // A line's item is the flattened wire TurnItem: its kind's fields sit beside the common ones.
           item: {
             id: `item-${id}`,
             at: updatedAt,
-            body: {
-              type: "assistant_message" as const,
-              messageId: `msg-${id}`,
-              text,
-              streaming: false,
-            },
+            type: "assistant_message" as const,
+            messageId: `msg-${id}`,
+            text,
+            streaming: false,
           },
         },
       ],

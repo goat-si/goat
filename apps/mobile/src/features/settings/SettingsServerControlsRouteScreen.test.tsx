@@ -102,6 +102,8 @@ vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
   SettingsEnvironmentFilterHeader: () => null,
 }));
 vi.mock("./components/DatabaseStorageNotice", () => ({ DatabaseStorageNotice: () => null }));
+// Read-only and tested on its own (remoteLiveAccess/RemoteLiveAccessSection.test.tsx).
+vi.mock("./remoteLiveAccess/RemoteLiveAccessSection", () => ({ RemoteLiveAccessSection: () => null }));
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
 vi.mock("./components/SettingsChoiceRow", () => ({
   SettingsChoiceRow: ({

@@ -88,8 +88,10 @@ export function subscribePenNetworkPath(
     subscription?.remove();
   };
 }
-export type MobilePenMachines = Pick<Awaited<ReturnType<typeof createMobilePenPairing>>, "completeMachineIdentity" | "noteMachineSession" | "recoverMachineIdentities">
-  & Awaited<ReturnType<typeof createMobilePenPairing>>["machines"];
+export type MobilePenMachines = Pick<
+  Awaited<ReturnType<typeof createMobilePenPairing>>,
+  "completeMachineIdentity" | "noteMachineSession" | "recoverMachineIdentities" | "registerAccountApprovedMachine"
+> & Awaited<ReturnType<typeof createMobilePenPairing>>["machines"];
 let mobilePenMachines: Promise<MobilePenMachines> | undefined;
 /**
  * The app-level handle the GOAT 2 session uses after the host's first frame (M-B): the stored Pen machines, identity
@@ -106,6 +108,7 @@ export function getMobilePenMachines(): Promise<MobilePenMachines> {
       completeMachineIdentity: pairing.completeMachineIdentity,
       noteMachineSession: pairing.noteMachineSession,
       recoverMachineIdentities: pairing.recoverMachineIdentities,
+      registerAccountApprovedMachine: pairing.registerAccountApprovedMachine,
       list: pairing.machines.list,
       load: pairing.machines.load,
       setManualDirect: pairing.machines.setManualDirect,

@@ -157,6 +157,20 @@ func (b *pendingBook) find(arg string, now time.Time) (Pending, error) {
 	return MatchPending(b.all(now), arg)
 }
 
+// denyKey records a 24-hour denial for signPub without needing a pending machine-join entry
+// (used when denying a mobile OAuth phone admission request so both account-phone and
+// verifySameAccountClientAssertion fail closed for 24 hours).
+func (b *pendingBook) denyKey(signPub string, now time.Time) error {
+	if signPub == "" {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pruneLocked(now)
+	b.denied[signPub] = now.Add(DenyTTL).UnixMilli()
+	return b.saveLocked()
+}
+
 // remove drops a request; deny also refuses its key for 24 hours.
 func (b *pendingBook) remove(p Pending, deny bool, now time.Time) error {
 	b.mu.Lock()

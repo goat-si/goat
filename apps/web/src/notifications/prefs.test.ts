@@ -1,3 +1,4 @@
+import { DEFAULT_HOST_NOTIFICATION_SETTINGS } from "@goat2/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import {
@@ -42,6 +43,8 @@ describe("NotificationPrefs 4-way delivery mode & sound presets", () => {
       threadAlerts: "needs_you",
       botAlerts: "needs_you",
       botAlertsOnHost: false,
+      hostNotifications: DEFAULT_HOST_NOTIFICATION_SETTINGS,
+      hostNotificationsOnHost: false,
       mode: DEFAULT_NOTIFICATION_DELIVERY_MODE,
       soundPresets: DEFAULT_NOTIFICATION_SOUND_PRESETS,
     });
