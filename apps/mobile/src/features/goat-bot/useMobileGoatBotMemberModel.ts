@@ -86,7 +86,7 @@ export function useMobileGoatBotMemberModelMenu(
     });
   };
   return {
-    ...goatBotMemberModelMenu(state, member, mainName),
+    ...goatBotMemberModelMenu(state, member, mainName, config.settings.providerInstances),
     environmentId: member.environmentId,
     selection: member.defaultModelSelection,
     canChange,

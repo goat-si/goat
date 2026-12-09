@@ -49,6 +49,8 @@ const screenSession = vi.hoisted(() => ({
   availability: "ready" as string,
   // The conversation's history is still on its way, so an empty chat is not yet known to be empty.
   historyLoading: false,
+  // Cached rows are visible while live catch-up is synchronizing.
+  historySyncing: false,
   // The connected computer failed to send the conversation, so an empty chat is a failure.
   historyFailed: false,
   // Whether the bot's computer, which Home and task screens read, is connected.
@@ -403,6 +405,7 @@ vi.mock("react-native", () => ({
     onTouchCancel,
     accessibilityLiveRegion,
     accessibilityLabel,
+    accessibilityRole,
     ref,
   }: {
     children?: ReactNode;
@@ -412,6 +415,7 @@ vi.mock("react-native", () => ({
     onLayout?: LayoutHandler;
     accessibilityLiveRegion?: string;
     accessibilityLabel?: string;
+    accessibilityRole?: string;
     ref?: import("react").Ref<HTMLDivElement>;
   } & TouchHandlers) => {
     if (testID && onLayout) layouts.set(testID, onLayout);
@@ -420,6 +424,7 @@ vi.mock("react-native", () => ({
     return (
       <div
         ref={ref}
+        role={accessibilityRole}
         data-testid={testID}
         data-style={JSON.stringify(style)}
         data-class={className}
@@ -704,6 +709,8 @@ vi.mock("react-native-reanimated", () => {
       return shared;
     },
     withTiming: <T,>(target: T) => target,
+    withRepeat: <T,>(target: T) => target,
+    cancelAnimation: () => {},
     runOnJS:
       <A extends unknown[]>(fn: (...args: A) => void) =>
       (...args: A) =>
@@ -715,7 +722,11 @@ vi.mock("react-native-reanimated", () => {
   };
 });
 vi.mock("react-native-keyboard-controller", () => ({
-  KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  KeyboardAvoidingView: ({ children, behavior }: { children: ReactNode; behavior?: string }) => (
+    <div data-testid="goat-bot-kav" data-behavior={behavior}>
+      {children}
+    </div>
+  ),
   useReanimatedKeyboardAnimation: () => ({ progress: { value: 0 } }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
@@ -760,6 +771,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
     return {
       availability: screenSession.availability,
       historyLoading: screenSession.historyLoading,
+      historySyncing: screenSession.historySyncing,
       historyFailed: screenSession.historyFailed,
       rows: screenSession.rows,
       canSend: composer.canSend,
