@@ -118,7 +118,7 @@ export function v1Aliases(webRoot: string): Plugin {
       const mapped = map[source];
       if (source.startsWith("~/")) {
         const rootAlias = map["~"];
-        if (rootAlias === undefined) throw new TypeError('The "path" argument must be of type string. Received undefined');
+        if (rootAlias === undefined) throw new Error('v1 aliases.json has no "~" entry');
         target = path.join(repoRoot, rootAlias, source.slice(2));
       } else if (mapped !== undefined) target = path.join(repoRoot, mapped);
       if (target !== undefined) return this.resolve(target, importer, { ...options, skipSelf: true });
