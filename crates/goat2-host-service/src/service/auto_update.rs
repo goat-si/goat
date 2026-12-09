@@ -621,7 +621,17 @@ impl AutoUpdateRunner {
                 self.save(&snapshot);
             }
             outcomes.clear();
-            match self.host.start_server_replacement(&server.to_version) {
+            // The start blocks (systemd-run's confirmation; on Windows schtasks and PowerShell
+            // through task::ProcessRunner, which drives a runtime of its own and panics on an async
+            // worker): it runs on the blocking pool.
+            let started = {
+                let host = Arc::clone(&self.host);
+                let version = server.to_version.clone();
+                tokio::task::spawn_blocking(move || host.start_server_replacement(&version))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("could not start the server update: {e}")))
+            };
+            match started {
                 Err(error) => {
                     let mut record = self.lock();
                     record.pending_server = None;

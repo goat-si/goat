@@ -84,6 +84,87 @@ fn fits_return(value: &Value, return_bytes: usize) -> bool {
     serde_json::to_vec(value).is_ok_and(|b| b.len() <= return_bytes)
 }
 
+/// A list_apps row in its small form: the scalar fields screen.app() and discover read (pid,
+/// name, bundle_id, launch_path, running, the in-use marks) as they are, the row's `windows` (on a
+/// Windows PC most of the list's bytes) as `window_count` (list_windows lists the windows), and
+/// any other nested value left out.
+fn compact_app_row(row: &Value) -> Value {
+    let Some(rec) = row.as_object() else {
+        return row.clone();
+    };
+    let mut out = Map::new();
+    for (key, value) in rec {
+        match value {
+            Value::Array(items) if key == "windows" => {
+                out.insert("window_count".into(), json!(items.len()));
+            }
+            Value::Array(_) | Value::Object(_) => {}
+            _ => {
+                out.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+/// Which rows a cut keeps first: a running app with a window (what screen.app() binds), then
+/// any running one, then the rest.
+fn app_rank(row: &Value) -> u8 {
+    let live = natural(row.get("pid")).is_some_and(|pid| pid > 0)
+        && row.get("running").and_then(Value::as_bool) != Some(false);
+    let windowed = row
+        .get("window_count")
+        .and_then(Value::as_u64)
+        .is_some_and(|n| n > 0);
+    match (live, windowed) {
+        (true, true) => 0,
+        (true, false) => 1,
+        _ => 2,
+    }
+}
+
+/// A list_apps answer over `return_bytes`, bounded instead of refused (DESKTOP-7ITA50E: a real
+/// Windows PC lists hundreds of processes, so screen.app() failed reply_too_large). Its rows in
+/// their small form ([compact_app_row]) when that fits; else the rows a cut keeps first
+/// ([app_rank], the driver's order within a rank), as many as fit, with `truncated` and
+/// `totalCount`. Deterministic for one list. None when not even an empty list fits.
+pub fn bound_app_list(listed: &Map<String, Value>, return_bytes: usize) -> Option<Value> {
+    let rows = listed.get(ListKey::Apps.as_str())?.as_array()?;
+    let compact: Vec<Value> = rows.iter().map(compact_app_row).collect();
+    let mut whole = listed.clone();
+    whole.insert(ListKey::Apps.as_str().into(), Value::Array(compact.clone()));
+    let whole = Value::Object(whole);
+    if fits_return(&whole, return_bytes) {
+        return Some(whole);
+    }
+    let mut ranked = compact;
+    ranked.sort_by_key(app_rank);
+    let cut = |n: usize| {
+        let mut next = listed.clone();
+        next.insert(
+            ListKey::Apps.as_str().into(),
+            Value::Array(ranked[..n].to_vec()),
+        );
+        next.insert("truncated".into(), json!(true));
+        next.insert("totalCount".into(), json!(rows.len()));
+        Value::Object(next)
+    };
+    // The largest prefix that fits: 0 fits, ranked.len() does not.
+    let (mut fits, mut over) = (0, ranked.len());
+    if !fits_return(&cut(0), return_bytes) {
+        return None;
+    }
+    while over - fits > 1 {
+        let mid = fits + (over - fits) / 2;
+        if fits_return(&cut(mid), return_bytes) {
+            fits = mid;
+        } else {
+            over = mid;
+        }
+    }
+    Some(cut(fits))
+}
+
 /// Whether marking a window list needs the app ids of its processes (one list_apps), which the
 /// engine reads only when a holder names an app and the cell can afford the call.
 pub fn needs_app_listing(key: ListKey, holders: &[AppHolder], affordable: bool) -> bool {
@@ -102,7 +183,7 @@ pub struct Discovered {
 /// discover's rows with other threads' use marked. Windows map to apps by the one list_apps the
 /// engine read (app_rows) when needs_app_listing said so; a lookup that cannot answer (holders
 /// None), a row it cannot place, or marks over the return budget give holdersUnknown, never a
-/// silent "free".
+/// silent "free". An app list over the return budget is bounded ([bound_app_list]).
 pub fn with_holders(
     value: Option<&Value>,
     key: ListKey,
@@ -128,15 +209,21 @@ pub fn with_holders(
     let mut unknown = listed.clone();
     unknown.insert("holdersUnknown".into(), json!(true));
     let unknown = Value::Object(unknown);
-    let Some(holders) = holders else {
-        return answer(if fits_return(&unknown, return_bytes) {
-            unknown
+    // The answer as it is when it fits; an app list over the budget bounded.
+    let fitted = |value: &Value| {
+        if fits_return(value, return_bytes) {
+            Some(value.clone())
+        } else if key == ListKey::Apps {
+            bound_app_list(value.as_object()?, return_bytes)
         } else {
-            original
-        });
+            None
+        }
+    };
+    let Some(holders) = holders else {
+        return answer(fitted(&unknown).unwrap_or(original));
     };
     if holders.is_empty() {
-        return answer(original);
+        return answer(fitted(&original).unwrap_or(original));
     }
     let (marked, partial) = match key {
         ListKey::Apps => mark_held_rows(rows, holders, bundle_of),
@@ -158,13 +245,11 @@ pub fn with_holders(
         next.insert("holdersUnknown".into(), json!(true));
     }
     let next = Value::Object(next);
-    if fits_return(&next, return_bytes) {
-        answer(next)
-    } else if fits_return(&unknown, return_bytes) {
-        answer(unknown)
-    } else {
-        answer(original)
-    }
+    answer(
+        fitted(&next)
+            .or_else(|| fitted(&unknown))
+            .unwrap_or(original),
+    )
 }
 
 #[cfg(test)]
@@ -253,3 +338,7 @@ mod tests {
         assert!(!out.listed);
     }
 }
+
+#[cfg(test)]
+#[path = "host_list_apps_tests.rs"]
+mod list_apps_tests;
