@@ -257,24 +257,23 @@ export async function startOpenCode2Runtime(options: {
       const url = new URL(input instanceof Request ? input.url : input.toString());
       const isEvent = url.pathname === eventPathname && (init?.method ?? (input instanceof Request ? input.method : "GET")) === "GET";
       const current = attempt;
-      if (isEvent && (!current || ++current.requests !== 1)) throw new Error("Duplicate event subscription");
-      if (isEvent && eventRequestInFlight) throw new Error("Previous event request is still closing");
-      if (isEvent) eventRequestInFlight = true;
+      if (!isEvent) return await transport(input, init);
+      if (!current || ++current.requests !== 1) throw new Error("Duplicate event subscription");
+      if (eventRequestInFlight) throw new Error("Previous event request is still closing");
+      eventRequestInFlight = true;
       try {
         const response = await transport(input, init);
-        if (isEvent) {
-          if (init?.signal?.aborted) {
-            await response.body?.cancel().catch(() => {});
-            throw new Error("Event subscription cancelled");
-          }
-          if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "text/event-stream" || !response.body) {
-            await response.body?.cancel().catch(() => {});
-            throw new Error("Event subscription rejected");
-          }
-          current!.accepted.resolve();
+        if (init?.signal?.aborted) {
+          await response.body?.cancel().catch(() => {});
+          throw new Error("Event subscription cancelled");
         }
+        if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "text/event-stream" || !response.body) {
+          await response.body?.cancel().catch(() => {});
+          throw new Error("Event subscription rejected");
+        }
+        current.accepted.resolve();
         return response;
-      } finally { if (isEvent) eventRequestInFlight = false; }
+      } finally { eventRequestInFlight = false; }
     };
     const authHeaders = authHeader ? { Authorization: authHeader } : undefined;
     const client = (fake?.makeClient ?? OpenCode.make)({

@@ -216,7 +216,11 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
   let installed = Boolean(extUrl);
   let version: string | null = null;
   const now = dependencies.now ?? Date.now; const budgetDeadline = (dependencies.startedAt ?? now()) + 25_000;
-  const pending = (): ProbeResult => ({ installed, version, status: "warning", auth: { status: "unknown" }, models: [], checkedAt: host.now(), capabilities: capabilitiesForOpenCode2(version!), message: "OpenCode is still starting its plugins; models will appear on the next check." });
+  const pending = (): ProbeResult => {
+    // Every caller runs after version is set. A null version used to crash in capabilitiesForOpenCode2 on trim.
+    if (version === null) throw new TypeError("Cannot read properties of null (reading 'trim')");
+    return { installed, version, status: "warning", auth: { status: "unknown" }, models: [], checkedAt: host.now(), capabilities: capabilitiesForOpenCode2(version), message: "OpenCode is still starting its plugins; models will appear on the next check." };
+  };
   try {
     let selected: ProbedOpenCode;
     try {

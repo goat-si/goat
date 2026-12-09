@@ -264,7 +264,8 @@ export const createRecording = (deps: {
         clearPendingRecording(tabId);
         await screencast.stopFrameCapture(tabId, "recording").catch(() => undefined);
         if (redactions.get(tabId) === redaction) redactions.delete(tabId);
-        if (redaction) await screencast.withCaptureLock(tabId, () => redaction!.cleanup());
+        const failedRedaction = redaction;
+        if (failedRedaction) await screencast.withCaptureLock(tabId, () => failedRedaction.cleanup());
         throw error;
       }
     });
