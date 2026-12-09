@@ -68,4 +68,28 @@ removed, `previous.length + 1` -> `+ 2` in the reverted pasted path copy, `backg
 
 ## Verification
 
-Filled in on the final head below.
+Code head `bd4b503df4` on base `90f815bf78`, macOS. The final commit only fills this section; `v1-lift --check` and
+`check-discipline` were rerun on the final head with the same results.
+
+- Vitest (`apps/web`, unit + unit-compiled) over the three new test files, `src/v1/seam/goat2/composer/`, `forge/`,
+  `browser/`, `generalSettings.test.tsx` and `src/settings/general`: 104 files, 820 tests passed (the new files: 29, 7
+  and 8 tests). Browser project `browser/V1BrowserTab.browser.test.tsx`, `forge/Code.browser.test.tsx`,
+  `forge/CodeParity.browser.test.tsx`: 35 tests passed.
+- `pnpm -r typecheck`, `pnpm check:i18n` (0 problems), `pnpm check:ratchets` (react-compiler-bailouts 0/0): exit 0.
+  `scripts/ratchets.json` is unchanged.
+- `python3 scripts/v1-lift.py --check`: 1571 lifted, 228 bridges, 68 externals, 0 problems.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- A-Gate (Codex gpt-6.1-terra, xhigh) on `bd4b503df4`: PASS, no P0/P1. It byte-compared the three copies with their
+  sources (identical bodies; only the background work parameter types differ), checked the provenance line ranges and
+  schema literals, and found no overlap with #4992/#4997 or the lift manifest.
+- C-Gate (Codex gpt-6.1-terra, xhigh) on `bd4b503df4`: PASS, no P0/P1. It reran the targeted Vitest (44 tests) and
+  importer suites, v1-lift and discipline checks, confirmed the test counts and sweep sizes, and reran the type tests
+  with its own temporary tsconfig (exit 0).
+- Both gates raised one P3: this section was a placeholder. Fixed in the final commit.
+- C-Gate P2, fix forward: no repository typecheck compiles seam test files (`apps/web/tsconfig.json` excludes
+  `src/v1`; `apps/web/tsconfig.v1.json` lists entry files), so the `expectTypeOf` checks in this wave and in earlier
+  waves run only when someone compiles them by hand. Adding seam tests to a typecheck gate means changing an
+  `apps/web` tsconfig, outside this lane's paths; left for a follow-up.
+
+NOT RUN: full web Vitest suite, Playwright/e2e, cross-platform full CI (pure helper move; fast CI covers the PR),
+continuous typecheck of the new type tests (see the P2 above).
