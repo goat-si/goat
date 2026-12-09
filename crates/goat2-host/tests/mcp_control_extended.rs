@@ -69,11 +69,12 @@ const AGENT_WRITABLE_SETTINGS: [&str; 19] = [
     "automaticGitFetchInterval",
 ];
 
-const PERSON_ONLY_SETTINGS: [&str; 25] = [
+const PERSON_ONLY_SETTINGS: [&str; 28] = [
     "githubAccountChoices",
     "pullRequestWatchPolicy",
     "mcpServers",
     "goatBotAlerts",
+    "notifications",
     "keepAwakeWhileAgentsWork",
     "lanConnections",
     "directMode",
@@ -82,6 +83,7 @@ const PERSON_ONLY_SETTINGS: [&str; 25] = [
     "enableAgentThemeWrites",
     "cuaStrictInputGuards",
     "enableAgentBrowserAccess",
+    "blockedBrowserHosts",
     "showAgentCursor",
     "cursorNameLabel",
     "cursorWindowBorder",
@@ -95,6 +97,7 @@ const PERSON_ONLY_SETTINGS: [&str; 25] = [
     "cliProxyEnabled",
     "cliProxyEndpoint",
     "providerOrder",
+    "remoteLiveAccess",
 ];
 
 fn sample_probe(models: Vec<ServerProviderModel>) -> ProviderProbeResult {
@@ -629,10 +632,11 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1)
     // + githubAccountChoices (#4224) + providerOrder (#4257) + mcpLazyStartServers (PERF-P0-09)
     // + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1) + remoteLiveAccess (2026-12-09)
-    // + blockedBrowserHosts (Track 6A-2) = 46 total (19 agent-writable, 27 person-only, including pullRequestWatchPolicy).
-    assert_eq!(all["value"]["total"], 46);
+    // + blockedBrowserHosts (Track 6A-2) + notifications (#4885)
+    // = 47 total (19 agent-writable, 28 person-only, including pullRequestWatchPolicy).
+    assert_eq!(all["value"]["total"], 47);
     assert_eq!(all["value"]["agentWritableCount"], 19);
-    assert_eq!(all["value"]["personOnlyCount"], 27);
+    assert_eq!(all["value"]["personOnlyCount"], 28);
 
     let entries = all["value"]["settings"].as_array().unwrap();
     let by_key: BTreeMap<&str, &Value> = entries
@@ -684,9 +688,9 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(person_only["status"], "ok");
-    assert_eq!(person_only["value"]["total"], 27);
+    assert_eq!(person_only["value"]["total"], 28);
     assert_eq!(person_only["value"]["agentWritableCount"], 0);
-    assert_eq!(person_only["value"]["personOnlyCount"], 27);
+    assert_eq!(person_only["value"]["personOnlyCount"], 28);
 
     // Filter by explicit keys
     let subset = goat_call(

@@ -399,7 +399,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 46] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 47] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -823,6 +823,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 46] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("A person chooses how far other devices see and control this machine live."),
+    },
+    SettingSchemaSpec {
+        key: "notifications",
+        value_type: "object",
+        description: "Host-owned cross-surface notification policy: quiet hours, turn completion mode, phone-away and desktop-hold timing.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Cross-surface notification policy is person-only."),
     },
 ];
 
