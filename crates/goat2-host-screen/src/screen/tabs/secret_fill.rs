@@ -196,39 +196,48 @@ pub(super) async fn handle_secret_fill(
 
     match method {
         TabMethod::FillSecret => {
-            let value = match secrets
-                .consume_for_origin_if(&secret_ref, thread, &origin, |raw| {
-                    ScreenRelaySecretValue::new(raw).ok_or(())
+            // Reserved like a login: a value that cannot be sent, or a desktop refusal before
+            // anything was typed, puts the one-use ref back; a fill that may have typed spends it.
+            let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+            let outcome = secrets
+                .use_secret(fill_target, |secret| {
+                    let refused_slot = &refused_before_send;
+                    async move {
+                        let Some(value) = ScreenRelaySecretValue::new(secret.into_inner()) else {
+                            *refused_slot.lock().unwrap() = Some((
+                                invalid_arg(
+                                    "Stored secret cannot be sent to the browser (empty, over 8192 characters, or contains disallowed control characters); nothing was sent.",
+                                    "Use a valid credential value or enter it manually.",
+                                ),
+                                false,
+                            ));
+                            return Ok(crate::secrets::LoginDelivery::None);
+                        };
+                        let req = ScreenTabRequest::FillSecret {
+                            tab_ref,
+                            target,
+                            origin: origin_url,
+                            kind: ScreenTabSecretFillKind::Secret,
+                            value,
+                        };
+                        match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
+                            Ok(ok) => Ok(parse_delivery(&ok.value)),
+                            Err((err_body, false)) => {
+                                *refused_slot.lock().unwrap() = Some((err_body, false));
+                                Ok(crate::secrets::LoginDelivery::None)
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
                 })
-                .await
-            {
-                Ok(value) => value,
-                Err(crate::secrets::UseError::Secret(err)) => {
-                    return (map_secret_error(&err), false);
-                }
-                Err(crate::secrets::UseError::Fill(())) => {
-                    return (
-                        invalid_arg(
-                            "Stored secret cannot be sent to the browser (empty, over 8192 characters, or contains disallowed control characters); nothing was sent.",
-                            "Use a valid credential value or enter it manually.",
-                        ),
-                        false,
-                    );
-                }
-            };
-            let req = ScreenTabRequest::FillSecret {
-                tab_ref,
-                target,
-                origin: origin_url,
-                kind: ScreenTabSecretFillKind::Secret,
-                value,
-            };
-            match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
-                Ok(ok) => {
-                    let delivery = parse_delivery(&ok.value);
-                    (json!({"result": {"v": delivery_receipt(delivery)}}), true)
-                }
-                Err(err) => err,
+                .await;
+            if let Some(err) = refused_before_send.into_inner().unwrap() {
+                return err;
+            }
+            match outcome {
+                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
+                Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
+                Err(crate::secrets::UseError::Fill(err)) => err,
             }
         }
         TabMethod::FillLogin => {

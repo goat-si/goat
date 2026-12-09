@@ -3365,6 +3365,149 @@ async fn tab_fill_secret_validation_failure_does_not_burn_one_use_ref() {
     );
 }
 
+/// A desktop refusal of a plain `fillSecret` (nothing was typed: the person took the tab, the
+/// frame changed origin, the tab closed) leaves the one-use ref usable, as `fillLogin` already
+/// does; once a fill is sent, the ref is spent.
+#[tokio::test]
+async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
+    use crate::secrets::{
+        FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
+        system_clock,
+    };
+    use goat2_contracts::{
+        RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput, SecretRequestKind,
+        SecretRequestStatus, ThreadId,
+    };
+
+    struct MemLedger(std::sync::Mutex<std::collections::HashMap<String, SecretRequest>>);
+    #[async_trait::async_trait]
+    impl SecretRequestLedger for MemLedger {
+        async fn load(
+            &self,
+            _thread_id: &ThreadId,
+            request_id: &RequestId,
+        ) -> Result<Option<LedgerRequest>, LedgerError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .get(request_id.as_str())
+                .cloned()
+                .map(|request| LedgerRequest {
+                    request,
+                    asker_active: true,
+                }))
+        }
+        async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
+            Ok("proj-1".into())
+        }
+        async fn record(
+            &self,
+            _thread_id: &ThreadId,
+            request: &SecretRequest,
+        ) -> Result<(), LedgerError> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(request.request_id.as_str().to_owned(), request.clone());
+            Ok(())
+        }
+    }
+
+    let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/w2c");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let dir = tempfile::tempdir_in(&scratch).unwrap();
+    let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
+    let ledger = Arc::new(MemLedger(std::sync::Mutex::new(
+        std::collections::HashMap::new(),
+    )));
+    let secrets =
+        Arc::new(SecretRequests::new(store, ledger.clone(), None, system_clock()).unwrap());
+    let tid = ThreadId::new("t");
+    ledger.0.lock().unwrap().insert(
+        "req-pw".to_owned(),
+        SecretRequest {
+            request_id: RequestId::from("req-pw"),
+            kind: SecretRequestKind::Secret,
+            label: "cred".into(),
+            reason: "login".into(),
+            placeholder: None,
+            delivery: None,
+            status: SecretRequestStatus::Pending,
+            site_origin: Some("https://app.example".into()),
+            requested_by: tid.clone(),
+            device: None,
+        },
+    );
+    secrets
+        .answer(SecretRequestAnswerInput {
+            thread_id: tid.clone(),
+            request_id: RequestId::from("req-pw"),
+            answer: SecretRequestAnswer::Save {
+                secret: "CANARY-REFUSED-PW-555".into(),
+            },
+        })
+        .await
+        .unwrap();
+    let secret_ref = secrets.saved_ref(&tid, &RequestId::from("req-pw")).unwrap();
+
+    let fills = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fills_c = fills.clone();
+    let relay = relay();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Status { .. } => Some(ok(Some(
+            json!({"url": "https://app.example/login", "title": "Login", "phase": "loaded"}),
+        ))),
+        ScreenTabRequest::FillSecret { value, .. } => {
+            assert_eq!(value.as_str(), "CANARY-REFUSED-PW-555");
+            // The first fill is refused before anything is typed; later ones land.
+            if fills_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Some(ScreenTabOutcome::Refused {
+                    reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::UserInControl,
+                    receipt: None,
+                })
+            } else {
+                Some(ok(Some(json!({"filled": true, "delivery": "complete"}))))
+            }
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
+
+    let res = cell(
+        &s,
+        "turn-refused-sec",
+        "c-refused-sec",
+        &format!(
+            r#"
+                const t = await screen.openTab({{url: 'https://app.example/login'}});
+                const out = [];
+                for (let i = 0; i < 3; i++) {{
+                    try {{ out.push(await t.fillSecret('#pw', '{}')); }}
+                    catch (e) {{ out.push([e.code, e.nothingSent]); }}
+                }}
+                return out;
+                "#,
+            secret_ref.as_str(),
+        ),
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(
+        res.frame["value"],
+        json!([
+            ["user_in_control", true],
+            {"filled": true, "delivery": "complete"},
+            ["credential_unavailable", true]
+        ]),
+        "{}",
+        res.frame
+    );
+    assert_eq!(fills.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(!res.frame.to_string().contains("CANARY-REFUSED-PW-555"));
+}
+
 #[tokio::test]
 async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
     let workspace = tempfile::TempDir::new().unwrap();

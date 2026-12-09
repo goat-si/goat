@@ -468,6 +468,7 @@ enum Reserved {
     Login,
     Card,
     Code,
+    Secret,
 }
 
 /// Where a fill goes: the ref, the thread filling, and the page's origin.
@@ -1038,6 +1039,11 @@ impl SecretRequests {
         if !for_code && stored.login_consumed == Some(true) {
             return Err(Reason::RefUnavailable.into());
         }
+        // A ref a fill holds right now is not handed out again: the fill either spends it or,
+        // when nothing was delivered, puts it back.
+        if !for_code && stored.login_in_flight == Some(true) {
+            return Err(Reason::RefUnavailable.into());
+        }
         if !for_code && (self.now)() - stored.saved_at > SECRET_REF_TTL_MS {
             self.remove_logged(&name);
             return Err(Reason::RefExpired.into());
@@ -1097,6 +1103,28 @@ impl SecretRequests {
             target,
             Reserved::Login,
             |stored| serde_json::from_str::<LoginItem>(&stored.value).ok(),
+            fill,
+        )
+        .await
+    }
+
+    /// A plain sign-in ref's value for a fill on its own origin, reserved like a login item: a
+    /// fill that delivered nothing (refused before typing) puts the ref back so it still works on
+    /// its site; any other outcome, or a failed or dropped fill, spends it. GOAT 1's
+    /// `consumeForOrigin` (:415-432) spent the ref before the fill, so a refusal lost it.
+    pub async fn use_secret<F, Fut, E>(
+        &self,
+        target: FillTarget<'_>,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(SecretValue) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        self.use_reserved(
+            target,
+            Reserved::Secret,
+            |stored| Some(SecretValue(stored.value.clone())),
             fill,
         )
         .await
@@ -1176,9 +1204,23 @@ impl SecretRequests {
         let (stored, item) = {
             let _guard = self.lock();
             let stored = self.read_ref(target.secret_ref, &scope, kind == Reserved::Code)?;
+            if kind == Reserved::Secret {
+                // Same order as [Self::consume_for_origin_if]; the scope was checked by read_ref.
+                if stored.card_thread_id.is_some() {
+                    return Err(SecretRequestError::new(Reason::CardRef).into());
+                }
+                if stored.login_thread_id.is_some() {
+                    return Err(SecretRequestError::new(Reason::LoginRef).into());
+                }
+                if stored.origin.is_none() {
+                    return Err(SecretRequestError::new(Reason::OriginRequired).into());
+                }
+            }
             let owner = match kind {
                 Reserved::Card => stored.card_thread_id.as_deref(),
                 Reserved::Login | Reserved::Code => stored.login_thread_id.as_deref(),
+                // Plain refs are bound to their scope (read_ref), not to one thread (v1 :371).
+                Reserved::Secret => Some(target.thread_id.as_str()),
             };
             if owner != Some(target.thread_id.as_str())
                 || stored.login_in_flight == Some(true)
