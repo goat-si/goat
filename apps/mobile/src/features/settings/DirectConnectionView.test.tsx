@@ -141,7 +141,7 @@ describe("DirectConnectionView (Part 8 TS-4)", () => {
   it("says why a typed route was refused and clears the field once one is saved", async () => {
     const onAddRoute = vi.fn(async (input: string) => (input === "8.8.8.8" ? ("public" as const) : null));
     using view = render({ onAddRoute });
-    const input = view.container.querySelector('input[aria-label="Add a route"]') as HTMLInputElement;
+    const input = view.container.querySelector('input[aria-label="Add a direct address"]') as HTMLInputElement;
     type(input, "8.8.8.8");
     await act(async () => view.button("Add")?.click());
     expect(view.container.querySelector('[role="alert"]')?.textContent).toBe("This phone dials only private, Tailscale and MagicDNS addresses.");
@@ -150,5 +150,24 @@ describe("DirectConnectionView (Part 8 TS-4)", () => {
     await act(async () => view.button("Add")?.click());
     expect(onAddRoute).toHaveBeenLastCalledWith("100.101.1.2");
     expect(input.value).toBe("");
+  });
+
+  it("names its list Direct addresses, apart from the connection Routes card (#4776)", () => {
+    using view = render({ diagnosis: { kind: "relay-only", reason: "no-candidates" } });
+    const titles = Array.from(view.container.querySelectorAll("h2")).map((el) => el.textContent);
+    expect(titles).toEqual(["Direct connection", "This computer's direct mode", "Direct addresses"]);
+    expect(view.container.textContent).not.toMatch(/\broute\b/i);
+    expect(view.container.textContent).toContain("Add a direct address below");
+    expect(view.container.querySelector('input[aria-label="Add a direct address"]')).not.toBeNull();
+  });
+
+  it("shows a refusal above the address field, so the keyboard never covers it (#4775)", async () => {
+    using view = render({ onAddRoute: vi.fn(async () => "public" as const) });
+    const input = view.container.querySelector('input[aria-label="Add a direct address"]') as HTMLInputElement;
+    type(input, "8.8.8.8");
+    await act(async () => view.button("Add")?.click());
+    const alert = view.container.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert!.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

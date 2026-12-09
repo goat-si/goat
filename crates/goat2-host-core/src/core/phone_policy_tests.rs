@@ -372,6 +372,8 @@ fn configure_input(
 #[tokio::test]
 async fn host_phone_access_policy_enforces_device_support_project_access_and_physical_controls() {
     let tmp = tempfile::tempdir().unwrap();
+    // A person's per-phone grant is the subject: start without the USB default (plan 2026-12-09 S12).
+    crate::device::test_support::usb_control_default_off(tmp.path());
     let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
     let factory: PhysicalIosFactory = {
         let phys = Arc::clone(&phys_service);
@@ -487,9 +489,10 @@ async fn host_phone_access_policy_enforces_device_support_project_access_and_phy
 }
 
 /// Phone Use is on by default (owner 2026-12-08): with no saved config, simulators and emulators are ready for agents
-/// at once, while physical iPhones and Android phones stay read-only until a person enables control per phone.
+/// at once, and so are physical iPhones and Android phones on USB (owner 2026-12-09, plan S12); a person can still
+/// disable each one.
 #[tokio::test]
-async fn fresh_default_config_readies_virtual_devices_and_keeps_physical_phones_read_only() {
+async fn fresh_default_config_readies_virtual_devices_and_usb_physical_phones() {
     const SERIAL: &str = "R5CT1ABC";
     let tmp = tempfile::tempdir().unwrap();
     let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
@@ -511,6 +514,11 @@ async fn fresh_default_config_readies_virtual_devices_and_keeps_physical_phones_
         DeviceIdleConfig::default(),
         factory,
     );
+    // adb reads the phone's hardware serial; an automatic USB grant needs it (plan 2026-12-09 S12).
+    devices.set_android_adb_probe_for_test(Arc::new(|serial: &str, read| {
+        (read == goat2_host_device::AndroidRead::HardwareSerial && serial == SERIAL)
+            .then(|| b"HW-1".to_vec())
+    }));
     let (_cua_tx, cua_rx) = watch::channel(ComputerUseControlState::default());
     let policy = HostPhoneAccessPolicy::new(Arc::clone(&devices), cua_rx, Arc::new(|_| None));
     let thread = ThreadId::new("thr-fresh");
@@ -524,20 +532,12 @@ async fn fresh_default_config_readies_virtual_devices_and_keeps_physical_phones_
 
     assert_eq!(policy.check_readiness(&thread).await, PhoneReadiness::Ready);
     devices.list(false, None).await.unwrap();
-    for virtual_device in ["sim-01", "emulator-5554"] {
+    for device in ["sim-01", "emulator-5554", SERIAL, PHYS_UDID] {
         assert_eq!(
-            policy.check_mutation(&thread, virtual_device).await,
+            policy.check_mutation(&thread, device).await,
             PhoneAccessDecision::Allowed,
-            "{virtual_device}"
+            "{device}"
         );
-    }
-    for physical in [SERIAL, PHYS_UDID] {
-        match policy.check_mutation(&thread, physical).await {
-            PhoneAccessDecision::Denied { code, .. } => {
-                assert_eq!(code, "control_disabled", "{physical}")
-            }
-            other => panic!("{physical}: expected control_disabled, got {other:?}"),
-        }
     }
     match policy.check_mutation(&thread, "unknown-device-99").await {
         PhoneAccessDecision::Denied { code, .. } => assert_eq!(code, "device_control_unapproved"),
@@ -550,6 +550,7 @@ async fn fresh_default_config_readies_virtual_devices_and_keeps_physical_phones_
 #[tokio::test]
 async fn device_service_watcher_propagates_pause_control_disabled_disable_and_shutdown() {
     let tmp = tempfile::tempdir().unwrap();
+    crate::device::test_support::usb_control_default_off(tmp.path());
     let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
     let factory: PhysicalIosFactory = {
         let phys = Arc::clone(&phys_service);
@@ -697,6 +698,7 @@ async fn sim14_watcher_bridge_propagates_resume_device_and_resume_all_on_reenabl
 async fn host_phone_access_policy_gates_physical_android_on_operator_grant() {
     const SERIAL: &str = "R5CT1ABC";
     let tmp = tempfile::tempdir().unwrap();
+    crate::device::test_support::usb_control_default_off(tmp.path());
     let fake_host = FakeDeviceHost::with_android(vec![
         FakeHubDevice::android(SERIAL, "Pixel 9")
             .booted()

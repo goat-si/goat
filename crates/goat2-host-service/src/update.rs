@@ -65,6 +65,10 @@ pub struct Options {
     /// fence ([crate::service::updater_fence::commit]); when its host revoked it first (it stopped
     /// waiting), nothing is stopped or restarted (#4768). Every detached updater a host starts passes it.
     pub fence_file: Option<PathBuf>,
+    /// `--allow-downgrade` / `--allow-channel-switch`: what this update may install beyond a
+    /// same-channel release that is not older than the running build
+    /// ([release_source::check_update_target]). Automatic and fleet updates never pass them.
+    pub target_policy: release_source::TargetPolicy,
     /// `--interrupt-running` (with `--restart-unmanaged`): restart the unmanaged server even while
     /// threads are working on it. Only a person's explicit "Force update now" passes it (#4750);
     /// without it the restart waits for no working thread.
@@ -118,6 +122,7 @@ impl Options {
             not_after_ms: None,
             go_file: None,
             fence_file: None,
+            target_policy: Default::default(),
         };
         let mut explicit_base = false;
         let mut args = args.into_iter();
@@ -125,6 +130,8 @@ impl Options {
             match arg.as_str() {
                 "--yes" => o.yes = true,
                 "--stage-only" => o.stage_only = true,
+                "--allow-downgrade" => o.target_policy.allow_downgrade = true,
+                "--allow-channel-switch" => o.target_policy.allow_channel_switch = true,
                 "--restart-unmanaged" => o.restart_unmanaged = true,
                 "--interrupt-running" => o.interrupt_running = true,
                 "--not-after-ms" => {
@@ -253,3 +260,7 @@ mod unmanaged_tests;
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "update/windows_tests.rs"]
+mod windows_tests;

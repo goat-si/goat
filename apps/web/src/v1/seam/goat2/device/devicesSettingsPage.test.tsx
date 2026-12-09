@@ -152,7 +152,7 @@ describe("Settings › Devices in the sidebar and search", () => {
 });
 
 describe("Settings › Devices page", () => {
-  it("with device support off, turning it on sends enableDeviceSupport and onboarding; agent access waits for it", async () => {
+  it("with device support off, turning it on sends enableDeviceSupport, onboarding and agent access (never leaves agents silently off)", async () => {
     const container = await mountPage();
     await vi.waitFor(() => expect(container.textContent).toContain("Device support"));
     const support = switchNamed(container, "Device support");
@@ -162,7 +162,7 @@ describe("Settings › Devices page", () => {
     expect(container.textContent).toContain("Turn on device support first.");
     served = deviceState();
     await act(async () => { support?.click(); });
-    await vi.waitFor(() => expect(configureBodies).toEqual([{ enableDeviceSupport: true, onboardingCompleted: true }]));
+    await vi.waitFor(() => expect(configureBodies).toEqual([{ enableDeviceSupport: true, onboardingCompleted: true, enableAgentDeviceAccess: true }]));
     await vi.waitFor(() => expect(switchNamed(container, "Device support")?.getAttribute("aria-checked")).toBe("true"));
     await vi.waitFor(() => expect(container.textContent).toContain("Ready"));
   });
@@ -184,13 +184,21 @@ describe("Settings › Devices page", () => {
     await vi.waitFor(() => expect(switchNamed(container, "Allow agents to control devices")?.getAttribute("aria-checked")).toBe("true"));
   });
 
-  it("turning device support off also turns agent access off", async () => {
+  it("turning device support off leaves the agent access choice alone (the host already refuses agents while support is off)", async () => {
     served = deviceState({ agentAccessEnabled: true });
     const container = await mountPage();
     await vi.waitFor(() => expect(switchNamed(container, "Device support")?.getAttribute("aria-checked")).toBe("true"));
     served = OFF;
     await act(async () => { switchNamed(container, "Device support")?.click(); });
-    await vi.waitFor(() => expect(configureBodies).toEqual([{ enableDeviceSupport: false, enableAgentDeviceAccess: false }]));
+    await vi.waitFor(() => expect(configureBodies).toEqual([{ enableDeviceSupport: false }]));
+  });
+
+  it("puts agent device access directly under device support, above platforms and physical devices", async () => {
+    served = deviceState({ agentAccessEnabled: true });
+    const container = await mountPage();
+    await vi.waitFor(() => expect(container.querySelector("#device-platform-support")).not.toBeNull());
+    const order = [...container.querySelectorAll("#device-support, #agent-device-access, #device-platform-support")].map((el) => el.id);
+    expect(order).toEqual(["device-support", "agent-device-access", "device-platform-support"]);
   });
 
   it("a connection without settings permission cannot change either switch", async () => {

@@ -1,11 +1,14 @@
-//! Operator control grants for physical Android phones: default read-only, grant and revoke,
-//! transport aliases, discovery lifecycle and the phone engine revoke hook.
+//! Operator control grants for physical Android phones: grant and revoke, transport aliases, discovery
+//! lifecycle and the phone engine revoke hook. These start from the USB control default off
+//! ([usb_control_default_off]) so each grant is a person's; the default itself is in `physical_control_tests`.
 
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
-use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+use super::test_support::{
+    FakeDeviceHost, FakeHubDevice, enable_device_support, usb_control_default_off,
+};
 use super::{
     DeviceConfigureInput, DevicePlatform, DeviceService, DeviceServiceState, PhoneEngineBridge,
 };
@@ -49,12 +52,14 @@ impl PhoneEngineBridge for RecordingBridge {
 }
 
 #[tokio::test]
-async fn physical_android_starts_read_only_and_grants_follow_the_connection() {
+async fn with_the_usb_default_off_physical_android_starts_read_only_and_grants_follow_the_connection()
+ {
     let fake = FakeDeviceHost::with_android(vec![
         phone(USB),
         FakeHubDevice::android(EMULATOR, "goat-dev").booted(),
     ]);
     let tmp = tempfile::tempdir().unwrap();
+    usb_control_default_off(tmp.path());
     let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
     enable_device_support(&svc, true).await;
 
@@ -243,6 +248,7 @@ async fn revoke_drops_every_grant_not_proven_to_be_another_phone() {
 async fn adb_disconnect_revokes_the_transport_and_its_unproven_aliases() {
     let fake = FakeDeviceHost::with_android(vec![phone(USB), phone(TCP), phone(OTHER)]);
     let tmp = tempfile::tempdir().unwrap();
+    usb_control_default_off(tmp.path());
     let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
     enable_device_support(&svc, true).await;
     let bridge = Arc::new(RecordingBridge::default());

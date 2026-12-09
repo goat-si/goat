@@ -286,3 +286,325 @@ fn path_hits_survive_an_unmatched_quote() {
         [b.join("codex.exe")]
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// #4770: native installs, managers, PATH rules, npm through shims
+// ---------------------------------------------------------------------------------------------
+
+#[track_caller]
+fn refused_by(kind: InstallKind, word: &str) {
+    match kind {
+        InstallKind::Refused(why) => assert!(why.contains(word), "{why}"),
+        other => panic!("refused naming {word}: {other:?}"),
+    }
+}
+
+fn install_of(runtime: &str, command: &str, kind: InstallKind) -> RuntimeInstall {
+    RuntimeInstall {
+        row: runtime.into(),
+        runtime: runtime.into(),
+        command: command.into(),
+        real: command.into(),
+        version_text: String::new(),
+        kind,
+        shadowed: Vec::new(),
+        first_on_path: true,
+    }
+}
+
+/// The vendors' own Windows installers (install.ps1 of Google, OpenAI, OpenCode, Anthropic) keep a
+/// native .exe GOAT starts directly; a script launcher in front of one is not started.
+#[test]
+fn native_windows_installs_update_through_their_own_exe() {
+    let local = r"C:\Users\a\AppData\Local";
+    let agy = format!(r"{local}\agy\bin\agy.exe");
+    assert_eq!(
+        classify("agy", &cand("agy", &agy, &agy, None)),
+        InstallKind::native(&["update"])
+    );
+    let codex = format!(r"{local}\Programs\OpenAI\Codex\bin\codex.exe");
+    let release = r"C:\Users\a\.codex\packages\standalone\releases\0.170.0-x86_64-pc-windows-msvc\bin\codex.exe";
+    let kind = classify("codex", &cand("codex", &codex, release, None));
+    assert_eq!(
+        kind,
+        InstallKind::SelfUpdating {
+            args: &["update"],
+            codex_home: Some(r"C:\Users\a\.codex".to_owned())
+        }
+    );
+    let update = update_command(&install_of("codex", &codex, kind), "PATH", "0.171.0").unwrap();
+    assert_eq!(
+        update.env,
+        [(
+            OsString::from("CODEX_HOME"),
+            OsString::from(r"C:\Users\a\.codex")
+        )]
+    );
+    let opencode = r"C:\Users\a\.opencode\bin\opencode.exe";
+    assert_eq!(
+        classify("opencode", &cand("opencode", opencode, opencode, None)),
+        InstallKind::native(&["upgrade", "--method", "curl"])
+    );
+    // Claude Code's launcher linked into its versions folder.
+    let claude = r"C:\Users\a\.local\bin\claude.exe";
+    let version = r"C:\Users\a\.local\share\claude\versions\2.1.0";
+    assert_eq!(
+        classify("claude", &cand("claude", claude, version, None)),
+        InstallKind::native(&["update"])
+    );
+    refused_by(
+        classify(
+            "claude",
+            &cand("claude", r"C:\Users\a\.local\bin\claude.cmd", version, None),
+        ),
+        "never a script launcher",
+    );
+    let grok = r"C:\Users\a\.grok\bin\grok.exe";
+    refused_by(
+        classify("grok", &cand("grok", grok, grok, None)),
+        "xAI's installer",
+    );
+    let agent = r"C:\Users\a\.grok\bin\agent.exe";
+    refused_by(
+        classify("cursor", &cand("cursor", agent, agent, None)),
+        "Grok's CLI",
+    );
+    let omo = r"C:\Users\a\.local\bin\omo.exe";
+    refused_by(
+        classify("omo", &cand("omo", omo, omo, None)),
+        "omo's installer",
+    );
+}
+
+#[test]
+fn mise_nodes_npm_globals_are_npm_and_other_managers_are_named() {
+    let shim = r"C:\Users\a\AppData\Local\mise\installs\node\22.1.0\codex.cmd";
+    assert!(matches!(
+        classify("codex", &cand("codex", shim, shim, Some(npm(PREFIX, true)))),
+        InstallKind::WindowsNpm { .. }
+    ));
+    let tool = r"C:\Users\a\AppData\Local\mise\installs\npm-openai-codex\1\codex.cmd";
+    refused_by(
+        classify("codex", &cand("codex", tool, tool, Some(npm(PREFIX, true)))),
+        "mise",
+    );
+    for (real, word) in [
+        (r"C:\Users\a\.cargo\bin\codex.exe", "cargo"),
+        (
+            r"C:\Users\a\AppData\Roaming\uv\tools\codex\Scripts\codex.exe",
+            "uv tool",
+        ),
+        (r"C:\Users\a\pipx\venvs\codex\Scripts\codex.exe", "pipx"),
+        (
+            r"C:\Users\a\AppData\Local\Yarn\Data\global\node_modules\.bin\codex.cmd",
+            "yarn global",
+        ),
+    ] {
+        refused_by(classify("codex", &cand("codex", real, real, None)), word);
+    }
+}
+
+/// npm's cmd-shim puts a script's shebang flags between `"%_prog%"` and the target.
+#[test]
+fn a_cmd_shim_with_node_flags_still_names_its_target() {
+    let shim = "endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\" --no-warnings --enable-source-maps \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n";
+    assert_eq!(
+        npm_cmd_shim_target(shim).as_deref(),
+        Some("node_modules/@openai/codex/bin/codex.js")
+    );
+}
+
+/// PATHEXT listing .PS1 before .CMD makes PATH find npm's .ps1, which GOAT's launcher cannot start
+/// either: it is refused naming PATHEXT. A PATH entry with spaces around it is still that folder.
+#[test]
+fn powershell_first_pathext_is_refused_and_padded_path_entries_are_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::write(a.join("codex.ps1"), "").unwrap();
+    std::fs::write(a.join("codex.cmd"), "").unwrap();
+    let ps1_first = path_extensions(Some(OsStr::new(".PS1;.CMD")));
+    let path = std::env::join_paths([&a]).unwrap();
+    let hits = path_hits("codex", &path, &ps1_first);
+    assert_eq!(hits, [a.join("codex.ps1")]);
+    let ps1 = hits[0].to_string_lossy().into_owned();
+    refused_by(
+        classify("codex", &cand("codex", &ps1, &ps1, None)),
+        "PATHEXT lists .PS1 before .CMD",
+    );
+    let exts = path_extensions(None);
+    let padded = format!("  {}  ", a.display());
+    assert_eq!(
+        path_hits("codex", OsStr::new(&padded), &exts),
+        [a.join("codex.cmd")]
+    );
+}
+
+/// std starts the first `<name>.exe` on PATH (then in its own folders) before any earlier .cmd.
+#[test]
+fn the_exe_std_starts_comes_before_earlier_cmd_shims() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    let system = dir.path().join("system");
+    for d in [&a, &b, &system] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(a.join("codex.cmd"), "").unwrap();
+    let exts = path_extensions(None);
+    let only_a = std::env::join_paths([&a]).unwrap();
+    assert_eq!(
+        launch_order("codex", &only_a, &exts, &[]),
+        [a.join("codex.cmd")]
+    );
+    std::fs::write(b.join("codex.exe"), "").unwrap();
+    let both = std::env::join_paths([&a, &b]).unwrap();
+    assert_eq!(
+        launch_order("codex", &both, &exts, &[]),
+        [b.join("codex.exe"), a.join("codex.cmd")]
+    );
+    std::fs::write(system.join("codex.exe"), "").unwrap();
+    let folders = [system.display().to_string()];
+    assert_eq!(
+        launch_order("codex", &only_a, &exts, &folders),
+        [system.join("codex.exe"), a.join("codex.cmd")]
+    );
+}
+
+#[cfg(unix)]
+fn npm_beside(dir: &Path) -> PathBuf {
+    let cli = dir.join("node_modules/npm/bin/npm-cli.js");
+    std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+    std::fs::write(&cli, "").unwrap();
+    cli
+}
+
+/// WinGet Links (a link to node.exe) and Scoop (`node.exe` + `node.shim`) put no npm beside the
+/// node.exe on PATH; the npm beside the real node is the one.
+#[cfg(unix)]
+#[test]
+fn a_linked_or_scoop_shimmed_node_finds_the_npm_beside_the_real_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let exts = path_extensions(None);
+    let nodejs = root.join("nodejs");
+    std::fs::create_dir_all(&nodejs).unwrap();
+    std::fs::write(nodejs.join("node.exe"), "").unwrap();
+    let cli = npm_beside(&nodejs);
+    let links = root.join("WinGet/Links");
+    std::fs::create_dir_all(&links).unwrap();
+    std::os::unix::fs::symlink(nodejs.join("node.exe"), links.join("node.exe")).unwrap();
+    let path = std::env::join_paths([&links]).unwrap();
+    assert_eq!(
+        npm_candidates(&root.join("prefix"), &path, &exts),
+        [(nodejs.join("node.exe"), cli)]
+    );
+    let current = root.join("scoop/apps/nodejs/current");
+    std::fs::create_dir_all(&current).unwrap();
+    std::fs::write(current.join("node.exe"), "").unwrap();
+    let scoop_cli = npm_beside(&current);
+    let shims = root.join("scoop/shims");
+    std::fs::create_dir_all(&shims).unwrap();
+    std::fs::write(shims.join("node.exe"), "").unwrap();
+    std::fs::write(
+        shims.join("node.shim"),
+        format!("path = \"{}\"\r\n", current.join("node.exe").display()),
+    )
+    .unwrap();
+    let path = std::env::join_paths([&shims]).unwrap();
+    assert_eq!(
+        npm_candidates(&root.join("prefix"), &path, &exts),
+        [(current.join("node.exe"), scoop_cli)]
+    );
+}
+
+/// nvm-windows' `C:\nvm4w\nodejs` is a junction: npm reports the prefix through it. And a node.exe
+/// shim GOAT cannot read (Volta, Chocolatey, mise) says where its node really is.
+#[cfg(unix)]
+#[tokio::test]
+async fn npm_prefixes_compare_as_real_paths_and_shims_report_their_node() {
+    use crate::service::runtime_install::tests::exe;
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let exts = path_extensions(None);
+    let prefix = root.join("real/npm");
+    std::fs::create_dir_all(&prefix).unwrap();
+    std::os::unix::fs::symlink(root.join("real"), root.join("nvm4w")).unwrap();
+    let node = |name: &str, answer: &str| {
+        let d = root.join(name);
+        exe(
+            &d.join("node.exe"),
+            &format!(
+                "#!/bin/sh\nif [ \"$2 $3\" = \"prefix -g\" ]; then echo '{answer}'; exit 0; fi\nexit 1\n"
+            ),
+        );
+        npm_beside(&d);
+        d
+    };
+    let a = node("a", &root.join("nvm4w/npm").display().to_string());
+    let b = node("b", "/elsewhere");
+    let path = std::env::join_paths([&a, &b]).unwrap();
+    let facts = npm_facts(&prefix, &path, &exts).await;
+    assert_eq!(
+        facts.node.as_deref(),
+        Some(a.join("node.exe").to_string_lossy().as_ref())
+    );
+    // A shim with no npm beside it answers process.execPath.
+    let image = node("image", &prefix.display().to_string());
+    let volta = root.join("Volta");
+    exe(
+        &volta.join("node.exe"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = \"-p process.execPath\" ]; then echo '{}'; exit 0; fi\nexit 1\n",
+            image.join("node.exe").display()
+        ),
+    );
+    let path = std::env::join_paths([&volta]).unwrap();
+    let facts = npm_facts(&prefix, &path, &exts).await;
+    assert!(facts.npm_present);
+    assert_eq!(
+        facts.node.as_deref(),
+        Some(image.join("node.exe").to_string_lossy().as_ref())
+    );
+    assert_eq!(facts.reported_prefix, prefix.display().to_string());
+    // A regular node with its own npm later on PATH does not hide the shim's.
+    let path = std::env::join_paths([&volta, &b]).unwrap();
+    let facts = npm_facts(&prefix, &path, &exts).await;
+    assert_eq!(
+        facts.node.as_deref(),
+        Some(image.join("node.exe").to_string_lossy().as_ref())
+    );
+}
+
+/// After an update, an npm install whose .cmd shim is gone does not count as updated.
+#[tokio::test]
+async fn an_npm_install_whose_shim_is_gone_has_no_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path();
+    let pkg = prefix.join("node_modules/@openai/codex");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"@openai/codex","version":"0.175.0"}"#,
+    )
+    .unwrap();
+    let shim = prefix.join("codex.cmd");
+    std::fs::write(&shim, "").unwrap();
+    let install = install_of(
+        "codex",
+        &shim.to_string_lossy(),
+        InstallKind::WindowsNpm {
+            prefix: prefix.to_string_lossy().into_owned(),
+            package: "@openai/codex",
+            node: "node.exe".into(),
+            npm_cli: "npm-cli.js".into(),
+        },
+    );
+    assert_eq!(
+        current_version(&install, "").await.as_deref(),
+        Ok("0.175.0")
+    );
+    std::fs::remove_file(&shim).unwrap();
+    let err = current_version(&install, "").await.unwrap_err();
+    assert!(err.contains("is gone"), "{err}");
+}

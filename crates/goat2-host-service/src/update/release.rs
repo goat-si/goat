@@ -184,6 +184,9 @@ pub(super) struct DownloadedRelease {
     sig_path: PathBuf,
     /// `SHA256SUMS.mldsa65.sig`, fetched only when this host requires ML-DSA-65.
     mldsa_sig_path: Option<PathBuf>,
+    /// The host feed this release was found through, saved under its published name
+    /// (`host-<feed>.json`): its exact bytes must be listed in the signed SHA256SUMS.
+    feed_path: Option<PathBuf>,
 }
 
 /// The ML-DSA-65 signature URL beside a SHA256SUMS URL: the last path segment replaced, so a
@@ -214,6 +217,12 @@ pub(super) fn download_stage(versions: &Path) -> Result<Stage, String> {
         mkdir.mode(0o700);
     }
     mkdir.create(&root).map_err(|e| e.to_string())?;
+    // Windows has no 0700 mode: an owner-only DACL before anything is downloaded into it (issue #4762).
+    #[cfg(windows)]
+    goat2_host_kit::staging::make_staging_private(&root).map_err(|e| {
+        let _ = fs::remove_dir_all(&root);
+        format!("cannot make the update download folder private: {e}")
+    })?;
     Ok(Stage {
         root,
         host_binary_sha256: None,
@@ -231,7 +240,22 @@ pub(super) fn download_from_host_feed(
 ) -> Result<DownloadedRelease, String> {
     let (key, asset) = release_source::host_platform().ok_or("unsupported platform")?;
     let stage = download_stage(versions)?;
-    let feed_path = stage.root.join("host-feed.json");
+    // The release lists its host feed in SHA256SUMS under this name (verify-release-artifacts.ts
+    // hostFeedFileName; publish-release.ts syncs the same bytes to feeds/), so the feed is saved
+    // under it and checked against the signed sums before anything it names is trusted.
+    let feed_name = feed_url
+        .path_segments()
+        .and_then(|mut segments| segments.next_back())
+        .filter(|name| {
+            name.ends_with(".json")
+                && !name.starts_with('.')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+        .ok_or("release feed URL must end with a plain file name such as host-nightly.json")?
+        .to_owned();
+    let feed_path = stage.root.join(&feed_name);
     fetch_capped(feed_url, &feed_path, release_source::MAX_HOST_FEED_BYTES)?;
     let feed_bytes = read_regular_bounded(
         &feed_path,
@@ -272,6 +296,7 @@ pub(super) fn download_from_host_feed(
         sums_path: sums,
         sig_path: sig,
         mldsa_sig_path,
+        feed_path: Some(feed_path),
     })
 }
 
@@ -412,6 +437,7 @@ pub(super) fn download(
         sums_path: sums,
         sig_path: sig,
         mldsa_sig_path,
+        feed_path: None,
     })
 }
 
@@ -425,19 +451,20 @@ pub struct StagedRelease {
 
 pub(super) fn verify_signed_sums_once(
     sums_path: &Path,
-    sig_path: &Path,
+    // The Ed25519 signature of SHA256SUMS and, when this host wants it, the ML-DSA-65 one.
+    (sig_path, mldsa_sig_path): (&Path, Option<&Path>),
     archive: &Path,
     explicit_sha256: Option<&str>,
-    public_key_bytes: &[u8],
+    public_keys: &[Vec<u8>],
     trust: &pq::Trust,
-    mldsa_sig_path: Option<&Path>,
+    listed_feed: Option<&Path>,
 ) -> Result<String, String> {
     // Read SHA256SUMS ONCE into memory, verify its Ed25519 signature, then the ML-DSA-65 decision
     // ([pq::check]: a signature that is there must verify under either policy) over those exact
     // bytes, and parse the expected archive SHA-256 directly from those verified bytes (zero TOCTOU).
     let sums_bytes = read_regular_bounded(sums_path, MAX_SUMS_BYTES, "SHA256SUMS")?;
     let sig_bytes = read_regular_bounded(sig_path, MAX_SIGNATURE_BYTES, "release signature file")?;
-    verify_release_signature_bytes(&sums_bytes, &sig_bytes, public_key_bytes)?;
+    verify_release_signature_any(&sums_bytes, &sig_bytes, public_keys)?;
     let mldsa_sig = match (trust.wants_signature(), mldsa_sig_path) {
         (true, Some(path)) => Some(read_regular_bounded(
             path,
@@ -450,6 +477,15 @@ pub(super) fn verify_signed_sums_once(
     let sums_text =
         std::str::from_utf8(&sums_bytes).map_err(|_| "signed SHA256SUMS is not valid UTF-8")?;
     let from_sums = expected_checksum_from_sums(archive, sums_text)?;
+    // A host feed is only as trusted as the signed sums that list its exact bytes (issue #4762):
+    // otherwise the network could rewrite which release, channel or URLs it names.
+    if let Some(feed) = listed_feed {
+        let listed = expected_checksum_from_sums(feed, sums_text)
+            .map_err(|_| "the release feed is not listed in the signed SHA256SUMS")?;
+        if digest(feed)? != listed {
+            return Err("the release feed differs from the one the signed SHA256SUMS lists".into());
+        }
+    }
     if let Some(explicit) = explicit_sha256 {
         let normalized = validate_sha256_hex(explicit)?;
         if normalized != from_sums {
@@ -466,11 +502,31 @@ pub(super) fn verify_signed_sums_once(
 /// Security invariant: `stage.version()` is NEVER executed unless Ed25519 signature verification,
 /// archive SHA-256 verification, and staged host binary SHA-256 verification all succeed first.
 pub fn stage_and_publish(options: &Options) -> Result<StagedRelease, String> {
-    stage_and_publish_trusting(
+    let current = goat2_host_kit::build_info::version();
+    let channel = release_source::channel_of(&current);
+    stage_and_publish_as(
         options,
-        release_source::channel_of(&goat2_host_kit::build_info::version()),
-        pq::EMBEDDED_RELEASE_MLDSA65_PUBLIC_KEY_PEM,
+        &BuildTrust {
+            current: &current,
+            channel,
+            mldsa65: pq::EMBEDDED_RELEASE_MLDSA65_PUBLIC_KEY_PEM,
+            // Release builds trust their compiled-in Ed25519 ring only; local builds look a key up.
+            ed25519_ring: channel.map(|_| EMBEDDED_RELEASE_ED25519_PUBLIC_KEYS),
+        },
     )
+}
+
+/// What the running build trusts and is, for [stage_and_publish_as].
+pub(super) struct BuildTrust<'a> {
+    /// The running build's version: the update target policy compares against it
+    /// ([release_source::check_update_target]).
+    pub current: &'a str,
+    /// The running build's channel (ML-DSA-65 policy, [pq::resolve_trust]).
+    pub channel: Option<release_source::Channel>,
+    /// The built-in ML-DSA-65 key.
+    pub mldsa65: Option<&'a str>,
+    /// The built-in Ed25519 ring of a release build ([resolve_public_keys]); None on local builds.
+    pub ed25519_ring: Option<&'a [&'a str]>,
 }
 
 /// The ML-DSA-65 signature beside an archive: Some(path) when anything is at `path` (a symlink, a
@@ -485,12 +541,34 @@ pub(super) fn sibling_signature_if_present(path: &Path) -> Result<Option<PathBuf
 }
 
 /// [stage_and_publish] for a build of `channel` with built-in ML-DSA-65 key `embedded`
-/// ([pq::resolve_trust]).
+/// ([pq::resolve_trust]), compared against this process's build version and with the Ed25519 key
+/// looked up as a local build does.
+// Its callers are the Unix-only update tests.
+#[cfg(all(test, unix))]
 pub(super) fn stage_and_publish_trusting(
     options: &Options,
     channel: Option<release_source::Channel>,
     embedded: Option<&str>,
 ) -> Result<StagedRelease, String> {
+    let current = goat2_host_kit::build_info::version();
+    stage_and_publish_as(
+        options,
+        &BuildTrust {
+            current: &current,
+            channel,
+            mldsa65: embedded,
+            ed25519_ring: None,
+        },
+    )
+}
+
+/// [stage_and_publish] for the build `build` describes.
+pub(super) fn stage_and_publish_as(
+    options: &Options,
+    build: &BuildTrust<'_>,
+) -> Result<StagedRelease, String> {
+    let channel = build.channel;
+    let embedded = build.mldsa65;
     // Trust is settled before anything is fetched: a key given by hand is read (and refused on release
     // builds), the built-in key parsed, the policy settled (stable refuses prefer), and require
     // without any key stops here.
@@ -511,6 +589,8 @@ pub(super) fn stage_and_publish_trusting(
         mldsa_override.as_deref(),
         options.mldsa65_policy,
     )?;
+    // The Ed25519 keys too are settled before anything is fetched.
+    let public_keys = resolve_public_keys(options, build.ed25519_ring)?;
     if options.mldsa65_signature.is_some() {
         if !trust.wants_signature() {
             return Err("--mldsa65-signature needs a trusted ML-DSA-65 release key".into());
@@ -528,10 +608,14 @@ pub(super) fn stage_and_publish_trusting(
     } else {
         None
     };
-    if let Some(release) = &downloaded
-        && options.version == "latest"
-    {
-        release_source::refuse_rollback(&release.version, &goat2_host_kit::build_info::version())?;
+    // Every update, `latest` or an explicit --version alike, keeps to this build's channel and never
+    // goes back unless the operator said so (issue #4762). The staged binary is checked again below.
+    if let Some(release) = &downloaded {
+        release_source::check_update_target(
+            &release.version,
+            build.current,
+            options.target_policy,
+        )?;
     }
     let archive = options
         .archive
@@ -539,20 +623,16 @@ pub(super) fn stage_and_publish_trusting(
         .or_else(|| downloaded.as_ref().map(|d| &d.archive))
         .ok_or("no archive")?;
 
-    let public_key_bytes = resolve_public_key_bytes(options)?;
-    // Validate public key format eagerly before touching or unpacking anything.
-    decode_ed25519_public_key(&public_key_bytes)?;
-
     // 1. Verify Ed25519 signature + resolve signed SHA-256 BEFORE unpacking or exec.
     let (verified_sha256, direct_sig_bytes) = if let Some(ref dl) = downloaded {
         let sha = verify_signed_sums_once(
             &dl.sums_path,
-            &dl.sig_path,
+            (&dl.sig_path, dl.mldsa_sig_path.as_deref()),
             &dl.archive,
             options.sha256.as_deref(),
-            &public_key_bytes,
+            &public_keys,
             &trust,
-            dl.mldsa_sig_path.as_deref(),
+            dl.feed_path.as_deref(),
         )?;
         (sha, None)
     } else {
@@ -571,12 +651,12 @@ pub(super) fn stage_and_publish_trusting(
             };
             let sha = verify_signed_sums_once(
                 &sibling_sums,
-                sig_path,
+                (sig_path, mldsa_sig_path.as_deref()),
                 archive,
                 options.sha256.as_deref(),
-                &public_key_bytes,
+                &public_keys,
                 &trust,
-                mldsa_sig_path.as_deref(),
+                None,
             )?;
             (sha, None)
         } else if options.mldsa65_signature.is_some() {
@@ -613,7 +693,7 @@ pub(super) fn stage_and_publish_trusting(
         &verified_sha256,
         direct_sig_bytes
             .as_deref()
-            .map(|sig| (sig, public_key_bytes.as_slice())),
+            .map(|sig| (sig, public_keys.as_slice())),
     )?;
 
     // 3. Re-verify extracted host binary integrity right before invoking `stage.version()?`.
@@ -628,6 +708,8 @@ pub(super) fn stage_and_publish_trusting(
             options.version
         ));
     }
+    // The signed binary's own version is what gets installed: `--archive` included.
+    release_source::check_update_target(&version, build.current, options.target_policy)?;
     let target = publish_version(&stage, &versions, &version)?;
     // A staged release keeps its verified archive and signed checksums, so its activation verifies
     // them again offline instead of downloading the release a second time (#4768).

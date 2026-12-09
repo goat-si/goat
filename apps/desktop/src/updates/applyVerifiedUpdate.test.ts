@@ -212,6 +212,29 @@ describe("applyVerifiedUpdateInPlace: macOS", () => {
     await expectRefusal({ stagedBundleId: "si.goat.goat2.dev", currentBundleId: "si.goat.goat2.dev" }, /update is for/);
   });
 
+  it("holds a packaged update to the offered version, this app's team and its designated requirement (issue #4762)", async () => {
+    const packaged = (f: Awaited<ReturnType<typeof macFixture>>) => ({ ...f.request, isPackaged: true, expectedVersion: "1.2.0" });
+    // All of it met: the update is staged, checked against the running app's requirement, and handed off.
+    const f = await macFixture();
+    const deps = makeFakeInPlaceDeps({});
+    await applyVerifiedUpdateInPlace(packaged(f), deps);
+    const requirementCheck = deps.calls.find((c) => c.file === "codesign" && c.args.some((a) => a.startsWith("-R=")));
+    assert.equal(requirementCheck?.args[3], '-R=identifier "si.goat.goat2.nightly" and anchor apple generic and certificate leaf[subject.OU] = TEAM123');
+    assert.equal(deps.spawns.length, 1);
+    for (const [options, pattern] of [
+      [{ stagedVersion: "1.1.0" }, /reports version 1\.1\.0, but 1\.2\.0 was offered/],
+      [{ currentTeam: null }, /no signing team/],
+      [{ stagedTeam: null }, /different developer/],
+      [{ requirementFails: true }, /designated requirement/],
+      [{ noRequirement: true }, /designated requirement/],
+    ] as const) {
+      const refused = await expectRefusal(options, pattern, packaged);
+      assert.equal(refused.spawns.length, 0);
+    }
+    // The version is checked on unpackaged runs too.
+    await expectRefusal({ stagedVersion: "9.9.9" }, /reports version 9\.9\.9/, (g) => ({ ...g.request, expectedVersion: "1.2.0" }));
+  });
+
   it("refuses archives without exactly one plain .app, or with links leaving the app", async () => {
     await expectRefusal({ extraApps: ["Other.app"] }, /exactly one \.app bundle in the update, found 2/);
     await expectRefusal({ appIsSymlink: true }, /not a plain folder/);

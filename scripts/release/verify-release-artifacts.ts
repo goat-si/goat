@@ -22,6 +22,7 @@ import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacT
 import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
 import { SHA256SUMS_MLDSA65_SIG_FILE, resolveMldsa65Signing, writeMldsa65SumsSignature } from "./mldsa65.ts";
+import { desktopFeedExpiresAt, signDesktopFeed } from "./desktop-feed.ts";
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
 import { type SignedCtx, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyTeamCodeSign } from "./verify-mac-signing.ts";
 
@@ -788,7 +789,14 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
       size: digest.size, fileName: entry.fileName, ...(signature !== undefined ? { signature, signatureAlgorithm: "ed25519" as const } : {}),
     };
   }
-  const feed: UpdateFeedManifest = { version, releaseDate: builtAt, releaseName, releaseNotes: `${releaseName} (${options.tag})`, platforms };
+  const unsignedFeed: UpdateFeedManifest = {
+    version, releaseDate: builtAt, releaseName, releaseNotes: `${releaseName} (${options.tag})`, platforms,
+    channel: rt.feedChannelForReleaseChannel(options.channel), expiresAt: desktopFeedExpiresAt(builtAt),
+  };
+  // Packaged Desktop builds take only a signed feed (issue #4762): every field is signed, expiry and channel included.
+  const feed = hasPrivateKey && derivedPubPem !== undefined
+    ? signDesktopFeed(unsignedFeed, rawPrivateKey, bundledPubPem !== undefined ? [derivedPubPem, bundledPubPem] : [derivedPubPem])
+    : unsignedFeed;
   const feedPath = join(dir, rt.feedFileName(options.channel));
   await writeFile(feedPath, `${JSON.stringify(feed, null, 2)}\n`, "utf8");
 

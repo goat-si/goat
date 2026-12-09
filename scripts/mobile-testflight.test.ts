@@ -12,7 +12,10 @@ import {
   assertGoatPenXcframework,
   exportOptionsPlist,
   parseOptions,
+  readMachOSection,
   resolvePenChannel,
+  SIMULATOR_SIGNING_SETTINGS,
+  simulatorAppProblems,
   type ArchiveFacts,
 } from "./mobile-testflight.ts";
 
@@ -297,6 +300,132 @@ describe("assertGoatPenXcframework", () => {
           () => "dev\n",
         ),
       /built for channel "dev".*PEN_CHANNEL=release apps\/mobile\/modules\/goat-pen\/scripts\/build-pen-mobile\.sh ios/,
+    );
+  });
+});
+
+describe("simulator Release signing (#4772)", () => {
+  it("signs ad hoc with signing allowed, never CODE_SIGNING_ALLOWED=NO", () => {
+    assert.ok(SIMULATOR_SIGNING_SETTINGS.includes("CODE_SIGNING_ALLOWED=YES"));
+    assert.ok(SIMULATOR_SIGNING_SETTINGS.includes("CODE_SIGN_IDENTITY=-"));
+    assert.ok(!SIMULATOR_SIGNING_SETTINGS.includes("CODE_SIGNING_ALLOWED=NO"));
+  });
+
+  /** A thin arm64 Mach-O with one __TEXT segment holding the given sections. */
+  function machO(sections: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>) {
+    const commandSize = 72 + sections.length * 80;
+    let offset = 32 + commandSize;
+    const total = offset + sections.reduce((sum, section) => sum + section.bytes.length, 0);
+    const file = new Uint8Array(total);
+    const view = new DataView(file.buffer);
+    const name = (at: number, value: string) => file.set(new TextEncoder().encode(value), at);
+    view.setUint32(0, 0xfeedfacf, true);
+    view.setUint32(4, 0x0100000c, true);
+    view.setUint32(16, 1, true);
+    view.setUint32(20, commandSize, true);
+    view.setUint32(32, 0x19, true);
+    view.setUint32(36, commandSize, true);
+    name(40, "__TEXT");
+    view.setUint32(32 + 64, sections.length, true);
+    sections.forEach((section, index) => {
+      const header = 32 + 72 + index * 80;
+      name(header, section.name);
+      name(header + 16, "__TEXT");
+      view.setBigUint64(header + 40, BigInt(section.bytes.length), true);
+      view.setUint32(header + 48, offset, true);
+      file.set(section.bytes, offset);
+      offset += section.bytes.length;
+    });
+    return file;
+  }
+
+  it("reads the simulated entitlements section of a thin and a fat Mach-O", () => {
+    const plist = new TextEncoder().encode("<plist>entitlements</plist>");
+    const thin = machO([
+      { name: "__text", bytes: new Uint8Array([1, 2, 3]) },
+      { name: "__entitlements", bytes: plist },
+    ]);
+    assert.deepEqual(readMachOSection(thin, "__TEXT", "__entitlements"), plist);
+    assert.equal(readMachOSection(thin, "__TEXT", "__ents_der"), null);
+    assert.equal(readMachOSection(machO([{ name: "__text", bytes: new Uint8Array([1]) }]), "__TEXT", "__entitlements"), null);
+
+    const fat = new Uint8Array(64 + thin.length);
+    const view = new DataView(fat.buffer);
+    view.setUint32(0, 0xcafebabe, false);
+    view.setUint32(4, 1, false);
+    view.setUint32(8, 0x0100000c, false);
+    view.setUint32(16, 64, false);
+    view.setUint32(20, thin.length, false);
+    fat.set(thin, 64);
+    assert.deepEqual(readMachOSection(fat, "__TEXT", "__entitlements"), plist);
+    assert.equal(readMachOSection(new Uint8Array([0, 1, 2, 3]), "__TEXT", "__entitlements"), null);
+    // Truncated input answers null, never a RangeError.
+    assert.equal(readMachOSection(fat.subarray(0, 8), "__TEXT", "__entitlements"), null);
+    assert.equal(readMachOSection(thin.subarray(0, 40), "__TEXT", "__entitlements"), null);
+    assert.equal(readMachOSection(thin.subarray(0, 120), "__TEXT", "__entitlements"), null);
+  });
+
+  it("refuses an app whose signature carries keychain-access-groups: the simulator will not launch it", () => {
+    assert.deepEqual(
+      simulatorAppProblems(
+        {
+          signature: xcodeSigned,
+          verified: true,
+          signedEntitlements: "<plist><dict><key>keychain-access-groups</key><array/></dict></plist>",
+          simulatedEntitlements: { "keychain-access-groups": [bundleId] },
+        },
+        bundleId,
+      ),
+      ["the signature carries keychain-access-groups, so the simulator refuses to launch the app"],
+    );
+  });
+
+  const xcodeSigned = "Executable=/x/GOAT2.app/GOAT2\nCodeDirectory v=20400 size=1 flags=0x2(adhoc) hashes=1+7\nSignature=adhoc\n";
+  const bundleId = "si.goat.goat2.mobile";
+
+  it("accepts an Xcode ad hoc signed app whose executable carries its keychain group", () => {
+    assert.deepEqual(
+      simulatorAppProblems(
+        { signature: xcodeSigned, verified: true, signedEntitlements: "", simulatedEntitlements: { "keychain-access-groups": [bundleId] } },
+        bundleId,
+      ),
+      [],
+    );
+    assert.deepEqual(
+      simulatorAppProblems(
+        { signature: xcodeSigned, verified: true, signedEntitlements: "", simulatedEntitlements: { "keychain-access-groups": [`ABCDE12345.${bundleId}`] } },
+        bundleId,
+      ),
+      [],
+    );
+  });
+
+  it("refuses the linker-signed app CODE_SIGNING_ALLOWED=NO produced, and unresolved or foreign groups", () => {
+    const linkerSigned = "CodeDirectory v=20400 size=1 flags=0x20002(adhoc,linker-signed) hashes=1+0\nSignature=adhoc\n";
+    assert.deepEqual(simulatorAppProblems({ signature: linkerSigned, verified: true, signedEntitlements: "", simulatedEntitlements: null }, bundleId), [
+      "the app is only linker-signed: Xcode did not sign it with its entitlements",
+      "the executable has no simulated entitlements section",
+    ]);
+    assert.equal(
+      simulatorAppProblems(
+        { signature: xcodeSigned, verified: true, signedEntitlements: "", simulatedEntitlements: { "keychain-access-groups": ["$(AppIdentifierPrefix)si.goat.goat2.mobile"] } },
+        bundleId,
+      ).length,
+      1,
+    );
+    assert.equal(
+      simulatorAppProblems(
+        { signature: xcodeSigned, verified: true, signedEntitlements: "", simulatedEntitlements: { "keychain-access-groups": ["si.goat.goat2.mobile.preview"] } },
+        bundleId,
+      ).length,
+      1,
+    );
+    assert.deepEqual(
+      simulatorAppProblems(
+        { signature: "Signature=Apple Development\n", verified: false, signedEntitlements: "", simulatedEntitlements: { "keychain-access-groups": [bundleId] } },
+        bundleId,
+      ),
+      ["codesign --verify rejects the app or a bundle nested in it", "the app is not signed ad hoc"],
     );
   });
 });

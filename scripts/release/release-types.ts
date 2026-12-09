@@ -445,6 +445,13 @@ export interface UpdateFeedManifest {
   readonly releaseName: string;
   readonly releaseNotes: string;
   readonly platforms: Readonly<Record<string, UpdateFeedArtifact>>;
+  /** The feed channel (`latest` or `nightly`): packaged Desktop builds refuse a feed of another channel. */
+  readonly channel?: FeedChannel;
+  /** Past this time Desktop refuses the feed, so an old signed feed cannot be replayed forever (issue #4762). */
+  readonly expiresAt?: string;
+  /** Ed25519 over desktop-feed.ts canonicalDesktopFeedPayload of every other field; packaged Desktop builds require it. */
+  readonly manifestSignature?: string;
+  readonly manifestSignatureAlgorithm?: "ed25519";
 }
 
 export interface HostReleaseFeedArchive {

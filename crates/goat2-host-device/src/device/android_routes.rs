@@ -665,6 +665,8 @@ mod tests {
             FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
         ]);
         let tmp = tempfile::tempdir().unwrap();
+        // A person's grant is the subject here: start without the USB default (plan 2026-12-09 S12).
+        crate::device::test_support::usb_control_default_off(tmp.path());
         let svc = DeviceService::with_host(tmp.path().to_path_buf(), "test-token".into(), fake);
         enable_device_support(&svc, true).await;
         let agent_token = svc.issue_physical_ios_agent_token(None).unwrap();
@@ -908,6 +910,7 @@ mod tests {
         let phone = || FakeHubDevice::android("R5CT1", "Pixel").booted().physical();
         let fake = FakeDeviceHost::with_android(vec![phone()]);
         let tmp = tempfile::tempdir().unwrap();
+        crate::device::test_support::usb_control_default_off(tmp.path());
         let svc =
             DeviceService::with_host(tmp.path().to_path_buf(), "test-token".into(), fake.clone());
         enable_device_support(&svc, true).await;

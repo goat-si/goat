@@ -77,7 +77,7 @@ function diagnosisDetail(gt: SafeGTFn, diagnosis: DirectDiagnosis | null, machin
     case "direct":
       return gt("This phone reaches {machine} over your tailnet or local network, without a relay.", { machine });
     case "no-candidates":
-      return gt("{machine} gave this phone no direct address. Add a route below, or turn on direct connections on the computer.", { machine });
+      return gt("{machine} gave this phone no direct address. Add a direct address below, or turn on direct connections on the computer.", { machine });
     case "host-off":
       return gt("{machine} has direct connections off (relay only).", { machine });
     case "phone-tailnet-off":
@@ -147,11 +147,11 @@ export function routeRefusalText(gt: SafeGTFn, refusal: RouteRefusal): string {
     case "zone":
       return gt("Leave out the interface (%).");
     case "duplicate":
-      return gt("This route is already listed.");
+      return gt("This address is already listed.");
     case "limit":
-      return gt("A machine keeps at most four added routes and two names.");
+      return gt("A machine keeps at most four added addresses and two names.");
     case "save":
-      return gt("Could not save the route.");
+      return gt("Could not save the address.");
     default:
       return gt("This phone dials only private, Tailscale and MagicDNS addresses.");
   }
@@ -200,6 +200,10 @@ function HostMode({ gt, machine, hostLan }: { gt: SafeGTFn; machine: string; hos
   );
 }
 
+/**
+ * The list is "Direct addresses", apart from the connection Routes card on the same page (#4776). A refusal shows
+ * above the address field: the keyboard scrolls the field into view, and a line under it would stay covered (#4775).
+ */
 export function DirectConnectionView(props: DirectConnectionViewProps) {
   const { gt, machine } = props;
   const [draft, setDraft] = useState("");
@@ -235,11 +239,11 @@ export function DirectConnectionView(props: DirectConnectionViewProps) {
       <SettingsSection title={gt("This computer's direct mode")}>
         <HostMode gt={gt} machine={machine} hostLan={props.hostLan} />
       </SettingsSection>
-      <SettingsSection title={gt("Routes")}>
+      <SettingsSection title={gt("Direct addresses")}>
         <View className="gap-3 p-4">
           {props.routes.length === 0 ? (
             <Text className="text-sm text-foreground-muted">
-              {gt("No routes yet. A route is how this phone dials {machine} without a relay.", { machine })}
+              {gt("No direct addresses yet. A direct address is how this phone dials {machine} without a relay.", { machine })}
             </Text>
           ) : (
             props.routes.map(({ route, added }) => (
@@ -264,9 +268,14 @@ export function DirectConnectionView(props: DirectConnectionViewProps) {
               </View>
             ))
           )}
+          {refusal === null ? null : (
+            <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
+              {routeRefusalText(gt, refusal)}
+            </Text>
+          )}
           <View className="flex-row items-center gap-2">
             <AppTextInput
-              accessibilityLabel={gt("Add a route")}
+              accessibilityLabel={gt("Add a direct address")}
               placeholder={gt("IP address or name.ts.net, with an optional port")}
               autoCapitalize="none"
               autoCorrect={false}
@@ -281,11 +290,6 @@ export function DirectConnectionView(props: DirectConnectionViewProps) {
             />
             <Button label={gt("Add")} icon="plus" compact loading={saving} disabled={draft.trim() === ""} onPress={() => void add()} />
           </View>
-          {refusal === null ? null : (
-            <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
-              {routeRefusalText(gt, refusal)}
-            </Text>
-          )}
         </View>
       </SettingsSection>
     </>

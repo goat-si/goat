@@ -45,6 +45,8 @@ pub enum AndroidRead {
     Windows,
     /// `adb exec-out screencap -p` (PNG).
     Screencap,
+    /// adb's hardware serial (`ro.serialno`, text) of a transport.
+    HardwareSerial,
 }
 
 /// Answers the phone relay's adb reads for one device serial (`None`: adb gave no answer).
@@ -674,7 +676,7 @@ impl DeviceService {
         Ok(json!({ "accepted": true }))
     }
 
-    async fn android_read(&self, serial: &str, read: AndroidRead) -> Option<Vec<u8>> {
+    pub(super) async fn android_read(&self, serial: &str, read: AndroidRead) -> Option<Vec<u8>> {
         let probe = self
             .android_adb_probe
             .lock()
@@ -690,6 +692,9 @@ impl DeviceService {
                     .map(String::into_bytes)
             }
             AndroidRead::Screencap => super::actions_android::screencap_png(serial).await,
+            AndroidRead::HardwareSerial => super::android_adb::hardware_serial(serial)
+                .await
+                .map(String::into_bytes),
         }
     }
 
