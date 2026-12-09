@@ -135,16 +135,20 @@ pub(super) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
     let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: both paths are terminated UTF-16 buffers live through the call.
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn MoveFileW(from: *const u16, to: *const u16) -> i32;
     }
-    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } != 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    // A scanner that opened a staged file a moment ago (the version probes run it) refuses the
+    // move with os error 5/32/33 until it is done: retry briefly (crate::lock_retry, #4763).
+    crate::lock_retry::retry_io(|| {
+        // SAFETY: both paths are terminated UTF-16 buffers live through the call.
+        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } != 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    })
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -335,16 +339,20 @@ pub fn switch_launchers(prefix: &Path, _bin: &Path, target: &Path) -> Result<(),
         let result = check(&path).and_then(|()| {
             let a: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
             let b: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            // SAFETY: UTF-16 paths are NUL-terminated and valid throughout the call.
             #[link(name = "kernel32")]
             unsafe extern "system" {
                 fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
             }
-            if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 1) } == 0 {
-                Err(io::Error::last_os_error().to_string())
-            } else {
-                Ok(())
-            }
+            // A scanner reading the old or the new shim refuses the replace for a moment.
+            crate::lock_retry::retry_io(|| {
+                // SAFETY: UTF-16 paths are NUL-terminated and valid throughout the call.
+                if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 1) } == 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            })
+            .map_err(|e| e.to_string())
         });
         let _ = fs::remove_file(&tmp);
         result?;

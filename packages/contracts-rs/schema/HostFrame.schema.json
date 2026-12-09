@@ -5812,6 +5812,17 @@
             "string",
             "null"
           ]
+        },
+        "waiting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FleetApplyWaiting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the item was not run because threads were working on its machine (or that could not\nbe read) and the apply was not forced (#4750): `Force update now` runs it anyway."
         }
       },
       "required": [
@@ -5831,6 +5842,42 @@
         "failed"
       ],
       "type": "string"
+    },
+    "FleetApplyWaitReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "busy",
+            "activity_unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "FleetApplyWaiting": {
+      "description": "An update item that waited for its machine to be idle (#4750).",
+      "properties": {
+        "busyThreads": {
+          "description": "Threads working there, when known.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/FleetApplyWaitReason"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
     },
     "FleetAutoUpdateOutcome": {
       "description": "What a machine's automatic updates did last (GOAT 1 kept a last-replacement record per\nruntime, apps/server/src/cli/sshHelper.ts `SSH_REPLACEMENT_RECORD_FILE` @ origin/dev).",
@@ -6499,6 +6546,13 @@
         },
         "machineLabel": {
           "type": "string"
+        },
+        "migrateFrom": {
+          "description": "Set when the update moves this runtime off a renamed npm package (#4751): the package it\nleaves (`@mariozechner/pi-coding-agent`); the dialog offers \"Migrate & update\".",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "openCodexRole": {
           "anyOf": [

@@ -17,8 +17,9 @@ import {
 import { sessionPermissionsUnavailableMessage } from "@goat/shared/authScopeOptions";
 import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
-import { useRef, useState } from "react";
-import { View } from "react-native";
+import { useRef, useState, type ReactNode } from "react";
+import { Platform, View } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -202,272 +203,291 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
 
   return (
     <SettingsScreen title={environment?.environmentLabel ?? gt("Environment")}>
-      <ScreenScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        className="flex-1"
-        contentContainerClassName="gap-6 px-5 pt-4"
-        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
-      >
-        {!environment ? (
-          <Text className="text-base text-foreground-muted">
-            {gt("This environment is no longer saved on this device.")}
-          </Text>
-        ) : (
-          <>
-            <SettingsSection title={gt("Connection")}>
-              <ConnectionEnvironmentRow
-                environment={environment}
-                expanded={connectionExpanded}
-                onToggle={() => setConnectionExpanded((value) => !value)}
-                onReconnect={connections.onReconnectEnvironment}
-                onRemove={connections.onRemoveEnvironmentPress}
-                onSetEnabled={connections.onSetEnvironmentEnabled}
-                onUpdate={connections.onUpdateEnvironment}
-              />
-            </SettingsSection>
-            <DirectConnectionSection
-              environmentId={environmentId}
-              machineLabel={environment.environmentLabel}
-              connected={connected}
-              onReconnect={() => void connections.onReconnectEnvironment(environmentId)}
-            />
-            {connected && canRead ? (
-              <ComputerUseHostReadiness
+      <KeyboardAvoiding>
+        <ScreenScrollView
+          contentInsetAdjustmentBehavior="automatic"
+          // The Direct addresses field stays above the keyboard (#4775).
+          automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
+          keyboardShouldPersistTaps="handled"
+          className="flex-1"
+          contentContainerClassName="gap-6 px-5 pt-4"
+          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+        >
+          {!environment ? (
+            <Text className="text-base text-foreground-muted">
+              {gt("This environment is no longer saved on this device.")}
+            </Text>
+          ) : (
+            <>
+              <SettingsSection title={gt("Connection")}>
+                <ConnectionEnvironmentRow
+                  environment={environment}
+                  expanded={connectionExpanded}
+                  onToggle={() => setConnectionExpanded((value) => !value)}
+                  onReconnect={connections.onReconnectEnvironment}
+                  onRemove={connections.onRemoveEnvironmentPress}
+                  onSetEnabled={connections.onSetEnvironmentEnabled}
+                  onUpdate={connections.onUpdateEnvironment}
+                />
+              </SettingsSection>
+              <DirectConnectionSection
                 environmentId={environmentId}
-                machine={environment?.environmentLabel}
+                machineLabel={environment.environmentLabel}
+                connected={connected}
+                onReconnect={() => void connections.onReconnectEnvironment(environmentId)}
               />
-            ) : null}
-            <EnvironmentRoutesSection
-              environmentId={environmentId}
-              connected={connected}
-              onAddRoute={() =>
-                navigation.navigate("SettingsEnvironmentNew", { routeFor: environmentId })
-              }
-            />
-            {outdated ? (
-              <OutdatedServerUpdateSection
+              {connected && canRead ? (
+                <ComputerUseHostReadiness
+                  environmentId={environmentId}
+                  machine={environment?.environmentLabel}
+                />
+              ) : null}
+              <EnvironmentRoutesSection
                 environmentId={environmentId}
-                label={environment.environmentLabel}
+                connected={connected}
+                onAddRoute={() =>
+                  navigation.navigate("SettingsEnvironmentNew", { routeFor: environmentId })
+                }
               />
-            ) : !connected ? (
-              <Text className="px-2 text-sm text-foreground-muted">
-                {connectUnavailable
-                  ? `${GOAT_CONNECT_COMING_SOON.title} · ${GOAT_CONNECT_COMING_SOON.status}. ${GOAT_CONNECT_COMING_SOON.description}`
-                  : gt("Connect this environment to manage it.")}
-              </Text>
-            ) : !allowed ? (
-              <Text className="px-2 text-sm text-foreground-muted">
-                {AsyncResult.isFailure(sessionResult) || session === null || !session.authenticated
-                  ? sessionPermissionsUnavailableMessage({
-                      connected,
-                      failed: AsyncResult.isFailure(sessionResult),
-                      rejected:
-                        !AsyncResult.isFailure(sessionResult) && session?.authenticated === false,
-                    })
-                  : gt("This connection does not have permission to manage the environment.")}
-              </Text>
-            ) : null}
-            {error ? (
-              <Text selectable className="px-2 text-sm text-danger-foreground">
-                {error}
-              </Text>
-            ) : null}
-            {notice ? <Text className="px-2 text-sm text-foreground-muted">{notice}</Text> : null}
-            {config && !outdated ? (
-              <>
-                <MemoryEnvironmentEntry environmentId={environmentId} />
-                {config.environment.capabilities.storageCleanup === true ? (
-                  <WorktreeCleanupSection
-                    environmentId={environmentId}
-                    settings={config.settings.storageCleanup}
-                  />
-                ) : null}
-                <SettingsSection title={gt("GOAT")}>
-                  <View className="gap-1 p-4">
-                    <Text className="text-base text-foreground">
-                      {gt("Version {version}", { version: version ?? "" })}
-                    </Text>
-                    {running ? (
-                      <Text className="text-sm text-foreground-muted">
-                        {updateState.stage === "resuming"
-                          ? gt("Restarting and reconnecting…")
-                          : gt("Downloading update…")}
-                      </Text>
-                    ) : updateState.status === "failed" ? (
-                      <Text selectable className="text-sm text-danger-foreground">
-                        {updateState.message}
-                      </Text>
-                    ) : null}
-                    {checkedRelease ? (
-                      <Text className="text-sm text-foreground-muted">
-                        {checkedRelease.targetVersion
-                          ? gt("Version {version} is available.", {
-                              version: checkedRelease.targetVersion,
-                            })
-                          : gt("You are up to date.")}
-                      </Text>
-                    ) : null}
-                    {checkedRelease?.targetVersion &&
-                    !supportsEnvironmentUpdate(config.environment.capabilities) ? (
-                      <Text className="text-sm text-foreground-muted">
-                        {capabilities?.serverSelfUpdate === "desktop-managed"
-                          ? gt("Update the desktop app on this machine.")
-                          : gt("Update and restart GOAT on this machine.")}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <SettingsActionRow
-                    icon="arrow.clockwise"
-                    label={gt("Check for updates")}
-                    disabled={disabled}
-                    loading={pending === "check"}
-                    onPress={() => {
-                      if (disabled) return;
-                      void run("check", async () => {
-                        const fromVersion = config.environment.serverVersion;
-                        // The host says which release it would install (#4771).
-                        const result = await checkUpdate({ environmentId, input: undefined });
-                        // `run` owns the error message, so a failed lookup rethrows to it.
-                        if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
-                        setRelease({ fromVersion, targetVersion: result.value });
-                      });
-                    }}
-                  />
-                  {checkedRelease?.targetVersion &&
-                  supportsEnvironmentUpdate(config.environment.capabilities) ? (
-                    <SettingsActionRow
-                      icon="arrow.up.circle"
-                      label={gt("Update to {version}", { version: checkedRelease.targetVersion })}
-                      disabled={disabled}
-                      loading={pending === "server" || running}
-                      onPress={requestServerUpdate}
+              {outdated ? (
+                <OutdatedServerUpdateSection
+                  environmentId={environmentId}
+                  label={environment.environmentLabel}
+                />
+              ) : !connected ? (
+                <Text className="px-2 text-sm text-foreground-muted">
+                  {connectUnavailable
+                    ? `${GOAT_CONNECT_COMING_SOON.title} · ${GOAT_CONNECT_COMING_SOON.status}. ${GOAT_CONNECT_COMING_SOON.description}`
+                    : gt("Connect this environment to manage it.")}
+                </Text>
+              ) : !allowed ? (
+                <Text className="px-2 text-sm text-foreground-muted">
+                  {AsyncResult.isFailure(sessionResult) || session === null || !session.authenticated
+                    ? sessionPermissionsUnavailableMessage({
+                        connected,
+                        failed: AsyncResult.isFailure(sessionResult),
+                        rejected:
+                          !AsyncResult.isFailure(sessionResult) && session?.authenticated === false,
+                      })
+                    : gt("This connection does not have permission to manage the environment.")}
+                </Text>
+              ) : null}
+              {error ? (
+                <Text selectable className="px-2 text-sm text-danger-foreground">
+                  {error}
+                </Text>
+              ) : null}
+              {notice ? <Text className="px-2 text-sm text-foreground-muted">{notice}</Text> : null}
+              {config && !outdated ? (
+                <>
+                  <MemoryEnvironmentEntry environmentId={environmentId} />
+                  {config.environment.capabilities.storageCleanup === true ? (
+                    <WorktreeCleanupSection
+                      environmentId={environmentId}
+                      settings={config.settings.storageCleanup}
                     />
                   ) : null}
-                </SettingsSection>
-                <SettingsSection title={gt("Providers")}>
-                  <SettingsActionRow
-                    icon="arrow.clockwise"
-                    label={gt("Refresh providers")}
-                    disabled={busy || !canRead}
-                    loading={pending === "refresh"}
-                    onPress={() => {
-                      if (busy || !canRead) return;
-                      void run("refresh", async () => {
-                        if (!readEnvironmentScope(environmentId, AuthOrchestrationReadScope))
-                          return;
-                        const result = await refreshProviders({
-                          environmentId,
-                          input: { refreshModels: true },
+                  <SettingsSection title={gt("GOAT")}>
+                    <View className="gap-1 p-4">
+                      <Text className="text-base text-foreground">
+                        {gt("Version {version}", { version: version ?? "" })}
+                      </Text>
+                      {running ? (
+                        <Text className="text-sm text-foreground-muted">
+                          {updateState.stage === "resuming"
+                            ? gt("Restarting and reconnecting…")
+                            : gt("Downloading update…")}
+                        </Text>
+                      ) : updateState.status === "failed" ? (
+                        <Text selectable className="text-sm text-danger-foreground">
+                          {updateState.message}
+                        </Text>
+                      ) : null}
+                      {checkedRelease ? (
+                        <Text className="text-sm text-foreground-muted">
+                          {checkedRelease.targetVersion
+                            ? gt("Version {version} is available.", {
+                                version: checkedRelease.targetVersion,
+                              })
+                            : gt("You are up to date.")}
+                        </Text>
+                      ) : null}
+                      {checkedRelease?.targetVersion &&
+                      !supportsEnvironmentUpdate(config.environment.capabilities) ? (
+                        <Text className="text-sm text-foreground-muted">
+                          {capabilities?.serverSelfUpdate === "desktop-managed"
+                            ? gt("Update the desktop app on this machine.")
+                            : gt("Update and restart GOAT on this machine.")}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <SettingsActionRow
+                      icon="arrow.clockwise"
+                      label={gt("Check for updates")}
+                      disabled={disabled}
+                      loading={pending === "check"}
+                      onPress={() => {
+                        if (disabled) return;
+                        void run("check", async () => {
+                          const fromVersion = config.environment.serverVersion;
+                          // The host says which release it would install (#4771).
+                          const result = await checkUpdate({ environmentId, input: undefined });
+                          // `run` owns the error message, so a failed lookup rethrows to it.
+                          if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
+                          setRelease({ fromVersion, targetVersion: result.value });
                         });
-                        if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
-                        setNotice(gt("Provider status refreshed."));
-                      });
-                    }}
-                  />
-                  {config.providers
-                    .filter((provider) => provider.enabled)
-                    .map((provider) => {
-                      const authSource = provider.authSourceInstanceId
-                        ? config.providers.find(
-                            (candidate) => candidate.instanceId === provider.authSourceInstanceId,
-                          )
-                        : undefined;
-                      const siblingName =
-                        authSource?.displayName ??
-                        (authSource ? PROVIDER_DISPLAY_NAMES[authSource.driver] : undefined) ??
-                        provider.authSourceInstanceId;
-                      const needsSiblingSignIn =
-                        provider.authSourceInstanceId !== undefined && provider.status !== "ready";
-                      return (
-                        <View key={provider.instanceId}>
-                          <View className="gap-1 p-4">
-                            <View className="flex-row items-center gap-2">
-                              <ProviderIcon
-                                provider={provider.driver}
-                                iconUrl={provider.iconUrl}
-                                size={18}
-                              />
-                              <Text className="min-w-0 flex-1 text-base font-goat-medium text-foreground">
-                                {provider.displayName ?? provider.driver}
+                      }}
+                    />
+                    {checkedRelease?.targetVersion &&
+                    supportsEnvironmentUpdate(config.environment.capabilities) ? (
+                      <SettingsActionRow
+                        icon="arrow.up.circle"
+                        label={gt("Update to {version}", { version: checkedRelease.targetVersion })}
+                        disabled={disabled}
+                        loading={pending === "server" || running}
+                        onPress={requestServerUpdate}
+                      />
+                    ) : null}
+                  </SettingsSection>
+                  <SettingsSection title={gt("Providers")}>
+                    <SettingsActionRow
+                      icon="arrow.clockwise"
+                      label={gt("Refresh providers")}
+                      disabled={busy || !canRead}
+                      loading={pending === "refresh"}
+                      onPress={() => {
+                        if (busy || !canRead) return;
+                        void run("refresh", async () => {
+                          if (!readEnvironmentScope(environmentId, AuthOrchestrationReadScope))
+                            return;
+                          const result = await refreshProviders({
+                            environmentId,
+                            input: { refreshModels: true },
+                          });
+                          if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
+                          setNotice(gt("Provider status refreshed."));
+                        });
+                      }}
+                    />
+                    {config.providers
+                      .filter((provider) => provider.enabled)
+                      .map((provider) => {
+                        const authSource = provider.authSourceInstanceId
+                          ? config.providers.find(
+                              (candidate) => candidate.instanceId === provider.authSourceInstanceId,
+                            )
+                          : undefined;
+                        const siblingName =
+                          authSource?.displayName ??
+                          (authSource ? PROVIDER_DISPLAY_NAMES[authSource.driver] : undefined) ??
+                          provider.authSourceInstanceId;
+                        const needsSiblingSignIn =
+                          provider.authSourceInstanceId !== undefined && provider.status !== "ready";
+                        return (
+                          <View key={provider.instanceId}>
+                            <View className="gap-1 p-4">
+                              <View className="flex-row items-center gap-2">
+                                <ProviderIcon
+                                  provider={provider.driver}
+                                  iconUrl={provider.iconUrl}
+                                  size={18}
+                                />
+                                <Text className="min-w-0 flex-1 text-base font-goat-medium text-foreground">
+                                  {provider.displayName ?? provider.driver}
+                                </Text>
+                              </View>
+                              <Text className="text-sm text-foreground-muted">
+                                {provider.installed
+                                  ? (provider.version ?? gt("Version unknown"))
+                                  : gt("Not installed")}
+                                {provider.versionAdvisory?.latestVersion
+                                  ? ` · ${gt("Latest {version}", { version: provider.versionAdvisory.latestVersion })}`
+                                  : ""}
                               </Text>
+                              {provider.updateState && provider.updateState.status !== "idle" ? (
+                                <Text
+                                  selectable
+                                  className={
+                                    provider.updateState.status === "failed"
+                                      ? "text-sm text-danger-foreground"
+                                      : "text-sm text-foreground-muted"
+                                  }
+                                >
+                                  {provider.updateState.message ??
+                                    gt("Update {status}", { status: provider.updateState.status })}
+                                </Text>
+                              ) : null}
+                              {provider.compatibilityAdvisory?.message ? (
+                                <Text selectable className="text-sm text-foreground-muted">
+                                  {provider.compatibilityAdvisory.message}
+                                </Text>
+                              ) : null}
+                              {provider.unavailableReason || provider.message ? (
+                                <Text selectable className="text-sm text-foreground-muted">
+                                  {provider.unavailableReason ?? provider.message}
+                                </Text>
+                              ) : null}
+                              {needsSiblingSignIn ? (
+                                <Text className="text-sm text-foreground-muted">
+                                  {gt("Signs in with {provider}.", { provider: siblingName ?? "" })}
+                                </Text>
+                              ) : null}
+                              {provider.versionAdvisory?.status === "behind_latest" &&
+                              !provider.versionAdvisory.canUpdate ? (
+                                <Text className="text-sm text-foreground-muted">
+                                  {gt("Update this provider on the environment's machine.")}
+                                </Text>
+                              ) : null}
                             </View>
-                            <Text className="text-sm text-foreground-muted">
-                              {provider.installed
-                                ? (provider.version ?? gt("Version unknown"))
-                                : gt("Not installed")}
-                              {provider.versionAdvisory?.latestVersion
-                                ? ` · ${gt("Latest {version}", { version: provider.versionAdvisory.latestVersion })}`
-                                : ""}
-                            </Text>
-                            {provider.updateState && provider.updateState.status !== "idle" ? (
-                              <Text
-                                selectable
-                                className={
-                                  provider.updateState.status === "failed"
-                                    ? "text-sm text-danger-foreground"
-                                    : "text-sm text-foreground-muted"
-                                }
-                              >
-                                {provider.updateState.message ??
-                                  gt("Update {status}", { status: provider.updateState.status })}
-                              </Text>
-                            ) : null}
-                            {provider.compatibilityAdvisory?.message ? (
-                              <Text selectable className="text-sm text-foreground-muted">
-                                {provider.compatibilityAdvisory.message}
-                              </Text>
-                            ) : null}
-                            {provider.unavailableReason || provider.message ? (
-                              <Text selectable className="text-sm text-foreground-muted">
-                                {provider.unavailableReason ?? provider.message}
-                              </Text>
-                            ) : null}
                             {needsSiblingSignIn ? (
-                              <Text className="text-sm text-foreground-muted">
-                                {gt("Signs in with {provider}.", { provider: siblingName ?? "" })}
-                              </Text>
+                              <SettingsActionRow
+                                icon="person.crop.circle"
+                                label={gt("Open {provider} account sign-in", {
+                                  provider: siblingName ?? "",
+                                })}
+                                onPress={() => {
+                                  if (selectedIds !== null && !selectedIds.has(environmentId)) {
+                                    toggleEnvironment(environmentId);
+                                  }
+                                  navigation.navigate("SettingsProviderAccounts");
+                                }}
+                              />
                             ) : null}
-                            {provider.versionAdvisory?.status === "behind_latest" &&
-                            !provider.versionAdvisory.canUpdate ? (
-                              <Text className="text-sm text-foreground-muted">
-                                {gt("Update this provider on the environment's machine.")}
-                              </Text>
+                            {canUpdateEnvironmentProvider(provider) ? (
+                              <SettingsActionRow
+                                icon="arrow.up.circle"
+                                label={gt("Update {provider}", {
+                                  provider: provider.displayName ?? provider.driver,
+                                })}
+                                disabled={busy || !canManageProviders}
+                                loading={pending === provider.instanceId}
+                                onPress={() => requestProviderUpdate(provider)}
+                              />
                             ) : null}
                           </View>
-                          {needsSiblingSignIn ? (
-                            <SettingsActionRow
-                              icon="person.crop.circle"
-                              label={gt("Open {provider} account sign-in", {
-                                provider: siblingName ?? "",
-                              })}
-                              onPress={() => {
-                                if (selectedIds !== null && !selectedIds.has(environmentId)) {
-                                  toggleEnvironment(environmentId);
-                                }
-                                navigation.navigate("SettingsProviderAccounts");
-                              }}
-                            />
-                          ) : null}
-                          {canUpdateEnvironmentProvider(provider) ? (
-                            <SettingsActionRow
-                              icon="arrow.up.circle"
-                              label={gt("Update {provider}", {
-                                provider: provider.displayName ?? provider.driver,
-                              })}
-                              disabled={busy || !canManageProviders}
-                              loading={pending === provider.instanceId}
-                              onPress={() => requestProviderUpdate(provider)}
-                            />
-                          ) : null}
-                        </View>
-                      );
-                    })}
-                </SettingsSection>
-              </>
-            ) : null}
-          </>
-        )}
-      </ScreenScrollView>
+                        );
+                      })}
+                  </SettingsSection>
+                </>
+              ) : null}
+            </>
+          )}
+        </ScreenScrollView>
+      </KeyboardAvoiding>
     </SettingsScreen>
+  );
+}
+
+/**
+ * iOS needs the scroll view directly under the native header for its keyboard insets. Android's KeyboardProvider
+ * turns off the system IME resize, so the page avoids the keyboard itself (as NoteRouteScreen does).
+ */
+function KeyboardAvoiding({ children }: { readonly children: ReactNode }) {
+  return Platform.OS === "android" ? (
+    <KeyboardAvoidingView automaticOffset behavior="height" className="flex-1">
+      {children}
+    </KeyboardAvoidingView>
+  ) : (
+    <>{children}</>
   );
 }

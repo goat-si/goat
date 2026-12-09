@@ -34,7 +34,10 @@ impl Runner for ProcessRunner {
             .map_err(|e| format!("scheduler runtime: {e}"))?;
         rt.block_on(async {
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
-            let mut command = tokio::process::Command::new(program);
+            // powershell.exe and schtasks.exe from System32 on Windows, never the current folder
+            // or PATH (#4763); every other program and every program on Unix by its name.
+            let mut command =
+                tokio::process::Command::new(crate::windows_system::system_tool(program));
             command.no_console_window();
             command
                 .args(args)
@@ -58,19 +61,37 @@ impl Runner for ProcessRunner {
     }
 }
 
-/// Interpret only the exact Windows not-found result captured in the fixture.
-/// Successful calls return their decoded stdout; all other results are errors.
-pub fn query_xml_result(output: &CommandOutput) -> Result<Option<String>, String> {
-    if output.code == Some(0) {
-        return decode_output(&output.stdout).map(Some);
+/// The answer of `windows::task_xml_script`: `absent` is no task, `xml:<base64 of UTF-16LE>` its
+/// definition. Anything else (another exit code, extra lines, bad base64 or UTF-16) refuses.
+pub fn parse_com_xml(code: Option<i32>, stdout: &[u8]) -> Result<Option<String>, String> {
+    use base64::Engine as _;
+    const REFUSE: &str = "cannot inspect scheduled task; refusing change";
+    if code != Some(0) {
+        return Err(REFUSE.into());
     }
-    if output.code == Some(1)
-        && output.stdout.is_empty()
-        && output.stderr == b"ERROR: The system cannot find the file specified.\r\r\n"
-    {
+    let text = std::str::from_utf8(stdout).map_err(|_| REFUSE)?;
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let line = lines.next().ok_or(REFUSE)?;
+    if lines.next().is_some() {
+        return Err(REFUSE.into());
+    }
+    if line == "absent" {
         return Ok(None);
     }
-    Err("cannot inspect scheduled task; refusing change".into())
+    let encoded = line.strip_prefix("xml:").ok_or(REFUSE)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| REFUSE)?;
+    if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
+        return Err(REFUSE.into());
+    }
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    String::from_utf16(&units)
+        .map(Some)
+        .map_err(|_| REFUSE.into())
 }
 
 /// Decode schtasks output: XML queries may use UTF-8 despite declaring UTF-16,
@@ -192,27 +213,34 @@ mod tests {
     }
 
     #[test]
-    fn only_captured_not_found_is_absent() {
-        let mut output = CommandOutput {
-            code: Some(1),
-            stdout: Vec::new(),
-            stderr: b"ERROR: The system cannot find the file specified.\r\r\n".to_vec(),
-        };
-        assert_eq!(query_xml_result(&output).unwrap(), None);
-        output.stdout = b"unexpected".to_vec();
-        assert!(query_xml_result(&output).is_err());
-        output.stdout.clear();
-        output.code = Some(2);
-        assert!(query_xml_result(&output).is_err());
-        output.code = Some(1);
-        output.stderr = b"ERROR: Access is denied.\r\r\n".to_vec();
-        assert!(query_xml_result(&output).is_err());
-        output.code = Some(0);
-        output.stdout = super::super::task_xml_utf16("<Task/>");
-        assert_eq!(
-            query_xml_result(&output).unwrap().as_deref(),
-            Some("<Task/>")
+    fn com_xml_answer_is_absent_or_one_base64_definition() {
+        use base64::Engine as _;
+        let xml = "<Task><Description>data-dir=C:\\Users\\사용자\\.goat2</Description></Task>";
+        let utf16: Vec<u8> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let line = format!(
+            "xml:{}\r\n",
+            base64::engine::general_purpose::STANDARD.encode(&utf16)
         );
+        assert_eq!(
+            parse_com_xml(Some(0), line.as_bytes()).unwrap().as_deref(),
+            Some(xml)
+        );
+        assert_eq!(parse_com_xml(Some(0), b"absent\r\n").unwrap(), None);
+        for (code, out) in [
+            (Some(1), b"absent".as_slice()),
+            (None, b"absent".as_slice()),
+            (Some(0), b"".as_slice()),
+            (Some(0), b"present".as_slice()),
+            (Some(0), b"absent\r\nabsent".as_slice()),
+            (Some(0), b"xml:not base64!".as_slice()),
+            (Some(0), b"xml:QQ==".as_slice()),
+            (Some(0), b"xml:".as_slice()),
+            // An unpaired surrogate is not text.
+            (Some(0), b"xml:ANg=".as_slice()),
+            (Some(0), &[0xC7, 0xD1]),
+        ] {
+            assert!(parse_com_xml(code, out).is_err(), "{code:?} {out:?}");
+        }
     }
 }
 
@@ -410,6 +438,10 @@ pub fn verify_xml_owned(
         .and_then(|e| e.children.iter_mut().find(|e| e.name == "UserId"))
         .ok_or("missing rendered principal")?;
     principal.text = sid.to_owned();
+    // Task Scheduler and people write an account and a path in any case (#4763): every UserId and
+    // the task's command compare ignoring case; every other element stays exact.
+    fold_case(&mut actual, &["UserId", "Command"]);
+    fold_case(&mut expected, &["UserId", "Command"]);
     if !xml_equal(&actual, &expected, "") {
         return Err("foreign or changed scheduled task; refusing change".into());
     }
@@ -464,6 +496,17 @@ fn plain_task_commands(task: &mut XmlElement) {
         command.text = plain_windows_path(Path::new(&command.text))
             .to_string_lossy()
             .into_owned();
+    }
+}
+
+/// Folds the case of every element named in `names`, at any depth, as Windows compares names
+/// (crate::windows_system::fold_windows_case).
+fn fold_case(element: &mut XmlElement, names: &[&str]) {
+    if names.contains(&element.name.as_str()) {
+        element.text = crate::windows_system::fold_windows_case(&element.text);
+    }
+    for child in &mut element.children {
+        fold_case(child, names);
     }
 }
 

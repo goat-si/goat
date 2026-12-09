@@ -152,8 +152,13 @@ export function fleetUpdateCheckBody(input: { readonly force?: boolean; readonly
     ...(input.hosts !== undefined ? { hosts: input.hosts } : {}),
   };
 }
-export function fleetUpdateApplyBody(input: { readonly serverIds: ReadonlyArray<string>; readonly runtimeIds: ReadonlyArray<string> }): BodyOf<"fleet_update_apply"> {
-  return { type: "fleet_update_apply", serverIds: [...input.serverIds], runtimeIds: [...input.runtimeIds] };
+export function fleetUpdateApplyBody(input: { readonly serverIds: ReadonlyArray<string>; readonly runtimeIds: ReadonlyArray<string>; readonly force?: boolean }): BodyOf<"fleet_update_apply"> {
+  return {
+    type: "fleet_update_apply",
+    serverIds: [...input.serverIds],
+    runtimeIds: [...input.runtimeIds],
+    ...(input.force === true ? { force: true } : {}),
+  };
 }
 export function openCodexSyncBody(input: { readonly dryRun?: boolean; readonly hostIds?: ReadonlyArray<string> }) {
   return {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { DESKTOP_TEXT_EN } from "../i18n/desktopText.ts";
 import {
   detectDesktopUpdateInstallationNotice,
   detectDesktopUpdateRuntimeInfo,
@@ -213,5 +214,18 @@ describe("detectUpdateEnvironment", () => {
       runningUnderArm64Translation: true,
     });
     assert.equal(env.installationNotice, undefined);
+  });
+
+  it("#4764: says up front, before any download, that a Windows install in a custom folder cannot update itself", () => {
+    const env = { LOCALAPPDATA: "C:\\Users\\Jane\\AppData\\Local" };
+    const windowsPaths = { realpath: (path: string) => path, exists: () => true };
+    const notice = (execPath: string, extra: { isPackaged?: boolean; bundleId?: string } = {}) =>
+      detectDesktopUpdateInstallationNotice({ platform: "win32", isPackaged: true, execPath, bundleId: "si.goat.goat2", env, windowsPaths, ...extra });
+    assert.equal(notice("D:\\Tools\\GOAT 2\\GOAT 2.exe"), DESKTOP_TEXT_EN.updateInstallWindowsCustomFolder);
+    assert.equal(notice("C:\\Users\\Jane\\AppData\\Local\\Programs\\GOAT 2\\GOAT 2.exe"), undefined);
+    assert.equal(notice("c:\\users\\jane\\appdata\\local\\programs\\goat 2\\GOAT 2.exe"), undefined);
+    // Development builds and unpackaged runs do not install updates.
+    assert.equal(notice("D:\\Tools\\GOAT 2\\GOAT 2.exe", { isPackaged: false }), undefined);
+    assert.equal(notice("D:\\dev\\electron.exe", { bundleId: "si.goat.goat2.dev" }), undefined);
   });
 });

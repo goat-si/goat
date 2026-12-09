@@ -13,6 +13,8 @@ struct Fake {
     starts: Vec<(&'static str, Option<&'static str>)>,
     /// A keepalive loop brings this version up as soon as the old server stops.
     keepalive: Option<&'static str>,
+    /// What the placement check before the stop answers (#4763).
+    placement: Result<(), String>,
 }
 
 impl Fake {
@@ -25,11 +27,18 @@ impl Fake {
             start_fails: Vec::new(),
             starts,
             keepalive: None,
+            placement: Ok(()),
         }
     }
 }
 
 impl UnmanagedHost for Fake {
+    fn preflight(&self) -> Result<(), String> {
+        if self.placement.is_err() {
+            self.events.borrow_mut().push("preflight refused".into());
+        }
+        self.placement.clone()
+    }
     fn busy_threads(&self) -> Result<u64, String> {
         Ok(self.busy)
     }
@@ -61,6 +70,28 @@ impl UnmanagedHost for Fake {
 }
 
 const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// #4763: a server this updater starts must not die with it (a job that kills its processes on
+/// close and allows no breakaway). That is checked before the old server is stopped, so a refusal
+/// leaves the old server running.
+#[test]
+fn a_placement_refusal_stops_nothing() {
+    let mut fake = Fake::new(vec![("/v/0.5.0/goat2-host", Some("goat2-v0.5.0"))]);
+    fake.placement = Err("this updater runs in a job that kills its processes on close".into());
+    let err = restart_unmanaged(
+        &fake,
+        7,
+        Path::new("/v/0.5.0/goat2-host"),
+        Some(Path::new("/v/0.4.0/goat2-host")),
+        "goat2-v0.5.0",
+        WAIT,
+    )
+    .unwrap_err();
+    assert!(err.contains("kills its processes on close"), "{err}");
+    assert!(err.contains("Not restarting"), "{err}");
+    assert_eq!(*fake.events.borrow(), ["preflight refused"]);
+    assert_eq!(fake.running_version().as_deref(), Some("goat2-v0.4.0"));
+}
 
 #[test]
 fn the_old_server_is_stopped_and_the_new_version_started_in_its_place() {
@@ -161,6 +192,30 @@ fn a_server_with_working_threads_is_never_stopped() {
         fake.events.borrow().is_empty(),
         "nothing stopped or started"
     );
+    // #4750: a person's "Force update now" (--interrupt-running) restarts it anyway.
+    restart_unmanaged_with(
+        &fake,
+        7,
+        Path::new("/v/0.5.0/goat2-host"),
+        None,
+        "goat2-v0.5.0",
+        WAIT,
+        true,
+    )
+    .unwrap();
+    assert_eq!(fake.running_version().as_deref(), Some("goat2-v0.5.0"));
+}
+
+#[test]
+fn interrupt_running_needs_restart_unmanaged() {
+    let err = Options::parse(vec![
+        "--yes".into(),
+        "--interrupt-running".into(),
+        "--base-url".into(),
+        "https://example.com/releases/".into(),
+    ])
+    .unwrap_err();
+    assert!(err.contains("needs --restart-unmanaged"), "{err}");
 }
 
 #[test]

@@ -59,6 +59,7 @@ export function machineStatusText(row: NewThreadMachineRow, t: Translate): strin
     case "offline":
       return t("fleet.status.offline");
     case "goat_off":
+    case "switched_off":
       return t("fleet.status.switchedOff");
     case "update_needed":
       return t("fleet.status.updateAvailable");

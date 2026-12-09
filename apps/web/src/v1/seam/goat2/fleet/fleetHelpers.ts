@@ -1,6 +1,6 @@
 import type { HostDrainState } from "../../../../fleet/fleetControlMeta.ts";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
-import type { Goat2FleetView } from "./fleetAdapter";
+import { fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
 
 export { formatRelayBytes } from "../../../../fleet/fleetControlMeta.ts";
 
@@ -123,13 +123,13 @@ export function machineMatchesStatusFilter(
   filter: FleetStatusFilter,
 ): boolean {
   if (filter === "all") return true;
-  const state = view.records.get(machineId)?.status.state;
+  const state = fleetMachineState(view.records.get(machineId)?.status);
   const machine = view.snapshot.machines.find((item) => item.id === machineId);
   if (filter === "online") {
     return live && state === "online";
   }
   if (filter === "offline") {
-    return !live || state === "offline" || state === "goat_off";
+    return !live || state === "offline" || state === "goat_off" || state === "switched_off";
   }
   return live && (state === "update_needed" || state === "blocked" || (machine?.attention ?? 0) > 0);
 }

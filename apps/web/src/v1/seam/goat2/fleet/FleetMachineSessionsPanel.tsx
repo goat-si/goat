@@ -10,7 +10,7 @@ import { useProviderEntries } from "../../../../providers/context.tsx";
 import { renderProviderGlyph } from "../../../components/chat/ProviderInstanceIcon";
 import { XIcon } from "../../../components/solar";
 import { formatElapsedDurationLabel, formatRelativeTimeLabel } from "../../../timestampFormat";
-import type { Goat2FleetView } from "./fleetAdapter";
+import { fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -195,11 +195,12 @@ function connectionStatusKey(
 ): WebTranslationKey {
   if (view.refused) return "fleet.status.lastKnown";
   if (!live) return "fleet.status.reconnecting";
-  const state = view.records.get(machineId)?.status.state;
+  const state = fleetMachineState(view.records.get(machineId)?.status);
   switch (state) {
     case "online":
       return "fleet.graph.connConnected";
     case "goat_off":
+    case "switched_off":
       return "fleet.status.switchedOff";
     case "offline":
       return "fleet.status.offline";
@@ -336,8 +337,8 @@ export function FleetMachineSessionsPanel(props: FleetMachineSessionsPanelProps)
   const providers = useProviderEntries();
   const { view, machine, live, cards, dotOf, onOpenThread, onOpenSettings, onClearSelection } = props;
 
-  const recordState = view.records.get(machine.id)?.status.state;
-  const isOffline = !live || recordState === "offline" || recordState === "goat_off";
+  const recordState = fleetMachineState(view.records.get(machine.id)?.status);
+  const isOffline = !live || recordState === "offline" || recordState === "goat_off" || recordState === "switched_off";
   const sample = view.samples.get(machine.id);
   const sessions = isOffline ? [] : selectMachineSessions(cards, machine.id, view.currentMachineId);
   const providersById = buildProviderDriverMap(providers);

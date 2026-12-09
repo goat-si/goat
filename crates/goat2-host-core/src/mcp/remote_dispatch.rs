@@ -276,6 +276,8 @@ pub(crate) struct PeerRpcClient {
     supports_fleet_update_report: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_APPLY].
     supports_fleet_update_apply: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_IDLE_GATE].
+    supports_fleet_update_idle_gate: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN] (#4438).
     supports_machine_drain: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_MACHINE_DECOMMISSION] (#4437).

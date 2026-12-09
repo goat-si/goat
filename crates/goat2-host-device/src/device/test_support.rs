@@ -874,6 +874,15 @@ impl DeviceHost for FakeDeviceHost {
 
 /// Turn device support on for `service` (onboarding done, agent access as given). `DeviceService::configure` lists
 /// devices afterwards, so a `FakeDeviceHost` hub is running and its devices are in the state when this returns.
+/// Saves device settings in `data_dir` with the USB control default off (as after a config file that
+/// could not be read): physical phones then start read-only until a person grants control. Tests of the
+/// manual grant and revoke steps start here; the default itself is tested in `physical_control_tests`.
+pub fn usb_control_default_off(data_dir: &std::path::Path) {
+    let dir = data_dir.join("device");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.json"), r#"{"usbControlDefault":false}"#).unwrap();
+}
+
 pub async fn enable_device_support(service: &DeviceService, agent_access: bool) {
     let state = service
         .configure(DeviceConfigureInput {

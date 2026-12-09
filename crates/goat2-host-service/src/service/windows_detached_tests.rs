@@ -6,6 +6,105 @@ use base64::Engine as _;
 use std::cell::RefCell;
 use std::io::{Error, ErrorKind};
 
+/// #4763: a server started inside a job that kills its processes on close and allows no breakaway
+/// would end with the updater; every other placement keeps it running.
+#[test]
+fn only_a_kill_on_close_job_without_breakaway_is_refused() {
+    assert_eq!(breakaway_verdict(None), Ok(()));
+    assert_eq!(breakaway_verdict(Some(0)), Ok(()));
+    assert_eq!(breakaway_verdict(Some(JOB_LIMIT_BREAKAWAY_OK)), Ok(()));
+    for allowed in [JOB_LIMIT_BREAKAWAY_OK, JOB_LIMIT_SILENT_BREAKAWAY_OK] {
+        assert_eq!(
+            breakaway_verdict(Some(JOB_LIMIT_KILL_ON_JOB_CLOSE | allowed)),
+            Ok(())
+        );
+    }
+    let refused = breakaway_verdict(Some(JOB_LIMIT_KILL_ON_JOB_CLOSE)).unwrap_err();
+    assert!(refused.contains("allows no breakaway"), "{refused}");
+    // Other limit bits (a memory cap, 0x200) do not change the answer.
+    assert!(breakaway_verdict(Some(JOB_LIMIT_KILL_ON_JOB_CLOSE | 0x200)).is_err());
+}
+
+/// The job limits this process can read are its immediate job's only; an enclosing job may still
+/// kill on close. So inside a job the placement is proven by a probe started with breakaway: only a
+/// probe that is in no job at all lets the restart go on (C-gate review round 2, P1).
+#[test]
+fn only_a_probe_that_left_every_job_proves_the_placement() {
+    assert_eq!(probe_verdict(Ok(false)), Ok(()));
+    let nested = probe_verdict(Ok(true)).unwrap_err();
+    assert!(nested.contains("stays inside a Windows job"), "{nested}");
+    let failed = probe_verdict(Err("Access is denied. (os error 5)".into())).unwrap_err();
+    assert!(failed.contains("os error 5"), "{failed}");
+}
+
+/// #4763: the retry without breakaway runs only when the job check accepts; a refused check means
+/// one start only, and an error that is not os error 5 never asks the check.
+#[test]
+fn the_checked_fallback_never_starts_inside_a_killing_job() {
+    // Once breakaway was actually refused, a job that kills on close refuses the retry even when it
+    // advertises BREAKAWAY_OK (an enclosing job may still refuse; review of #4763, P1).
+    assert!(fallback_verdict(Some(JOB_LIMIT_KILL_ON_JOB_CLOSE | JOB_LIMIT_BREAKAWAY_OK)).is_err());
+    assert!(
+        fallback_verdict(Some(
+            JOB_LIMIT_KILL_ON_JOB_CLOSE | JOB_LIMIT_SILENT_BREAKAWAY_OK
+        ))
+        .is_err()
+    );
+    // An enclosing job this process cannot read may kill on close: inside any job, no retry
+    // (C-gate review round 2, P1).
+    assert!(fallback_verdict(Some(JOB_LIMIT_BREAKAWAY_OK)).is_err());
+    assert!(fallback_verdict(Some(0)).is_err());
+    assert_eq!(fallback_verdict(None), Ok(()));
+    let mut seen = Vec::new();
+    let err = spawn_with_checked_fallback(
+        |flags| -> std::io::Result<()> {
+            seen.push(flags);
+            Err(Error::from_raw_os_error(5))
+        },
+        || fallback_verdict(Some(JOB_LIMIT_KILL_ON_JOB_CLOSE | JOB_LIMIT_BREAKAWAY_OK)),
+    )
+    .unwrap_err();
+    assert_eq!(seen.len(), 1, "{err}");
+
+    let mut seen = Vec::new();
+    let err = spawn_with_checked_fallback(
+        |flags| -> std::io::Result<()> {
+            seen.push(flags);
+            Err(Error::from_raw_os_error(5))
+        },
+        || Err("kills on close".into()),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("kills on close"), "{err}");
+    assert_eq!(seen, [CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB]);
+
+    let mut seen = Vec::new();
+    let started = spawn_with_checked_fallback(
+        |flags| {
+            seen.push(flags);
+            if flags & CREATE_BREAKAWAY_FROM_JOB != 0 {
+                Err(Error::from_raw_os_error(5))
+            } else {
+                Ok("started")
+            }
+        },
+        || Ok(()),
+    );
+    assert_eq!(started.unwrap(), "started");
+    assert_eq!(seen.len(), 2);
+
+    let mut checked = false;
+    let err = spawn_with_checked_fallback(
+        |_| -> std::io::Result<()> { Err(Error::from_raw_os_error(2)) },
+        || {
+            checked = true;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!((err.raw_os_error(), checked), (Some(2), false));
+}
+
 #[test]
 fn breakaway_is_dropped_only_when_the_job_refuses_it_with_os_error_5() {
     // Task Scheduler's job: os error 5 with breakaway, a start without it.

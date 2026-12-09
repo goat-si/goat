@@ -46,6 +46,195 @@ pub fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<std::p
     })
 }
 
+/// `JOB_OBJECT_LIMIT_BREAKAWAY_OK`: a child may ask to leave the job.
+pub const JOB_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
+/// `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`: every child leaves the job.
+pub const JOB_LIMIT_SILENT_BREAKAWAY_OK: u32 = 0x0000_1000;
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: every process in the job ends when its last handle closes.
+pub const JOB_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+/// Whether a process this one starts outlives it, from this process's job limit flags (None: no
+/// job). Fine without a job, in a job that allows breakaway, or in a job that does not kill its
+/// processes on close (a child left in it runs on). A job that kills on close and allows no
+/// breakaway would end the child with this process (#4763). Pure, tested on every OS.
+pub fn breakaway_verdict(job_limits: Option<u32>) -> Result<(), String> {
+    match job_limits {
+        None => Ok(()),
+        Some(flags) if flags & (JOB_LIMIT_BREAKAWAY_OK | JOB_LIMIT_SILENT_BREAKAWAY_OK) != 0 => Ok(()),
+        Some(flags) if flags & JOB_LIMIT_KILL_ON_JOB_CLOSE == 0 => Ok(()),
+        Some(_) => Err(
+            "this process runs in a Windows job that ends its processes with it and allows no breakaway, so a server it started would stop with it; run goat2-host update from a terminal or let the service update it"
+                .into(),
+        ),
+    }
+}
+
+/// Whether a server started from here outlives this process, before anything is stopped (#4763).
+/// Outside any job it does. Inside one, [breakaway_verdict] refuses an immediate job that kills on
+/// close without breakaway, and since an enclosing job is invisible to this process (its limits
+/// cannot be read), a probe (`goat2-host version`) is started with breakaway and must be in no job
+/// at all ([probe_verdict]). A job or probe that cannot be read refuses.
+pub fn breakaway_preflight() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let limits = job::current_limits()
+            .map_err(|e| format!("cannot read this process's Windows job ({e})"))?;
+        if limits.is_none() {
+            return Ok(());
+        }
+        breakaway_verdict(limits)?;
+        probe_verdict(job::probe_in_job_after_breakaway())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
+/// The answer of the breakaway probe: Ok(false) (it left every job) proves the placement; a probe
+/// still in a job, or one that could not be started or read, refuses. Pure, tested on every OS.
+pub fn probe_verdict(probe_in_job: Result<bool, String>) -> Result<(), String> {
+    match probe_in_job {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(
+            "a process started from here stays inside a Windows job even when it asks to leave, so a server it started could stop with this process; run goat2-host update from a terminal or let the service update it"
+                .into(),
+        ),
+        Err(e) => Err(format!(
+            "cannot prove a server started from here would outlive this process ({e})"
+        )),
+    }
+}
+
+/// Whether a start without breakaway is safe once breakaway was actually refused: only outside any
+/// job. Inside one the child would stay in it and in every enclosing job, whose limits this process
+/// cannot read, so any of them may end it on close (#4763). Pure, tested on every OS.
+pub fn fallback_verdict(job_limits: Option<u32>) -> Result<(), String> {
+    match job_limits {
+        Some(_) => Err(
+            "this process runs in a Windows job that refused to let the server leave, so it could stop with this process; run goat2-host update from a terminal or let the service update it"
+                .into(),
+        ),
+        None => Ok(()),
+    }
+}
+
+/// [fallback_verdict] for this process. A job that cannot be read refuses.
+fn fallback_preflight() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let limits = job::current_limits()
+            .map_err(|e| format!("cannot read this process's Windows job ({e})"))?;
+        fallback_verdict(limits)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
+/// [spawn_with_breakaway_fallback], except that the retry without breakaway runs only when
+/// `check` (normally [breakaway_preflight]) accepts: a server must never be started inside a job
+/// that would end it with this process, even when an earlier check passed (#4763).
+pub fn spawn_with_checked_fallback<T>(
+    mut spawn: impl FnMut(u32) -> std::io::Result<T>,
+    check: impl FnOnce() -> Result<(), String>,
+) -> std::io::Result<T> {
+    match spawn(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => match check() {
+            Ok(()) => spawn(CREATE_NEW_PROCESS_GROUP),
+            Err(why) => Err(std::io::Error::new(
+                e.kind(),
+                format!("{e}; leaving this process's job was refused and {why}"),
+            )),
+        },
+        other => other,
+    }
+}
+
+/// [spawn_detached] with [spawn_with_checked_fallback] and [fallback_verdict]: for a server that
+/// must outlive this process.
+pub fn spawn_detached_checked(
+    cmd: &mut std::process::Command,
+) -> std::io::Result<std::process::Child> {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    spawn_with_checked_fallback(
+        |flags| {
+            cmd.no_console_window_with(flags);
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        },
+        fallback_preflight,
+    )
+}
+
+#[cfg(windows)]
+mod job {
+    use windows_sys::Win32::System::JobObjects::{
+        IsProcessInJob, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    /// The limit flags of the job this process is in; None outside any job.
+    pub fn current_limits() -> std::io::Result<Option<u32>> {
+        let mut in_job = 0;
+        // SAFETY: the pseudo handle of this process; `in_job` is writable.
+        if unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut in_job) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if in_job == 0 {
+            return Ok(None);
+        }
+        // SAFETY: zeroed plain data, filled by the call below.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a null job handle names this process's job; the buffer is the struct's size.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                std::ptr::null_mut(),
+                JobObjectExtendedLimitInformation,
+                (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Some(info.BasicLimitInformation.LimitFlags))
+    }
+
+    /// Starts `goat2-host version` (this executable) the way a server is started, with breakaway,
+    /// and answers whether it is still in any job (IsProcessInJob with no job handle checks every
+    /// job, the enclosing ones included). An error 5 on the start is an error: breakaway refused.
+    pub fn probe_in_job_after_breakaway() -> Result<bool, String> {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        use std::os::windows::io::AsRawHandle;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut probe = std::process::Command::new(exe);
+        probe
+            .arg("version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        probe.no_console_window_with(
+            super::CREATE_NEW_PROCESS_GROUP | super::CREATE_BREAKAWAY_FROM_JOB,
+        );
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| probe.spawn())
+            .map_err(|e| e.to_string())?;
+        let mut in_job = 0;
+        // SAFETY: the child's process handle is open until `child` drops; `in_job` is writable.
+        let ok =
+            unsafe { IsProcessInJob(child.as_raw_handle(), std::ptr::null_mut(), &mut in_job) };
+        let answer = if ok == 0 {
+            Err(std::io::Error::last_os_error().to_string())
+        } else {
+            Ok(in_job != 0)
+        };
+        let _ = child.wait();
+        answer
+    }
+}
+
 /// Takes a leading `--detached-log <file>` off `args` (the arguments after the program).
 pub fn take_detached_log(args: &mut Vec<String>) -> Result<Option<PathBuf>, String> {
     if args.first().map(String::as_str) != Some(DETACHED_LOG_FLAG) {
@@ -304,7 +493,7 @@ pub fn parse_task_end(output: &str) -> Result<TaskEnd, String> {
 }
 
 /// [TaskEnd] of the one-shot task `name`; a failed read is an error, never an end. Not found is read by
-/// HRESULT (0x80070002 / 0x80070003), as `windows.rs` `task_exists` does.
+/// HRESULT (0x80070002 / 0x80070003), as `windows.rs` `task_xml_script` does.
 pub fn task_end(runner: &dyn Runner, name: &str) -> Result<TaskEnd, String> {
     let script = format!(
         "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try {{ $t=$s.GetFolder('\\').GetTask('{}') }} catch {{ $e=$_.Exception; while ($e.InnerException) {{ $e=$e.InnerException }}; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent'; exit 0 }} else {{ throw }} }}; '{{0}} {{1}} {{2}}' -f [int]$t.State, {RAN}, [int64]$t.LastTaskResult",

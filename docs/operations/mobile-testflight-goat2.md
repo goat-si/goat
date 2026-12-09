@@ -2,7 +2,9 @@
 
 GOAT 2's iOS app is archived and uploaded from a Mac with Xcode, signed by the GOAT Apple Developer
 team (`U9ATA49N28`). [`scripts/mobile-testflight.ts`](../../scripts/mobile-testflight.ts) automates
-prebuild, archiving, archive identity verification, and TestFlight upload. Bundle identifiers, app
+prebuild, archiving, archive identity verification, TestFlight upload, and external TestFlight
+distribution via the App Store Connect REST API v1
+([`scripts/lib/asc-testflight.ts`](../../scripts/lib/asc-testflight.ts)). Bundle identifiers, app
 names, and Xcode scheme names come from
 [`packages/v1/shared/src/mobileAppIdentity.ts`](../../packages/v1/shared/src/mobileAppIdentity.ts).
 
@@ -29,8 +31,23 @@ names, and Xcode scheme names come from
    - Sign in to Xcode with an Apple account in the team (**Xcode > Settings > Accounts > + > Apple
      Account**). The script verifies that the team appears in Xcode's provisioning accounts.
    - Or supply an App Store Connect API key (App Manager or Admin role) via `ASC_KEY_PATH` (path to
-     the `.p8` file), `ASC_KEY_ID`, and `ASC_ISSUER_ID` in the environment or repository-root
-     `.env.local`. Keep the key file outside the repository.
+     the `.p8` file; supports `~/` expansion), `ASC_KEY_ID`, and `ASC_ISSUER_ID`. Credentials are
+     discovered in precedence order: `process.env` > repository `.env.local` > repository `.env` >
+     user-level env file (`ASC_ENV_FILE` if set, otherwise `~/.appstoreconnect/goat2.env`). Keep the
+     `.p8` file and env file outside the repository with `chmod 600`.
+
+     ```bash
+     mkdir -p ~/.appstoreconnect
+     chmod 700 ~/.appstoreconnect
+     cat > ~/.appstoreconnect/goat2.env <<'EOF'
+     ASC_KEY_PATH=~/.appstoreconnect/AuthKey_XXXXXXXXXX.p8
+     ASC_KEY_ID=XXXXXXXXXX
+     ASC_ISSUER_ID=00000000-0000-0000-0000-000000000000
+     # Optional override for production external TestFlight group (default: "GOAT 2 Beta")
+     # ASC_EXTERNAL_GROUP=GOAT 2 Beta
+     EOF
+     chmod 600 ~/.appstoreconnect/goat2.env ~/.appstoreconnect/AuthKey_XXXXXXXXXX.p8
+     ```
 2. **CocoaPods**: Install CocoaPods (`brew install cocoapods`).
 3. **Registered device**: Automatic signing archives with a development profile before export
    re-signs for App Store Connect, and Apple generates a development profile only when the team has
@@ -52,12 +69,16 @@ archive.
 From the repository root:
 
 ```bash
-node scripts/mobile-testflight.ts                       # production: archive, verify, and upload
-node scripts/mobile-testflight.ts --variant preview     # preview variant: archive, verify, and upload
-node scripts/mobile-testflight.ts --simulator           # unsigned arm64 simulator Release build
-node scripts/mobile-testflight.ts --export-only         # signed IPA in apps/mobile/.testflight, no upload
-node scripts/mobile-testflight.ts --dry-run             # print prebuild and xcodebuild commands only
-node scripts/mobile-testflight.ts --build-number 42     # override the default build number
+node scripts/mobile-testflight.ts                                         # production: archive, verify, upload, and distribute to "GOAT 2 Beta"
+node scripts/mobile-testflight.ts --variant preview                       # preview: archive, verify, upload (external distribution off by default)
+node scripts/mobile-testflight.ts --no-external                           # upload only; skip external TestFlight distribution
+node scripts/mobile-testflight.ts --external-group "GOAT 2 Beta"          # target a specific external group by name or ID
+node scripts/mobile-testflight.ts --what-to-test "Pairing & voice fixes"  # set en-US "What to Test" release notes
+node scripts/mobile-testflight.ts --distribute-only --build-number 42 --short-version 1.0.0  # distribute an already-uploaded build without rebuilding
+node scripts/mobile-testflight.ts --simulator                             # ad hoc signed arm64 simulator Release build
+node scripts/mobile-testflight.ts --export-only                           # signed IPA in apps/mobile/.testflight, no upload
+node scripts/mobile-testflight.ts --dry-run                               # print prebuild, xcodebuild, and distribution plan (no network calls)
+node scripts/mobile-testflight.ts --build-number 42                       # override the default build number
 ```
 
 Or via pnpm workspace scripts:
@@ -72,7 +93,7 @@ pnpm --filter @goat/mobile run ios:simulator-release
 Build 29945313 reached TestFlight with a Hermes crash on the splash screen (#4433, an
 `Intl.PluralRules` call in `apps/mobile/src/i18n/safeGT.ts`). Debug builds and Metro did not show
 it, because only the Release Hermes bundle ran that code path. Before every TestFlight upload, build the
-same head as an unsigned Release simulator app, boot it, and confirm it gets past the splash screen
+same head as an ad hoc signed Release simulator app, boot it, and confirm it gets past the splash screen
 into the live UI with 0 JS errors. If the gate fails, do not upload.
 
 ```bash
@@ -117,6 +138,13 @@ echo "simulator gate passed: $OUT/release.png"
 )
 ```
 
+The simulator build is signed ad hoc by Xcode (`CODE_SIGN_IDENTITY=-`, no team or profile), so the app's
+entitlements are linked into its executable's simulated entitlements section and Keychain flows (pairing,
+paired machines, Pen keys) work in the gate. The script stops the build unless `codesign --verify --deep --strict`
+accepts the app, it is signed ad hoc (not only linker-signed), and that section holds a `keychain-access-groups`
+entry for the variant's bundle id (#4772). Do not re-sign the app with `codesign --entitlements` afterwards: the
+simulator refuses to launch an app whose signature carries `keychain-access-groups`.
+
 The gate passes only when the block prints `simulator gate passed` and the screenshot shows the live
 app UI with the splash screen gone. Any failed step (build, app identity, boot, install, launch, a
 crash, a dead log stream or a JS error) stops the block with a non-zero exit. Attach the screenshot to
@@ -143,6 +171,40 @@ access, a maintainer boots the head and uploads). Evidence from an older head do
 
 After upload, App Store Connect processes the build for a few minutes before it appears in
 TestFlight (**TestFlight > Internal Testing** requires no Beta App Review).
+
+### Automatic external TestFlight distribution
+
+When `scripts/mobile-testflight.ts` runs in upload mode (or `--distribute-only`), it automates
+external TestFlight distribution via App Store Connect REST API v1 using pure Node (`node:crypto`
+ES256 JWT + `fetch`, zero extra dependencies):
+
+- **Defaults by variant**:
+  - `production`: distributes automatically to `ASC_EXTERNAL_GROUP` or `"GOAT 2 Beta"` unless
+    `--no-external` is passed.
+  - `preview`: external distribution is disabled by default unless `--external-group <name-or-id>`
+    is passed explicitly.
+- **Release notes**: `--what-to-test <text>` sets the `en-US` `betaBuildLocalizations` `whatsNew`
+  text (defaults to `"GOAT 2 mobile beta (build <buildNumber>)."`).
+- **What the API step does**:
+  1. Resolves the App Store Connect app by bundle ID and polls the matching iOS build until
+     `processingState === "VALID"` (minting a fresh <=15-minute ES256 JWT on each request).
+  2. Upserts `en-US` `betaBuildLocalizations` (`whatsNew`).
+  3. Enables `autoNotifyEnabled: true` on `buildBetaDetail` before attaching the build to the target
+     external beta group (refusing internal groups).
+  4. Re-reads `buildBetaDetail` and drives the external state transition: submits
+     `betaAppReviewSubmissions` when review is needed, triggers `buildBetaNotifications` when
+     `BETA_APPROVED` with `autoNotifyEnabled: false`, succeeds idempotently when already
+     `IN_BETA_TESTING`, in review, or `BETA_APPROVED` with `autoNotifyEnabled: true` (for example an
+     open Public Link group with zero individual testers), and fails with diagnostics on export
+     compliance, rejection, or expiry errors.
+- **No-key fallback**: If Xcode account signing is used without `ASC_KEY_PATH`, `ASC_KEY_ID`, and
+  `ASC_ISSUER_ID`, upload still succeeds and exits `0` while printing an actionable notice showing
+  how to configure `~/.appstoreconnect/goat2.env` or run `--distribute-only --build-number <N>`
+  later. Partial API key configuration (setting only one or two of the three variables) fails fast.
+- **`--distribute-only`**: Skips `expo prebuild`, `GoatPen.xcframework`, archive, export, and upload,
+  and runs only the App Store Connect external distribution step. Requires an explicit
+  `--build-number <N>`, explicit build identity (`--short-version <X.Y.Z>` or
+  `--asc-build-id <id>`), and complete ASC API credentials.
 
 ## EAS `testflight` profile
 

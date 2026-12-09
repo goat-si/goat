@@ -91,6 +91,8 @@ function buildBotHomeCopy(locale: WebLocale) {
     computerOnline: t("botHome.computerOnline", undefined, locale),
     computerOffline: t("botHome.computerOffline", undefined, locale),
     computerGoatOff: t("botHome.computerGoatOff", undefined, locale),
+    // Its link is switched Off here; GOAT may still run there (#4778).
+    computerSwitchedOff: t("fleet.status.switchedOff", undefined, locale),
     computerUpdateNeeded: t("botHome.computerUpdateNeeded", undefined, locale),
     computerBlocked: t("botHome.computerBlocked", undefined, locale),
     computerReconnecting: t("botHome.computerReconnecting", undefined, locale),

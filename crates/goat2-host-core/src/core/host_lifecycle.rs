@@ -6,6 +6,10 @@ use super::*;
 /// shared helper services (about 0.5 s each, all at once).
 const APP_ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(8);
 
+/// How long [Host::shutdown] waits for the Pen service to stop its `goat2-pen` (the supervisor's 5 s
+/// SIGTERM grace and the reap) before it aborts the task.
+const PEN_STOP_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+
 impl Host {
     /// Settle runs, wake parents, load bots (creating GOAT on first start), resume queues, start
     /// the memory sampler. Must run inside a tokio runtime.
@@ -31,6 +35,8 @@ impl Host {
         // The fleet check asks Pen members for their own update report (#4264), set here for the same reason.
         self.fleet_updater()
             .set_member_reader(crate::opencodex_child_sync::PeerMemberReader::new(self));
+        self.fleet_updater()
+            .set_activity_reader(crate::auto_update::fleet_activity(self));
         // Restore completion watchers BEFORE queued runs resume (P1-NEW-2).
         self.inner.mesh.remote_dispatch().restore_watchers(self);
         crate::mcp::remote_dispatch::start_cancel_retries(self);
@@ -304,7 +310,7 @@ impl Host {
             links.stop_all();
         }
         if let Some(service) = self.inner.mesh.pen_service().get() {
-            service.abort();
+            service.stop(PEN_STOP_BUDGET).await;
         }
         if let Some(control_plane) = self.inner.mesh.control_plane().get() {
             Box::pin(control_plane.shutdown()).await;

@@ -125,6 +125,7 @@ impl FleetBackend for SlowOwnerBackend {
             available_version: Some("0.2.0".into()),
             selectable: true,
             reason: None,
+            migrate_from: None,
         }])
     }
     async fn apply_server_update(

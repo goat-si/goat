@@ -16,6 +16,8 @@ export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/27.1.12297006}
 export PATH="$HOME/go/bin:$PATH"
 export GRADLE_USER_HOME=${GRADLE_USER_HOME:-$HOME/.gradle}
 out=$HOME/.cache/goat2/android-out/$sha
+# shellcheck source-path=SCRIPTDIR source=lib/android-outputs.sh
+. "$root/scripts/lib/android-outputs.sh"
 cleanup() {
   status=$?
   ( cd "$root/apps/mobile/android" 2>/dev/null && ./gradlew --stop >/dev/null 2>&1 ) || true
@@ -28,7 +30,7 @@ cleanup() {
   rm -f "$root/apps/mobile/node_modules/expo-widgets/bundle/build/ExpoWidgetsLayoutRegistry.bundle"
   find "$GRADLE_USER_HOME/caches" -maxdepth 2 -type d -name 'build-cache-*' -mtime +3 -exec rm -rf {} + 2>/dev/null || true
   rm -rf "$GRADLE_USER_HOME/daemon" 2>/dev/null || true
-  ls -d "$HOME"/.cache/goat2/android-out/* 2>/dev/null | head -n -5 | xargs -r rm -rf || true # keep the last 5 outputs
+  prune_android_outputs "$HOME/.cache/goat2/android-out" 5 "$out" || true # keep the newest 5 outputs (by mtime)
   echo "android-build: cleaned leftovers (exit $status); free: $(df -h ~ | awk 'END{print $4}')"
   exit $status
 }
@@ -41,4 +43,5 @@ apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh android
 ( cd apps/mobile/android && nice -n 10 ./gradlew --no-daemon -Pandroid.builder.sdkDownload=false "$task" )
 mkdir -p "$out"
 find apps/mobile/android/app/build/outputs -type f \( -name '*.apk' -o -name '*.aab' \) -exec cp {} "$out"/ \;
+touch "$out" # a rebuild of an existing commit counts as the newest output
 echo "android-build: outputs in $out"

@@ -139,8 +139,13 @@ case $1 in
   case $2 in
    status)
     if [ -f "$root/no-manager" ]; then printf '{"installed":null,"running":false,"problems":["user-manager-unavailable"]}\n'
+    elif [ -f "$root/not-installed" ]; then printf '{"installed":false,"running":false}\n'
     else printf '{"installed":true,"running":true}\n'; fi;;
-   install|restart)
+   activate|install|restart)
+    # A launcher from before service activate refuses the verb as main.rs does for any unknown one.
+    if [ "$2" = activate ] && [ -f "$root/old-launcher" ]; then
+     printf 'goat2-host: unknown service command activate\n' >&2; exit 2
+    fi
     if [ -f "$root/no-manager" ]; then
      printf 'goat2-host service: cannot reach the systemd user manager to find the folder it loads units from; log in once or run sudo loginctl enable-linger <user>, then try again\n' >&2; exit 1
     fi
@@ -149,7 +154,7 @@ case $1 in
      n=0; while [ ! -f "$root/hung-up" ] && [ "$n" -lt 200 ]; do n=$((n + 1)); /bin/sleep 0.05; done
     fi
     # install registers (and on launchd swaps in) the launcher's version; restart restarts what runs.
-    if [ "$2" = install ]; then cp "$root/installed" "$root/running"; fi
+    if [ "$2" != restart ]; then cp "$root/installed" "$root/running"; fi
     printf '{"running":true}\n';;
   esac;;
 esac
@@ -275,7 +280,8 @@ fn health_polls(remote: &Remote, machine: &Arc<Machine>, count: usize) {
 
 /// Bug 1: every macOS upgrade of a running managed host failed. The installer's --no-start
 /// registration refuses to swap the stable copy under a loaded job, and `service restart` would only
-/// have restarted the old copy. The upgrade installs files only and activates with `service install`.
+/// have restarted the old copy. The upgrade installs files only and activates with `service activate`
+/// (#4765: the service's saved PATH and port are kept and a failed start rolls back).
 #[tokio::test]
 async fn macos_upgrade_installs_files_only_then_switches_the_service_to_the_new_version() {
     let machine = Arc::new(Machine::new("Darwin"));
@@ -295,9 +301,10 @@ async fn macos_upgrade_installs_files_only_then_switches_the_service_to_the_new_
     assert_eq!(machine.running().as_deref(), Some("0.5.0"));
     let host_calls = machine.host_calls();
     assert!(
-        host_calls.contains("service install --data-dir"),
+        host_calls.contains("service activate --data-dir"),
         "{host_calls}"
     );
+    assert!(!host_calls.contains("service install"), "{host_calls}");
     assert!(!host_calls.contains("service restart"), "{host_calls}");
     assert!(no_receipts(&machine));
 }
@@ -598,4 +605,40 @@ fn activation_result_is_read_and_removed() {
     assert!(!run.exists());
     assert!(super::upgrade::build_activation_result_command("../x", 1).is_err());
     assert!(super::upgrade::build_activation_command("~/.goat2", "a b").is_err());
+}
+
+/// #4765: a launcher from before `service activate` may only register a service where none is
+/// installed; an installed service is never re-registered with the SSH shell's PATH and port 0.
+#[tokio::test]
+async fn an_older_launcher_never_reinstalls_an_installed_service() {
+    let machine = Arc::new(Machine::new("Linux"));
+    machine.touch("old-launcher");
+    let remote = Arc::new(Remote::default());
+    installed(&remote, "Linux");
+    on(&remote, &machine);
+    on(&remote, &machine);
+    remote.ok(DIAG);
+    let res = prepare_host_with_config(&remote, &request("lidge"), &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed, "{res:?}");
+    assert_eq!(res.stage, SshHostPrepareStage::ServiceStart);
+    assert!(
+        res.error
+            .unwrap()
+            .contains("cannot switch an installed service")
+    );
+    assert_eq!(machine.running().as_deref(), Some("0.4.0"));
+    assert!(!machine.host_calls().contains("service install"));
+
+    let machine = Arc::new(Machine::new("Linux"));
+    machine.touch("old-launcher");
+    machine.touch("not-installed");
+    let remote = Arc::new(Remote::default());
+    installed(&remote, "Linux");
+    on(&remote, &machine);
+    health_polls(&remote, &machine, 1);
+    on(&remote, &machine);
+    remote.ok(DIAG);
+    let res = prepare_host_with_config(&remote, &request("lidge"), &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{:?}", res.error);
+    assert!(machine.host_calls().contains("service install --data-dir"));
 }

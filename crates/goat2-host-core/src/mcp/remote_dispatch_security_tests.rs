@@ -221,6 +221,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
                 PeerRpcBody::FleetUpdateApply {
                     server_ids: vec!["local:server".into()],
                     runtime_ids: vec!["local:codex".into()],
+                    force: false,
                 },
             ),
         ),
@@ -1335,6 +1336,7 @@ impl crate::service::fleet_updater::FleetBackend for RecordingFleet {
             available_version: Some("0.2.0".into()),
             selectable: true,
             reason: None,
+            migrate_from: None,
         }])
     }
     async fn apply_server_update(
@@ -1374,7 +1376,7 @@ impl crate::service::fleet_updater::FleetBackend for RecordingFleet {
     ) -> Result<u32, String> {
         Err("unused".into())
     }
-    async fn start_staged_server_update(&self) -> Result<(), String> {
+    async fn start_staged_server_update(&self, _interrupt_running: bool) -> Result<(), String> {
         self.events.lock().unwrap().push("restart".into());
         Ok(())
     }
@@ -1417,6 +1419,7 @@ async fn fleet_update_apply_updates_only_this_machine_and_only_for_a_full_peer()
             PeerRpcBody::FleetUpdateApply {
                 server_ids: vec!["local:server".into(), "other-box:server".into()],
                 runtime_ids: vec!["local:codex".into(), "other-box:codex".into()],
+                force: false,
             },
         )
     };

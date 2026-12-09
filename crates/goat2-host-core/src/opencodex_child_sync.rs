@@ -178,6 +178,7 @@ impl MemberReader for PeerMemberReader {
         server_ids: Vec<String>,
         runtime_ids: Vec<String>,
         wait: Duration,
+        force: bool,
     ) -> MemberApply {
         let Some(host) = self.host() else {
             return MemberApply::NotRun("this host is shutting down".to_owned());
@@ -193,6 +194,7 @@ impl MemberReader for PeerMemberReader {
             server_ids,
             runtime_ids,
             wait,
+            force,
         )
         .await
     }

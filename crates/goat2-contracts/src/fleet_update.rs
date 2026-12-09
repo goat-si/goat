@@ -138,6 +138,11 @@ pub struct FleetRuntimeUpdateEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reason: Option<String>,
+    /// Set when the update moves this runtime off a renamed npm package (#4751): the package it
+    /// leaves (`@mariozechner/pi-coding-agent`); the dialog offers "Migrate & update".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub migrate_from: Option<String>,
 }
 
 /// Per-host error observed while probing the fleet.
@@ -272,6 +277,33 @@ pub struct FleetApplyItemResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub error: Option<String>,
+    /// Set when the item was not run because threads were working on its machine (or that could not
+    /// be read) and the apply was not forced (#4750): `Force update now` runs it anyway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub waiting: Option<FleetApplyWaiting>,
+}
+
+crate::open_enum! {
+    /// Why an update item waited instead of running (#4750).
+    pub enum FleetApplyWaitReason => FleetApplyWaitReasonKnown {
+        /// Threads are working on that machine.
+        Busy => "busy",
+        /// Whether threads are working there could not be read (no live host status, e.g. an SSH-only
+        /// machine), which counts as busy.
+        ActivityUnknown => "activity_unknown",
+    }
+}
+
+/// An update item that waited for its machine to be idle (#4750).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetApplyWaiting {
+    pub reason: FleetApplyWaitReason,
+    /// Threads working there, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub busy_threads: Option<u32>,
 }
 
 /// Result of `fleet_update_apply`.

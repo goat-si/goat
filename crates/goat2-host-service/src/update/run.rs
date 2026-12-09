@@ -33,9 +33,17 @@ pub fn run(options: &Options) -> Result<String, String> {
     let status = crate::service::status_for_update(&options.data_dir, &options.prefix)
         .map_err(|(_, e)| format!("{installed} Service status failed: {e}"))?;
     if status["installed"] != true {
-        switch()?;
         let server = &status["server"];
-        if options.restart_unmanaged && server["running"] == true && server["owner"] == "service" {
+        let restarts =
+            options.restart_unmanaged && server["running"] == true && server["owner"] == "service";
+        // Before the launchers switch (#4763): a server this updater would start must not die
+        // with it, else nothing is changed.
+        if restarts {
+            crate::service::windows_detached::breakaway_preflight()
+                .map_err(|e| format!("{installed} Not restarting the running server: {e}."))?;
+        }
+        switch()?;
+        if restarts {
             refuse_past_deadline(options.not_after_ms, now_unix_ms())
                 .map_err(|e| format!("{installed} {e}"))?;
             let pid = server["pid"]
@@ -53,13 +61,14 @@ pub fn run(options: &Options) -> Result<String, String> {
                     .map(|record| record.port),
             };
             let previous = std::env::current_exe().ok();
-            restart_unmanaged(
+            restart_unmanaged_with(
                 &live,
                 pid,
                 &exe,
                 previous.as_deref(),
                 &version,
                 UNMANAGED_COME_BACK,
+                options.interrupt_running,
             )
             .map_err(|e| {
                 format!(
@@ -138,20 +147,33 @@ pub fn run(options: &Options) -> Result<String, String> {
             ))
         },
         || {
-            crate::service::update(&options.data_dir, &options.prefix, &exe, &version)
-                .map(|report| {
-                    for warning in report["warnings"].as_array().into_iter().flatten() {
-                        if let Some(text) = warning.as_str() {
-                            warnings.push_str(&format!(" Warning: {text}."));
+            let update = || {
+                crate::service::update(&options.data_dir, &options.prefix, &exe, &version)
+                    .map(|report| {
+                        for warning in report["warnings"].as_array().into_iter().flatten() {
+                            if let Some(text) = warning.as_str() {
+                                warnings.push_str(&format!(" Warning: {text}."));
+                            }
                         }
-                    }
-                })
-                .map_err(|(_, e)| format!("{installed} Service update failed: {e}"))
+                    })
+                    .map_err(|(_, e)| format!("{installed} Service update failed: {e}"))
+            };
+            // The restarted host checks its Pen node at once and points the Pen unit at
+            // ~/.local/bin/goat2-pen only when that link already names this version (#4766):
+            // launchers move first, and back when the service update fails.
+            #[cfg(unix)]
+            return switch_then_update(&bin, switch, update);
+            #[cfg(not(unix))]
+            {
+                let mut update = update;
+                return update();
+            }
         },
     )?;
     if !restarted {
         return Ok(pending);
     }
+    #[cfg(not(unix))]
     switch().map_err(|e| format!("Service restarted on {version}.{warnings} {e}"))?;
     Ok(format!(
         "Installed {version} at {}; service restarted and launchers updated.{warnings}",
@@ -213,6 +235,51 @@ pub(super) fn restart_if_approved(
     }
 }
 
+/// Switches the launchers in `bin`, then runs `update` (the service update and restart); when the
+/// switch (part way) or the update fails the launcher links are put back as they were, so they keep
+/// naming the version the service still runs. A switch that fails stops before the update.
+#[cfg(unix)]
+pub(super) fn switch_then_update(
+    bin: &Path,
+    switch: impl FnOnce() -> Result<(), String>,
+    update: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let before: Vec<(PathBuf, Option<PathBuf>)> = ["goat2-host", "goat2", "goat2-pen"]
+        .iter()
+        .map(|name| {
+            let path = bin.join(name);
+            let target = fs::read_link(&path).ok();
+            (path, target)
+        })
+        .collect();
+    let result = switch().and_then(|()| update());
+    if result.is_err() {
+        for (path, target) in &before {
+            let put_back = match target {
+                Some(target) => {
+                    let staged = bin.join(format!(".goat2-link.{}", uuid::Uuid::new_v4().simple()));
+                    let done = std::os::unix::fs::symlink(target, &staged)
+                        .and_then(|()| fs::rename(&staged, path));
+                    let _ = fs::remove_file(&staged);
+                    done
+                }
+                // A link the switch added: only a link is removed.
+                None if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) => {
+                    fs::remove_file(path)
+                }
+                None => Ok(()),
+            };
+            if let Err(e) = put_back {
+                return result.map_err(|error| {
+                    format!("{error} Launcher {} was not put back: {e}", path.display())
+                });
+            }
+        }
+        return result.map_err(|error| format!("{error} Launchers were put back."));
+    }
+    result
+}
+
 pub(super) fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -257,6 +324,11 @@ pub const UNMANAGED_COME_BACK: std::time::Duration = std::time::Duration::from_s
 
 /// What restarting a service-owned server that no service manager runs needs; tests fake it.
 pub trait UnmanagedHost {
+    /// Whether a server [UnmanagedHost::start] starts outlives this process; checked before
+    /// anything is stopped (#4763). Fakes accept.
+    fn preflight(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// Threads with work on the running server, from its own authenticated lifecycle answer.
     fn busy_threads(&self) -> Result<u64, String>;
     /// Stops the server this data dir records as `pid`, through its authenticated stop path.
@@ -283,6 +355,20 @@ pub fn restart_unmanaged(
     version: &str,
     wait: std::time::Duration,
 ) -> Result<(), String> {
+    restart_unmanaged_with(host, pid, exe, previous, version, wait, false)
+}
+
+/// [restart_unmanaged]; with `interrupt_running` (a person's "Force update now", #4750) the server
+/// is stopped even while threads are working on it.
+pub fn restart_unmanaged_with(
+    host: &dyn UnmanagedHost,
+    pid: u32,
+    exe: &Path,
+    previous: Option<&Path>,
+    version: &str,
+    wait: std::time::Duration,
+    interrupt_running: bool,
+) -> Result<(), String> {
     let on = |host: &dyn UnmanagedHost, version: &str| {
         host.running_version().as_deref().map(str::trim) == Some(version.trim())
     };
@@ -300,7 +386,11 @@ pub fn restart_unmanaged(
             waited += step;
         }
     };
+    // A server started here must outlive this updater; refused before the old one stops (#4763).
+    host.preflight()
+        .map_err(|e| format!("Not restarting the running server: {e}."))?;
     match host.busy_threads() {
+        _ if interrupt_running => {}
         Ok(0) => {}
         Ok(n) => {
             return Err(format!(
@@ -355,6 +445,9 @@ pub(super) struct LiveUnmanaged {
 }
 
 impl UnmanagedHost for LiveUnmanaged {
+    fn preflight(&self) -> Result<(), String> {
+        crate::service::windows_detached::breakaway_preflight()
+    }
     fn busy_threads(&self) -> Result<u64, String> {
         crate::host_process::service_busy_threads(&self.data_dir)
     }
@@ -398,7 +491,7 @@ impl UnmanagedHost for LiveUnmanaged {
         // leaves this updater's Job Object when the job allows it (see
         // crate::service::windows_detached::spawn_with_breakaway_fallback).
         #[cfg(windows)]
-        let spawned = crate::service::windows_detached::spawn_detached(&mut cmd);
+        let spawned = crate::service::windows_detached::spawn_detached_checked(&mut cmd);
         #[cfg(not(windows))]
         let spawned = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
         spawned
@@ -416,5 +509,86 @@ impl UnmanagedHost for LiveUnmanaged {
 
     fn pause(&self, wait: std::time::Duration) {
         std::thread::sleep(wait);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod switch_order_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn links(bin: &Path) -> Vec<(String, Option<PathBuf>)> {
+        ["goat2-host", "goat2", "goat2-pen"]
+            .iter()
+            .map(|n| (n.to_string(), fs::read_link(bin.join(n)).ok()))
+            .collect()
+    }
+
+    /// #4766: launchers move before the service restarts (the new host must see
+    /// ~/.local/bin/goat2-pen on its version), and move back when the service update fails.
+    #[test]
+    fn launchers_switch_before_the_update_and_back_when_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let (v1, v2) = (dir.path().join("v1"), dir.path().join("v2"));
+        symlink(v1.join("goat2-host"), bin.join("goat2-host")).unwrap();
+        symlink(v1.join("goat2-host"), bin.join("goat2")).unwrap();
+        let before = links(&bin);
+        let switch = || {
+            for (name, file) in [
+                ("goat2-host", "goat2-host"),
+                ("goat2", "goat2-host"),
+                ("goat2-pen", "goat2-pen"),
+            ] {
+                let staged = bin.join(".s");
+                symlink(v2.join(file), &staged).map_err(|e| e.to_string())?;
+                fs::rename(&staged, bin.join(name)).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        };
+
+        let seen = std::cell::RefCell::new(None);
+        let ok = switch_then_update(&bin, switch, || {
+            *seen.borrow_mut() = fs::read_link(bin.join("goat2-pen")).ok();
+            Ok(())
+        });
+        assert_eq!(ok, Ok(()));
+        assert_eq!(
+            seen.borrow().as_deref(),
+            Some(v2.join("goat2-pen").as_path())
+        );
+        assert_eq!(
+            fs::read_link(bin.join("goat2")).unwrap(),
+            v2.join("goat2-host")
+        );
+
+        // Back to v1, then a failed update puts every link back (an added one goes).
+        fs::remove_file(bin.join("goat2-pen")).unwrap();
+        symlink(v1.join("goat2-host"), bin.join(".s")).unwrap();
+        fs::rename(bin.join(".s"), bin.join("goat2-host")).unwrap();
+        symlink(v1.join("goat2-host"), bin.join(".s")).unwrap();
+        fs::rename(bin.join(".s"), bin.join("goat2")).unwrap();
+        let failed = switch_then_update(&bin, switch, || Err("Service update failed: x".into()));
+        assert!(failed.unwrap_err().contains("Launchers were put back"));
+        assert_eq!(links(&bin), before);
+
+        // A switch that fails part way never runs the update and puts back what it moved.
+        let ran = std::cell::Cell::new(false);
+        let refused = switch_then_update(
+            &bin,
+            || {
+                symlink(v2.join("goat2-host"), bin.join(".s")).unwrap();
+                fs::rename(bin.join(".s"), bin.join("goat2-host")).unwrap();
+                Err("another launcher".into())
+            },
+            || {
+                ran.set(true);
+                Ok(())
+            },
+        );
+        assert!(refused.unwrap_err().contains("Launchers were put back"));
+        assert!(!ran.get());
+        assert_eq!(links(&bin), before);
     }
 }

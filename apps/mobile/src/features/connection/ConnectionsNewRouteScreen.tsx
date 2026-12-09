@@ -49,7 +49,7 @@ import {
   type PenIdentityState,
 } from "./PairingViewCard";
 import { isPenPairingQrPayload } from "../../connection/penRelays";
-import { resolvePenPairingDeepLink } from "./penPairingLink";
+import { penPairingInviteKey, resolvePenPairingDeepLink } from "./penPairingLink";
 import {
   createMobilePenPairing,
   getMobilePenMachines,
@@ -181,6 +181,10 @@ export function ConnectionsNewRouteScreen({
   const attemptedPenDeepLinkRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const penAttemptRef = useRef(0);
+  // The link of the Pen pairing that is running or has paired. Its invite is used once the computer answers, so
+  // submitting the same link again (Connect, or the return key after a paste) must not dial it: on a relay-less
+  // QR that second dial fails as unreachable and would replace the paired card (#4774).
+  const penHeldLinkRef = useRef<string | null>(null);
   const penMachinesLoadRef = useRef(0);
   const [penPairingView, setPenPairingView] = useState<PairingView | null>(null);
   const [penPairingError, setPenPairingError] = useState<string | null>(null);
@@ -279,6 +283,7 @@ export function ConnectionsNewRouteScreen({
     setPenIdentityState("idle");
     setPenCodeVerificationInput("");
     setPenLinkInput("");
+    penHeldLinkRef.current = null;
     if (routePairingUrl.length === 0) {
       return;
     }
@@ -301,8 +306,14 @@ export function ConnectionsNewRouteScreen({
   const startPenPairing = async (payload: string) => {
     const trimmed = payload.trim();
     if (!trimmed) return;
+    const invite = penPairingInviteKey(trimmed);
+    if (penHeldLinkRef.current === invite) return;
+    penHeldLinkRef.current = invite;
     const attempt = ++penAttemptRef.current;
     const isCurrent = () => mountedRef.current && penAttemptRef.current === attempt;
+    const release = () => {
+      if (penAttemptRef.current === attempt) penHeldLinkRef.current = null;
+    };
 
     clearAttempt();
     setScanComplete(true);
@@ -324,6 +335,7 @@ export function ConnectionsNewRouteScreen({
       if (!isCurrent()) return;
 
       const finalView = await penController.pair(trimmed);
+      if (finalView.tag !== "paired") release();
       if (!isCurrent()) return;
       if (finalView.tag !== "superseded") {
         setPenPairingView(finalView);
@@ -351,6 +363,7 @@ export function ConnectionsNewRouteScreen({
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       }
     } catch (error) {
+      release();
       if (!isCurrent()) return;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       setPenPairingView(null);
@@ -368,6 +381,7 @@ export function ConnectionsNewRouteScreen({
 
   const handlePenScanAgain = () => {
     penAttemptRef.current += 1;
+    penHeldLinkRef.current = null;
     setPenPairingView(null);
     setPenPairingError(null);
     setPenIdentityState("idle");
@@ -680,6 +694,8 @@ export function ConnectionsNewRouteScreen({
           nestedScrollEnabled
           contentInsetAdjustmentBehavior="automatic"
           keyboardShouldPersistTaps="handled"
+          // iOS scrolls the focused Address or Pen link field above the keyboard (#4775); Android has the avoiding view.
+          automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
           showsVerticalScrollIndicator={false}
           className="flex-1"
           contentContainerStyle={{

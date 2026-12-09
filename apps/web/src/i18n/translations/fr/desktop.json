@@ -330,6 +330,7 @@
   "desktop.updateInstallReadOnly": "GOAT ne peut pas se mettre à jour depuis un disque en lecture seule. Déplacez GOAT dans Applications et rouvrez-le. Les serveurs auxquels cette application se connecte, y compris l’environnement SSH de ce Mac, continuent à se mettre à jour indépendamment.",
   "desktop.updateInstallReadOnlyVolume": "GOAT ne peut pas se mettre à jour sur un volume en lecture seule. Déplacez GOAT dans Applications ou vers un autre emplacement accessible en écriture, puis rouvrez-le.",
   "desktop.updateInstallTranslocated": "GOAT ne peut pas se mettre à jour depuis son emplacement de téléchargement. Déplacez GOAT dans Applications et rouvrez-le. Les serveurs auxquels cette application se connecte, y compris l’environnement SSH de ce Mac, continuent à se mettre à jour indépendamment.",
+  "desktop.updateInstallWindowsCustomFolder": "GOAT est installé dans un dossier que vous avez choisi, et ses mises à jour ne peuvent remplacer que son dossier par défaut : il ne peut donc pas se mettre à jour lui-même. Désinstallez-le, puis exécutez le dernier programme d’installation. Les serveurs auxquels cette application se connecte continuent à se mettre à jour indépendamment.",
   "desktop.updateNestedCause": "{error} ; causé par {cause}",
   "desktop.updateNewest": "{name} {version} est actuellement la dernière version disponible.",
   "desktop.updateNoTrustedKeys": "Aucune clé publique de confiance n’est configurée pour vérifier la signature de la mise à jour.",

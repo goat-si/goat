@@ -330,6 +330,7 @@
   "desktop.updateInstallReadOnly": "GOAT가 읽기 전용 디스크에서 자체 업데이트를 할 수 없어요. GOAT를 응용 프로그램으로 옮긴 뒤 다시 열어 주세요. 이 Mac의 SSH 런타임을 포함해 앱이 연결하는 서버는 계속 자체적으로 업데이트돼요.",
   "desktop.updateInstallReadOnlyVolume": "GOAT는 읽기 전용 볼륨에서 업데이트할 수 없어요. GOAT를 응용 프로그램 또는 다른 쓰기 가능한 위치로 옮긴 뒤 다시 열어 주세요.",
   "desktop.updateInstallTranslocated": "GOAT가 다운로드한 위치에서 실행 중이라 자체 업데이트를 할 수 없어요. GOAT를 응용 프로그램으로 옮긴 뒤 다시 열어 주세요. 이 Mac의 SSH 런타임을 포함해 앱이 연결하는 서버는 계속 자체적으로 업데이트돼요.",
+  "desktop.updateInstallWindowsCustomFolder": "GOAT가 직접 고른 폴더에 설치되어 있어요. 업데이트는 기본 폴더만 바꿀 수 있어서 GOAT가 스스로 업데이트할 수 없어요. 제거한 다음 최신 설치 프로그램을 실행해 주세요. 앱이 연결하는 서버는 계속 자체적으로 업데이트돼요.",
   "desktop.updateNestedCause": "{error}; 원인: {cause}",
   "desktop.updateNewest": "{name} {version}이 현재 사용 가능한 최신 버전이에요.",
   "desktop.updateNoTrustedKeys": "업데이트 서명을 검증할 신뢰된 공개 키가 설정되지 않았어요.",
