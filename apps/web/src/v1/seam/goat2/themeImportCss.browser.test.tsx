@@ -14,7 +14,7 @@ import { HostClient } from "../../../host/client.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
-import { setWebLocaleForTest } from "../../../i18n/index.ts";
+import { loadWebLocale, resetWebCatalogsForTest, setWebLocaleForTest } from "../../../i18n/index.ts";
 import { SETTINGS_APPEARANCE_PATH } from "../../../settings/SettingsMode.tsx";
 import { GhosttyTerminalSurface } from "../../terminal/ghostty/surface";
 import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
@@ -102,6 +102,7 @@ function savedThemes(fake: FakeHost): ReadonlyArray<EnvironmentThemeRecord> | un
 
 beforeEach(() => {
   localStorage.clear();
+  resetWebCatalogsForTest();
   setWebLocaleForTest(null);
   document.documentElement.lang = "en";
   __resetThemeStoreForTests();
@@ -150,6 +151,7 @@ describe("Settings › Appearance › theme file CSS", () => {
   });
 
   it("refuses a file whose CSS the strict sanitizer refuses, says why in the window's language and saves nothing", async () => {
+    await loadWebLocale("ko");
     setWebLocaleForTest("ko");
     const target = sidebar();
     const fake = await connected();
