@@ -223,7 +223,13 @@ export const runCommandOutput: CommandRunner = (command, args, options) =>
       } catch {
         // Already gone.
       }
-      finish("");
+      // Wait briefly for the kernel to reap the killed probe so probes.allGone is true before trying a fallback shell.
+      const reapTimer = setTimeout(() => finish(""), 500);
+      reapTimer.unref?.();
+      child.once("exit", () => {
+        clearTimeout(reapTimer);
+        finish("");
+      });
     }, options.timeoutMs);
     child.once("error", () => finish(""));
     child.once("close", (code) => finish(code === 0 ? Buffer.concat(chunks).toString("utf8") : ""));
@@ -318,6 +324,15 @@ export async function installPosixEnvironment(env: Env, options: ShellEnvironmen
   }
   // A fallback shell's PATH is used but is not the person's, so discovery stays unfinished.
   return answeredBy === candidates[0] && Boolean(shellEnvironment.PATH);
+}
+
+/** Drops ephemeral per-shell symlink directories (such as fnm_multishells) that vanish once a login shell exits. */
+function stripEphemeralCachedPathEntries(pathValue: string, platform: NodeJS.Platform): string {
+  const sep = platform === "win32" ? ";" : ":";
+  return pathValue
+    .split(sep)
+    .filter((entry) => entry.length > 0 && !/[\\/]fnm_multishells(?:[\\/]|$)/.test(entry))
+    .join(sep);
 }
 
 /** v1 CACHED_ENV_NAMES: only these survive to the next launch; session values (SSH_AUTH_SOCK, locale,
@@ -431,7 +446,10 @@ export class DesktopShellEnvironment {
       if (typeof value === "string") cached[name] = value;
     }
     const baseline: Env = { ...this.#inherited };
-    if (cached.PATH) cached.PATH = mergePathValues(cached.PATH, getEnv(this.#inherited, "PATH", platform), platform) ?? cached.PATH;
+    if (cached.PATH) {
+      const cleanedCachedPath = stripEphemeralCachedPathEntries(cached.PATH, platform);
+      cached.PATH = mergePathValues(cleanedCachedPath || undefined, getEnv(this.#inherited, "PATH", platform), platform) ?? cleanedCachedPath;
+    }
     for (const [name, value] of Object.entries(cached)) setEnv(baseline, name, value, platform);
     this.#publish(target, baseline);
     this.#hasSnapshot = true;
@@ -497,7 +515,9 @@ export class DesktopShellEnvironment {
       const environment: Record<string, string> = {};
       for (const name of CACHED_ENV_NAMES) {
         const value = getEnv(fresh, name, this.#options.platform);
-        if (value !== undefined) environment[name] = value;
+        if (value !== undefined) {
+          environment[name] = name === "PATH" ? stripEphemeralCachedPathEntries(value, this.#options.platform) : value;
+        }
       }
       try {
         mkdirSync(dirname(this.#options.cacheFile), { recursive: true });

@@ -294,7 +294,8 @@ export function CloudAuthGate({
   // A sign-in that could not start for a reason the account store does not hold (no host to ask).
   const [startError, setStartError] = useState<string | null>(null);
 
-  if (dismissedAfterUnlock || !shouldShowCloudAuthGate(snap, forceVisible)) {
+  // Keep overlay mounted while inviteSuccess is shown so the user sees confirmation and Continue fires onUnlocked.
+  if (dismissedAfterUnlock || (!inviteSuccess && !shouldShowCloudAuthGate(snap, forceVisible))) {
     return null;
   }
 
@@ -790,7 +791,14 @@ export function CloudAuthGate({
                     type="button"
                     className="goat2-onb-btn-quiet"
                     data-auth-gate-signout=""
-                    onClick={() => void signOutCloudAccount()}
+                    disabled={snap.busyAction === "logout"}
+                    onClick={() => {
+                      void signOutCloudAccount().catch((err: unknown) => {
+                        setInviteError(
+                          err instanceof Error ? err.message : tr("settings.account.earlyAccessRedeemErrorFallback"),
+                        );
+                      });
+                    }}
                     style={{ ...QUIET_BTN, fontSize: 12, padding: "4px 8px", minHeight: 32 }}
                   >
                     {tr("settings.account.signOutAction")}
@@ -830,10 +838,11 @@ export function CloudAuthGate({
                     type="text"
                     autoComplete="off"
                     spellCheck={false}
+                    disabled={snap.busyAction === "redeem"}
                     placeholder={tr("settings.account.earlyAccessCodePlaceholder")}
                     value={inviteCode}
                     onChange={(e) => {
-                      setInviteCode(e.target.value.toUpperCase());
+                      setInviteCode(e.target.value.trim().toUpperCase().slice(0, 14));
                       if (inviteError) setInviteError(null);
                     }}
                     style={CODE_INPUT_STYLE}
@@ -847,10 +856,12 @@ export function CloudAuthGate({
                     type="submit"
                     className="goat2-onb-btn-primary"
                     data-auth-gate-redeem=""
-                    disabled={snap.busyAction === "redeem"}
+                    disabled={snap.busyAction === "redeem" || inviteCode.trim().length === 0}
                     style={PRIMARY_BTN}
                   >
-                    {tr("authGate.redeemCta")}
+                    {snap.busyAction === "redeem"
+                      ? tr("settings.account.earlyAccessRedeemingAction")
+                      : tr("authGate.redeemCta")}
                   </button>
                 </form>
               )}

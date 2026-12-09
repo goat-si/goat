@@ -13,10 +13,10 @@ export type DirectModeNote =
   | { readonly kind: "failed"; readonly message: string }
   | { readonly kind: "listening"; readonly address: string };
 
-/** The mode in force: the person's mode, else the v1.12 switch (on is lan); Windows (relayOnly) is off; null undecided. */
+/** The mode in force: the person's mode, else the v1.12 switch (on is lan); Windows (relayOnly) allows tailnet or off, never lan; null undecided. */
 export function directModeOf(lan: LanConnectionsStatus | null): DirectMode | null {
   if (lan === null) return null;
-  if (lan.relayOnly === true) return "off";
+  if (lan.relayOnly === true) return lan.mode === "tailnet" ? "tailnet" : "off";
   if (lan.mode !== undefined) return lan.mode;
   if (lan.setting === undefined) return null;
   return lan.setting ? "lan" : "off";
@@ -35,11 +35,18 @@ export function listenerAddress(direct: string | undefined): string | null {
  * address it listens on (while a mode or a lease has it listening).
  */
 export function directModeNotes(lan: LanConnectionsStatus, current: DirectMode): DirectModeNote[] {
-  if (lan.relayOnly === true) return [{ kind: "relay-only" }];
   const notes: DirectModeNote[] = [];
+  const address = listenerAddress(lan.direct);
+  if (lan.relayOnly === true) {
+    notes.push({ kind: "relay-only" });
+    if (current === "tailnet") {
+      if (lan.direct === "failed") notes.push({ kind: "failed", message: lan.directError ?? "" });
+      else if (address !== null) notes.push({ kind: "listening", address });
+    }
+    return notes;
+  }
   if (current !== "off" && lan.reason === "relayless") notes.push({ kind: "relayless" });
   if (current !== "lan" && lan.leased === true) notes.push({ kind: "leased" });
-  const address = listenerAddress(lan.direct);
   if (lan.direct === "failed") notes.push({ kind: "failed", message: lan.directError ?? "" });
   else if (address !== null && (current !== "off" || lan.leased === true)) notes.push({ kind: "listening", address });
   return notes;

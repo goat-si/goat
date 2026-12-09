@@ -88,5 +88,14 @@ describe("phone refusal copy", () => {
     expect(phoneCommandMessage({ type: "command_result", reqId: "r", ok: true } as unknown as CommandResult, noun)).toBeNull();
     expect(phoneCommandMessage(refused("already_answered"), noun)).toBe("That pairing was already answered.");
     expect(phoneCommandMessage(refused("other", "Nope."), noun)).toBe("Nope.");
+    expect(
+      phoneCommandMessage(
+        refused("not_available", "this machine has no relay a phone may dial and no private or Tailscale address"),
+        noun,
+      ),
+    ).toContain("No relay or direct route is ready yet");
+    expect(
+      phoneCommandMessage(refused("not_available", "Pen is not running on this machine"), noun),
+    ).toContain("still starting");
   });
 });

@@ -37,6 +37,7 @@ export function CodeJoinDock() {
   const requests = useSyncExternalStore(store.subscribe, store.get, store.get);
   // An answered request stays listed until its machine confirms or leaves; its card keeps the answer it got.
   const [answered, setAnswered] = useState<Readonly<Record<string, "allow" | "deny">>>({});
+  const [absentIds, setAbsentIds] = useState<ReadonlySet<string>>(() => new Set());
   const answer = async (id: string, accept: boolean) => {
     if (client === null) return;
     setAnswered((prev) => ({ ...prev, [id]: accept ? "allow" : "deny" }));
@@ -47,9 +48,16 @@ export function CodeJoinDock() {
         delete next[id];
         return next;
       });
+    } else if (result.value.state === "absent") {
+      setAbsentIds((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
     }
   };
-  if (client === null || requests.length === 0) return null;
+  const visibleRequests = requests.filter((request) => !absentIds.has(request.id));
+  if (client === null || visibleRequests.length === 0) return null;
   return (
     <div
       data-code-join-dock=""
@@ -64,7 +72,7 @@ export function CodeJoinDock() {
         maxWidth: 380,
       }}
     >
-      {requests.map((request) => (
+      {visibleRequests.map((request) => (
         <HomeAdmissionCard
           key={request.id}
           request={{ id: request.id, machineName: request.name, platform: "", source: "tailnet", sasCode: request.code }}

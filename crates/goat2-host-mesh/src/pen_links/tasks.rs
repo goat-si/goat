@@ -8,13 +8,17 @@ pub(super) async fn relay_sample_loop(links: Weak<PenLinks>, node: PenNode) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        let report = tokio::time::timeout(
+        let timed = tokio::time::timeout(
             Duration::from_secs(5),
             goat2_mesh::pen::relay_bytes_24h(&node),
         )
-        .await
-        .ok()
-        .and_then(Result::ok);
+        .await;
+        // Retain the last valid 24h usage across a transient 5s timeout instead of wiping the
+        // Relay summary to "not reported" for two minutes; explicit Pen errors still clear it.
+        let Ok(res) = timed else {
+            continue;
+        };
+        let report = res.ok();
         let Some(links) = links.upgrade() else { return };
         if links.stopped.load(Ordering::SeqCst) {
             return;

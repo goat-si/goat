@@ -3,6 +3,7 @@
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import {
   formatRelayBytes,
+  readHostControlPlaneMetadata,
   readHostHomeMetadata,
   readHostRelayMetadata,
   shouldShowRelayCap,
@@ -55,12 +56,26 @@ function healthDotColor(health: "healthy" | "attention" | "reconnecting" | "unkn
   return null;
 }
 
+/** Solo machine with control plane disabled: never synthesize FleetHome or quorum health, just name this machine honestly. */
+function soloLocalMachine(snapshot: FleetSnapshot | null): FleetMachine | null {
+  if (snapshot === null || snapshot.machines.length !== 1) return null;
+  if (readHostHomeMetadata(snapshot) !== null || readHostControlPlaneMetadata(snapshot) !== null) return null;
+  return snapshot.machines[0] ?? null;
+}
+
 export function formatHomeSummaryLine(
   home: HostHomeMetadata | null,
   live: boolean,
   webT: WebTranslate,
+  soloMachine: FleetMachine | null = null,
 ): string {
-  if (home === null) return webT("settings.machines.home.notReportedSummary");
+  if (home === null) {
+    if (soloMachine !== null) {
+      const name = soloMachine.status.machine.name.trim() || webT("settings.machines.thisMac");
+      return `${webT("settings.machines.home.label")} · ${name}`;
+    }
+    return webT("settings.machines.home.notReportedSummary");
+  }
   const healthText = healthLabel(homeHealthState(home, live), webT);
   if (healthText === null) {
     const voters =
@@ -105,8 +120,14 @@ export function FleetTopologySummaryCard({
 }) {
   const webT = useWebT();
   const home = readHostHomeMetadata(snapshot);
+  const soloMachine = soloLocalMachine(snapshot);
   const relay = readHostRelayMetadata(snapshot);
-  const homeDot = home === null ? healthDotColor("unknown") : healthDotColor(homeHealthState(home, live));
+  const homeDot =
+    home === null
+      ? soloMachine !== null
+        ? null
+        : healthDotColor("unknown")
+      : healthDotColor(homeHealthState(home, live));
   const relayCapWarn = shouldShowRelayCap(relay);
   const relayDot = relayCapWarn
     ? NEEDS_YOU
@@ -158,12 +179,12 @@ export function FleetTopologySummaryCard({
         )}
         <span
           style={{
-            ...mText(13, 18, home === null ? MUTED : INK, 500),
+            ...mText(13, 18, home === null && soloMachine === null ? MUTED : INK, 500),
             flex: "1 1 0%",
             fontVariantNumeric: "tabular-nums",
           }}
         >
-          {formatHomeSummaryLine(home, live, webT)}
+          {formatHomeSummaryLine(home, live, webT, soloMachine)}
         </span>
         <ChevronRight />
       </button>
@@ -258,6 +279,7 @@ export function MachinesHomeSubpage({
   const webT = useWebT();
   const machines = snapshot?.machines ?? [];
   const home = readHostHomeMetadata(snapshot);
+  const soloMachine = soloLocalMachine(snapshot);
   const showVoters = home !== null && machines.length >= 2;
 
   const voterRows: ReadonlyArray<{
@@ -330,7 +352,31 @@ export function MachinesHomeSubpage({
         <p style={{ margin: 0, ...mText(13, 18, MUTED) }}>{webT("settings.machines.home.subtitle")}</p>
       </header>
 
-      {home === null ? (
+      {home === null && soloMachine !== null ? (
+        <section
+          data-home-single-device=""
+          style={{
+            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            borderRadius: 12,
+            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+            padding: 16,
+          }}
+        >
+          <div style={mText(12, 16, FAINT, 500)}>{webT("settings.machines.home.label")}</div>
+          <div style={{ alignItems: "center", display: "flex", gap: 10 }}>
+            <Laptop size={18} />
+            <div style={mText(14, 20, INK, 600)}>
+              {soloMachine.status.machine.name.trim() || webT("settings.machines.thisMac")}
+            </div>
+          </div>
+          <p data-home-single-device-note="" style={{ margin: "4px 0 0", ...mText(12, 17, MUTED) }}>
+            {webT("settings.machines.home.singleDeviceNote")}
+          </p>
+        </section>
+      ) : home === null ? (
         <section
           data-home-not-reported=""
           style={{

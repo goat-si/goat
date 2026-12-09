@@ -50,6 +50,14 @@ interface Store {
 }
 
 const stores = new WeakMap<MachineIdentitySource, Store>();
+const activeStores = new Set<Store>();
+
+/** Re-reads machine identity on every live subscriber (e.g., right after sign-in/sign-out/delete). */
+export function refreshActiveMachineIdentity(): void {
+  for (const store of activeStores) {
+    void store.refresh();
+  }
+}
 
 function storeFor(source: MachineIdentitySource): Store {
   const existing = stores.get(source);
@@ -91,6 +99,7 @@ function storeFor(source: MachineIdentitySource): Store {
     retryDelay: RETRY_FIRST_MS,
     subscribe: (listener) => {
       store.listeners.add(listener);
+      activeStores.add(store);
       if (store.stopCapability === null) {
         store.stopCapability = source.watchMachineIdentityCapability((enabled) => {
           if (enabled === true) {
@@ -104,6 +113,9 @@ function storeFor(source: MachineIdentitySource): Store {
       }
       return () => {
         store.listeners.delete(listener);
+        if (store.listeners.size === 0) {
+          activeStores.delete(store);
+        }
         if (store.listeners.size === 0 && store.stopCapability !== null) {
           const stop = store.stopCapability;
           store.stopCapability = null;
