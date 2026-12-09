@@ -786,6 +786,14 @@ describe("notification preferences (P5-N)", () => {
       threadAlerts: "needs_you",
       botAlerts: "needs_you",
       botAlertsOnHost: false,
+      hostNotifications: {
+        turnCompleteMode: "unfocused",
+        phoneOnlyWhenAway: true,
+        awayAfterSecs: 60,
+        heldEscalationSecs: 30,
+        muteExemptNeedsYou: true,
+      },
+      hostNotificationsOnHost: false,
     });
     prefs.setThreadAlerts("needs_you_and_results");
     expect(new NotificationPrefs(storage).threadAlerts()).toBe("needs_you_and_results");

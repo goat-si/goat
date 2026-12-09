@@ -501,6 +501,10 @@ pub struct HostSettings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub pull_request_watch_policy_supported: bool,
+    /// Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing).
+    #[serde(default)]
+    #[ts(as = "Option<crate::HostNotificationSettings>", optional)]
+    pub notifications: crate::HostNotificationSettings,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -644,6 +648,7 @@ impl Default for HostSettings {
             cli_proxy_endpoint: None,
             provider_order: Vec::new(),
             remote_live_access: crate::RemoteLiveAccess::default(),
+            notifications: crate::HostNotificationSettings::default(),
         }
     }
 }
@@ -769,6 +774,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         remote_live_access: crate::RemoteLiveAccess,
         #[serde(default)]
         pull_request_watch_policy: PullRequestWatchPolicy,
+        #[serde(default)]
+        notifications: crate::HostNotificationSettings,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -819,6 +826,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cli_proxy_endpoint: f.cli_proxy_endpoint,
         provider_order: f.provider_order,
         remote_live_access: f.remote_live_access,
+        notifications: f.notifications.normalized(),
     })
 }
 

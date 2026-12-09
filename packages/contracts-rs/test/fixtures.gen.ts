@@ -2988,6 +2988,20 @@ export const client_frame__set_auto_settle = {
   "type": "set_auto_settle"
 } satisfies ClientFrame;
 
+export const client_frame__set_client_presence = {
+  "activeThreadIds": [
+    "thr_00000000000000000000000000000001"
+  ],
+  "bannersDeliverable": true,
+  "deviceKind": "desktop",
+  "focused": true,
+  "mode": "threads",
+  "seq": 1,
+  "type": "set_client_presence",
+  "visible": true,
+  "voiceActive": false
+} satisfies ClientFrame;
+
 export const client_frame__set_machine_enabled = {
   "clientRequestId": "enable-1",
   "enabled": false,
@@ -7852,6 +7866,13 @@ export const host_frame__settings = {
     "memorySemanticEnabled": true,
     "memorySyncEnabled": false,
     "newWorktreesStartFromOrigin": true,
+    "notifications": {
+      "awayAfterSecs": 60,
+      "heldEscalationSecs": 30,
+      "muteExemptNeedsYou": true,
+      "phoneOnlyWhenAway": true,
+      "turnCompleteMode": "unfocused"
+    },
     "providerOrder": [],
     "pullRequestWatchPolicy": {
       "allowedBotLogins": [],
@@ -8521,6 +8542,13 @@ export const host_settings_file__example = {
     "memorySemanticEnabled": true,
     "memorySyncEnabled": false,
     "newWorktreesStartFromOrigin": false,
+    "notifications": {
+      "awayAfterSecs": 60,
+      "heldEscalationSecs": 30,
+      "muteExemptNeedsYou": true,
+      "phoneOnlyWhenAway": true,
+      "turnCompleteMode": "unfocused"
+    },
     "providerOrder": [],
     "pullRequestWatchPolicy": {
       "allowedBotLogins": [],
@@ -8636,6 +8664,13 @@ export const host_settings_file__future_values = {
     "memorySemanticEnabled": true,
     "memorySyncEnabled": false,
     "newWorktreesStartFromOrigin": false,
+    "notifications": {
+      "awayAfterSecs": 60,
+      "heldEscalationSecs": 30,
+      "muteExemptNeedsYou": true,
+      "phoneOnlyWhenAway": true,
+      "turnCompleteMode": "unfocused"
+    },
     "providerOrder": [],
     "pullRequestWatchPolicy": {
       "allowedBotLogins": [],
