@@ -443,6 +443,10 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         | PeerRpcBody::QueueRead { .. }
         | PeerRpcBody::QueueWrite { .. }
         | PeerRpcBody::ProjectRead { .. }
+        // A thread's diff, files, worktree and pull requests, and this machine's schedules: the
+        // handler asks RemoteThreads beyond the caller's own launches (schedules: always).
+        | PeerRpcBody::SurfaceRead { .. }
+        | PeerRpcBody::SurfaceWrite { .. }
         | PeerRpcBody::DecisionList { .. }
         | PeerRpcBody::DecisionRead { .. }
         | PeerRpcBody::DecisionAnswer { .. }
@@ -693,6 +697,23 @@ mod tests {
                 },
                 false,
             ),
+            (
+                PeerRpcBody::SurfaceRead {
+                    caller_thread_id: c(),
+                    path: "thread.diff".into(),
+                    args: json!({"threadId": "t"}),
+                },
+                false,
+            ),
+            (
+                PeerRpcBody::SurfaceWrite {
+                    caller_thread_id: c(),
+                    caller_runtime_mode: RuntimeMode::AutoAcceptEdits,
+                    path: "schedule.delete".into(),
+                    args: json!({"scheduledTaskId": "s"}),
+                },
+                true,
+            ),
         ];
         for (body, write) in bodies {
             assert_eq!(body.is_agent_write(), write, "{body:?}");
@@ -714,5 +735,13 @@ mod tests {
         assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_REMOTE_STOP_ANY));
         assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_REMOTE_QUEUE));
         assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_REMOTE_PROJECTS));
+        for cap in [
+            crate::peer::MESH_CAP_REMOTE_DIFF,
+            crate::peer::MESH_CAP_REMOTE_WORKSPACES,
+            crate::peer::MESH_CAP_REMOTE_PULL_REQUESTS,
+            crate::peer::MESH_CAP_REMOTE_SCHEDULES,
+        ] {
+            assert!(crate::peer::MESH_CAPABILITIES.contains(&cap), "{cap}");
+        }
     }
 }

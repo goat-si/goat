@@ -191,6 +191,9 @@ pub struct ThreadTurnDiffArgs {
     pub to_turn_count: u32,
     #[serde(default)]
     pub ignore_whitespace: Option<bool>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `thread.read`.

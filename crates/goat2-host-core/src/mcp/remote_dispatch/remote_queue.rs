@@ -23,6 +23,63 @@ pub(crate) async fn queue_remote(
     args: Value,
     write: bool,
 ) -> SurfaceResult {
+    let op = CallerOp {
+        capability: MESH_CAP_REMOTE_QUEUE,
+        changes: "another machine's queue",
+        reaches: "its queues",
+        reconcile: "read the queue with queue.list and host",
+        redact: false,
+    };
+    let path = path.to_owned();
+    caller_op_remote(
+        host,
+        caller,
+        peer_host,
+        &op,
+        write,
+        move |caller_thread_id, mode| match mode {
+            Some(caller_runtime_mode) => PeerRpcBody::QueueWrite {
+                caller_thread_id,
+                caller_runtime_mode,
+                path,
+                args,
+            },
+            None => PeerRpcBody::QueueRead {
+                caller_thread_id,
+                path,
+                args,
+            },
+        },
+    )
+    .await
+}
+
+/// How one caller operation sent to another machine names itself in its refusals.
+pub(super) struct CallerOp<'a> {
+    /// The capability the peer must advertise; without it nothing is sent (`remote_outdated`).
+    pub capability: &'a str,
+    /// What a caller in Plan mode may not change (`another machine's queue`).
+    pub changes: &'a str,
+    /// What an older peer cannot serve (`its queues`).
+    pub reaches: &'a str,
+    /// How the caller learns a write's outcome after an unknown one.
+    pub reconcile: &'a str,
+    /// The answer is redacted with this machine's secrets too.
+    pub redact: bool,
+}
+
+/// One caller operation on `peer_host`: a live caller; a write takes the caller's runtime mode,
+/// refuses Plan mode, is checked again after the handshake and carries the brain stamp; `body` gets
+/// the calling thread and that mode. Any failure of a write after it may have left is
+/// `unknown_outcome`, never a plain retry. The answer names the peer in `host`.
+pub(super) async fn caller_op_remote(
+    host: &Host,
+    caller: &Caller,
+    peer_host: &str,
+    op: &CallerOp<'_>,
+    write: bool,
+    body: impl FnOnce(ThreadId, Option<RuntimeMode>) -> PeerRpcBody,
+) -> SurfaceResult {
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
@@ -38,7 +95,7 @@ pub(crate) async fn queue_remote(
         return SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "plan_mode",
-            "Plan mode cannot change another machine's queue; nothing was sent.",
+            format!("Plan mode cannot change {}; nothing was sent.", op.changes),
             false,
         );
     }
@@ -47,14 +104,14 @@ pub(crate) async fn queue_remote(
             Ok(client) => client,
             Err(err) => return err,
         };
-    if !client.supports(MESH_CAP_REMOTE_QUEUE) {
+    if !client.supports(op.capability) {
         // An older peer would refuse the operation as a bad frame; nothing was sent.
         return SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "remote_outdated",
             format!(
-                "Update GOAT 2 on {} to reach its queues from another machine; nothing was sent there",
-                client.peer_name
+                "Update GOAT 2 on {} to reach {} from another machine; nothing was sent there",
+                client.peer_name, op.reaches
             ),
             false,
         );
@@ -73,24 +130,12 @@ pub(crate) async fn queue_remote(
     if let Err(e) = client.stamp(stamp).await {
         return e;
     }
-    let caller_thread_id = caller.thread_id.clone();
-    let path = path.to_owned();
-    let body = match mode {
-        Some(caller_runtime_mode) => PeerRpcBody::QueueWrite {
-            caller_thread_id,
-            caller_runtime_mode,
-            path,
-            args,
-        },
-        None => PeerRpcBody::QueueRead {
-            caller_thread_id,
-            path,
-            args,
-        },
-    };
-    match send_peer_rpc(client, body).await {
+    match send_peer_rpc(client, body(caller.thread_id.clone(), mode)).await {
         Ok((resp, _, peer_name)) if resp.ok => {
             let mut value = resp.value.unwrap_or_else(|| json!({}));
+            if op.redact {
+                crate::control::redact_host_value(host, &mut value);
+            }
             if let Some(obj) = value.as_object_mut() {
                 obj.insert("host".to_owned(), json!(peer_name));
             }
@@ -102,8 +147,8 @@ pub(crate) async fn queue_remote(
             ErrorCode::UnknownOutcome,
             "unknown_outcome",
             format!(
-                "The queue change may have reached {peer_host} ({}); read the queue with queue.list and host before trying again",
-                error.message
+                "The change may have reached {peer_host} ({}); {} before trying again",
+                error.message, op.reconcile
             ),
             false,
         ),
@@ -205,45 +250,27 @@ pub(crate) async fn project_remote(
     path: &str,
     args: Value,
 ) -> SurfaceResult {
-    if let Err(e) = verify_caller_active(host, caller).await {
-        return e;
-    }
-    let mut client =
-        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
-            Ok(client) => client,
-            Err(e) => return e,
-        };
-    if !client.supports(MESH_CAP_REMOTE_PROJECTS) {
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "remote_outdated",
-            format!(
-                "Update GOAT 2 on {} to read its projects from another machine",
-                client.peer_name
-            ),
-            false,
-        );
-    }
-    if let Err(e) = client.stamp(BrainStamp::NotGated).await {
-        return e;
-    }
-    let body = PeerRpcBody::ProjectRead {
-        caller_thread_id: caller.thread_id.clone(),
-        path: path.to_owned(),
-        args,
+    let op = CallerOp {
+        capability: MESH_CAP_REMOTE_PROJECTS,
+        changes: "another machine's projects",
+        reaches: "its projects",
+        reconcile: "read them with project.list and host",
+        redact: true,
     };
-    match send_peer_rpc(client, body).await {
-        Ok((resp, _, peer_name)) if resp.ok => {
-            let mut value = resp.value.unwrap_or_else(|| json!({}));
-            crate::control::redact_host_value(host, &mut value);
-            if let Some(obj) = value.as_object_mut() {
-                obj.insert("host".to_owned(), json!(peer_name));
-            }
-            SurfaceResult::ok(value)
-        }
-        Ok((resp, _, _)) => resp.into_surface(),
-        Err(e) => e,
-    }
+    let path = path.to_owned();
+    caller_op_remote(
+        host,
+        caller,
+        peer_host,
+        &op,
+        false,
+        |caller_thread_id, _| PeerRpcBody::ProjectRead {
+            caller_thread_id,
+            path,
+            args,
+        },
+    )
+    .await
 }
 
 /// Peer side of [project_remote]: full peers only. Projects leave as [remote_project_summary] (no

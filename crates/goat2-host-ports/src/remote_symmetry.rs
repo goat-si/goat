@@ -17,6 +17,27 @@ tokio::task_local! {
     static CALL_CEILING: RuntimeMode;
 }
 
+tokio::task_local! {
+    static SCHEDULE_MACHINE: String;
+}
+
+/// Runs the calling machine's schedule gate for a write that names `machine` (`host`), so a
+/// person asked to approve it sees which machine the scheduled task is on.
+pub async fn with_schedule_machine<F: std::future::Future>(
+    machine: Option<String>,
+    f: F,
+) -> F::Output {
+    match machine {
+        Some(machine) => SCHEDULE_MACHINE.scope(machine, f).await,
+        None => f.await,
+    }
+}
+
+/// The machine the schedule write gated in this task names ([with_schedule_machine]).
+pub fn schedule_machine() -> Option<String> {
+    SCHEDULE_MACHINE.try_with(Clone::clone).ok()
+}
+
 /// Runs `f` as a write of another machine's caller whose runtime mode is `ceiling`: every message
 /// it sends a thread's actor carries the ceiling, and the actor refuses it when the thread's live
 /// runtime mode is above it, in the same step as its effect (a mode change goes through that actor).
@@ -128,6 +149,140 @@ pub fn without_host(mut args: Value) -> Value {
     args
 }
 
+/// `args` of a remote surface path as they leave for the owning machine: without the argument that
+/// named it (`host`, or `machine` on `pull_request.list`).
+pub fn surface_args(path: &str, mut args: Value) -> Value {
+    if let Some(obj) = args.as_object_mut() {
+        obj.remove(goat2_host_peer::remote_surface::machine_arg(path));
+    }
+    args
+}
+
+/// Checks a remote surface call (`PeerRpcBody::SurfaceRead`/`SurfaceWrite`) as the owning machine
+/// gets it, with the path's own argument type, and answers the thread a thread-scoped path names.
+/// Refused: an unknown path, a read sent as a write or the reverse, a machine argument inside (a
+/// peer never forwards to a third machine), a thread-scoped path without `threadId`, `projectId` on
+/// a workspace path (only a thread's workspace is reached from another machine), `schedule.create`
+/// without `projectId`, and `bindToCurrentThread: true` (the caller's thread is not on this machine).
+pub fn decode_surface_call(
+    path: &str,
+    write: bool,
+    args: &Value,
+) -> Result<Option<ThreadId>, String> {
+    use crate::api::{
+        ThreadTurnDiffArgs, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs,
+    };
+    use crate::mcp::extra_dispatch::{
+        PullRequestActivityArgs, PullRequestChecksArgs, PullRequestListArgs, PullRequestReadArgs,
+    };
+    use crate::mcp::part5_ops::{ThreadDiffArgs, WorktreeStatusArgs};
+    use crate::mcp::schedule::{
+        ScheduleCreateArgs, ScheduleDeleteArgs, ScheduleDeliveryListArgs, ScheduleListArgs,
+        ScheduleUpdateArgs, SchedulerStatusArgs,
+    };
+    use goat2_host_peer::remote_surface::{SurfaceScope, surface_path};
+    let Some(entry) = surface_path(path) else {
+        return Err(format!("{path} is not served to another machine"));
+    };
+    if entry.write != write {
+        return Err("a read and a write travel as their own operations".into());
+    }
+    let check = |args: &Value| -> Result<(), String> {
+        match args.get(goat2_host_peer::remote_surface::machine_arg(path)) {
+            Some(_) => Err("a peer's call cannot target another machine".into()),
+            None => Ok(()),
+        }
+    };
+    check(args)?;
+    let a = || args.clone();
+    let (thread, project) = match path {
+        "thread.diff" => (decode::<ThreadDiffArgs>(a())?.thread_id, None),
+        "thread.turn_diff" => (Some(decode::<ThreadTurnDiffArgs>(a())?.thread_id), None),
+        "worktree.status" => (decode::<WorktreeStatusArgs>(a())?.thread_id, None),
+        "workspace.list" => {
+            let d = decode::<WorkspaceListArgs>(a())?;
+            (d.thread_id, d.project_id)
+        }
+        "workspace.read" => {
+            let d = decode::<WorkspaceReadArgs>(a())?;
+            (d.thread_id, d.project_id)
+        }
+        "workspace.search" => {
+            let d = decode::<WorkspaceSearchArgs>(a())?;
+            (d.thread_id, d.project_id)
+        }
+        "pull_request.read" => (decode::<PullRequestReadArgs>(a())?.thread_id, None),
+        "pull_request.checks" => (decode::<PullRequestChecksArgs>(a())?.thread_id, None),
+        "pull_request.activity" => (decode::<PullRequestActivityArgs>(a())?.thread_id, None),
+        "pull_request.list" => {
+            let d = decode::<PullRequestListArgs>(a())?;
+            // A forge search reads everything this machine's forge account sees, not one thread.
+            if d.scope.as_deref() == Some("search") {
+                return Err("scope \"search\" is not available with machine yet: search from this machine, or list one thread's linked pull requests".into());
+            }
+            (d.thread_id, None)
+        }
+        "schedule.list" => decode::<ScheduleListArgs>(a()).map(|_| (None, None))?,
+        "schedule.delivery_list" => {
+            decode::<ScheduleDeliveryListArgs>(a()).map(|_| (None, None))?
+        }
+        "scheduler.status" => decode::<SchedulerStatusArgs>(a()).map(|_| (None, None))?,
+        "schedule.create" => {
+            let d = decode::<ScheduleCreateArgs>(a())?;
+            crate::mcp::schedule::validate_create(&d)?;
+            remote_trigger(Some(&d.schedule), d.fresh_session)?;
+            if d.project_id.as_deref().is_none_or(|p| p.trim().is_empty()) {
+                return Err("projectId is required for a schedule on another machine".into());
+            }
+            if d.bind_to_current_thread == Some(true) {
+                return Err(BIND_REMOTE.into());
+            }
+            (None, None)
+        }
+        "schedule.update" => {
+            let d = decode::<ScheduleUpdateArgs>(a())?;
+            crate::mcp::schedule::validate_update(&d)?;
+            remote_trigger(d.schedule.as_ref(), d.fresh_session)?;
+            if d.bind_to_current_thread == Some(true) {
+                return Err(BIND_REMOTE.into());
+            }
+            (None, None)
+        }
+        "schedule.delete" => decode::<ScheduleDeleteArgs>(a()).map(|_| (None, None))?,
+        other => return Err(format!("{other} is not served to another machine")),
+    };
+    if project.is_some() {
+        return Err("projectId is not supported from another machine; pass threadId".into());
+    }
+    match entry.scope {
+        SurfaceScope::Thread if thread.is_none() => {
+            Err("threadId is required for a thread on another machine".into())
+        }
+        SurfaceScope::Thread => Ok(thread),
+        SurfaceScope::Schedules => Ok(None),
+    }
+}
+
+const BIND_REMOTE: &str =
+    "bindToCurrentThread cannot be true on another machine: the calling thread is not there";
+
+/// A schedule another machine may run: an interval or fixed time, no webhook and no webhook
+/// signature (its secret must never be carried to another machine), no fresh session (not
+/// available anywhere yet). Checked by the caller before anything is sent and by the owner again.
+fn remote_trigger(
+    trigger: Option<&crate::mcp::schedule::ScheduleTriggerInput>,
+    fresh_session: Option<bool>,
+) -> Result<(), String> {
+    use crate::mcp::schedule::ScheduleTriggerKind;
+    if trigger.is_some_and(|t| t.kind == ScheduleTriggerKind::Webhook || t.signature.is_some()) {
+        return Err("webhook schedules are not created or changed from another machine".into());
+    }
+    if fresh_session == Some(true) {
+        return Err("freshSession is not available yet".into());
+    }
+    Ok(())
+}
+
 /// The fields of a project another machine reads (`project.list`/`project.read` with `host`): its
 /// id, title, folder, model label and dates, and how many scripts it has. Script commands and the other
 /// project settings stay on the machine that owns the project: they can hold credentials no secret
@@ -191,6 +346,139 @@ mod tests {
         assert_eq!(
             without_host(json!({"threadId":"t1","host":"m-b"})),
             json!({"threadId":"t1"})
+        );
+    }
+
+    #[test]
+    fn remote_surface_calls_name_their_thread_and_refuse_what_cannot_cross() {
+        let ok = |path: &str, write: bool, args: Value| decode_surface_call(path, write, &args);
+        assert_eq!(
+            ok(
+                "thread.diff",
+                false,
+                json!({"threadId": "t1", "includePatch": false})
+            ),
+            Ok(Some(ThreadId::new("t1".to_owned())))
+        );
+        assert_eq!(
+            ok(
+                "workspace.read",
+                false,
+                json!({"threadId": "t1", "path": "a.txt"})
+            ),
+            Ok(Some(ThreadId::new("t1".to_owned())))
+        );
+        assert_eq!(ok("schedule.list", false, json!({})), Ok(None));
+        assert_eq!(
+            ok(
+                "schedule.create",
+                true,
+                json!({"projectId": "p1", "prompt": "x", "schedule": {"type": "interval", "everyMs": 3600000}})
+            ),
+            Ok(None)
+        );
+        for (path, write, args) in [
+            // A thread-scoped path names its thread; a workspace is reached through it.
+            ("thread.diff", false, json!({})),
+            ("worktree.status", false, json!({})),
+            ("workspace.list", false, json!({"projectId": "p1"})),
+            (
+                "workspace.list",
+                false,
+                json!({"threadId": "t1", "projectId": "p1"}),
+            ),
+            // Never forwarded to a third machine.
+            (
+                "thread.diff",
+                false,
+                json!({"threadId": "t1", "host": "m-c"}),
+            ),
+            (
+                "pull_request.list",
+                false,
+                json!({"threadId": "t1", "machine": "m-c"}),
+            ),
+            // Unknown fields, unknown paths, terminals, and a read sent as a write.
+            (
+                "pull_request.read",
+                false,
+                json!({"threadId": "t1", "extra": 1}),
+            ),
+            (
+                "terminal.write",
+                true,
+                json!({"handle": "h", "data": "ls", "clientRequestId": "k"}),
+            ),
+            ("schedule.run", true, json!({"taskId": "s"})),
+            ("schedule.list", true, json!({})),
+            ("schedule.delete", false, json!({"scheduledTaskId": "s"})),
+            // The calling thread is not on the owning machine.
+            (
+                "schedule.create",
+                true,
+                json!({"prompt": "x", "schedule": {"type": "interval", "everyMs": 3600000}}),
+            ),
+            (
+                "schedule.create",
+                true,
+                json!({"projectId": "p1", "prompt": "x", "bindToCurrentThread": true, "schedule": {"type": "interval", "everyMs": 3600000}}),
+            ),
+            (
+                "schedule.update",
+                true,
+                json!({"scheduledTaskId": "s", "bindToCurrentThread": true}),
+            ),
+            // A webhook (or a signature on any trigger) would carry its secret: refused before sending.
+            (
+                "schedule.create",
+                true,
+                json!({"projectId": "p1", "prompt": "x", "schedule": {"type": "webhook", "signature": {"header": "X-Sig", "secret": "s3cret"}}}),
+            ),
+            (
+                "schedule.create",
+                true,
+                json!({"projectId": "p1", "prompt": "x", "schedule": {"type": "interval", "everyMs": 3600000, "signature": {"header": "X-Sig", "secret": "s3cret"}}}),
+            ),
+            (
+                "schedule.update",
+                true,
+                json!({"scheduledTaskId": "s", "schedule": {"type": "webhook"}}),
+            ),
+            (
+                "schedule.create",
+                true,
+                json!({"projectId": "p1", "prompt": "x", "freshSession": true, "schedule": {"type": "interval", "everyMs": 3600000}}),
+            ),
+        ] {
+            assert!(ok(path, write, args.clone()).is_err(), "{path} {args}");
+        }
+        // pull_request.list names its machine with `machine`; a forge search stays on this machine.
+        assert!(
+            ok(
+                "pull_request.list",
+                false,
+                json!({"threadId": "t1", "states": ["open"]})
+            )
+            .is_ok()
+        );
+        assert!(
+            ok(
+                "pull_request.list",
+                false,
+                json!({"scope": "search", "host": "github.com"})
+            )
+            .is_err()
+        );
+        assert_eq!(
+            surface_args(
+                "pull_request.list",
+                json!({"threadId": "t1", "machine": "m-b", "host": "github.com"})
+            ),
+            json!({"threadId": "t1", "host": "github.com"})
+        );
+        assert_eq!(
+            surface_args("thread.diff", json!({"threadId": "t1", "host": "m-b"})),
+            json!({"threadId": "t1"})
         );
     }
 

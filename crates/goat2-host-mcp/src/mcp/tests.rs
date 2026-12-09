@@ -78,6 +78,18 @@ impl Fake {
 
 #[async_trait]
 impl McpHost for Fake {
+    async fn surface_remote(
+        &self,
+        _: &api::Caller,
+        path: &str,
+        args: &Value,
+    ) -> Option<SurfaceResult> {
+        let named = args.get("host").or_else(|| args.get("machine"));
+        (named.and_then(Value::as_str) == Some("m-remote")).then(|| {
+            self.routes.lock().unwrap().push("surface_remote");
+            SurfaceResult::ok(json!({"routed": path, "host": "m-remote"}))
+        })
+    }
     fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
         struct Busy(Arc<AtomicUsize>);
         impl Drop for Busy {
@@ -1612,6 +1624,35 @@ fn repository_and_forge_lists_and_patches_are_untrusted() {
     }
     assert!(!super::is_untrusted_output_path("thread.status"));
 }
+// Remote host MCP parity Slice 2: a remote surface path whose host names another machine goes to
+// McpHost::surface_remote after decoding and the call's gates, directly or through goat_call, and
+// never reaches the local handler.
+#[tokio::test]
+async fn a_remote_surface_path_with_host_runs_on_that_machine() {
+    let (url, host) = serve().await;
+    let args = json!({"threadId":"child", "fromTurnCount":0, "toTurnCount":1, "host":"m-remote"});
+    let direct = call(&url, "good", "goat_thread_turn_diff", args).await;
+    assert_eq!(direct["value"]["routed"], "thread.turn_diff", "{direct}");
+    let indirect = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path":"workspace.read", "args":{"threadId":"child", "path":"a", "host":"m-remote"}}),
+    )
+    .await;
+    assert_eq!(indirect["value"]["routed"], "workspace.read", "{indirect}");
+    let routes = host.routes.lock().unwrap().clone();
+    assert_eq!(
+        routes.iter().filter(|r| **r == "surface_remote").count(),
+        2,
+        "{routes:?}"
+    );
+    assert!(
+        !routes.contains(&"thread.turn_diff") && !routes.contains(&"workspace.read"),
+        "{routes:?}"
+    );
+}
+
 #[tokio::test]
 async fn thread_turn_diff_direct_and_call_use_driver_budget() {
     let (url, _) = serve().await;
@@ -2740,10 +2781,10 @@ fn registry_schema_fields_match_structs() {
             "worktree.inventory" => fields::<api::WorktreeInventoryArgs>(e),
             "worktree.cleanup" => fields::<api::WorktreeCleanupArgs>(e),
             "worktree.remove" => fields::<api::WorktreeRemoveArgs>(e),
-            "workspace.list" => fields::<api::WorkspaceListArgs>(e),
+            "workspace.list" => fields_host::<api::WorkspaceListArgs>(e),
             "workspace.write" => fields::<api::WorkspaceWriteArgs>(e),
-            "workspace.read" => fields::<api::WorkspaceReadArgs>(e),
-            "workspace.search" => fields::<api::WorkspaceSearchArgs>(e),
+            "workspace.read" => fields_host::<api::WorkspaceReadArgs>(e),
+            "workspace.search" => fields_host::<api::WorkspaceSearchArgs>(e),
             "project.list" => fields_host::<api::ProjectListArgs>(e),
             "provider.list" => fields::<api::ProviderListArgs>(e),
             "provider.diagnose" => fields::<api::ProviderDiagnoseArgs>(e),
@@ -2773,7 +2814,7 @@ fn registry_schema_fields_match_structs() {
                 json!({"threadId": "t", "view": "messages", "tail": 1, "afterPosition": 1,
                     "runLimit": 1, "maxCharsPerItem": 1}),
             ),
-            "thread.turn_diff" => fields::<api::ThreadTurnDiffArgs>(e),
+            "thread.turn_diff" => fields_host::<api::ThreadTurnDiffArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.replies_inbox" => fields::<api::ThreadRepliesInboxArgs>(e),
             "mailbox.register" => fields::<api::MailboxRegisterArgs>(e),
@@ -2909,13 +2950,14 @@ fn registry_schema_fields_match_structs() {
                     "enabled": true,
                     "bindToCurrentThread": true,
                     "freshSession": false,
-                    "clientRequestId": "k1"
+                    "clientRequestId": "k1",
+                    "host": "m-b"
                 });
                 fields::<schedule::ScheduleCreateArgs>(&full);
             }
             "schedule.list" => {
                 let mut full = e.clone();
-                full["examples"][0]["args"] = json!({ "projectId": "p1" });
+                full["examples"][0]["args"] = json!({ "projectId": "p1", "host": "m-b" });
                 fields::<schedule::ScheduleListArgs>(&full);
             }
             "schedule.update" => {
@@ -2929,11 +2971,12 @@ fn registry_schema_fields_match_structs() {
                     "enabled": true,
                     "bindToCurrentThread": true,
                     "freshSession": false,
-                    "clientRequestId": "k1"
+                    "clientRequestId": "k1",
+                    "host": "m-b"
                 });
                 fields::<schedule::ScheduleUpdateArgs>(&full);
             }
-            "schedule.delete" => fields::<schedule::ScheduleDeleteArgs>(e),
+            "schedule.delete" => fields_host::<schedule::ScheduleDeleteArgs>(e),
             "schedule.run" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"] = json!({
@@ -2942,10 +2985,10 @@ fn registry_schema_fields_match_structs() {
                 });
                 fields::<schedule::ScheduleRunArgs>(&full);
             }
-            "schedule.delivery_list" => fields::<schedule::ScheduleDeliveryListArgs>(e),
+            "schedule.delivery_list" => fields_host::<schedule::ScheduleDeliveryListArgs>(e),
             "scheduler.status" => {
                 let mut full = e.clone();
-                full["examples"][0]["args"] = json!({ "local": true });
+                full["examples"][0]["args"] = json!({ "local": true, "host": "m-b" });
                 fields::<schedule::SchedulerStatusArgs>(&full);
             }
             "decision.request" => fields::<api::DecisionRequestArgs>(e),
@@ -2954,10 +2997,15 @@ fn registry_schema_fields_match_structs() {
             "thread.search" => fields::<api::ThreadSearchArgs>(e),
             "thread.unwatch" => fields::<api::ThreadUnwatchArgs>(e),
             "pull_request.link" => fields::<extra_dispatch::PullRequestLinkArgs>(e),
-            "pull_request.list" => fields::<extra_dispatch::PullRequestListArgs>(e),
+            "pull_request.list" => {
+                // The machine is `machine` here: `host` is the forge host of scope search.
+                let mut args = e["examples"][0]["args"].clone();
+                args["machine"] = json!("m-b");
+                fields_of::<extra_dispatch::PullRequestListArgs>(e, args);
+            }
             "pull_request.watch" => fields::<extra_dispatch::PullRequestWatchArgs>(e),
             "pull_request.unwatch" => fields::<extra_dispatch::PullRequestUnwatchArgs>(e),
-            "pull_request.read" => fields::<extra_dispatch::PullRequestReadArgs>(e),
+            "pull_request.read" => fields_host::<extra_dispatch::PullRequestReadArgs>(e),
             // Generated from the contract; every optional field set so none is skipped.
             "pull_request.action" => fields_of::<goat2_contracts::PullRequestActionMcpInput>(
                 e,
@@ -2965,8 +3013,8 @@ fn registry_schema_fields_match_structs() {
                     "headSha":"h","mergeMethod":"squash","body":"b","labels":["l"],
                     "reviewers":[{"id":"i"}],"clientRequestId":"k"}),
             ),
-            "pull_request.checks" => fields::<extra_dispatch::PullRequestChecksArgs>(e),
-            "pull_request.activity" => fields::<extra_dispatch::PullRequestActivityArgs>(e),
+            "pull_request.checks" => fields_host::<extra_dispatch::PullRequestChecksArgs>(e),
+            "pull_request.activity" => fields_host::<extra_dispatch::PullRequestActivityArgs>(e),
             "review_findings.record" => fields::<goat2_contracts::ReviewFindingsRecordMcpInput>(e),
             "review_findings.export" => fields::<extra_dispatch::ReviewFindingsExportArgs>(e),
             "computer_use.request" => fields::<extra_dispatch::ComputerUseRequestArgs>(e),
@@ -3043,12 +3091,12 @@ fn registry_schema_fields_match_structs() {
             "secret.list" => fields::<control_extended::SecretListArgs>(e),
             "channel.list" => fields::<control_extended::ChannelListArgs>(e),
             "channel.status" => fields::<control_extended::ChannelStatusArgs>(e),
-            "worktree.status" => fields::<part5_ops::WorktreeStatusArgs>(e),
+            "worktree.status" => fields_host::<part5_ops::WorktreeStatusArgs>(e),
             "worktree.handoff" => fields::<part5_ops::WorktreeHandoffArgs>(e),
             "worktree.restore" => fields::<part5_ops::WorktreeRestoreArgs>(e),
             "project.clone" => fields::<part5_ops::ProjectCloneArgs>(e),
             "project.delete" => fields::<part5_ops::ProjectDeleteArgs>(e),
-            "thread.diff" => fields::<part5_ops::ThreadDiffArgs>(e),
+            "thread.diff" => fields_host::<part5_ops::ThreadDiffArgs>(e),
             "queue.promote_to_steer" => fields_host::<part5_ops::QueuePromoteToSteerArgs>(e),
             "device.list" => fields::<device_dispatch::DeviceListArgs>(e),
             "device.open" => fields::<device_dispatch::DeviceOpenArgs>(e),
@@ -3897,7 +3945,6 @@ async fn workspace_bad_args_never_reach_host() {
         json!({"path":"../a"}),
         json!({"path":".git/config"}),
         json!({"path":"a", "unknown":true}),
-        json!({"path":"a", "host":"remote"}),
     ] {
         let before = host.routes.lock().unwrap().len();
         let result = call(
@@ -4171,7 +4218,6 @@ async fn workspace_search_bad_args_never_reach_host() {
         json!({"query":"a", "limit":101}),
         json!({"query":"a", "kind":"other"}),
         json!({"query":"a", "unknown":true}),
-        json!({"query":"a", "host":"remote"}),
     ] {
         let before = host.routes.lock().unwrap().len();
         let result = call(
