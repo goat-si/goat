@@ -36,6 +36,7 @@
   "threadPr.state.merged": "Merged",
   "threadPr.state.open": "Open",
   "threadPr.switcherAria": "Linked pull requests",
+  "threadPr.systemBrowserClickHint": "{modifier}+click to open in your browser",
   "threadPr.tab.code": "Code",
   "threadPr.tab.summary": "Summary",
   "threadPr.tab.timeline": "Timeline",

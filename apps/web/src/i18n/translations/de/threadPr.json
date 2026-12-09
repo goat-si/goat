@@ -36,6 +36,7 @@
   "threadPr.state.merged": "Zusammengeführt",
   "threadPr.state.open": "Offen",
   "threadPr.switcherAria": "Verknüpfte Pull Requests",
+  "threadPr.systemBrowserClickHint": "{modifier}+Klick öffnet im Browser",
   "threadPr.tab.code": "Code",
   "threadPr.tab.summary": "Zusammenfassung",
   "threadPr.tab.timeline": "Verlauf",

@@ -30,6 +30,7 @@ import {
   PullRequestReviewDecisionGlyph,
   PullRequestStateGlyph,
 } from "./pullRequestPresentation.tsx";
+import { pullRequestCardClickProps } from "./pullRequestExternalClick.ts";
 
 export interface V1PullRequestsSurfaceProps {
   readonly threadId: string | null;
@@ -78,7 +79,7 @@ function PullRequestRow({
 
       <button
         type="button"
-        onClick={() => onSelect(pr)}
+        {...pullRequestCardClickProps(pr.url, () => onSelect(pr))}
         className="flex min-w-0 flex-1 cursor-pointer flex-col text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
       >
         <span className="flex min-w-0 items-center gap-1.5">

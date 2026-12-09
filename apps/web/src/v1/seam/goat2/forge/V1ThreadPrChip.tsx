@@ -32,6 +32,7 @@ import {
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
 import { V1ThreadPrRows } from "./V1ThreadPrRows.tsx";
+import { pullRequestCardClickProps, systemBrowserClickModifier } from "./pullRequestExternalClick.ts";
 
 const CHECKS_STATE_LABEL_KEYS: Readonly<Partial<Record<PullRequestChecksState, WebTranslationKey>>> = {
   passing: "threadPr.checks.passingLabel",
@@ -497,7 +498,7 @@ export function V1ThreadPrChip({
                             setSelectedKeyEntry({ scope: currentScope, key: itemKey })
                           }
                           onKeyDown={(event) => handleSwitcherKeyDown(event, index)}
-                          onClick={() => openPickedPullRequest(pr)}
+                          {...pullRequestCardClickProps(pr.url, () => openPickedPullRequest(pr))}
                           className={cn(
                             "flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                             isSelected ? "bg-accent/70" : "hover:bg-accent/40",
@@ -652,7 +653,7 @@ export function V1ThreadPrChip({
                 type="button"
                 data-thread-pr-chip-open=""
                 aria-label={openChipAriaLabel}
-                onClick={() => onOpenPullRequest(primaryEffective)}
+                {...pullRequestCardClickProps(primaryEffective.url, () => onOpenPullRequest(primaryEffective))}
                 className="inline-flex h-6 cursor-pointer items-center gap-1.5 px-2 transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               />
             }
@@ -673,16 +674,21 @@ export function V1ThreadPrChip({
             ) : null}
           </TooltipTrigger>
           <TooltipPopup side="bottom">
-            {extraCount > 0
-              ? webT("threadPr.chipTooltipMulti", {
-                  number: primaryEffective.number,
-                  extra: extraCount,
-                  status: worstStatus.label,
-                })
-              : webT("threadPr.chipTooltipSingle", {
-                  number: primaryEffective.number,
-                  title: primaryEffective.title,
-                })}
+            <span className="block">
+              {extraCount > 0
+                ? webT("threadPr.chipTooltipMulti", {
+                    number: primaryEffective.number,
+                    extra: extraCount,
+                    status: worstStatus.label,
+                  })
+                : webT("threadPr.chipTooltipSingle", {
+                    number: primaryEffective.number,
+                    title: primaryEffective.title,
+                  })}
+            </span>
+            <span data-pr-system-browser-hint="" className="block text-muted-foreground">
+              {webT("threadPr.systemBrowserClickHint", { modifier: systemBrowserClickModifier() })}
+            </span>
           </TooltipPopup>
         </Tooltip>
 

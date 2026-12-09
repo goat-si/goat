@@ -36,6 +36,7 @@
   "threadPr.state.merged": "マージ済み",
   "threadPr.state.open": "オープン",
   "threadPr.switcherAria": "連携済みプルリクエスト",
+  "threadPr.systemBrowserClickHint": "{modifier}+クリックでブラウザで開きます",
   "threadPr.tab.code": "コード",
   "threadPr.tab.summary": "概要",
   "threadPr.tab.timeline": "タイムライン",
