@@ -46,6 +46,11 @@ const inFlightMints = new Map<string, Promise<MintedAssetUrl | null>>();
 const cacheListeners = new Set<() => void>();
 let cacheVersion = 0;
 let cacheEpoch = 0;
+// Hooks snapshot the epoch through this call: React Compiler treats a module `let` read in a compiled closure as one
+// value, so `const epoch = cacheEpoch` followed by `epoch !== cacheEpoch` would compile to an always-false check.
+function currentCacheEpoch(): number {
+  return cacheEpoch;
+}
 const noSubscribe = () => () => {};
 
 function emitCacheChange(): void {
@@ -208,14 +213,14 @@ export function useAssetUrlState(
     if (!needsMint || key === null || client === null || resource === null) {
       return;
     }
-    const epoch = cacheEpoch;
+    const epoch = currentCacheEpoch();
     let pending = inFlightMints.get(key);
     if (!pending) {
       pending = mintAssetResourceUrl(client, resource, { threadId, cwd, revision: revision ?? null })
         .catch(() => null)
         .then((minted) => {
           inFlightMints.delete(key);
-          if (epoch !== cacheEpoch) return null;
+          if (epoch !== currentCacheEpoch()) return null;
           if (minted !== null) {
             writeCached(key, minted, epoch);
           } else {
@@ -292,14 +297,14 @@ export function useAssetUrls(
     if (missing.length === 0) return;
 
     let cancelled = false;
-    const epoch = cacheEpoch;
+    const epoch = currentCacheEpoch();
     void Promise.all(
       missing.map(async ({ key, resource }) => {
         const minted = await mintAssetResourceUrl(client, resource, {
           threadId: resolveResourceThreadId(resource, timelineThreadId, environmentId),
           cwd: resolveResourceCwd(resource, null, timelineCwd),
         }).catch(() => null);
-        if (cancelled || epoch !== cacheEpoch) return;
+        if (cancelled || epoch !== currentCacheEpoch()) return;
         if (minted !== null) {
           writeCached(key, minted, epoch);
         } else {
@@ -345,9 +350,9 @@ export function useAssetUrlRefresh(
     const threadId = resolveResourceThreadId(resource, timelineThreadId, environmentId);
     const cwd = resolveResourceCwd(resource, workspaceRootOverride, timelineCwd);
     const key = resourceCacheKey(environmentId, resource, threadId, cwd, revision);
-    const epoch = cacheEpoch;
+    const epoch = currentCacheEpoch();
     const minted = await mintAssetResourceUrl(client, resource, { threadId, cwd, forceRefresh: true, revision: revision ?? null }).catch(() => null);
-    if (epoch !== cacheEpoch || client.getSnapshot().connection !== "open") {
+    if (epoch !== currentCacheEpoch() || client.getSnapshot().connection !== "open") {
       return null;
     }
     if (minted !== null) {
