@@ -419,8 +419,7 @@ func (d *Daemon) dropStaleServe() {
 // GOAT's tailscale serve route on the Tailscale addresses (the frontends); with no Tailscale address the route and
 // listener stay and nothing is advertised. A refused or failed route closes the listener (nothing could reach it) and
 // reports why. Reports whether the frontends or the listener changed. d.direct.op is held.
-func (d *Daemon) reconcileServedLocked(ctx context.Context, port string) bool {
-	want := tailnetBindIPs(d.interfaceAddrs())
+func (d *Daemon) reconcileServedLocked(ctx context.Context, port string, want []netip.Addr) bool {
 	d.direct.mu.Lock()
 	running := len(d.direct.listeners) > 0
 	route := d.direct.serve
@@ -457,6 +456,7 @@ func (d *Daemon) reconcileServedLocked(ctx context.Context, port string) bool {
 	}
 	d.direct.mu.Lock()
 	d.direct.front = want
+	d.direct.tailnet = append([]netip.Addr{}, want...)
 	if len(want) == 0 {
 		d.direct.failLocked(errNoTailnet, DirectErrNoTailnet)
 	} else {
@@ -492,7 +492,8 @@ func (d *Daemon) recheckServeLocked(ctx context.Context) bool {
 	d.direct.serve, d.direct.front = nil, nil
 	d.direct.mu.Unlock()
 	port, _ := d.directPort()
-	d.reconcileServedLocked(ctx, port)
+	// The route changed, not the interfaces: the settled Tailscale set stays (the watcher follows interface changes).
+	d.reconcileServedLocked(ctx, port, d.settledTailnet())
 	return true
 }
 

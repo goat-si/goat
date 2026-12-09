@@ -192,7 +192,7 @@ the same tailnet went through a relay. TS-1 splits the switch into three modes (
   mDNS, so neither `off` nor `tailnet` opens a wildcard socket or UDP 5353. Backend listeners (what the node accepts on)
   and advertised endpoints (what it signs and tells phones) are separate lists: only an address a listener serves is
   advertised. Tailnet mode follows a changed set of Tailscale addresses only after it has stayed unchanged for 15 s, so
-  an interface flap never re-signs the `addrs` record. When the listeners come on from none, the node forgets which members
+  an interface flap never re-signs the `addrs` record; lan mode settles its advertised Tailscale addresses the same way, the record follows only the settled set (never a live read, so a check mid-flap signs nothing), and watcher-applied changes spend a budget of 4 plus one per 2 hours (withdrawing everything when Tailscale disappears is free), so a flap of any period signs at most about 12 records a day (TS-1 hardening). When the listeners come on from none, the node forgets which members
   a relay won its last race to (`pathrace.ForgetNodeRelayWinner`), so its next dials race direct first.
   `GOAT2_PEN_DIRECT=tailnet` starts in tailnet mode. Windows stays relay only (rule 3): tailnet answers `failed` there.
 - Host and contracts: `HostSettings.directMode` (`off | tailnet | lan`, absent on older settings) beside `lanConnections`. The
