@@ -61,6 +61,8 @@ function harness(options?: {
   readonly inject?: <T>(tabId: string, run: () => Promise<T>, opts?: { readonly kind?: string }) => Promise<T>;
   /** Holds a CDP call open until the returned promise settles (the call is already recorded as sent). */
   readonly hold?: (call: Sent) => Promise<void> | undefined;
+  /** A direct guest key path (unfocused webview); its answer decides whether the send falls back to CDP. */
+  readonly direct?: (tabId: string, method: string, params: Record<string, unknown>) => Promise<boolean>;
 }) {
   const states = new Map<string, DesktopPreviewTabState>();
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
@@ -90,6 +92,7 @@ function harness(options?: {
       goForward: async () => undefined,
       observeSources: async () => observeSources(),
       ...(options?.inject ? { withAgentInputInjection: options.inject } : {}),
+      ...(options?.direct ? { dispatchDirectInput: options.direct } : {}),
       cdp: async () => ({
         devtoolsOpen: () => false,
         onEvent: (l: (method: string, params: unknown) => void) => (cdpListeners.add(l), () => cdpListeners.delete(l)),
@@ -106,6 +109,8 @@ function harness(options?: {
   });
   return {
     port: ports.portFor(THREAD),
+    /** Another port on the same thread, as a reconnect makes. */
+    newPort: () => ports.portFor(THREAD),
     sent,
     onSend: (fn: ((call: Sent) => void) | null) => (onSend = fn),
     /** The person takes the tab, as a trusted Escape or click in it does. */
@@ -424,5 +429,60 @@ test("a key press that lands after the next lease stopped waiting is let go only
   await settle();
   const ups = h.sent.filter((c) => isKey("keyUp")(c)).map((c) => c.params["code"]).sort();
   assert.deepEqual(ups, ["KeyA", "ShiftLeft"], "when B ends, its key and the outlived one are let go");
+  h.destroy();
+});
+
+test("a takeover while a key waits on the direct guest path keeps it off the page and off the CDP fallback", async () => {
+  let openProbe: () => void = () => undefined;
+  const h = harness({
+    direct: async (_tabId, method) => {
+      if (method !== "Input.dispatchKeyEvent") return false;
+      // The focus probe is still answering; then the guest is found focused, so the key falls back to CDP.
+      await new Promise<void>((resolve) => (openProbe = resolve));
+      return false;
+    },
+  });
+  const tabRef = await openTab(h);
+  const lease = (await h.port.cdp(tabRef)) as CdpLease;
+  const key = lease.send("Input.dispatchKeyEvent", { type: "keyDown", key: "x", code: "KeyX" }, reqId(60));
+  await settle();
+  h.takeOver();
+  openProbe();
+  const answer = await key;
+  await settle();
+  assert.deepEqual("kind" in answer ? { kind: answer.kind, reason: answer.reason } : answer, { kind: "refused", reason: "user_in_control" });
+  assert.equal(h.sent.filter(isKey("keyDown")).length, 0, "the key never reached the page");
+  h.destroy();
+});
+
+test("a late press of a disconnected port waits for the live lease of the port that replaced it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let landPress: () => void = () => undefined;
+  const pressInFlight = new Promise<void>((resolve) => (landPress = resolve));
+  const h = harness({ hold: (call) => (isMouse("mousePressed")(call) && call.params["x"] === 12 ? pressInFlight : undefined) });
+  const tabRef = await openTab(h);
+  const leaseA = (await h.port.cdp(tabRef)) as CdpLease;
+  const pressA = leaseA.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 12, y: 9, button: "left", clickCount: 1 }, reqId(70));
+  await settle();
+  // The connection drops and comes back: the old port ends its lease, a new port leases the same tab.
+  h.port.dispose();
+  const port2 = h.newPort();
+  let leased = false;
+  const leaseB = port2.cdp(tabRef).then((lease) => ((leased = true), lease));
+  for (let i = 0; i < 5 && !leased; i += 1) {
+    await settle();
+    t.mock.timers.tick(HELD_RELEASE_WAIT_MS);
+    await settle();
+  }
+  const b = (await leaseB) as CdpLease;
+  await b.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 80, y: 70, button: "left", clickCount: 1 }, reqId(71));
+  const pressBAt = h.sent.findIndex((c) => isMouse("mousePressed")(c) && c.params["x"] === 80);
+  landPress();
+  await pressA;
+  await settle();
+  assert.deepEqual(h.sent.slice(pressBAt + 1).filter((c) => c.method === "Input.cancelDragging" || isMouse("mouseReleased")(c)), [], "B's button stays held");
+  b.end();
+  await settle();
+  assert.equal(h.sent.slice(pressBAt + 1).filter((c) => isMouse("mouseReleased")(c)).length, 1, "when B ends, the button is let go once");
   h.destroy();
 });
