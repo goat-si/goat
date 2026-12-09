@@ -123,6 +123,15 @@ goat2-host-terminal`, `-p goat2-host-mesh --lib pen_node`, `-p goat2-host --lib 
 
 ## Open Gaps
 
+- C-gate round 2 (codex xai/grok-4.7 xhigh, task thr_cbe75d27, owner directive 2026-12-09) on `9b882f3a65`: PASS-WITH-FIXES,
+  no P0/P1; the three round-1 fixes confirmed, #4767 not regressed, the Windows-only paths read clean.
+- P2 (fix forward, round 2): `restart_core` restores the replaced `hc` only when a core answers after a failed restart; a
+  failed restart followed by a core that does not answer hello, or a failed fallback start, drops the hard link and the
+  next staging deletes it (`crates/goat2-host-terminal/src/terminal/service.rs` `restart_core`). #4767's reactive restart
+  covers that core.
+- P2 (fix forward, round 2): `Host::shutdown`'s 8 s Pen budget covers the supervisor loop's 5 s grace, but a quit during
+  `catch_up_node` (its node-ready wait is up to 20 s, no shutdown watch) is still aborted at the budget
+  (`crates/goat2-host/src/pen_supervisor.rs` `catch_up_node`).
 - Acceptance is partial; this change does not close #4766 by itself (Refs, not Fixes).
 - NOT RUN: Windows (no Windows target or machine here: `versioned_hc`/`sweep_builds` run on Linux in tests; the PR's
   Windows cross-check compiles them), a real systemd user manager (this VM's user manager is offline; placement is
