@@ -117,6 +117,18 @@ fn main() {
                 }
             }
         }
+        Ok(Command::ServiceActivate { data_dir }) => {
+            match goat2_host::service::activate::run(&data_dir, &goat2_host::server::version()) {
+                Ok(report) => {
+                    println!("{report}");
+                    return;
+                }
+                Err((code, err)) => {
+                    eprintln!("goat2-host service: {err}");
+                    std::process::exit(code);
+                }
+            }
+        }
         Ok(Command::Version) => {
             println!(
                 "{}",

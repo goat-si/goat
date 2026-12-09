@@ -2,9 +2,11 @@
 //!
 //! An upgrade installs the new version's files without touching the service (the installer's
 //! --no-service; on macOS its --no-start registration refuses to change a loaded job), then one
-//! activation step switches the service to the new version: `goat2-host service install` of the new
-//! launcher (launchd swaps its stable copy, systemd points the unit at the new folder, the Windows
-//! task's junction moves). `service restart` would only restart the binary the service already runs.
+//! activation step switches the service to the new version: `goat2-host service activate` of the new
+//! launcher (service/activate.rs: an installed service is updated with its saved PATH and port and
+//! rolled back if the new version does not start; only an unregistered one is installed).
+//! `service restart` would only restart the binary the service already runs. An older launcher
+//! without `activate` may only install where no service is registered.
 //!
 //! Restarting the host also ends the Pen 2 node it supervises, and an SSH session routed through that
 //! node (goat2-pen-<host>) closes before the command can answer. So on POSIX the activation runs
@@ -29,7 +31,18 @@ if [ "$(uname -s)" = Linux ]; then
  case $status in *'"user-manager-unavailable"'*) manager=no;; esac
 fi
 if [ "$manager" = yes ]; then
- "$host" service install --data-dir "$data" || code=$?
+ out=$("$host" service activate --data-dir "$data" 2>&1) || code=$?
+ printf '%s
+' "$out"
+ if [ "$code" -ne 0 ] && printf '%s' "$out" | grep -q 'unknown service command activate'; then
+  code=0
+  status=$("$host" service status --data-dir "$data" 2>/dev/null) || :
+  case $status in
+   *'"installed":false'*) "$host" service install --data-dir "$data" || code=$?;;
+   *) printf 'goat2-host upgrade: this goat2-host version cannot switch an installed service while keeping its PATH and rollback; run goat2-host service install --data-dir %s on this machine to switch it
+' "$data" >&2; code=1;;
+  esac
+ fi
 else
  prefix=$HOME/.local/share/goat2-host
  quoted=$(printf '%s' "$data" | sed "s/'/'\\\\''/g")

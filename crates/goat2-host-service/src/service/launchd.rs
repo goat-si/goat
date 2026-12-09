@@ -280,6 +280,8 @@ mod manager {
         label: String,
         domain: String,
         deadline: Instant,
+        /// The macOS major version, read once (`sw_vers -productVersion`); None when unreadable.
+        macos_major: std::cell::OnceCell<Option<u32>>,
     }
 
     impl Context<'_> {
@@ -402,24 +404,8 @@ mod manager {
                 port,
                 path_env: path.into(),
             };
-            // The previous build's plist (no allocator settings) is still ours; the next install
-            // or update rewrites it as the current render.
-            let mut owned = false;
-            for rendered in [
-                service::render_plist(&spec)?,
-                service::render_plist_previous(&spec)?,
-            ] {
-                let expected_file = self.temp(rendered.as_bytes())?;
-                let expected = self.json_file(&expected_file);
-                std::fs::remove_file(&expected_file).map_err(|e| e.to_string())?;
-                if value == expected? {
-                    owned = true;
-                    break;
-                }
-            }
-            if !owned {
-                return Err("foreign or changed plist; refusing change".into());
-            }
+            service::render_plist(&spec)?;
+            owned_plist(&value, &spec, &self.label)?;
             Ok(Some(Snapshot {
                 file,
                 bytes,
@@ -614,6 +600,43 @@ mod manager {
             }
             Ok(())
         }
+        /// Whether `launchctl bootout --wait` is available: macOS 15 or later (reported in #4765 for
+        /// 13 and 14; an unreadable version takes the portable path).
+        fn bootout_waits(&self) -> bool {
+            let major = self.macos_major.get_or_init(|| {
+                let raw = self.run("sw_vers", &["-productVersion"]).ok()?;
+                raw.trim().split('.').next()?.parse().ok()
+            });
+            major.is_some_and(|major| *major >= 15)
+        }
+        /// Unload the job and wait until it is gone, within the 120 s a graceful exit may take
+        /// (ExitTimeOut 90). Without `--wait` the job must be reported absent by `launchctl print`
+        /// (any other answer is not absence) and the old pid must have exited.
+        fn bootout(&self, pid: Option<u32>) -> Result<(), String> {
+            let target = self.target();
+            let limit = Duration::from_secs(120);
+            if self.bootout_waits() {
+                self.run_with_timeout("launchctl", &["bootout", "--wait", &target], limit)?;
+                return Ok(());
+            }
+            let until = Instant::now() + self.remaining()?.min(limit);
+            self.run_with_timeout("launchctl", &["bootout", &target], limit)?;
+            while self.job()?.is_some() {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(format!(
+                        "launchd job {target} is still loaded after bootout; stop remains uncertain"
+                    ));
+                }
+                self.runner
+                    .wait_for_stop_poll(left.min(Duration::from_millis(200)));
+            }
+            if let Some(pid) = pid {
+                let left = until.saturating_duration_since(Instant::now());
+                self.runner.wait_for_exit(pid, left)?;
+            }
+            Ok(())
+        }
         fn mutate(&self, verb: &str) -> Result<(), String> {
             self.safe_host_record()?;
             let (snap, job) = self.checked_job()?;
@@ -625,16 +648,88 @@ mod manager {
             } else if verb == "restart" {
                 self.run("launchctl", &["kickstart", "-k", &self.target()])?;
             } else if verb == "bootout" {
-                self.run_with_timeout(
-                    "launchctl",
-                    &[verb, "--wait", &self.target()],
-                    Duration::from_secs(120),
-                )?;
+                self.bootout(job.as_ref().and_then(|job| job.pid))?;
             } else {
                 return Err("unsupported launchd mutation".into());
             }
             Ok(())
         }
+    }
+    /// Whether a plist's JSON (from plutil) is a service definition this host wrote, in any shipped
+    /// generation: the exact key sets and fixed values of the render, the argv and markers of
+    /// `spec`, any PATH, the allocator settings all or none, and a working directory that is the
+    /// account home (compared canonically, so a differently spelled HOME is the same folder).
+    fn owned_plist(value: &Value, spec: &Spec, label: &str) -> Result<(), String> {
+        const KEYS: [&str; 11] = [
+            "Label",
+            "ProgramArguments",
+            "EnvironmentVariables",
+            "WorkingDirectory",
+            "ProcessType",
+            "RunAtLoad",
+            "KeepAlive",
+            "ThrottleInterval",
+            "ExitTimeOut",
+            "StandardOutPath",
+            "StandardErrorPath",
+        ];
+        let foreign = || "foreign or changed plist; refusing change".to_owned();
+        let plist = value.as_object().ok_or_else(foreign)?;
+        if plist.len() != KEYS.len() || KEYS.iter().any(|key| !plist.contains_key(*key)) {
+            return Err(foreign());
+        }
+        let mut argv = vec![spec.exe.to_str().ok_or_else(foreign)?.to_owned()];
+        argv.extend(service::args(spec));
+        let log = spec.data_dir.join("service.log");
+        let log = log.to_str().ok_or_else(foreign)?;
+        let fixed = [
+            ("Label", json!(label)),
+            ("ProgramArguments", json!(argv)),
+            ("ProcessType", json!("Interactive")),
+            ("RunAtLoad", json!(true)),
+            ("KeepAlive", json!(true)),
+            ("ThrottleInterval", json!(5)),
+            ("ExitTimeOut", json!(90)),
+            ("StandardOutPath", json!(log)),
+            ("StandardErrorPath", json!(log)),
+        ];
+        if fixed.iter().any(|(key, expected)| plist[*key] != *expected) {
+            return Err(foreign());
+        }
+        let env = plist["EnvironmentVariables"]
+            .as_object()
+            .ok_or_else(foreign)?;
+        let malloc: Vec<&str> = service::env::HOST_MALLOC_ENV
+            .iter()
+            .map(|(key, _)| *key)
+            .collect();
+        let with_malloc = env.contains_key(service::env::HOST_MALLOC_MARKER);
+        let mut expected = serde_json::Map::new();
+        expected.insert("PATH".into(), json!(spec.path_env));
+        expected.insert("GOAT2_HOST_OWNER".into(), json!("service"));
+        expected.insert("GOAT2_SERVICE_UNIT".into(), json!(format!("{label}.plist")));
+        if with_malloc {
+            for (key, value) in service::env::HOST_MALLOC_ENV {
+                expected.insert((*key).into(), json!(value));
+            }
+            expected.insert(
+                service::env::HOST_MALLOC_MARKER.into(),
+                json!(malloc.join(",")),
+            );
+        }
+        if *env != expected {
+            return Err(foreign());
+        }
+        let working = plist["WorkingDirectory"].as_str().ok_or_else(foreign)?;
+        let home = service::home().ok_or("no HOME for launchd working directory")?;
+        let same_home = Path::new(working) == home
+            || std::fs::canonicalize(working)
+                .ok()
+                .is_some_and(|w| std::fs::canonicalize(&home).is_ok_and(|h| h == w));
+        if !Path::new(working).is_absolute() || !same_home {
+            return Err(foreign());
+        }
+        Ok(())
     }
     fn rename(from: &Path, to: &Path, flags: u32) -> Result<(), String> {
         let from =
@@ -749,6 +844,7 @@ mod manager {
             label,
             domain: format!("gui/{uid}"),
             deadline: Instant::now() + Duration::from_secs(180),
+            macos_major: std::cell::OnceCell::new(),
         };
         let _lock = service::lock_unit(
             &agent_dir.join(format!(".{}.goat2.lock", ctx.label)),
@@ -845,11 +941,7 @@ mod manager {
         let mut stop_failed = false;
         let update_result = (|| {
             if job.is_some()
-                && let Err(error) = ctx.run_with_timeout(
-                    "launchctl",
-                    &["bootout", "--wait", &ctx.target()],
-                    Duration::from_secs(120),
-                )
+                && let Err(error) = ctx.bootout(pid)
             {
                 stop_failed = true;
                 return Err(error);
@@ -1000,7 +1092,7 @@ mod manager {
                 let recovery_instructions = match backup {
                     Ok(backup) => {
                         let restore = format!(
-                            "launchctl bootout --wait {target}; cp {} {plist}",
+                            "launchctl bootout {target}; cp {} {plist}",
                             shell_quote(&backup.to_string_lossy())
                         );
                         let start = if pid.is_some() {
@@ -1126,6 +1218,7 @@ mod manager {
             label,
             domain: format!("gui/{uid}"),
             deadline: Instant::now() + Duration::from_secs(180),
+            macos_major: std::cell::OnceCell::new(),
         };
         std::fs::create_dir_all(agent_dir).map_err(|e| e.to_string())?;
         let _lock = service::lock_unit(
@@ -1162,29 +1255,29 @@ mod manager {
                     }
                     None => (exe.to_path_buf(), None),
                 };
-                let spec = Spec {
+                let mut spec = Spec {
                     exe: registered,
                     data_dir: dir.into(),
                     port: 0,
                     path_env: path.into(),
                 };
-                let body = service::render_plist(&spec)?;
-                // The previous build's render differs only in allocator settings: rewriting it
-                // leaves the loaded job running as it is and applies at its next load.
-                let previous = service::render_plist_previous(&spec)?;
                 let old = ctx.snapshot()?;
                 let job = ctx.loaded(old.as_ref())?;
-                if no_start
-                    && job.is_some()
-                    && (staged.is_some()
-                        || old.as_ref().is_some_and(|s| {
-                            s.bytes != body.as_bytes() && s.bytes != previous.as_bytes()
-                        }))
-                {
-                    return Err(
-                        "loaded service would change; refusing --no-start replacement".into(),
-                    );
+                if no_start && job.is_some() {
+                    // The loaded job keeps running as it is: never swap its executable under it,
+                    // and keep its saved PATH and port, so only the plist's schema converges
+                    // (applied at its next load). The caller's shell PATH is not the service's.
+                    if staged.is_some() || old.as_ref().is_some_and(|s| s.spec.exe != spec.exe) {
+                        return Err(
+                            "loaded service would change; refusing --no-start replacement".into(),
+                        );
+                    }
+                    if let Some(old) = &old {
+                        spec.path_env.clone_from(&old.spec.path_env);
+                        spec.port = old.spec.port;
+                    }
                 }
+                let body = service::render_plist(&spec)?;
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                 if !no_start && job.is_some() {
                     ctx.mutate("bootout")?;
@@ -1245,6 +1338,12 @@ mod manager {
             bootstrap_host: Option<Value>,
             bootout_delay: Duration,
             contest: bool,
+            /// What `sw_vers -productVersion` prints.
+            macos: RefCell<&'static str>,
+            /// `launchctl print` calls that still find the job after a plain bootout.
+            lingers: RefCell<u32>,
+            /// `launchctl print` fails with this (not absence) after a plain bootout.
+            print_error: RefCell<Option<&'static str>>,
         }
         impl ManagerRunner for Fake {
             fn run(
@@ -1259,7 +1358,27 @@ mod manager {
                 self.calls
                     .borrow_mut()
                     .push(format!("{program} {}", args.join(" ")));
+                if program == "sw_vers" {
+                    return Ok(Output {
+                        stdout: format!(
+                            "{}
+",
+                            self.macos.borrow()
+                        ),
+                    });
+                }
                 match args.first().copied() {
+                    Some("print")
+                        if self.job.borrow().is_none() && self.print_error.borrow().is_some() =>
+                    {
+                        Err(RunError::Failed(self.print_error.borrow().unwrap().into()))
+                    }
+                    Some("print") if *self.lingers.borrow() > 0 => {
+                        *self.lingers.borrow_mut() -= 1;
+                        Ok(Output {
+                            stdout: self.bootstrap_job.clone(),
+                        })
+                    }
                     Some("print") => self
                         .job
                         .borrow()
@@ -1318,7 +1437,14 @@ mod manager {
                 }
             }
         }
-        impl LaunchdRunner for Fake {}
+        impl LaunchdRunner for Fake {
+            fn wait_for_exit(&self, _: u32, _: Duration) -> Result<(), String> {
+                if self.job.borrow().is_some() {
+                    return Err("old service pid has not exited".into());
+                }
+                Ok(())
+            }
+        }
         fn setup() -> (tempfile::TempDir, PathBuf, PathBuf, Spec) {
             let temp = tempfile::tempdir().unwrap();
             let dir = temp.path().join("data");
@@ -1351,6 +1477,9 @@ mod manager {
                 bootstrap_host: None,
                 bootout_delay: Duration::ZERO,
                 contest: false,
+                macos: RefCell::new("15.0"),
+                lingers: RefCell::new(0),
+                print_error: RefCell::new(None),
             }
         }
         fn plist(agents: &Path, spec: &Spec) -> PathBuf {
@@ -2256,6 +2385,163 @@ mod manager {
                     .unwrap()
                     .any(|e| std::fs::read(e.unwrap().path()).is_ok_and(|b| b == b"foreign edit"))
             );
+        }
+
+        /// #4765: macOS 13 and 14 have no `bootout --wait`: a plain bootout is followed by a poll
+        /// until launchctl reports the job absent; macOS 15 and later keep --wait.
+        #[test]
+        fn issue4765_bootout_without_wait_before_macos_15() {
+            for (macos, waits) in [
+                ("13.6.1", false),
+                ("14.7", false),
+                ("15.1", true),
+                ("27.0", true),
+            ] {
+                let (_tmp, dir, agents, prefix, new, _spec, runner) = stopped_update_fixture();
+                // Running: the update must stop the loaded job.
+
+                *runner.macos.borrow_mut() = macos;
+                *runner.lingers.borrow_mut() = 2;
+                let old_job = fake(&_spec)
+                    .bootstrap_job
+                    .replace("\tpid = 42", "\tpid = 41");
+                *runner.job.borrow_mut() = Some(old_job);
+                *runner.host.borrow_mut() = json!({"running":true,"owner":"service","pid":41,"dataDir":dir,"version":"old"});
+                update_with(&runner, &dir, &agents, &prefix, &new, "new", 501)
+                    .unwrap_or_else(|e| panic!("{macos}: {e}"));
+                let calls = runner.calls.borrow();
+                let bootouts: Vec<_> = calls
+                    .iter()
+                    .filter(|c| c.starts_with("launchctl bootout "))
+                    .collect();
+                assert_eq!(bootouts.len(), 1, "{macos}: {bootouts:?}");
+                assert_eq!(bootouts[0].contains("--wait"), waits, "{macos}");
+                if !waits {
+                    let after = calls
+                        .iter()
+                        .position(|c| c.starts_with("launchctl bootout "))
+                        .unwrap();
+                    assert!(
+                        calls[after + 1..]
+                            .iter()
+                            .take(3)
+                            .all(|c| c.starts_with("launchctl print ")),
+                        "{macos}: {calls:?}"
+                    );
+                }
+                assert_eq!(calls.iter().filter(|c| c.starts_with("sw_vers")).count(), 1);
+            }
+        }
+
+        /// #4765: after a plain bootout only launchctl's own "not found" answer is absence.
+        #[test]
+        fn issue4765_bootout_poll_refuses_an_unclear_answer() {
+            let (_tmp, dir, agents, spec) = setup();
+            owned(&agents, &spec);
+            let runner = fake(&spec);
+            *runner.macos.borrow_mut() = "14.7";
+            *runner.print_error.borrow_mut() = Some("Bad request: operation not permitted");
+            let error =
+                execute_for(&runner, ServiceCommand::Uninstall, &dir, &agents, &spec).unwrap_err();
+            assert!(error.contains("cannot inspect launchd job"), "{error}");
+            assert!(plist(&agents, &spec).exists());
+        }
+
+        /// #4765: every shipped plist generation and a differently spelled home are ours; anything
+        /// beyond the render's keys and values is refused.
+        #[test]
+        fn issue4765_plist_ownership_is_structural() {
+            let (tmp, dir, agents, spec) = setup();
+            let home = service::home().unwrap();
+            let alias = tmp.path().join("home-alias");
+            std::os::unix::fs::symlink(&home, &alias).unwrap();
+            let current = service::render_plist(&spec).unwrap();
+            let home_xml = format!("<string>{}</string>", home.display());
+            assert!(current.contains(&home_xml));
+            let aliased =
+                current.replace(&home_xml, &format!("<string>{}</string>", alias.display()));
+            for (name, body) in [
+                ("current", current.clone()),
+                ("previous", service::render_plist_previous(&spec).unwrap()),
+                ("aliased home", aliased),
+            ] {
+                std::fs::write(plist(&agents, &spec), &body).unwrap();
+                let runner = fake(&spec);
+                let status = execute_for(&runner, ServiceCommand::Status, &dir, &agents, &spec)
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(status["installed"], true, "{name}");
+            }
+            let env_key = "\t\t<key>GOAT2_HOST_OWNER</key>";
+            for (name, body) in [
+                ("dyld", current.replace(env_key, &format!("\t\t<key>DYLD_INSERT_LIBRARIES</key>\n\t\t<string>/tmp/x.dylib</string>\n{env_key}"))),
+                ("watch paths", current.replace("\t<key>RunAtLoad</key>", "\t<key>WatchPaths</key>\n\t<array/>\n\t<key>RunAtLoad</key>")),
+                ("program", current.replace("\t<key>RunAtLoad</key>", "\t<key>Program</key>\n\t<string>/bin/sh</string>\n\t<key>RunAtLoad</key>")),
+                ("no keepalive", current.replace("\t<key>KeepAlive</key>\n\t<true/>\n", "")),
+                ("exit timeout", current.replace("<integer>90</integer>", "<integer>5</integer>")),
+                ("half allocator", current.replace("\t\t<key>MallocNanoZone</key>\n\t\t<string>0</string>\n", "")),
+                ("foreign home", current.replace(&home_xml, "<string>/private/tmp</string>")),
+                ("log", current.replace("service.log", "other.log")),
+            ] {
+                assert_ne!(body, current, "{name}: fixture did not change");
+                std::fs::write(plist(&agents, &spec), &body).unwrap();
+                let runner = fake(&spec);
+                let error = execute_for(&runner, ServiceCommand::Status, &dir, &agents, &spec).unwrap_err();
+                assert!(error.contains("foreign"), "{name}: {error}");
+            }
+        }
+
+        /// #4765: a --no-start reinstall of the same executable from a shell with another PATH keeps
+        /// the loaded job and its saved PATH; the plist only converges to the current schema.
+        #[test]
+        fn issue4765_no_start_reinstall_keeps_the_saved_path() {
+            let (_tmp, dir, agents, spec) = setup();
+            let mut saved = spec.clone();
+            saved.path_env = "/opt/homebrew/bin:/usr/bin:/bin".into();
+            std::fs::write(
+                plist(&agents, &saved),
+                service::render_plist_previous(&saved).unwrap(),
+            )
+            .unwrap();
+            let runner = fake(&spec);
+            let install = ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            };
+            execute(
+                &runner,
+                install,
+                &dir,
+                &agents,
+                &spec.exe,
+                "/usr/bin:/bin",
+                501,
+            )
+            .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(plist(&agents, &spec)).unwrap(),
+                service::render_plist(&saved).unwrap()
+            );
+            assert!(
+                !runner
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|c| c.contains("bootout") || c.contains("bootstrap"))
+            );
+            // A different executable under the loaded job is still refused.
+            let mut other = spec.clone();
+            other.exe = "/opt/other/goat2-host".into();
+            let error = execute(
+                &runner,
+                install,
+                &dir,
+                &agents,
+                &other.exe,
+                "/usr/bin:/bin",
+                501,
+            )
+            .unwrap_err();
+            assert!(error.contains("refusing --no-start replacement"), "{error}");
         }
     }
 }
