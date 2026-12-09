@@ -68,6 +68,20 @@ describe("DesktopApplicationMenu Cmd/Ctrl+W hygiene", () => {
     }
   });
 
+  it("leaves Cmd/Ctrl+F to the renderer's thread and bot find bar (no menu accelerator claims it)", () => {
+    const { buildApplicationMenuTemplate } = loadDesktopApplicationMenu();
+    for (const platform of ["darwin", "linux", "win32"] as const) {
+      const accelerators = collectAccelerators(
+        buildApplicationMenuTemplate({ displayName: "GOAT 2", platform, startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {} }),
+      );
+      assert.equal(
+        accelerators.some((acc) => /(?:^|\+)F$/i.test(acc)),
+        false,
+        `platform=${platform} must not register a global F menu accelerator, found: ${accelerators.join(", ")}`,
+      );
+    }
+  });
+
   it("closes DevTools on Cmd/Ctrl+W only when DevTools itself receives before-input-event", () => {
     const { attachDevToolsCloseShortcut } = loadDesktopApplicationMenu();
     const handlers: {
