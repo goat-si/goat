@@ -114,7 +114,8 @@ function argsTarget(argsSummary: string | undefined): string | undefined {
     if (number) return `#${number[1]}`;
     const field = /"(query|q|title|name|branch|path|threadId|taskId|id)":"((?:[^"\\]|\\.)+)"/u.exec(text);
     if (!field) return undefined;
-    const value = field[2]!.trim();
+    const value = (field[2] ?? "").trim();
+    if (value.length === 0) return undefined;
     return field[1] === "query" || field[1] === "q" ? `\u201c${value}\u201d` : shortenIds(value);
   }
   const url = stringField(args, URL_KEYS);
