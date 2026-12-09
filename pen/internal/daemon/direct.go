@@ -122,12 +122,14 @@ const (
 	defaultDirectSettle = 15 * time.Second
 )
 
-// The advertisement storm guard: each lasting change that follows the previous one within directQuiet doubles the
-// settle time, up to maxDirectSettle, so a flapping interface cannot fill this node's lineage share with addrs records
-// (they would push its name and host-key records out). A change after a quiet spell settles in the base time again.
+// The advertisement storm guard (tailnetWatch): every applied change doubles the settle time the next one needs, up to
+// maxDirectSettle, and only a calm spell (the interfaces matched the applied set for directQuiet and at least the hold)
+// starts it afresh. A lineage keeps 144 ordinary records (ADR-0026 shares, kept by hash, not by age), so a flapping
+// interface must not sign without bound: once the hold outgrows the flap period nothing settles any more, and a flap
+// never leaves a calm spell as long as the hold. A change that lasts is still signed within maxDirectSettle.
 const (
 	directQuiet     = 10 * time.Minute
-	maxDirectSettle = 5 * time.Minute
+	maxDirectSettle = 24 * time.Hour
 )
 
 // relayOnly reports an address this node must not listen on: on Windows every address beyond loopback, so Windows
@@ -303,7 +305,7 @@ func (d *Daemon) startDirect(ctx context.Context) {
 	}
 	if d.opt.DirectMode == DirectModeTailnet {
 		d.setMode(DirectModeTailnet)
-		d.reconcileTailnetLocked(ctx)
+		d.reconcileTailnetLocked(ctx, tailnetBindIPs(d.interfaceAddrs()))
 		d.startTailnetWatchLocked(ctx)
 		return
 	}
@@ -449,10 +451,11 @@ func (d *Daemon) directPort() (string, bool) {
 	return port, err == nil && port != ""
 }
 
-// reconcileTailnetLocked makes the tailnet listeners match this machine's Tailscale addresses now: it closes the
-// listeners on addresses that are gone and opens one per new address, each admitting private peers only, and reports
-// whether the set changed. d.direct.op is held.
-func (d *Daemon) reconcileTailnetLocked(ctx context.Context) bool {
+// reconcileTailnetLocked makes the tailnet listeners match want (this machine's Tailscale addresses as the caller read
+// them: now for a mode change, the settled set for the watcher): it closes the listeners on addresses that are gone
+// and opens one per new address, each admitting private peers only, and reports whether the set changed. d.direct.op
+// is held.
+func (d *Daemon) reconcileTailnetLocked(ctx context.Context, want []netip.Addr) bool {
 	port, ok := d.directPort()
 	if !ok {
 		d.direct.mu.Lock()
@@ -461,9 +464,8 @@ func (d *Daemon) reconcileTailnetLocked(ctx context.Context) bool {
 		return false
 	}
 	if servedBackend() {
-		return d.reconcileServedLocked(ctx, port)
+		return d.reconcileServedLocked(ctx, port, want)
 	}
-	want := tailnetBindIPs(d.interfaceAddrs())
 	d.settleTailnet(want)
 	changed := false
 	d.direct.mu.Lock()
@@ -519,33 +521,45 @@ func (d *Daemon) tailnetBound() []netip.Addr {
 }
 
 // tailnetWatch is the tailnet watcher's debounce: a set of Tailscale addresses that differs from the applied one and
-// since when it has stayed unchanged, and the storm guard: when the last change was applied and the settle time the
-// next one needs (hold, 0 for the base time).
+// since when it has stayed unchanged, and the storm guard: the settle time the next change needs (hold, 0 for the base
+// time) and since when the interfaces have matched the applied set (calmSince, zero while they differ).
 type tailnetWatch struct {
-	pending []netip.Addr
-	since   time.Time
-	armed   bool
-	last    time.Time
-	hold    time.Duration
+	pending   []netip.Addr
+	since     time.Time
+	armed     bool
+	hold      time.Duration
+	calmSince time.Time
 }
 
 // disarm forgets the pending set and keeps the storm guard.
 func (w *tailnetWatch) disarm() { w.pending, w.since, w.armed = nil, time.Time{}, false }
 
-// settle is the time the pending set must stay unchanged: the storm guard's hold when it appeared within directQuiet
-// of the last applied change, else the base time.
-func (w *tailnetWatch) settle(base time.Duration) time.Duration {
-	if w.last.IsZero() || w.since.Sub(w.last) >= directQuiet {
-		return base
+// calm records at now that the interfaces match the applied set.
+func (w *tailnetWatch) calm(now time.Time) {
+	w.disarm()
+	if w.calmSince.IsZero() {
+		w.calmSince = now
 	}
-	return max(base, w.hold)
 }
 
-// applied records a change applied at now after it settled for waited: the next one that appears within directQuiet
-// waits twice as long (up to maxDirectSettle).
+// arm starts the settle time of a new pending set at now; a calm spell of directQuiet and at least the hold before it
+// ends the storm guard's hold.
+func (w *tailnetWatch) arm(want []netip.Addr, now time.Time) {
+	if !w.calmSince.IsZero() && now.Sub(w.calmSince) >= max(directQuiet, w.hold) {
+		w.hold = 0
+	}
+	w.calmSince = time.Time{}
+	w.pending, w.since, w.armed = want, now, true
+}
+
+// settle is the time the pending set must stay unchanged: the base time, or the storm guard's longer hold.
+func (w *tailnetWatch) settle(base time.Duration) time.Duration { return max(base, w.hold) }
+
+// applied records a change applied at now after it settled for waited: the next one waits twice as long (up to
+// maxDirectSettle) unless a calm spell comes first, and the interfaces match the applied set from now.
 func (w *tailnetWatch) applied(now time.Time, waited, base time.Duration) {
 	w.hold = min(2*max(waited, base), max(maxDirectSettle, base))
-	w.last = now
+	w.calmSince = now
 }
 
 // startTailnetWatchLocked runs the tailnet watcher while tailnet or lan mode is in force; d.direct.op is held.
@@ -593,12 +607,12 @@ func (d *Daemon) tailnetStep(ctx context.Context, w *tailnetWatch) {
 		have = d.settledTailnet()
 	}
 	if slices.Equal(want, have) {
-		w.disarm()
+		w.calm(d.now())
 		return
 	}
 	now := d.now()
 	if !w.armed || !slices.Equal(want, w.pending) {
-		w.pending, w.since, w.armed = want, now, true
+		w.arm(want, now)
 		return
 	}
 	base := d.opt.DirectSettle
@@ -608,7 +622,7 @@ func (d *Daemon) tailnetStep(ctx context.Context, w *tailnetWatch) {
 	settle := w.settle(base)
 	// Withdraw dead Tailscale addresses quickly when the interface disappears (Tailscale disconnected), while keeping
 	// the full settle window for additions and flaps; during a storm the withdrawal waits like any other change.
-	if len(want) == 0 && len(have) > 0 && settle == base && settle > 2*time.Second {
+	if len(want) == 0 && len(have) > 0 && w.hold == 0 && settle > 2*time.Second {
 		settle = 2 * time.Second
 	}
 	if now.Sub(w.since) < settle {
@@ -631,7 +645,7 @@ func (d *Daemon) tailnetStep(ctx context.Context, w *tailnetWatch) {
 		}
 	} else {
 		before := len(d.backendListeners())
-		if changed = d.reconcileTailnetLocked(runCtx); changed && before == 0 && len(d.backendListeners()) > 0 {
+		if changed = d.reconcileTailnetLocked(runCtx, want); changed && before == 0 && len(d.backendListeners()) > 0 {
 			d.forgetRelayWinners()
 		}
 	}
@@ -722,7 +736,7 @@ func (d *Daemon) setDirect(mode string) (DirectSetResult, error) {
 			d.stopTailnetWatchLocked()
 			d.closeDirectLocked()
 		}
-		d.reconcileTailnetLocked(ctx)
+		d.reconcileTailnetLocked(ctx, tailnetBindIPs(d.interfaceAddrs()))
 		d.startTailnetWatchLocked(ctx)
 	default:
 		d.stopTailnetWatchLocked()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -116,8 +117,8 @@ func TestLANTailscaleAddressesInTheRecordAreDebounced(t *testing.T) {
 }
 
 // A run of lasting changes in a short time is a storm: each one doubles the settle time (up to maxDirectSettle), so a
-// flapping interface cannot push the lineage's name and host-key records out with addrs records. A quiet spell starts
-// the settle time afresh.
+// flapping interface cannot push the lineage's name and host-key records out with addrs records. A calm spell (the
+// interfaces matched the applied set for at least directQuiet and the hold) starts the settle time afresh.
 func TestTailnetAdvertisementStormBacksOff(t *testing.T) {
 	ctx, a, ifaces, clk := advertFounder(t, DirectModeTailnet, tsIfaces("100.101.1.1"))
 	var w tailnetWatch
@@ -139,8 +140,87 @@ func TestTailnetAdvertisementStormBacksOff(t *testing.T) {
 	change("100.101.1.2", 10*time.Second) // the base settle time
 	change("100.101.1.3", 20*time.Second) // a second change soon after: twice
 	change("100.101.1.4", 40*time.Second) // and again
+	// Calm: the interfaces keep matching the applied set for directQuiet (longer than the 80 s hold).
+	settleAndCheck(ctx, a, &w)
 	clk.advance(directQuiet)
+	settleAndCheck(ctx, a, &w)
 	change("100.101.1.5", 10*time.Second) // after a quiet spell: the base again
+}
+
+// A sustained flap (the Tailscale address alternates every 3 minutes for a day) signs only a handful of records: the
+// hold soon outgrows the flap period, and with no calm spell as long as the hold it never starts afresh. Before, the
+// 5-minute cap and a reset after 10 minutes without an applied change signed records all day, past the 144 places of
+// the lineage's share (ADR-0026).
+func TestTailnetSustainedFlapSignsABoundedNumberOfRecords(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	var ifaces atomic.Pointer[[]IfaceAddr]
+	ifaces.Store(tsIfaces("100.101.1.1"))
+	clk := &clock{}
+	clk.ms.Store(time.Now().UnixMilli())
+	a, fl, _ := tailnetFounder(t, ctx, rs, &ifaces, clk)
+	directSetMode(t, ctx, a, DirectModeTailnet)
+	fl.taken()
+	var w tailnetWatch
+	const tick, half = 5 * time.Second, 3 * time.Minute
+	applied := 0
+	for elapsed := time.Duration(0); elapsed < 24*time.Hour; elapsed += tick {
+		if (elapsed/half)%2 == 0 {
+			ifaces.Store(tsIfaces("100.101.1.1"))
+		} else {
+			ifaces.Store(tsIfaces("100.101.1.2"))
+		}
+		a.d.tailnetStep(ctx, &w)
+		applied += len(fl.taken())
+		clk.advance(tick)
+	}
+	if applied > 8 {
+		t.Fatalf("a day of flapping every %v applied %d changes, want at most 8", half, applied)
+	}
+}
+
+// The watcher applies the set that settled, never a second interface read taken when it applies: the listeners
+// follow what stayed unchanged for the settle time.
+func TestTailnetStepAppliesTheSettledSnapshot(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	settled, late := *tsIfaces("100.101.1.2"), *tsIfaces("100.101.7.7")
+	current := *tsIfaces("100.101.1.1")
+	var mu sync.Mutex
+	lateAfter := -1 // reads left before the table turns to late; -1: never
+	read := func() []IfaceAddr {
+		mu.Lock()
+		defer mu.Unlock()
+		if lateAfter == 0 {
+			return late
+		}
+		if lateAfter > 0 {
+			lateAfter--
+		}
+		return current
+	}
+	clk := &clock{}
+	clk.ms.Store(time.Now().UnixMilli())
+	a, fl, _ := tailnetFounderFn(t, ctx, rs, read, clk)
+	directSetMode(t, ctx, a, DirectModeTailnet)
+	fl.taken()
+	var w tailnetWatch
+	mu.Lock()
+	current = settled
+	mu.Unlock()
+	a.d.tailnetStep(ctx, &w) // arms on the settled set
+	clk.advance(11 * time.Second)
+	mu.Lock()
+	lateAfter = 1 // this step's first read sees the settled set; any later read sees another one
+	mu.Unlock()
+	a.d.tailnetStep(ctx, &w)
+	if binds := fl.taken(); len(binds) != 1 || binds[0] != "100.101.1.2:47021" {
+		t.Fatalf("applied %v, want the settled 100.101.1.2:47021", binds)
+	}
 }
 
 // Tailscale's ranges alone never make an address a Tailscale one: an address in fd7a:115c:a1e0::/48 or 100.64.0.0/10

@@ -1,0 +1,53 @@
+# TS-1 audit and hardening: settled advertisement, storm guard, fail-closed Tailscale ranges
+
+Lane: part8 TS-1 audit. Branch `goat2_part8_ts1_audit` from `origin/goat2` `ad347e3bba`. Follows
+[2026-12-09-ts1-pen-tailnet-3mode.md](2026-12-09-ts1-pen-tailnet-3mode.md) (#4702) and W4-6a (#4830).
+
+## Audit: what had landed
+
+- Three modes `off` / `tailnet` / `lan` on `direct.set` (contract v1.16), one listener per Tailscale address in tailnet
+  mode, the wildcard listener with mDNS in lan mode, Windows relay only for lan and tailnet behind `tailscale serve`
+  (#4716).
+- Separate `backendListeners` and `advertisedEndpoints`; an address is advertised only when a listener serves it.
+- LAN candidates (W4-6a): private IPv4 on Wi-Fi and Ethernet only, virtual, VPN, WSL and Hyper-V adapters skipped, a
+  self-probe before an address is handed out.
+- Tailnet mode delayed its *listeners* by 15 s after an interface change.
+
+## Gaps confirmed (red first)
+
+1. The signed `addrs` record read the Tailscale addresses from the interfaces at the moment of each check. The 15 s
+   settle covered the listeners only, so a check during a flap (the wake-from-sleep kick in `wake.go`, the hourly
+   pass) signed a withdrawal. The listeners never changed, so nothing re-signed the record until the next hourly
+   pass. Lan mode had no settle at all.
+2. Nothing limited repeated re-signs. `addrs` records use the signer's lineage places (ADR-0026 shares), so a
+   flapping interface could push the node's name and host-key records out.
+3. `fd7a:115c:a1e0::/48` counted as Tailscale on any interface except bridges (`wg0`, ZeroTier, `eth1`), while IPv4
+   needed a Tailscale interface and the LAN filter already treats those interfaces as tunnels.
+
+Each failed on unmodified code in `pen/internal/daemon/direct_advert_test.go` (a withdrawal signed mid-flap, a
+lan-mode flap signed twice, no backoff, three foreign fd7a addresses bound).
+
+## Fix
+
+- `directState.tailnet` holds the settled Tailscale set. It is set when a mode takes effect, by tailnet and serve
+  reconciles and when the watcher applies a settled change. `closeDirectLocked` clears it, and `advertisedEndpoints`
+  reads it (still filtered by what a listener serves).
+- The tailnet watcher also runs in lan mode and compares against the settled set there.
+- Storm guard (`tailnetWatch`): a change that appears within 10 minutes of the last applied one waits twice as long as
+  that one did, up to 5 minutes. The fast 2 s withdrawal applies only outside a storm.
+- `tailscaleAddr` requires a Tailscale interface for IPv6 too.
+- Contract "Modes (v1.16)" and [pen-lan-off.md](../pen-lan-off.md) describe the settled set and the guard (no wire
+  change).
+- Older tests that changed interfaces only to change the list now apply the settled set first (`settledNow`), and
+  bare-daemon fixtures set it as a lan open does.
+
+## Verification (fresh, Linux)
+
+- `go test ./...` in `pen/`: exit 0. `go test -race -count=3 ./internal/daemon -run 'Tailnet|LAN|DirectMode|DirectSet|Addrs|Serve|Candidates'`: ok.
+- `gofmt -l pen/`: only `pen/internal/daemon/account.go`, which is unformatted on `origin/goat2` too and belongs to another lane.
+- `cargo fmt --all --check`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts origin/goat2 HEAD`: pass.
+- No Rust change. `cargo test --locked -p goat2-host-mesh` and `cargo clippy --locked -p goat2-host-mesh --tests -- -D warnings`: see the lane report.
+
+NOT RUN: a live check on a machine running Tailscale (flap, sleep and wake), macOS and Windows runs of the Go tests,
+full `cargo test --workspace`.
+
