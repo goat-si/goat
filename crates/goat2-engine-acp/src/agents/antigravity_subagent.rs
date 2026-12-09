@@ -327,9 +327,11 @@ fn conversation_id_from_value(value: &Value) -> Option<String> {
                     })
             })
             .or_else(|| {
-                ["content", "text", "output", "result", "response", "message", "data"]
-                    .into_iter()
-                    .find_map(|key| map.get(key).and_then(conversation_id_from_value))
+                [
+                    "content", "text", "output", "result", "response", "message", "data",
+                ]
+                .into_iter()
+                .find_map(|key| map.get(key).and_then(conversation_id_from_value))
             }),
         Value::Array(items) => items.iter().find_map(conversation_id_from_value),
         Value::String(text) => conversation_id_from_text(text),
@@ -394,8 +396,7 @@ fn subagent_model(tool: &ToolState) -> Option<String> {
     output_field(tool, "model").or_else(|| {
         let input = tool.raw_input.as_ref()?;
         trimmed_nonempty(input.get("model")).or_else(|| {
-            trimmed_nonempty(input.get("Model"))
-                .filter(|m| !m.eq_ignore_ascii_case("inherit"))
+            trimmed_nonempty(input.get("Model")).filter(|m| !m.eq_ignore_ascii_case("inherit"))
         })
     })
 }
@@ -696,7 +697,8 @@ mod tests {
             json!({"Role": "Auditor", "Prompt": "Check", "Model": "inherit"}),
         );
         by_name.name = Some("invoke_subagent".into());
-        by_name.raw_output = Some(json!({"message": format!("Created:\n{{\"conversationId\": \"{uuid}\"}}")}));
+        by_name.raw_output =
+            Some(json!({"message": format!("Created:\n{{\"conversationId\": \"{uuid}\"}}")}));
         let parsed_name = subagent_update(&by_name).expect("recognized by tool name");
         assert_eq!(parsed_name.child_session_id.as_deref(), Some(uuid));
         assert_eq!(parsed_name.model, None);
