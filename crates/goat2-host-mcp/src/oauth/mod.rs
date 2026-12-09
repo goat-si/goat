@@ -1,0 +1,183 @@
+//! Centralized MCP OAuth 2.1 broker and gateway (W4-5).
+//!
+//! A person signs in once per external HTTP MCP server. The broker discovers the server's
+//! authorization server (RFC 9728, RFC 8414), registers GOAT as a public client (RFC 7591) or uses
+//! a client id the person entered, runs the authorization code flow with PKCE S256 and the RFC 8707
+//! resource indicator, and keeps the tokens sealed in goat2-host-secrets
+//! ([goat2_host_secrets::mcp_oauth_store]). Engines never receive those tokens: each session gets a
+//! per-thread gateway token for `/mcp/gateway/<server>` ([gateway]); the gateway checks the
+//! thread's scope on every call, adds the upstream bearer, refreshes it once (single flight) when
+//! the server refuses it, and streams the answer back. Engines without HTTP MCP reach the same
+//! gateway through `goat2-acp-mcp-bridge` ([inject]).
+//!
+//! Secret rule for this module: no token, refresh token, client secret, authorization code or
+//! PKCE verifier is ever logged, put in an error, a `Debug` output or a wire shape.
+
+pub mod discovery;
+mod fetch;
+mod flow;
+pub mod gateway;
+mod inject;
+pub mod net_guard;
+mod port;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
+
+use goat2_contracts::{
+    HostSettings, McpOAuthConnection, McpOAuthErrorCode, McpOAuthState, McpOAuthStatusResponse,
+    McpServerConfig,
+};
+use goat2_host_kit::settings::SettingsStore;
+use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
+
+pub use gateway::{GATEWAY_SIGN_IN_ERROR, gateway_router};
+pub use inject::{GatewaySession, gateway_url, resolve_session};
+pub use net_guard::NetGuard;
+
+/// Whether a thread may use an external MCP server through the gateway now. The host implements
+/// it with the thread's capability ceiling and its bot's `tools.mcpServers` allowlist; it is asked
+/// when a session starts and again on every gateway call.
+pub trait McpOAuthScope: Send + Sync {
+    fn allows(&self, thread_id: &str, server: &str) -> bool;
+}
+
+/// Current time in Unix milliseconds.
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 32 random bytes as unpadded base64url.
+pub(crate) fn random_token() -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
+}
+
+/// The OAuth broker: one per host.
+pub struct McpOAuthBroker {
+    store: McpOAuthTokenStore,
+    settings: Arc<SettingsStore>,
+    guard: NetGuard,
+    pending: Mutex<Vec<flow::PendingLogin>>,
+    refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    grants: Mutex<gateway::GatewayGrants>,
+    scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
+    upstream: reqwest::Client,
+}
+
+impl std::fmt::Debug for McpOAuthBroker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpOAuthBroker")
+            .field("store", &self.store)
+            .finish_non_exhaustive()
+    }
+}
+
+impl McpOAuthBroker {
+    pub fn new(store: McpOAuthTokenStore, settings: Arc<SettingsStore>, guard: NetGuard) -> Self {
+        let upstream = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            store,
+            settings,
+            guard,
+            pending: Mutex::new(Vec::new()),
+            refresh_locks: Mutex::new(HashMap::new()),
+            grants: Mutex::new(gateway::GatewayGrants::default()),
+            scope: RwLock::new(None),
+            upstream,
+        }
+    }
+
+    /// Opens the sealed store in `<data_dir>/secrets` with the system resolver.
+    pub fn open(
+        data_dir: &std::path::Path,
+        settings: Arc<SettingsStore>,
+    ) -> Result<Self, goat2_host_secrets::store::StoreError> {
+        Ok(Self::new(
+            McpOAuthTokenStore::open(data_dir)?,
+            settings,
+            NetGuard::system(),
+        ))
+    }
+
+    /// Installs the host's scope check. Until it is set the gateway refuses every call.
+    pub fn set_scope(&self, scope: Arc<dyn McpOAuthScope>) {
+        *self.scope.write().unwrap_or_else(|e| e.into_inner()) = Some(scope);
+    }
+
+    pub(crate) fn scope_allows(&self, thread_id: &str, server: &str) -> bool {
+        self.scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|s| s.allows(thread_id, server))
+    }
+
+    /// The configured URL of HTTP server `name`.
+    pub(crate) fn http_url(settings: &HostSettings, name: &str) -> Option<String> {
+        match settings.mcp_servers.get(name)? {
+            McpServerConfig::Http { url, .. } => Some(url.clone()),
+            McpServerConfig::Stdio { .. } => None,
+        }
+    }
+
+    /// One server's connection, metadata only.
+    pub fn connection(&self, settings: &HostSettings, name: &str) -> McpOAuthConnection {
+        let signed_out = |error| McpOAuthConnection {
+            server: name.to_owned(),
+            state: McpOAuthState::SignedOut,
+            issuer: None,
+            scopes: Vec::new(),
+            client: None,
+            expires_at_ms: None,
+            updated_at_ms: None,
+            error,
+        };
+        let Some(url) = Self::http_url(settings, name) else {
+            return signed_out(Some(McpOAuthErrorCode::NotHttpServer));
+        };
+        let pending = self.pending_for(name);
+        let mut conn = match self.store.load(name) {
+            Ok(Some(rec)) if rec.resource_for(&url) => rec.connection(),
+            Ok(_) => signed_out(None),
+            Err(_) => signed_out(Some(McpOAuthErrorCode::Store)),
+        };
+        if pending {
+            conn.state = McpOAuthState::Pending;
+        }
+        conn
+    }
+
+    /// Every configured HTTP server's connection.
+    pub fn status(&self) -> McpOAuthStatusResponse {
+        let settings = self.settings.get();
+        McpOAuthStatusResponse {
+            connections: settings
+                .mcp_servers
+                .iter()
+                .filter(|(_, c)| matches!(c, McpServerConfig::Http { .. }))
+                .map(|(name, _)| self.connection(&settings, name))
+                .collect(),
+        }
+    }
+}
+
+/// Helper on stored records: a record is used only for the URL it was issued for.
+trait RecordExt {
+    fn resource_for(&self, url: &str) -> bool;
+}
+
+impl RecordExt for goat2_host_secrets::mcp_oauth_store::McpOAuthRecord {
+    fn resource_for(&self, url: &str) -> bool {
+        self.server_url == url
+    }
+}

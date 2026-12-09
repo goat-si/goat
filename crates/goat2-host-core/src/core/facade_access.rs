@@ -77,6 +77,11 @@ impl Host {
         &self.inner.settings
     }
 
+    /// The MCP OAuth broker and gateway (W4-5), when its sealed store opened.
+    pub fn mcp_oauth(&self) -> Option<&Arc<goat2_host_mcp::oauth::McpOAuthBroker>> {
+        self.inner.mcp.oauth()
+    }
+
     /// The asset service behind the asset routes.
     pub fn asset_service(&self) -> &Arc<crate::assets::AssetService> {
         self.inner.files.assets()

@@ -1,0 +1,548 @@
+//! The authorization code flow with PKCE S256, Dynamic Client Registration, the callback,
+//! single-flight refresh and revocation.
+//!
+//! Login CSRF: a state is only ever created by the ui-token-authenticated login route, is 256 random
+//! bits, single use and expires after [LOGIN_TTL_MS]. A code obtained by anyone else was issued
+//! for another PKCE challenge, so exchanging it with this login's verifier fails at the
+//! authorization server (OAuth 2.1 section 7.5.3).
+
+use goat2_contracts::{
+    McpOAuthClientKind, McpOAuthErrorCode, McpOAuthLoginRequest, McpOAuthLoginResponse,
+};
+pub use goat2_host_ports::mcp_oauth::McpOAuthCallback;
+use goat2_host_secrets::mcp_oauth_store::{McpOAuthRecord, TokenEndpointAuth};
+use reqwest::header::HeaderMap;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::discovery::{self, Discovered};
+use super::fetch::{self, Body, Fetched};
+use super::{McpOAuthBroker, RecordExt, now_ms, random_token};
+
+/// How long a started sign-in stays valid.
+pub const LOGIN_TTL_MS: i64 = 10 * 60 * 1000;
+/// Most sign-ins waiting for their callback at once.
+const MAX_PENDING: usize = 16;
+/// Refresh this long before the server's expiry.
+pub const REFRESH_SKEW_MS: i64 = 60 * 1000;
+
+/// One started sign-in. Holds the PKCE verifier and the client secret, so it is never printed.
+pub(crate) struct PendingLogin {
+    state: String,
+    server: String,
+    server_url: String,
+    verifier: String,
+    discovered: Discovered,
+    client_id: String,
+    client_secret: Option<String>,
+    auth: TokenEndpointAuth,
+    client_kind: McpOAuthClientKind,
+    redirect_uri: String,
+    scopes: Vec<String>,
+    expires_at_ms: i64,
+}
+
+/// RFC 7636 S256 challenge for `verifier`.
+pub fn pkce_challenge(verifier: &str) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+struct TokenSet {
+    access_token: String,
+    refresh_token: Option<String>,
+    expires_at_ms: Option<i64>,
+    scopes: Option<Vec<String>>,
+}
+
+fn parse_token_response(resp: &Fetched) -> Option<TokenSet> {
+    if !resp.ok() {
+        return None;
+    }
+    let body = resp.json()?;
+    let access_token = body.get("access_token")?.as_str()?.to_owned();
+    if access_token.is_empty() || access_token.contains(['\r', '\n']) {
+        return None;
+    }
+    if let Some(kind) = body.get("token_type").and_then(Value::as_str)
+        && !kind.eq_ignore_ascii_case("bearer")
+    {
+        return None;
+    }
+    let expires_at_ms = body
+        .get("expires_in")
+        .and_then(Value::as_i64)
+        .map(|secs| now_ms().saturating_add(secs.max(0).saturating_mul(1000)));
+    Some(TokenSet {
+        access_token,
+        refresh_token: body
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        expires_at_ms,
+        scopes: body.get("scope").and_then(Value::as_str).map(|s| {
+            s.split(' ')
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect()
+        }),
+    })
+}
+
+/// Whether the token endpoint answered with one of the errors that mean "sign in again".
+fn is_grant_refused(resp: &Fetched) -> bool {
+    matches!(resp.status, 400 | 401)
+        && resp
+            .json()
+            .and_then(|b| b.get("error").and_then(Value::as_str).map(str::to_owned))
+            .is_some_and(|e| {
+                matches!(
+                    e.as_str(),
+                    "invalid_grant" | "invalid_client" | "unauthorized_client"
+                )
+            })
+}
+
+impl McpOAuthBroker {
+    pub(crate) fn pending_for(&self, server: &str) -> bool {
+        let now = now_ms();
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|p| p.server == server && p.expires_at_ms > now)
+    }
+
+    fn take_pending(&self, state: &str) -> Option<PendingLogin> {
+        let now = now_ms();
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|p| p.expires_at_ms > now);
+        let mut found = None;
+        // Compare every entry so the match position does not leak through timing.
+        for (idx, p) in pending.iter().enumerate() {
+            if goat2_host_kit::util::token_eq(&p.state, state) {
+                found = Some(idx);
+            }
+        }
+        found.map(|idx| pending.remove(idx))
+    }
+
+    async fn register_client(
+        &self,
+        d: &Discovered,
+        redirect_uri: &str,
+        scopes: &[String],
+    ) -> Result<(String, Option<String>, TokenEndpointAuth), McpOAuthErrorCode> {
+        let Some(endpoint) = &d.registration_endpoint else {
+            return Err(McpOAuthErrorCode::RegistrationUnavailable);
+        };
+        let mut body = json!({
+            "client_name": "GOAT",
+            "redirect_uris": [redirect_uri],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        });
+        if !scopes.is_empty() {
+            body["scope"] = Value::String(scopes.join(" "));
+        }
+        let resp = fetch::send(
+            &self.guard,
+            d.policy,
+            reqwest::Method::POST,
+            endpoint,
+            Body::Json(&body),
+            None,
+            HeaderMap::new(),
+        )
+        .await
+        .map_err(|_| McpOAuthErrorCode::Registration)?;
+        let reg = resp
+            .ok()
+            .then(|| resp.json())
+            .flatten()
+            .ok_or(McpOAuthErrorCode::Registration)?;
+        let client_id = reg
+            .get("client_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or(McpOAuthErrorCode::Registration)?
+            .to_owned();
+        let secret = reg
+            .get("client_secret")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let auth = match (
+            &secret,
+            reg.get("token_endpoint_auth_method")
+                .and_then(Value::as_str),
+        ) {
+            (None, _) | (_, Some("none")) => TokenEndpointAuth::None,
+            (Some(_), Some("client_secret_post")) => TokenEndpointAuth::ClientSecretPost,
+            (Some(_), _) => TokenEndpointAuth::ClientSecretBasic,
+        };
+        Ok((client_id, secret, auth))
+    }
+
+    /// Starts a sign-in: discovery, client registration, PKCE, and the authorization URL the
+    /// person opens. `redirect_uri` is this host's loopback callback.
+    pub async fn begin_login(
+        &self,
+        req: McpOAuthLoginRequest,
+        redirect_uri: &str,
+    ) -> Result<McpOAuthLoginResponse, McpOAuthErrorCode> {
+        req.validate()?;
+        let settings = self.settings.get();
+        let server_url =
+            Self::http_url(&settings, &req.server).ok_or(McpOAuthErrorCode::NotHttpServer)?;
+        let d = discovery::discover(&self.guard, &server_url).await?;
+        let scopes = req.scopes.clone().unwrap_or_else(|| d.scopes.clone());
+
+        let previous = self.store.load(&req.server).ok().flatten();
+        let (client_id, client_secret, auth, client_kind) = match (&req.client_id, &previous) {
+            (Some(id), _) => (
+                id.clone(),
+                None,
+                TokenEndpointAuth::None,
+                McpOAuthClientKind::Static,
+            ),
+            // Reuse this server's earlier dynamic registration when nothing it depends on moved.
+            (None, Some(prev))
+                if prev.client_kind == McpOAuthClientKind::Dynamic
+                    && prev.issuer == d.issuer
+                    && prev.redirect_uri == redirect_uri =>
+            {
+                (
+                    prev.client_id.clone(),
+                    prev.client_secret.clone(),
+                    prev.token_endpoint_auth,
+                    McpOAuthClientKind::Dynamic,
+                )
+            }
+            (None, _) => {
+                let (id, secret, auth) = self.register_client(&d, redirect_uri, &scopes).await?;
+                (id, secret, auth, McpOAuthClientKind::Dynamic)
+            }
+        };
+
+        let state = random_token();
+        let verifier = random_token();
+        let mut url =
+            url::Url::parse(&d.authorization_endpoint).map_err(|_| McpOAuthErrorCode::Discovery)?;
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("response_type", "code")
+                .append_pair("client_id", &client_id)
+                .append_pair("redirect_uri", redirect_uri)
+                .append_pair("code_challenge", &pkce_challenge(&verifier))
+                .append_pair("code_challenge_method", "S256")
+                .append_pair("state", &state)
+                .append_pair("resource", &d.resource);
+            if !scopes.is_empty() {
+                q.append_pair("scope", &scopes.join(" "));
+            }
+        }
+        let expires_at_ms = now_ms() + LOGIN_TTL_MS;
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_ms();
+        pending.retain(|p| p.expires_at_ms > now && p.server != req.server);
+        while pending.len() >= MAX_PENDING {
+            pending.remove(0);
+        }
+        pending.push(PendingLogin {
+            state,
+            server: req.server.clone(),
+            server_url,
+            verifier,
+            discovered: d,
+            client_id,
+            client_secret,
+            auth,
+            client_kind,
+            redirect_uri: redirect_uri.to_owned(),
+            scopes,
+            expires_at_ms,
+        });
+        Ok(McpOAuthLoginResponse {
+            server: req.server,
+            authorization_url: url.to_string(),
+            expires_at_ms,
+        })
+    }
+
+    fn client_auth<'a>(
+        client_id: &'a str,
+        secret: Option<&'a str>,
+        auth: TokenEndpointAuth,
+        form: &mut Vec<(&'a str, &'a str)>,
+    ) -> Option<(&'a str, &'a str)> {
+        match (auth, secret) {
+            (TokenEndpointAuth::ClientSecretBasic, Some(secret)) => Some((client_id, secret)),
+            (TokenEndpointAuth::ClientSecretPost, Some(secret)) => {
+                form.push(("client_id", client_id));
+                form.push(("client_secret", secret));
+                None
+            }
+            _ => {
+                form.push(("client_id", client_id));
+                None
+            }
+        }
+    }
+
+    /// Finishes a sign-in from the loopback callback. Returns the server name.
+    pub async fn complete_login(&self, cb: McpOAuthCallback) -> Result<String, McpOAuthErrorCode> {
+        let state = cb.state.as_deref().ok_or(McpOAuthErrorCode::InvalidState)?;
+        let p = self
+            .take_pending(state)
+            .ok_or(McpOAuthErrorCode::InvalidState)?;
+        if cb.error.is_some() {
+            return Err(McpOAuthErrorCode::AccessDenied);
+        }
+        match cb.iss.as_deref() {
+            Some(iss) if iss.trim_end_matches('/') != p.discovered.issuer.trim_end_matches('/') => {
+                return Err(McpOAuthErrorCode::IssuerMismatch);
+            }
+            None if p.discovered.iss_parameter_supported => {
+                return Err(McpOAuthErrorCode::IssuerMismatch);
+            }
+            _ => {}
+        }
+        let code = cb
+            .code
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .ok_or(McpOAuthErrorCode::InvalidState)?;
+        let mut form = vec![
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", p.redirect_uri.as_str()),
+            ("code_verifier", p.verifier.as_str()),
+            ("resource", p.discovered.resource.as_str()),
+        ];
+        let basic = Self::client_auth(&p.client_id, p.client_secret.as_deref(), p.auth, &mut form);
+        let resp = fetch::send(
+            &self.guard,
+            p.discovered.policy,
+            reqwest::Method::POST,
+            &p.discovered.token_endpoint,
+            Body::Form(&form),
+            basic,
+            HeaderMap::new(),
+        )
+        .await
+        .map_err(|_| McpOAuthErrorCode::TokenExchange)?;
+        let tokens = parse_token_response(&resp).ok_or(McpOAuthErrorCode::TokenExchange)?;
+        let record = McpOAuthRecord {
+            server: p.server.clone(),
+            server_url: p.server_url.clone(),
+            resource: p.discovered.resource.clone(),
+            issuer: p.discovered.issuer.clone(),
+            authorization_endpoint: p.discovered.authorization_endpoint.clone(),
+            token_endpoint: p.discovered.token_endpoint.clone(),
+            revocation_endpoint: p.discovered.revocation_endpoint.clone(),
+            client_id: p.client_id.clone(),
+            client_secret: p.client_secret.clone(),
+            token_endpoint_auth: p.auth,
+            client_kind: p.client_kind,
+            redirect_uri: p.redirect_uri.clone(),
+            scopes: tokens.scopes.unwrap_or_else(|| p.scopes.clone()),
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            expires_at_ms: tokens.expires_at_ms,
+            updated_at_ms: now_ms(),
+            needs_sign_in: false,
+            last_error: None,
+        };
+        self.store
+            .save(&record)
+            .map_err(|_| McpOAuthErrorCode::Store)?;
+        tracing::info!(server = %p.server, "MCP OAuth sign-in completed");
+        Ok(p.server)
+    }
+
+    fn refresh_lock(&self, server: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        self.refresh_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(server.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    /// The server's usable record for its current URL.
+    fn usable_record(&self, server: &str) -> Result<McpOAuthRecord, McpOAuthErrorCode> {
+        let settings = self.settings.get();
+        let url = Self::http_url(&settings, server).ok_or(McpOAuthErrorCode::NotHttpServer)?;
+        let rec = self
+            .store
+            .load(server)
+            .map_err(|_| McpOAuthErrorCode::Store)?
+            .filter(|r| r.resource_for(&url))
+            .ok_or(McpOAuthErrorCode::Refresh)?;
+        if rec.needs_sign_in {
+            return Err(McpOAuthErrorCode::Refresh);
+        }
+        Ok(rec)
+    }
+
+    fn expiring(rec: &McpOAuthRecord) -> bool {
+        rec.expires_at_ms
+            .is_some_and(|at| at.saturating_sub(REFRESH_SKEW_MS) <= now_ms())
+    }
+
+    /// A current access token for `server`, refreshing first when it is about to expire.
+    pub async fn access_token(&self, server: &str) -> Result<String, McpOAuthErrorCode> {
+        let rec = self.usable_record(server)?;
+        if !Self::expiring(&rec) {
+            return Ok(rec.access_token);
+        }
+        self.refresh(server, &rec.access_token).await
+    }
+
+    /// Refreshes `server`'s token after `rejected` was refused or expired. Concurrent callers for
+    /// one server share one refresh: whoever takes the lock second finds a new token and uses it.
+    pub async fn refresh(&self, server: &str, rejected: &str) -> Result<String, McpOAuthErrorCode> {
+        let lock = self.refresh_lock(server);
+        let _flight = lock.lock().await;
+        let mut rec = self.usable_record(server)?;
+        if rec.access_token != rejected && !Self::expiring(&rec) {
+            return Ok(rec.access_token);
+        }
+        let Some(refresh_token) = rec.refresh_token.clone() else {
+            self.mark_needs_sign_in(&mut rec);
+            return Err(McpOAuthErrorCode::Refresh);
+        };
+        let mut form = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("resource", rec.resource.as_str()),
+        ];
+        let basic = Self::client_auth(
+            &rec.client_id,
+            rec.client_secret.as_deref(),
+            rec.token_endpoint_auth,
+            &mut form,
+        );
+        let policy = discovery_policy_for(&self.guard, &rec.server_url).await;
+        let resp = fetch::send(
+            &self.guard,
+            policy,
+            reqwest::Method::POST,
+            &rec.token_endpoint,
+            Body::Form(&form),
+            basic,
+            HeaderMap::new(),
+        )
+        .await
+        .map_err(|_| McpOAuthErrorCode::Refresh)?;
+        let Some(tokens) = parse_token_response(&resp) else {
+            if is_grant_refused(&resp) {
+                self.mark_needs_sign_in(&mut rec);
+            }
+            return Err(McpOAuthErrorCode::Refresh);
+        };
+        rec.access_token = tokens.access_token;
+        if tokens.refresh_token.is_some() {
+            rec.refresh_token = tokens.refresh_token;
+        }
+        rec.expires_at_ms = tokens.expires_at_ms;
+        if let Some(scopes) = tokens.scopes {
+            rec.scopes = scopes;
+        }
+        rec.updated_at_ms = now_ms();
+        rec.last_error = None;
+        self.store
+            .save(&rec)
+            .map_err(|_| McpOAuthErrorCode::Store)?;
+        Ok(rec.access_token)
+    }
+
+    fn mark_needs_sign_in(&self, rec: &mut McpOAuthRecord) {
+        rec.needs_sign_in = true;
+        rec.last_error = Some(McpOAuthErrorCode::Refresh);
+        rec.updated_at_ms = now_ms();
+        if self.store.save(rec).is_err() {
+            tracing::warn!(server = %rec.server, "could not record that MCP OAuth needs sign-in");
+        }
+        tracing::info!(server = %rec.server, "MCP OAuth session needs sign-in again");
+    }
+
+    /// Signs out: revokes at the server when it offers RFC 7009 (best effort), then deletes the
+    /// local record and any sign-in still waiting.
+    pub async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
+        let rec = self
+            .store
+            .load(server)
+            .map_err(|_| McpOAuthErrorCode::Store)?;
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|p| p.server != server);
+        if let Some(rec) = rec {
+            if let Some(endpoint) = rec.revocation_endpoint.clone() {
+                let policy = discovery_policy_for(&self.guard, &rec.server_url).await;
+                for (token, hint) in [
+                    (rec.refresh_token.as_deref(), "refresh_token"),
+                    (Some(rec.access_token.as_str()), "access_token"),
+                ] {
+                    let Some(token) = token else { continue };
+                    let mut form = vec![("token", token), ("token_type_hint", hint)];
+                    let basic = Self::client_auth(
+                        &rec.client_id,
+                        rec.client_secret.as_deref(),
+                        rec.token_endpoint_auth,
+                        &mut form,
+                    );
+                    let sent = fetch::send(
+                        &self.guard,
+                        policy,
+                        reqwest::Method::POST,
+                        &endpoint,
+                        Body::Form(&form),
+                        basic,
+                        HeaderMap::new(),
+                    )
+                    .await;
+                    if sent.is_err() {
+                        tracing::debug!(
+                            server,
+                            "MCP OAuth revocation request failed; deleting locally"
+                        );
+                    }
+                }
+            }
+            self.store
+                .remove(server)
+                .map_err(|_| McpOAuthErrorCode::Store)?;
+        }
+        self.drop_server_grants(server);
+        Ok(())
+    }
+}
+
+/// The endpoint policy for a server URL at call time (its class can change with DNS).
+async fn discovery_policy_for(
+    guard: &super::NetGuard,
+    server_url: &str,
+) -> super::net_guard::EndpointPolicy {
+    match guard.server_class(server_url).await {
+        Ok(class) => super::net_guard::EndpointPolicy::for_server_class(class),
+        Err(_) => super::net_guard::EndpointPolicy::PUBLIC,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pkce_challenge;
+
+    #[test]
+    fn pkce_s256_matches_rfc_7636_appendix_b() {
+        assert_eq!(
+            pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+}

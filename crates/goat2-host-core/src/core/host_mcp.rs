@@ -26,6 +26,8 @@ pub(crate) struct McpState {
     cell_recovery: crate::mcp::cell_recover::CellRecovery,
     /// External MCP server secret store (`<dataDir>/secrets`, W4-3), or why opening it failed.
     mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
+    /// The MCP OAuth broker and gateway (W4-5); None when its sealed store did not open.
+    oauth: Option<Arc<goat2_host_mcp::oauth::McpOAuthBroker>>,
     /// Per-server MCP telemetry (PERF-P0-09): sessions' servers, tool calls, and on request the
     /// servers' processes. Read-only; shown in the diagnostics snapshot.
     mcp_telemetry: Arc<crate::diagnostics::McpTelemetry>,
@@ -41,6 +43,7 @@ impl McpState {
         remote_mcp: Arc<remote_mcp_tunnel::RemoteMcpController>,
         external_mailboxes: Arc<external_mailbox::ExternalMailboxStore>,
         mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
+        oauth: Option<Arc<goat2_host_mcp::oauth::McpOAuthBroker>>,
     ) -> Self {
         Self {
             mcp_url: OnceLock::new(),
@@ -55,6 +58,7 @@ impl McpState {
             external_mailboxes,
             cell_recovery: Default::default(),
             mcp_servers,
+            oauth,
             mcp_telemetry: Arc::new(crate::diagnostics::McpTelemetry::new()),
             keys: Mutex::new(None),
             keys_refusal: Mutex::new(None),
@@ -79,6 +83,9 @@ impl McpState {
             .lock()
             .expect("tokens")
             .retain(|_, g| &g.thread_id != id);
+        if let Some(oauth) = &self.oauth {
+            oauth.revoke_thread(id.as_str());
+        }
     }
 
     /// The grant filed under `token`, if any.
@@ -153,6 +160,28 @@ impl McpState {
     /// The external MCP server store, or why it could not be opened.
     pub(crate) fn mcp_servers(&self) -> &Result<Arc<crate::mcp_servers::McpServerStore>, String> {
         &self.mcp_servers
+    }
+
+    /// The MCP OAuth broker, when it opened.
+    pub(crate) fn oauth(&self) -> Option<&Arc<goat2_host_mcp::oauth::McpOAuthBroker>> {
+        self.oauth.as_ref()
+    }
+
+    /// The gateway session of a thread: the gateway shares the host MCP endpoint's origin.
+    pub(crate) fn gateway_session<'a>(
+        &'a self,
+        thread_id: &'a ThreadId,
+        spec_url: &'a str,
+    ) -> goat2_host_mcp::oauth::GatewaySession<'a> {
+        let mcp_url = if spec_url.is_empty() {
+            self.mcp_url.get().map(String::as_str).unwrap_or("")
+        } else {
+            spec_url
+        };
+        goat2_host_mcp::oauth::GatewaySession {
+            thread_id: thread_id.as_str(),
+            mcp_url,
+        }
     }
 
     /// Per-server MCP telemetry.

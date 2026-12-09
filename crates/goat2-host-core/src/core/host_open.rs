@@ -152,6 +152,14 @@ impl Host {
                 );
                 e.to_string()
             });
+        let mcp_oauth =
+            match goat2_host_mcp::oauth::McpOAuthBroker::open(&opts.data_dir, settings.clone()) {
+                Ok(broker) => Some(Arc::new(broker)),
+                Err(e) => {
+                    tracing::warn!(kind = e.kind(), "MCP OAuth token store is not available");
+                    None
+                }
+            };
         let terminals = Arc::new(crate::terminal::TerminalService::new(
             opts.terminal_config.clone().unwrap_or_else(|| {
                 crate::terminal::TerminalConfig::from_env(opts.data_dir.clone())
@@ -449,6 +457,7 @@ impl Host {
                     )),
                     external_mailboxes,
                     mcp_servers,
+                    mcp_oauth,
                 ),
                 screen: host_screen::ScreenState::new(
                     Arc::new(
@@ -553,6 +562,7 @@ impl Host {
             }),
         };
         host_screen::attach_app_engine_observer(&host);
+        mcp_oauth_scope::install(&host);
         if let Some(desk) = &host.inner.opts.cua_desk {
             desk.attach(&host);
         }

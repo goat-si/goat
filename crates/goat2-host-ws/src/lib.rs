@@ -9,6 +9,7 @@
 
 pub mod account_http;
 pub mod fleet_routing_http;
+pub mod mcp_oauth_http;
 pub mod phone_pairing;
 pub mod remote_mcp_http;
 pub mod ws;

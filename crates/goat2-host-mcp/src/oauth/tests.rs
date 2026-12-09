@@ -1,0 +1,872 @@
+//! End-to-end proofs for the MCP OAuth broker and gateway against a fake authorization server and
+//! a fake MCP server on loopback (W4-5): PKCE + DCR login, static client id fallback, state and
+//! issuer checks, the SSRF guard on metadata, single-flight refresh, needs-sign-in, the gateway's
+//! bearer swap, scope refusal, Origin refusal, cross-engine injection and secret redaction.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::extract::{Form, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use goat2_contracts::{McpOAuthErrorCode, McpOAuthLoginRequest, McpOAuthState, McpServerConfig};
+use goat2_engine_api::ExternalMcpTransport;
+use goat2_host_gateway::mcp_servers::McpServerStore;
+use goat2_host_kit::settings::SettingsStore;
+use goat2_host_ports::mcp_oauth::McpOAuthCallback;
+use goat2_host_secrets::approval_values::ApprovalValues;
+use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
+use serde_json::{Value, json};
+
+use super::flow::pkce_challenge;
+use super::{GatewaySession, McpOAuthBroker, McpOAuthScope, NetGuard, gateway_router};
+
+const REDIRECT: &str = "http://127.0.0.1:4999/api/mcp/oauth/callback";
+
+#[derive(Default)]
+struct Fake {
+    base: Mutex<String>,
+    pkce_s256: AtomicBool,
+    dcr: AtomicBool,
+    /// Overrides the token endpoint advertised in metadata (SSRF cases).
+    token_endpoint: Mutex<Option<String>>,
+    /// Overrides the authorization server advertised by the protected resource (SSRF cases).
+    prm_issuer: Mutex<Option<String>>,
+    registrations: AtomicUsize,
+    code_exchanges: AtomicUsize,
+    refreshes: AtomicUsize,
+    revocations: AtomicUsize,
+    refresh_refused: AtomicBool,
+    expires_in: Mutex<i64>,
+    codes: Mutex<HashMap<String, (String, String, String)>>,
+    valid_access: Mutex<String>,
+    valid_refresh: Mutex<String>,
+    issued: AtomicUsize,
+    upstream_auth_seen: Mutex<Vec<String>>,
+}
+
+type S = Arc<Fake>;
+
+fn base(s: &S) -> String {
+    s.base.lock().unwrap().clone()
+}
+
+async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
+    let auth = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    s.upstream_auth_seen.lock().unwrap().push(auth.clone());
+    let valid = format!("Bearer {}", s.valid_access.lock().unwrap());
+    if auth != valid || valid == "Bearer " {
+        let challenge = format!(
+            "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"mcp:read\"",
+            base(&s)
+        );
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, challenge)],
+        )
+            .into_response();
+    }
+    let req: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    (
+        [
+            ("mcp-session-id", "sess-1"),
+            ("content-type", "application/json"),
+        ],
+        json!({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": true, "method": req["method"]}})
+            .to_string(),
+    )
+        .into_response()
+}
+
+async fn prm(State(s): State<S>) -> Response {
+    let issuer = s
+        .prm_issuer
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| base(&s));
+    axum::Json(json!({
+        "resource": format!("{}/mcp", base(&s)),
+        "authorization_servers": [issuer],
+        "scopes_supported": ["mcp:read"],
+    }))
+    .into_response()
+}
+
+async fn as_meta(State(s): State<S>) -> Response {
+    let b = base(&s);
+    let mut meta = json!({
+        "issuer": b,
+        "authorization_endpoint": format!("{b}/authorize"),
+        "token_endpoint": s.token_endpoint.lock().unwrap().clone().unwrap_or(format!("{b}/token")),
+        "revocation_endpoint": format!("{b}/revoke"),
+        "authorization_response_iss_parameter_supported": true,
+    });
+    if s.dcr.load(Ordering::SeqCst) {
+        meta["registration_endpoint"] = json!(format!("{b}/register"));
+    }
+    if s.pkce_s256.load(Ordering::SeqCst) {
+        meta["code_challenge_methods_supported"] = json!(["S256"]);
+    } else {
+        meta["code_challenge_methods_supported"] = json!(["plain"]);
+    }
+    axum::Json(meta).into_response()
+}
+
+async fn register(State(s): State<S>, axum::Json(body): axum::Json<Value>) -> Response {
+    s.registrations.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(body["token_endpoint_auth_method"], "none");
+    assert_eq!(body["redirect_uris"][0], REDIRECT);
+    (
+        StatusCode::CREATED,
+        axum::Json(json!({"client_id": "dyn-client-1"})),
+    )
+        .into_response()
+}
+
+async fn authorize(State(s): State<S>, Query(q): Query<HashMap<String, String>>) -> Response {
+    assert_eq!(q["response_type"], "code");
+    assert_eq!(q["code_challenge_method"], "S256");
+    assert_eq!(q["resource"], format!("{}/mcp", base(&s)));
+    let code = format!("code-{}", s.issued.fetch_add(1, Ordering::SeqCst));
+    s.codes.lock().unwrap().insert(
+        code.clone(),
+        (
+            q["code_challenge"].clone(),
+            q["client_id"].clone(),
+            q["redirect_uri"].clone(),
+        ),
+    );
+    let mut location = url::Url::parse(&q["redirect_uri"]).unwrap();
+    location
+        .query_pairs_mut()
+        .append_pair("code", &code)
+        .append_pair("state", &q["state"])
+        .append_pair("iss", &base(&s));
+    (
+        StatusCode::FOUND,
+        [(header::LOCATION, location.to_string())],
+    )
+        .into_response()
+}
+
+fn issue(s: &S) -> Response {
+    let n = s.issued.fetch_add(1, Ordering::SeqCst);
+    let access = format!("at-{n}");
+    let refresh = format!("rt-{n}");
+    *s.valid_access.lock().unwrap() = access.clone();
+    *s.valid_refresh.lock().unwrap() = refresh.clone();
+    axum::Json(json!({
+        "access_token": access,
+        "token_type": "Bearer",
+        "refresh_token": refresh,
+        "expires_in": *s.expires_in.lock().unwrap(),
+        "scope": "mcp:read",
+    }))
+    .into_response()
+}
+
+async fn token(State(s): State<S>, Form(f): Form<HashMap<String, String>>) -> Response {
+    match f.get("grant_type").map(String::as_str) {
+        Some("authorization_code") => {
+            s.code_exchanges.fetch_add(1, Ordering::SeqCst);
+            let Some((challenge, client, redirect)) = s.codes.lock().unwrap().remove(&f["code"])
+            else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({"error": "invalid_grant"})),
+                )
+                    .into_response();
+            };
+            if pkce_challenge(&f["code_verifier"]) != challenge
+                || f["client_id"] != client
+                || f["redirect_uri"] != redirect
+                || f["resource"] != format!("{}/mcp", base(&s))
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({"error": "invalid_grant"})),
+                )
+                    .into_response();
+            }
+            issue(&s)
+        }
+        Some("refresh_token") => {
+            s.refreshes.fetch_add(1, Ordering::SeqCst);
+            // Slow enough that concurrent callers overlap.
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            if s.refresh_refused.load(Ordering::SeqCst)
+                || f["refresh_token"] != *s.valid_refresh.lock().unwrap()
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({"error": "invalid_grant"})),
+                )
+                    .into_response();
+            }
+            issue(&s)
+        }
+        _ => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+async fn revoke(State(s): State<S>) -> Response {
+    s.revocations.fetch_add(1, Ordering::SeqCst);
+    StatusCode::OK.into_response()
+}
+
+async fn serve(router: Router) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    addr
+}
+
+async fn fake() -> S {
+    let s: S = Arc::new(Fake::default());
+    s.pkce_s256.store(true, Ordering::SeqCst);
+    s.dcr.store(true, Ordering::SeqCst);
+    *s.expires_in.lock().unwrap() = 3600;
+    let router = Router::new()
+        .route("/mcp", post(mcp).get(mcp))
+        .route("/.well-known/oauth-protected-resource/mcp", get(prm))
+        .route("/.well-known/oauth-authorization-server", get(as_meta))
+        .route("/register", post(register))
+        .route("/authorize", get(authorize))
+        .route("/token", post(token))
+        .route("/revoke", post(revoke))
+        .with_state(s.clone());
+    let addr = serve(router).await;
+    *s.base.lock().unwrap() = format!("http://{addr}");
+    s
+}
+
+struct Scope(Mutex<Vec<(String, String)>>);
+
+impl McpOAuthScope for Scope {
+    fn allows(&self, thread_id: &str, server: &str) -> bool {
+        !self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(t, s)| t == thread_id && s == server)
+    }
+}
+
+struct Env {
+    fake: S,
+    broker: Arc<McpOAuthBroker>,
+    settings: Arc<SettingsStore>,
+    scope: Arc<Scope>,
+    dir: tempfile::TempDir,
+}
+
+async fn env() -> Env {
+    let fake = fake().await;
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Arc::new(SettingsStore::open(dir.path()));
+    let url = format!("{}/mcp", base(&fake));
+    settings
+        .update(|s| {
+            s.mcp_servers.insert(
+                "fake".into(),
+                McpServerConfig::Http {
+                    enabled: true,
+                    url,
+                    headers: BTreeMap::new(),
+                },
+            );
+        })
+        .unwrap();
+    let broker = Arc::new(McpOAuthBroker::new(
+        McpOAuthTokenStore::open(dir.path()).unwrap(),
+        settings.clone(),
+        NetGuard::system(),
+    ));
+    let scope = Arc::new(Scope(Mutex::new(Vec::new())));
+    broker.set_scope(scope.clone());
+    Env {
+        fake,
+        broker,
+        settings,
+        scope,
+        dir,
+    }
+}
+
+fn login(server: &str) -> McpOAuthLoginRequest {
+    McpOAuthLoginRequest {
+        server: server.into(),
+        client_id: None,
+        scopes: None,
+    }
+}
+
+/// Plays the browser: follows the authorization URL to the fake server's redirect and returns the
+/// callback query.
+async fn browser(authorization_url: &str) -> McpOAuthCallback {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let resp = client.get(authorization_url).send().await.unwrap();
+    assert_eq!(resp.status(), 302);
+    let location = resp.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        location.starts_with(REDIRECT),
+        "redirects to our loopback callback"
+    );
+    let q: HashMap<String, String> = url::Url::parse(&location)
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
+    McpOAuthCallback {
+        state: q.get("state").cloned(),
+        code: q.get("code").cloned(),
+        iss: q.get("iss").cloned(),
+        error: None,
+    }
+}
+
+async fn signed_in(e: &Env) {
+    let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    let cb = browser(&started.authorization_url).await;
+    assert_eq!(e.broker.complete_login(cb).await.unwrap(), "fake");
+}
+
+fn state_of(e: &Env) -> McpOAuthState {
+    e.broker.status().connections[0].state
+}
+
+#[tokio::test]
+async fn pkce_and_dynamic_registration_sign_in_end_to_end() {
+    let e = env().await;
+    assert_eq!(state_of(&e), McpOAuthState::SignedOut);
+    let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    let auth = url::Url::parse(&started.authorization_url).unwrap();
+    let q: HashMap<String, String> = auth.query_pairs().into_owned().collect();
+    assert_eq!(q["client_id"], "dyn-client-1");
+    assert_eq!(q["code_challenge_method"], "S256");
+    assert_eq!(q["redirect_uri"], REDIRECT);
+    assert_eq!(
+        q["scope"], "mcp:read",
+        "scope from the WWW-Authenticate challenge"
+    );
+    assert_eq!(q["code_challenge"].len(), 43);
+    assert_eq!(e.fake.registrations.load(Ordering::SeqCst), 1);
+    assert_eq!(state_of(&e), McpOAuthState::Pending);
+
+    let cb = browser(&started.authorization_url).await;
+    e.broker.complete_login(cb).await.unwrap();
+    let conn = &e.broker.status().connections[0];
+    assert_eq!(conn.state, McpOAuthState::Connected);
+    assert_eq!(conn.issuer.as_deref(), Some(base(&e.fake).as_str()));
+    assert_eq!(conn.scopes, vec!["mcp:read".to_owned()]);
+    assert_eq!(e.broker.access_token("fake").await.unwrap(), "at-1");
+
+    // A second sign-in reuses the dynamic registration.
+    e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    assert_eq!(e.fake.registrations.load(Ordering::SeqCst), 1);
+
+    // The token never sits on disk in the clear.
+    for entry in std::fs::read_dir(e.dir.path().join("secrets")).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("at-1"));
+    }
+}
+
+#[tokio::test]
+async fn callback_state_is_single_use_and_the_issuer_is_checked() {
+    let e = env().await;
+    let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    let cb = browser(&started.authorization_url).await;
+    let mut wrong_iss = cb.clone();
+    wrong_iss.iss = Some("http://127.0.0.1:1".into());
+    assert_eq!(
+        e.broker.complete_login(wrong_iss).await.unwrap_err(),
+        McpOAuthErrorCode::IssuerMismatch
+    );
+    // The mismatch consumed the state: the genuine callback cannot be replayed onto it either.
+    assert_eq!(
+        e.broker.complete_login(cb.clone()).await.unwrap_err(),
+        McpOAuthErrorCode::InvalidState
+    );
+    assert_eq!(e.fake.code_exchanges.load(Ordering::SeqCst), 0);
+
+    let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    let cb = browser(&started.authorization_url).await;
+    e.broker.complete_login(cb.clone()).await.unwrap();
+    assert_eq!(
+        e.broker.complete_login(cb).await.unwrap_err(),
+        McpOAuthErrorCode::InvalidState,
+        "a state works once"
+    );
+    let unknown = McpOAuthCallback {
+        state: Some("forged".into()),
+        code: Some("code-x".into()),
+        iss: None,
+        error: None,
+    };
+    assert_eq!(
+        e.broker.complete_login(unknown).await.unwrap_err(),
+        McpOAuthErrorCode::InvalidState
+    );
+}
+
+#[tokio::test]
+async fn a_code_from_another_login_fails_pkce_at_the_token_endpoint() {
+    let e = env().await;
+    let ours = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    let our_state = url::Url::parse(&ours.authorization_url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    // An attacker's own authorization (another PKCE challenge) yields a code...
+    let mut theirs = url::Url::parse(&ours.authorization_url).unwrap();
+    let pairs: Vec<(String, String)> = theirs
+        .query_pairs()
+        .map(|(k, v)| {
+            let v = if k == "code_challenge" {
+                pkce_challenge("attacker-verifier")
+            } else {
+                v.into_owned()
+            };
+            (k.into_owned(), v)
+        })
+        .collect();
+    theirs.query_pairs_mut().clear().extend_pairs(pairs);
+    let mut cb = browser(theirs.as_str()).await;
+    // ...delivered with our state: the exchange fails and nothing is stored.
+    cb.state = Some(our_state);
+    assert_eq!(
+        e.broker.complete_login(cb).await.unwrap_err(),
+        McpOAuthErrorCode::TokenExchange
+    );
+    assert_eq!(state_of(&e), McpOAuthState::SignedOut);
+}
+
+#[tokio::test]
+async fn static_client_id_is_the_fallback_when_there_is_no_registration_endpoint() {
+    let e = env().await;
+    e.fake.dcr.store(false, Ordering::SeqCst);
+    assert_eq!(
+        e.broker
+            .begin_login(login("fake"), REDIRECT)
+            .await
+            .unwrap_err(),
+        McpOAuthErrorCode::RegistrationUnavailable
+    );
+    let mut req = login("fake");
+    req.client_id = Some("static-client-9".into());
+    let started = e.broker.begin_login(req, REDIRECT).await.unwrap();
+    assert!(
+        started
+            .authorization_url
+            .contains("client_id=static-client-9")
+    );
+    let cb = browser(&started.authorization_url).await;
+    e.broker.complete_login(cb).await.unwrap();
+    let conn = &e.broker.status().connections[0];
+    assert_eq!(
+        conn.client,
+        Some(goat2_contracts::McpOAuthClientKind::Static)
+    );
+    assert_eq!(e.fake.registrations.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn an_authorization_server_without_s256_is_refused() {
+    let e = env().await;
+    e.fake.pkce_s256.store(false, Ordering::SeqCst);
+    assert_eq!(
+        e.broker
+            .begin_login(login("fake"), REDIRECT)
+            .await
+            .unwrap_err(),
+        McpOAuthErrorCode::PkceUnsupported
+    );
+}
+
+#[tokio::test]
+async fn metadata_pointing_at_private_or_metadata_addresses_is_refused() {
+    for bad in [
+        "http://169.254.169.254/latest/meta-data/iam",
+        "http://10.0.0.1/token",
+        "http://[::ffff:169.254.169.254]/token",
+        "http://0.0.0.0:80/token",
+    ] {
+        let e = env().await;
+        *e.fake.token_endpoint.lock().unwrap() = Some(bad.into());
+        assert_eq!(
+            e.broker
+                .begin_login(login("fake"), REDIRECT)
+                .await
+                .unwrap_err(),
+            McpOAuthErrorCode::UnsafeEndpoint,
+            "{bad}"
+        );
+        assert_eq!(e.fake.registrations.load(Ordering::SeqCst), 0, "{bad}");
+    }
+    let e = env().await;
+    *e.fake.prm_issuer.lock().unwrap() = Some("http://192.168.1.10".into());
+    assert_eq!(
+        e.broker
+            .begin_login(login("fake"), REDIRECT)
+            .await
+            .unwrap_err(),
+        McpOAuthErrorCode::UnsafeEndpoint
+    );
+}
+
+#[tokio::test]
+async fn concurrent_callers_share_one_refresh() {
+    let e = env().await;
+    // Sign in with a token that is already expiring; the refreshed one lives an hour.
+    *e.fake.expires_in.lock().unwrap() = 0;
+    signed_in(&e).await;
+    *e.fake.expires_in.lock().unwrap() = 3600;
+    let mut tasks = Vec::new();
+    for _ in 0..12 {
+        let b = e.broker.clone();
+        tasks.push(tokio::spawn(async move { b.access_token("fake").await }));
+    }
+    let mut tokens = Vec::new();
+    for t in tasks {
+        tokens.push(t.await.unwrap().unwrap());
+    }
+    assert_eq!(
+        e.fake.refreshes.load(Ordering::SeqCst),
+        1,
+        "single flight on expiry"
+    );
+    assert!(tokens.iter().all(|t| t == &tokens[0] && t != "at-1"));
+
+    // With a long-lived token: 12 callers that all saw the same rejected token -> one refresh.
+    let e = env().await;
+    signed_in(&e).await;
+    let rejected = e.broker.access_token("fake").await.unwrap();
+    let mut tasks = Vec::new();
+    for _ in 0..12 {
+        let b = e.broker.clone();
+        let rejected = rejected.clone();
+        tasks.push(tokio::spawn(
+            async move { b.refresh("fake", &rejected).await },
+        ));
+    }
+    let mut fresh = Vec::new();
+    for t in tasks {
+        fresh.push(t.await.unwrap().unwrap());
+    }
+    assert_eq!(e.fake.refreshes.load(Ordering::SeqCst), 1, "single flight");
+    assert!(fresh.iter().all(|t| t == &fresh[0] && t != &rejected));
+}
+
+#[tokio::test]
+async fn a_refused_refresh_marks_the_server_as_needing_sign_in() {
+    let e = env().await;
+    signed_in(&e).await;
+    e.fake.refresh_refused.store(true, Ordering::SeqCst);
+    let current = e.broker.access_token("fake").await.unwrap();
+    assert_eq!(
+        e.broker.refresh("fake", &current).await.unwrap_err(),
+        McpOAuthErrorCode::Refresh
+    );
+    let conn = &e.broker.status().connections[0];
+    assert_eq!(conn.state, McpOAuthState::NeedsSignIn);
+    assert_eq!(conn.error, Some(McpOAuthErrorCode::Refresh));
+    // Signing in again clears it.
+    e.fake.refresh_refused.store(false, Ordering::SeqCst);
+    signed_in(&e).await;
+    assert_eq!(state_of(&e), McpOAuthState::Connected);
+}
+
+#[tokio::test]
+async fn sign_out_revokes_at_the_server_and_deletes_the_record() {
+    let e = env().await;
+    signed_in(&e).await;
+    e.broker.revoke("fake").await.unwrap();
+    assert_eq!(e.fake.revocations.load(Ordering::SeqCst), 2);
+    assert_eq!(state_of(&e), McpOAuthState::SignedOut);
+    assert!(e.broker.access_token("fake").await.is_err());
+}
+
+#[tokio::test]
+async fn editing_the_server_url_never_sends_the_tokens_to_the_new_url() {
+    let e = env().await;
+    signed_in(&e).await;
+    e.settings
+        .update(|s| {
+            s.mcp_servers.insert(
+                "fake".into(),
+                McpServerConfig::Http {
+                    enabled: true,
+                    url: "https://elsewhere.example/mcp".into(),
+                    headers: BTreeMap::new(),
+                },
+            );
+        })
+        .unwrap();
+    assert_eq!(state_of(&e), McpOAuthState::SignedOut);
+    assert!(e.broker.access_token("fake").await.is_err());
+    assert!(e.broker.gateway_servers(&e.settings.get()).is_empty());
+}
+
+struct Gateway {
+    url: String,
+    token: String,
+}
+
+async fn session(e: &Env, driver: &str, thread: &str) -> Option<Gateway> {
+    let addr = serve(gateway_router(e.broker.clone())).await;
+    let store = McpServerStore::open(e.dir.path()).unwrap();
+    let approvals = Arc::new(ApprovalValues::default());
+    let mcp_url = format!("http://{addr}/mcp");
+    let bundle = e
+        .broker
+        .resolve_session(
+            &store,
+            driver,
+            &e.settings.get(),
+            None,
+            &approvals,
+            GatewaySession {
+                thread_id: thread,
+                mcp_url: &mcp_url,
+            },
+        )
+        .await;
+    let server = bundle.servers.into_iter().find(|s| s.name == "fake")?;
+    let ExternalMcpTransport::Http { url, headers } = server.transport else {
+        panic!("gateway entries are HTTP");
+    };
+    assert_eq!(url, format!("http://{addr}/mcp/gateway/fake"));
+    assert!(goat2_contracts::is_goat_mcp_gateway_url(&url));
+    let token = headers["Authorization"]
+        .strip_prefix("Bearer ")
+        .unwrap()
+        .to_owned();
+    assert!(token.starts_with("g2gw_"));
+    assert!(
+        !headers.values().any(|v| v.contains("at-")),
+        "no upstream token in the spec"
+    );
+    assert!(
+        !bundle.approval_guards.is_empty(),
+        "gateway token registered for approval scrubbing"
+    );
+    Some(Gateway { url, token })
+}
+
+async fn call(g: &Gateway, bearer: &str, extra: &[(&str, &str)]) -> (u16, HeaderMap, String) {
+    let mut req = reqwest::Client::new()
+        .post(&g.url)
+        .header("authorization", format!("Bearer {bearer}"))
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"}).to_string());
+    for (k, v) in extra {
+        req = req.header(*k, *v);
+    }
+    let resp = req.send().await.unwrap();
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    (status, headers, resp.text().await.unwrap())
+}
+
+#[tokio::test]
+async fn the_gateway_swaps_in_the_upstream_bearer_and_never_returns_it() {
+    let e = env().await;
+    signed_in(&e).await;
+    for driver in ["codex", "claudeAgent", "grok", "antigravity"] {
+        let g = session(&e, driver, "thr-1").await.expect(driver);
+        let (status, headers, body) = call(&g, &g.token, &[]).await;
+        assert_eq!(status, 200, "{driver}: {body}");
+        assert_eq!(headers["mcp-session-id"], "sess-1");
+        assert!(body.contains("\"ok\":true"));
+        assert!(!body.contains("at-1"));
+        assert!(headers.get("www-authenticate").is_none());
+        let seen = e
+            .fake
+            .upstream_auth_seen
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            seen, "Bearer at-1",
+            "upstream got the OAuth token, not the gateway token"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_gateway_refreshes_once_after_a_401_and_retries() {
+    let e = env().await;
+    signed_in(&e).await;
+    let g = session(&e, "codex", "thr-1").await.unwrap();
+    // The server revokes the access token on its side (refresh token still good).
+    *e.fake.valid_access.lock().unwrap() = "rotated-elsewhere".into();
+    let (status, _, body) = call(&g, &g.token, &[]).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(e.fake.refreshes.load(Ordering::SeqCst), 1);
+    assert!(!body.contains("rt-"));
+
+    // Now refresh is refused too: the agent gets a JSON-RPC error naming the fix.
+    *e.fake.valid_access.lock().unwrap() = "rotated-again".into();
+    e.fake.refresh_refused.store(true, Ordering::SeqCst);
+    let (status, _, body) = call(&g, &g.token, &[]).await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["id"], 7);
+    assert_eq!(v["error"]["code"], super::GATEWAY_SIGN_IN_ERROR);
+    assert_eq!(v["error"]["data"]["reason"], "mcp_oauth_sign_in_required");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Skills & MCP")
+    );
+    assert_eq!(state_of(&e), McpOAuthState::NeedsSignIn);
+}
+
+#[tokio::test]
+async fn the_gateway_refuses_strangers_browsers_other_servers_and_out_of_scope_threads() {
+    let e = env().await;
+    signed_in(&e).await;
+    let g = session(&e, "codex", "thr-1").await.unwrap();
+    let before = e.fake.upstream_auth_seen.lock().unwrap().len();
+
+    assert_eq!(call(&g, "g2gw_forged", &[]).await.0, 401);
+    assert_eq!(call(&g, "", &[]).await.0, 401);
+    assert_eq!(
+        call(&g, &g.token, &[("origin", "https://evil.example")])
+            .await
+            .0,
+        403
+    );
+    let other = Gateway {
+        url: g.url.replace("/fake", "/other"),
+        token: g.token.clone(),
+    };
+    assert_eq!(call(&other, &g.token, &[]).await.0, 403);
+
+    // The bot loses access mid-session: the next call is refused.
+    e.scope
+        .0
+        .lock()
+        .unwrap()
+        .push(("thr-1".into(), "fake".into()));
+    let (status, _, body) = call(&g, &g.token, &[]).await;
+    assert_eq!(status, 403);
+    assert!(body.contains("mcp_oauth_scope_denied"));
+    // And a new session for that thread does not get the server at all.
+    assert!(session(&e, "codex", "thr-1").await.is_none());
+    assert_eq!(
+        e.fake.upstream_auth_seen.lock().unwrap().len(),
+        before,
+        "nothing reached the upstream server"
+    );
+
+    // Revoking the thread's grants kills its gateway tokens.
+    let g2 = session(&e, "codex", "thr-2").await.unwrap();
+    assert_eq!(call(&g2, &g2.token, &[]).await.0, 200);
+    e.broker.revoke_thread("thr-2");
+    assert_eq!(call(&g2, &g2.token, &[]).await.0, 401);
+}
+
+#[test]
+fn nothing_secret_reaches_debug_output() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let e = env().await;
+        signed_in(&e).await;
+        let g = session(&e, "codex", "thr-1").await.unwrap();
+        let grants = format!("{:?}", e.broker);
+        let status = serde_json::to_string(&e.broker.status()).unwrap();
+        for out in [&grants, &status] {
+            assert!(
+                !out.contains("at-1") && !out.contains("rt-1") && !out.contains(&g.token),
+                "{out}"
+            );
+        }
+    });
+}
+
+#[test]
+fn no_token_code_or_state_reaches_the_logs() {
+    use std::io::Write;
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl Write for Buf {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut secrets: Vec<String> = Vec::new();
+    rt.block_on(async {
+        let e = env().await;
+        let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+        let cb = browser(&started.authorization_url).await;
+        secrets.push(cb.state.clone().unwrap());
+        secrets.push(cb.code.clone().unwrap());
+        e.broker.complete_login(cb).await.unwrap();
+        let g = session(&e, "codex", "thr-1").await.unwrap();
+        secrets.push(g.token.clone());
+        *e.fake.valid_access.lock().unwrap() = "rotated".into();
+        assert_eq!(call(&g, &g.token, &[]).await.0, 200);
+        e.fake.refresh_refused.store(true, Ordering::SeqCst);
+        *e.fake.valid_access.lock().unwrap() = "rotated-again".into();
+        assert_eq!(call(&g, &g.token, &[]).await.0, 200);
+        e.broker.revoke("fake").await.unwrap();
+    });
+    let logs = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+    assert!(
+        logs.contains("MCP OAuth"),
+        "the flow logged something: {logs}"
+    );
+    for secret in secrets
+        .iter()
+        .map(String::as_str)
+        .chain(["at-1", "rt-1", "at-2", "rt-2"])
+    {
+        assert!(!logs.contains(secret), "{secret} reached the logs");
+    }
+}

@@ -60,6 +60,7 @@ pub mod live_residency;
 #[cfg(test)]
 mod live_residency_tests;
 pub(crate) mod mcp_lazy;
+mod mcp_oauth_scope;
 pub mod mcp_ops;
 #[cfg(all(test, unix))]
 mod mcp_telemetry_tests;
