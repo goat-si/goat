@@ -63,3 +63,43 @@ to `builtin`, which matches what the host runs. The Aside/EngineChoice rendering
 fill `ScreenCell.engine` and `ScreenRunResult.engine` in `screen_run.rs`; no web change is then needed. The hosted live
 view sends no input or takeover (P3 satisfied).
 
+
+## B: what changed (commit on this branch)
+
+- `browserClaimPaletteItem.tsx`: enabled with the preview bridge or a connected host (`palettePort.connected`).
+- `RemoteBrowserLiveView.tsx`: takes `machine | null`; `useHostBrowserThread` picks a host-local thread when there is no
+  preview bridge; no relay gate for the host's own view; engine pill reads `latestBrowserEngineForTab`, `isRemote` from
+  the machine; header names the host machine (`browser.live.thisHost` fallback, 9 locales). Subscribe-only.
+- `V1BrowserTab.tsx`: routes host-local threads to that view when there is no bridge; the desktop path is unchanged.
+- `remoteBrowserTabs.ts` / `Goat2BrowserHost.tsx`: `includeHostThreads` when there is no bridge.
+- `browserEngineChoice.ts` (new), `useComputerUseSessions.ts`, `PreviewSessionStack.tsx`: cards carry
+  `engine`/`engineChoice`; the pill gets them plus `isRemote` and the card machine's name.
+
+## C: verification (this branch, cc-04, Linux)
+
+- Red-first: `HostBrowserLiveView.test.tsx` 3/3 failed with the four implementation files stashed and passed with
+  them; `browserClaimPaletteItem.test.tsx` WS case failed before the fix; the two engine/isRemote cases in
+  `useComputerUseSessions.test.tsx` and `PreviewSessionStack.test.tsx` failed before the fix (`builtin` vs `aside`).
+- Web unit: `src/v1/seam/goat2/browser`, `preview-sessions`, `components/preview`: 37 files, 251 tests passed. Wider
+  run (`src/v1/seam/goat2`, `components/preview`, `src/host`): 3287/3288; the one failure
+  (`projectSettingsMenu.test.tsx`, a 1.7 s timing case) passed 3/3 alone and does not touch this diff.
+- `pnpm -r typecheck`, `pnpm check:i18n`, `pnpm check:ratchets` (after removing two `useMemo` that broke
+  `manual-memo-hooks` 85/83), `python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts origin/goat2 HEAD`
+  (0 findings): pass.
+- Rust (no Rust changed): `cargo fmt --all --check`, `cargo check --workspace --all-targets --locked`,
+  `RUST_TEST_THREADS=4 cargo test -p goat2-host-ws --lib mobile_live_view` (3), `cargo test -p goat2-host --test
+  phone_ws` (22): pass.
+- Screenshots: Light and Dark of the web-only host live view, Chromium via vitest browser mode (scratch test, not kept).
+- C-Gate (codex xai/grok-4.7 xhigh): APPROVE, no P0/P1. P3: GOAT 1 `browser.claim` (v1 `browserClaimPaletteItem.tsx:11`
+  -> `browserClaimRequest.ts:33`, consumed by `YourBrowserSection.tsx:48`) also queues a claim of the person's own
+  browser window (picker, attach, end/revoke); GOAT 2 has no host API for that yet, so this slice opens the Browser
+  panel only. Follow-up.
+
+NOT RUN: cargo clippy (no Rust crate touched). NOT RUN: web `browser` project suite beyond the screenshot render.
+NOT RUN: a packaged hosted-web session against a live host. Seam baseline unchanged (no entry names these files).
+
+## D
+
+Pushed for review, not merged. Follow-ups: 6A-1 to fill `ScreenCell.engine` / `ScreenRunResult.engine` in
+`screen_run.rs`; a host API for claiming the person's own browser window (GOAT 1 parity).
+
