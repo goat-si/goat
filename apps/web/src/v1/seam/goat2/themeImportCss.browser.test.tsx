@@ -191,6 +191,34 @@ describe("Settings › Appearance › theme file CSS", () => {
     await vi.waitFor(() => expect(getComputedStyle(target).color).not.toBe(PAINTED));
   });
 
+  it("keeps nothing when the host refuses the theme's CSS (its sanitizer also checks contrast) and says so", async () => {
+    const target = sidebar();
+    const fake = await connected();
+    fake.refuseAppearanceUpdates("customThemes[0]: css: NEEDS_CONTRAST_LOW");
+    const container = await renderScreen();
+    await upload(container, "harbor-night.json", goat1File(SIDEBAR_CSS));
+
+    await vi.waitFor(
+      () => expect(importError(container)).toBe("The GOAT host did not accept this theme's CSS, so the theme was not imported."),
+      WAIT,
+    );
+    expect(getAppearancePaletteState().customThemes).toEqual([]);
+    expect(localStorage.getItem("goat2:custom-themes")).toBeNull();
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("goat-chat");
+    expect(getComputedStyle(target).color).not.toBe(PAINTED);
+  });
+
+  it("asks for a host connection before importing a theme with CSS, which only the host can fully check", async () => {
+    const container = await renderScreen();
+    await upload(container, "harbor-night.json", goat1File(SIDEBAR_CSS));
+
+    await vi.waitFor(
+      () => expect(importError(container)).toBe("Connect to a GOAT host to import a theme with CSS."),
+      WAIT,
+    );
+    expect(getAppearancePaletteState().customThemes).toEqual([]);
+  });
+
   it("lets only the latest selection import: a slower earlier file read never replaces a newer import", async () => {
     await connected();
     const container = await renderScreen();
