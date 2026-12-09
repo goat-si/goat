@@ -98,7 +98,8 @@ export interface MemoryBodyLike {
  * memory client does).
  */
 export interface MemoryClientLike<Body extends MemoryBodyLike = MemoryCommandBody> {
-  command(body: Body, clientRequestId?: string): Promise<CommandResult>;
+  /** A function property (not a method) so the body type is checked contravariantly. */
+  readonly command: (body: Body, clientRequestId?: string) => Promise<CommandResult>;
 }
 
 const DEFAULT_UNAVAILABLE_MESSAGE = "Memory is not available on this host yet.";

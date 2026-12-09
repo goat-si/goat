@@ -45,3 +45,15 @@ After the change, at 41efeadce8:
 - `python3 scripts/v1-lift.py --check`: 0 problems. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
 
 NOT RUN: mobile adoption of the new modules (a later slice); no UI change, so no screenshots.
+
+## Review
+
+One read-only review round (task.create, role review, codex `xai/grok-4.7`): no P0/P1. Fixed forward before the PR:
+
+- P2: `MemoryClientLike.command` was a method, so method bivariance let a memory-only client take any body. It is a
+  function property now; a probe calling `runMemoryCommand(memoryOnlyClient, { type: "stop_thread" })` fails tsc.
+- P3: the Web phones shim read the machine noun for every result; `phoneCommandMessage` now takes it as a callback
+  read only for `phones_full` (the test passes a throwing callback for the other reasons).
+
+Re-run after the fixes: client tests 264 passed, client and web typecheck exit 0, web memory/artifacts/phones/settings
+vitest 17 files 105 tests passed, `pnpm check:ratchets` exit 0 (`goat2-client-impure-imports 0 / 0`).

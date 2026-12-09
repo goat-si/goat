@@ -79,13 +79,14 @@ describe("PhonesFeedController", () => {
 describe("phone refusal copy", () => {
   it("names the machine the platform passes in", () => {
     expect(phonesFullMessage("Mac")).toBe("This Mac already has the most devices it can pair. Remove one first.");
-    expect(phoneCommandMessage(refused("phones_full"), "PC")).toBe("This PC already has the most devices it can pair. Remove one first.");
+    expect(phoneCommandMessage(refused("phones_full"), () => "PC")).toBe("This PC already has the most devices it can pair. Remove one first.");
     expect(PHONE_PAIRING_OUTCOME_COPY.declined).toBe("Declined. The phone was not paired.");
   });
 
   it("maps known refusals and falls back to the host's message", () => {
-    expect(phoneCommandMessage({ type: "command_result", reqId: "r", ok: true } as unknown as CommandResult, "Mac")).toBeNull();
-    expect(phoneCommandMessage(refused("already_answered"), "Mac")).toBe("That pairing was already answered.");
-    expect(phoneCommandMessage(refused("other", "Nope."), "Mac")).toBe("Nope.");
+    const noun = () => { throw new Error("the machine noun is only read for phones_full"); };
+    expect(phoneCommandMessage({ type: "command_result", reqId: "r", ok: true } as unknown as CommandResult, noun)).toBeNull();
+    expect(phoneCommandMessage(refused("already_answered"), noun)).toBe("That pairing was already answered.");
+    expect(phoneCommandMessage(refused("other", "Nope."), noun)).toBe("Nope.");
   });
 });

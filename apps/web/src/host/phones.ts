@@ -16,5 +16,5 @@ export const PAIRING_OUTCOME: Readonly<Record<string, string>> = {
 
 /** What a phone command's refusal says to the person; null when it went through. */
 export function phoneCommandMessage(result: CommandResult): string | null {
-  return phoneCommandMessageFor(result, machineNounEn());
+  return phoneCommandMessageFor(result, machineNounEn);
 }

@@ -22,13 +22,14 @@ export function phonesFullMessage(machineNoun: string): string {
   return `This ${machineNoun} already has the most devices it can pair. Remove one first.`;
 }
 
-/** What a phone command's refusal says to the person; null when it went through. */
-export function phoneCommandMessage(result: CommandResult, machineNoun: string): string | null {
+/** What a phone command's refusal says to the person; null when it went through. `machineNoun` is read only for the
+ * refusal that names this machine. */
+export function phoneCommandMessage(result: CommandResult, machineNoun: () => string): string | null {
   if (result.ok) return null;
   switch (result.error?.reason) {
     case "already_answered": return "That pairing was already answered.";
     case "pairing_not_found": return "That pairing is no longer waiting.";
-    case "phones_full": return phonesFullMessage(machineNoun);
+    case "phones_full": return phonesFullMessage(machineNoun());
     // R-D (goat2_mesh_pairing): gone from this host's list, the Pen node has not taken the change yet; the host retries.
     case "phones_not_revoked_at_node": return "Removed here; this machine is still telling its network. The phone can't use it meanwhile.";
     default: return result.error?.message ?? "The host did not take this.";
