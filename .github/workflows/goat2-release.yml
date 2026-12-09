@@ -35,6 +35,8 @@ name: GOAT 2 Release
 # - macOS signing/notarization runs ONLY on the self-hosted Mac Studio runner using its local
 #   keychain and notary profile validated by `scripts/release/mac-runner-preflight.sh --ci`.
 # - Linux and Windows desktop installers are unsigned (`GOAT_DESKTOP_SIGNED: "false"`), matching v1.
+#   Windows files can be Authenticode-signed through SignPath Foundation, opt-in and never blocking: off unless
+#   `vars.GOAT2_SIGNPATH_ENABLED == 'on'` and `secrets.SIGNPATH_API_TOKEN` is set (docs/operations/windows-signpath.md).
 on:
   push:
     tags:
@@ -859,10 +861,12 @@ jobs:
     if: needs.prepare.result == 'success'
     # Exact v1 goat-ci.yml:117 lidge fallback rule (linux/x64 opts into lidge only when LIDGE_RUNNERS == 'on').
     runs-on: ${{ matrix.platform == 'linux' && matrix.arch == 'x64' && vars.LIDGE_RUNNERS == 'on' && fromJSON('["self-hosted","linux","x64","lidge"]') || matrix.runner_default }}
-    timeout-minutes: 120
+    # 45 more minutes when Windows signing is on: three SignPath requests per Windows leg, each step capped at 15.
+    timeout-minutes: ${{ vars.GOAT2_SIGNPATH_ENABLED == 'on' && 165 || 120 }}
     permissions:
       contents: read
       # Reads this run's job list while waiting for host_xbuild (step "Wait for the lidge host binaries").
+      # The SignPath action also reads it to download the unsigned artifact it signs.
       actions: read
     strategy:
       fail-fast: false
@@ -1155,7 +1159,78 @@ jobs:
           tar -xf "$host_bin/host-bin.tar" -C "$bin_dir"
           (cd "$bin_dir" && sha256sum -c "$host_bin/SHA256SUMS")
 
+      # Opt-in Windows Authenticode signing through SignPath Foundation (docs/operations/windows-signpath.md), modeled
+      # on lidge-jun/opencodex release.yml. Off unless the repository variable GOAT2_SIGNPATH_ENABLED is 'on' and the
+      # SIGNPATH_API_TOKEN secret is set. Every signing step continues on error, and windows-signing.ts swaps a signed
+      # file in only after it verified, keeping the unsigned original otherwise: signing never fails a release.
+      - name: Plan Windows signing
+        id: signpath_plan
+        if: matrix.platform == 'windows'
+        continue-on-error: true
+        env:
+          GOAT2_SIGNPATH_ENABLED: ${{ vars.GOAT2_SIGNPATH_ENABLED }}
+          SIGNPATH_CONFIGURED: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+        run: node scripts/release/windows-signing.ts plan
+
+      # 1 of 3: the first-party binaries, before packaging, so the server zip and the desktop bundle both carry them.
+      - name: Stage first-party Windows binaries for signing
+        id: signpath_bin_stage
+        if: steps.signpath_plan.outputs.mode == 'sign'
+        continue-on-error: true
+        run: node scripts/release/windows-signing.ts stage --bin-dir "target/${RUST_TARGET}/release" --out "$RUNNER_TEMP/signpath-unsigned-bin"
+
+      - name: Upload first-party Windows binaries for signing
+        id: signpath_bin_upload
+        if: steps.signpath_bin_stage.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.key }}-signpath-unsigned-bin
+          path: ${{ runner.temp }}/signpath-unsigned-bin/*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign first-party Windows binaries through SignPath
+        id: signpath_bin_sign
+        if: steps.signpath_bin_upload.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ steps.signpath_plan.outputs.policy }}
+          artifact-configuration-slug: windows-binaries
+          github-artifact-id: ${{ steps.signpath_bin_upload.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 840
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed-bin
+
+      - name: Swap in the signed first-party Windows binaries
+        id: signpath_bin_apply
+        if: steps.signpath_plan.outputs.mode == 'sign'
+        continue-on-error: true
+        env:
+          SIGN_OUTCOME: ${{ steps.signpath_bin_sign.outcome }}
+          SIGN_TRUST: ${{ steps.signpath_plan.outputs.trust }}
+        run: |
+          set -euo pipefail
+          staged="$RUNNER_TEMP/signpath-unsigned-bin"
+          if command -v cygpath >/dev/null 2>&1; then staged="$(cygpath -u "$staged")"; fi
+          targets=()
+          for f in "$staged"/*.exe; do
+            if [ -f "$f" ]; then targets+=(--target "target/${RUST_TARGET}/release/$(basename "$f")"); fi
+          done
+          node scripts/release/windows-signing.ts apply --signed-dir "$RUNNER_TEMP/signpath-signed-bin" \
+            --outcome "$SIGN_OUTCOME" --trust "$SIGN_TRUST" "${targets[@]}"
+
       - name: Package platform desktop and server release
+        env:
+          SIGNPATH_MODE: ${{ steps.signpath_plan.outputs.mode }}
         run: |
           set -euo pipefail
           pkg_args=(
@@ -1174,6 +1249,8 @@ jobs:
             pkg_args+=(--build-version "$TAG")
           fi
           [ "$PLATFORM" != "windows" ] || pkg_args+=(--cua-driver-dir "$RUNNER_TEMP/cua-driver")
+          # Signing keeps the Windows stage so the fused desktop exe can be signed and the installer rebuilt around it.
+          [ "${SIGNPATH_MODE:-}" != "sign" ] || pkg_args+=(--windows-stage-dir "$RUNNER_TEMP/ws")
           if [ -n "${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}" ] && [ -f "$GOAT2_RELEASE_PUBLIC_KEY_FILE" ]; then
             pkg_args+=(--public-key-file "$GOAT2_RELEASE_PUBLIC_KEY_FILE")
           elif [ -f "apps/desktop/resources/release-public-key.pem" ]; then
@@ -1181,7 +1258,103 @@ jobs:
           fi
           node "${pkg_args[@]}"
 
+      # 2 of 3: the desktop exe the packager fused and kept in --windows-stage-dir; makensis then runs again around it.
+      - name: Upload the Windows desktop exe for signing
+        id: signpath_exe_upload
+        if: steps.signpath_plan.outputs.mode == 'sign'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.key }}-signpath-unsigned-desktop-exe
+          path: ${{ runner.temp }}/ws/app/${{ needs.prepare.outputs.channel == 'nightly' && 'GOAT 2 (Nightly).exe' || 'GOAT 2.exe' }}
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the Windows desktop exe through SignPath
+        id: signpath_exe_sign
+        if: steps.signpath_exe_upload.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ steps.signpath_plan.outputs.policy }}
+          artifact-configuration-slug: windows-desktop-exe
+          github-artifact-id: ${{ steps.signpath_exe_upload.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 840
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed-exe
+
+      - name: Swap in the signed Windows desktop exe
+        id: signpath_exe_apply
+        if: steps.signpath_plan.outputs.mode == 'sign'
+        continue-on-error: true
+        env:
+          SIGN_OUTCOME: ${{ steps.signpath_exe_sign.outcome }}
+          SIGN_TRUST: ${{ steps.signpath_plan.outputs.trust }}
+          APP_EXE: ${{ needs.prepare.outputs.channel == 'nightly' && 'GOAT 2 (Nightly).exe' || 'GOAT 2.exe' }}
+        run: |
+          node scripts/release/windows-signing.ts apply --signed-dir "$RUNNER_TEMP/signpath-signed-exe" \
+            --outcome "$SIGN_OUTCOME" --trust "$SIGN_TRUST" --target "$RUNNER_TEMP/ws/app/$APP_EXE"
+
+      - name: Rebuild the Windows installer around the signed desktop exe
+        id: signpath_rebuild
+        if: steps.signpath_exe_apply.outputs.signed == 'true'
+        continue-on-error: true
+        run: |
+          node scripts/release/windows-signing.ts rebuild-installer --nsi "$RUNNER_TEMP/ws/installer.nsi" \
+            --setup-exe "release-platform/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-win-${ARCH}-setup.exe"
+
+      # 3 of 3: the NSIS installer itself, before the verify step installs and smoke-tests it.
+      - name: Upload the Windows installer for signing
+        id: signpath_setup_upload
+        if: steps.signpath_plan.outputs.mode == 'sign'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.key }}-signpath-unsigned-installer
+          path: release-platform/GOAT-2-${{ needs.prepare.outputs.channel }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.short_sha }}-win-${{ matrix.arch }}-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the Windows installer through SignPath
+        id: signpath_setup_sign
+        if: steps.signpath_setup_upload.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ steps.signpath_plan.outputs.policy }}
+          artifact-configuration-slug: windows-installer
+          github-artifact-id: ${{ steps.signpath_setup_upload.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 840
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed-setup
+
+      - name: Swap in the signed Windows installer
+        id: signpath_setup_apply
+        if: steps.signpath_plan.outputs.mode == 'sign'
+        continue-on-error: true
+        env:
+          SIGN_OUTCOME: ${{ steps.signpath_setup_sign.outcome }}
+          SIGN_TRUST: ${{ steps.signpath_plan.outputs.trust }}
+        run: |
+          node scripts/release/windows-signing.ts apply --signed-dir "$RUNNER_TEMP/signpath-signed-setup" \
+            --outcome "$SIGN_OUTCOME" --trust "$SIGN_TRUST" \
+            --target "release-platform/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-win-${ARCH}-setup.exe"
+
       - name: Verify platform desktop and server release
+        env:
+          SIGNPATH_TRUST: ${{ steps.signpath_plan.outputs.trust }}
+          SIGNED_BIN: ${{ steps.signpath_bin_apply.outputs.signed }}
+          SIGNED_EXE: ${{ steps.signpath_exe_apply.outputs.signed }}
+          REBUILT_INSTALLER: ${{ steps.signpath_rebuild.outputs.rebuilt }}
+          SIGNED_SETUP: ${{ steps.signpath_setup_apply.outputs.signed }}
         run: |
           set -euo pipefail
           mkdir -p reports
@@ -1203,6 +1376,16 @@ jobs:
           elif [ "$DRY_RUN" = "false" ]; then
             echo "::error::Production release requires packaged Ed25519 updater public key verification on $MATRIX_KEY"
             exit 1
+          fi
+          # Authenticode is checked only for what a signing step above swapped in; an unsigned build adds nothing.
+          authenticode_scopes=""
+          [ "${SIGNED_BIN:-}" != "true" ] || authenticode_scopes="cli"
+          if [ "${SIGNED_EXE:-}" = "true" ] && [ "${REBUILT_INSTALLER:-}" = "true" ]; then
+            authenticode_scopes="${authenticode_scopes:+$authenticode_scopes,}desktop-exe"
+          fi
+          [ "${SIGNED_SETUP:-}" != "true" ] || authenticode_scopes="${authenticode_scopes:+$authenticode_scopes,}installer"
+          if [ -n "$authenticode_scopes" ]; then
+            verify_args+=(--expect-authenticode "$SIGNPATH_TRUST" --authenticode-scopes "$authenticode_scopes")
           fi
 
           if [ "$PLATFORM" = "windows" ]; then
