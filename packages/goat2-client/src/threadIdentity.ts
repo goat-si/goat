@@ -92,15 +92,26 @@ function launcherOwnerIndexOf(cards: Readonly<Record<string, HeldCardLike | unde
  *   machine holding the launcher thread id (a host before the device-id fix names the launcher's machine by its Pen 2
  *   node id, not the device id its cards are held by: a third machine viewing a launch between two others);
  *   undefined when more than one remote machine holds it, or none does (never taken for this machine).
+ *
+ * `localNodeId` is this machine's own node id, for a caller that has it (the fleet's local machine; null while it is not
+ * known). With it an id other than this machine's never resolves to a same-id local card: it resolves to the remote
+ * machine that holds the launcher or to undefined, so a remote launcher whose card is missing never shows or opens an
+ * unrelated local thread. A launcher on this machine's own node id is this machine. Without it (undefined) an unknown
+ * id still falls back to a local card with the id, as above.
  */
 export function resolveLauncherOwnerNode(
   child: { readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined },
   ref: { readonly threadId: string; readonly environmentId?: string | null | undefined },
   cards: Readonly<Record<string, HeldCardLike | undefined>>,
+  localNodeId?: string | null,
 ): string | null | undefined {
   const rawEnvId = ref.environmentId?.trim() || null;
   if (rawEnvId === null) return child.machine?.nodeId ?? null;
   if (rawEnvId === LOCAL_HOST_ENVIRONMENT_ID) return null;
+  if (localNodeId !== undefined) {
+    if (localNodeId !== null && rawEnvId === localNodeId) return null;
+    return launcherOwnerIndexOf(cards).remoteOwnerOf(ref);
+  }
   const owner = launcherOwnerIndexOf(cards).ownerOf(ref, child);
   if (owner === rawEnvId) return owner;
   const local = cards[ref.threadId];
@@ -129,13 +140,16 @@ export function resolveParentScope(
  *   `threadKey(threadId, { nodeId })`
  * - ambiguous (the thread is held on more than one machine) -> the key the raw id names, which no held card answers
  *   to unless that machine holds it (see resolveLauncherOwnerNode).
+ * `localNodeId`: this machine's node id when the caller knows it (see resolveLauncherOwnerNode); with it a remote
+ * launcher never resolves to a same-id local card.
  */
 export function resolveLauncherOwnerKey<C extends HeldCardLike>(
   child: Pick<C, "machine">,
   ref: { readonly threadId: string; readonly environmentId?: string | null | undefined },
   cards: Readonly<Record<string, C | undefined>>,
+  localNodeId?: string | null,
 ): string {
-  const owner = resolveLauncherOwnerNode(child, ref, cards);
+  const owner = resolveLauncherOwnerNode(child, ref, cards, localNodeId);
   if (owner === undefined) return threadKey(ref.threadId, { nodeId: ref.environmentId?.trim() ?? "" });
   return owner === null ? ref.threadId : threadKey(ref.threadId, { nodeId: owner });
 }

@@ -33,6 +33,9 @@ export interface Goat2InboxSource {
   readonly threads: Readonly<Record<string, Goat2InboxThread>>;
   /** Canonical host SubscribeInbox feed when loaded (B-F09). */
   readonly inbox?: Goat2InboxHostFeed | null;
+  /** This machine's own node id (the fleet's local machine), null while the fleet is not known. With it (null too) a
+   * remote launcher never resolves to a same-id local thread; absent, an unknown machine id may (threadIdentity). */
+  readonly localNodeId?: string | null;
 }
 
 /** A resolve_request body (the composer dock's, seam goat2/dock/requests.ts resolveBody / an approval decision). */

@@ -10,6 +10,8 @@ import type { InboxFeed } from "../host/client.ts";
 import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
+import { findLocalFleetMachine } from "../fleet/localMachine.ts";
+import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import type { ThreadView } from "../host/store.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -80,6 +82,8 @@ export function InboxBridge(): null {
   const cards = useHostSelector((s) => selectInboxCards(s.state.cards), shallowRecordEqual);
   const connected = useHostSelector((s) => s.connection === "open", Object.is);
   const demo = useHostSelector((s) => s.demo !== null, Object.is);
+  // This machine's node id, so the inbox never names a remote launcher after a same-id local thread (seam inbox/feed.ts).
+  const localNodeId = findLocalFleetMachine(useFleetFeed().snapshot)?.status.machine.nodeId ?? null;
   const [inboxFeed, setInboxFeed] = useState<InboxFeed | null>(null);
   const hostInbox = !demo && inboxFeed?.loaded ? inboxFeed : null;
   // The host refused the stream or gave up on it (InboxFeed.unavailable), or there is no host stream (demo).
@@ -167,8 +171,9 @@ export function InboxBridge(): null {
       cards,
       threads,
       inbox: hostInbox,
+      localNodeId,
     });
-  }, [connected, cards, views, waiting, unwatched, hostInbox]);
+  }, [connected, cards, views, waiting, unwatched, hostInbox, localNodeId]);
   useEffect(() => () => setGoat2InboxSource(null), []);
   useEffect(() => installGoat2InboxPort({
     resolve: async (body) => {

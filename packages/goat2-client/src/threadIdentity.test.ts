@@ -4,6 +4,8 @@ import {
   REMOTE_MACHINE_ID_PREFIX,
   decodeRemoteMachineThreadId,
   encodeRemoteMachineThreadId,
+  resolveLauncherOwnerKey,
+  resolveLauncherOwnerNode,
   resolveThreadOpenKey,
   scopeRemoteTurnItem,
   threadKey,
@@ -68,5 +70,35 @@ describe("resolveThreadOpenKey", () => {
     expect(resolveThreadOpenKey({ [threadKey("t", a)]: onA, [threadKey("t", b)]: onB }, "t", null)).toEqual({ key: "t", held: false, ambiguous: true });
     expect(resolveThreadOpenKey({ t: local }, "t", "b")).toEqual({ key: threadKey("t", b), held: false, ambiguous: false });
     expect(resolveThreadOpenKey({}, threadKey("t", a), null)).toEqual({ key: threadKey("t", a), held: false, ambiguous: false });
+  });
+});
+
+describe("resolveLauncherOwnerKey with this machine's node id", () => {
+  const peer = { nodeId: "peer", name: "Peer" };
+  const remoteChild = { id: "child", machine: peer };
+  const localLauncher = { id: "launcher" };
+  const remoteLauncher = { id: "launcher", machine: peer };
+
+  it("never resolves a remote launcher to a same-id local card when the remote card is missing", () => {
+    const cards = { launcher: localLauncher, [threadKey("child", peer)]: remoteChild };
+    const ref = { threadId: "launcher", environmentId: "studio" };
+    expect(resolveLauncherOwnerNode(remoteChild, ref, cards, "this-mac")).toBeUndefined();
+    expect(resolveLauncherOwnerKey(remoteChild, ref, cards, "this-mac")).not.toBe("launcher");
+    // Not knowing this machine's node id yet does not make an unknown machine this one either.
+    expect(resolveLauncherOwnerNode(remoteChild, ref, cards, null)).toBeUndefined();
+  });
+
+  it("resolves a launcher on this machine's own mesh node to the local card", () => {
+    const cards = { launcher: localLauncher, [threadKey("child", peer)]: remoteChild };
+    const ref = { threadId: "launcher", environmentId: "this-mac" };
+    expect(resolveLauncherOwnerNode(remoteChild, ref, cards, "this-mac")).toBeNull();
+    expect(resolveLauncherOwnerKey(remoteChild, ref, cards, "this-mac")).toBe("launcher");
+  });
+
+  it("picks the one remote holder over a same-id local card for an unknown machine id", () => {
+    const cards: Record<string, { id: string; machine?: typeof peer }> = { launcher: localLauncher, [threadKey("launcher", peer)]: remoteLauncher };
+    const ref = { threadId: "launcher", environmentId: "pen-node-of-peer" };
+    expect(resolveLauncherOwnerKey({}, ref, cards, "this-mac")).toBe(threadKey("launcher", peer));
+    expect(resolveLauncherOwnerKey({}, { threadId: "launcher", environmentId: "peer" }, cards, "this-mac")).toBe(threadKey("launcher", peer));
   });
 });

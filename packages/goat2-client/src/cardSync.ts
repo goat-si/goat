@@ -206,6 +206,12 @@ export interface LauncherOwnerIndex {
     ref: LauncherRef,
     child: { readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined },
   ) => string | null | undefined;
+  /**
+   * The remote machine that holds the launcher thread, for a client that knows the launcher is not on its own host
+   * (the ref names another machine): the named machine when this map holds its cards, else the one remote machine
+   * holding the thread id; undefined otherwise. A same-id card of this host never answers.
+   */
+  readonly remoteOwnerOf: (ref: LauncherRef) => string | undefined;
   /** A card the indexed map now holds (call after adding it); free until the index is first read. */
   readonly add: (card: HeldCard) => void;
   /** A card the indexed map no longer holds (call after removing it). */
@@ -261,6 +267,13 @@ export function makeLauncherOwnerIndex(
       if (holders === undefined) return localIds.has(ref.threadId) ? null : undefined;
       if (holders.size > 1 || localIds.has(ref.threadId)) return undefined;
       return holders.values().next().value;
+    },
+    remoteOwnerOf: (ref) => {
+      const env = ref.environmentId?.trim() || null;
+      if (!built) build();
+      if (env !== null && cardsByNode.has(env)) return env;
+      const holders = remoteHolders.get(ref.threadId);
+      return holders?.size === 1 ? holders.values().next().value : undefined;
     },
     add: (card) => {
       if (built) add(card);

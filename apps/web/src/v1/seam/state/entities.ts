@@ -6,6 +6,7 @@ import { type EnvironmentId, OrchestrationProjectShell, type ProjectId, type Pro
 import * as Schema from "effect/Schema";
 import { findThreadCard, resolveLauncherOwnerKey, threadKey } from "../../../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
+import { useLocalNodeId } from "./fleetSnapshot.ts";
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, subscribeNewThreadDraft, useListedProjects, useNewThreadDraft } from "../goat2/newThreadDraft";
 import { InNewThreadHero } from "../goat2/inNewThreadHero";
@@ -213,12 +214,13 @@ function launcherIdOf(card: ThreadCard): string | null {
   return typeof launcher.threadId === "string" && launcher.threadId.trim().length > 0 ? launcher.threadId : null;
 }
 
-function launcherCardOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, id: string): ThreadCard | undefined {
+function launcherCardOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, id: string, localNodeId: string | null): ThreadCard | undefined {
   const environmentId = card.launchedBy?.environmentId;
   // A named machine: where this map holds the launcher (resolveLauncherOwnerKey; also a Pen 2 node id from an older
-  // host). The child's own machine otherwise, falling back to a local card with the id (cardShell resolveLauncher).
-  if (environmentId?.trim()) return cards[resolveLauncherOwnerKey(card, { threadId: id, environmentId }, cards)];
-  return cards[threadKey(id, card.machine)] ?? (card.machine ? cards[id] : undefined);
+  // host), this machine when it is this machine's own node id; never a same-id local card for another machine. The
+  // child's own machine otherwise (P2 "Launchers fall back to a colliding local card").
+  if (environmentId?.trim()) return cards[resolveLauncherOwnerKey(card, { threadId: id, environmentId }, cards, localNodeId)];
+  return cards[threadKey(id, card.machine)];
 }
 
 function rootIdOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): string {
@@ -233,7 +235,7 @@ function rootIdOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>)
   return at.id;
 }
 
-function lookupCardsFor(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): Record<string, ThreadCard> {
+function lookupCardsFor(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, localNodeId: string | null): Record<string, ThreadCard> {
   const out: Record<string, ThreadCard> = { [threadKey(card.id, card.machine)]: card };
   let at: ThreadCard = card;
   const seen = new Set<string>();
@@ -246,7 +248,7 @@ function lookupCardsFor(card: ThreadCard, cards: Readonly<Record<string, ThreadC
   }
   const launcherId = launcherIdOf(card);
   if (launcherId !== null) {
-    const launcher = launcherCardOf(card, cards, launcherId);
+    const launcher = launcherCardOf(card, cards, launcherId, localNodeId);
     if (launcher) out[threadKey(launcher.id, launcher.machine)] = launcher;
   }
   return out;
@@ -302,10 +304,10 @@ interface QuietCardKey {
   readonly childrenHold: boolean;
 }
 
-function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): QuietCardKey {
+function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, localNodeId: string | null): QuietCardKey {
   const launcher = card.parent === null ? card.launchedBy : undefined;
   const launcherId = launcherIdOf(card);
-  const launcherCard = launcherId !== null ? launcherCardOf(card, cards, launcherId) : undefined;
+  const launcherCard = launcherId !== null ? launcherCardOf(card, cards, launcherId, localNodeId) : undefined;
   return {
     id: card.id,
     kind: card.kind,
@@ -410,13 +412,14 @@ function quietKeyEqual(a: QuietCardKey, b: QuietCardKey): boolean {
 export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
   const inSidebar = useContext(InThreadSidebar);
   const activeRef = inSidebar ? null : ref;
+  const localNodeId = useLocalNodeId(activeRef !== null);
   // Only this thread's card, its parent chain, and its launcher card (for root / launcher env + title):
   // other cards' frames do not re-render the caller.
   const lookup = useHostSelector((snapshot) => {
     if (activeRef === null) return null;
     const card = cardForRef(snapshot.state.cards, activeRef);
     if (!card || !matchesRefEnvironment(activeRef, card)) return null;
-    return lookupCardsFor(card, snapshot.state.cards);
+    return lookupCardsFor(card, snapshot.state.cards, localNodeId);
   });
   if (!lookup || activeRef === null) return null;
   const card = cardForRef(lookup, activeRef);
@@ -431,6 +434,7 @@ const READ_NULL_SHELL = () => null;
 export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
   const client = useOptionalHostClient();
   const activeRef = client !== null ? ref : null;
+  const localNodeId = useLocalNodeId(activeRef !== null);
   const cacheRef = useRef<{
     readonly client: HostClient | null;
     readonly environmentId: EnvironmentId | null;
@@ -471,7 +475,7 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
       cacheRef.current = { client, environmentId, threadId, key: null, shell: null };
       return null;
     }
-    const key = quietCardKeyOf(card, cards);
+    const key = quietCardKeyOf(card, cards, localNodeId);
     const prev = cacheRef.current;
     if (
       prev !== null &&
@@ -483,7 +487,7 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
     ) {
       return prev.shell;
     }
-    const decoded = cardShell(card, lookupCardsFor(card, cards));
+    const decoded = cardShell(card, lookupCardsFor(card, cards, localNodeId));
     // The sidebar shell cache ignores host-only fields. Publish a new snapshot when the
     // effective cwd changes even if the decoded v1 shell itself is otherwise identical.
     const shell = decoded !== null && prev?.shell === decoded && prev.key?.effectiveCwd !== key.effectiveCwd
