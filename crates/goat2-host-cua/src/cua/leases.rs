@@ -28,8 +28,8 @@ use super::manifest::app_key;
 pub const APP_LEASE_IDLE_MS: i64 = 60_000;
 /// Events dated further than this from the host's clock are not judged.
 pub const REPORT_SKEW_MS: i64 = 60_000;
-/// Canonical reason recorded when physical Esc triggers host-wide emergency stop.
-pub const EMERGENCY_STOP_ESC_REASON: &str = "Stopped computer use (Esc)";
+/// Canonical reason recorded when emergency stop halts host-wide computer use.
+pub const EMERGENCY_STOP_ESC_REASON: &str = "Stopped computer use";
 
 /// Tracks uninterrupted inactivity before reclaiming idle resources.
 #[allow(dead_code)] // Wired into engine.rs in Wave 3B.

@@ -18,7 +18,7 @@ impl AppEngine for CuaAppEngine {
         if self.is_emergency_stopped() {
             return AppReadiness::NotReady {
                 code: "computer_use_emergency_stopped",
-                next_step: "Stopped computer use (Esc). Resume computer use explicitly before making a new request.",
+                next_step: "Stopped computer use. Resume computer use explicitly before making a new request.",
             };
         }
         if self.is_session_locked() {
@@ -146,13 +146,9 @@ impl AppEngine for CuaAppEngine {
                 self.note_helper_input_monitoring(granted);
             }
         } else if probed_a_launch || !self.helper_escape_tap.helper_mode() {
-            // No helper on this host: the host-process rules apply, as they always did.
+            // No helper on this host: Input Monitoring permission alone is never a live panic-chord tap.
             self.helper_escape_tap.set_helper_mode(false);
-            self.update_escape_tap_available(
-                probed
-                    .input_monitoring
-                    .unwrap_or_else(Self::host_escape_tap_available),
-            );
+            self.update_escape_tap_available(Self::host_escape_tap_available());
         }
         // Else a helper engine without a probe launch: probing nothing says nothing of its helper.
         let preflight_block = probed.preflight_block;

@@ -320,7 +320,7 @@ describe("Computer Use chronological timeline receipts", () => {
       renderComputerUseHistoryEntry(escEntry1, { botName: "Scout", locale: "en" }),
     );
     expect(html1).toContain("data-cua-esc-history-line");
-    expect(html1).toContain("Stopped computer use (Esc)");
+    expect(html1).toContain("Stopped computer use");
 
     const escEntry2 = projected.computerUseHistoryByAttachmentId.get(esc2AttachmentId);
     expect(escEntry2).toMatchObject({
@@ -334,7 +334,7 @@ describe("Computer Use chronological timeline receipts", () => {
       renderComputerUseHistoryEntry(escEntry2, { botName: "Scout", locale: "en" }),
     );
     expect(html2).toContain("data-cua-esc-history-line");
-    expect(html2).toContain("Stopped computer use (Esc)");
+    expect(html2).toContain("Stopped computer use");
   });
 
   it("extracts Esc emergency stop history lines from interrupted runs chronologically without footer dumps", () => {
@@ -350,7 +350,7 @@ describe("Computer Use chronological timeline receipts", () => {
         type: "run.finished",
         runId: "run-esc",
         outcome: "interrupted",
-        reason: "Stopped computer use (Esc)",
+        reason: "Stopped computer use",
       }),
     ];
 
