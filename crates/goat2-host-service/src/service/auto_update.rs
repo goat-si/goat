@@ -113,6 +113,16 @@ struct Record {
     /// round reads only the feed and ends the quiet when it names another release.
     #[serde(default)]
     server_feed: Option<String>,
+    /// Since when this Child's server has waited for its Home's server to take a release (#4768).
+    #[serde(default)]
+    home_server_wait: Option<HomeServerWait>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HomeServerWait {
+    to: String,
+    since_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +203,30 @@ impl AutoUpdateRunner {
             path,
             record: Mutex::new(record),
         }
+    }
+
+    /// Whether this Child's server stops waiting for its Home (#4768): the Home does not update its
+    /// own server, or the wait for this release began [policy::MAX_HOME_SERVER_WAIT_MS] ago.
+    fn home_server_wait_over(&self, local: &[Candidate], home: Option<Switches>, now: u64) -> bool {
+        if home.is_some_and(|switches| !switches.servers) {
+            return true;
+        }
+        let Some(to) = local
+            .iter()
+            .find(|c| c.kind == ItemKind::Server)
+            .map(|c| c.to_version.clone())
+        else {
+            return false;
+        };
+        let mut record = self.lock();
+        let since = match &record.home_server_wait {
+            Some(wait) if wait.to == to => wait.since_ms,
+            _ => {
+                record.home_server_wait = Some(HomeServerWait { to, since_ms: now });
+                now
+            }
+        };
+        now.saturating_sub(since) >= policy::MAX_HOME_SERVER_WAIT_MS
     }
 
     /// The last round's state, as peers and the Update dialog show it.
@@ -293,7 +327,11 @@ impl AutoUpdateRunner {
         // again; a Home does it before it restarts OpenCodex, to see that every Child is idle.
         let local = self.local_candidates(&check);
         if role == Some(Role::Child) {
-            let gated = local.iter().any(|c| c.kind == ItemKind::OpenCodex);
+            // OpenCodex and the server (#4768: it waits, bounded, for a Home that is behind) read
+            // their Home's rows now.
+            let gated = local
+                .iter()
+                .any(|c| matches!(c.kind, ItemKind::OpenCodex | ItemKind::Server));
             let cached = self
                 .lock()
                 .home
@@ -317,6 +355,9 @@ impl AutoUpdateRunner {
                 follows_home = home_switches.map(|_| label.clone());
                 home_label = Some(label);
                 home_view = view;
+                if let Some(view) = home_view.as_mut() {
+                    view.server_wait_over = self.home_server_wait_over(&local, home_switches, now);
+                }
             }
         } else if role == Some(Role::Home) && local.iter().any(|c| c.kind == ItemKind::OpenCodex) {
             check = self.updater.check_with_force(true, None, true).await;
@@ -881,6 +922,12 @@ fn find_home(check: &FleetUpdateCheckResult) -> Option<(String, String, HomeView
         row.machine_label.clone(),
         HomeView {
             opencodex_version: row.current_version.clone(),
+            server_version: check
+                .app_and_servers
+                .iter()
+                .find(|e| e.host == row.host && e.kind == FleetServerKind::HostServer)
+                .and_then(|e| e.current_version.clone()),
+            server_wait_over: false,
         },
     ))
 }

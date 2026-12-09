@@ -969,13 +969,15 @@ async fn a_failing_runtime_update_never_holds_back_the_server() {
     assert!(detail.contains("GOAT 2 server 0.4.0 → 0.5.0"), "{detail}");
 }
 
-/// The server follows only this machine's own switch (GOAT 1 runs the server update per server,
-/// apps/server/src/cloud/autoUpdate.ts:104-150): a Child whose Home cannot be found, read, or is
-/// still behind replaces its server anyway; only OpenCodex waits for the Home. lidge, mac-studio,
+/// The server follows this machine's own switch (GOAT 1 runs the server update per server,
+/// apps/server/src/cloud/autoUpdate.ts:104-150): a Child whose Home cannot be found or read replaces
+/// its server anyway; a Home known to be behind holds it back only while that Home updates its own
+/// server, and at most MAX_HOME_SERVER_WAIT_MS (#4768). lidge, mac-studio,
 /// macbookair, macbookpro2 and macmini sat on "Waiting to read its OpenCodex Home's automatic-update
 /// settings" with an idle machine and a published server release (2026-12-07).
 #[tokio::test(start_paused = true)]
-async fn a_child_replaces_its_server_without_waiting_for_its_home() {
+async fn a_child_replaces_its_server_without_waiting_for_an_unknown_home_and_waits_bounded_for_one_behind()
+ {
     let fleet = Arc::new(FakeFleet {
         targets: vec![target("local", true), target("studio", false)],
         ..FakeFleet::default()
@@ -1004,8 +1006,8 @@ async fn a_child_replaces_its_server_without_waiting_for_its_home() {
         "OpenCodex never runs ahead of its Home"
     );
 
-    // Home found, its switches read, still on the old OpenCodex and server: the server goes,
-    // OpenCodex waits.
+    // Home found, its switches read, still on the old OpenCodex and server, updating its own server
+    // automatically: the Child's server waits for it (#4768), and so does OpenCodex.
     fleet.set_runtimes(
         "studio",
         vec![runtime(
@@ -1025,10 +1027,42 @@ async fn a_child_replaces_its_server_without_waiting_for_its_home() {
         runtimes: true,
         servers: true,
     });
+    let waiting = runner(&fleet, &host, None);
+    let state = waiting.run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Waiting, "{state:?}");
+    assert!(host.replacements.lock().unwrap().is_empty());
+    assert!(fleet.applied().is_empty());
+    // Never for good: past the longest wait the server goes.
+    next_round(&host).await;
+    host.later(goat2_fleet::auto_update::MAX_HOME_SERVER_WAIT_MS);
+    let state = waiting.run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
+
+    // A Home that does not update its own server holds nothing back.
+    let host = Arc::new(FakeHost::new(true));
+    *host.home.lock().unwrap() = Some(Switches {
+        runtimes: true,
+        servers: false,
+    });
     let state = runner(&fleet, &host, None).run_round().await;
     assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
     assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
-    assert!(fleet.applied().is_empty());
+
+    // The Home already took the release: the Child's server follows at once.
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("studio".into(), server("0.5.0", "0.5.0"));
+    let host = Arc::new(FakeHost::new(true));
+    *host.home.lock().unwrap() = Some(Switches {
+        runtimes: true,
+        servers: true,
+    });
+    let state = runner(&fleet, &host, None).run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
 }
 
 /// DESKTOP-7ITA50E (2026-12-07): the runtime probe cannot run on Windows, and that error ended
