@@ -93,9 +93,6 @@ MCP catalog tab topic + core interface line, builtin browser skill line, `refere
 desktop `node --test` + `pnpm typecheck`; web typecheck; `pnpm check:ratchets`; `scripts/v1-lift.py --check`;
 `node scripts/check-discipline.ts origin/goat2 HEAD`.
 
-## Status
-
-- P: this file.
 
 ## A-Gate round 1 (Grok 4.7 xhigh): 1 P0, 4 P1, 2 P2, all folded
 
@@ -138,3 +135,37 @@ desktop `node --test` + `pnpm typecheck`; web typecheck; `pnpm check:ratchets`; 
 - The passkey blocklist module is loaded lazily by the route keeper (`startupImportGraph.test.ts` keeps it out of the
   startup and subsystem chunks); a blocklist that cannot load fails closed (untouchable).
 - Line budgets: `AutomationPorts.ts` 998, `ScreenTabOps.ts` 997, `AutomationActions.ts` 978, `AutomationPort.ts` 995.
+
+## Status
+
+- P: this file. A: Grok 4.7 xhigh round 1 (above), all findings folded.
+- B: built as planned plus the A-Gate changes (contract 68c62c2705, host + prelude d7dd9badb7, desktop 792a0c16f8, docs
+  b962c4070f, gates 95fbd30c4e).
+- C: checks below; C-Gate (Grok 4.7 xhigh) round 1 pending.
+- D: PR against goat2 with ui-screenshot-waived (agent and screen API only; the one web change passes a field through).
+
+## Verification (2026-12-09, lidge, Linux)
+
+- `cargo test -p goat2-contracts`: lib screen_relay 9 passed (3 new: Browser 4.1 roundtrip, out-of-bounds and unsafe values,
+  incognito mapping); `--test generated` and `--test p3s_screen_relay` pass; packages/contracts-rs blessed.
+- `cargo test -p goat2-host-screen --lib`: 349 passed (11 new: 8 cell tests in tabs/leapfrog_tests.rs, 3 annotate unit tests).
+- `cargo test -p goat2-screen-cell`, `-p goat2-host-mcp-catalog -p goat2-host-skills`, `-p goat2-host-mcp screen`: pass.
+  Two parity tests (`review_regressions::legacy_shaped_invalid_targets_never_read_or_send`,
+  `mcp::tests::goat_screen_run_metadata_and_screen_target_api_parity`) were already red on goat2 since #4816 (their
+  method lists lacked emulate/network/wsFrames/analyze); both lists now carry #4816's and this slice's methods.
+- `cargo clippy -p goat2-contracts -p goat2-host-screen -p goat2-screen-cell -p goat2-host-mcp-catalog -p goat2-host-skills
+  -p goat2-host-mcp --all-targets -- -D warnings` clean; `cargo fmt --all --check` clean.
+- Desktop: `tsc -p tsconfig.json` clean; `node --test "src/**/*.test.ts"` exit 0 (8 new in
+  `src/screen/ScreenTabLeapfrog.test.ts`, stable over 3 runs); `startupImportGraph.test.ts` passes (blocklist loaded lazily).
+- Web `pnpm typecheck` clean; `pnpm check:ratchets` pass; `python3 scripts/v1-lift.py --check` 0 problems;
+  `node scripts/check-discipline.ts <merge-base> HEAD` 0 findings.
+- Red proofs (each mutation reverted afterwards): without the supervisor's `reset_cell_routes` both host route tests fail
+  (cell end; error and stop); without the keeper's takeover `afterState` the desktop unroute/takeover/deadline test fails;
+  without the partition match the profile test fails (the page loads in the default profile); without the fence check the
+  waitForFunction test fails; without the IdP passthrough the route test fails. Before the held-set fix the unroute test
+  failed with the held request answered twice.
+
+NOT RUN: Browser 4.1 calls inside a packaged GOAT desktop build driving a real Electron guest (CDP Fetch, printToPDF,
+throwOnSideEffect, download records, partition readback against real webviews): needs a dev app build with this change;
+this thread runs inside the installed app and must not replace it. NOT RUN: the cross-platform full CI lane (dispatched by
+the landing desk on the goat2 tip, never per PR).
