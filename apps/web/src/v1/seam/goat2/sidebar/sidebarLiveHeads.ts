@@ -41,6 +41,7 @@ function sameLiveInputs(a: FleetSnapshot | null, b: FleetSnapshot | null): boole
       left.status.machine.nodeId === right.status.machine.nodeId &&
       left.status.machine.name === right.status.machine.name &&
       left.status.state === right.status.state &&
+      left.status.enabled === right.status.enabled &&
       left.cached === right.cached &&
       left.liveHeads?.contentHash === right.liveHeads?.contentHash
     );

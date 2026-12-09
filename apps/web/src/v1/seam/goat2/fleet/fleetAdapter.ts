@@ -21,7 +21,10 @@ import {
   type HostDrainState,
   type HostRelayMetadata,
 } from "../../../../fleet/fleetControlMeta.ts";
+import { fleetMachineState } from "../../../../fleet/machineState.ts";
 import { recordHostSamples, type HostHistory } from "../../../components/fleet/fleetTelemetry";
+
+export { fleetMachineState, type FleetMachineState } from "../../../../fleet/machineState.ts";
 
 export interface Goat2FleetView {
   readonly snapshot: FleetSnapshot;
@@ -83,21 +86,8 @@ const SWITCHED_OFF: FleetConnection = Object.freeze({ state: "offline", label: "
 const UPDATE: FleetConnection = Object.freeze({ state: "attention", label: "Update available", reason: null });
 const BLOCKED: FleetConnection = Object.freeze({ state: "attention", label: "Needs attention", reason: null });
 
-/**
- * The state Fleet shows for a machine. A machine switched Off here (`enabled === false`) still arrives as `online`
- * when Pen sees it (the host's state is presence, pen_links/fleet_rows.rs), but this host keeps no link to it and
- * probes nothing (#4778): it reads as switched off. A host without the switch (`enabled` absent) keeps its state.
- */
-export type FleetMachineState = Goat2FleetMachine["status"]["state"] | "switched_off";
-export function fleetMachineState(status: Goat2FleetMachine["status"]): FleetMachineState;
-export function fleetMachineState(status: Goat2FleetMachine["status"] | undefined): FleetMachineState | undefined;
-export function fleetMachineState(status: Goat2FleetMachine["status"] | undefined): FleetMachineState | undefined {
-  if (status === undefined) return undefined;
-  return status.enabled === false ? "switched_off" : status.state;
-}
-
 /** Switched off: its sample and work are from before the switch, so Fleet counts and draws none of them. */
-const switchedOff = (record: Goat2FleetMachine) => record.status.enabled === false;
+const switchedOff = (record: Goat2FleetMachine) => fleetMachineState(record.status) === "switched_off";
 
 function connectionOf(record: Goat2FleetMachine, live: boolean, refused: boolean): FleetConnection {
   if (refused) return LAST_KNOWN;

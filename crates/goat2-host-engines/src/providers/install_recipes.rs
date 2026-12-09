@@ -35,6 +35,9 @@ use tokio::sync::{Semaphore, mpsc, watch};
 
 /// GOAT 1's installer bound (ProviderHostSyncRecipes.ts:161, "within 10 minutes").
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long an npm install waits for the machine's npm lock: another GOAT's install or runtime
+/// update (both bounded) ends first.
+const NPM_LOCK_WAIT: Duration = Duration::from_secs(30 * 60);
 /// Finished installs remembered, so a late or repeated cancel answers how they ended.
 const FINISHED_KEPT: usize = 16;
 /// What an npm install waiting for another one says.
@@ -338,6 +341,9 @@ pub struct RecipeInstalls {
     finished: Mutex<VecDeque<ProviderInstallState>>,
     /// One npm install at a time on this host.
     npm: Arc<Semaphore>,
+    /// The machine's npm install lock, shared with the fleet updater and every other GOAT on this
+    /// machine (goat2_engine_api::install_lock, #4769). None when there is no home folder.
+    npm_lock: Option<PathBuf>,
 }
 
 impl Default for RecipeInstalls {
@@ -346,11 +352,20 @@ impl Default for RecipeInstalls {
             running: Mutex::default(),
             finished: Mutex::default(),
             npm: Arc::new(Semaphore::new(1)),
+            npm_lock: goat2_engine_api::install_lock::user_home()
+                .map(|home| goat2_engine_api::install_lock::npm_global_path(&home)),
         }
     }
 }
 
 impl RecipeInstalls {
+    /// These installs with the machine's npm install lock at `path` (tests: a scratch file).
+    #[must_use]
+    pub fn with_npm_lock(mut self, path: Option<PathBuf>) -> Self {
+        self.npm_lock = path;
+        self
+    }
+
     /// Ask the install `operation_id` to stop (its process group is killed; a queued one never
     /// starts). False when it is not running here.
     pub fn cancel(&self, operation_id: &str) -> bool {
@@ -568,10 +583,45 @@ impl Run {
             }
             Method::VendorScript { .. } => None,
         };
+        // Then the machine's npm lock, which the fleet updater and other GOATs on this machine
+        // take too (#4769): held until the installer ends.
+        let _machine = match (&self.recipe.method, installs.npm_lock.as_deref()) {
+            (Method::Npm { .. }, Some(path)) => match self.machine_npm_lock(path, state).await {
+                Ok(held) => Some(held),
+                Err(ended) => return ended,
+            },
+            _ => None,
+        };
         if *self.cancel.borrow() {
             return Ended::Cancelled;
         }
         self.spawn_and_wait().await
+    }
+
+    async fn machine_npm_lock(
+        &mut self,
+        path: &Path,
+        state: &(impl Fn(ProviderInstallPhase, Option<String>) -> ProviderInstallState + Sync),
+    ) -> Result<goat2_engine_api::install_lock::InstallLock, Ended> {
+        use goat2_engine_api::install_lock::{InstallLockError, acquire};
+        let failed = |e: InstallLockError| {
+            tracing::warn!(error = %e, "npm install lock not taken");
+            Ended::NotStarted
+        };
+        match acquire(path, Duration::ZERO).await {
+            Ok(held) => return Ok(held),
+            Err(InstallLockError::TimedOut(_)) => {}
+            Err(e) => return Err(failed(e)),
+        }
+        let _ = self.updates.send(state(
+            ProviderInstallPhase::Downloading,
+            Some(WAITING.into()),
+        ));
+        let mut cancel = self.cancel.clone();
+        tokio::select! {
+            held = acquire(path, NPM_LOCK_WAIT) => held.map_err(failed),
+            _ = cancel.wait_for(|c| *c) => Err(Ended::Cancelled),
+        }
     }
 
     async fn spawn_and_wait(&mut self) -> Ended {

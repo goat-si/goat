@@ -202,29 +202,93 @@ pub const REMOTE_PLATFORM_PROBE: &str = "musl=0\n\
 if [ -e /lib/libc.musl-x86_64.so.1 ] || [ -e /lib/libc.musl-aarch64.so.1 ]; then musl=1; fi\n\
 printf 'PLATFORM\\t%s\\t%s\\t%s\\n' \"$(uname -s 2>/dev/null)\" \"$(uname -m 2>/dev/null)\" \"$musl\"";
 
-/// `x.y.z` and whether a prerelease suffix (`-preview.3`, `-beta`) follows it.
-fn release_triple(raw: &str) -> Option<([u64; 3], bool)> {
+/// A version GOAT can order: its numeric release parts (`1`, `1.5`, `2.100.14`, `2026.12.05`) and
+/// its prerelease identifiers (`-preview.3`, `rc1`); build metadata (`+...`) is ignored.
+struct Ordered<'a> {
+    release: Vec<u64>,
+    prerelease: Vec<&'a str>,
+}
+
+fn ordered(raw: &str) -> Option<Ordered<'_>> {
     let raw = raw.trim();
-    let raw = raw.strip_prefix('v').unwrap_or(raw);
+    let raw = raw
+        .strip_prefix('v')
+        .or_else(|| raw.strip_prefix('V'))
+        .unwrap_or(raw);
+    let raw = raw.split_once('+').map_or(raw, |(version, _)| version);
     let end = raw
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
         .unwrap_or(raw.len());
     let (core, rest) = raw.split_at(end);
-    let mut parts = core.split('.');
-    let mut triple = [0u64; 3];
-    for slot in &mut triple {
-        *slot = parts.next()?.parse().ok()?;
+    let release = core
+        .split('.')
+        .map(|part| {
+            (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| part.parse::<u64>().ok())
+                .flatten()
+        })
+        .collect::<Option<Vec<u64>>>()?;
+    let rest = rest.strip_prefix('-').unwrap_or(rest);
+    let prerelease: Vec<&str> = if rest.is_empty() {
+        Vec::new()
+    } else {
+        rest.split('.').collect()
+    };
+    let plain =
+        |id: &&str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    prerelease.iter().all(plain).then_some(Ordered {
+        release,
+        prerelease,
+    })
+}
+
+/// semver's order of prerelease identifiers: numbers numerically and before words, words in
+/// ASCII order, and a shorter list first when one is the start of the other.
+fn prerelease_order(a: &[&str], b: &[&str]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    for (x, y) in a.iter().zip(b) {
+        let order = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(x), Ok(y)) => x.cmp(&y),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => x.cmp(y),
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
     }
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((triple, !rest.is_empty()))
+    a.len().cmp(&b.len())
+}
+
+/// How version `a` orders against `b`, or None when either is not a version GOAT can order
+/// (#4769: an update is only offered, and only counted as done, when the order is known).
+/// Release parts compare numerically with missing parts as 0; a prerelease of a release comes
+/// before it.
+#[must_use]
+pub fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    let (a, b) = (ordered(a)?, ordered(b)?);
+    let parts = a.release.len().max(b.release.len());
+    let part = |v: &Ordered<'_>, i: usize| v.release.get(i).copied().unwrap_or(0);
+    let release = (0..parts)
+        .map(|i| part(&a, i).cmp(&part(&b, i)))
+        .find(|o| *o != Ordering::Equal)
+        .unwrap_or(Ordering::Equal);
+    Some(match release {
+        Ordering::Equal => match (a.prerelease.is_empty(), b.prerelease.is_empty()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => prerelease_order(&a.prerelease, &b.prerelease),
+        },
+        other => other,
+    })
 }
 
 /// Whether `latest` is newer than the installed `current` runtime version. A machine ahead of
-/// the feed (a preview such as `2.101.0-preview.3` against stable `2.100.14`) is never moved
-/// back; a prerelease of the same `x.y.z` counts as older than that release. Versions that are
-/// not `x.y.z` fall back to "differs".
+/// the feed (a preview such as `2.101.0-preview.3` against stable `2.100.14`, or `10` against
+/// `9`) is never moved back. An installed version GOAT cannot read counts as unknown (offered);
+/// a latest version it cannot order against a readable installed one is never offered (#4769).
 #[must_use]
 pub fn runtime_update_available(current: Option<&str>, latest: Option<&str>) -> bool {
     let Some(latest) = latest.map(str::trim).filter(|v| !v.is_empty()) else {
@@ -233,17 +297,34 @@ pub fn runtime_update_available(current: Option<&str>, latest: Option<&str>) -> 
     let Some(current) = current.map(str::trim).filter(|v| !v.is_empty()) else {
         return true;
     };
-    match (release_triple(current), release_triple(latest)) {
-        (Some((cur, cur_pre)), Some((new, new_pre))) => {
-            new > cur || (new == cur && cur_pre && !new_pre)
-        }
-        _ => {
-            current.strip_prefix('v').unwrap_or(current)
-                != latest.strip_prefix('v').unwrap_or(latest)
-        }
+    if ordered(current).is_none() {
+        return ordered(latest).is_some();
     }
+    compare_versions(latest, current) == Some(std::cmp::Ordering::Greater)
 }
 
 #[cfg(test)]
 #[path = "fleet_latest_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod order_tests {
+    use super::compare_versions;
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    #[test]
+    fn versions_order_numerically_and_by_semver_prerelease() {
+        assert_eq!(compare_versions("10", "9"), Some(Greater));
+        assert_eq!(compare_versions("2026.12.05", "2026.11.30"), Some(Greater));
+        assert_eq!(compare_versions("v1.2", "1.2.0+build.7"), Some(Equal));
+        assert_eq!(
+            compare_versions("2.1.0-beta.2", "2.1.0-beta.11"),
+            Some(Less)
+        );
+        assert_eq!(compare_versions("1.0.0-alpha", "1.0.0-alpha.1"), Some(Less));
+        assert_eq!(compare_versions("1.0.0-1", "1.0.0-rc"), Some(Less));
+        assert_eq!(compare_versions("1.0.0-rc", "1.0.0"), Some(Less));
+        assert_eq!(compare_versions("nightly", "1.0.0"), None);
+        assert_eq!(compare_versions("1..2", "1.2"), None);
+    }
+}

@@ -7,10 +7,13 @@
 use goat2_contracts::ServerProviderEntry;
 
 use crate::core::Host;
-use crate::service::runtime_install::{RuntimeLocations, runtime_for_driver, write_record};
+use crate::service::runtime_install::{
+    RuntimeLocations, is_absolute_record_path, runtime_for_driver, write_record,
+};
 
 /// The record for the current provider list: per runtime the binary of its default instance
-/// (instance id = driver), else of the first enabled instance that found one.
+/// (instance id = driver), else of the first enabled instance that found one. POSIX and Windows
+/// (`C:\...`, UNC) paths are both kept (#4769).
 #[must_use]
 pub fn record_from(login_path: String, providers: &[ServerProviderEntry]) -> RuntimeLocations {
     let mut entries: Vec<&ServerProviderEntry> = providers
@@ -26,7 +29,7 @@ pub fn record_from(login_path: String, providers: &[ServerProviderEntry]) -> Run
         ) else {
             continue;
         };
-        if path.starts_with('/') && !binaries.iter().any(|(r, _)| r == runtime) {
+        if is_absolute_record_path(path) && !binaries.iter().any(|(r, _)| r == runtime) {
             binaries.push((runtime.to_owned(), path.to_owned()));
         }
     }
@@ -99,7 +102,7 @@ mod tests {
                 ),
                 entry("claudeAgent", "claudeAgent", Some("claude"), true),
                 entry("pi", "pi", Some("/opt/pi"), false),
-                entry("grok", "grok", Some("/opt/grok"), true),
+                entry("someAcp", "someAcp", Some("/opt/some-acp"), true),
             ],
         );
         assert_eq!(record.login_path, "/login/bin:/usr/bin");
@@ -113,5 +116,43 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// #4769 P0: a Windows host records its provider binaries as `C:\...` or UNC paths; the record
+    /// keeps them so the Windows runtime probe finds them as the provider's binary.
+    #[test]
+    fn windows_provider_binaries_are_recorded_and_read_back() {
+        use crate::service::runtime_install::{parse_record, render_record};
+        let record = record_from(
+            r"C:\Windows\System32;C:\Users\u\AppData\Roaming\npm".into(),
+            &[
+                entry(
+                    "codex",
+                    "codex",
+                    Some(r"C:\Users\u\AppData\Roaming\npm\codex.cmd"),
+                    true,
+                ),
+                entry(
+                    "claudeAgent",
+                    "claudeAgent",
+                    Some(r"\\fileserver\tools\claude\claude.exe"),
+                    true,
+                ),
+                entry("opencode", "opencode", Some(r"opencode.exe"), true),
+            ],
+        );
+        let expected = vec![
+            (
+                "codex".to_owned(),
+                r"C:\Users\u\AppData\Roaming\npm\codex.cmd".to_owned(),
+            ),
+            (
+                "claude".to_owned(),
+                r"\\fileserver\tools\claude\claude.exe".to_owned(),
+            ),
+        ];
+        assert_eq!(record.binaries, expected);
+        let text = render_record(&record).expect("record text");
+        assert_eq!(parse_record(&text).expect("record").binaries, expected);
     }
 }

@@ -31,8 +31,12 @@ fn failure_detail_is_redacted_and_bounded() {
 fn probed_runtime_versions_are_checked() {
     let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
     let long = "z".repeat(10_000);
-    let kept = extract_version_token(&format!("Authorization: Bearer {token} {long}")).unwrap();
-    assert!(!kept.contains(token), "version kept a token");
+    // #4769: text without a version is no version at all; a version found is bounded.
+    assert_eq!(
+        extract_version_token(&format!("Authorization: Bearer {token} {long}")),
+        None
+    );
+    let kept = extract_version_token(&format!("{{\"version\":\"{long}\"}}")).unwrap();
     assert!(kept.len() <= MAX_VERSION_TEXT_BYTES, "{} bytes", kept.len());
     assert_eq!(
         extract_version_token("2.1.3 (Claude Code)").as_deref(),
@@ -43,6 +47,28 @@ fn probed_runtime_versions_are_checked() {
             .expect("version")
             .contains(token)
     );
+}
+
+/// #4769: a version is a version token on any line; warnings and error text are never versions.
+#[test]
+fn version_text_is_a_token_from_any_line_and_never_other_text() {
+    assert_eq!(
+        extract_version_token(
+            "(node:4242) ExperimentalWarning: SQLite is an experimental feature\n0.174.0\n"
+        )
+        .as_deref(),
+        Some("0.174.0")
+    );
+    assert_eq!(
+        extract_version_token("codex-cli v0.174.0").as_deref(),
+        Some("0.174.0")
+    );
+    assert_eq!(
+        extract_version_token("(node:4242) DeprecationWarning: punycode is deprecated"),
+        None
+    );
+    assert_eq!(extract_version_token("sh: 1: codex: not found"), None);
+    assert_eq!(extract_version_token(""), None);
 }
 
 #[tokio::test]

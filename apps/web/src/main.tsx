@@ -63,7 +63,8 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
         ),
   ]).then(
     ([loaded, sceneState]) => mount(loaded, sceneState),
-    // A chunk did not load: the root error screen says so (and reloads once for a stale chunk).
+    // A chunk did not load, or the address asks for a demo state it cannot have (an unknown `demo=` preset): the root
+    // error screen says so (and reloads once for a stale chunk).
     (error: unknown) => createRoot(rootEl).render(<RootErrorBoundary><Rethrow error={error} /></RootErrorBoundary>),
   );
 }

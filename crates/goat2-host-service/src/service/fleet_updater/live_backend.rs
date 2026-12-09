@@ -205,10 +205,11 @@ impl LiveFleetBackend {
             match latest_version_source(runtime) {
                 LatestVersionSource::None => return Err(LatestVersionMiss::NoFeed),
                 LatestVersionSource::Npm(pkg) => {
-                    let base = self.npm_registry_base_url.trim_end_matches('/');
+                    // The registry this machine's npm uses (#4769), part of the cache key.
+                    let base = self.npm_registry_base(pkg);
                     let encoded = pkg.replace('/', "%2f");
                     (
-                        format!("runtime:{runtime}"),
+                        format!("runtime:{runtime}:{base}"),
                         format!("{base}/{encoded}/latest"),
                         |body| {
                             serde_json::from_slice::<serde_json::Value>(body)
@@ -542,16 +543,19 @@ impl LiveFleetBackend {
         wait: Duration,
     ) -> Result<ScriptOutput, String> {
         let command = self.runtime_command(target, script);
-        self.run_update_child(target, row, command, wait).await
+        self.run_update_child(target, row, command, wait, None)
+            .await
     }
 
-    /// [Self::run_update_script] for a command already built (a Windows native update).
+    /// [Self::run_update_script] for a command already built (a Windows native update). `hold` (the
+    /// machine's npm lock) is kept until the command ends, also after GOAT stops waiting (#4769).
     pub(super) async fn run_update_child(
         &self,
         target: &FleetTarget,
         row: &str,
         command: Result<Command, String>,
         wait: Duration,
+        hold: Option<Box<dyn std::any::Any + Send>>,
     ) -> Result<ScriptOutput, String> {
         let key = (target.id.clone(), row.to_owned());
         {
@@ -591,6 +595,7 @@ impl LiveFleetBackend {
         tokio::spawn(async move {
             let output = child.wait_with_output().await;
             release();
+            drop(hold);
             let _ = done.send(output);
         });
         match tokio::time::timeout(wait, result).await {

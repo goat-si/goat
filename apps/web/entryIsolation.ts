@@ -7,7 +7,7 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]host[\\/]fake-host[\\/]/,
   /[\\/]src[\\/]host[\\/]demoWorld\.ts$/,
   /[\\/]src[\\/]host[\\/]fake(Providers|Artifacts|Memory|MemoryFixtures|Terminals|Projects|Search|Workspace|Refs|UploadXhr|WorktreeInventory|MemoryReview)\.ts$/,
-  /[\\/]src[\\/]host[\\/]demo(FleetMachines|FleetUsage|PullRequests|ManyThreads|MeshLoad|OwnerLoad|PerfSubagents|PerfThreads)\.ts$/,
+  /[\\/]src[\\/]host[\\/]demo(FleetMachines|FleetUsage|PullRequests|ManyThreads|MeshLoad|OwnerLoad|PerfSubagents|PerfThreads|Presets)\.ts$/,
   // ?fake= verification scenes' UI state: main.tsx imports it only when ?fake= is set.
   /[\\/]src[\\/]scenes\.ts$/,
   // Deferred v1 surfaces (v1/seam/goat2/surfaces.ts deferredSurface).
