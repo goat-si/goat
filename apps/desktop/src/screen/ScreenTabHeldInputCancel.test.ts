@@ -5,6 +5,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
+import type { CdpLease } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 
@@ -55,7 +56,11 @@ function observeSources() {
 }
 
 /** One agent tab over a fake CDP session; `onSend` runs after each CDP call is recorded, before it answers. */
-function harness(options?: { readonly inject?: <T>(tabId: string, run: () => Promise<T>, opts?: { readonly kind?: string }) => Promise<T> }) {
+function harness(options?: {
+  readonly inject?: <T>(tabId: string, run: () => Promise<T>, opts?: { readonly kind?: string }) => Promise<T>;
+  /** Holds a CDP call open until the returned promise settles (the call is already recorded as sent). */
+  readonly hold?: (call: Sent) => Promise<void> | undefined;
+}) {
   const states = new Map<string, DesktopPreviewTabState>();
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const sent: Sent[] = [];
@@ -92,6 +97,7 @@ function harness(options?: { readonly inject?: <T>(tabId: string, run: () => Pro
           const call = { method, params: params ?? {} };
           sent.push(call);
           onSend?.(call);
+          await options?.hold?.(call);
           return {};
         },
       }),
@@ -292,6 +298,29 @@ test("a release still waiting to reach the page goes out before the next lease's
   const nextPressAt = h.sent.findIndex((c) => isMouse("mousePressed")(c) && c.params["x"] === 80);
   assert.ok(releaseAt >= 0 && nextPressAt >= 0, "both went out");
   assert.ok(releaseAt < nextPressAt, `the old button is released (at ${releaseAt}) before the next press (at ${nextPressAt})`);
+  h.destroy();
+});
+
+test("a lease that supersedes one whose press is still in flight waits for that press to be let go first", async () => {
+  let landPress: () => void = () => undefined;
+  const pressInFlight = new Promise<void>((resolve) => (landPress = resolve));
+  const h = harness({ hold: (call) => (isMouse("mousePressed")(call) && call.params["x"] === 12 ? pressInFlight : undefined) });
+  const tabRef = await openTab(h);
+  const leaseA = (await h.port.cdp(tabRef)) as CdpLease;
+  const pressA = leaseA.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 12, y: 9, button: "left", clickCount: 1 }, reqId(20));
+  await settle();
+  // Another request on the same tab takes a new lease while A's press is still on its way to the page.
+  const leaseB = h.port.cdp(tabRef);
+  setImmediate(landPress);
+  const b = (await leaseB) as CdpLease;
+  await b.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 80, y: 70, button: "left", clickCount: 1 }, reqId(21));
+  await pressA;
+  await settle();
+  const releaseAt = h.sent.findIndex((c) => isMouse("mouseReleased")(c) && c.params["x"] === 12);
+  const pressBAt = h.sent.findIndex((c) => isMouse("mousePressed")(c) && c.params["x"] === 80);
+  assert.ok(releaseAt >= 0, "A's press is let go");
+  assert.ok(releaseAt < pressBAt, `A's button is released (at ${releaseAt}) before B's press (at ${pressBAt})`);
+  b.end();
   h.destroy();
 });
 
