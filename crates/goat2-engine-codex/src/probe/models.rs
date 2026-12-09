@@ -1,0 +1,668 @@
+//! The model catalog: model/list paging, the pinned `Model` shape and the mapping into GOAT's
+//! provider models (labels, reasoning, service tiers and cyber access).
+
+use super::*;
+
+/// The catalog within the deadline: `None` when it passed; an error when Codex refused or
+/// answered unreadably (v1 propagates it to the failure path; only the deadline makes the
+/// catalog absent).
+pub(super) async fn deadline_models(
+    conn: &Connection,
+    deadline: Instant,
+    redact: &Redactor,
+) -> Result<Option<Vec<ServerProviderModel>>, String> {
+    match timeout_at(deadline, all_models(conn, redact)).await {
+        Ok(result) => result.map(Some),
+        Err(_) => Ok(None),
+    }
+}
+
+/// v1 `requestAllCodexModels`: every page of model/list.
+/// The pinned codex 0.167.0 `Model` definition (schema/codex-0.167.0/v2/ModelListResponse.json): v1
+/// decodes every client response with Codex's schema (packages/effect-codex-app-server/src/
+/// client.ts:276-288), so one entry that does not match (a missing or mistyped field, an unknown
+/// enum value, an empty reasoning effort) fails the whole catalog instead of thinning it. Unknown
+/// fields are tolerated, as there.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub(super) struct ModelShape {
+    id: String,
+    model: String,
+    display_name: String,
+    description: String,
+    hidden: bool,
+    is_default: bool,
+    default_reasoning_effort: ReasoningEffort,
+    supported_reasoning_efforts: Vec<Obj<ReasoningEffortOptionShape>>,
+    #[serde(default)]
+    additional_speed_tiers: Vec<String>,
+    availability_nux: Option<Obj<AvailabilityNuxShape>>,
+    available_access_programs: Option<Obj<AccessProgramsShape>>,
+    default_service_tier: Option<String>,
+    #[serde(default)]
+    input_modalities: Vec<InputModalityShape>,
+    model_specialty: Option<String>,
+    multi_agent_version: Option<MultiAgentVersionShape>,
+    #[serde(default)]
+    service_tiers: Vec<Obj<ServiceTierShape>>,
+    #[serde(default)]
+    supports_personality: bool,
+    upgrade: Option<String>,
+    upgrade_info: Option<Obj<UpgradeInfoShape>>,
+}
+
+/// `ReasoningEffort`: a non-empty string.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct ReasoningEffort;
+
+impl TryFrom<String> for ReasoningEffort {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.is_empty() {
+            Err("an empty reasoning effort")
+        } else {
+            Ok(ReasoningEffort)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub(super) struct ReasoningEffortOptionShape {
+    description: String,
+    reasoning_effort: ReasoningEffort,
+}
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+pub(super) struct AvailabilityNuxShape {
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+pub(super) struct AccessProgramsShape {
+    cyber: Vec<CyberAccessProgramShape>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum CyberAccessProgramShape {
+    Standard,
+    DaybreakBlue,
+    DaybreakRed,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum InputModalityShape {
+    Text,
+    Image,
+    Audio,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum MultiAgentVersionShape {
+    Disabled,
+    V1,
+    V2,
+}
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+pub(super) struct ServiceTierShape {
+    description: String,
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub(super) struct UpgradeInfoShape {
+    migration_markdown: Option<String>,
+    model: String,
+    model_link: Option<String>,
+    retirement_at: Option<i64>,
+    upgrade_copy: Option<String>,
+}
+
+/// Each entry is checked as Codex sent it, then has an instance's private home replaced before
+/// it is mapped (names are reformatted, so a later pass would miss it); a model whose id named
+/// the home keeps the marker in its slug and is left out by `without_private_home`.
+pub(super) async fn all_models(
+    conn: &Connection,
+    redact: &Redactor,
+) -> Result<Vec<ServerProviderModel>, String> {
+    let mut models = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let params = match &cursor {
+            Some(c) => json!({ "cursor": c }),
+            None => json!({}),
+        };
+        let page = conn
+            .request_value("model/list", &params)
+            .await
+            .map_err(|e| format!("model/list: {e}"))?;
+        let data = page
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "model/list answered without data".to_string())?;
+        // Every entry must match the pinned schema: a partial catalog is not a catalog.
+        for entry in data {
+            decodes_as::<ModelShape>(entry)
+                .map_err(|e| format!("model/list answered an unreadable model: {e}"))?;
+            let entry = redact.value(entry.clone());
+            models.push(
+                model_from_codex(&entry)
+                    .ok_or_else(|| "model/list answered an unreadable model".to_string())?,
+            );
+        }
+        cursor = match page.get("nextCursor") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(c)) => (!c.is_empty()).then(|| c.clone()),
+            Some(_) => return Err("model/list answered an unreadable nextCursor".into()),
+        };
+        if cursor.is_none() {
+            return Ok(models);
+        }
+    }
+}
+
+/// v1 `requestCodexChatGptModels`: Codex tailors the catalog to its client and refreshes it
+/// online at startup; wait (bounded) for a `models_cache.json` newer than this process, then list
+/// again.
+pub(super) async fn chatgpt_models(
+    conn: &Connection,
+    codex_home: Option<&str>,
+    spawned_at_ms: i64,
+    deadline: Instant,
+    redact: &Redactor,
+) -> Result<Option<Vec<ServerProviderModel>>, String> {
+    let Some(models) = deadline_models(conn, deadline, redact).await? else {
+        return Ok(None);
+    };
+    let Some(home) = codex_home else {
+        return Ok(Some(models));
+    };
+    let cache = Path::new(home).join("models_cache.json");
+    let refresh_until = deadline.min(Instant::now() + CATALOG_REFRESH_TIMEOUT);
+    loop {
+        if cache_fetched_at_ms(&cache).is_some_and(|at| at >= spawned_at_ms) {
+            break;
+        }
+        if Instant::now() + CATALOG_REFRESH_POLL > refresh_until {
+            // v1: "Codex did not refresh its model catalog in time; using the cached catalog."
+            return Ok(Some(models));
+        }
+        tokio::time::sleep(CATALOG_REFRESH_POLL).await;
+    }
+    Ok(Some(
+        deadline_models(conn, deadline, redact)
+            .await?
+            .unwrap_or(models),
+    ))
+}
+
+pub(super) fn cache_fetched_at_ms(path: &Path) -> Option<i64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    parse_rfc3339_ms(value.get("fetched_at")?.as_str()?)
+}
+
+pub(super) const REASONING_LABELS: [(&str, &str); 8] = [
+    ("none", "None"),
+    ("minimal", "Minimal"),
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("xhigh", "Extra High"),
+    ("max", "Max"),
+    ("ultra", "Ultra"),
+];
+pub(super) const DEFAULT_SERVICE_TIER: &str = "default";
+
+pub(super) fn label_for(table: &[(&str, &str)], id: &str) -> String {
+    table
+        .iter()
+        .find(|(k, _)| *k == id)
+        .map_or_else(|| id.to_string(), |(_, v)| (*v).to_string())
+}
+
+/// v1 `codexModelFamily`.
+pub(super) fn model_family(slug: &str) -> &str {
+    if slug.starts_with("openai.gpt-") {
+        &slug["openai.".len()..]
+    } else {
+        slug
+    }
+}
+
+/// v1 `formatCodexModelName`: leading "gpt" -> "GPT", every "-x" -> "-X".
+pub fn format_model_name(name: &str) -> String {
+    let name = match name.get(..3) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("gpt") => format!("GPT{}", &name[3..]),
+        _ => name.to_string(),
+    };
+    let mut out = String::with_capacity(name.len());
+    let mut after_dash = false;
+    for c in name.chars() {
+        if after_dash && c.is_ascii_lowercase() {
+            out.push(c.to_ascii_uppercase());
+        } else {
+            out.push(c);
+        }
+        after_dash = c == '-';
+    }
+    out
+}
+
+pub(super) fn choice(
+    id: &str,
+    label: String,
+    description: Option<String>,
+    is_default: bool,
+) -> ProviderOptionChoice {
+    ProviderOptionChoice {
+        id: id.to_string(),
+        label,
+        description,
+        is_default: is_default.then_some(true),
+    }
+}
+
+pub(super) fn select(
+    id: &str,
+    label: &str,
+    options: Vec<ProviderOptionChoice>,
+    current: Option<String>,
+) -> ProviderOptionDescriptor {
+    ProviderOptionDescriptor::Select {
+        id: id.into(),
+        label: label.into(),
+        description: None,
+        options,
+        current_value: current,
+        prompt_injected_values: None,
+        role: None,
+    }
+}
+
+/// v1 `parseCodexModelListResponse` + `mapCodexModelCapabilities` for one model/list entry.
+pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
+    let slug = model.get("model")?.as_str()?.to_string();
+    let display = model
+        .get("displayName")
+        .and_then(Value::as_str)
+        .unwrap_or(&slug)
+        .to_string();
+    let mut descriptors = Vec::new();
+    // v1 codexDefaultReasoningEffortOverride: gpt-6-astra defaults to medium.
+    let default_effort = if model_family(&slug) == "gpt-6-astra" {
+        Some("medium")
+    } else {
+        model.get("defaultReasoningEffort").and_then(Value::as_str)
+    };
+    let efforts: Vec<&str> = model
+        .get("supportedReasoningEfforts")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| e.get("reasoningEffort").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !efforts.is_empty() {
+        let current = efforts
+            .iter()
+            .find(|e| Some(**e) == default_effort)
+            .map(|e| e.to_string());
+        let options = efforts
+            .iter()
+            .map(|e| {
+                choice(
+                    e,
+                    label_for(&REASONING_LABELS, e),
+                    None,
+                    Some(*e) == default_effort,
+                )
+            })
+            .collect();
+        descriptors.push(select("reasoningEffort", "Reasoning", options, current));
+    }
+    let tiers: Vec<(String, String, String)> =
+        match model.get("serviceTiers").and_then(Value::as_array) {
+            Some(t) if !t.is_empty() => t
+                .iter()
+                .filter_map(|t| {
+                    Some((
+                        t.get("id")?.as_str()?.to_string(),
+                        t.get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        t.get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    ))
+                })
+                .collect(),
+            _ => model
+                .get("additionalSpeedTiers")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(|id| {
+                            (
+                                id.to_string(),
+                                if id == "fast" {
+                                    "Fast".into()
+                                } else {
+                                    id.to_string()
+                                },
+                                String::new(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+    if !tiers.is_empty() {
+        let catalog_default = model
+            .get("defaultServiceTier")
+            .and_then(Value::as_str)
+            .filter(|d| tiers.iter().any(|(id, _, _)| id == d));
+        let default_tier = catalog_default.unwrap_or(DEFAULT_SERVICE_TIER).to_string();
+        let mut options = vec![choice(
+            DEFAULT_SERVICE_TIER,
+            "Standard".into(),
+            None,
+            default_tier == DEFAULT_SERVICE_TIER,
+        )];
+        for (id, name, description) in &tiers {
+            let description = if id == "ultrafast" {
+                "Even faster, more expensive".to_string()
+            } else {
+                description.clone()
+            };
+            options.push(choice(
+                id,
+                name.clone(),
+                (!description.is_empty()).then_some(description),
+                *id == default_tier,
+            ));
+        }
+        descriptors.push(select(
+            "serviceTier",
+            "Service Tier",
+            options,
+            Some(default_tier),
+        ));
+    }
+    let programs: Vec<&str> = model
+        .pointer("/availableAccessPrograms/cyber")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if !programs.is_empty() {
+        let has_standard = programs.contains(&"standard");
+        let default_program = if has_standard {
+            "standard"
+        } else {
+            programs[0]
+        };
+        let listed: Vec<&str> = if has_standard {
+            programs.clone()
+        } else {
+            std::iter::once("standard")
+                .chain(programs.iter().copied())
+                .collect()
+        };
+        let labels = [
+            ("standard", "Standard"),
+            ("daybreakBlue", "Daybreak Blue"),
+            ("daybreakRed", "Daybreak Red"),
+        ];
+        let options = listed
+            .iter()
+            .map(|p| choice(p, label_for(&labels, p), None, *p == default_program))
+            .collect();
+        descriptors.push(select(
+            "cyberAccessProgram",
+            "Cyber Access",
+            options,
+            Some(default_program.to_string()),
+        ));
+    }
+    Some(ServerProviderModel {
+        slug,
+        name: format_model_name(&display),
+        short_name: None,
+        sub_provider: None,
+        aliases: None,
+        badge: None,
+        is_custom: false,
+        is_default: model
+            .get("isDefault")
+            .and_then(Value::as_bool)
+            .filter(|d| *d),
+        is_legacy: None,
+        supports_text_generation: None,
+        capabilities: Some(ModelCapabilities {
+            option_descriptors: Some(descriptors),
+            video_input: None,
+        }),
+    })
+}
+
+/// v1 `applyPreferredCodexDefaultModel`.
+pub(super) fn preferred_default(mut models: Vec<ServerProviderModel>) -> Vec<ServerProviderModel> {
+    let preferred = PREFERRED_DEFAULT_MODELS.iter().find_map(|family| {
+        models
+            .iter()
+            .find(|m| !m.is_custom && model_family(&m.slug) == *family)
+            .map(|m| m.slug.clone())
+    });
+    if let Some(slug) = preferred {
+        for model in &mut models {
+            model.is_default = (model.slug == slug).then_some(true);
+        }
+    }
+    models
+}
+
+pub(super) fn map_descriptors(
+    models: Vec<ServerProviderModel>,
+    mut update: impl FnMut(
+        Vec<ProviderOptionDescriptor>,
+        &ServerProviderModel,
+    ) -> Vec<ProviderOptionDescriptor>,
+) -> Vec<ServerProviderModel> {
+    models
+        .into_iter()
+        .map(|mut model| {
+            if let Some(descriptors) = model
+                .capabilities
+                .as_mut()
+                .and_then(|c| c.option_descriptors.take())
+            {
+                let updated = update(descriptors, &model);
+                if let Some(c) = model.capabilities.as_mut() {
+                    c.option_descriptors = Some(updated);
+                }
+            }
+            model
+        })
+        .collect()
+}
+
+/// v1 `withConfiguredSelectDefault`.
+pub(super) fn with_select_default(
+    models: Vec<ServerProviderModel>,
+    descriptor_id: &str,
+    pick: impl Fn(&[ProviderOptionChoice]) -> Option<String>,
+) -> Vec<ServerProviderModel> {
+    map_descriptors(models, |descriptors, _| {
+        descriptors
+            .into_iter()
+            .map(|descriptor| match descriptor {
+                ProviderOptionDescriptor::Select {
+                    id,
+                    label,
+                    description,
+                    options,
+                    current_value,
+                    prompt_injected_values,
+                    role,
+                } if id == descriptor_id => {
+                    let Some(value) = pick(&options) else {
+                        return ProviderOptionDescriptor::Select {
+                            id,
+                            label,
+                            description,
+                            options,
+                            current_value,
+                            prompt_injected_values,
+                            role,
+                        };
+                    };
+                    let options = options
+                        .into_iter()
+                        .map(|mut o| {
+                            o.is_default = (o.id == value).then_some(true);
+                            o
+                        })
+                        .collect();
+                    ProviderOptionDescriptor::Select {
+                        id,
+                        label,
+                        description,
+                        options,
+                        current_value: Some(value),
+                        prompt_injected_values,
+                        role,
+                    }
+                }
+                other => other,
+            })
+            .collect()
+    })
+}
+
+/// v1 `applyConfiguredCodexServiceTier`.
+pub(super) fn configured_service_tier(
+    models: Vec<ServerProviderModel>,
+    tier: Option<&str>,
+) -> Vec<ServerProviderModel> {
+    let Some(tier) = tier.filter(|t| !t.is_empty()) else {
+        return models;
+    };
+    with_select_default(models, "serviceTier", |options| {
+        options
+            .iter()
+            .find(|o| o.id == tier || (tier == "fast" && o.id == "priority"))
+            .map(|o| o.id.clone())
+    })
+}
+
+/// v1 `CodexCyberAccessConfig` (CodexProvider.ts:97-107): `daybreak` and
+/// `features.api_key_cyber_access_programs`, each absent, null or a boolean; other fields tolerated.
+#[derive(Deserialize)]
+pub(super) struct CyberAccessConfig {
+    #[serde(default)]
+    daybreak: Option<bool>,
+    #[serde(default)]
+    features: Option<Obj<CyberAccessFeatures>>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct CyberAccessFeatures {
+    #[serde(default)]
+    api_key_cyber_access_programs: Option<bool>,
+}
+
+/// v1 `applyConfiguredCodexCyberAccess` with the snapshot's daybreak and API-key program flags
+/// (CodexProvider.ts:603-608).
+pub(super) fn configured_cyber_access(
+    models: Vec<ServerProviderModel>,
+    account: &AccountResponse,
+    config: Option<&Value>,
+) -> Vec<ServerProviderModel> {
+    // v1 decodeCodexCyberAccessConfig (CodexProvider.ts:97-107): the two fields are decoded
+    // together; a mistyped one drops both (daybreak off, programs not ruled out), as v1 does at
+    // CodexProvider.ts:603-617.
+    let cyber = config.and_then(|c| {
+        serde_json::from_value::<Obj<CyberAccessConfig>>(c.clone())
+            .ok()
+            .map(|Obj(c)| c)
+    });
+    let daybreak: Option<bool> =
+        config.map(|_| cyber.as_ref().and_then(|c| c.daybreak) == Some(true));
+    let programs_unavailable = account.account_type() == Some("apiKey")
+        && (config.is_none()
+            || cyber
+                .as_ref()
+                .and_then(|c| c.features.as_ref())
+                .and_then(|Obj(f)| f.api_key_cyber_access_programs)
+                == Some(false));
+    let offered = map_descriptors(models, |descriptors, model| {
+        descriptors
+            .into_iter()
+            .filter_map(|descriptor| match descriptor {
+                ProviderOptionDescriptor::Select { ref id, .. } if id == "cyberAccessProgram" => {
+                    if model.is_custom || programs_unavailable {
+                        return None;
+                    }
+                    if daybreak.is_some() {
+                        return Some(descriptor);
+                    }
+                    let ProviderOptionDescriptor::Select {
+                        id,
+                        label,
+                        description,
+                        options,
+                        prompt_injected_values,
+                        role,
+                        ..
+                    } = descriptor
+                    else {
+                        unreachable!()
+                    };
+                    let options = options
+                        .into_iter()
+                        .map(|mut o| {
+                            o.is_default = None;
+                            o
+                        })
+                        .collect();
+                    Some(ProviderOptionDescriptor::Select {
+                        id,
+                        label,
+                        description,
+                        options,
+                        current_value: None,
+                        prompt_injected_values,
+                        role,
+                    })
+                }
+                other => Some(other),
+            })
+            .collect()
+    });
+    if daybreak != Some(true) {
+        return offered;
+    }
+    with_select_default(offered, "cyberAccessProgram", |options| {
+        ["daybreakBlue", "daybreakRed"]
+            .iter()
+            .find(|p| options.iter().any(|o| o.id == **p))
+            .map(|p| (*p).to_string())
+    })
+}
