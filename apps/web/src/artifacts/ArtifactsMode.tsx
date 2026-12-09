@@ -3,8 +3,9 @@ import { useStableCallback } from "../lib/useLatest.ts";
 // machine (this one, then the other machines the host reaches) and project, newest first, live from the feed. Another
 // machine's artifacts are listed and opened through the connected host (P1-C owner serving), never fetched from
 // anywhere else.
-// ART-UX (owner 2026-12-08): a click opens the artifact in the page's own right side panel (the thread panel's tabs,
-// width and resize; artifacts/navigation.ts). The machine list is steady: a fixed order (this machine, then by name),
+// ART-UX (owner 2026-12-08): a click opens the artifact in the page's own panel (the thread panel's tabs, Preview/Code/
+// Diff and version picker; artifacts/navigation.ts). The page has no chat column, so the open panel fills the whole main
+// area (fullPane, owner 2026-12-09) and the empty well shows only while no artifact is open. The machine list is steady: a fixed order (this machine, then by name),
 // each machine's section re-renders only when its own list changes, a machine with nothing to show stays out of the
 // list instead of appearing and vanishing as it answers or times out, and the footer counts the machines that answered
 // as the bot sidebar's Connect Hub counts computers ("Machines 22/24").
@@ -201,17 +202,17 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
     </div>
   );
 
-  const panelInline = panel.open && !panel.sheet;
-  const chatAway = panelInline && panel.maximized;
   const main = (
     <div data-workspace-row="" data-artifacts-page-row="" ref={setRow} className="artifact-page-row">
-      <div className="artifact-well-empty" data-artifacts-well-empty="" style={chatAway ? { display: "none" } : undefined}>
-        <span className="artifact-well-empty-icon"><ArtifactsIcon size={22} /></span>
-        {panel.open ? null : <p className="artifact-well-empty-title">{webT("artifacts.well.title")}</p>}
-        <p className="artifact-well-empty-body">{webT("artifacts.well.body")}</p>
-      </div>
-      <V1Boundary data-right-panel-column="" data-artifacts-page-panel="" style={{ display: "flex", flex: chatAway ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
-        <V1ThreadRightPanel threadId={ARTIFACTS_PAGE_PANEL_ID} cwd={null} container={row} />
+      {panel.open ? null : (
+        <div className="artifact-well-empty" data-artifacts-well-empty="">
+          <span className="artifact-well-empty-icon"><ArtifactsIcon size={22} /></span>
+          <p className="artifact-well-empty-title">{webT("artifacts.well.title")}</p>
+          <p className="artifact-well-empty-body">{webT("artifacts.well.body")}</p>
+        </div>
+      )}
+      <V1Boundary data-right-panel-column="" data-artifacts-page-panel="" style={{ display: "flex", flex: panel.open ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+        <V1ThreadRightPanel threadId={ARTIFACTS_PAGE_PANEL_ID} cwd={null} container={row} fullPane />
       </V1Boundary>
     </div>
   );
