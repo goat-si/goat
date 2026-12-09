@@ -306,7 +306,9 @@ export function V1ThreadComposer(props: {
   );
 
   const dragOver = (canDropFilesOrFolders && isDragOver) || (canDropThreadContext && isHtmlThreadDragOver);
-  const fileDropHandlers = canDropFilesOrFolders
+  // Built when a drag event arrives: the factory only wraps these callbacks, so this matches building it during render,
+  // and render never hands the editor ref to a function (React Compiler then compiles this component).
+  const fileDropHandlers = () => canDropFilesOrFolders
     ? makeWorkspaceFileDropHandlers({
         setDragActive: setIsDragOver,
         addFiles: (files) => {
@@ -336,7 +338,7 @@ export function V1ThreadComposer(props: {
       setIsHtmlThreadDragOver(true);
       return;
     }
-    fileDropHandlers?.onDragEnter(event);
+    fileDropHandlers()?.onDragEnter(event);
   };
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
@@ -346,7 +348,7 @@ export function V1ThreadComposer(props: {
       setIsHtmlThreadDragOver(true);
       return;
     }
-    fileDropHandlers?.onDragOver(event);
+    fileDropHandlers()?.onDragOver(event);
   };
 
   const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
@@ -358,7 +360,7 @@ export function V1ThreadComposer(props: {
       setIsHtmlThreadDragOver(false);
       return;
     }
-    fileDropHandlers?.onDragLeave(event);
+    fileDropHandlers()?.onDragLeave(event);
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -374,7 +376,7 @@ export function V1ThreadComposer(props: {
       }
       return;
     }
-    fileDropHandlers?.onDrop(event);
+    fileDropHandlers()?.onDrop(event);
   };
 
   const addComposerAttachments = async (files: File[]) => {
