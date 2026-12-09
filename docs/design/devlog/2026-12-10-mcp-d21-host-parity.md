@@ -45,7 +45,6 @@ argument and what dispatch does with it; it has no backlog entry.
 - `crates/goat2-host-core/src/core/prompt_budget.json`: regenerated, `goat_describe` 851 -> 826 (the shorter schema and
   guide). No host-core code changed.
 
-`crates/goat2-host-core/src` is untouched.
 
 ## Review
 
