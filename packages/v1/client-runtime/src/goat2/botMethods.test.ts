@@ -78,6 +78,32 @@ const BOT_CARD: ThreadCard = {
 };
 
 describe("GOAT 2 bot frames and channel bot methods", () => {
+  it("reads the main bot's notes under the host's own main bot id (Library > Memory sends no id)", async () => {
+    // A GOAT 2 host names its main bot "goat" (goat2-host-core bot/registry.rs) and refuses any other id with
+    // bot_not_found, which the phone showed as "Couldn't load GOAT Bot's notes".
+    const hostMain: Goat2BotProfile = { ...MAIN_BOT, botId: "goat" };
+    const result = await run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({
+        subscriptions: { subscribe_cards: [
+          { type: "bot_changed", bot: MEMBER_BOT },
+          { type: "bot_changed", bot: hostMain },
+          { type: "cards_caught_up", cursor: { epoch: "1", cardSeq: 1 } },
+        ] },
+        command: (frame) =>
+          frame.type === "list_bot_notes" && frame.botId === "goat"
+            ? { type: "command_result", ok: true, value: { botId: "goat", notes: { revision: null, notes: [], truncated: false } } }
+            : { type: "command_result", ok: false, error: { code: "not_found", reason: "bot_not_found", message: "bot not found", retryable: false } },
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      const notes = yield* registerGoat2BotMethods()[CHANNEL_GATEWAY_WS_METHODS.listBotNotes](wire, {});
+      return { notes, sent: host.sent };
+    })));
+    expect(result.notes).toEqual({ revision: null, notes: [], truncated: false });
+    expect(result.sent.filter((frame) => frame.type === "list_bot_notes")).toEqual([
+      expect.objectContaining({ botId: "goat" }),
+    ]);
+  });
+
   it("maps chat tabs and sends tab actions", async () => {
     const bot = { ...MEMBER_BOT, chatTabs: [{ threadId: "tab-1" }, { threadId: "tab-2", closedAt: "2026-12-02T01:02:03.000Z" }] };
     expect(toV1BotProfile(bot, "machine").chatTabs).toEqual(bot.chatTabs);

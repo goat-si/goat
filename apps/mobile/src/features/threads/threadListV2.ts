@@ -62,6 +62,7 @@ import {
 } from "./threadListV2LaunchFold";
 import {
   foldedUnseenUnder,
+  foldsUnderLauncherRow,
   launchAncestorKeys,
   launchRootKey,
 } from "@goat/client-runtime/state/launch-fold";
@@ -206,6 +207,41 @@ export function canMarkThreadUnread(
 function parseTimestampMs(isoDate: string): number {
   const parsed = Date.parse(isoDate);
   return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/** The launcher row a thread folds under, keyed as foldLaunchedThreads keys it; null when it keeps its own row. */
+function launcherKeyOf(thread: EnvironmentThreadShell): string | null {
+  const launcher = thread.source.launchedBy;
+  if (launcher === undefined || !foldsUnderLauncherRow(thread)) return null;
+  return `${launcher.environmentId ?? thread.environmentId}:${launcher.threadId}`;
+}
+
+/**
+ * The keys of threads outside the list's machine or project scope that fold under a launcher the scope lists,
+ * nested launches included: a coordinator here keeps the threads it launched on other machines in its group.
+ */
+function launchedThreadsOfListed(
+  candidates: readonly EnvironmentThreadShell[],
+  scoped: readonly EnvironmentThreadShell[],
+): ReadonlySet<string> {
+  const keyOf = (thread: EnvironmentThreadShell) => `${thread.environmentId}:${thread.id}`;
+  const listed = new Set(scoped.map(keyOf));
+  const joined = new Set<string>();
+  let pending = candidates.filter((thread) => !listed.has(keyOf(thread)) && launcherKeyOf(thread) !== null);
+  for (let grew = true; grew && pending.length > 0; ) {
+    grew = false;
+    const rest: EnvironmentThreadShell[] = [];
+    for (const thread of pending) {
+      const launcher = launcherKeyOf(thread);
+      if (launcher !== null && listed.has(launcher)) {
+        listed.add(keyOf(thread));
+        joined.add(keyOf(thread));
+        grew = true;
+      } else rest.push(thread);
+    }
+    pending = rest;
+  }
+  return joined;
 }
 
 function sortThreadsForListV2<
@@ -418,18 +454,30 @@ export function buildThreadListV2Items(input: {
   let nextSnoozeWakeAt: string | null = null;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
   const hiddenBotThreadKeys = query.length > 0 ? undefined : input.hiddenBotThreadKeys;
-  const listedThreads = input.threads.filter(
+  const listable = (thread: EnvironmentThreadShell) =>
+    thread.archivedAt === null &&
+    (thread.lineage.relationshipToParent !== "subagent" || thread.source.botWorkKind === "coding") &&
+    !isSideChatThread(thread) &&
+    hiddenBotThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true;
+  const scopedThreads = input.threads.filter(
     (thread) =>
-      thread.archivedAt === null &&
-      (thread.lineage.relationshipToParent !== "subagent" || thread.source.botWorkKind === "coding") &&
-      !isSideChatThread(thread) &&
-      hiddenBotThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true &&
+      listable(thread) &&
       (input.environmentId === null || threadMachineKey(thread) === input.environmentId) &&
       (projectKeys === null ||
         projectKeys.has(`${thread.environmentId}:${thread.projectId}`) ||
         isActiveThreadWork(thread) ||
         queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true),
   );
+  // Launched threads go where their launcher's row goes: a coordinator on this machine folds the threads it launched
+  // on other machines (another machine key) or in another folder, so its group counts every child and every running one.
+  const launchedJoins =
+    query.length > 0 || (input.environmentId === null && projectKeys === null)
+      ? new Set<string>()
+      : launchedThreadsOfListed(input.threads.filter(listable), scopedThreads);
+  const listedThreads =
+    launchedJoins.size === 0
+      ? scopedThreads
+      : [...scopedThreads, ...input.threads.filter((thread) => launchedJoins.has(`${thread.environmentId}:${thread.id}`))];
   // The same matches as the command palette, typo fallback included. Only
   // listed threads are ranked: a hidden exact match must not turn typos off.
   const rankedMatches =
@@ -459,7 +507,14 @@ export function buildThreadListV2Items(input: {
       nextSnoozeWakeAt = thread.snoozedUntil;
     }
   }
-  for (const thread of fold?.roots ?? listedThreads) {
+  // A thread listed only for its launcher shows under it; it never takes a row of its own in this scope.
+  const rootThreads =
+    fold === null
+      ? listedThreads
+      : launchedJoins.size === 0
+        ? fold.roots
+        : fold.roots.filter((thread) => !launchedJoins.has(`${thread.environmentId}:${thread.id}`));
+  for (const thread of rootThreads) {
     if (matchingThreads !== null && !matchingThreads.has(thread)) {
       const key = threadSearchMatchKey({
         environmentId: thread.environmentId,
