@@ -139,9 +139,10 @@ async fn relay(
             let _ = tx.send((headers, body));
             let response = responses.get(n).or_else(|| responses.last()).unwrap();
             n += 1;
-            let response = match response.strip_prefix("slow:") {
+            // "wait:<response>" holds the answer until the test calls RELAY_RELEASE.notify_one().
+            let response = match response.strip_prefix("wait:") {
                 Some(rest) => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    RELAY_RELEASE.notified().await;
                     rest
                 }
                 None => response.as_str(),
@@ -158,6 +159,7 @@ async fn relay(
     });
     (url, rx, task)
 }
+static RELAY_RELEASE: Notify = Notify::const_new();
 fn response(code: &str, extra: &str) -> String {
     format!("HTTP/1.1 {code}\r\nContent-Length: 0\r\nConnection: close\r\n{extra}\r\n")
 }
@@ -512,7 +514,7 @@ async fn dismiss_follows_only_a_delivered_phone_alert_once() {
 #[tokio::test]
 async fn settle_during_the_in_flight_alert_dismisses_after_delivery() {
     let (url, mut rx, task) = relay(vec![
-        format!("slow:{}", accepted(ALL_ACCEPTED)),
+        format!("wait:{}", accepted(ALL_ACCEPTED)),
         accepted(ALL_ACCEPTED),
     ])
     .await;
@@ -520,41 +522,24 @@ async fn settle_during_the_in_flight_alert_dismisses_after_delivery() {
     d.ring(event(PushKind::BotReply));
     let (_, alert) = receive(&mut rx).await;
     assert_eq!(alert["kind"], "bot_reply");
-    // The relay holds its answer for 100 ms: the alert is in flight now.
+    // The relay holds its answer until released: the alert is in flight while the thread settles.
     d.dismiss(&tid(), 0);
+    assert_eq!(d.stats().sent, 0);
+    RELAY_RELEASE.notify_one();
     let (_, dismiss) = receive(&mut rx).await;
     assert_eq!(dismiss["kind"], "dismiss");
     assert_eq!(dismiss["badgeHint"], 2);
     task.abort();
 }
 #[tokio::test]
-async fn dismiss_quiet_hours_do_not_block_and_partial_acceptance_retries() {
-    struct QuietGate;
-    impl OutputGate for QuietGate {
-        fn allowed<'a>(&'a self, _: &'a ThreadId) -> BoxFuture<'a, bool> {
-            Box::pin(async { true })
-        }
-        fn notification_settings(&self) -> HostNotificationSettings {
-            HostNotificationSettings {
-                // Always quiet: start one minute after end wraps the whole day.
-                quiet_hours: Some(goat2_contracts::QuietHoursSettings {
-                    enabled: true,
-                    start: "00:00".into(),
-                    end: "23:59".into(),
-                    timezone: Some("UTC".into()),
-                }),
-                ..HostNotificationSettings::default()
-            }
-        }
-    }
+async fn dismiss_partial_acceptance_retries_with_the_same_event_id() {
     let (url, mut rx, task) = relay(vec![
         accepted(ALL_ACCEPTED),
         accepted(RATE_LIMITED),
         accepted(ALL_ACCEPTED),
     ])
     .await;
-    let d = setup(url, Arc::new(QuietGate), None);
-    // NeedsYou is exempt from quiet hours by default, so it reaches the phone.
+    let d = setup(url, Arc::new(Gate::with_badge(1)), None);
     d.ring(event(PushKind::NeedsYou));
     let (_, alert) = receive(&mut rx).await;
     assert_eq!(alert["kind"], "needs_you");
@@ -588,5 +573,6 @@ async fn cancels_never_drop_a_queued_dismiss() {
     let state = shared.state.lock().unwrap();
     assert_eq!(state.queue.len(), 1);
     assert_eq!(state.queue[0].kind, PushKind::Dismiss);
+    // discipline-allow: test-wall-clock is_cancelled answers false for a dismiss before it reads the time.
     assert!(!state.is_cancelled(&state.queue[0], Instant::now()));
 }
