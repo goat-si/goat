@@ -153,6 +153,22 @@
       ],
       "type": "object"
     },
+    "AcpRegistryManagedBinaryUninstallResult": {
+      "description": "v1 `AcpRegistryManagedBinaryUninstallResult` (`uninstall_acp_registry_managed_binary`): whether the\nagent's downloaded binary was removed (`false` when an instance still uses it or it was just prepared).",
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "removed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agentId",
+        "removed"
+      ],
+      "type": "object"
+    },
     "AcpRegistryPrepareResult": {
       "description": "v1 `AcpRegistryPrepareResult` (`prepare_acp_registry_agent`); `prepared` is always `true`.",
       "properties": {
@@ -3447,6 +3463,17 @@
             }
           ]
         },
+        "registryUninstall": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AcpRegistryManagedBinaryUninstallResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `uninstall_acp_registry_managed_binary`."
+        },
         "requestId": {
           "anyOf": [
             {
@@ -6159,12 +6186,27 @@
             "null"
           ]
         },
+        "learnerNodeIds": {
+          "description": "Members that receive the record without a vote (configured Raft learners), sorted, each once,\nat most [MAX_FLEET_CONTROL_VOTERS]; absent when empty. The host writes them disjoint from\n`voterNodeIds`. This lists replicas of the record, not every machine linked to the mesh.",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
+        },
         "raftServiceHealthy": {
           "description": "Whether the Pen `goat2-raft` service stream is registered; absent when not known.",
           "type": [
             "boolean",
             "null"
           ]
+        },
+        "role": {
+          "$ref": "#/$defs/FleetControlRole",
+          "description": "This host's own role, while it is a member of a running record; absent otherwise (null is\ninvalid)."
         },
         "state": {
           "$ref": "#/$defs/FleetControlPlaneState"
@@ -6210,6 +6252,21 @@
             "reconnecting",
             "superseded",
             "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "FleetControlRole": {
+      "anyOf": [
+        {
+          "enum": [
+            "voter",
+            "witness",
+            "learner"
           ],
           "type": "string"
         },
@@ -13708,6 +13765,21 @@
           "type": "string"
         },
         {
+          "type": "string"
+        }
+      ]
+    },
+    "NotificationDismissReason": {
+      "description": "Why the host tells every surface to drop a notification (`HostFrame::NotificationDismissed`).",
+      "oneOf": [
+        {
+          "const": "request_resolved",
+          "description": "A pending request was answered, settled or cancelled (on any surface or by the agent).",
+          "type": "string"
+        },
+        {
+          "const": "thread_read",
+          "description": "The person read the thread on some surface (its read mark moved forward).",
           "type": "string"
         }
       ]
@@ -30985,6 +31057,60 @@
         "subId",
         "pairingId",
         "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A notification became stale on every surface (N-2): a request resolved or a thread was read\nsomewhere. Host-wide and unsolicited (no subId), sent only to connections that sent\n`set_client_presence`; older clients drop the unknown frame type. `requestId` is set for\n`request_resolved`. `threadOpenAsks` is the thread's open asks after the change: a client\ncloses the thread's ask banners only at 0, and on `thread_read` only its non-ask banners.\n`badgeCount` is the host's needs-you count now, when known. `sequence` grows per host run.",
+      "properties": {
+        "badgeCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/NotificationDismissReason"
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sequence": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "threadOpenAsks": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "notification_dismissed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sequence",
+        "threadId",
+        "reason",
+        "threadOpenAsks"
       ],
       "type": "object"
     },

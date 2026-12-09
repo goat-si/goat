@@ -256,7 +256,10 @@ pub fn fleet_control(
     Option<goat2_contracts::FleetControlPlane>,
     Option<goat2_contracts::FleetHome>,
 ) {
-    use goat2_contracts::{FleetControlPlane, FleetControlPlaneState as S, FleetHome};
+    use goat2_contracts::{
+        FleetControlPlane, FleetControlPlaneState as S, FleetControlRole, FleetHome,
+    };
+    use goat2_control::status::MemberRole;
     let service_healthy = input.raft_service.as_ref().and_then(|s| match s.state {
         RaftServiceState::Registered => Some(true),
         RaftServiceState::Reconnecting | RaftServiceState::Failed => Some(false),
@@ -268,6 +271,8 @@ pub fn fleet_control(
         leader_node_id: None,
         home_node_id: None,
         voter_node_ids: Vec::new(),
+        learner_node_ids: Vec::new(),
+        role: None,
         has_quorum: None,
         raft_service_healthy: service_healthy,
         superseded: false,
@@ -310,11 +315,22 @@ pub fn fleet_control(
                 .filter(|s| s.state == RaftServiceState::Failed)
                 .and_then(|s| s.last_error.as_deref())
                 .map(goat2_contracts::fleet_control_error);
+            let voter_node_ids = fleet_voters(&m.voters);
+            let learner_node_ids: Vec<String> = fleet_voters(&m.learners)
+                .into_iter()
+                .filter(|id| !voter_node_ids.contains(id))
+                .collect();
             FleetControlPlane {
                 term: Some(m.term),
                 leader_node_id: m.leader.clone().filter(|id| fleet_id_ok(id)),
                 home_node_id: input.home.clone().filter(|id| fleet_id_ok(id)),
-                voter_node_ids: fleet_voters(&m.voters),
+                voter_node_ids,
+                learner_node_ids,
+                role: m.role.map(|role| match role {
+                    MemberRole::Voter => FleetControlRole::Voter,
+                    MemberRole::Witness => FleetControlRole::Witness,
+                    MemberRole::Learner => FleetControlRole::Learner,
+                }),
                 has_quorum: m.leading.then_some(m.quorum_fresh),
                 superseded: input.superseded,
                 error,

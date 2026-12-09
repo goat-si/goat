@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
 import { useWebT } from '../i18n/index.ts'
 import { AgentDetail, type LoadAgentDetail } from './AgentDetail'
@@ -51,10 +51,10 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
   const active = activeIndex >= 0 ? (orderedEntries[activeIndex] ?? null) : null
   const previousAgent = activeIndex > 0 ? (orderedEntries[activeIndex - 1] ?? null) : null
   const nextAgent = activeIndex >= 0 && activeIndex < orderedEntries.length - 1 ? (orderedEntries[activeIndex + 1] ?? null) : null
-  const results = useMemo(() => new Map(projection.entries.flatMap(entry => {
+  const results = new Map(projection.entries.flatMap(entry => {
     const outcome = outcomes.get(entry.key)
     return outcome && outcome.runId === entry.runId ? [[entry.key, outcome.result] as const] : []
-  })), [projection.entries, outcomes])
+  }))
   const submit = async (candidates: readonly AgentEntry[]) => {
     if (!controller) return
     const snapshot = candidates.filter(entry => stopTarget(entry) && !pendingRef.current.has(entry.key) && results.get(entry.key)?.status !== 'stopped')

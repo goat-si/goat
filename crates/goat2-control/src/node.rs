@@ -1263,12 +1263,36 @@ impl ControlNode {
             voter_ids.iter().filter_map(|&id| machine_of(id)).collect();
         voters.sort();
         voters.dedup();
+        let mut learners: Vec<MachineId> = membership
+            .non_write_voter_ids()
+            .filter(|id| !voter_ids.contains(id))
+            .filter_map(machine_of)
+            .filter(|machine| !voters.contains(machine))
+            .collect();
+        learners.sort();
+        learners.dedup();
+        // The same rule as [`Self::status`], but only for a node the membership names: a node
+        // not yet initialized, or removed, has no role at all.
+        let role = if voter_ids.contains(&self.id) {
+            Some(if self.witness.is_some() {
+                crate::status::MemberRole::Witness
+            } else {
+                crate::status::MemberRole::Voter
+            })
+        } else {
+            membership
+                .non_write_voter_ids()
+                .any(|id| id == self.id)
+                .then_some(crate::status::MemberRole::Learner)
+        };
         MetricsView {
             term: m.current_term,
             leader: fresh_leader(&m, config, leading).and_then(machine_of),
             leading,
             quorum_fresh: quorum_fresh(&m, config, self.id, &voter_ids),
             voters,
+            learners,
+            role,
         }
     }
 
@@ -1461,6 +1485,10 @@ pub struct MetricsView {
     pub quorum_fresh: bool,
     /// Voting machines, sorted, each once.
     pub voters: Vec<MachineId>,
+    /// Machines that receive the record without a vote, sorted, each once, none of them a voter.
+    pub learners: Vec<MachineId>,
+    /// This node's own role; None while the membership does not name it.
+    pub role: Option<crate::status::MemberRole>,
 }
 
 /// How long a voter may stay silent and still count as answering.

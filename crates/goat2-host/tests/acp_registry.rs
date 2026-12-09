@@ -2272,3 +2272,43 @@ async fn list_acp_registry_sessions_is_honest_about_unsupported_agents() {
         goat2_host::api::Reason::InvalidRequest.as_str()
     );
 }
+
+fn uninstall(agent_id: &str) -> ClientFrame {
+    serde_json::from_value(json!({
+        "type": "uninstall_acp_registry_managed_binary", "reqId": "r", "clientRequestId": key(),
+        "agentId": agent_id
+    }))
+    .unwrap()
+}
+
+/// v1 server.uninstallAcpRegistryManagedBinary (AcpRegistrySupport.ts:1867-1957): a binary no
+/// instance uses is removed; one an instance uses, or one prepared in the last 30 seconds, stays;
+/// a malformed id is refused.
+#[tokio::test]
+async fn uninstalling_a_registry_binary_keeps_what_an_agent_still_uses() {
+    let s = setup(&[]).await;
+    let stale = s.data.join("tools/stale-agent/2.0.0/linux-x86_64/bin");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("stale-agent"), "").unwrap();
+    let removed = command(&s.host, uninstall("stale-agent"))
+        .await
+        .registry_uninstall
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&removed).unwrap(),
+        json!({"agentId": "stale-agent", "removed": true})
+    );
+    assert!(!s.data.join("tools/stale-agent").exists());
+
+    // Just prepared, then used by an instance: kept both times.
+    command(&s.host, prepare("example-agent")).await;
+    let kept = command(&s.host, uninstall("example-agent")).await;
+    assert!(!kept.registry_uninstall.unwrap().removed);
+    command(&s.host, add_agent("example-agent")).await;
+    let used = command(&s.host, uninstall("example-agent")).await;
+    assert!(!used.registry_uninstall.unwrap().removed);
+    assert!(s.data.join("tools/example-agent").exists());
+
+    let bad = s.host.command(uninstall("../escape")).await.unwrap_err();
+    assert_eq!(bad.reason, goat2_host::api::Reason::InvalidRequest.as_str());
+}

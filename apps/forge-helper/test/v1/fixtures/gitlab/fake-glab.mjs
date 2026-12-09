@@ -37,6 +37,21 @@ else if (args[0] === "config") {
   if (config.expired) { console.error("invalid_grant: synthetic provider output"); process.exitCode = 1; }
   else if (args[1] === "user") console.log(JSON.stringify({ username: "alice" }));
   else if (args[1] === "graphql") console.log(JSON.stringify({ data: { project: null } }));
+  else if (args[1].includes("/merge_requests/7/diffs?") && config.diffFiles) {
+    // A paged diff of config.diffFiles files, config.diffBytes of diff text each, honoring per_page and page.
+    const query = new URLSearchParams(args[1].split("?")[1]);
+    const size = Number(query.get("per_page")), page = Number(query.get("page"));
+    const files = [];
+    for (let index = (page - 1) * size; index < Math.min(page * size, config.diffFiles); index++) {
+      const name = `src/file-${index}.ts`;
+      files.push({ old_path: name, new_path: name, diff: "@@ -1 +1 @@\n-old\n+" + "x".repeat(config.diffBytes) + "\n" });
+    }
+    const text = JSON.stringify(files);
+    // invalidUtf8: page 2 of a split page carries one byte that is not UTF-8, inside a diff body.
+    const at = text.indexOf("xxxx") + 2;
+    if (config.invalidUtf8 && size < 30 && page === 2) process.stdout.write(Buffer.concat([Buffer.from(text.slice(0, at)), Buffer.from([0xff]), Buffer.from(text.slice(at))]));
+    else process.stdout.write(text);
+  }
   else if (args[1].includes("/merge_requests/7/diffs?")) console.log(JSON.stringify([{ old_path: "src/a.ts", new_path: "src/a.ts", diff: "@@ -1 +1 @@\n-old\n+new\n" }]));
   else if (args[1].includes("/bridges")) console.log("[]");
   else if (!args[1].includes("merge_requests/")) console.log(JSON.stringify({ id: config.projectId ?? 123, merge_method: "merge", squash_option: "always" }));

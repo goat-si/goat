@@ -245,4 +245,22 @@ async fn a_real_node_carries_the_hosts_service_stream_with_no_pipe() {
         // discipline-allow: test-fixed-sleep bounded poll step (10 s deadline) for the node's traffic count
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+
+    // PERF-P1-08: a runs no direct listener (the default), so a direct-only dial to it is answered at once with
+    // nothing dialed, and never through the relay or a pipe.
+    let direct = tokio::time::timeout(
+        Duration::from_secs(30),
+        open_pen_service_direct(&nodes.node("b"), &target, "goat2"),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(&direct, Err(PenOpenError::Dial(e)) if e.contains("no direct address")),
+        "direct-only dial answered {:?}",
+        direct.as_ref().map(|s| s.as_ref().map(|s| s.is_pipe()))
+    );
+    assert!(
+        !nodes.root.path().join("spawns").exists(),
+        "a goat2-pen pipe was started"
+    );
 }

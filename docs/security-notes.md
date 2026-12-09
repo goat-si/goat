@@ -27,11 +27,9 @@ Dev app for such a build alone; a child's or a provider instance's environment c
   in its argv stay; it still gets an inspector-free `NODE_OPTIONS`. In a recognised Node child, a
   post-script argument that reads exactly like an inspector flag, or is exactly `inspect`, is removed
   too; no Node child the host starts passes one.
-  The PATH search counts a file with any execute bit, without checking that this user may run it,
-  so an earlier PATH entry the user cannot execute, followed by a differently named Node symlink, is
-  missed (follow-up: use the effective access check the ACP resolver uses). The engine helper (an
-  absolute path with ELECTRON_RUN_AS_NODE set), the ACP probe runners, the TUI and the provider CLIs
-  are unaffected, and NODE_OPTIONS stripping still covers that child.
+  The PATH search takes the first file this user may execute (`X_OK` with the effective ids, as exec decides; the
+  check `path_env::resolve_program` uses), so an earlier entry that only another user may run no
+  longer hides a differently named Node symlink behind it (G-INSPECT, closed 2026-12-09).
 - **Tests:** `crates/goat2-engine-sdk/tests/no_inspector.rs` and `crates/goat2-engine-acp/tests/no_inspector.rs`
   start real Node children (direct, a symlink under another name, a relative symlink in the child's
   directory, a non-executable earlier PATH match, the probe runners, `node inspect`) from a host

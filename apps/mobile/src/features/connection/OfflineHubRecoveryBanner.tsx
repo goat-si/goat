@@ -92,7 +92,7 @@ export function OfflineHubRecoveryBanner(props: OfflineHubRecoveryBannerProps) {
       { target: standby.label, current: offlineLabel },
     );
     const warning = sleepProne
-      ? `\n\n${gt("Laptops sleep when closed — Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")}`
+      ? `\n\n${gt("Laptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")}`
       : "";
     Dialog.alert(
       gt("Set {name} as Hub?", { name: standby.label }),

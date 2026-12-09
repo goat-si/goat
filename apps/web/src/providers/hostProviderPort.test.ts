@@ -5,15 +5,7 @@ import { FakeProviders, demoProviderEntries } from "../host/fakeProviders.ts";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { demoWorld } from "../host/demoWorld.ts";
-import {
-  PROVIDER_LIFECYCLE_CAPABILITIES,
-  ProviderLifecycleUnsupportedError,
-  getProviderLifecycleCapability,
-  hostProviderPort,
-  isUnservedProviderMethod,
-  type HostProviderMethod,
-  type UnservedProviderLifecycleMethod,
-} from "./hostProviderPort.ts";
+import { hostProviderPort } from "./hostProviderPort.ts";
 import type { ProviderAuthState, ProviderInstallState, ServerProviderEntry } from "./wire.ts";
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -131,10 +123,11 @@ describe("hostProviderPort + fake host", () => {
     stop();
   });
 
-  it("refuses what GOAT 2 does not serve, and host refusals, with a sentence", async () => {
+  it("passes host refusals through with a sentence", async () => {
     const { port } = setup();
     await tick(5);
-    await expect(port.call("providerAuth.complete", {})).rejects.toThrow(/not available in GOAT yet/);
+    await expect(port.call("providerAuth.complete", { instanceId: "nope", flowId: "f", callbackUrl: "http://localhost:1455/cb?code=c&state=s" }))
+      .rejects.toThrow("No provider instance nope.");
     await expect(port.call("providerAuth.start", { instanceId: "nope" })).rejects.toThrow("No provider instance nope.");
   });
 
@@ -376,81 +369,69 @@ describe("delete_provider_instance (W3-1)", () => {
   });
 });
 
-describe("provider CLI lifecycle capability table (U-28)", () => {
-  const EXPECTED_UNSERVED: ReadonlyArray<readonly [UnservedProviderLifecycleMethod, string]> = [
-    ["server.updateProvider", "update_provider"],
-    ["server.uninstallAcpRegistryManagedBinary", "uninstall_acp_registry_managed_binary"],
-    ["providerInstall.remove", "provider_install_remove"],
-    ["providerAuth.complete", "provider_auth_complete"],
-  ];
-
-  const CONTRACT_BACKED: ReadonlyArray<HostProviderMethod> = [
-    "server.refreshProviders",
-    "server.searchAcpRegistry",
-    "server.prepareAcpRegistryAgent",
-    "server.acceptAcpRegistryUrlAuth",
-    "server.listAcpRegistrySessions",
-    "goat2.setProviderInstance",
-    "goat2.deleteProviderInstance",
-    "providerInstall.start",
-    "providerInstall.cancel",
-    "providerAuth.start",
-    "providerAuth.respond",
-    "providerAuth.cancel",
-    "providerAuth.logout",
-  ];
-
-  it("rejects all 4 unserved lifecycle methods with ProviderLifecycleUnsupportedError and sends zero frames", async () => {
-    const { fake, port } = setup();
+describe("provider CLI lifecycle methods (U-28)", () => {
+  // v1 server.updateProvider -> update_provider; it resolves with v1's ServerProviderUpdatedPayload (the list now) and the
+  // update's progress follows on the providers feed, as an install's does.
+  it("updates an installed CLI with update_provider and resolves with the provider list", async () => {
+    const { port, fake } = setup();
     await tick(5);
-    const frameCountBefore = fake.received.length;
-
-    for (const [method, expectedHostCommand] of EXPECTED_UNSERVED) {
-      let caught: unknown = null;
-      try {
-        await port.call(method, { instanceId: "codex" });
-      } catch (err) {
-        caught = err;
-      }
-
-      expect(caught).toBeInstanceOf(ProviderLifecycleUnsupportedError);
-      expect(caught).toBeInstanceOf(Error);
-      const err = caught as ProviderLifecycleUnsupportedError;
-      expect(err._tag).toBe("ProviderLifecycleUnsupportedError");
-      expect(err.name).toBe("ProviderLifecycleUnsupportedError");
-      expect(err.code).toBe("PROVIDER_LIFECYCLE_UNSUPPORTED");
-      expect(err.method).toBe(method);
-      expect(err.hostCommand).toBe(expectedHostCommand);
-      expect(err.reason).toBe(PROVIDER_LIFECYCLE_CAPABILITIES[method].reason);
-      expect(err.message).toBe(PROVIDER_LIFECYCLE_CAPABILITIES[method].reason);
-      expect(err.message.length).toBeGreaterThan(10);
-    }
-
-    expect(fake.received.length).toBe(frameCountBefore);
+    const r = await port.call("server.updateProvider", { provider: "codex", instanceId: "codex" }) as { providers: ServerProviderEntry[] };
+    expect(fake.received.at(-1)).toMatchObject({ type: "update_provider", instanceId: "codex" });
+    expect(r.providers.some((e) => e.instanceId === "codex")).toBe(true);
+    await tick(5);
+    const latest: ServerProviderEntry[] = [];
+    port.subscribe((l) => { latest.splice(0, latest.length, ...(l as ServerProviderEntry[])); })();
+    expect(latest.find((e) => e.instanceId === "codex")!.install?.operationId).toMatch(/^install-/);
     port.dispose();
   });
 
-  it("reports exact capability metadata for unserved and contract-backed methods", () => {
-    for (const [method, expectedHostCommand] of EXPECTED_UNSERVED) {
-      expect(isUnservedProviderMethod(method)).toBe(true);
-      const cap = getProviderLifecycleCapability(method);
-      expect(cap).toEqual({
-        method,
-        supported: false,
-        hostCommand: expectedHostCommand,
-        reason: PROVIDER_LIFECYCLE_CAPABILITIES[method].reason,
-      });
-    }
+  // v1 ServerProviderUpdateInput: without instanceId the driver's default instance (id = driver) is updated; a pinned
+  // targetVersion is refused before anything is sent (the vendor installer always takes the latest release).
+  it("updates the driver's default instance without an instanceId and refuses a pinned version", async () => {
+    const { port, fake } = setup();
+    await tick(5);
+    await port.call("server.updateProvider", { provider: "codex" });
+    expect(fake.received.at(-1)).toMatchObject({ type: "update_provider", instanceId: "codex" });
+    const sent = fake.received.length;
+    await expect(port.call("server.updateProvider", { provider: "codex", targetVersion: "0.160.0" }))
+      .rejects.toThrow("GOAT updates a provider's CLI to its latest release; it cannot install a chosen version.");
+    expect(fake.received.length).toBe(sent);
+    port.dispose();
+  });
 
-    for (const method of CONTRACT_BACKED) {
-      expect(isUnservedProviderMethod(method)).toBe(false);
-      expect(getProviderLifecycleCapability(method)).toEqual({
-        method,
-        supported: true,
-      });
-    }
+  it("removes only a CLI the host installed itself (install.canRemove) and resolves with its install state", async () => {
+    const { port, fake, providers } = setup();
+    await tick(5);
+    await expect(port.call("providerInstall.remove", { instanceId: "codex" })).rejects.toThrow("GOAT did not install this CLI");
+    const codex = providers.entries.find((e) => e.instanceId === "codex")!;
+    codex.install = { driver: "codex", operationId: null, phase: "idle", downloadedBytes: 0, totalBytes: null, version: null, installedVersion: "0.167.0", source: "managed", canRemove: true, message: null };
+    const state = await port.call("providerInstall.remove", { instanceId: "codex" }) as ProviderInstallState;
+    expect(fake.received.at(-1)).toMatchObject({ type: "provider_install_remove", instanceId: "codex" });
+    expect(state).toMatchObject({ driver: "codex", phase: "idle", canRemove: false });
+    port.dispose();
+  });
 
-    expect(isUnservedProviderMethod("toString")).toBe(false);
-    expect(isUnservedProviderMethod("server.unknownMethod")).toBe(false);
+  // v1 providerAuth.complete -> provider_auth_complete: the address the browser came back to, for the running flow.
+  it("finishes a waiting browser sign-in with the pasted address", async () => {
+    const { port, fake } = setup();
+    await tick(5);
+    const started = await port.call("providerAuth.start", { instanceId: "grok" }) as ProviderAuthState;
+    const callbackUrl = "http://localhost:1455/auth/callback?code=c1&state=s1";
+    const state = await port.call("providerAuth.complete", { instanceId: "grok", flowId: started.flowId, callbackUrl }) as ProviderAuthState;
+    expect(fake.received.at(-1)).toMatchObject({ type: "provider_auth_complete", instanceId: "grok", flowId: started.flowId, callbackUrl });
+    expect(state).toMatchObject({ instanceId: "grok", phase: "verifying", flowId: started.flowId });
+    await expect(port.call("providerAuth.complete", { instanceId: "grok", flowId: "other-flow", callbackUrl })).rejects.toThrow("No running sign-in flow other-flow");
+    port.dispose();
+  });
+
+  // v1 server.uninstallAcpRegistryManagedBinary -> uninstall_acp_registry_managed_binary: { agentId, removed }.
+  it("asks the host to uninstall a registry agent's binary and resolves with whether it was removed", async () => {
+    const { port, fake, providers } = setup();
+    await tick(5);
+    const used = providers.entries.find((e) => e.driver === "acpRegistry" && e.acpAgentId)!.acpAgentId!;
+    expect(await port.call("server.uninstallAcpRegistryManagedBinary", { agentId: used })).toEqual({ agentId: used, removed: false });
+    expect(fake.received.at(-1)).toMatchObject({ type: "uninstall_acp_registry_managed_binary", agentId: used });
+    expect(await port.call("server.uninstallAcpRegistryManagedBinary", { agentId: "unused-agent" })).toEqual({ agentId: "unused-agent", removed: true });
+    port.dispose();
   });
 });

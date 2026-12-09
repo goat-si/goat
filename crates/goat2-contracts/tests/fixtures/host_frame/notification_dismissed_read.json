@@ -1,0 +1,7 @@
+{
+  "type": "notification_dismissed",
+  "sequence": 8,
+  "threadId": "thr_00000000000000000000000000000001",
+  "reason": "thread_read",
+  "threadOpenAsks": 1
+}

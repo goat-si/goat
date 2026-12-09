@@ -147,6 +147,9 @@ pub enum PushKind {
     NeedsYou,
     TurnCompleted,
     TurnFailed,
+    /// Silent badge sync after a thread's phone alerts went stale (N-2): no alert copy, never held,
+    /// quieted or coalesced by the host gates.
+    Dismiss,
 }
 
 impl PushKind {
@@ -156,6 +159,7 @@ impl PushKind {
             Self::NeedsYou => "needs_you",
             Self::TurnCompleted => "turn_completed",
             Self::TurnFailed => "turn_failed",
+            Self::Dismiss => "dismiss",
         }
     }
 }

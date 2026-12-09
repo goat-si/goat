@@ -7,8 +7,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_contracts::{FleetControlPlane, FleetControlPlaneState as S, FleetHome};
+use goat2_contracts::{
+    FleetControlPlane, FleetControlPlaneState as S, FleetControlRole, FleetHome,
+};
 use goat2_control::node::MetricsView;
+use goat2_control::status::MemberRole;
 use goat2_control::{Command, NodeId, Response, VoterPath};
 
 use super::test_cluster::{InProcClusterRouter, InProcDialer, fast_timings};
@@ -24,6 +27,8 @@ fn view(leading: bool, quorum_fresh: bool, leader: Option<&str>) -> MetricsView 
         leading,
         quorum_fresh,
         voters: vec!["m2".into(), "m1".into(), "m3".into(), String::new()],
+        learners: Vec::new(),
+        role: Some(MemberRole::Voter),
     }
 }
 
@@ -143,10 +148,56 @@ fn the_fleet_control_record_follows_the_handle_and_its_metrics() {
     assert_eq!((c.state, c.superseded), (S::Superseded, true));
 }
 
-const PEN: [&str; 3] = [
+#[test]
+fn the_fleet_control_record_reports_this_hosts_role_and_the_learners() {
+    let healthy = cp(&active(view(true, true, Some("m1")), Some("m1")));
+    assert_eq!(healthy.role, Some(FleetControlRole::Voter));
+    assert!(healthy.learner_node_ids.is_empty());
+
+    // learners sorted, cleaned, never a voter twice; Home still counts voters only
+    let mut metrics = view(false, false, Some("m1"));
+    metrics.learners = vec![
+        "m5".into(),
+        "m4".into(),
+        "m4".into(),
+        String::new(),
+        "m2".into(),
+    ];
+    metrics.role = Some(MemberRole::Learner);
+    let (c, home) = fleet_control(&active(metrics, Some("m1")));
+    let c = c.unwrap();
+    assert_eq!(c.learner_node_ids, ["m4", "m5"]);
+    assert_eq!(c.role, Some(FleetControlRole::Learner));
+    assert_eq!(home.unwrap().voter_count, 3);
+    serde_json::to_string(&c).expect("valid on write");
+
+    let mut metrics = view(false, false, Some("m1"));
+    metrics.role = Some(MemberRole::Witness);
+    assert_eq!(
+        cp(&active(metrics, None)).role,
+        Some(FleetControlRole::Witness)
+    );
+
+    // a node the membership does not name yet has no role
+    let mut metrics = view(false, false, None);
+    metrics.role = None;
+    assert_eq!(cp(&active(metrics, None)).role, None);
+
+    // a failed or superseded record names no role and no learners
+    let failed = FleetControlInput {
+        state: ControlPlaneState::Failed,
+        metrics: None,
+        ..active(view(false, false, None), None)
+    };
+    let c = fleet_control(&failed).0.unwrap();
+    assert_eq!((c.role, c.learner_node_ids.len()), (None, 0));
+}
+
+const PEN: [&str; 4] = [
     "aaaaaaaaaaaaaaaaaaaaaaaaaa",
     "bbbbbbbbbbbbbbbbbbbbbbbbbb",
     "cccccccccccccccccccccccccc",
+    "dddddddddddddddddddddddddd",
 ];
 
 fn machine(id: NodeId) -> String {
@@ -163,11 +214,35 @@ async fn start_member(
     router: &Arc<InProcClusterRouter>,
     bootstrap: bool,
 ) -> Arc<ControlPlaneHandle> {
-    let peers = (1..=3)
+    start_member_in(dir, id, router, bootstrap, Shape::ThreeVoters).await
+}
+
+/// Which cluster a member starts in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// Voters m1..m3, all campaigning.
+    ThreeVoters,
+    /// Voters m1..m3 with m3 a witness, and m4 a learner.
+    WitnessAndLearner,
+}
+
+async fn start_member_in(
+    dir: &Path,
+    id: NodeId,
+    router: &Arc<InProcClusterRouter>,
+    bootstrap: bool,
+    shape: Shape,
+) -> Arc<ControlPlaneHandle> {
+    let members = match shape {
+        Shape::ThreeVoters => 3,
+        Shape::WitnessAndLearner => 4,
+    };
+    let peers = (1..=members)
         .map(|p| {
             ClusterPeerConfig::new(p, machine(p))
                 .with_pen_node_id(pen(p))
                 .with_path(VoterPath::Direct)
+                .with_voter(p <= 3)
         })
         .collect();
     let mut cfg = ControlPlaneConfig::cluster_member(
@@ -178,7 +253,8 @@ async fn start_member(
         false,
     )
     .with_peers(peers)
-    .with_bootstrap_initial_voters(bootstrap);
+    .with_bootstrap_initial_voters(bootstrap)
+    .with_campaign(!(shape == Shape::WitnessAndLearner && id == 3));
     cfg.timings = fast_timings();
     ControlPlaneHandle::start_with_dialer(
         cfg,
@@ -394,6 +470,120 @@ async fn three_voters_on_disk_fail_over_and_the_old_leader_rejoins_with_every_co
         assert!(view.term.unwrap() > old_term, "node {id}: {view:?}");
         assert_eq!(view.home_node_id.as_deref(), Some("m1"), "node {id}");
     }
+
+    for h in nodes.values() {
+        h.shutdown().await;
+    }
+}
+
+/// Every running member reports one healthy leader, voters m1..m3, learner m4 and its own role.
+fn roles_agree(nodes: &BTreeMap<NodeId, Arc<ControlPlaneHandle>>) -> Option<String> {
+    let mut leader = None;
+    for (id, h) in nodes {
+        let v = h.fleet_metadata().0?;
+        let role = match id {
+            3 => FleetControlRole::Witness,
+            4 => FleetControlRole::Learner,
+            _ => FleetControlRole::Voter,
+        };
+        let ok = v.state == S::Healthy
+            && v.voter_node_ids == ["m1", "m2", "m3"]
+            && v.learner_node_ids == ["m4"]
+            && v.role == Some(role);
+        if !ok || leader.get_or_insert(v.leader_node_id.clone()?) != v.leader_node_id.as_ref()? {
+            return None;
+        }
+    }
+    leader
+}
+
+#[tokio::test]
+async fn a_witness_and_a_learner_report_their_roles_and_the_learner_recovers_from_disk() {
+    let dirs: Vec<tempfile::TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+    let dir = |id: NodeId| dirs[id as usize - 1].path();
+    let router = Arc::new(InProcClusterRouter::default());
+    let mut nodes = BTreeMap::new();
+    for id in [4, 3, 2, 1] {
+        let h = start_member_in(dir(id), id, &router, id == 1, Shape::WitnessAndLearner).await;
+        router.register(id, h.clone());
+        nodes.insert(id, h);
+    }
+
+    // 1. the leader adds m4 as a learner; every member reports the same view and its own role
+    let first = eventually(
+        "members agree on roles, voters and the learner",
+        async || roles_agree(&nodes),
+    )
+    .await;
+    // a witness may still lead as a last resort, so only the learner is ruled out
+    assert_ne!(first, "m4", "a learner never leads");
+    let leader = nodes[&node_of(&first)].clone();
+    let (_, home) = leader.fleet_metadata();
+    assert_eq!(home, None, "no Home yet");
+
+    // 2. Home and five entries reach every member, the learner included
+    let (_, resp) = leader
+        .propose(Command::SetHome {
+            machine: "m1".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(resp, Response::HomeSet);
+    write_keys(&leader, 0..5).await;
+    eventually("every member applies Home and the first five", async || {
+        for h in nodes.values() {
+            if record(h).await? != expected(0..5) {
+                return None;
+            }
+        }
+        Some(())
+    })
+    .await;
+    // Home counts voters only; the learner is listed beside them
+    let home = eventually("the learner reports Home", async || {
+        nodes[&4].fleet_metadata().1
+    })
+    .await;
+    assert_eq!((home.node_id.as_str(), home.voter_count), ("m1", 3));
+
+    // 3. the learner stops; the voters keep writing without it
+    let learner = nodes.remove(&4).unwrap();
+    router.unregister(4);
+    learner.shutdown().await;
+    drop(learner);
+    write_keys(&leader, 5..10).await;
+
+    // 4. it starts again from its own control folder, before anyone can reach it: its record
+    //    comes back from DiskLogStore with every entry it had and nothing it never received
+    let back = start_member_in(dir(4), 4, &router, false, Shape::WitnessAndLearner).await;
+    eventually(
+        "the restarted learner re-applies its log from disk",
+        async || (record(&back).await? == expected(0..5)).then_some(()),
+    )
+    .await;
+    eventually("the restarted learner names itself a learner", async || {
+        let v = back.fleet_metadata().0?;
+        (v.role == Some(FleetControlRole::Learner) && v.learner_node_ids == ["m4"]).then_some(())
+    })
+    .await;
+    assert_eq!(
+        record(&back).await,
+        Some(expected(0..5)),
+        "nothing it never received"
+    );
+
+    // 5. it rejoins and catches up with every committed entry; the roles still agree
+    router.register(4, back.clone());
+    nodes.insert(4, back);
+    eventually("the learner rejoins and catches up", async || {
+        for h in nodes.values() {
+            if record(h).await? != expected(0..10) {
+                return None;
+            }
+        }
+        roles_agree(&nodes)
+    })
+    .await;
 
     for h in nodes.values() {
         h.shutdown().await;

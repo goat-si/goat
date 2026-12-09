@@ -226,10 +226,21 @@ type apnsAlert struct {
 }
 
 type apnsAps struct {
-	Alert    apnsAlert `json:"alert"`
-	Sound    string    `json:"sound"`
-	Badge    *int      `json:"badge,omitempty"`
-	ThreadID string    `json:"thread-id,omitempty"`
+	Alert    *apnsAlert `json:"alert,omitempty"`
+	Sound    string     `json:"sound,omitempty"`
+	Badge    *int       `json:"badge,omitempty"`
+	ThreadID string     `json:"thread-id,omitempty"`
+	// InterruptionLevel: time-sensitive for needs_you, active for other alerts. Without the app's
+	// time-sensitive entitlement iOS delivers time-sensitive as active.
+	InterruptionLevel string `json:"interruption-level,omitempty"`
+}
+
+// apnsInterruptionLevel is the iOS 15+ interruption level of an alert kind.
+func apnsInterruptionLevel(kind string) string {
+	if kind == PushKindNeedsYou {
+		return "time-sensitive"
+	}
+	return "active"
 }
 
 type apnsPayload struct {
@@ -254,8 +265,16 @@ func (p *APNsProvider) Send(ctx context.Context, t PushTarget, m PushMessage) (P
 	if m.EnvironmentID != "" && m.ThreadID != "" {
 		apnsThreadID = m.EnvironmentID + ":" + m.ThreadID
 	}
+	dismiss := m.Kind == PushKindDismiss
+	// A dismiss is badge-only: aps holds just the badge (no alert, sound or content-available), so
+	// iOS updates the icon without showing anything.
+	aps := apnsAps{Badge: m.Badge}
+	if !dismiss {
+		aps = apnsAps{Alert: &apnsAlert{Title: m.Title, Body: m.Body}, Sound: "default", Badge: m.Badge,
+			ThreadID: apnsThreadID, InterruptionLevel: apnsInterruptionLevel(m.Kind)}
+	}
 	body, err := json.Marshal(apnsPayload{
-		Aps:           apnsAps{Alert: apnsAlert{Title: m.Title, Body: m.Body}, Sound: "default", Badge: m.Badge, ThreadID: apnsThreadID},
+		Aps:           aps,
 		V:             1,
 		Kind:          m.Kind,
 		EventID:       m.EventID,
@@ -287,10 +306,17 @@ func (p *APNsProvider) Send(ctx context.Context, t PushTarget, m PushMessage) (P
 		req.Header.Set("authorization", "bearer "+jwt)
 		req.Header.Set("apns-topic", p.topic)
 		req.Header.Set("apns-push-type", "alert")
-		req.Header.Set("apns-priority", "10")
-		req.Header.Set("apns-expiration", strconv.FormatInt(p.now().Add(m.TTL).Unix(), 10))
-		if m.CollapseID != "" {
-			req.Header.Set("apns-collapse-id", m.CollapseID)
+		if dismiss {
+			// Low priority, delivered now or never (expiration 0), one badge slot per device.
+			req.Header.Set("apns-priority", "5")
+			req.Header.Set("apns-expiration", "0")
+			req.Header.Set("apns-collapse-id", "goat-badge")
+		} else {
+			req.Header.Set("apns-priority", "10")
+			req.Header.Set("apns-expiration", strconv.FormatInt(p.now().Add(m.TTL).Unix(), 10))
+			if m.CollapseID != "" {
+				req.Header.Set("apns-collapse-id", m.CollapseID)
+			}
 		}
 		req.Header.Set("content-type", "application/json")
 

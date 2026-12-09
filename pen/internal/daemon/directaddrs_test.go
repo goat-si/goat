@@ -111,6 +111,7 @@ func TestDirectCandidatesArePrivateAddressesOnTheListenerPort(t *testing.T) {
 		t.Fatalf("no listener: %v, want none", got)
 	}
 	d.direct.listeners = []*boundListener{{addr: "[::]:47021"}}
+	d.direct.tailnet = tailnetBindIPs(ifaces) // what lan mode's open settles (startLANTailnetLocked)
 	want := []string{"100.101.1.2:47021", "172.16.0.9:47021", "[fd7a:115c:a1e0::9]:47021", "10.1.2.3:47021", "192.168.1.20:47021"}
 	if got := d.directCandidates(); !slices.Equal(got, want) {
 		t.Fatalf("candidates = %v, want %v", got, want)

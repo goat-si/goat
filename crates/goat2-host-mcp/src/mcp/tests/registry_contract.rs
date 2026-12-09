@@ -305,6 +305,7 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                 if mode == Some("domain") && e.get("keyRequired").is_none() => {}
             "handoff.withdraw"
             | "decision.answer"
+            | "pending_request.respond"
             | "decision.escalate"
             | "task.cancel"
             | "thread.unwatch"

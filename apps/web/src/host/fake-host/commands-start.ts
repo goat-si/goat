@@ -16,6 +16,7 @@ import { FakeHostFeeds } from "./feeds.ts";
 export type StartCommandType =
   | "start_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "get_turn_item"
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_respond"
+  | "update_provider" | "provider_install_remove" | "provider_auth_complete" | "uninstall_acp_registry_managed_binary"
   | "provider_auth_start" | "provider_auth_cancel" | "provider_auth_logout" | "accept_acp_registry_url_auth"
   | "search_acp_registry" | "prepare_acp_registry_agent" | "list_acp_registry_sessions" | "set_provider_instance" | "delete_provider_instance"
   | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
@@ -241,6 +242,10 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       case "provider_install_start":
       case "provider_install_cancel":
       case "provider_auth_respond":
+      case "update_provider":
+      case "provider_install_remove":
+      case "provider_auth_complete":
+      case "uninstall_acp_registry_managed_binary":
       case "provider_auth_start":
       case "provider_auth_cancel":
       case "provider_auth_logout":
@@ -571,7 +576,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const asset = t.assets?.[frame.attachmentId];
         if (!asset) return this.unavailable("attachment_not_found", "not_found", "This attachment is no longer available.");
-        return this.ok({ assetUrl: { relativeUrl: asset.body.startsWith(`data:${asset.mime};base64,`) ? asset.body : `data:${asset.mime};charset=utf-8,${encodeURIComponent(asset.body)}`, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
+        return this.ok({ assetUrl: { relativeUrl: demoAssetUrl(asset), expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
       }
       case "native_app_icon_url": {
         const listing = this.desktopAppsListing ?? DEFAULT_FAKE_DESKTOP_APPS;
@@ -774,4 +779,20 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       }
     }
   }
+}
+
+// The web's frame-src (apps/web/index.html CSP) allows blob: but not data:, so a page a frame shows (an html.render page)
+// gets one blob: URL per asset, as the real host's same-origin asset URL would load; other files stay data: URLs.
+const demoPageUrls = new WeakMap<object, string>();
+function demoAssetUrl(asset: { readonly mime: string; readonly body: string }): string {
+  if (asset.body.startsWith(`data:${asset.mime};base64,`)) return asset.body;
+  if (asset.mime === "text/html" && typeof URL.createObjectURL === "function") {
+    let url = demoPageUrls.get(asset);
+    if (url === undefined) {
+      url = URL.createObjectURL(new Blob([asset.body], { type: "text/html" }));
+      demoPageUrls.set(asset, url);
+    }
+    return url;
+  }
+  return `data:${asset.mime};charset=utf-8,${encodeURIComponent(asset.body)}`;
 }

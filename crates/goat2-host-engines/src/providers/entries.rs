@@ -241,6 +241,8 @@ impl Providers {
                 host.plan_mode_enabled(),
             );
             let usage = wire_usage_in(state, &instance.instance_id, &instance.driver, &probe);
+            let install = (state.installs.get(&instance.driver).cloned())
+                .or_else(|| self.managed_install_state(instance, &probe));
             out.push(ServerProviderEntry {
                 show_interaction_mode_toggle: plan_mode.supported,
                 plan_mode,
@@ -255,7 +257,7 @@ impl Providers {
                 capabilities: factory.capabilities(),
                 probe,
                 auth_flow: state.auth.get(&instance.instance_id).cloned(),
-                install: state.installs.get(&instance.driver).cloned(),
+                install,
                 usage,
                 // Names only: values (paths, secrets) never go on the frame.
                 // `readMiniMaxCodeQuota` is exposed iff enabled (`"true"`), so the UI toggle

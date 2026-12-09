@@ -151,10 +151,12 @@ pub fn resolve_program(
     }))
 }
 
-/// Some(true) when this process may execute `path` (a regular file passing `access(X_OK)`),
-/// Some(false) when it exists or a folder on the way cannot be searched, None when it is missing.
+/// Some(true) when this process may execute `path` (a regular file passing `X_OK` checked with the
+/// effective ids, as exec checks it: `faccessat(AT_EACCESS)`, where plain `access` would use the
+/// real ids), Some(false) when it exists or a folder on the way cannot be searched, None when it
+/// is missing.
 #[cfg(unix)]
-fn runnable(path: &Path) -> Option<bool> {
+pub(crate) fn runnable(path: &Path) -> Option<bool> {
     use std::os::unix::ffi::OsStrExt;
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
@@ -163,7 +165,14 @@ fn runnable(path: &Path) -> Option<bool> {
     };
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: a plain syscall on a NUL-terminated path that outlives the call.
-    let may_run = unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0;
+    let may_run = unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            c_path.as_ptr(),
+            libc::X_OK,
+            libc::AT_EACCESS,
+        )
+    } == 0;
     Some(meta.is_file() && may_run)
 }
 

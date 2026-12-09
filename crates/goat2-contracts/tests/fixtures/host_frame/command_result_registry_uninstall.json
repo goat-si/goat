@@ -1,0 +1,11 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "registryUninstall": {
+      "agentId": "gemini",
+      "removed": true
+    }
+  }
+}

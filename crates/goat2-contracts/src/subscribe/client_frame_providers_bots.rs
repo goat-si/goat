@@ -929,6 +929,50 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// v1 `provider.install.remove`: remove the driver's CLI this host can remove (an npm global
+            /// install of its recipe package, `install.canRemove`). Answered with `installState`.
+            ProviderInstallRemove {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                instance_id: ProviderInstanceId,
+                /// Run this step on another Pen-linked machine (only sent when
+                /// `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+                /// credential store and install folder; this host only relays the frame.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// v1 `server.updateProvider`: update the instance's installed CLI to the latest release with
+            /// its vendor's installer. Answered with `installState`; progress on the providers feed.
+            UpdateProvider {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                instance_id: ProviderInstanceId,
+                /// Run this step on another Pen-linked machine (only sent when
+                /// `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+                /// credential store and install folder; this host only relays the frame.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             ProviderAuthStart {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
@@ -970,6 +1014,36 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(with = "String", length(min = 1, max = 128), regex(pattern = r"\S"))]
                 interaction_id: String,
                 response: ProviderAuthResponse,
+                /// Run this step on another Pen-linked machine (only sent when
+                /// `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+                /// credential store and install folder; this host only relays the frame.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// v1 `provider.auth.complete`: finish a browser sign-in whose interaction `acceptsCallback`
+            /// with the address the browser was sent back to. Contains secrets (the sign-in code): never
+            /// log or persist this frame, including goat.jsonl and tracing. Answered with `authState`.
+            ProviderAuthComplete {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                instance_id: ProviderInstanceId,
+                #[serde(with = "crate::serde_util::auth_operation_id")]
+                #[ts(as = "String")]
+                #[schemars(with = "String", length(min = 1, max = 128), regex(pattern = r"\S"))]
+                flow_id: String,
+                #[ts(as = "String")]
+                #[schemars(with = "String", length(min = 1, max = 16384), regex(pattern = r"\S"))]
+                callback_url: crate::SignInCallbackUrl,
                 /// Run this step on another Pen-linked machine (only sent when
                 /// `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
                 /// credential store and install folder; this host only relays the frame.
@@ -1066,6 +1140,29 @@ macro_rules! client_frame_providers_bots {
                 machine: Option<crate::MachineRef>,
             },
             PrepareAcpRegistryAgent {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                agent_id: String,
+                /// Run this step on another Pen-linked machine (only sent when
+                /// `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+                /// credential store and install folder; this host only relays the frame.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// v1 `server.uninstallAcpRegistryManagedBinary`: remove a registry agent's downloaded binary
+            /// unless an instance still uses it or it was prepared in the last 30 seconds. Answered with
+            /// `registryUninstall`.
+            UninstallAcpRegistryManagedBinary {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 req_id: String,

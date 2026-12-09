@@ -403,12 +403,13 @@ fn start_snapshot_worker(host: &Host) {
 pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<ThreadCard> {
     let card = host.store().card(thread)?;
     let last = host.store().last_seq(thread).unwrap_or(card.applied_seq);
-    {
+    let advanced = {
         let mut a = host.inner.bot.state().attention.lock().expect("attention");
         load(host, &mut a);
         let mark = a.read.entry(thread.clone()).or_insert(0);
         let next = (*mark).max(seq.min(last));
-        if next != *mark {
+        let advanced = next != *mark;
+        if advanced {
             *mark = next;
             a.mark_dirty();
         }
@@ -427,8 +428,9 @@ pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<Thre
                 a.mark_dirty();
             }
         }
-    }
-    host.cancel_doorbell_thread_read(thread);
+        advanced
+    };
+    host.settle(thread, card.open_asks, |s| s.read(advanced));
     Some(serve(host, card))
 }
 

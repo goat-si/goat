@@ -175,6 +175,8 @@ export async function dispatchGuestDirectInput(
   sendCdp: (method: string, params: Record<string, unknown>) => Promise<unknown>,
   method: string,
   params: Record<string, unknown>,
+  /** Throws when the sender no longer admits this input (its lease ended while the focus probe answered). */
+  admit?: () => void,
 ): Promise<boolean> {
   if (!isUnfocusedWebviewGuest(wc)) return false;
   if (method !== "Input.dispatchKeyEvent" && method !== "Input.insertText") return false;
@@ -194,12 +196,14 @@ export async function dispatchGuestDirectInput(
   if (method === "Input.insertText") {
     const text = typeof params["text"] === "string" ? params["text"] : "";
     if (typeof wc.insertText !== "function") return false;
+    admit?.();
     await wc.insertText(text);
     return true;
   }
 
   const plan = planGuestKeyboardEvents(params);
   if (plan === null || typeof wc.sendInputEvent !== "function") return false;
+  admit?.();
   for (const event of plan.events) {
     wc.sendInputEvent(event);
   }

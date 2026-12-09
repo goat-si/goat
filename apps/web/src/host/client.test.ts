@@ -55,7 +55,9 @@ describe("client + fake host", () => {
   });
   it("refuses unavailable workspace commands without changing the world", async () => {
     const { client, fake } = setup();
-    await tick(5);
+    // Bounded wait for the open: on a loaded runner a fixed tick can end first, and the client itself answers not_connected.
+    for (let i = 0; i < 1000 && client.getSnapshot().connection !== "open"; i++) await tick(5);
+    expect(client.getSnapshot().connection).toBe("open");
     const before = JSON.stringify(fake.world);
     const requests = [
       { type: "retry_thread", threadId: "t-main" },

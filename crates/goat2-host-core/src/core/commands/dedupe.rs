@@ -297,7 +297,8 @@ pub(super) fn dedupe_args(frame: &Command) -> Value {
     }
     let args = args_of(frame);
     let secret = match frame {
-        Command::ProviderAuthRespond { .. } => true,
+        // A sign-in answer, or the address a browser came back to (it holds the sign-in code).
+        Command::ProviderAuthRespond { .. } | Command::ProviderAuthComplete { .. } => true,
         // A file save (lane P3-F): the cache never keeps the file's contents, only a digest.
         Command::WorkspaceWriteFile { .. } => true,
         // Environment values and secret config keys (e.g. Antigravity apiKey, OpenCode

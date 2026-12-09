@@ -203,7 +203,7 @@ export function SettingsEnvironmentsRouteScreen() {
           >
             <View className="flex-row items-center gap-2">
               <View className="rounded-full bg-foreground px-2 py-0.5">
-                <Text className="font-goat-semibold text-[11px] leading-tight text-screen">
+                <Text className="font-goat-semibold text-2xs leading-tight text-screen">
                   {gt("Hub")}
                 </Text>
               </View>

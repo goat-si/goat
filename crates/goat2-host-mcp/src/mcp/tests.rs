@@ -2463,6 +2463,16 @@ fn registry_examples_decode() {
                     .map_err(|e| e.to_string())
                     .and_then(|a| a.check())
                     .map_err(|e| serde_json::Error::io(std::io::Error::other(e))),
+                "pending_request.list" => {
+                    serde_json::from_value::<pending_request::PendingRequestListArgs>(a).map(|_| ())
+                }
+                "pending_request.read" => {
+                    serde_json::from_value::<pending_request::PendingRequestReadArgs>(a).map(|_| ())
+                }
+                "pending_request.respond" => {
+                    serde_json::from_value::<pending_request::PendingRequestRespondArgs>(a)
+                        .map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -3118,6 +3128,18 @@ fn registry_schema_fields_match_structs() {
             "storage.clean" => {
                 fields_of::<api::StorageCleanArgs>(e, e["examples"][1]["args"].clone())
             }
+            // Every field set: the examples omit the optional ones.
+            "pending_request.list" => fields_of::<pending_request::PendingRequestListArgs>(
+                e,
+                json!({"threadId": "thr_1", "host": "m-b", "scope": "thread"}),
+            ),
+            "pending_request.read" => fields_host::<pending_request::PendingRequestReadArgs>(e),
+            "pending_request.respond" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["host"] = json!("m-b");
+                args["decision"] = json!("decline");
+                fields_of::<pending_request::PendingRequestRespondArgs>(e, args);
+            }
             // Generated from the contract struct itself, in its compact listed form; examples omit
             // optional fields.
             "screen.run" => assert_eq!(
@@ -3462,6 +3484,16 @@ async fn every_canonical_example_reaches_a_handler() {
                         "{path}: {result}"
                     );
                     assert!(recorded[before..].is_empty(), "{path}: {recorded:?}");
+                }
+                // The fake host's decision.* answer {} (no items, no item): the adapter reaches
+                // the host and refuses the empty answer instead of reading it as "nothing open".
+                "pending_request.list" => {
+                    assert_eq!(result["status"], "error", "{path}: {result}");
+                    assert_eq!(&recorded[before..], &["decision.list"]);
+                }
+                "pending_request.read" | "pending_request.respond" => {
+                    assert_eq!(result["status"], "error", "{path}: {result}");
+                    assert_eq!(&recorded[before..], &["decision.read"]);
                 }
                 _ => panic!("no dispatch expectation for {path}"),
             }

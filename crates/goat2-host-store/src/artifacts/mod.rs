@@ -157,7 +157,7 @@ pub struct ArtifactStoreConfig {
     /// close-on-exec), and a host restart can overlap the old process's exit; both release it
     /// within moments, while another live owner keeps it for the whole wait.
     pub lock_wait: std::time::Duration,
-    /// `window.goat.storage` limits (P1-C).
+    /// `window.goat.storage` limits (P1-C). Their free-space floor is taken from [Self::limits].
     pub kv_limits: kv::KvLimits,
     #[cfg(test)]
     pub(crate) fail: Option<FailHook>,
@@ -711,7 +711,10 @@ impl ArtifactStore {
         let limits = config.limits;
         let kv = kv::ArtifactKv::new(
             root.join(kv::KV_DIR),
-            config.kv_limits,
+            kv::KvLimits {
+                min_free_disk_bytes: limits.min_free_disk_bytes,
+                ..config.kv_limits
+            },
             config.clock.clone(),
         );
         let store = Self {

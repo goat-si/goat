@@ -1788,6 +1788,10 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ProviderAuthStart { .. }
         | Command::ProviderInstallCancel { .. }
         | Command::ProviderInstallStart { .. }
+        | Command::ProviderAuthComplete { .. }
+        | Command::ProviderInstallRemove { .. }
+        | Command::UpdateProvider { .. }
+        | Command::UninstallAcpRegistryManagedBinary { .. }
         | Command::SearchAcpRegistry { .. } => 7,
         Command::ChangeThreadWorkspace { .. }
         | Command::CreateAssetUrl { .. }
@@ -2475,6 +2479,10 @@ impl WsHost for Host {
         {
             doorbell.flush_held_on_away();
         }
+    }
+
+    fn notification_dismissals(&self) -> Option<crate::api::DismissReceiver> {
+        Some(self.inner.bot.presence().dismissals().subscribe())
     }
 
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {

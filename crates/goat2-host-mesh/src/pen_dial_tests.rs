@@ -457,3 +457,71 @@ fn the_kill_switch_turns_service_dial_off() {
     assert!(!uds_dial_off(set("")));
     assert!(!uds_dial_off(|_: &str| None));
 }
+
+async fn open_direct(f: &Fixture) -> Result<Option<PenServiceStream>, PenOpenError> {
+    open_pen_service_direct(&f.node(), &target(), "goat2").await
+}
+
+/// PERF-P1-08: the direct-only open sends op service.dial.direct and carries the node's stream, with no pipe.
+#[tokio::test]
+async fn a_direct_open_sends_the_direct_op_and_carries_the_stream_without_a_pipe() {
+    let f = Fixture::new("release");
+    let _pen = f.pen();
+    let seen = node_answering(&f, &ready("pen-path v1 direct tailscale"), b"");
+    let mut s = open_direct(&f)
+        .await
+        .unwrap()
+        .expect("the node opened a stream");
+    assert!(!s.is_pipe());
+    assert_eq!(
+        *s.path().borrow(),
+        Some(PenPath::Direct(DirectClass::Tailscale))
+    );
+    s.write_all(b"hi").await.unwrap();
+    s.shutdown().await.unwrap();
+    let mut back = Vec::new();
+    s.read_to_end(&mut back).await.unwrap();
+    assert_eq!(back, b"hi");
+    assert_eq!(
+        seen.lock().unwrap().requests,
+        vec![
+            serde_json::json!({"op": "service.dial.direct", "nodeId": ID, "noisePub": key(), "name": "goat2"})
+        ]
+    );
+    assert_eq!(f.spawns(), 0, "a goat2-pen pipe was started");
+}
+
+/// A node older than v1.20 (unknown op), a busy node, or no node at all: no direct upgrade, and never the pipe, which
+/// would race relays.
+#[tokio::test]
+async fn a_direct_open_the_node_cannot_make_is_none_and_never_starts_a_pipe() {
+    for answer in [
+        serde_json::json!({"error": "unknown op \"service.dial.direct\""}).to_string(),
+        serde_json::json!({"t": "busy", "error": "too many service streams"}).to_string(),
+    ] {
+        let f = Fixture::new("release");
+        let _pen = f.pen();
+        let seen = node_answering(&f, &answer, b"");
+        assert!(matches!(open_direct(&f).await, Ok(None)), "{answer}");
+        assert_eq!(seen.lock().unwrap().accepts, 1);
+        assert_eq!(f.spawns(), 0, "{answer}: a goat2-pen pipe was started");
+    }
+    let f = Fixture::new("release");
+    let _pen = f.pen();
+    assert!(
+        matches!(open_direct(&f).await, Ok(None)),
+        "no control socket"
+    );
+    assert_eq!(f.spawns(), 0);
+}
+
+/// A member without a direct address (no_direct_path) or a direct dial that failed ends the open, without a pipe.
+#[tokio::test]
+async fn a_failed_direct_open_is_an_error_without_a_pipe() {
+    let f = Fixture::new("release");
+    let _pen = f.pen();
+    let answer = serde_json::json!({"t": "failed", "code": "no_direct_path", "error": "node publishes no direct address"}).to_string();
+    let _seen = node_answering(&f, &answer, b"");
+    assert!(matches!(open_direct(&f).await, Err(PenOpenError::Dial(_))));
+    assert_eq!(f.spawns(), 0);
+}

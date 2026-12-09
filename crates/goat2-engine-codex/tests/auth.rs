@@ -1418,3 +1418,95 @@ async fn a_refused_turn_on_a_chatgpt_sign_in_stays_rejected_when_the_refresh_fai
     assert_eq!(p.auth.status, ServerProviderAuthStatus::Unauthenticated);
     assert_eq!(p.auth.label.as_deref(), Some("Sign-in rejected"));
 }
+
+/// v1 provider.auth.complete: a ChatGPT browser sign-in whose URL names Codex's loopback login
+/// server accepts the address the browser came back to; GOAT sends only an address of the running
+/// sign-in, once, to that server on 127.0.0.1 (following its redirect to the success page), and
+/// answers verifying. A local listener stands in for Codex's login server.
+#[tokio::test]
+async fn a_pasted_callback_address_finishes_a_chatgpt_browser_sign_in() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let url = format!(
+        "https://auth.openai.com/oauth/authorize?client_id=codex&redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fauth%2Fcallback&state=s1"
+    );
+    // After login/start Codex waits (here: for an account read that never comes).
+    let mut entries = session(login_started(
+        2,
+        "chatgpt",
+        json!({"type": "chatgpt", "loginId": "login-1", "authUrl": url}),
+    ));
+    entries.push(expect(json!({"id": 99, "method": "never", "params": {}})));
+    let requests = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        for answer in [
+            "HTTP/1.1 302 Found\r\nLocation: /success\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+        ] {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).await.unwrap();
+                head.push(byte[0]);
+            }
+            let line = String::from_utf8(head).unwrap();
+            seen.push(line.lines().next().unwrap().to_owned());
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        }
+        seen
+    });
+    let f = CodexEngineFactory::new(options(entries));
+    let (tx, mut updates) = mpsc::unbounded_channel();
+    let started = f
+        .auth_start(&default_target(), Some("chatgpt".into()), tx)
+        .await
+        .unwrap();
+    let flow = started.flow_id.clone().unwrap();
+    let waiting = next(&mut updates).await.unwrap();
+    assert!(matches!(
+        waiting.interaction,
+        Some(Some(ProviderAuthInteraction::Browser {
+            accepts_callback: Some(true),
+            ..
+        }))
+    ));
+    let target = default_target();
+    for wrong in [
+        format!("http://localhost:{port}/auth/callback?code=c1&state=other"),
+        format!("http://localhost:{port}/auth/callback?code=c1&state=s1&error=access_denied"),
+        format!("http://example.org:{port}/auth/callback?code=c1&state=s1"),
+    ] {
+        let refused = f.auth_complete(&target, &flow, &wrong).await.unwrap_err();
+        assert!(refused.to_string().contains("does not belong"), "{refused}");
+    }
+    assert!(
+        f.auth_complete(
+            &target,
+            "other-flow",
+            "http://localhost:1/auth/callback?code=c&state=s1"
+        )
+        .await
+        .is_err()
+    );
+    let pasted = format!("http://localhost:{port}/auth/callback?code=c1&state=s1");
+    let verifying = f.auth_complete(&target, &flow, &pasted).await.unwrap();
+    assert_eq!(verifying.phase, ProviderAuthPhase::Verifying);
+    assert_eq!(
+        next(&mut updates).await.unwrap().phase,
+        ProviderAuthPhase::Verifying
+    );
+    let seen = tokio::time::timeout(Duration::from_secs(10), requests)
+        .await
+        .expect("the login server was asked in time")
+        .unwrap();
+    assert_eq!(
+        seen,
+        vec![
+            "GET /auth/callback?code=c1&state=s1 HTTP/1.1".to_owned(),
+            "GET /success HTTP/1.1".to_owned(),
+        ]
+    );
+    f.auth_cancel(&target, &flow).await.unwrap();
+}

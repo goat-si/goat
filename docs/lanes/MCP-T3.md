@@ -150,7 +150,7 @@ same name; 70 GOAT 2 names are GOAT 2 only (mostly v1 tool-name aliases and GOAT
 | `surface.screen_run` | `entries/screen.ts:5-26` | `screen.run` (`mcp/registry.json:1879-1896`) | mapped | none |
 | `host.cordon/uncordon/drain` | `entries/host.ts` | `machine.cordon/uncordon/drain` | mapped | none |
 | `preview.*` (35) | `entries/preview.ts` | browser tabs in `screen.run` | mapped | none |
-| `pending_request.list/read/respond` | `entries/pending_request.ts:4-102` | `decision.list/read/answer` cover decisions only (`mcp/registry.json:1685-1831`) | GOAT 2 missing for questions, P2 | backlog |
+| `pending_request.list/read/respond` | `entries/pending_request.ts:4-102` | `decision.list/read/answer` cover decisions only (`mcp/registry.json:1685-1831`) | fixed: `pending_request.*` adapter over `decision.*` (`goat2_p5_15_pending_request`); approvals stay person-only | none |
 | receipts: `queue.receipt`, `queued_run.receipt`, `origin.report_receipt`, `thread.lifecycle_receipt` | `entries/lifecycle.ts:113-148`, `entries/origin.ts:53-67` | replay of the same key only | GOAT 2 missing, P2 | backlog |
 | `origin.report_wait`, `resolve_binding`, `bound_delete(_receipt)`, `force_stop` | `entries/origin.ts:73-212` | none | GOAT 2 missing, P2 | backlog |
 | `thread.watch`, `watch_list`, `update`, `configure`, `configuration_read`, `retry`, `delete`, `create_many`, `reschedule`, `transfers`, `handoff_host`, `replication_set`, `checkpoint_*` | `entries/thread.ts`, `entries/lifecycle.ts` | partly covered by `thread.organize`, `thread.launch`, `thread.unwatch` | GOAT 2 missing, P2/P3 | backlog |

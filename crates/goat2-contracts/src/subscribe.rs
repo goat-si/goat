@@ -35,9 +35,9 @@ use crate::model::{
 };
 use crate::turn_item::{BlobRef, ChatAttachment, ChatAttachmentTypeKnown, TurnItem};
 use crate::{
-    AcpRegistryPrepareResult, AcpRegistrySearchResult, ChannelListBotNotesResult,
-    ProviderAuthResponse, ProviderAuthState, ProviderConfigPatch, ProviderEnvironmentPatch,
-    ProviderInstallState, ProviderInstanceId, ServerProviderEntry,
+    AcpRegistryManagedBinaryUninstallResult, AcpRegistryPrepareResult, AcpRegistrySearchResult,
+    ChannelListBotNotesResult, ProviderAuthResponse, ProviderAuthState, ProviderConfigPatch,
+    ProviderEnvironmentPatch, ProviderInstallState, ProviderInstanceId, ServerProviderEntry,
 };
 
 mod command_types;

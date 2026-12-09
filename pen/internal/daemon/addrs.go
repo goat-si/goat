@@ -90,11 +90,13 @@ func tailscaleIface(name string, mtu int) bool {
 	return strings.HasPrefix(n, "tailscale") || strings.HasPrefix(n, "utun") && mtu == 1280
 }
 
-// tailscaleAddr reports a Tailscale address: in Tailscale's own IPv6 range, or in the shared IPv4 range on an interface
-// named tailscale*, or on a macOS utun with Tailscale's MTU that also holds a Tailscale IPv6 address (v6, by name).
+// tailscaleAddr reports a Tailscale address: in Tailscale's IPv6 range on a Tailscale interface (tailscaleIface), or in
+// the shared IPv4 range on an interface named tailscale* or on a macOS utun with Tailscale's MTU that also holds a
+// Tailscale IPv6 address (v6, by name). Neither range alone is enough: another VPN, a WSL or Hyper-V adapter or an
+// ordinary NIC can hold an address in it without being reachable over the tailnet (fail closed).
 func tailscaleAddr(a IfaceAddr, v6 map[string]bool) bool {
 	if tailscaleV6.Contains(a.Addr) {
-		return true
+		return tailscaleIface(a.Name, a.MTU)
 	}
 	if !tailscaleV4.Contains(a.Addr) {
 		return false
@@ -131,9 +133,9 @@ func (d *Daemon) advertisedEndpoints() []string {
 			add(ip)
 		}
 	}
-	// The Tailscale addresses a tailnet listener would bind: never one on a container or VM bridge, a veth pair or
-	// another VPN's utun, whatever range it is in (tailnetBindIPs).
-	for _, ip := range tailnetBindIPs(d.interfaceAddrs()) {
+	// The settled Tailscale addresses (tailnetBindIPs as the tailnet watcher last applied them): never one on a
+	// container or VM bridge, a veth pair or another VPN's interface, and never a passing interface read.
+	for _, ip := range d.settledTailnet() {
 		add(ip)
 	}
 	slices.Sort(out)

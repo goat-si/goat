@@ -1,10 +1,9 @@
 // Settings › General (App group): single-column 720px surface with segmented tabs for
 // General (#general), Notifications (#notifications), and Shortcuts (#shortcuts incl. Voice & Snapshots).
 // Duplicate in-page search bar removed (SettingsNav `/` search is canonical).
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   GeneralSettingsScreen,
-  setV1Location,
   V1Boundary,
   V1SettingsButton,
   V1SettingsRow,
@@ -20,7 +19,6 @@ import {
 } from "../onboarding/residencyStore.ts";
 import {
   SETTINGS_GENERAL_PATH,
-  SETTINGS_PROVIDERS_PATH,
   type GeneralSettingsTab,
 } from "./SettingsMode.tsx";
 import type { SettingsPagePath } from "./settingsSearch.ts";
@@ -38,6 +36,7 @@ import { ShortcutsSettingsMain } from "./ShortcutsSettingsPage.tsx";
 import { VoiceSettingsMain } from "./VoiceSettingsPage.tsx";
 import { SnapShotSettingsMain } from "./SnapShotSettingsPage.tsx";
 import { SettingsSegmentTabs, SETTINGS_SINGLE_COLUMN_MAX_WIDTH } from "./SettingsPageShell.tsx";
+import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 
 export { SETTINGS_GENERAL_PATH };
 
@@ -117,11 +116,7 @@ export function GeneralSettingsMain({
     onSelectTab?.(next);
   };
 
-  // oxlint-disable-next-line goat/react-effect-budget -- sync lifted v1 router location and hash for SettingsPageLead and #hash scroll targets
-  useLayoutEffect(() => {
-    setV1Location({ pathname: SETTINGS_GENERAL_PATH, ...(hash ? { hash } : {}) });
-    return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
-  }, [hash]);
+  useSettingsV1Location(SETTINGS_GENERAL_PATH, hash);
 
   return (
     <div

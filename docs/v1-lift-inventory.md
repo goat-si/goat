@@ -1367,6 +1367,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | ../files/BrowserDocumentFrame | LIFT | apps/web/src/components/files/BrowserDocumentFrame.tsx |
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | ../../seam/components/chat/SaveAsArtifactButton | SEAM | apps/web/src/v1/seam/components/chat/SaveAsArtifactButton.tsx |
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | ../../seam/components/chat/liveVisualArtifact | SEAM | apps/web/src/v1/seam/components/chat/liveVisualArtifact.ts |
+| apps/web/src/components/chat/HtmlRenderDialog.tsx | ~/seam/goat2/timeline/webI18n | SEAM | apps/web/src/v1/seam/goat2/timeline/webI18n.ts |
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | ../ui/button | LIFT | apps/web/src/components/ui/button.tsx |
 | apps/web/src/components/chat/HtmlRenderDialog.tsx | ../ui/dialog | LIFT | apps/web/src/components/ui/dialog.tsx |
 | apps/web/src/components/chat/HtmlRenderFrame.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -1374,6 +1375,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/chat/HtmlRenderFrame.tsx | ~/components/solar | LIFT | apps/web/src/components/solar/index.tsx |
 | apps/web/src/components/chat/HtmlRenderFrame.tsx | react | EXTERNAL | react |
 | apps/web/src/components/chat/HtmlRenderFrame.tsx | ~/assets/assetUrls | BRIDGE | apps/web/src/assets/assetUrls.ts |
+| apps/web/src/components/chat/HtmlRenderFrame.tsx | ~/seam/goat2/timeline/webI18n | SEAM | apps/web/src/v1/seam/goat2/timeline/webI18n.ts |
 | apps/web/src/components/chat/HtmlRenderFrame.tsx | ~/assets/longLivedAssetUrls | BRIDGE | apps/web/src/assets/longLivedAssetUrls.ts |
 | apps/web/src/components/chat/HtmlRenderFrame.tsx | ~/lib/observeResize | LIFT | apps/web/src/lib/observeResize.ts |
 | apps/web/src/components/chat/HtmlRenderFrame.tsx | ../../seam/goat2/timeline/widgetViewportLru | SEAM | apps/web/src/v1/seam/goat2/timeline/widgetViewportLru.ts |
@@ -2733,6 +2735,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/files/BrowserDocumentFrame.tsx | ~/keybindings | LIFT | apps/web/src/keybindings.ts |
 | apps/web/src/components/files/BrowserDocumentFrame.tsx | ~/lib/openPullRequestLink | BRIDGE | apps/web/src/lib/openPullRequestLink.ts |
 | apps/web/src/components/files/BrowserDocumentFrame.tsx | ~/localApi | BRIDGE | apps/web/src/localApi.ts |
+| apps/web/src/components/files/BrowserDocumentFrame.tsx | ~/seam/goat2/timeline/webI18n | SEAM | apps/web/src/v1/seam/goat2/timeline/webI18n.ts |
 | apps/web/src/components/files/BrowserDocumentFrame.tsx | ~/lib/utils | LIFT | apps/web/src/lib/utils.ts |
 | apps/web/src/components/files/BrowserDocumentFrame.tsx | ~/state/server | BRIDGE | apps/web/src/state/server.ts |
 | apps/web/src/components/files/BrowserDocumentFrame.tsx | ./pdf/usePdfViewState | LIFT | apps/web/src/components/files/pdf/usePdfViewState.ts |

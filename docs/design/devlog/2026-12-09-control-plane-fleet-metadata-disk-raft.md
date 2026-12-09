@@ -70,3 +70,43 @@ Baseline `origin/goat2` at `2d63fffcb1` (2026-12-09).
 ## Open Gaps
 - The fleet feed wakes on host status changes, so a leader change shows up on the next host status
   tick, not at once. A wake on the control record's metrics would make it immediate.
+- Web and mobile do not read `controlPlane.role` or `controlPlane.learnerNodeIds` yet (follow-up
+  UI slice; the generated types already carry them).
+
+## Follow-up: role and learners (2026-12-09, branch `goat2_part8_p415_w91_role_learners`)
+Baseline `origin/goat2` at `bfed28103c`. Re-audit: #4715 and #4905 cover term, leader, Home,
+voters, quorum, the disk-backed host node and the three-voter restart proof. What no client could
+learn from the snapshot was the membership around the voters: which machines receive the record
+without a vote (spokes holding a replica) and this host's own role. A witness is only knowable on
+the witness itself, so no client could derive it.
+
+- Contract: `FleetControlRole` (open enum: `voter`, `witness`, `learner`),
+  `FleetControlPlane.role` (absent unless the membership names this host) and
+  `FleetControlPlane.learnerNodeIds` (sorted, unique, at most 64, absent when empty, null refused).
+  Disjointness from `voterNodeIds` is written by the host, not refused on read, so serde, the
+  schema and the web agree on the same documents. Learners are configured Raft replicas, not a full
+  list of machines linked to the mesh.
+- `ControlNode::metrics_view` reports learners and the node's role; an uninitialized or removed
+  node reports no role (A-Gate P2: `status()` would call it a learner).
+- A-Gate (Codex gpt-6.1-terra xhigh): no P0/P1; P2 notes taken (role only for a named member,
+  learner list wording, restored learner checked before it reconnects).
+- Proofs: the contract tests failed to compile before the fields existed and pass after (8);
+  `a_witness_and_a_learner_report_their_roles_and_the_learner_recovers_from_disk` runs voters
+  m1..m3 (m3 a witness) and learner m4, each on its own `DiskLogStore` tempdir; the learner stops,
+  the voters commit five more entries, the learner restarts from its folder with exactly the entries
+  it had, then rejoins and catches up. Mutation: with the witness flag ignored in `metrics_view`
+  the test fails at "members agree on roles"; reverted.
+- C-Gate round 1 (Codex gpt-6.1-terra xhigh): P1 `role: null` was accepted by serde and the
+  schema while the field is absent-only; fixed (refused by both, `a_null_role_is_refused`). P2: a
+  witness can still lead as a last resort, so the test no longer asserts it never leads. P2 left as
+  noted: like `voterNodeIds`, sorted order and control characters in learner ids are refused by
+  serde only (JSON Schema cannot express order); the host drops ids past 64.
+- Fresh after the fix: `cargo test -p goat2-control`; `-p goat2-contracts --no-fail-fast` (all
+  pass except `roundtrip::inventory_covers_all_tags`, which fails the same way on `bfed28103c`
+  without this change: three client-frame tags missing from the fixture inventory);
+  `-p goat2-host-mesh --lib control_plane` (23); the two disk failover tests 15 of 15 sequential
+  runs; clippy `--tests -D warnings` on goat2-control, -contracts, -host-mesh; `cargo fmt --all
+  --check`; `pnpm check:ratchets`; `python3 scripts/v1-lift.py --check`; typecheck of
+  contracts-rs, client and web; `node scripts/check-discipline.ts origin/goat2 HEAD`.
+- NOT RUN: full CI `lane=full`; macOS and Windows runs of the new tests; web/mobile UI for the new
+  fields (none added).

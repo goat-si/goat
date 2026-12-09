@@ -114,4 +114,16 @@ describe("HostClientCore on its platform", () => {
     expect(platform.warn).toHaveBeenCalledWith("[goat2] providers watcher failed", expect.any(Error));
     expect(heard).toHaveBeenCalledWith([]);
   });
+
+  it("hands notification_dismissed frames to its watchers until they unsubscribe (N-2)", () => {
+    const { client, deliver } = setup();
+    const seen: unknown[] = [];
+    const stop = client.watchNotificationDismissed((frame) => seen.push(frame));
+    const frame = { type: "notification_dismissed", sequence: 3, threadId: "t1", reason: "thread_read", threadOpenAsks: 0 };
+    deliver(frame);
+    expect(seen).toEqual([frame]);
+    stop();
+    deliver({ ...frame, sequence: 4 });
+    expect(seen).toHaveLength(1);
+  });
 });

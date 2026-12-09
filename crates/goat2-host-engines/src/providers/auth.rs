@@ -299,6 +299,15 @@ impl Providers {
         instance_id: &str,
     ) -> Result<ProviderInstallState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
+        // Admitted one at a time with a removal of the same driver's CLI (providers/lifecycle.rs).
+        let gate = self.lifecycle_gate(&instance.driver);
+        let _admission = gate.lock().await;
+        if self.is_removing(&instance.driver) {
+            return Err(ProviderRefusal::Invalid(format!(
+                "The {} CLI is being removed. Install it again when that ends.",
+                instance.driver
+            )));
+        }
         let running = self
             .state
             .lock()
@@ -517,6 +526,7 @@ pub(super) async fn watch_install(
     while let Some(state) = rx.recv().await {
         let providers = host.providers();
         let succeeded = state.phase == ProviderInstallPhase::Succeeded;
+        let finished = succeeded.then(|| state.clone());
         // Same rule as sign-in: a terminal install state is never replaced by a running phase
         // queued before it.
         let running = install_running(&state.phase);
@@ -532,6 +542,9 @@ pub(super) async fn watch_install(
             }
         };
         if stored && succeeded {
+            if let Some(finished) = &finished {
+                providers.note_install(&driver, finished);
+            }
             let _ = providers.refresh(&*host, None).await;
         }
     }

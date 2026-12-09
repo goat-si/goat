@@ -15,12 +15,15 @@ const (
 	PushKindNeedsYou      = "needs_you"
 	PushKindTurnCompleted = "turn_completed"
 	PushKindTurnFailed    = "turn_failed"
+	// PushKindDismiss is a silent badge sync after a thread's phone alerts went stale (N-2): no
+	// alert copy, never coalesced; it needs a threadId and a badgeHint.
+	PushKindDismiss = "dismiss"
 )
 
 // ValidPushKind reports whether kind is a supported doorbell notification kind.
 func ValidPushKind(kind string) bool {
 	switch kind {
-	case PushKindBotReply, PushKindNeedsYou, PushKindTurnCompleted, PushKindTurnFailed:
+	case PushKindBotReply, PushKindNeedsYou, PushKindTurnCompleted, PushKindTurnFailed, PushKindDismiss:
 		return true
 	default:
 		return false

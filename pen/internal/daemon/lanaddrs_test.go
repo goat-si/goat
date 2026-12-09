@@ -190,6 +190,7 @@ func TestDirectCandidatesSkipVirtualAndDeadAdaptersAndUnprobedAddresses(t *testi
 		},
 	}}
 	d.direct.listeners = []*boundListener{{addr: "[::]:47021"}}
+	d.direct.tailnet = tailnetBindIPs(linuxTable()) // what lan mode's open settles (startLANTailnetLocked)
 	want := []string{"100.101.1.3:47021", "192.168.1.31:47021"}
 	if got := d.directCandidates(); !slices.Equal(got, want) {
 		t.Fatalf("candidates %v, want %v", got, want)
@@ -205,6 +206,7 @@ func TestDirectCandidatesSkipVirtualAndDeadAdaptersAndUnprobedAddresses(t *testi
 	d = &Daemon{opt: Options{InterfaceAddrs: windowsTable, DefaultRouteAddr: route("192.168.1.20"),
 		DirectProbe: func(context.Context, netip.AddrPort) error { return nil }}}
 	d.direct.listeners = []*boundListener{{addr: "0.0.0.0:47021"}}
+	d.direct.tailnet = tailnetBindIPs(windowsTable())
 	if got, want := d.directCandidates(), []string{"100.101.1.2:47021", "192.168.1.20:47021"}; !slices.Equal(got, want) {
 		t.Fatalf("Windows candidates %v, want %v", got, want)
 	}

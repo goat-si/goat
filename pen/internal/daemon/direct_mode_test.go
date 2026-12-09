@@ -135,6 +135,12 @@ func (f *fakeListens) taken() []string {
 // opens counted, and the tailnet watcher's ticks left to the test.
 func tailnetFounder(t *testing.T, ctx context.Context, rs *relaytest.Server, ifaces *atomic.Pointer[[]IfaceAddr], clk *clock) (*node, *fakeListens, *atomic.Int32) {
 	t.Helper()
+	return tailnetFounderFn(t, ctx, rs, func() []IfaceAddr { return *ifaces.Load() }, clk)
+}
+
+// tailnetFounderFn is tailnetFounder with the interface table read through read.
+func tailnetFounderFn(t *testing.T, ctx context.Context, rs *relaytest.Server, read func() []IfaceAddr, clk *clock) (*node, *fakeListens, *atomic.Int32) {
+	t.Helper()
 	st := shortDir(t)
 	id := identity(t, st, rs.URL, "a")
 	if _, err := mesh.Found(st, id, "a", 1); err != nil {
@@ -145,7 +151,7 @@ func tailnetFounder(t *testing.T, ctx context.Context, rs *relaytest.Server, ifa
 	n := startWith(t, ctx, rs, st, func(o *Options) {
 		o.DirectLAN = ":47021"
 		o.DirectAddrs = []string{"127.0.0.1"}
-		o.InterfaceAddrs = func() []IfaceAddr { return *ifaces.Load() }
+		o.InterfaceAddrs = read
 		o.ListenTCP = fl.listen
 		o.TailnetEvery = time.Hour
 		o.DirectSettle = 10 * time.Second

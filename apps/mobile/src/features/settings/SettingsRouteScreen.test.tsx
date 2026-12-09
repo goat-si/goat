@@ -189,14 +189,17 @@ describe("Settings root list", () => {
 
   it("names paired machines the way the rest of GOAT 2 does and says None when nothing is paired", () => {
     render();
-    expect(sections()[0]).toEqual({ title: "Connections", rows: ["Machines · None", "Notifications"] });
+    expect(sections()[0]).toEqual({
+      title: "Connections",
+      rows: ["Account", "Machines · None", "Notifications"],
+    });
     expect(container.textContent).not.toContain("Environments");
   });
 
   it("counts paired machines", () => {
     mocks.savedConnectionsById = { a: {}, b: {} };
     render();
-    expect(sections()[0]?.rows[0]).toBe("Machines · 2");
+    expect(sections()[0]?.rows).toEqual(["Account", "Machines · 2", "Notifications"]);
   });
 
   it("offers Memory for a GOAT 2 host under Projects & threads", () => {

@@ -35,6 +35,9 @@ export const REMOTE_PROVIDER_SETUP_COMMAND_TYPES: ReadonlySet<string> = new Set<
 export const REMOTE_PROVIDER_FLOW_COMMAND_TYPES: ReadonlySet<string> = new Set<string>([
   "provider_auth_start", "provider_auth_respond", "provider_auth_cancel", "accept_acp_registry_url_auth",
   "search_acp_registry", "prepare_acp_registry_agent", "list_acp_registry_sessions",
+  // CLI update and removal, a pasted sign-in address and a registry binary uninstall (crates/goat2-host-peer
+  // remote_settings.rs ALLOWED_PROVIDER_FLOW_TYPES).
+  "update_provider", "provider_install_remove", "provider_auth_complete", "uninstall_acp_registry_managed_binary",
 ]);
 /** Settings > Bots & Channels frames a client sends with machine only when host_status.remoteBots. */
 export const REMOTE_BOT_COMMAND_TYPES: ReadonlySet<string> = new Set<string>([

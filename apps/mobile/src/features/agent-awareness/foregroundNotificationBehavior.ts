@@ -1,6 +1,12 @@
 import type { Notification, NotificationBehavior } from "expo-notifications";
 
-import { decodeDoorbell, notificationData, threadRoute } from "./doorbell";
+import {
+  decodeDoorbell,
+  decodeSilentDismissPush,
+  notificationDataCandidates,
+  silentDismissFromNotification,
+  threadRoute,
+} from "./doorbell";
 import { extractAgentNotificationDeepLink } from "./notificationPayload";
 
 const SHOW: NotificationBehavior = {
@@ -17,8 +23,17 @@ const SUPPRESS: NotificationBehavior = {
   shouldSetBadge: false,
 };
 
+function isSilentDismissPayload(data: unknown): boolean {
+  if (decodeSilentDismissPush(data) !== null) return true;
+  if (typeof data === "object" && data !== null && (data as Record<string, unknown>).kind === "dismiss") {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Whether an alert that arrives while the app is open stays silent:
+ * - A silent `dismiss` push is ALWAYS suppressed (never banner, list, or sound), regardless of app state.
  * - A bot reply, turn completion/failure, or needs_you for the exact thread the person is looking at
  *   (same machine and thread) is silenced.
  * - A needs_you is also silenced when the person is already viewing the Inbox (/decisions or Home
@@ -31,6 +46,7 @@ export function shouldSuppressForegroundAlert(input: {
   readonly onInboxScreen?: boolean;
   readonly data: unknown;
 }): boolean {
+  if (isSilentDismissPayload(input.data)) return true;
   if (!input.appActive) return false;
   const doorbell = decodeDoorbell(input.data);
   if (doorbell !== null) {
@@ -65,12 +81,20 @@ export function foregroundNotificationBehavior(
   appActive = true,
   onInboxScreen = false,
 ): NotificationBehavior {
-  return shouldSuppressForegroundAlert({
-    appActive,
-    threadOnScreen,
-    onInboxScreen,
-    data: notificationData(notification),
-  })
-    ? SUPPRESS
-    : SHOW;
+  if (silentDismissFromNotification(notification) !== null) return SUPPRESS;
+  const candidates = notificationDataCandidates(notification);
+  if (candidates.length === 0) return SHOW;
+  for (const data of candidates) {
+    if (
+      shouldSuppressForegroundAlert({
+        appActive,
+        threadOnScreen,
+        onInboxScreen,
+        data,
+      })
+    ) {
+      return SUPPRESS;
+    }
+  }
+  return SHOW;
 }

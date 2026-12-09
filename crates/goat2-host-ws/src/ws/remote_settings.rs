@@ -465,6 +465,10 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::ProviderAuthRespond { req_id, .. }
                 | ClientFrame::ProviderAuthCancel { req_id, .. }
                 | ClientFrame::ProviderAuthLogout { req_id, .. }
+                | ClientFrame::ProviderAuthComplete { req_id, .. }
+                | ClientFrame::UpdateProvider { req_id, .. }
+                | ClientFrame::ProviderInstallRemove { req_id, .. }
+                | ClientFrame::UninstallAcpRegistryManagedBinary { req_id, .. }
                 | ClientFrame::AcceptAcpRegistryUrlAuth { req_id, .. }
                 | ClientFrame::SearchAcpRegistry { req_id, .. }
                 | ClientFrame::PrepareAcpRegistryAgent { req_id, .. }

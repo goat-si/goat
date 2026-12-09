@@ -7,6 +7,7 @@
 
 pub mod budget;
 pub mod chunker;
+pub mod compaction;
 pub mod context;
 pub mod episodic;
 pub mod forget;
@@ -156,6 +157,11 @@ pub enum MemoryError {
 
     #[error("invalid request: {0}")]
     InvalidRequest(String),
+
+    #[error(
+        "forgotten content may remain in the write-ahead log of {db}: {reason}; memory maintenance retries the purge"
+    )]
+    WalPurgeIncomplete { db: String, reason: String },
 
     #[error("memory search index unavailable: {0}")]
     IndexUnavailable(String),
@@ -353,6 +359,10 @@ pub struct MemoryStore {
     vector_index: VectorIndex,
     sync_db: SyncDb,
     mutation_epoch: u64,
+    last_compaction: Option<compaction::CompactionMark>,
+    /// A forget could not truncate a write-ahead log yet (database, reason); maintenance retries
+    /// until it does.
+    wal_purge_pending: Option<(String, String)>,
 }
 
 impl MemoryStore {
@@ -384,7 +394,7 @@ impl MemoryStore {
         let vector_index = VectorIndex::open(&root);
         let sync_db = SyncDb::open(&root, &device_id, config.sync_limits)?;
 
-        Ok(Self {
+        let mut store = Self {
             root,
             device_id,
             config,
@@ -392,7 +402,11 @@ impl MemoryStore {
             vector_index,
             sync_db,
             mutation_epoch: 0,
-        })
+            last_compaction: None,
+            wal_purge_pending: None,
+        };
+        store.resume_wal_purge()?;
+        Ok(store)
     }
 
     /// Monotonic counter bumped on every content/path/forget mutation so unlocked vector rebuilds

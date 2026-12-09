@@ -12200,3 +12200,116 @@ async fn child_wake_steers_into_running_followup_parent_and_degrades_without_ste
         assert_eq!(steers_of(&t, &parent), 0);
     }
 }
+
+fn auth_complete_frame(key: &str, flow: &str, address: &str) -> ClientFrame {
+    serde_json::from_value(serde_json::json!({
+        "type": "provider_auth_complete", "reqId": "r", "clientRequestId": key,
+        "instanceId": "codex", "flowId": flow, "callbackUrl": address
+    }))
+    .unwrap()
+}
+
+/// v1 provider.auth.complete: the address a browser came back to reaches the driver for the
+/// running flow only, a retry is answered from the dedupe, and nothing the host writes keeps the
+/// sign-in code in it.
+#[tokio::test]
+async fn a_pasted_sign_in_address_reaches_the_driver_and_is_never_kept() {
+    let t = setup(manual()).await;
+    let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+        "id": "chatgpt", "name": "Sign in with ChatGPT", "description": null, "type": "agent"
+    }))
+    .unwrap();
+    t.fake.set_provider_setup(
+        Some((vec![method], auth_state("codex", "waiting", None))),
+        None,
+    );
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host.command(refresh("pc-0", None)).await.unwrap();
+    // No flow yet: refused before the driver.
+    let code = "CODE-never-kept-5d1e";
+    let address = format!("http://localhost:1455/auth/callback?code={code}&state=s1");
+    let early = t
+        .host
+        .command(auth_complete_frame("pc-1", "flow-1", &address))
+        .await
+        .unwrap_err();
+    assert_eq!(early.reason, "provider_not_found");
+    t.host.command(auth_start("pc-2")).await.unwrap();
+    let answered = t
+        .host
+        .command(auth_complete_frame("pc-3", "flow-1", &address))
+        .await
+        .unwrap();
+    assert_eq!(
+        answered.auth_state.unwrap().phase,
+        goat2_contracts::ProviderAuthPhase::Verifying
+    );
+    assert_eq!(t.fake.auth_completions(), vec!["flow-1".to_owned()]);
+    let again = t
+        .host
+        .command(auth_complete_frame("pc-3", "flow-1", &address))
+        .await
+        .unwrap();
+    assert_eq!(again.deduped, Some(true));
+    assert_eq!(t.fake.auth_completions().len(), 1);
+    let stale = t
+        .host
+        .command(auth_complete_frame("pc-4", "flow-0", &address))
+        .await
+        .unwrap_err();
+    assert_eq!(stale.reason, "provider_not_found");
+    assert_eq!(t.fake.auth_completions().len(), 1);
+    let mut files = Vec::new();
+    files_under(t._dir.as_ref().unwrap().path(), &mut files);
+    assert!(!files.is_empty());
+    for file in files {
+        let bytes = std::fs::read(&file).unwrap_or_default();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(code),
+            "the sign-in code reached {}",
+            file.display()
+        );
+    }
+}
+
+/// v1 server.updateProvider and provider.install.remove: a provider without an install recipe
+/// (every stand-in engine) is refused with GOAT 1's sentence and nothing runs; a CLI this host did
+/// not install is never removed.
+#[tokio::test]
+async fn update_and_remove_refuse_what_the_host_cannot_update_or_did_not_install() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host.command(refresh("ur-0", None)).await.unwrap();
+    let frame = |kind: &str, key: &str| -> ClientFrame {
+        serde_json::from_value(serde_json::json!({
+            "type": kind, "reqId": "r", "clientRequestId": key, "instanceId": "codex"
+        }))
+        .unwrap()
+    };
+    let update = t
+        .host
+        .command(frame("update_provider", "ur-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(update.reason, "not_available");
+    assert_eq!(
+        update.message,
+        "This provider does not support one-click updates."
+    );
+    let remove = t
+        .host
+        .command(frame("provider_install_remove", "ur-2"))
+        .await
+        .unwrap_err();
+    assert_eq!(remove.reason, "not_available");
+    let missing: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "update_provider", "reqId": "r", "clientRequestId": "ur-3", "instanceId": "nobody"
+    }))
+    .unwrap();
+    assert_eq!(
+        t.host.command(missing).await.unwrap_err().reason,
+        "provider_not_found"
+    );
+    let codex = eventually_provider(&t, |_| true).await;
+    assert!(codex.install.is_none(), "nothing ran: {:?}", codex.install);
+}

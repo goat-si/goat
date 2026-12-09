@@ -1,25 +1,11 @@
 import type { EnvironmentId } from "@goat/contracts";
 import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
 import * as ConnectionStorage from "../../connection/storage";
-import { readStoredHubEnvironmentIdSync } from "../../connection/catalog-store";
-import { appAtomRegistry } from "../../state/atom-registry";
+import { publishStoredHubId, storedHubIdAtom } from "../../state/storedHubId";
 import type { ConnectHubIntent } from "./connectHubIntent";
 
+export { publishStoredHubId, storedHubIdAtom };
 export { selectHubEnvironmentId } from "./connectHubIntent";
-
-/**
- * Reactive stored Hub environment id shared across Mobile screens and `shell.ts`'s
- * `hotShellPersistenceTriggerAtom`. Always updated ONLY AFTER `HubEnvironmentStore.setHub`
- * has persisted to `goat.catalog.metadata.v2` so `syncHomeEnvironment` reads the new hub.
- */
-export const storedHubIdAtom = Atom.make<EnvironmentId | null>(readStoredHubEnvironmentIdSync()).pipe(
-  Atom.withLabel("mobile-stored-hub-id"),
-);
-
-export function publishStoredHubId(environmentId: EnvironmentId | null): void {
-  appAtomRegistry.set(storedHubIdAtom, environmentId);
-}
 
 export const loadHubEnvironmentId = Effect.fn("mobile.hub.load")(function* () {
   const value = yield* (yield* ConnectionStorage.HubEnvironmentStore).readHub;

@@ -163,6 +163,8 @@ func pushValidateMessage(m PushMessage) error {
 	switch {
 	case !ValidPushKind(m.Kind):
 		return errors.New("unknown push kind")
+	case m.Kind == PushKindDismiss && m.ThreadID == "":
+		return errors.New("dismiss needs a thread id")
 	case len(m.EventID) > pushMaxEventID:
 		return errors.New("event id too long")
 	case len(m.Title) > pushMaxAlertText || len(m.Body) > pushMaxAlertText:

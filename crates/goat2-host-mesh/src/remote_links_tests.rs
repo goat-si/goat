@@ -516,3 +516,46 @@ async fn a_detached_link_keeps_its_machine_and_stop_all_purges_detached_machines
         matches!(rx.try_recv(), Ok(RemoteEvent::Left { machine, .. }) if machine.node_id == "m")
     );
 }
+
+/// PERF-P1-08: a card stream whose peer sends nothing for PEER_SILENCE_TIMEOUT ends (the link reconnects), counted
+/// from the last message across reads a batch window cancelled; a peer that pings every interval keeps it open.
+#[tokio::test(start_paused = true)]
+async fn a_silent_card_stream_ends_after_the_silence_timeout_and_a_pinged_one_stays() {
+    let (client, mut server) = ws_pair().await;
+    let mut conn = start_cards(client, None).await.unwrap();
+    let _sub = server.next().await;
+    let started = tokio::time::Instant::now();
+    // A read cancelled after 60 s (a batch window) does not restart the wait.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(60), conn.next())
+            .await
+            .is_err()
+    );
+    assert_eq!(conn.next().await, None);
+    assert_eq!(started.elapsed(), PEER_SILENCE_TIMEOUT);
+
+    let (client, mut server) = ws_pair().await;
+    let mut conn = start_cards(client, None).await.unwrap();
+    let _sub = server.next().await;
+    let pinger = tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(
+            goat2_contracts::limits::PING_INTERVAL_SECS,
+        ));
+        loop {
+            every.tick().await;
+            let ping = serde_json::json!({"type":"ping","at":"2026-11-30T00:00:00Z"}).to_string();
+            if server.send(Message::Text(ping.into())).await.is_err() {
+                return;
+            }
+            // The link answers each ping; read the pongs so the memory pipe never fills.
+            let _ = server.next().await;
+        }
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(600), conn.next())
+            .await
+            .is_err(),
+        "a pinged card stream ended"
+    );
+    pinger.abort();
+}

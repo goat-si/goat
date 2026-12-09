@@ -388,6 +388,12 @@ impl Service {
                 }
                 Ok(())
             }
+            _ if pending_request::handles(path) => {
+                if let Some(Err(message)) = pending_request::validate(path, &args) {
+                    return invalid_args(e, &args, message);
+                }
+                Ok(())
+            }
             _ => control_extended::validate(path, &args)
                 .or_else(|| extra_dispatch::validate(path, &args))
                 .unwrap_or(Ok(())),

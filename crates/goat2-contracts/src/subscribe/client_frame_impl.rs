@@ -552,6 +552,18 @@ impl ClientFrame {
             | Self::ProviderAuthLogout {
                 client_request_id, ..
             }
+            | Self::ProviderInstallRemove {
+                client_request_id, ..
+            }
+            | Self::UpdateProvider {
+                client_request_id, ..
+            }
+            | Self::ProviderAuthComplete {
+                client_request_id, ..
+            }
+            | Self::UninstallAcpRegistryManagedBinary {
+                client_request_id, ..
+            }
             | Self::AcceptAcpRegistryUrlAuth {
                 client_request_id, ..
             }

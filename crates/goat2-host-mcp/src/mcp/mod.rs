@@ -39,6 +39,7 @@ use goat2_host_ports::mcp::{docs, environment};
 pub mod extra_dispatch;
 pub(crate) use goat2_host_ports::mcp::outbound;
 pub mod part5_ops;
+pub mod pending_request;
 pub mod private_inference_guard;
 pub mod storage_ops;
 pub mod thread_search;

@@ -21,12 +21,22 @@ privileged process. Run the child unprivileged. Resource ceilings require
 validation with the actual long-lived child and workload.
 
 - Linux x86-64 and aarch64: requires `close_range`, `no_new_privs` and seccomp
-  filter support. The address-space limit is 512 MiB. A default-deny syscall filter allows reads only on fd 0,
-  writes only on fds 1 and 2, polling, memory management, futex, entropy, clocks, signals and
-  exit. Other calls (including open, socket, exec and clone) fail with EPERM;
+  filter support with `SECCOMP_FILTER_FLAG_TSYNC` (Linux 3.17). The address-space limit is 512 MiB.
+  A default-deny syscall filter allows reads only on fd 0,
+  writes only on fds 1 and 2, polling, memory management without executable
+  memory (`mmap` and `mprotect` with `PROT_EXEC` fail with EPERM, the Linux
+  counterpart of the Windows dynamic code prohibition; an inherited
+  `READ_IMPLIES_EXEC` personality is cleared first, and mappings made before
+  `apply()`, such as the loaded program and libraries, keep their protection),
+  futex, entropy, clocks, signals and exit. Other calls (including open, socket,
+  exec and clone) fail with EPERM;
   an architecture mismatch kills the process. Unknown architectures fail
-  closed. This is not a namespace, filesystem mount, or Landlock sandbox;
-  trusted stdio pipes and the single-threaded startup contract are essential.
+  closed. The filter is installed on every thread of the process at once, so a
+  thread started before `apply()` cannot keep running unfiltered; descriptor
+  closing and environment clearing are still process-wide steps that assume
+  the single-threaded startup. This is not a namespace, filesystem mount, or
+  Landlock sandbox; trusted stdio pipes and the single-threaded startup
+  contract are essential.
 - macOS: inherited descriptors are enumerated with `proc_pidinfo`, then the
   system sandbox denies network, file writes, process execution and forks.
   The child clears its environment and applies CPU, open-file, process-count and
@@ -92,3 +102,6 @@ validation with the actual long-lived child and workload.
 - Other platforms: unsupported; the helper returns an error.
 
 Linux tests exercise the integrated child's restrictions and QuickJS protocol.
+`crates/goat2-screen-cell/tests/isolation.rs` runs `apply()` in children of the
+test binary to check a thread started before `apply()`, executable mappings and
+an inherited `READ_IMPLIES_EXEC` personality.

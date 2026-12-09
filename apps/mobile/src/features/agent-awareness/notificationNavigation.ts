@@ -22,6 +22,7 @@ import { setAndroidThreadOnScreen } from "./androidNotifications";
 import { type Doorbell, doorbellTapRoute } from "./doorbell";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { buildMobilePresencePayload, sendMobileClientPresenceCommand } from "./mobilePresence";
+import { startMobileNotificationDismissSync } from "./mobileNotificationDismissRuntime";
 import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 import { notePushChannelsReady, startPenPushRegistration } from "./penPushRuntime";
@@ -119,6 +120,18 @@ export function useAgentNotificationNavigation(
   }, [locale]);
 
   useEffect(() => startPenPushRegistration(), []);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep one cross-device dismissal, silent push, and badge sync coordinator mounted for the app session.
+  useEffect(
+    () =>
+      startMobileNotificationDismissSync(registry, () => ({
+        threadOnScreen: deepLinkOnScreen.current,
+        onInboxScreen:
+          routeKindRef.current === "decisions" ||
+          (routeKindRef.current === "home" && isHomeInboxTabActive()),
+      })),
+    [registry],
+  );
 
   // oxlint-disable-next-line goat/react-effect-budget -- Keep one native alert reader per connected environment.
   useEffect(

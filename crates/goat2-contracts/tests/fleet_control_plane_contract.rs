@@ -3,8 +3,8 @@
 //! read (serde and schema) and on write.
 
 use goat2_contracts::{
-    FleetControlPlane, FleetControlPlaneState, FleetHome, FleetSnapshot, MAX_FLEET_CONTROL_VOTERS,
-    codegen,
+    FleetControlPlane, FleetControlPlaneState, FleetControlRole, FleetHome, FleetSnapshot,
+    MAX_FLEET_CONTROL_VOTERS, codegen,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -177,4 +177,106 @@ fn bounds_are_checked_on_read_and_on_write() {
     assert!(validator.is_valid(&web));
     let parsed: FleetSnapshot = serde_json::from_value(web.clone()).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), web);
+}
+
+/// The host's own role and the members that receive the record without a vote (spokes holding a
+/// replica) read, write back unchanged and match the schema.
+#[test]
+fn role_and_learners_roundtrip_and_match_the_schema() {
+    let schema = codegen::schema_value::<FleetSnapshot>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for (word, role) in [
+        ("voter", FleetControlRole::Voter),
+        ("witness", FleetControlRole::Witness),
+        ("learner", FleetControlRole::Learner),
+    ] {
+        let mut cp = control_plane();
+        cp["role"] = json!(word);
+        cp["learnerNodeIds"] = json!(["m4", "m5"]);
+        let snapshot = json!({"machines":[machine()],"controlPlane":cp});
+        assert!(validator.is_valid(&snapshot), "{snapshot}");
+        let parsed: FleetSnapshot = serde_json::from_value(snapshot.clone()).unwrap();
+        let cp = parsed.control_plane.as_ref().unwrap();
+        assert_eq!(cp.role, Some(role));
+        assert_eq!(cp.learner_node_ids, ["m4", "m5"]);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), snapshot);
+    }
+    // absent stays absent: no role and no learners are written as nothing at all
+    let parsed: FleetControlPlane = serde_json::from_value(control_plane()).unwrap();
+    assert_eq!(
+        (parsed.role.clone(), parsed.learner_node_ids.len()),
+        (None, 0)
+    );
+    let written = serde_json::to_value(&parsed).unwrap();
+    assert!(written.get("role").is_none() && written.get("learnerNodeIds").is_none());
+}
+
+/// A role a newer build adds reads as Unknown and is written back as it came.
+#[test]
+fn an_unknown_role_is_kept() {
+    let mut cp = control_plane();
+    cp["role"] = json!("observer");
+    let parsed: FleetControlPlane = serde_json::from_value(cp).unwrap();
+    assert_eq!(
+        parsed.role,
+        Some(FleetControlRole::Unknown("observer".into()))
+    );
+    assert_eq!(
+        serde_json::to_value(&parsed).unwrap()["role"],
+        json!("observer")
+    );
+}
+
+/// `role` is absent-only: null is refused by serde and the schema alike.
+#[test]
+fn a_null_role_is_refused() {
+    let schema = codegen::schema_value::<FleetSnapshot>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let mut cp = control_plane();
+    cp["role"] = json!(null);
+    let snapshot = json!({"machines":[machine()],"controlPlane":cp});
+    assert!(!validator.is_valid(&snapshot), "schema accepted {snapshot}");
+    assert!(serde_json::from_value::<FleetSnapshot>(snapshot).is_err());
+}
+
+#[test]
+fn learner_bounds_are_checked_on_read_and_on_write() {
+    let schema = codegen::schema_value::<FleetSnapshot>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let with = |learners: Value| {
+        let mut cp = control_plane();
+        cp["learnerNodeIds"] = learners;
+        json!({"machines":[machine()],"controlPlane":cp})
+    };
+    let too_many: Vec<String> = (0..=MAX_FLEET_CONTROL_VOTERS)
+        .map(|i| format!("l{i:03}"))
+        .collect();
+    for value in [
+        with(json!(["m4", "m4"])),
+        with(json!([""])),
+        with(json!(too_many)),
+        with(json!(null)),
+    ] {
+        assert!(!validator.is_valid(&value), "schema accepted {value}");
+        assert!(
+            serde_json::from_value::<FleetSnapshot>(value.clone()).is_err(),
+            "serde accepted {value}"
+        );
+    }
+    // unsorted ids: serde refuses them (JSON Schema cannot express order)
+    assert!(serde_json::from_value::<FleetSnapshot>(with(json!(["m5", "m4"]))).is_err());
+    // the largest valid learner set reads, and a host cannot write an unsorted one
+    let ids: Vec<String> = (0..MAX_FLEET_CONTROL_VOTERS)
+        .map(|i| format!("l{i:03}"))
+        .collect();
+    let ok = with(json!(ids));
+    assert!(validator.is_valid(&ok));
+    let mut parsed: FleetSnapshot = serde_json::from_value(ok).unwrap();
+    parsed
+        .control_plane
+        .as_mut()
+        .unwrap()
+        .learner_node_ids
+        .reverse();
+    assert!(serde_json::to_string(&parsed).is_err());
 }

@@ -163,6 +163,45 @@ pub async fn open_pen_service(
     )))
 }
 
+/// Opens `service` on `target` over the member's direct candidates only (op `service.dial.direct`, Pen v1.20): the
+/// node races no relay, and answers at once with nothing dialed when the member publishes no direct address. A link
+/// held through a relay asks it to learn whether it can move to a direct path (PERF-P1-08).
+///
+/// `Ok(None)` when no direct upgrade is possible from here and nothing was dialed: no control socket, the kill switch,
+/// a node older than v1.20 (unknown op), or full stream slots. There is never a pipe fallback: the exact pipe races
+/// relays too. `Err` when the node dialed and failed (`no_direct_path` included) or answered wrongly.
+pub async fn open_pen_service_direct(
+    node: &PenNode,
+    target: &ServiceTarget,
+    service: &str,
+) -> Result<Option<PenServiceStream>, PenOpenError> {
+    #[cfg(any(unix, windows))]
+    {
+        let var = |k: &str| std::env::var(k).ok();
+        if uds_dial_off(var) {
+            return Ok(None);
+        }
+        match uds::try_open_op(
+            node,
+            target,
+            service,
+            uds::Limits::default(),
+            uds::DialOp::Direct,
+        )
+        .await
+        {
+            uds::Outcome::Open(s) => Ok(Some(PenServiceStream::Uds(s))),
+            uds::Outcome::Failed(e) => Err(e),
+            uds::Outcome::Fallback => Ok(None),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (node, target, service);
+        Ok(None)
+    }
+}
+
 #[cfg(any(unix, windows))]
 pub(crate) mod uds {
     use std::pin::Pin;
@@ -246,6 +285,24 @@ pub(crate) mod uds {
         Fallback,
     }
 
+    /// Which service dial op to send.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum DialOp {
+        /// `service.dial`: direct candidates and relays raced (v1.13).
+        Any,
+        /// `service.dial.direct`: direct candidates only (v1.20).
+        Direct,
+    }
+
+    impl DialOp {
+        fn name(self) -> &'static str {
+            match self {
+                DialOp::Any => "service.dial",
+                DialOp::Direct => "service.dial.direct",
+            }
+        }
+    }
+
     fn target_ok(target: &ServiceTarget, service: &str) -> bool {
         valid_service_name(service)
             && target.node_id.len() == 26
@@ -262,6 +319,16 @@ pub(crate) mod uds {
         service: &str,
         limits: Limits,
     ) -> Outcome {
+        try_open_op(node, target, service, limits, DialOp::Any).await
+    }
+
+    pub(crate) async fn try_open_op(
+        node: &PenNode,
+        target: &ServiceTarget,
+        service: &str,
+        limits: Limits,
+        op: DialOp,
+    ) -> Outcome {
         let started = tokio::time::Instant::now();
         // The pipe's own checks answer a malformed target, and a folder of the other channel or none (CONTRACT "State
         // folder": the channel is checked before connecting to control.sock).
@@ -269,7 +336,7 @@ pub(crate) mod uds {
             return Outcome::Fallback;
         }
         let line = serde_json::json!({
-            "op": "service.dial",
+            "op": op.name(),
             "nodeId": target.node_id,
             "noisePub": target.noise_pub,
             "name": service,
@@ -294,7 +361,7 @@ pub(crate) mod uds {
             Ok(Err(AnswerError::Malformed)) => return Outcome::Failed(PenOpenError::Answer),
             Ok(Ok(a)) => a,
         };
-        decide(answer, target, io)
+        decide(answer, target, io, op)
     }
 
     enum AnswerError {
@@ -343,7 +410,7 @@ pub(crate) mod uds {
         }
     }
 
-    fn decide(answer: Vec<u8>, target: &ServiceTarget, io: BufReader<Sock>) -> Outcome {
+    fn decide(answer: Vec<u8>, target: &ServiceTarget, io: BufReader<Sock>, op: DialOp) -> Outcome {
         let Ok(serde_json::Value::Object(a)) = serde_json::from_slice::<serde_json::Value>(&answer)
         else {
             return Outcome::Failed(PenOpenError::Answer);
@@ -367,7 +434,8 @@ pub(crate) mod uds {
             Some("busy") => Outcome::Fallback,
             // A plain error comes before any dial: an older node's unknown op, or a request it refused.
             None if text("error").is_some() => {
-                if text("error").is_some_and(|e| e.contains("unknown op")) {
+                // An older node that lacks only the direct op still has service.dial: nothing to say about it.
+                if op == DialOp::Any && text("error").is_some_and(|e| e.contains("unknown op")) {
                     note_no_service_dial();
                 }
                 Outcome::Fallback

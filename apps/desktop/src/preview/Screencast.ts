@@ -55,8 +55,16 @@ const MAX_AUTOMATION_SCREENSHOT_WIDTH = 1280;
 /** Keep automation PNGs within the host's default SCREEN_IMAGE_BYTES (2 MiB) budget. */
 const MAX_AUTOMATION_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 const MAX_AUTOMATION_DOWNSCALE_STEPS = 4;
-/** Hibernation poster: a small JPEG of the last frame, shown while a woken tab reloads (captureIdlePoster). */
-export const IDLE_POSTER_MAX_WIDTH = 640;
+/**
+ * Hibernation poster: a JPEG of the last frame, shown while a woken tab reloads (captureIdlePoster). The frame is fitted
+ * into the first box whose JPEG fits IDLE_POSTER_MAX_BYTES, widest first, so a Retina panel gets a sharp 1280 px poster
+ * and a busy page still gets a 640 px one. The boxes also bound the decoded poster (at most 1280 x 1600 RGBA, 8 MiB).
+ */
+export const IDLE_POSTER_BOXES: ReadonlyArray<{ readonly width: number; readonly height: number }> = [
+  { width: 1280, height: 1600 },
+  { width: 960, height: 1200 },
+  { width: 640, height: 800 },
+];
 export const IDLE_POSTER_JPEG_QUALITY = 70;
 export const IDLE_POSTER_MAX_BYTES = 256 * 1024;
 /** The idle close holds its reservation while the poster is taken: past this the poster is dropped (Manager). */
@@ -681,8 +689,9 @@ export const createScreencast = (deps: {
 
   /**
    * Hibernation poster (Manager.captureIdleTabPoster, inside an active idle-close reservation): the same redacted
-   * capture, quiet, then null for a sensitive page (CaptureRedaction.sensitive) rather than a masked poster. Small
-   * JPEG only: an image that cannot be resized or encoded as JPEG, or that stays over IDLE_POSTER_MAX_BYTES, is null.
+   * capture, quiet, then null for a sensitive page (CaptureRedaction.sensitive) rather than a masked poster. Bounded
+   * JPEG only: one capture, then one encode per box of IDLE_POSTER_BOXES until a JPEG fits IDLE_POSTER_MAX_BYTES; an
+   * image that cannot be resized or encoded as JPEG, or that stays over the cap in the smallest box, is null.
    */
   const captureIdlePoster = (
     tabId: string,
@@ -697,14 +706,22 @@ export const createScreencast = (deps: {
       if (sensitive) return null;
       const size = image.getSize?.();
       if (!size || size.width <= 0 || size.height <= 0 || !image.resize) return null;
-      const width = Math.min(size.width, IDLE_POSTER_MAX_WIDTH);
-      const height = Math.max(1, Math.round((size.height * width) / size.width));
-      const small = width === size.width ? image : image.resize({ width, height, quality: "good" });
-      if (!small.toJPEG) return null;
-      const jpeg = small.toJPEG(IDLE_POSTER_JPEG_QUALITY);
-      if (jpeg.byteLength === 0 || jpeg.byteLength > IDLE_POSTER_MAX_BYTES) return null;
-      const encoded = small.getSize?.() ?? { width, height };
-      return { jpeg, width: encoded.width, height: encoded.height };
+      let previous = "";
+      for (const box of IDLE_POSTER_BOXES) {
+        const scale = Math.min(1, box.width / size.width, box.height / size.height);
+        const width = Math.max(1, Math.round(size.width * scale));
+        const height = Math.max(1, Math.round(size.height * scale));
+        // A frame smaller than a box encodes the same as in the box before it: nothing new to try.
+        if (`${width}x${height}` === previous) continue;
+        previous = `${width}x${height}`;
+        const small = width === size.width && height === size.height ? image : image.resize({ width, height, quality: "good" });
+        if (!small.toJPEG) return null;
+        const jpeg = small.toJPEG(IDLE_POSTER_JPEG_QUALITY);
+        if (jpeg.byteLength === 0 || jpeg.byteLength > IDLE_POSTER_MAX_BYTES) continue;
+        const encoded = small.getSize?.() ?? { width, height };
+        return { jpeg, width: encoded.width, height: encoded.height };
+      }
+      return null;
     });
 
   /** Redacted in-memory PNG/JPEG capture (automation screenshot path): same CaptureRedaction pipeline, no disk write. */

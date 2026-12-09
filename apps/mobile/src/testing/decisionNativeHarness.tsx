@@ -17,6 +17,10 @@ vi.mock("../features/goat-bot/MobileBotList", () => ({
 }));
 // Launcher family reads go through the live connection runtime.
 vi.mock("../features/threads/remoteLauncherReads", () => ({ useRemoteLauncherReads: () => {} }));
+// HomeScreen's empty-state retry calls into the live connection runtime (expo-crypto).
+vi.mock("../features/connection/useRetryEnvironment", () => ({
+  useRetryEnvironment: () => async () => {},
+}));
 // The Decisions screen's side chat opener loads the live thread runtime; screens here get none.
 vi.mock("../features/decisions/decisionInboxSideChat", () => ({
   useDecisionInboxSideChat: () => undefined,

@@ -9457,6 +9457,72 @@
       "type": "object"
     },
     {
+      "description": "v1 `provider.install.remove`: remove the driver's CLI this host can remove (an npm global\ninstall of its recipe package, `install.canRemove`). Answered with `installState`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this step on another Pen-linked machine (only sent when\n`host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,\ncredential store and install folder; this host only relays the frame."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "provider_install_remove",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "instanceId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "v1 `server.updateProvider`: update the instance's installed CLI to the latest release with\nits vendor's installer. Answered with `installState`; progress on the providers feed.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this step on another Pen-linked machine (only sent when\n`host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,\ncredential store and install folder; this host only relays the frame."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "update_provider",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "instanceId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -9542,6 +9608,53 @@
         "flowId",
         "interactionId",
         "response"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "v1 `provider.auth.complete`: finish a browser sign-in whose interaction `acceptsCallback`\nwith the address the browser was sent back to. Contains secrets (the sign-in code): never\nlog or persist this frame, including goat.jsonl and tracing. Answered with `authState`.",
+      "properties": {
+        "callbackUrl": {
+          "maxLength": 16384,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "flowId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this step on another Pen-linked machine (only sent when\n`host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,\ncredential store and install folder; this host only relays the frame."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "provider_auth_complete",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "instanceId",
+        "flowId",
+        "callbackUrl"
       ],
       "type": "object"
     },
@@ -9711,6 +9824,39 @@
         },
         "type": {
           "const": "prepare_acp_registry_agent",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "agentId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "v1 `server.uninstallAcpRegistryManagedBinary`: remove a registry agent's downloaded binary\nunless an instance still uses it or it was prepared in the last 30 seconds. Answered with\n`registryUninstall`.",
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run this step on another Pen-linked machine (only sent when\n`host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,\ncredential store and install folder; this host only relays the frame."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "uninstall_acp_registry_managed_binary",
           "type": "string"
         }
       },

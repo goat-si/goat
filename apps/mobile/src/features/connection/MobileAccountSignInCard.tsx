@@ -9,6 +9,7 @@ import { ActivityIndicator, Platform, Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
+import { runWithFinally } from "../../lib/asyncFinally";
 import { MOBILE_APP_IDENTITY, PRODUCTION_SCHEME } from "@goat/shared/mobileAppIdentity";
 import {
   buildDirectPkceOAuthUrl,
@@ -38,6 +39,87 @@ function activeAppScheme(): string {
 function formatSasCode(code: string): string {
   const digits = code.replace(/\s+/g, "");
   return digits.length === 6 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : code;
+}
+
+async function resolveMobileDeviceName(): Promise<string> {
+  const Device = await import("expo-device").catch(() => null);
+  return Device?.deviceName ?? (Platform.OS === "ios" ? "iPhone" : "Android");
+}
+
+function resolveMobilePlatform(): "ios" | "android" | "mobile" {
+  if (Platform.OS === "ios") return "ios";
+  if (Platform.OS === "android") return "android";
+  return "mobile";
+}
+
+function isPendingApprovalPenError(err: unknown): boolean {
+  const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+  return code === "ERR_PEN_REFUSED" || code === "ERR_PEN_OPEN";
+}
+
+function extractAuthCallbackUrl(
+  browserResult: Awaited<ReturnType<typeof openSystemAuthBrowser>>,
+): string | null {
+  if (
+    browserResult.type === "success" &&
+    "url" in browserResult &&
+    typeof browserResult.url === "string"
+  ) {
+    return browserResult.url;
+  }
+  return null;
+}
+
+async function fetchAccountRoomKeyOverPen(
+  opts: {
+    readonly noiseKey: string;
+    readonly nodeId: string;
+    readonly noisePub: string;
+    readonly relays: readonly string[];
+  },
+  expected: {
+    readonly expectedAccountId: string;
+    readonly expectedMeshId: string;
+  },
+): Promise<{ readonly roomKey: string; readonly relayUrl?: string } | null> {
+  const penNative = await import("@goat/mobile-pen-native");
+  const res = await penNative.fetchAccountRoomKeyNative({
+    noiseKey: opts.noiseKey,
+    requestId: `rk-${Date.now()}`,
+    nodeId: opts.nodeId,
+    noisePub: opts.noisePub,
+    relays: [...opts.relays],
+    service: "goat2",
+    timeoutMs: 4000,
+  });
+  if (res.status !== 200 || !res.roomKey) return null;
+  // Fail-closed: require explicit non-empty accountId (and meshId when session has one) to match!
+  if (!expected.expectedAccountId || !res.accountId || res.accountId !== expected.expectedAccountId) {
+    throw new Error("Machine account did not match signed-in account.");
+  }
+  if (expected.expectedMeshId && (!res.meshId || res.meshId !== expected.expectedMeshId)) {
+    throw new Error("Machine mesh did not match signed-in mesh.");
+  }
+  return {
+    roomKey: res.roomKey,
+    ...(res.relayUrl ? { relayUrl: res.relayUrl } : {}),
+  };
+}
+
+async function registerAccountApprovedPenMachine(
+  approvedMachine: MobileCloudMachineEntry,
+  isSessionCurrent: () => boolean,
+): Promise<void> {
+  const { getMobilePenMachines } = await import("../../connection/penPairingPlatform");
+  const machines = await getMobilePenMachines();
+  await machines.registerAccountApprovedMachine({
+    nodeId: approvedMachine.nodeId,
+    noisePub: approvedMachine.noisePub,
+    relays: approvedMachine.relays,
+    fallbackLabel: approvedMachine.name,
+    phoneKeyRef: MOBILE_CLOUD_NOISE_KEY,
+    isSessionCurrent,
+  });
 }
 
 export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) {
@@ -82,6 +164,9 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
       : null;
     if (snap.status !== "awaiting_approval" || !pending || !machine) return;
 
+    const expectedAccountId = snap.account?.accountId?.trim() ?? "";
+    const expectedMeshId = snap.account?.meshId?.trim() ?? "";
+
     let stopped = false;
     let inFlight = false;
     const scheduleNext = () => {
@@ -94,63 +179,37 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
       if (stopped || inFlight) return;
       inFlight = true;
       let connected = false;
-      try {
-        connected = await mobileCloudSession.completeApprovedMachineConnection({
-          machine,
-          fetchRoomKeyOverPen: async (opts) => {
-            const penNative = await import("@goat/mobile-pen-native");
-            const res = await penNative.fetchAccountRoomKeyNative({
-              noiseKey: opts.noiseKey,
-              requestId: `rk-${Date.now()}`,
-              nodeId: opts.nodeId,
-              noisePub: opts.noisePub,
-              relays: [...opts.relays],
-              service: "goat2",
-              timeoutMs: 4000,
+      await runWithFinally(
+        async () => {
+          try {
+            connected = await mobileCloudSession.completeApprovedMachineConnection({
+              machine,
+              fetchRoomKeyOverPen: (opts) =>
+                fetchAccountRoomKeyOverPen(opts, {
+                  expectedAccountId,
+                  expectedMeshId,
+                }),
+              onConnected: async (approvedMachine, isSessionCurrent) => {
+                await registerAccountApprovedPenMachine(approvedMachine, isSessionCurrent);
+                if (isSessionCurrent()) {
+                  void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                }
+              },
             });
-            if (res.status !== 200 || !res.roomKey) return null;
-            // Fail-closed: require explicit non-empty accountId (and meshId when session has one) to match!
-            const expectedAccountId = snap.account?.accountId?.trim() ?? "";
-            if (!expectedAccountId || !res.accountId || res.accountId !== expectedAccountId) {
-              throw new Error("Machine account did not match signed-in account.");
+          } catch (err: unknown) {
+            // Still waiting for Desktop approval (ERR_PEN_REFUSED / 4401) stays quiet; surface registration errors.
+            if (!isPendingApprovalPenError(err)) {
+              mobileCloudSession.setError(sanitizeMobileAuthError(err));
             }
-            const expectedMeshId = snap.account?.meshId?.trim() ?? "";
-            if (expectedMeshId && (!res.meshId || res.meshId !== expectedMeshId)) {
-              throw new Error("Machine mesh did not match signed-in mesh.");
-            }
-            return {
-              roomKey: res.roomKey,
-              ...(res.relayUrl ? { relayUrl: res.relayUrl } : {}),
-            };
-          },
-          onConnected: async (approvedMachine, isSessionCurrent) => {
-            const { getMobilePenMachines } = await import("../../connection/penPairingPlatform");
-            const machines = await getMobilePenMachines();
-            await machines.registerAccountApprovedMachine({
-              nodeId: approvedMachine.nodeId,
-              noisePub: approvedMachine.noisePub,
-              relays: approvedMachine.relays,
-              fallbackLabel: approvedMachine.name,
-              phoneKeyRef: MOBILE_CLOUD_NOISE_KEY,
-              isSessionCurrent,
-            });
-            if (isSessionCurrent()) {
-              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-            }
-          },
-        });
-      } catch (err: unknown) {
-        // Still waiting for Desktop approval (ERR_PEN_REFUSED / 4401) stays quiet; surface registration errors.
-        const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
-        if (code !== "ERR_PEN_REFUSED" && code !== "ERR_PEN_OPEN") {
-          mobileCloudSession.setError(sanitizeMobileAuthError(err));
-        }
-      } finally {
-        inFlight = false;
-        if (!connected && !stopped) {
-          scheduleNext();
-        }
-      }
+          }
+        },
+        () => {
+          inFlight = false;
+          if (!connected && !stopped) {
+            scheduleNext();
+          }
+        },
+      );
     };
     void checkApprovedOnce();
     return () => {
@@ -227,8 +286,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
     stopPolling();
     mobileCloudSession.setSigningIn();
     try {
-      const Device = await import("expo-device").catch(() => null);
-      const deviceName = Device?.deviceName ?? (Platform.OS === "ios" ? "iPhone" : "Android");
+      const deviceName = await resolveMobileDeviceName();
       const [{ noiseKey }, pkce] = await Promise.all([
         mobileCloudSession.ensurePhoneIdentity(),
         createMobilePkceSession(),
@@ -253,12 +311,13 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
       // allowlisted callback matching `pkce.state` AND handoff redemption succeeds.
       const browserResult = await openSystemAuthBrowser(authUrl, redirectUri);
       if (signInFlowGenRef.current !== flowGen) return;
-      if (browserResult.type !== "success" || !("url" in browserResult) || typeof browserResult.url !== "string") {
+      const callbackUrl = extractAuthCallbackUrl(browserResult);
+      if (callbackUrl === null) {
         stopPolling();
         mobileCloudSession.setError(gt("Sign-in was cancelled before verification completed."));
         return;
       }
-      const verified = parseMobileOAuthCallback(browserResult.url, redirectUri, pkce.state);
+      const verified = parseMobileOAuthCallback(callbackUrl, redirectUri, pkce.state);
       if (!verified.ok) {
         stopPolling();
         mobileCloudSession.setError(verified.error);
@@ -285,21 +344,26 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
       return;
     }
     setBusyMachineId(machine.nodeId);
-    try {
-      const Device = await import("expo-device").catch(() => null);
-      await mobileCloudSession.requestDesktopApproval({
-        machine,
-        assertionJson: cachedAssertionJson,
-        deviceName: Device?.deviceName ?? (Platform.OS === "ios" ? "iPhone" : "Android"),
-        platform: Platform.OS === "ios" ? "ios" : Platform.OS === "android" ? "android" : "mobile",
-        requestId: `acct-${Date.now()}-${machine.nodeId.slice(0, 8)}`,
-      });
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } catch (err: unknown) {
-      mobileCloudSession.setError(sanitizeMobileAuthError(err));
-    } finally {
-      setBusyMachineId(null);
-    }
+    await runWithFinally(
+      async () => {
+        try {
+          const deviceName = await resolveMobileDeviceName();
+          await mobileCloudSession.requestDesktopApproval({
+            machine,
+            assertionJson: cachedAssertionJson,
+            deviceName,
+            platform: resolveMobilePlatform(),
+            requestId: `acct-${Date.now()}-${machine.nodeId.slice(0, 8)}`,
+          });
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        } catch (err: unknown) {
+          mobileCloudSession.setError(sanitizeMobileAuthError(err));
+        }
+      },
+      () => {
+        setBusyMachineId(null);
+      },
+    );
   };
 
   const handleSignOut = async () => {
@@ -346,7 +410,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
           </View>
         </View>
         <View className="rounded-full border border-border bg-card px-2.5 py-1">
-          <Text className="font-goat-medium text-[11px] text-foreground-secondary">
+          <Text className="font-goat-medium text-2xs text-foreground-secondary">
             {roomPillLabel}
           </Text>
         </View>
@@ -437,7 +501,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
                   className="rounded-xl bg-foreground px-3 py-2"
                   style={{ opacity: busyMachineId !== null || !machine.online ? 0.5 : 1 }}
                 >
-                  <Text className="font-goat-medium text-xs text-background">
+                  <Text className="font-goat-medium text-xs text-screen">
                     {busyMachineId === machine.nodeId ? gt("Requesting…") : gt("Connect")}
                   </Text>
                 </Pressable>
@@ -484,7 +548,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
                 type="monochrome"
               />
             )}
-            <Text className="font-goat-semibold text-sm text-background">
+            <Text className="font-goat-semibold text-sm text-screen">
               {snap.status === "signing_in" ? gt("Opening browser…") : gt("Continue with Google")}
             </Text>
           </Pressable>

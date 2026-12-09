@@ -1,0 +1,9 @@
+{
+  "type": "notification_dismissed",
+  "sequence": 7,
+  "threadId": "thr_00000000000000000000000000000001",
+  "requestId": "req_00000000000000000000000000000001",
+  "reason": "request_resolved",
+  "threadOpenAsks": 0,
+  "badgeCount": 3
+}

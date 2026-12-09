@@ -1,22 +1,18 @@
 // Settings › Storage (Neon W8): v1's storage layout (seam goat2/StorageSettingsScreen.tsx) inside the
 // [data-v1] boundary, mounting P5-U2's exported DiskUsageSection, WorktreeSettingsSection,
 // WorktreeTableSection, and WorktreeCleanupPreviewPanel.
-import { useLayoutEffect } from "react";
-import { setV1Location, StorageSettingsScreen, V1Boundary } from "@v1/surfaces";
-import { SETTINGS_PROVIDERS_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
+import { StorageSettingsScreen, V1Boundary } from "@v1/surfaces";
+import { SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
 import { DiskUsageSection } from "./storage/DiskUsageSection.tsx";
 import { WorktreeCleanupPreviewPanel } from "./storage/WorktreeCleanupPreviewPanel.tsx";
 import { WorktreeSettingsSection } from "./storage/WorktreeSettingsSection.tsx";
 import { WorktreeTableSection } from "./storage/WorktreeTableSection.tsx";
+import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 
 export { SETTINGS_STORAGE_PATH };
 
 export function StorageSettingsMain({ hash }: { readonly hash?: string | undefined }) {
-  // oxlint-disable-next-line goat/react-effect-budget -- sync lifted v1 router location and hash for SettingsPageLead and #storage-cleanup scroll
-  useLayoutEffect(() => {
-    setV1Location({ pathname: SETTINGS_STORAGE_PATH, ...(hash ? { hash } : {}) });
-    return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
-  }, [hash]);
+  useSettingsV1Location(SETTINGS_STORAGE_PATH, hash);
 
   return (
     <V1Boundary

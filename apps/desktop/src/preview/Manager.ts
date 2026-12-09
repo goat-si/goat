@@ -299,7 +299,7 @@ export const createPreviewManager = (
       withAgentInputInjection: (tabId, run, opts) => input.withAgentInputInjection(tabId, run, opts),
       isIncidentalHumanInput: (tabId) => input.isIncidentalHumanInput(tabId),
       isExplicitHumanTakeover: (tabId) => input.isExplicitHumanTakeover(tabId),
-      dispatchDirectInput: async (tabId, method, params) => {
+      dispatchDirectInput: async (tabId, method, params, admit) => {
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return false;
         return dispatchGuestDirectInput(
@@ -307,6 +307,7 @@ export const createPreviewManager = (
           (cdpMethod, cdpParams) => found.session.debugger.sendCommand(cdpMethod, cdpParams),
           method,
           params,
+          admit,
         );
       },
       answerJavaScriptDialog: (tabId, answer) => tabs.answerJavaScriptDialog(tabId, answer),

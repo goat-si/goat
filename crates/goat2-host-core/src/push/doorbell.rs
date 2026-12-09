@@ -46,7 +46,7 @@ impl OutputGate for HostOutputGate {
         let raw = from_feed.unwrap_or_else(|| inner.store.local_open_asks_count());
         let count = match kind {
             PushKind::NeedsYou => raw.max(1),
-            PushKind::BotReply | PushKind::TurnCompleted | PushKind::TurnFailed => raw,
+            _ => raw,
         };
         Some(count.min(MAX_BADGE_HINT))
     }
