@@ -1,5 +1,6 @@
 // The host client's shared feed, answer, watch and snapshot shapes and their small helpers (Part 3 Wave 6A, from the web
-// host client's shared.ts) so the Web/Desktop UI and the phone read one set of types.
+// host client's shared.ts) so the Web/Desktop UI and the phone read one set of types. The pull request, VCS and preview
+// watch types are watchCommands.ts's.
 import type {
   AgentCursorSnapshot,
   ClientAppearanceSettings,
@@ -8,19 +9,13 @@ import type {
   EnvironmentThemeRecord,
   FleetSnapshot,
   GitActionProgressEvent,
-  GitStatusResult,
   HostFrame,
   InboxUnreadable,
   LiveViewControlState,
   LogLine,
   MachineRef,
-  PreviewFrameEvent,
-  PreviewFrameSurface,
   Project,
   ProjectCloneSnapshot,
-  PullRequestDetail,
-  PullRequestRef,
-  ScreenRelayTabId,
   ServerProviderEntry,
   StorageCleanupReport,
   StorageCleanupRun,
@@ -29,7 +24,6 @@ import type {
   ThreadSearchResults,
   UsageLedgerSnapshot,
   VcsListRefsResult,
-  VcsStatusUpdateKind,
 } from "@goat2/contracts-rs";
 import type { BackoffPolicy } from "./backoff.ts";
 import type { ComputerUseStateSnapshot } from "./computerUseState.ts";
@@ -212,74 +206,6 @@ export type WorkspaceWatch = {
   subId: string | null;
   scope?: WorkspaceFileScope;
   receive: (frame: WorkspaceWatchFrame) => void;
-};
-/** How a keyed watch learns the host refused or dropped its subscription. */
-export type WatchErrorListener = (error: { readonly code: string; readonly message: string }) => void;
-export type PullRequestWatch = {
-  readonly cwd: string;
-  readonly pullRequest: PullRequestRef;
-  readonly threadId?: ThreadId;
-  readonly machine?: MachineRef;
-  subId: string | null;
-  readonly cb: (detail: PullRequestDetail) => void;
-  readonly onError?: WatchErrorListener;
-};
-export interface VcsStatusUpdateEvent {
-  readonly cwd: string;
-  readonly revision: number;
-  readonly updateKind?: VcsStatusUpdateKind;
-  readonly status: GitStatusResult;
-  readonly machine?: MachineRef;
-}
-export interface VcsBranchUpdateEvent {
-  readonly cwd: string;
-  readonly refName: string | null;
-  readonly isRepo: boolean;
-  readonly machine?: MachineRef;
-}
-export type VcsStatusWatch = {
-  readonly cwd: string;
-  readonly includePr?: boolean;
-  readonly includeBranchChanges?: boolean;
-  readonly threadId?: ThreadId;
-  readonly machine?: MachineRef;
-  subId: string | null;
-  readonly cb: (event: VcsStatusUpdateEvent) => void;
-  readonly onError?: WatchErrorListener;
-};
-export type VcsBranchWatch = {
-  readonly cwd: string;
-  readonly threadId?: ThreadId;
-  readonly machine?: MachineRef;
-  subId: string | null;
-  readonly cb: (event: VcsBranchUpdateEvent) => void;
-  readonly onError?: WatchErrorListener;
-};
-export type PreviewFrameSubscribeInput = {
-  readonly threadId: ThreadId;
-  /** The thread's machine when the caller knows it (a remote card); otherwise resolved from the thread. */
-  readonly machine?: MachineRef | null;
-  /** Live surface to watch ("desktop" default when absent, or "browser"). */
-  readonly surface?: PreviewFrameSurface;
-  /** Optional browser tab id when surface === "browser"; absent watches the thread's active tab. */
-  readonly tabId?: ScreenRelayTabId;
-  readonly bundleId?: string;
-  readonly target?: string;
-  readonly maxWidth?: number;
-  readonly frameIntervalMs?: number;
-};
-export type LiveViewTargetInput = {
-  readonly threadId: ThreadId;
-  readonly machine?: MachineRef | null;
-  readonly surface: PreviewFrameSurface;
-  readonly tabId?: ScreenRelayTabId;
-};
-export type PreviewFrameWatch = PreviewFrameSubscribeInput & {
-  subId: string | null;
-  /** Set for a thread on another machine: subscribed there only while this host relays (remotePreview). */
-  readonly remoteMachine: MachineRef | null;
-  readonly cb: (event: PreviewFrameEvent) => void;
-  readonly onDisconnect?: () => void;
 };
 /** contracts limits::WORKSPACE_WATCH_DIRS_MAX: folders one subscription may watch (the nearest the root are kept). */
 export const WORKSPACE_WATCH_DIRS_MAX = 1024;

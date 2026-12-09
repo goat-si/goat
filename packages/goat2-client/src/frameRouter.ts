@@ -2,11 +2,12 @@
 // on its own maps (browser tab owners, cleanup run ends, agent cursors, keyed watches) and the small frame readers it
 // branches on. The caller owns the maps and notifies its listeners.
 import type { AgentCursorSnapshot, HostFrame, PreviewFrameEvent, StorageCleanupRun, ThreadCard } from "@goat2/contracts-rs";
-import type { AgentCursorFrameEvent, VcsBranchUpdateEvent, VcsStatusUpdateEvent } from "./clientSharedTypes.ts";
+import type { AgentCursorFrameEvent } from "./clientSharedTypes.ts";
 import { isStaleCardUpdate } from "./cardSync.ts";
 import { presentFenced } from "./deriveThread.ts";
 import type { BrowserOwnerFrame } from "./threadCommands.ts";
 import { threadKey } from "./threadIdentity.ts";
+import type { VcsBranchUpdateEvent, VcsStatusUpdateEvent } from "./watchCommands.ts";
 import { TERMINAL_INPUT_OVERFLOW, type FrameOf } from "./wire.ts";
 
 /** A browser tab owner record or the end of a thread's owner replay. */
