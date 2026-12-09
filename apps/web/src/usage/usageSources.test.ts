@@ -146,3 +146,79 @@ describe("buildUsageSources with the fleet usage feed", () => {
     expect(codex.every((a) => a.attribution === "unattributed")).toBe(true);
   });
 });
+
+// Track C-2: the Usage page reads remote machines from the host's one subscribe_fleet_usage stream, never from a
+// provider stream per machine. A remote machine's status follows that feed and its own state.
+describe("buildUsageSources from the host's fleet usage feed alone", () => {
+  /** An OpenCodex reading as the host reports it: no account key, the custom route and the plan the provider names. */
+  const routed = (nodeId: string, route: "custom" | "native" | undefined): FleetMachineUsage => {
+    const r = reading(nodeId, "online", 30, "2026-12-09T00:09:00.000Z");
+    const p = r.providers[0]!;
+    const usage = {
+      providerInstanceId: "codex",
+      checkedAt: p.usage.checkedAt,
+      ...(route !== undefined ? { route, plan: "ChatGPT Pro" } : {}),
+      windows: [{ id: "5h", kind: "session" as const, label: "5h window", usedPercent: 30, resetsAt: "2026-12-09T05:00:07.000Z" }],
+    };
+    return { ...r, providers: [{ ...p, usage }] };
+  };
+
+  it("an online machine is live from the host feed with its readings", () => {
+    const fleetUsage = fold([{ type: "fleet_usage", subId: "u", seq: 1, machines: [reading("mac-b", "online", 40, "2026-12-09T00:09:00.000Z")] }]);
+    const { sources } = buildUsageSources({
+      local,
+      localNodeKnown: true,
+      fleetMachines: [fleetMachine("mac-b", "online")],
+      remoteFeeds: {},
+      fleetUsage,
+      fleetUsageStatus: "live",
+      fleetUsageRefusal: null,
+    });
+    expect(sources[1]).toMatchObject({ feedStatus: "live", lastSeenAt: "2026-12-09T00:09:00.000Z", entriesFrom: "fleetUsage" });
+    expect(sources[1]?.entries?.map((e) => e.usage?.windows[0]?.usedPercent)).toEqual([40]);
+  });
+
+  it("an online machine without readings is live with no providers, never loading forever", () => {
+    const { sources } = buildUsageSources({
+      local,
+      localNodeKnown: true,
+      fleetMachines: [fleetMachine("mac-b", "online")],
+      remoteFeeds: {},
+      fleetUsage: [],
+      fleetUsageStatus: "live",
+      fleetUsageRefusal: null,
+    });
+    expect(sources[1]).toMatchObject({ feedStatus: "live", entries: [] });
+  });
+
+  it("remote machines read loading until the first snapshot and refused with the host's message", () => {
+    const input = { local, localNodeKnown: true, fleetMachines: [fleetMachine("mac-b", "online"), fleetMachine("mac-c", "offline")], remoteFeeds: {}, fleetUsage: [] };
+    const loading = buildUsageSources({ ...input, fleetUsageStatus: "loading", fleetUsageRefusal: null }).sources;
+    expect(loading.map((s) => s.feedStatus)).toEqual(["live", "loading", "offline"]);
+    const refused = buildUsageSources({ ...input, fleetUsageStatus: "refused", fleetUsageRefusal: "fleet usage is not served" }).sources;
+    expect(refused[1]).toMatchObject({ feedStatus: "refused", refusal: "fleet usage is not served" });
+    expect(refused[2]).toMatchObject({ feedStatus: "offline" });
+  });
+
+  it("two readings on the custom route with the same plan and rolling resets are likely one account; without a route they are not", () => {
+    const view = (route: "custom" | undefined) => {
+      const fleetUsage = fold([{ type: "fleet_usage", subId: "u", seq: 1, machines: [routed("mac-b", route), routed("mac-c", route)] }]);
+      const { sources } = buildUsageSources({
+        local,
+        localNodeKnown: true,
+        fleetMachines: [fleetMachine("mac-b", "online"), fleetMachine("mac-c", "online")],
+        remoteFeeds: {},
+        fleetUsage,
+        fleetUsageStatus: "live",
+        fleetUsageRefusal: null,
+      });
+      return buildFleetAccountQuotaView({ sources, now: NOW }).accounts.filter((a) => a.driver === "codex");
+    };
+    const inferred = view("custom");
+    expect(inferred).toHaveLength(1);
+    expect(inferred[0]?.attribution).toBe("inferred");
+    expect(inferred[0]?.machines.map((m) => m.nodeId)).toEqual(["mac-b", "mac-c"]);
+    // An older host sends no route: its readings stay apart.
+    expect(view(undefined).map((a) => a.attribution)).toEqual(["unattributed", "unattributed"]);
+  });
+});

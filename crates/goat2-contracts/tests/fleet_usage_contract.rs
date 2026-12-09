@@ -51,6 +51,46 @@ fn machine_usage(node: &str, providers: usize) -> FleetMachineUsage {
     }
 }
 
+/// Track C-2: a reading says how the instance reached its provider (`route`) and the plan the
+/// provider names (`plan`), so the Usage page can tell from the host's fleet usage feed alone that
+/// two OpenCodex machines likely share one upstream account. A value this build cannot read (an
+/// unknown route, a plan that looks like an email, blank, padded, too long or with control
+/// characters) reads as absent and never drops the reading.
+#[test]
+fn wire_usage_carries_route_and_plan_and_reads_bad_values_as_absent() {
+    let with = |extra: serde_json::Value| {
+        let mut value = json!({"providerInstanceId": "codex", "checkedAt": "2026-12-05T10:00:00Z", "windows": []});
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        value
+    };
+    let kept: ProviderWireUsage =
+        serde_json::from_value(with(json!({"route": "custom", "plan": "ChatGPT Pro"}))).unwrap();
+    let back = serde_json::to_value(&kept).unwrap();
+    assert_eq!(back["route"], "custom", "{back}");
+    assert_eq!(back["plan"], "ChatGPT Pro", "{back}");
+    let native: ProviderWireUsage = serde_json::from_value(with(json!({"route": "native"}))).unwrap();
+    assert_eq!(serde_json::to_value(&native).unwrap()["route"], "native");
+    for bad in [
+        json!({"route": "satellite"}),
+        json!({"route": 7}),
+        json!({"route": null}),
+        json!({"plan": "dev@example.com"}),
+        json!({"plan": ""}),
+        json!({"plan": " padded "}),
+        json!({"plan": "x".repeat(65)}),
+        json!({"plan": "a\u{7}b"}),
+        json!({"plan": null}),
+    ] {
+        let read: ProviderWireUsage = serde_json::from_value(with(bad.clone()))
+            .unwrap_or_else(|e| panic!("{bad} dropped the reading: {e}"));
+        let back = serde_json::to_value(&read).unwrap();
+        assert!(
+            back.get("route").is_none() && back.get("plan").is_none(),
+            "{bad} -> {back}"
+        );
+    }
+}
+
 /// The rule is pinned: a change to what goes into a key must change this vector and the prefix
 /// (`acct2_`), never silently re-key every row (GOAT 1's merged/split flip-flop).
 #[test]
