@@ -1387,7 +1387,7 @@ impl Store {
                     let shared = lock(&store.shared);
                     match shared.index.load_all() {
                         Ok(rows) => Ok(rows),
-                        Err(e) if index::is_corruption(&e) => {
+                        Err(e) if index::is_corruption(&e) || index::is_damaged_row(&e) => {
                             Err(RebuildReason::Corrupt(e.to_string()))
                         }
                         Err(e) => return Err(e.into()),

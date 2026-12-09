@@ -315,3 +315,101 @@ fn reopening_a_dropped_store_is_not_refused_while_children_are_spawned() {
     spawner.join().unwrap();
     assert_eq!(refused, 0);
 }
+
+/// Power loss or a short write can leave cards.sqlite cut anywhere, a partial last page included.
+/// SQLite reads the missing bytes as zeros, so a damaged page may decode into rows whose columns
+/// have the wrong type instead of reporting SQLITE_CORRUPT. The index is a cache: every cut must
+/// still open, rebuilt from the folders when needed, with every thread in it.
+#[test]
+fn an_index_cut_short_anywhere_still_opens_with_every_thread() {
+    let template = tempfile::tempdir().unwrap();
+    {
+        let (store, _) = open(template.path());
+        populate(&store, 200);
+    }
+    let len = std::fs::metadata(template.path().join("cards.sqlite"))
+        .unwrap()
+        .len();
+    let cuts = [
+        len / 10,
+        len / 2,
+        len * 9 / 10,
+        len * 99 / 100,
+        len - 4096,
+        len - 1,
+    ];
+    for cut in cuts {
+        let dir = tempfile::tempdir().unwrap();
+        copy_tree(template.path(), dir.path());
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.path().join("cards.sqlite"))
+            .unwrap();
+        file.set_len(cut).unwrap();
+        drop(file);
+        let (store, report) = goat2_thread_store::Store::open(
+            dir.path(),
+            goat2_thread_store::StoreOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("cut at {cut} of {len}: open failed: {e:?}"));
+        assert_eq!(report.threads, 200, "cut at {cut} of {len}");
+        assert_eq!(
+            store.find(&CardFilter::default()).len(),
+            200,
+            "cut at {cut} of {len}"
+        );
+    }
+}
+
+/// Rows whose columns decode to the wrong type (a NULL id, text in a mark column) are damage in a
+/// rebuildable cache: the open rebuilds the index from the folders instead of failing.
+#[test]
+fn index_rows_with_the_wrong_column_types_are_rebuilt() {
+    for damage in [
+        "UPDATE cards SET id = NULL WHERE id = 't3'",
+        "UPDATE cards SET dirty = 'x' WHERE id = 't1'",
+        "UPDATE cards SET doc = x'00ff' WHERE id = 't2'",
+        "UPDATE meta SET value = x'31' WHERE key = 'complete'",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let before: Vec<ThreadCard> = {
+            let (store, _) = open(dir.path());
+            populate(&store, 5);
+            store.find(&CardFilter::default())
+        };
+        {
+            let conn = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+            assert_eq!(conn.execute(damage, []).unwrap(), 1, "{damage}");
+        }
+        let (store, report) = goat2_thread_store::Store::open(
+            dir.path(),
+            goat2_thread_store::StoreOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("{damage}: open failed: {e:?}"));
+        assert!(
+            matches!(&report.index, IndexOutcome::Rebuilt { reason, complete: true } if reason.starts_with("corrupt")),
+            "{damage}: {:?}",
+            report.index
+        );
+        assert_eq!(report.threads, 5, "{damage}");
+        for card in before {
+            assert!(
+                same_card(&store.card(&card.id).unwrap().unwrap(), &card),
+                "{damage}"
+            );
+        }
+    }
+}
+
+fn copy_tree(src: &std::path::Path, dst: &std::path::Path) {
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let to = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::create_dir_all(&to).unwrap();
+            copy_tree(&entry.path(), &to);
+        } else if entry.file_name() != "store.lock" {
+            std::fs::copy(entry.path(), &to).unwrap();
+        }
+    }
+}
