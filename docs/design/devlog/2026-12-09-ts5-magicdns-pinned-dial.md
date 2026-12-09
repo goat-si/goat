@@ -64,3 +64,20 @@ Verification plan: `go vet ./...`; `go test -race -count=3` on magicdns, daemon 
   "address must be an IP address and port" and pass after the wiring.
 
 
+
+## Check (C), gpt-6.1-terra xhigh on 11233ee10a: FAIL, resolved
+
+- P1: an `ErrNotTailnet` in one family could be lost behind the other family's error and let the join try the
+  rendezvous. Fixed: `Resolver.Lookup` waits for both queries and `ErrNotTailnet` wins; test in
+  `TestLookupErrors` (failed on 11233ee10a, passes now).
+- P2: a truncated TCP answer was accepted. Fixed in `parseAnswer`; test in `TestLookupTruncatedFallsBackToTCP`
+  (failed before, passes now).
+- P2: a cancel could be undone by a later read deadline. Fixed: UDP checks `ctx.Err()` after every deadline it
+  sets; TCP registers the cancel cut after its deadline.
+- P1 "app wiring missing": not taken as a blocker, recorded for the owner. The Rust `code_join_start` contract still
+  refuses names, so the GOAT app cannot send one until the host slice changes it; that is the switch. The host slice
+  needs `crates/goat2-host-core/src/core/`, which this lane may not touch. The Pen op is complete, tested and in the
+  contract (feature `join.code.magicdns/1`), not a stub. Follow-up: contracts + host-core accept a MagicDNS address
+  when the node lists the feature.
+- GOAT 1 also advertises a Tailscale Serve HTTPS MagicDNS endpoint (`apps/desktop/src/backend/tailscaleEndpointProvider.ts`
+  on `origin/dev`); that is the Hosted Web surface judged not applicable in unit 3.

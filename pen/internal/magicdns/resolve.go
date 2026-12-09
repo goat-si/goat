@@ -96,15 +96,24 @@ func (r *Resolver) Lookup(ctx context.Context, name string, family Family) ([]ne
 			ch <- result{a, err}
 		}(results[i], t)
 	}
+	// Both queries run to their end (each bounded by ctx), so an outside address in one answer is reported as
+	// ErrNotTailnet even when the other query failed: a caller must never take a rebinding for a network error.
 	var out []netip.Addr
-	var firstErr error
+	var firstErr, rebinding error
 	for _, ch := range results {
 		res := <-ch
-		if res.err != nil && firstErr == nil {
+		switch {
+		case errors.Is(res.err, ErrNotTailnet):
+			if rebinding == nil {
+				rebinding = res.err
+			}
+		case res.err != nil && firstErr == nil:
 			firstErr = res.err
-			cancel()
 		}
 		out = append(out, res.addrs...)
+	}
+	if rebinding != nil {
+		return nil, rebinding
 	}
 	if firstErr != nil {
 		return nil, firstErr
@@ -165,12 +174,14 @@ func (r *Resolver) exchangeUDP(ctx context.Context, q []byte, id uint16, name st
 		return nil, fmt.Errorf("magicdns: tailnet resolver unreachable: %w", err)
 	}
 	defer c.Close()
-	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Unix(1, 0)) })
-	defer stop()
 	retry := r.Retry
 	if retry <= 0 {
 		retry = DefaultRetry
 	}
+	// ctx's end cuts a blocked read. The callback runs only once ctx.Err() is set, and the loop checks ctx.Err()
+	// after each deadline it sets, so a later deadline never undoes the cut.
+	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
 	buf := make([]byte, maxMessage)
 	for {
 		if _, err := c.Write(q); err != nil {
@@ -181,6 +192,9 @@ func (r *Resolver) exchangeUDP(ctx context.Context, q []byte, id uint16, name st
 			resend = dl
 		}
 		c.SetReadDeadline(resend)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		for {
 			n, err := c.Read(buf)
 			if err != nil {
@@ -217,11 +231,12 @@ func (r *Resolver) exchangeTCP(ctx context.Context, q []byte) ([]byte, error) {
 		return nil, fmt.Errorf("magicdns: tailnet resolver unreachable over TCP: %w", err)
 	}
 	defer c.Close()
-	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Unix(1, 0)) })
-	defer stop()
 	if dl, ok := ctx.Deadline(); ok {
 		c.SetDeadline(dl)
 	}
+	// Registered after the deadline above, so the cut on ctx's end is never overwritten.
+	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
 	framed := make([]byte, 2+len(q))
 	binary.BigEndian.PutUint16(framed, uint16(len(q)))
 	copy(framed[2:], q)
@@ -270,6 +285,10 @@ func parseAnswer(raw []byte, id uint16, name string, t dnsmessage.Type) ([]netip
 	h, err := p.Start(raw)
 	if err != nil {
 		return nil, err
+	}
+	if h.Truncated {
+		// Only a UDP answer may be truncated (it is asked again over TCP); a truncated TCP answer is incomplete.
+		return nil, errors.New("magicdns: truncated answer over TCP")
 	}
 	switch h.RCode {
 	case dnsmessage.RCodeSuccess:

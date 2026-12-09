@@ -317,6 +317,18 @@ func TestLookupErrors(t *testing.T) {
 	if got, err := partial.resolver().Lookup(ctx, node, Any); err == nil {
 		t.Fatalf("SERVFAIL on AAAA answered %v", got)
 	}
+	// An outside address wins over the other family's failure, whichever query ends first.
+	for _, failType := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+		rebind := newFakeDNS(t, func(q dnsmessage.Question, _ bool) *reply {
+			if q.Type == failType {
+				return &reply{rcode: dnsmessage.RCodeServerFailure}
+			}
+			return &reply{addrs: []string{"127.0.0.1", "::1"}}
+		})
+		if _, err := rebind.resolver().Lookup(ctx, node, Any); !errors.Is(err, ErrNotTailnet) {
+			t.Fatalf("%v failing beside a rebinding answer: %v, want ErrNotTailnet", failType, err)
+		}
+	}
 	// A name that is not a MagicDNS name is never asked for.
 	f := newFakeDNS(t, byType([]string{"100.64.1.2"}, nil))
 	for _, bad := range []string{"localhost", "example.com", "studio.tail1234.ts.net.evil.com"} {
@@ -352,6 +364,13 @@ func TestLookupTruncatedFallsBackToTCP(t *testing.T) {
 	})
 	if _, err := bad.resolver().Lookup(context.Background(), node, V4); !errors.Is(err, ErrNotTailnet) {
 		t.Fatalf("TCP rebinding: %v", err)
+	}
+	// A truncated TCP answer is incomplete and refused.
+	trunc := newFakeDNS(t, func(q dnsmessage.Question, overTCP bool) *reply {
+		return &reply{truncated: true, addrs: []string{"100.64.9.9"}}
+	})
+	if got, err := trunc.resolver().Lookup(context.Background(), node, V4); err == nil {
+		t.Fatalf("a truncated TCP answer was taken: %v", got)
 	}
 }
 
