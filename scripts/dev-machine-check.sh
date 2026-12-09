@@ -184,19 +184,36 @@ debug_flag() {
   }'
 }
 # rustflags_entries <file>: "<key><TAB><value>" for every build.rustflags and target.<triple or cfg>.rustflags in a
-# cargo config file: table, dotted and inline-table keys, multiline arrays joined onto one line.
+# cargo config file: table, dotted and inline-table keys, multiline arrays joined onto one line. scan() drops a
+# comment and counts brackets only outside "basic" and 'literal' strings, so "-C", # note / "debuginfo=2" or a ] in a
+# comment cannot hide a flag.
 rustflags_entries() {
   awk -v q="'" '
     function norm(x) { gsub(/"/, "", x); gsub(q, "", x); gsub(/[[:space:]]*\.[[:space:]]*/, ".", x); sub(/^[[:space:]]+/, "", x); sub(/[[:space:]]+$/, "", x); return x }
-    function depth(s,   t, o) { t = s; o = gsub(/\[/, "", t); t = s; return o - gsub(/\]/, "", t) }
+    function scan(s,   i, c, n, inq, out, d) {
+      n = length(s); inq = ""; out = ""; d = 0
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (inq != "") {
+          if (inq == "\"" && c == "\\") { out = out c substr(s, i + 1, 1); i++; continue }
+          if (c == inq) inq = ""
+        } else if (c == "#") break
+        else if (c == "\"" || c == q) inq = c
+        else if (c == "[") d++
+        else if (c == "]") d--
+        out = out c
+      }
+      CODE = out; D = d
+    }
     function emit() { if (key ~ /^(build\.rustflags$|target\.)/) print key "\t" val }
-    open > 0 { if ($0 !~ /^[[:space:]]*#/) { val = val " " $0; open += depth($0) } if (open <= 0) { open = 0; emit() } next }
+    open > 0 { scan($0); val = val " " CODE; open += D; if (open <= 0) { open = 0; emit() } next }
     /^[[:space:]]*(#|$)/ { next }
     /^[[:space:]]*\[/ { s = $0; sub(/^[[:space:]]*\[/, "", s); sub(/\][^\]]*$/, "", s); sect = norm(s); next }
-    match($0, /(^|[^A-Za-z0-9_-])rustflags[[:space:]"\047]*=/) {
-      lhs = norm(substr($0, 1, index($0, "=") - 1)); key = (sect == "" ? lhs : sect "." lhs)
+    { scan($0); line = CODE }
+    match(line, /(^|[^A-Za-z0-9_-])rustflags[[:space:]"\047]*=/) {
+      lhs = norm(substr(line, 1, index(line, "=") - 1)); key = (sect == "" ? lhs : sect "." lhs)
       if (key !~ /rustflags$/) key = key ".rustflags"
-      val = substr($0, RSTART + RLENGTH); open = depth(val)
+      val = substr(line, RSTART + RLENGTH); scan(val); open = D
       if (open <= 0) { open = 0; emit() }
     }' "$1" 2>/dev/null
 }

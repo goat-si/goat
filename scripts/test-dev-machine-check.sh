@@ -176,6 +176,15 @@ newhome dbgcfgt; printf '%s\n' "$WRAP" '' "[target.'cfg(target_os = \"macos\")']
   > "$H/.cargo/config.toml"
 check "config target.<cfg>.rustflags as a multiline array: refused" 1 "debug info .*target.cfg.*rustflags in "
 
+newhome dbgcmt; printf '%s\n' "$WRAP" 'rustflags = [' '  "-C", # codegen option' '  "debuginfo=2",' ']' > "$H/.cargo/config.toml"
+check "multiline array with an inline comment between -C and its value: refused" 1 "debug info .*build.rustflags in "
+
+newhome dbgbrk; printf '%s\n' "$WRAP" 'rustflags = [ # see [notes]' '  "-Wunused", # not ] the end' '  "-g",' ']' > "$H/.cargo/config.toml"
+check "comments holding brackets do not end the array early: refused" 1 "debug info .*build.rustflags in "
+
+newhome dbgstr; printf '%s\n' "$WRAP" 'rustflags = ["--cfg=x=\"#]\"", "-g"]' > "$H/.cargo/config.toml"
+check "a # or ] inside a string is not a comment or an array end: refused" 1 "debug info .*build.rustflags in "
+
 newhome dbginl; printf '%s\n' 'target.x86_64-unknown-linux-gnu = { rustflags = ["-Cdebuginfo=1"] }' "$WRAP" > "$H/.cargo/config.toml"
 check "config inline-table target rustflags: refused" 1 "debug info .*target.x86_64-unknown-linux-gnu.rustflags in "
 
