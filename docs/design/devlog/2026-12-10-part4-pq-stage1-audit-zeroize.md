@@ -1,6 +1,6 @@
 # Part 4 PQ Stage 1 (C4): audit of the landed hybrid exchange, secret wiping, Stage 2 plan
 
-Status: Check green, review pending. Branch from `origin/goat2` @ `d0ae3f4e672`.
+Status: Check green, C-Gate APPROVE (Terra gpt-6.1-terra xhigh, no P0/P1; P2/P3 fixed in the same branch). Branch from `origin/goat2` @ `d0ae3f4e672`.
 Class: C4 (crypto). Brief: Part 4 PQ Cryptography Stage 1, `X25519 + ML-KEM-768` hybrid KEM combiner.
 
 ## Audit (clean `origin/goat2` @ `d0ae3f4e672`)
@@ -26,7 +26,7 @@ Class: C4 (crypto). Brief: Part 4 PQ Cryptography Stage 1, `X25519 + ML-KEM-768`
 | FIPS 203 ML-KEM-768 | stdlib `crypto/mlkem`; encapsulation key checked with `NewEncapsulationKey768` (FIPS 203 modulus check) |
 | Domain-separated HKDF-SHA256 combiner | yes: protocol name, `/1 pq mlkem768` and `ct` in `info`, transcript hash `h` as salt |
 | Fail closed | yes: exact-form accept, ciphertext size, implicit rejection caught by the hybrid confirmation, 4400 on every mismatch, require refuses classical |
-| Constant time | ML-KEM decapsulation and ChaCha20-Poly1305 open are constant time in the stdlib; the protocol compares no secret with `bytes.Equal` (the accept-form check compares public bytes) |
+| Constant time | ML-KEM decapsulation (stdlib `crypto/mlkem`) and ChaCha20-Poly1305 (`golang.org/x/crypto/chacha20poly1305`, used by `flynn/noise`) are written to be constant time on the supported platforms; the protocol compares no secret with `bytes.Equal` (the accept-form check compares public bytes) |
 | Deterministic vectors | yes: `ikHybrid` (fixed seed and encapsulation randomness) |
 | No wire break | yes: v1.14 coexistence, vectors `ik`/`ikpsk2` unchanged |
 | gomobile | the phone library calls `session` internally and exports no PQ symbol; `TestExportedSymbolsAreGomobileCompatible` passes |
@@ -40,6 +40,7 @@ Class: C4 (crypto). Brief: Part 4 PQ Cryptography Stage 1, `X25519 + ML-KEM-768`
   derived key arrays after `UnsafeNewCipherState` copied them. Derivation and wire bytes are unchanged.
 - `pen/internal/session/pq_test.go`: `TestHybridCiphersWipeTheSharedSecret` (same key as before, secret zeroed).
 - `pen/internal/session/vectors_test.go`: the vector KEM keeps its own copy of the secret it records.
+- `encapsulate` now hands its shared key to the handshake (documented on `kemSource`); the initiator also clears it when the KEM result is refused.
 - Limits: Go gives no guarantee against copies the runtime or the compiler makes (stack moves, GC), and
   `mlkem.DecapsulationKey768` and `noise.CipherState` expose no wipe; their keys live until collected. Go's
   experimental `runtime/secret` is not used (GOEXPERIMENT only).

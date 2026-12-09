@@ -91,6 +91,7 @@ type pqAcceptLine struct {
 }
 
 // kemSource makes the ML-KEM-768 key pair (responder) and encapsulates (initiator); tests and vectors fix both.
+// encapsulate hands its shared key to the handshake, which zeroes it: return a slice nobody else holds.
 type kemSource struct {
 	generate    func() (*mlkem.DecapsulationKey768, error)
 	encapsulate func(*mlkem.EncapsulationKey768) (sharedKey, ciphertext []byte, err error)
@@ -154,7 +155,8 @@ func hybridKeys(ss []byte, i2r, r2i *noise.CipherState, h, ct []byte) (send, rec
 }
 
 // hybridCiphers returns the initiator-to-responder and responder-to-initiator hybrid ciphers, both at nonce 0. It
-// consumes the ML-KEM shared secret: ss is zeroed on every return, so no copy outlives the handshake.
+// consumes the ML-KEM shared secret: the passed slice is zeroed on every return. Copies the runtime makes are out of
+// reach (Go cannot wipe them).
 func hybridCiphers(ss []byte, i2r, r2i *noise.CipherState, h, ct []byte) (*noise.CipherState, *noise.CipherState, error) {
 	defer clear(ss)
 	a, b, err := hybridKeys(ss, i2r, r2i, h, ct)
