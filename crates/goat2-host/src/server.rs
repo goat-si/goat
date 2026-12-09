@@ -479,27 +479,10 @@ async fn start_inner(
     // computer_use_unavailable as before.
     let cua_desk = std::sync::Arc::new(crate::cua::desk::HostDesk::default());
     let mut cua_engine = None;
-    let mut fake_preview_cua_stop: Option<(
-        std::sync::Arc<std::sync::atomic::AtomicBool>,
-        std::sync::Arc<crate::cua::live_frames::LiveStateSignal>,
-    )> = None;
-    let fake_preview_enabled = std::env::var("GOAT2_TEST_FAKE_PREVIEW_FRAMES").as_deref()
-        == Ok("1")
-        && std::env::current_exe()
-            .ok()
-            .is_some_and(|exe| !crate::cua::driver::is_packaged_executable(&exe));
-    if fake_preview_enabled {
-        let emergency_stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let private_mode = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-            std::env::var("GOAT2_TEST_FAKE_PREVIEW_PRIVATE").as_deref() == Ok("1"),
-        ));
-        let signal = crate::cua::live_frames::LiveStateSignal::new();
-        opts.preview_frames = Some(crate::cua::live_frames::FakeE2eFrameSource::build_hub(
-            emergency_stopped.clone(),
-            private_mode.clone(),
-            signal.clone(),
-        ));
-        fake_preview_cua_stop = Some((emergency_stopped, signal));
+    let mut fake_preview_cua_stop = None;
+    if let Some((hub, stop)) = crate::cua::live_frames::FakeE2eFrameSource::from_env() {
+        opts.preview_frames = Some(hub);
+        fake_preview_cua_stop = Some(stop);
     }
     if real_engine && crate::cua::status::serves() {
         let engine = std::sync::Arc::new(crate::cua::engine::CuaAppEngine::for_host_deferred(
