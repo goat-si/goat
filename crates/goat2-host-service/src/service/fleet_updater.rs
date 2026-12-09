@@ -1281,7 +1281,7 @@ impl FleetUpdater {
 
         for batch in &mut phased.child_servers {
             if local_restart_version.is_some() {
-                after_restart.extend(batch.server_ids_blocked_by(&hub_block));
+                after_restart.extend(batch.server_ids_blocked_by(hub_block));
             }
             batch.gate_servers(hub_block);
         }

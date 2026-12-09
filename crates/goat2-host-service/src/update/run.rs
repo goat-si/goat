@@ -107,10 +107,7 @@ fn activate(
         activation::Activation::switch(&options.prefix, &bin, target, on_crash, || {
             switch_launchers(&options.prefix, &bin, target)
         })
-        .map(|done| {
-            *previous = Some(done.previous().clone());
-            done
-        })
+        .inspect(|done| *previous = Some(done.previous().clone()))
         .map_err(|e| format!("{installed} Launcher switch did not finish: {e}"))
     };
     let status = crate::service::status_for_update(&options.data_dir, &options.prefix)
@@ -238,7 +235,7 @@ fn activate(
             ))
         },
         || {
-            crate::service::update(&options.data_dir, &options.prefix, &exe, &version)
+            crate::service::update(&options.data_dir, &options.prefix, &exe, version)
                 .map(|report| {
                     for warning in report["warnings"].as_array().into_iter().flatten() {
                         if let Some(text) = warning.as_str() {
