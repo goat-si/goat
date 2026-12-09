@@ -4,7 +4,7 @@ import { localizeHostError } from "../../../../i18n/hostErrors";
 // Bound 1:1 to `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` /
 // `pull_request_changed`. Renders Summary, Timeline, and Code tabs.
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { parsePullRequestAnchor } from "@goat/shared/pullRequestAnchor";
+import { parsePullRequestAnchor } from "./pullRequestAnchor.ts";
 import type {
   PullRequestDetail,
   PullRequestDetailTab,
