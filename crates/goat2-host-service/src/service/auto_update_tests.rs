@@ -79,6 +79,7 @@ fn runtime(
         available_version: Some(latest.to_owned()),
         selectable: current != latest,
         reason: (current == latest).then(|| "up_to_date".to_owned()),
+        migrate_from: None,
     }
 }
 

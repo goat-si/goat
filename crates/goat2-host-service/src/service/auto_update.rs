@@ -1142,7 +1142,7 @@ pub fn start_detached_server_update(
     log: &std::path::Path,
     not_after_ms: u64,
 ) -> Result<UpdaterWatch, String> {
-    start_detached_server_update_from(exe, data_dir, version, None, log, not_after_ms, None)
+    start_detached_server_update_from(exe, data_dir, version, None, log, not_after_ms, None, false)
 }
 
 /// One server updater on this machine at a time, whoever starts it (automatic updates or the Update
@@ -1202,6 +1202,7 @@ pub fn start_detached_server_update_from(
     log: &std::path::Path,
     not_after_ms: u64,
     go_file: Option<&std::path::Path>,
+    interrupt_running: bool,
 ) -> Result<UpdaterWatch, String> {
     use std::process::{Command, Stdio};
     let mut claim = claim_server_updater()?;
@@ -1213,6 +1214,9 @@ pub fn start_detached_server_update_from(
     }
     if let Some(go) = go_file {
         argv.extend(["--go-file".to_owned(), go.to_string_lossy().into_owned()]);
+    }
+    if interrupt_running {
+        argv.push("--interrupt-running".to_owned());
     }
     let out = std::fs::OpenOptions::new()
         .create(true)

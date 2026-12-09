@@ -30,12 +30,66 @@ impl HostAdapter {
 impl HostAdapter {
     /// This fleet machine's host status read now over Pen (bounded), never a stale cached one.
     async fn live_status(&self, target_id: &str) -> Option<crate::ws::peer::PeerHostStatus> {
-        let host = self.host()?;
-        let links = host.inner.mesh.pen_links()?;
-        match tokio::time::timeout(LIVE_STATUS_TIMEOUT, links.fetch_host_status(target_id)).await {
-            Ok(Ok((_, status))) => Some(status),
-            _ => None,
-        }
+        live_status(&self.host()?, target_id).await
+    }
+}
+
+/// A fleet machine's host status read now over Pen (bounded), never a stale cached one.
+async fn live_status(host: &Host, target_id: &str) -> Option<crate::ws::peer::PeerHostStatus> {
+    let links = host.inner.mesh.pen_links()?;
+    match tokio::time::timeout(LIVE_STATUS_TIMEOUT, links.fetch_host_status(target_id)).await {
+        Ok(Ok((_, status))) => Some(status),
+        _ => None,
+    }
+}
+
+/// Threads working on a fleet machine, from its live host status: its running threads and
+/// subagents, or what its admission reports running, whichever is more; None when unread.
+async fn machine_busy(host: &Host, target_id: &str) -> Option<u32> {
+    let status = live_status(host, target_id).await?;
+    let threads = status
+        .threads
+        .running
+        .saturating_add(status.threads.subagents_running);
+    let admitted = status
+        .admission
+        .as_ref()
+        .map(|a| a.running)
+        .or_else(|| status.work.as_ref().map(|w| w.running))?;
+    Some(threads.max(admitted))
+}
+
+/// What the Update dialog's applies read to wait for idle machines (#4750): the same hold and
+/// live status automatic updates use.
+pub(crate) struct FleetActivity {
+    inner: Weak<Inner>,
+}
+
+impl FleetActivity {
+    pub(crate) fn new(host: &Host) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::downgrade(&host.inner),
+        })
+    }
+
+    fn host(&self) -> Option<Host> {
+        self.inner.upgrade().map(|inner| Host { inner })
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::service::fleet_updater::ActivityReader for FleetActivity {
+    fn hold_local(&self) -> Option<Box<dyn Send + Sync>> {
+        hold_new_work(&self.host()?)
+    }
+
+    fn local_busy(&self) -> Option<u32> {
+        self.host()
+            .map(|host| u32::try_from(host.busy_threads()).unwrap_or(u32::MAX))
+    }
+
+    async fn machine_busy(&self, target_id: &str) -> Option<u32> {
+        machine_busy(&self.host()?, target_id).await
     }
 }
 
@@ -93,17 +147,7 @@ impl AutoUpdateHost for HostAdapter {
     }
 
     async fn machine_busy(&self, target_id: &str) -> Option<u32> {
-        let status = self.live_status(target_id).await?;
-        let threads = status
-            .threads
-            .running
-            .saturating_add(status.threads.subagents_running);
-        let admitted = status
-            .admission
-            .as_ref()
-            .map(|a| a.running)
-            .or_else(|| status.work.as_ref().map(|w| w.running))?;
-        Some(threads.max(admitted))
+        machine_busy(&self.host()?, target_id).await
     }
 
     fn now_ms(&self) -> u64 {

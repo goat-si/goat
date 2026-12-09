@@ -60,6 +60,10 @@ pub struct Options {
     /// host writes the file only after the apply answered, so that answer leaves this host before the
     /// restart it reports.
     pub go_file: Option<PathBuf>,
+    /// `--interrupt-running` (with `--restart-unmanaged`): restart the unmanaged server even while
+    /// threads are working on it. Only a person's explicit "Force update now" passes it (#4750);
+    /// without it the restart waits for no working thread.
+    pub interrupt_running: bool,
 }
 
 impl Options {
@@ -97,6 +101,7 @@ impl Options {
             yes: false,
             stage_only: false,
             restart_unmanaged: false,
+            interrupt_running: false,
             not_after_ms: None,
             go_file: None,
         };
@@ -107,6 +112,7 @@ impl Options {
                 "--yes" => o.yes = true,
                 "--stage-only" => o.stage_only = true,
                 "--restart-unmanaged" => o.restart_unmanaged = true,
+                "--interrupt-running" => o.interrupt_running = true,
                 "--not-after-ms" => {
                     let raw = args.next().ok_or("--not-after-ms needs a value")?;
                     o.not_after_ms = Some(
@@ -161,6 +167,9 @@ impl Options {
         }
         if o.restart_unmanaged && !o.yes {
             return Err("--restart-unmanaged needs --yes".into());
+        }
+        if o.interrupt_running && !o.restart_unmanaged {
+            return Err("--interrupt-running needs --restart-unmanaged".into());
         }
         if o.archive.is_some() && explicit_base {
             return Err("choose --archive or --base-url".into());

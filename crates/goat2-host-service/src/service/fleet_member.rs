@@ -82,15 +82,17 @@ pub trait MemberReader: Send + Sync + 'static {
         wait: Duration,
     ) -> MemberReport;
     /// Asks the member's host to apply its rows `server_ids` and `runtime_ids` (keyed `local:...`),
-    /// waiting at most `wait` for its answer.
+    /// waiting at most `wait` for its answer; `force` runs them even while threads work there
+    /// (#4750), else that machine lets them wait for its threads.
     async fn apply(
         &self,
         target: &FleetTarget,
         server_ids: Vec<String>,
         runtime_ids: Vec<String>,
         wait: Duration,
+        force: bool,
     ) -> MemberApply {
-        let _ = (target, server_ids, runtime_ids, wait);
+        let _ = (target, server_ids, runtime_ids, wait, force);
         MemberApply::NotRun("this machine cannot ask other machines to update".to_owned())
     }
 }

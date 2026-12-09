@@ -239,6 +239,8 @@ export type * from "./FleetAlertKind.ts";
 export type * from "./FleetAlertTone.ts";
 export type * from "./FleetApplyItemResult.ts";
 export type * from "./FleetApplyItemStatus.ts";
+export type * from "./FleetApplyWaitReason.ts";
+export type * from "./FleetApplyWaiting.ts";
 export type * from "./FleetAutoUpdateOutcome.ts";
 export type * from "./FleetAutoUpdateState.ts";
 export type * from "./FleetControlPlane.ts";

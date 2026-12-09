@@ -1061,6 +1061,7 @@ fn home_and_children_rows() -> Vec<MockTargetBehavior> {
         available_version: Some("2.100.14".into()),
         selectable: true,
         reason: None,
+        migrate_from: None,
     };
     [
         ("home-box", OpenCodexRole::Home),

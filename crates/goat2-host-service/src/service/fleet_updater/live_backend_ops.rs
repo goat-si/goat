@@ -615,8 +615,8 @@ impl FleetBackend for LiveFleetBackend {
         self.fetch_latest_server_version().await
     }
 
-    async fn start_staged_server_update(&self) -> Result<(), String> {
-        self.start_own_server_update().await
+    async fn start_staged_server_update(&self, interrupt_running: bool) -> Result<(), String> {
+        self.start_own_server_update(interrupt_running).await
     }
 
     async fn home_link_status(&self, home: &FleetTarget) -> Result<String, String> {

@@ -80,6 +80,7 @@ fn item(id: &str, status: FleetApplyItemStatus, error: Option<&str>) -> FleetApp
         to_version: (status == FleetApplyItemStatus::Updated).then(|| "0.2.0".into()),
         open_codex_role: None,
         error: error.map(str::to_owned),
+        waiting: None,
     }
 }
 
@@ -129,6 +130,7 @@ impl MemberReader for PenMember {
         server_ids: Vec<String>,
         runtime_ids: Vec<String>,
         _: Duration,
+        _force: bool,
     ) -> MemberApply {
         assert_eq!(target.id, "dev-box");
         if let Some(trace) = &self.trace {
@@ -189,6 +191,7 @@ fn runtime_row(runtime: &str, role: Option<OpenCodexRole>) -> FleetRuntimeUpdate
         update_available: true,
         selectable: true,
         reason: None,
+        migrate_from: None,
     }
 }
 
@@ -486,6 +489,7 @@ fn ocx_home() -> RuntimeProbeSnapshot {
         available_version: Some("0.2.0".into()),
         selectable: true,
         reason: None,
+        migrate_from: None,
     }
 }
 
@@ -674,6 +678,7 @@ impl MemberReader for MultiPenMembers {
         server_ids: Vec<String>,
         runtime_ids: Vec<String>,
         _: Duration,
+        _force: bool,
     ) -> MemberApply {
         self.asked.lock().unwrap().push((
             target.id.clone(),

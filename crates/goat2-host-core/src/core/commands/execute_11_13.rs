@@ -413,10 +413,13 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
         Command::FleetUpdateApply {
             server_ids,
             runtime_ids,
+            force,
             ..
         } => {
             let updater = host.fleet_updater();
-            let result = updater.apply(server_ids, runtime_ids).await;
+            let result = updater
+                .apply_with(server_ids, runtime_ids, force.unwrap_or(false))
+                .await;
             Ok(CommandValue {
                 fleet_update_apply: Some(Box::new(result)),
                 ..CommandValue::default()

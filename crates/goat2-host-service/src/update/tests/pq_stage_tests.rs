@@ -67,6 +67,7 @@ impl Release {
             yes: false,
             stage_only: true,
             restart_unmanaged: false,
+            interrupt_running: false,
             not_after_ms: None,
             go_file: None,
         }

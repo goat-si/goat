@@ -308,5 +308,6 @@ pub fn mk_cli(runtime: &str, current: &str, available: &str) -> RuntimeProbeSnap
         available_version: Some(available.to_string()),
         selectable: true,
         reason: None,
+        migrate_from: None,
     }
 }

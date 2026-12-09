@@ -746,6 +746,7 @@ pub(crate) async fn fleet_update_apply_rpc(
     server_ids: Vec<String>,
     runtime_ids: Vec<String>,
     wait: Duration,
+    force: bool,
 ) -> goat2_host_service::service::fleet_member::MemberApply {
     use goat2_host_service::service::fleet_member::MemberApply;
     let one_line = goat2_host_service::service::opencodex_child_sync::one_line;
@@ -775,6 +776,7 @@ pub(crate) async fn fleet_update_apply_rpc(
     let body = PeerRpcBody::FleetUpdateApply {
         server_ids,
         runtime_ids,
+        force,
     };
     match send_peer_rpc(client, body).await {
         Ok((response, _, _)) if response.ok => match response

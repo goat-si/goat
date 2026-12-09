@@ -161,6 +161,30 @@ fn a_server_with_working_threads_is_never_stopped() {
         fake.events.borrow().is_empty(),
         "nothing stopped or started"
     );
+    // #4750: a person's "Force update now" (--interrupt-running) restarts it anyway.
+    restart_unmanaged_with(
+        &fake,
+        7,
+        Path::new("/v/0.5.0/goat2-host"),
+        None,
+        "goat2-v0.5.0",
+        WAIT,
+        true,
+    )
+    .unwrap();
+    assert_eq!(fake.running_version().as_deref(), Some("goat2-v0.5.0"));
+}
+
+#[test]
+fn interrupt_running_needs_restart_unmanaged() {
+    let err = Options::parse(vec![
+        "--yes".into(),
+        "--interrupt-running".into(),
+        "--base-url".into(),
+        "https://example.com/releases/".into(),
+    ])
+    .unwrap_err();
+    assert!(err.contains("needs --restart-unmanaged"), "{err}");
 }
 
 #[test]

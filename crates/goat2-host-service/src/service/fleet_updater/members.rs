@@ -37,6 +37,8 @@ pub(super) struct MemberBatch {
     runtimes: Vec<FleetRuntimeUpdateEntry>,
     /// Results already settled here (skipped by the fleet's order).
     settled: BatchResults,
+    /// A person's "Force update now" (#4750): the member runs these rows even while threads work there.
+    force: bool,
 }
 
 /// What a set of member requests settled.
@@ -54,9 +56,10 @@ impl BatchResults {
     }
 }
 
-/// The selected rows of every member that applies its own updates, by target id.
+/// The selected rows of every member that applies its own updates, by target id, and whether the
+/// apply is forced (#4750).
 #[derive(Default)]
-pub(super) struct MemberBatches(BTreeMap<String, MemberBatch>);
+pub(super) struct MemberBatches(BTreeMap<String, MemberBatch>, bool);
 
 /// [MemberBatches] by the phase they go out in.
 #[derive(Default)]
@@ -70,7 +73,12 @@ pub(super) struct Phased {
 }
 
 impl MemberBatches {
+    pub(super) fn forced(force: bool) -> Self {
+        Self(BTreeMap::new(), force)
+    }
+
     fn batch(&mut self, target: &FleetTarget) -> &mut MemberBatch {
+        let force = self.1;
         self.0
             .entry(target.id.clone())
             .or_insert_with(|| MemberBatch {
@@ -78,6 +86,7 @@ impl MemberBatches {
                 servers: Vec::new(),
                 runtimes: Vec::new(),
                 settled: BatchResults::default(),
+                force,
             })
     }
 
@@ -148,6 +157,7 @@ impl MemberBatch {
                     to_version: None,
                     open_codex_role: None,
                     error: Some(format!("skipped child server update: {reason}")),
+                    waiting: None,
                 },
             ));
         }
@@ -176,6 +186,7 @@ impl MemberBatch {
                     error: Some(format!(
                         "skipped OpenCodex Child update because {home_failure}"
                     )),
+                    waiting: None,
                 },
             ));
         }
@@ -252,6 +263,7 @@ async fn run_member_batch(
         servers,
         runtimes,
         settled: mut results,
+        force,
     } = batch;
     let mut send_runtimes = Vec::new();
     for entry in runtimes {
@@ -272,7 +284,11 @@ async fn run_member_batch(
         .map(|entry| format!("local:{}", entry.runtime))
         .collect();
     let answer = match reader {
-        Some(reader) => reader.apply(&target, server_ids, runtime_ids, wait).await,
+        Some(reader) => {
+            reader
+                .apply(&target, server_ids, runtime_ids, wait, force)
+                .await
+        }
         None => MemberApply::NotRun("this machine cannot ask other machines to update".into()),
     };
     let failure = match &answer {
@@ -369,6 +385,7 @@ pub(super) fn refused_apply(
         to_version: None,
         open_codex_role: None,
         error: Some(why.to_owned()),
+        waiting: None,
     };
     let servers: Vec<_> = server_ids.iter().map(failed).collect();
     let runtimes: Vec<_> = runtime_ids.iter().map(failed).collect();
@@ -397,5 +414,141 @@ pub(super) fn empty_snapshot() -> CachedFleetSnapshot {
         server_targets: HashMap::new(),
         runtime_targets: HashMap::new(),
         self_applying: HashSet::new(),
+    }
+}
+
+/// Whether an apply waits for idle machines (#4750).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Gate {
+    /// The Update dialog's apply: rows on a machine where threads work (or that cannot be read) wait.
+    Idle,
+    /// A person's "Force update now": everything runs, and this machine's server restart does not
+    /// wait for working threads either.
+    Forced,
+    /// An automatic round, which holds this machine idle and checks its Children itself.
+    Automatic,
+}
+
+impl Gate {
+    pub(super) fn from_force(force: bool) -> Self {
+        if force { Self::Forced } else { Self::Idle }
+    }
+}
+
+/// Why a machine's rows wait, worded for the person ([FleetApplyWaiting] says it for clients).
+pub(super) fn waiting_message(target: &FleetTarget, wait: &FleetApplyWaiting) -> String {
+    let machine = &target.machine_label;
+    match (&wait.reason, wait.busy_threads) {
+        (FleetApplyWaitReason::Busy, Some(n)) => format!(
+            "{n} thread{} working on {machine}, so this update waits until it is idle; Force update now runs it anyway (those threads may be interrupted)",
+            if n == 1 { " is" } else { "s are" }
+        ),
+        (FleetApplyWaitReason::Busy, None) => format!(
+            "threads are working on {machine}, so this update waits until it is idle; Force update now runs it anyway (those threads may be interrupted)"
+        ),
+        _ => format!(
+            "GOAT could not read whether threads are working on {machine}, so this update waits; Force update now runs it anyway (threads there may be interrupted)"
+        ),
+    }
+}
+
+pub(super) fn waiting_server_result(
+    entry: &FleetServerUpdateEntry,
+    target: &FleetTarget,
+    wait: FleetApplyWaiting,
+) -> FleetApplyItemResult {
+    FleetApplyItemResult {
+        id: entry.id.clone(),
+        host: entry.host.clone(),
+        target: server_kind_target_name(entry.kind).to_string(),
+        status: FleetApplyItemStatus::Skipped,
+        from_version: entry.current_version.clone(),
+        to_version: None,
+        open_codex_role: None,
+        error: Some(waiting_message(target, &wait)),
+        waiting: Some(wait),
+    }
+}
+
+pub(super) fn waiting_runtime_result(
+    entry: &FleetRuntimeUpdateEntry,
+    target: &FleetTarget,
+    wait: FleetApplyWaiting,
+) -> FleetApplyItemResult {
+    FleetApplyItemResult {
+        id: entry.id.clone(),
+        host: entry.host.clone(),
+        target: entry.runtime.clone(),
+        status: FleetApplyItemStatus::Skipped,
+        from_version: entry.current_version.clone(),
+        to_version: None,
+        open_codex_role: entry.open_codex_role,
+        error: Some(waiting_message(target, &wait)),
+        waiting: Some(wait),
+    }
+}
+
+impl FleetUpdater {
+    /// The machines whose selected rows wait (#4750), by target id, and the admission hold on this
+    /// machine while its own rows run. Nothing waits for a forced or automatic apply, or without an
+    /// [ActivityReader] (tests).
+    pub(super) async fn activity_gate(
+        &self,
+        snapshot: &CachedFleetSnapshot,
+        server_ids: &[String],
+        runtime_ids: &[String],
+        mode: ApplyMode,
+        gate: Gate,
+    ) -> (
+        HashMap<String, FleetApplyWaiting>,
+        Vec<Box<dyn Send + Sync>>,
+    ) {
+        let mut waiting = HashMap::new();
+        let mut holds: Vec<Box<dyn Send + Sync>> = Vec::new();
+        let Some(activity) = self.activity.get().cloned().filter(|_| gate == Gate::Idle) else {
+            return (waiting, holds);
+        };
+        let mut targets: Vec<FleetTarget> = Vec::new();
+        let servers = server_ids
+            .iter()
+            .filter_map(|id| resolve_server_entry(snapshot, id).map(|(_, t)| t));
+        let runtimes = runtime_ids
+            .iter()
+            .filter_map(|id| resolve_runtime_entry(snapshot, id).map(|(_, t)| t));
+        for target in servers.chain(runtimes) {
+            if mode.reaches(target) && !targets.iter().any(|t| t.id == target.id) {
+                targets.push(target.clone());
+            }
+        }
+        for target in targets {
+            let wait = if target.is_local {
+                match activity.hold_local() {
+                    Some(hold) => {
+                        holds.push(hold);
+                        None
+                    }
+                    None => Some(FleetApplyWaiting {
+                        reason: FleetApplyWaitReasonKnown::Busy.into(),
+                        busy_threads: activity.local_busy().filter(|n| *n > 0),
+                    }),
+                }
+            } else {
+                match activity.machine_busy(&target.id).await {
+                    Some(0) => None,
+                    Some(n) => Some(FleetApplyWaiting {
+                        reason: FleetApplyWaitReasonKnown::Busy.into(),
+                        busy_threads: Some(n),
+                    }),
+                    None => Some(FleetApplyWaiting {
+                        reason: FleetApplyWaitReasonKnown::ActivityUnknown.into(),
+                        busy_threads: None,
+                    }),
+                }
+            };
+            if let Some(wait) = wait {
+                waiting.insert(target.id.clone(), wait);
+            }
+        }
+        (waiting, holds)
     }
 }

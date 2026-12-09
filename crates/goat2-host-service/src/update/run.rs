@@ -53,13 +53,14 @@ pub fn run(options: &Options) -> Result<String, String> {
                     .map(|record| record.port),
             };
             let previous = std::env::current_exe().ok();
-            restart_unmanaged(
+            restart_unmanaged_with(
                 &live,
                 pid,
                 &exe,
                 previous.as_deref(),
                 &version,
                 UNMANAGED_COME_BACK,
+                options.interrupt_running,
             )
             .map_err(|e| {
                 format!(
@@ -283,6 +284,20 @@ pub fn restart_unmanaged(
     version: &str,
     wait: std::time::Duration,
 ) -> Result<(), String> {
+    restart_unmanaged_with(host, pid, exe, previous, version, wait, false)
+}
+
+/// [restart_unmanaged]; with `interrupt_running` (a person's "Force update now", #4750) the server
+/// is stopped even while threads are working on it.
+pub fn restart_unmanaged_with(
+    host: &dyn UnmanagedHost,
+    pid: u32,
+    exe: &Path,
+    previous: Option<&Path>,
+    version: &str,
+    wait: std::time::Duration,
+    interrupt_running: bool,
+) -> Result<(), String> {
     let on = |host: &dyn UnmanagedHost, version: &str| {
         host.running_version().as_deref().map(str::trim) == Some(version.trim())
     };
@@ -301,6 +316,7 @@ pub fn restart_unmanaged(
         }
     };
     match host.busy_threads() {
+        _ if interrupt_running => {}
         Ok(0) => {}
         Ok(n) => {
             return Err(format!(

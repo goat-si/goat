@@ -441,14 +441,15 @@ closed_frame!(
 );
 closed_frame!(
     closed_fleet_update_apply,
-    (String, String, Vec<String>, Vec<String>),
+    (String, String, Vec<String>, Vec<String>, Option<bool>),
     {
         #[serde(deserialize_with = "client_frame_id")] req_id: String,
         #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
         #[serde(default)] server_ids: Vec<String>,
         #[serde(default)] runtime_ids: Vec<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] force: Option<bool>,
     },
-    |r: Raw| (r.req_id, r.client_request_id, r.server_ids, r.runtime_ids)
+    |r: Raw| (r.req_id, r.client_request_id, r.server_ids, r.runtime_ids, r.force)
 );
 closed_frame!(
     closed_opencodex_sync,

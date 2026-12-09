@@ -339,7 +339,10 @@ impl LiveFleetBackend {
     /// updater and no other update (the claim automatic updates share,
     /// [crate::service::auto_update::server_updater_running]); an end that cannot be confirmed keeps
     /// it so until this host restarts. Its output goes to `<data dir>/server-update.log`.
-    pub(super) async fn start_own_server_update(&self) -> Result<(), String> {
+    pub(super) async fn start_own_server_update(
+        &self,
+        interrupt_running: bool,
+    ) -> Result<(), String> {
         let Some(version) = self
             .staged_server
             .lock()
@@ -378,6 +381,7 @@ impl LiveFleetBackend {
                 &data_dir.join("server-update.log"),
                 not_after_ms,
                 Some(&go_arg),
+                interrupt_running,
             )
         })
         .await
@@ -976,6 +980,10 @@ pub(super) fn install_snapshot(
         available_version: available,
         selectable,
         reason,
+        migrate_from: match &install.kind {
+            runtime_install::InstallKind::NpmMigrate { from, .. } => Some((*from).to_owned()),
+            _ => None,
+        },
     }
 }
 
@@ -1063,24 +1071,31 @@ impl LiveFleetBackend {
                     .await,
             );
         }
-        let config = match tempfile::Builder::new()
-            .prefix("goat-claude-update.")
-            .tempdir()
+        if install.runtime != "claude"
+            || !matches!(
+                install.kind,
+                runtime_install::InstallKind::SelfUpdating { .. }
+            )
         {
-            Ok(dir) => dir,
-            Err(e) => return Some(Err(format!("could not make a temporary folder: {e}"))),
-        };
+            return None;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let config =
+            std::env::temp_dir().join(format!("goat-claude-update.{}.{nanos}", std::process::id()));
+        if let Err(e) = std::fs::create_dir(&config) {
+            return Some(Err(format!("could not make a temporary folder: {e}")));
+        }
         let native = crate::service::runtime_install_windows::claude_direct_retry(
-            install,
-            login_path,
-            config.path(),
+            install, login_path, &config,
         )?;
         let result = self
             .run_update_child(target, &install.row, Ok(native.command()), self.update_wait)
             .await;
-        if result.is_err() {
-            // The update may still run in it; the folder stays until the system cleans its temp.
-            let _ = config.keep();
+        // Still running after the wait: the folder stays (in the system temp) for the update using it.
+        if result.is_ok() {
+            let _ = std::fs::remove_dir_all(&config);
         }
         Some(result)
     }

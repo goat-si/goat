@@ -137,6 +137,7 @@ impl FleetBackend for MockFleetBackend {
                 available_version: Some("0.167.2".into()),
                 selectable: true,
                 reason: None,
+                migrate_from: None,
             },
             RuntimeProbeSnapshot {
                 runtime: "opencodex".into(),
@@ -146,6 +147,7 @@ impl FleetBackend for MockFleetBackend {
                 available_version: Some("2.98.0".into()),
                 selectable: true,
                 reason: None,
+                migrate_from: None,
             },
         ])
     }
@@ -298,6 +300,7 @@ async fn host_commands_execute_ssh_prepare_and_fleet_updater_end_to_end() {
             client_request_id: "c3".into(),
             server_ids: vec!["peer-1:server".into(), "local:server".into()],
             runtime_ids: vec!["peer-1:opencodex".into(), "local:opencodex".into()],
+            force: None,
         })
         .await
         .expect("fleet_update_apply ok");
@@ -406,6 +409,7 @@ fn phone_connections_deny_all_fleet_updater_and_ssh_prepare_frames() {
             client_request_id: "c3".into(),
             server_ids: vec![],
             runtime_ids: vec![],
+            force: None,
         },
         ClientFrame::OpencodexSync {
             req_id: "r4".into(),

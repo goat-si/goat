@@ -15897,6 +15897,13 @@
           "minLength": 1,
           "type": "string"
         },
+        "force": {
+          "description": "A person's \"Force update now\" (#4750): run even while threads are working on the\ntarget machines (they may be interrupted). Absent or false: those items wait.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,

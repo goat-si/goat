@@ -400,6 +400,11 @@ macro_rules! client_frame_remote_access {
                 server_ids: Vec<String>,
                 #[serde(default)]
                 runtime_ids: Vec<String>,
+                /// A person's "Force update now" (#4750): run even while threads are working on the
+                /// target machines (they may be interrupted). Absent or false: those items wait.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                force: Option<bool>,
             },
             /// Sync OpenCodex's current models into Codex config on the Home machine and each Child.
             #[serde(deserialize_with = "closed_opencodex_sync")]
