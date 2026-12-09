@@ -581,6 +581,16 @@ fn a_feed_not_listed_in_the_signed_sums_is_refused() {
 }
 
 /// Issue #4762: a release build verifies with its built-in Ed25519 ring only. A key named by hand is
+/// Issue #4762: on Windows, where there is no 0700 mode, an update's download folder is owner-only.
+#[cfg(windows)]
+#[test]
+fn a_windows_download_folder_is_owner_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = download_stage(&dir.path().join("versions")).unwrap();
+    assert!(goat2_host_kit::owner_acl::is_owner_only(&stage.root).unwrap());
+}
+
+/// Issue #4762: a release build verifies with its built-in Ed25519 ring only. A key named by hand is
 /// refused unless it is in the ring, and a ring of two keys (rotation) accepts either.
 #[test]
 fn a_release_build_trusts_its_built_in_ring_only() {

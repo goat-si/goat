@@ -687,3 +687,61 @@ describe("Desktop updater P1-1 & P2-2 security hardening", () => {
     await assert.rejects(() => weakAlgAdapter.checkForUpdates(), /signature verification failed/i);
   });
 });
+
+describe("signed feed requirements of packaged builds (issue #4762)", () => {
+  it("refuses a signed feed without expiresAt or channel, and one that claims to stay valid too long", async () => {
+    const dir = await makeTempDir();
+    const payload = Buffer.from("signed-envelope-artifact");
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const now = Date.parse("2026-12-06T00:00:00Z");
+    const signed = (fields: Record<string, unknown>): Record<string, unknown> => ({
+      ...fields,
+      manifestSignature: sign(null, createCanonicalManifestPayload(fields), privateKey).toString("base64"),
+      manifestSignatureAlgorithm: "ed25519",
+    });
+    const base: Record<string, unknown> = {
+      version: "1.2.0",
+      channel: "latest",
+      expiresAt: "2027-01-06T00:00:00Z",
+      url: "https://updates.example.com/files/goat2-1.2.0.dmg",
+      sha256: sha256Hex(payload),
+      signature: sign(null, payload, privateKey).toString("base64"),
+      size: payload.byteLength,
+    };
+    const check = (manifest: Record<string, unknown>, requireSignedManifest: boolean, label: string) =>
+      createElectronUpdaterAdapter({
+        currentVersion: "1.0.0",
+        cacheDir: join(dir, label),
+        feedBaseUrl: "https://updates.example.com/desktop",
+        trustedPublicKeysPem: [pubPem],
+        requireSignature: true,
+        requireSignedManifest,
+        now: () => now,
+        fetch: async () => new Response(JSON.stringify(manifest), { status: 200 }),
+      }).checkForUpdates();
+
+    await check(signed(base), true, "ok");
+    const { expiresAt: _expires, ...noExpiry } = base;
+    await assert.rejects(() => check(signed(noExpiry), true, "no-expiry"), /signature verification failed/i);
+    const { channel: _channel, ...noChannel } = base;
+    await assert.rejects(() => check(signed(noChannel), true, "no-channel"), /channel/i);
+    await assert.rejects(
+      () => check(signed({ ...base, channel: "nightly" }), true, "other-channel"),
+      /channel/i,
+    );
+    await assert.rejects(
+      () => check(signed({ ...base, expiresAt: "2028-12-06T00:00:00Z" }), true, "too-long"),
+      /signature verification failed/i,
+    );
+    await assert.rejects(
+      () => check(signed({ ...base, expiresAt: "2026-12-05T00:00:00Z" }), true, "expired"),
+      /signature verification failed/i,
+    );
+    // An unsigned feed is refused; stripping the signature does not downgrade the check.
+    const { manifestSignature: _sig, ...stripped } = signed(base);
+    await assert.rejects(() => check(stripped, true, "stripped"), /missing a required cryptographic signature/i);
+    // Unpackaged (dev) runs keep accepting a plain feed.
+    await check(noExpiry, false, "dev");
+  });
+});

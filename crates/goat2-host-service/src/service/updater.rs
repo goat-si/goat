@@ -944,11 +944,40 @@ fn open_regular_readonly_nofollow(path: &Path) -> Result<File, UpdaterError> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(libc::O_NOFOLLOW);
     }
-    opts.open(path).map_err(|source| UpdaterError::Io {
+    // Windows: open the link itself (FILE_FLAG_OPEN_REPARSE_POINT), never what a symlink or junction
+    // points at, and refuse it below (issue #4762), as O_NOFOLLOW does on Unix.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = opts.open(path).map_err(|source| UpdaterError::Io {
         action: "open regular file",
         source,
-    })
+    })?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let meta = file.metadata().map_err(|source| UpdaterError::Io {
+            action: "stat opened file",
+            source,
+        })?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_file() {
+            return Err(UpdaterError::UnsafePath {
+                path: path.to_path_buf(),
+                reason: "a reparse point (symlink or junction) or non-file was rejected",
+            });
+        }
+    }
+    Ok(file)
 }
+
+/// FILE_FLAG_OPEN_REPARSE_POINT (winbase.h).
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// FILE_ATTRIBUTE_REPARSE_POINT (winnt.h).
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 fn create_private_new_file(path: &Path) -> Result<File, UpdaterError> {
     let mut opts = OpenOptions::new();
@@ -1683,6 +1712,38 @@ pub fn load_keyring_from_file(path: &Path) -> Result<TrustedKeyring, UpdaterErro
         });
     }
     let file = open_regular_readonly_nofollow(path)?;
+    // Windows: the keyring decides which keys an update trusts, so nobody but this user, SYSTEM and
+    // Administrators may be able to change it (issue #4762), the rule the Unix branch below applies with
+    // the owner and mode bits. The check reads the descriptor on a pinned handle of the same file.
+    #[cfg(windows)]
+    {
+        use goat2_host_kit::owner_acl::{Kind, Pinned};
+        let pinned =
+            Pinned::open_readonly(path, Kind::File).map_err(|source| UpdaterError::Io {
+                action: "pin signing keyring",
+                source,
+            })?;
+        let same = pinned.same_file(&file).map_err(|source| UpdaterError::Io {
+            action: "compare signing keyring handles",
+            source,
+        })?;
+        if !same {
+            return Err(UpdaterError::UnsafePath {
+                path: path.to_path_buf(),
+                reason: "keyring file changed while it was opened",
+            });
+        }
+        let writer = pinned.foreign_writer().map_err(|source| UpdaterError::Io {
+            action: "read signing keyring ACL",
+            source,
+        })?;
+        if writer.is_some() {
+            return Err(UpdaterError::UnsafePath {
+                path: path.to_path_buf(),
+                reason: "trusted keyring file must not be writable by other accounts",
+            });
+        }
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -2010,6 +2071,11 @@ fn sync_parent_dir(path: &Path) {
     #[cfg(not(unix))]
     let _ = path;
 }
+
+#[cfg(test)]
+#[cfg(all(test, windows))]
+#[path = "updater_windows_tests.rs"]
+mod windows_tests;
 
 #[cfg(test)]
 mod tests {

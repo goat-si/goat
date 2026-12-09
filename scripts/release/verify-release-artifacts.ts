@@ -788,7 +788,21 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
       size: digest.size, fileName: entry.fileName, ...(signature !== undefined ? { signature, signatureAlgorithm: "ed25519" as const } : {}),
     };
   }
-  const feed: UpdateFeedManifest = { version, releaseDate: builtAt, releaseName, releaseNotes: `${releaseName} (${options.tag})`, platforms };
+  const unsignedFeed: UpdateFeedManifest = {
+    version, releaseDate: builtAt, releaseName, releaseNotes: `${releaseName} (${options.tag})`, platforms,
+    channel: rt.feedChannelForReleaseChannel(options.channel), expiresAt: rt.desktopFeedExpiresAt(builtAt),
+  };
+  // Packaged Desktop builds take only a signed feed (issue #4762): sign every field, expiry and channel included.
+  let feed: UpdateFeedManifest = unsignedFeed;
+  if (hasPrivateKey && derivedPubPem !== undefined) {
+    const canonical = rt.canonicalDesktopFeedPayload(unsignedFeed as unknown as Record<string, unknown>);
+    const manifestSignature = rt.signEd25519Base64(canonical, rawPrivateKey);
+    if (!rt.verifyEd25519Base64(canonical, manifestSignature, derivedPubPem)) throw new Error("Ed25519 self-verification failed for the desktop feed.");
+    if (bundledPubPem !== undefined && !rt.verifyEd25519Base64(canonical, manifestSignature, bundledPubPem)) {
+      throw new Error("Ed25519 verification of the desktop feed against the bundled public key failed.");
+    }
+    feed = { ...unsignedFeed, manifestSignature, manifestSignatureAlgorithm: "ed25519" };
+  }
   const feedPath = join(dir, rt.feedFileName(options.channel));
   await writeFile(feedPath, `${JSON.stringify(feed, null, 2)}\n`, "utf8");
 
