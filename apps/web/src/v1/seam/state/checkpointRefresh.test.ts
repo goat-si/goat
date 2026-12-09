@@ -139,3 +139,53 @@ describe("useThreadCheckpoints answers", () => {
     }
   });
 });
+
+function RunningLoader(props: { client: HostClient; running: boolean }) {
+  useThreadCheckpoints({ client: props.client, threadId: "thr-1", cwd: "/repo", enabled: true, completedRunCount: 3, rollbackEpoch: 0, running: props.running });
+  return null;
+}
+
+describe("useThreadCheckpoints seal polling", () => {
+  it("keeps polling after a failed read while the seal runs", async () => {
+    vi.useFakeTimers();
+    try {
+      const sealed = answeredList("ready", { turns: [...(diffList(false).turns ?? []), { turn: 3, runId: "run-3", status: "ready", capturedAt: "2026-12-05T00:02:00Z" }] });
+      const vcsDiff = vi.fn()
+        .mockResolvedValueOnce(answeredList("waiting_for_checkpoint", { runId: "run-3" }))
+        .mockRejectedValueOnce(new Error("timed out"))
+        .mockResolvedValue(sealed);
+      const client = { subscribe: () => () => {}, getSnapshot: () => ({ connection: "open" }), vcsDiff } as unknown as HostClient;
+      const root = createRoot(document.createElement("div"));
+      await act(async () => { root.render(createElement(RunningLoader, { client, running: false })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(vcsDiff).toHaveBeenCalledTimes(2);
+      expect(shown()?.error).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(vcsDiff).toHaveBeenCalledTimes(3);
+      expect(shown()?.turns.map((t) => t.runId)).toEqual(["run-1", "run-2", "run-3"]);
+      await act(async () => { root.unmount(); });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not poll while a turn runs and reads again when it goes idle", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, vcsDiff } = fakeClient([answeredList("waiting_for_checkpoint", { runId: "run-3" }), diffList(false)]);
+      const root = createRoot(document.createElement("div"));
+      await act(async () => { root.render(createElement(RunningLoader, { client, running: true })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+      expect(vcsDiff).toHaveBeenCalledTimes(1);
+      await act(async () => { root.render(createElement(RunningLoader, { client, running: false })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(vcsDiff).toHaveBeenCalledTimes(2);
+      await act(async () => { root.render(createElement(RunningLoader, { client, running: true })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(vcsDiff).toHaveBeenCalledTimes(2);
+      await act(async () => { root.unmount(); });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

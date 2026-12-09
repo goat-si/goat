@@ -1,6 +1,6 @@
 // GOAT 2 seam: Checkpoint rollback state, diff-panel revision epoch, thread turn-checkpoint
 // discovery, durable Undo hydration, fresh restoreSafety checks, and revert_checkpoint / undo RPC orchestration.
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import type { HostClient } from "../../../host/client.ts";
 import { findThreadCard } from "../../../host/threadIdentity.ts";
@@ -627,7 +627,8 @@ export async function refreshThreadCheckpoints(input: {
     ignoreWhitespace: true,
   });
   if (input.isCurrent && !input.isCurrent()) throw new Error(webT("toast.checkpointCancelled"));
-  if (list.state === "unavailable" || list.state === "not_repository" || !readDiffListRestoreSafety(list)) {
+  // An answered list whose latest turn has no checkpoint still restores its earlier turns.
+  if ((list.state === "unavailable" && !diffListAnswered(list)) || list.state === "not_repository" || !readDiffListRestoreSafety(list)) {
     throw new Error(webT("toast.checkpointSafetyUnavailable"));
   }
   return applyDiffListCheckpoints(client, threadId, list, completedRunCount);
@@ -724,7 +725,8 @@ export function useThreadCheckpoints(input: {
   readonly restoreSafety: CheckpointRestoreSafety | null;
 } {
   const { client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint } = input;
-  const runIsLive = useEffectEvent(() => input.running === true);
+  const running = input.running === true;
+  const lastRunning = useRef(running);
   const cached = useCheckpointRollbackStore((state) => state.checkpointsByThread[threadId]);
   // Read again on reconnect and when the window comes back, without showing the list as loading then.
   const connectionOpen = useSyncExternalStore(client?.subscribe ?? noConnection, () => client?.getSnapshot().connection === "open");
@@ -747,6 +749,10 @@ export function useThreadCheckpoints(input: {
     const key = [threadId, cwd, completedRunCount, rollbackEpoch].join("\0");
     const freshLoad = loadKey.current !== key;
     loadKey.current = key;
+    const wasRunning = lastRunning.current;
+    lastRunning.current = running;
+    // A turn that only started reads nothing; its end (a new run count, or idle again) reads the list.
+    if (!freshLoad && running && !wasRunning) return;
     if (freshLoad && useCheckpointRollbackStore.getState().checkpointsByThread[threadId]) {
       useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
         turns: EMPTY_TURNS,
@@ -758,6 +764,7 @@ export function useThreadCheckpoints(input: {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let refresh = !freshLoad;
+    let waiting = false;
     const controller = new AbortController();
     const read = () => {
       timer = undefined;
@@ -771,11 +778,14 @@ export function useThreadCheckpoints(input: {
           if (cancelled) return;
           applyDiffListCheckpoints(client, threadId, list, completedRunCount);
           refresh = true;
+          waiting = list.state === "waiting_for_checkpoint";
           // The ended turn's checkpoint is still being sealed: read again until it lands (turnDiffFromHost.ts).
-          if (list.state === "waiting_for_checkpoint" && !runIsLive()) timer = setTimeout(read, 2000);
+          if (waiting && !running) timer = setTimeout(read, 2000);
         },
         (err: unknown) => {
           if (cancelled) return;
+          // A busy or timed-out read while the seal runs keeps polling; the list shown stays.
+          if (waiting && !running) { timer = setTimeout(read, 2000); return; }
           // A refresh (reconnect, window back) that fails keeps the list already shown.
           const shown = useCheckpointRollbackStore.getState().checkpointsByThread[threadId];
           if (refresh && shown?.loaded === true && !shown.error) return;
@@ -798,7 +808,7 @@ export function useThreadCheckpoints(input: {
       if (timer !== undefined) clearTimeout(timer);
       controller.abort();
     };
-  }, [client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint, connectionOpen, windowReturn]);
+  }, [client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint, connectionOpen, windowReturn, running]);
 
   if (isGitRepoHint === false) {
     return {
