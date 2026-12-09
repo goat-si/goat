@@ -82,6 +82,7 @@ export { cardSnoozed, type SnoozeFields } from "./cardSnooze.ts";
 export { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
 export * from "./hostClientCore.ts";
 export * from "./hostClient/index.ts";
+export * from "./hubPolicy.ts";
 export {
   DEFAULT_FAKE_COMPOSER_SKILLS,
   DEFAULT_FAKE_COMPUTER_USE_TARGETS,

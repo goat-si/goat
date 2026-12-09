@@ -3469,3 +3469,121 @@ async fn fleet_snapshot_carries_the_control_record_while_it_runs() {
     let after = fleet(&host);
     assert_eq!((after.control_plane, after.home), (None, None));
 }
+
+/// Lane O4: `POST /api/fleet/home` and `POST /api/fleet/home/step-down` enforce auth before body,
+/// `deny_unknown_fields`, payload limits, honest `control_plane_disabled` refusal, live `SetHome`
+/// with immediate `watch_host_status` wake, and solo step-down refusal.
+#[tokio::test]
+async fn fleet_home_http_routes_enforce_gate_and_wake_fleet_watch() {
+    use crate::control::fleet_http::fleet_control_router;
+    use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};
+    use crate::http_guard::HttpGuard;
+
+    let (host, _, _dir) = make_host(sample_probe(None, vec![])).await;
+    let token = "test-ui-token-hub-o4";
+    let router = fleet_control_router(host.clone(), token.to_owned(), HttpGuard::for_server(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Unauthenticated request is rejected BEFORE JSON parsing (401, not 400).
+    let unauth = client
+        .post(format!("{base}/api/fleet/home"))
+        .body("not-json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // 2. Unknown fields are rejected with 400 (`deny_unknown_fields`).
+    let bad_field = client
+        .post(format!("{base}/api/fleet/home"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "nodeId": "local-dev", "unexpected": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_field.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 3. Oversized body is rejected with 413.
+    let huge = client
+        .post(format!("{base}/api/fleet/home"))
+        .bearer_auth(token)
+        .body("x".repeat(70 * 1024))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(huge.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 4. With control plane disabled, POST /api/fleet/home returns 409 control_plane_disabled.
+    let disabled_resp = client
+        .post(format!("{base}/api/fleet/home"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "nodeId": "local-dev" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disabled_resp.status(), reqwest::StatusCode::CONFLICT);
+    let disabled_body: serde_json::Value = disabled_resp.json().await.unwrap();
+    assert_eq!(disabled_body["error"]["reason"], "control_plane_disabled");
+
+    // 5. Start standalone control plane for this host's local machine id.
+    let local_id = WsHost::fleet(&host).unwrap().unwrap().machines[0]
+        .status
+        .machine
+        .node_id
+        .clone();
+    let cp_dir = tempfile::tempdir().unwrap();
+    let cp = ControlPlaneHandle::start(ControlPlaneConfig::standalone(
+        cp_dir.path().to_path_buf(),
+        local_id.clone(),
+    ))
+    .await
+    .unwrap();
+    assert!(host.inner.mesh.control_plane().set(cp.clone()).is_ok());
+    cp.wait_for_leader(Duration::from_secs(10)).await.unwrap();
+
+    // Watch host_status to prove POST /api/fleet/home wakes fleet subscribers immediately.
+    let mut watch = WsHost::watch_host_status(&host).expect("host status watch");
+    let before_seq = *watch.borrow_and_update();
+
+    let ok_resp = client
+        .post(format!("{base}/api/fleet/home"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "nodeId": local_id }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+    let ok_body: serde_json::Value = ok_resp.json().await.unwrap();
+    assert_eq!(ok_body["status"], "ok");
+    assert_eq!(ok_body["value"]["homeNodeId"], local_id);
+    assert_eq!(ok_body["value"]["leaderTransferRequested"], false);
+    assert_eq!(ok_body["value"]["handoverPending"], false);
+
+    tokio::time::timeout(Duration::from_secs(2), watch.changed())
+        .await
+        .expect("fleet watch should wake immediately after SetHome")
+        .unwrap();
+    assert!(*watch.borrow_and_update() > before_seq);
+
+    // 6. Step-down refuses on a 1-voter fleet with 409 cannot_step_down_solo.
+    let step_resp = client
+        .post(format!("{base}/api/fleet/home/step-down"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(step_resp.status(), reqwest::StatusCode::CONFLICT);
+    let step_body: serde_json::Value = step_resp.json().await.unwrap();
+    assert_eq!(step_body["error"]["reason"], "cannot_step_down_solo");
+
+    cp.shutdown().await;
+    server.abort();
+}

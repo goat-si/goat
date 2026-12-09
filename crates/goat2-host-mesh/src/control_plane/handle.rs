@@ -487,7 +487,7 @@ pub struct ControlPlaneHandle {
     observed_voter_paths: RwLock<BTreeMap<NodeId, VoterPath>>,
     raft_service_health: RwLock<Option<RaftServiceHealth>>,
     /// The Home the fleet snapshot last read, kept for when the state machine is busy applying.
-    fleet_home: Mutex<Option<goat2_control::MachineId>>,
+    pub(super) fleet_home: Mutex<Option<goat2_control::MachineId>>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -1105,7 +1105,7 @@ impl ControlPlaneHandle {
         self.peers.clear_snapshot_members();
     }
 
-    fn active_node(&self) -> Result<Arc<ControlNode>, ControlPlaneError> {
+    pub(super) fn active_node(&self) -> Result<Arc<ControlNode>, ControlPlaneError> {
         let rt = self.runtime.read().unwrap_or_else(|p| p.into_inner());
         match rt.state {
             ControlPlaneState::Active => rt

@@ -6,6 +6,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
+import * as Dialog from "../../components/ui/Dialog";
+import { isSleepProneMachine } from "@goat2/client";
 import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import {
@@ -22,6 +24,7 @@ export interface FleetSwitcherSheetProps {
   readonly open: boolean;
   readonly machines: ReadonlyArray<FleetMachineSummary>;
   readonly selectedEnvironmentId: EnvironmentId | null;
+  readonly hubEnvironmentId?: EnvironmentId | null;
   readonly pinnedIds: ReadonlyArray<EnvironmentId>;
   readonly recentIds: ReadonlyArray<EnvironmentId>;
   readonly allowAllOption?: boolean;
@@ -29,6 +32,7 @@ export interface FleetSwitcherSheetProps {
   readonly preserveOrder?: boolean;
   readonly onClose: () => void;
   readonly onSelectMachine: (environmentId: EnvironmentId | null) => void;
+  readonly onSetHub?: (environmentId: EnvironmentId) => void;
   readonly onTogglePin?: (environmentId: EnvironmentId) => void;
   readonly onPairMachine: () => void;
 }
@@ -182,6 +186,10 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
 
     const { machine } = item;
     const selected = props.selectedEnvironmentId === machine.environmentId;
+    const isHub =
+      props.machines.length >= 2 &&
+      props.hubEnvironmentId != null &&
+      props.hubEnvironmentId === machine.environmentId;
     const dotClass = statusDotClassName(machine);
     const metaLabel =
       machine.waitingCount > 0
@@ -208,9 +216,21 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
         >
           <View className={cn("size-2.5 rounded-full", dotClass)} />
           <View className="min-w-0 flex-1">
-            <Text numberOfLines={1} className="font-goat-medium text-[15px] text-foreground">
-              {machine.label}
-            </Text>
+            <View className="flex-row items-center gap-1.5">
+              <Text numberOfLines={1} className="min-w-0 flex-shrink font-goat-medium text-[15px] text-foreground">
+                {machine.label}
+              </Text>
+              {isHub ? (
+                <View
+                  testID={`fleet-hub-badge-${String(machine.environmentId)}`}
+                  className="rounded-full bg-foreground px-1.5 py-0.5"
+                >
+                  <Text className="font-goat-semibold text-[10px] leading-tight text-screen">
+                    {gt("Hub")}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
             <Text
               tabular
               numberOfLines={1}
@@ -261,6 +281,37 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
     );
   };
 
+  const currentHubMachine =
+    props.hubEnvironmentId != null
+      ? props.machines.find((m) => m.environmentId === props.hubEnvironmentId) ?? null
+      : null;
+  const hubOfflineStandby =
+    currentHubMachine !== null &&
+    currentHubMachine.status !== "online" &&
+    props.onSetHub !== undefined
+      ? [...props.machines]
+          .filter((m) => m.environmentId !== currentHubMachine.environmentId && m.status === "online")
+          .sort((a, b) => Number(isSleepProneMachine(a.label)) - Number(isSleepProneMachine(b.label)))[0] ?? null
+      : null;
+
+  const confirmPromoteStandby = () => {
+    if (!hubOfflineStandby || !currentHubMachine || !props.onSetHub) return;
+    const sleepNote = isSleepProneMachine(hubOfflineStandby.label)
+      ? `\n\n${gt("Laptops sleep when closed — Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")}`
+      : "";
+    Dialog.alert(
+      gt("Set {name} as Hub?", { name: hubOfflineStandby.label }),
+      `${gt("Make {target} your primary Hub? {current} stays saved on this phone and will reconnect automatically when it returns.", { target: hubOfflineStandby.label, current: currentHubMachine.label })}${sleepNote}`,
+      [
+        { text: gt("Cancel"), style: "cancel" },
+        {
+          text: gt("Set as Hub"),
+          onPress: () => props.onSetHub?.(hubOfflineStandby.environmentId),
+        },
+      ],
+    );
+  };
+
   const sheetContent = (
     <View
       testID="fleet-switcher-sheet"
@@ -301,6 +352,35 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
               />
             </Pressable>
           </View>
+
+          {hubOfflineStandby && currentHubMachine ? (
+            <View
+              testID="fleet-switcher-offline-hub-banner"
+              className="mx-4 mt-3 gap-2 rounded-2xl border border-border bg-grouped-card p-3"
+            >
+              <Text className="font-goat-semibold text-xs text-foreground">
+                {gt("Hub ({offline}) is offline", { offline: currentHubMachine.label })}
+              </Text>
+              <Text className="text-xs text-foreground-muted">
+                {gt("Switch to {standby} now or promote it as your primary Hub.", {
+                  standby: hubOfflineStandby.label,
+                })}
+              </Text>
+              <View className="flex-row items-center gap-2">
+                <Pressable
+                  testID="fleet-switcher-promote-hub"
+                  accessibilityRole="button"
+                  accessibilityLabel={gt("Set {name} as Hub", { name: hubOfflineStandby.label })}
+                  onPress={confirmPromoteStandby}
+                  className="min-h-11 items-center justify-center rounded-full bg-foreground px-4 active:opacity-70"
+                >
+                  <Text className="font-goat-semibold text-xs text-screen">
+                    {gt("Set {name} as Hub", { name: hubOfflineStandby.label })}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
 
           {/* Search bar */}
           <View className="px-4 pt-3 pb-2">

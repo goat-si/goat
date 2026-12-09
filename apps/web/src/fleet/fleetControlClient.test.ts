@@ -10,8 +10,10 @@ import {
   fetchFleetDrainStates,
   mergeSnapshotDrainStates,
   mutateFleetDrainState,
+  mutateFleetHome,
   mutateFleetVisibility,
   resolveHostHttpConfig,
+  stepDownFleetHome,
   useFleetControlSync,
   type FleetControlSyncResult,
 } from "./fleetControlClient.ts";
@@ -444,6 +446,82 @@ describe("fleetControlClient", () => {
       await flushHostIo();
     });
     expect(drainStateFetches()).toBe(before);
+  });
+});
+
+describe("mutateFleetHome & stepDownFleetHome", () => {
+  it("posts bearer-authenticated Hub changes with confirmations and surfaces host refusals", async () => {
+    const rejected = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      jsonResponse(
+        {
+          status: "error",
+          error: { code: "failed_precondition", reason: "confirm_switch_required", message: "Confirm switching Hub" },
+        },
+        409,
+      ),
+    );
+    await expect(
+      mutateFleetHome({ baseUrl: "http://127.0.0.1:8787", token: "tok" }, "dev-2", {}, rejected),
+    ).rejects.toThrow("Confirm switching Hub");
+
+    const okHomeFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      jsonResponse({
+        status: "ok",
+        value: {
+          homeNodeId: "dev-2",
+          previousHomeNodeId: "dev-1",
+          alreadyHome: false,
+          leaderTransferRequested: true,
+          handoverPending: false,
+        },
+      }),
+    );
+    const homeRes = await mutateFleetHome(
+      { baseUrl: "http://127.0.0.1:8787", token: "tok" },
+      "dev-2",
+      { confirmSwitch: true },
+      okHomeFetch,
+    );
+    expect(homeRes).toEqual({
+      homeNodeId: "dev-2",
+      previousHomeNodeId: "dev-1",
+      alreadyHome: false,
+      leaderTransferRequested: true,
+      handoverPending: false,
+    });
+    expect(okHomeFetch).toHaveBeenCalledWith(
+      "http://127.0.0.1:8787/api/fleet/home",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ nodeId: "dev-2", confirmSwitch: true }),
+      }),
+    );
+
+    const stepFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      jsonResponse({
+        status: "ok",
+        value: {
+          homeNodeId: "dev-3",
+          previousHomeNodeId: "dev-2",
+          alreadyHome: false,
+          leaderTransferRequested: false,
+          handoverPending: true,
+        },
+      }),
+    );
+    const stepRes = await stepDownFleetHome(
+      { baseUrl: "http://127.0.0.1:8787", token: "tok" },
+      "dev-3",
+      stepFetch,
+    );
+    expect(stepRes.handoverPending).toBe(true);
+    expect(stepFetch).toHaveBeenCalledWith(
+      "http://127.0.0.1:8787/api/fleet/home/step-down",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ targetNodeId: "dev-3" }),
+      }),
+    );
   });
 });
 

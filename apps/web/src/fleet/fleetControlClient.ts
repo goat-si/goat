@@ -222,6 +222,117 @@ export async function mutateFleetVisibility(config: FleetHostHttpConfig, nodeId:
   }
 }
 
+export interface FleetHubMutationOptions {
+  readonly confirmSwitch?: boolean;
+  readonly confirmTakeover?: boolean;
+}
+
+export interface FleetHubMutationResult {
+  readonly homeNodeId: string;
+  readonly previousHomeNodeId?: string;
+  readonly alreadyHome: boolean;
+  readonly leaderTransferRequested: boolean;
+  readonly handoverPending: boolean;
+}
+
+function parseHubMutationResult(body: unknown, fallbackNodeId: string): FleetHubMutationResult {
+  const obj = body !== null && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const payload =
+    obj.value !== undefined && obj.value !== null && typeof obj.value === "object"
+      ? (obj.value as Record<string, unknown>)
+      : obj;
+  const homeNodeId =
+    typeof payload.homeNodeId === "string" && payload.homeNodeId.trim().length > 0
+      ? payload.homeNodeId.trim()
+      : fallbackNodeId;
+  const previousHomeNodeId =
+    typeof payload.previousHomeNodeId === "string" && payload.previousHomeNodeId.trim().length > 0
+      ? payload.previousHomeNodeId.trim()
+      : undefined;
+  return {
+    homeNodeId,
+    ...(previousHomeNodeId !== undefined ? { previousHomeNodeId } : {}),
+    alreadyHome: payload.alreadyHome === true,
+    leaderTransferRequested: payload.leaderTransferRequested === true,
+    handoverPending: payload.handoverPending === true,
+  };
+}
+
+/** Promotes a voting machine to Hub (Home) via `POST /api/fleet/home`. */
+export async function mutateFleetHome(
+  config: FleetHostHttpConfig,
+  nodeId: string,
+  options: FleetHubMutationOptions = {},
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<FleetHubMutationResult> {
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Host HTTP transport unavailable");
+  }
+  const res = await fetchImpl(`${config.baseUrl}/api/fleet/home`, {
+    method: "POST",
+    headers: authHeaders(config.token, true),
+    body: JSON.stringify({
+      nodeId,
+      ...(options.confirmSwitch ? { confirmSwitch: true } : {}),
+      ...(options.confirmTakeover ? { confirmTakeover: true } : {}),
+    }),
+  });
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (!res.ok || (body !== null && typeof body === "object" && ["error", "needs_human"].includes(String((body as Record<string, unknown>).status)))) {
+    throw new Error(extractMutationError(body, res.status));
+  }
+  return parseHubMutationResult(body, nodeId);
+}
+
+/** Steps down leadership on the current Hub leader via `POST /api/fleet/home/step-down`. */
+export async function stepDownFleetHome(
+  config: FleetHostHttpConfig,
+  targetNodeId?: string,
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<FleetHubMutationResult> {
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Host HTTP transport unavailable");
+  }
+  const res = await fetchImpl(`${config.baseUrl}/api/fleet/home/step-down`, {
+    method: "POST",
+    headers: authHeaders(config.token, true),
+    body: JSON.stringify(targetNodeId ? { targetNodeId } : {}),
+  });
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (!res.ok || (body !== null && typeof body === "object" && ["error", "needs_human"].includes(String((body as Record<string, unknown>).status)))) {
+    throw new Error(extractMutationError(body, res.status));
+  }
+  return parseHubMutationResult(body, targetNodeId ?? "");
+}
+
+export interface LiveFleetHubCallbacks {
+  readonly onSetHome: (machine: FleetMachine, options?: FleetHubMutationOptions) => Promise<FleetHubMutationResult>;
+  readonly onStepDown: (targetNodeId?: string) => Promise<FleetHubMutationResult>;
+}
+
+/**
+ * Returns live host Hub mutation callbacks when connected to a real host (`resolveHostHttpConfig() !== null`),
+ * or `null` in fake-host / unit-test mode so transfer buttons stay honestly disabled without a host.
+ */
+export function resolveLiveFleetHubCallbacks(): LiveFleetHubCallbacks | null {
+  const httpConfig = resolveHostHttpConfig();
+  if (httpConfig === null) return null;
+  return {
+    onSetHome: (machine, options) => mutateFleetHome(httpConfig, machine.status.machine.nodeId, options),
+    onStepDown: (targetNodeId) => stepDownFleetHome(httpConfig, targetNodeId),
+  };
+}
+
 const mergedSnapshotCache = new WeakMap<
   FleetSnapshot,
   {
