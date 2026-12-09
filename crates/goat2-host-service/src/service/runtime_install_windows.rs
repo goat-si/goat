@@ -103,9 +103,30 @@ fn managed_elsewhere(name: &str, command: &str, real: &str) -> Option<String> {
             "{name} at {command} is a Microsoft Store app; the Store updates it."
         ));
     }
-    if has("/mise/") {
+    // mise's own Node keeps its npm globals (`npm install -g` into that Node's folder).
+    if has("/mise/") && !has("/mise/installs/node/") {
         return Some(format!(
             "{name} at {command} is managed by mise; update it with mise."
+        ));
+    }
+    if has("/yarn/global/") || has("/yarn/data/global/") {
+        return Some(format!(
+            "{name} at {command} was installed with yarn global; update it with yarn global upgrade."
+        ));
+    }
+    if has("/.cargo/bin/") {
+        return Some(format!(
+            "{name} at {command} was installed with cargo; update it with cargo install."
+        ));
+    }
+    if has("/uv/tools/") {
+        return Some(format!(
+            "{name} at {command} was installed with uv tool; update it with uv tool upgrade."
+        ));
+    }
+    if has("/pipx/venvs/") {
+        return Some(format!(
+            "{name} at {command} was installed with pipx; update it with pipx upgrade."
         ));
     }
     None
@@ -164,10 +185,59 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
             cand.command
         ));
     }
+    let exe = extension_of(Path::new(&cand.command)) == "exe";
+    let native = |kind: InstallKind| {
+        if exe {
+            kind
+        } else {
+            InstallKind::Refused(format!(
+                "{name} at {} updates itself, but GOAT starts only its .exe, never a script launcher.",
+                cand.command
+            ))
+        }
+    };
     match runtime {
-        // Claude Code's native Windows installer keeps claude.exe in %USERPROFILE%\.local\bin and
-        // updates it in place (ClaudeMaintenance.ts:28-41: the native install runs `claude update`).
-        "claude" if norm.ends_with("/.local/bin/claude.exe") => InstallKind::native(&["update"]),
+        // Claude Code's native Windows installer keeps claude.exe in %USERPROFILE%\.local\bin, or
+        // links it into its versions folder, and updates it in place (ClaudeMaintenance.ts:28-41:
+        // the native install runs `claude update`).
+        "claude"
+            if norm.ends_with("/.local/bin/claude.exe")
+                || norm.contains("/.local/share/claude/")
+                || norm.contains("/claude/versions/") =>
+        {
+            native(InstallKind::native(&["update"]))
+        }
+        // OpenAI's standalone installer (install.ps1): releases in
+        // %CODEX_HOME%\packages\standalone\releases, the visible bin a junction into them; `codex
+        // update` updates the install its CODEX_HOME names (CodexDriver.ts:96-108).
+        "codex" if norm.contains("/packages/standalone/") => {
+            let home = norm
+                .find("/packages/standalone/")
+                .map(|end| cand.real[..end].to_owned())
+                .filter(|home| !home.is_empty());
+            native(InstallKind::SelfUpdating {
+                args: &["update"],
+                codex_home: home,
+            })
+        }
+        // Google's installer (antigravity.google/cli/install.ps1): %LOCALAPPDATA%\agy\bin\agy.exe.
+        "agy" if norm.ends_with("/agy/bin/agy.exe") => native(InstallKind::native(&["update"])),
+        // OpenCode's own installer keeps its binary in ~/.opencode/bin (driver.ts:133-140).
+        "opencode" if norm.contains("/.opencode/bin/") => {
+            native(InstallKind::native(&["upgrade", "--method", "curl"]))
+        }
+        "cursor" if norm.contains("/.grok/") => InstallKind::Refused(format!(
+            "agent at {} is Grok's CLI (xAI's installer installs grok and agent), not Cursor Agent.",
+            cand.command
+        )),
+        "grok" if norm.contains("/.grok/") => InstallKind::Refused(format!(
+            "grok at {} was installed with xAI's installer (x.ai/cli/install.ps1); run that installer again to update it.",
+            cand.command
+        )),
+        "omo" if norm.ends_with("/.local/bin/omo.exe") => InstallKind::Refused(format!(
+            "omo at {} was installed with omo's installer (get.omo.dev); run that installer again to update it.",
+            cand.command
+        )),
         // Cursor's Windows installer keeps the agent in %LOCALAPPDATA%\cursor-agent behind .cmd
         // launchers, which GOAT does not start (no shell); the agent updates itself there.
         "cursor" if norm.contains("/cursor-agent/") => InstallKind::Refused(format!(
@@ -216,20 +286,43 @@ fn extension_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// PATH's absolute folders in order, each trimmed (`C:\a; C:\b` is two folders, as Windows reads it).
+fn path_dirs(path: &OsStr) -> Vec<PathBuf> {
+    goat2_engine_api::path_env::split_paths(path)
+        .map(|dir| {
+            let text = dir.to_string_lossy();
+            if text.trim() == text {
+                dir
+            } else {
+                PathBuf::from(text.trim())
+            }
+        })
+        .filter(|dir| dir.is_absolute())
+        .collect()
+}
+
 /// Every file on `path` Windows would start for `program`, in PATH order: per absolute folder the
 /// first PATHEXT hit (lower- or upper-case extension, as a case-sensitive folder may hold either).
+/// A `.ps1` hit (PATHEXT listing `.PS1` before `.CMD`) counts as the `.cmd` npm writes beside it.
 #[must_use]
 pub fn path_hits(program: &str, path: &OsStr, extensions: &[String]) -> Vec<PathBuf> {
     let mut hits = Vec::new();
-    for dir in goat2_engine_api::path_env::split_paths(path) {
-        if !dir.is_absolute() {
-            continue;
-        }
+    for dir in path_dirs(path) {
         let hit = extensions.iter().find_map(|ext| {
             [ext.clone(), ext.to_ascii_uppercase()]
                 .into_iter()
                 .map(|e| dir.join(format!("{program}.{e}")))
                 .find(|p| p.is_file())
+        });
+        let hit = hit.map(|hit| {
+            if extension_of(&hit) != "ps1" {
+                return hit;
+            }
+            ["cmd", "CMD"]
+                .into_iter()
+                .map(|e| hit.with_extension(e))
+                .find(|p| p.is_file())
+                .unwrap_or(hit)
         });
         if let Some(hit) = hit
             && !hits.contains(&hit)
@@ -238,6 +331,38 @@ pub fn path_hits(program: &str, path: &OsStr, extensions: &[String]) -> Vec<Path
         }
     }
     hits
+}
+
+/// [path_hits] in the order a launch by bare name meets them: std starts the first
+/// `<program>.exe` on PATH, else in `std_folders` (goat2_engine_api::windows_installs::std_native),
+/// whatever PATHEXT says and however many `.cmd` shims come before it, so that one is first.
+#[must_use]
+pub fn launch_order(
+    program: &str,
+    path: &OsStr,
+    extensions: &[String],
+    std_folders: &[String],
+) -> Vec<PathBuf> {
+    let hits = path_hits(program, path, extensions);
+    let is_file = |p: &Path| p.is_file();
+    let native = path_dirs(path)
+        .iter()
+        .flat_map(|dir| {
+            [
+                dir.join(format!("{program}.exe")),
+                dir.join(format!("{program}.EXE")),
+            ]
+        })
+        .find(|p| p.is_file())
+        .or_else(|| {
+            goat2_engine_api::windows_installs::std_native(program, None, std_folders, &is_file)
+        });
+    let Some(native) = native else {
+        return hits;
+    };
+    let mut out = vec![native.clone()];
+    out.extend(hits.into_iter().filter(|hit| *hit != native));
+    out
 }
 
 /// The real path of `path` without Windows' verbatim prefix (`\\?\C:\..` -> `C:\..`); empty when it
@@ -346,37 +471,68 @@ pub fn package_version(prefix: &Path, package: &str) -> Option<String> {
 }
 
 /// The npms that may own `prefix`: the npm installed into the prefix itself (`npm i -g npm`), then the
-/// npm beside each node.exe on PATH. Each is (node.exe, npm-cli.js).
+/// npm beside each node.exe on PATH. Each is (node.exe, npm-cli.js). A node.exe that is a link
+/// (WinGet Links, an nvm-windows or fnm junction) counts by its real file, and a Scoop shim by the
+/// `path =` its `.shim` names; shims GOAT cannot read (Volta, Chocolatey, mise) are asked by
+/// [npm_facts] (`process.execPath`).
 #[must_use]
 pub fn npm_candidates(
     prefix: &Path,
     path: &OsStr,
     extensions: &[String],
 ) -> Vec<(PathBuf, PathBuf)> {
-    let nodes = path_hits("node", path, extensions)
+    let mut nodes: Vec<PathBuf> = Vec::new();
+    for hit in path_hits("node", path, extensions)
         .into_iter()
         .filter(|n| matches!(extension_of(n).as_str(), "exe" | "com"))
-        .collect::<Vec<_>>();
-    let cli_in = |root: &Path| {
-        let cli = root
-            .join("node_modules")
-            .join("npm")
-            .join("bin")
-            .join("npm-cli.js");
-        cli.is_file().then_some(cli)
-    };
+    {
+        let real = Some(PathBuf::from(real_path(&hit))).filter(|r| !r.as_os_str().is_empty());
+        for node in [real, scoop_shim_target(&hit), Some(hit)]
+            .into_iter()
+            .flatten()
+        {
+            if !nodes.contains(&node) {
+                nodes.push(node);
+            }
+        }
+    }
     let mut out = Vec::new();
-    if let (Some(node), Some(cli)) = (nodes.first(), cli_in(prefix)) {
+    if let (Some(node), Some(cli)) = (nodes.first(), npm_cli_in(prefix)) {
         out.push((node.clone(), cli));
     }
     for node in &nodes {
-        if let Some(cli) = node.parent().and_then(cli_in)
+        if let Some(cli) = node.parent().and_then(npm_cli_in)
             && !out.iter().any(|(_, c)| *c == cli)
         {
             out.push((node.clone(), cli));
         }
     }
     out
+}
+
+fn npm_cli_in(root: &Path) -> Option<PathBuf> {
+    let cli = root
+        .join("node_modules")
+        .join("npm")
+        .join("bin")
+        .join("npm-cli.js");
+    cli.is_file().then_some(cli)
+}
+
+/// The program a Scoop shim (`<name>.exe` beside `<name>.shim`) starts: the shim file's
+/// `path = "<program>"` line, when that program exists.
+#[must_use]
+pub fn scoop_shim_target(shim: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(shim.with_extension("shim")).ok()?;
+    text.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        if !key.trim().eq_ignore_ascii_case("path") {
+            return None;
+        }
+        let value = value.trim().trim_matches('"').trim();
+        let target = PathBuf::from(value);
+        (target.is_absolute() && target.is_file()).then_some(target)
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -428,7 +584,10 @@ pub async fn native_version(command: &Path, path: &OsStr) -> String {
 }
 
 /// The npm facts of a prefix: the first npm (of [npm_candidates]) whose `prefix -g` is the prefix;
-/// else the last answer seen, so the refusal can say what npm reported.
+/// else the last answer seen, so the refusal can say what npm reported. Both sides are compared as
+/// real paths (a junction such as nvm-windows' `C:\nvm4w\nodejs`, an 8.3 short name). Without an npm
+/// beside any node.exe GOAT can read, each node on PATH is asked where it really is
+/// (`node -p process.execPath`), which sees through Volta, Chocolatey and mise shims.
 async fn npm_facts(prefix: &Path, path: &OsStr, extensions: &[String]) -> NpmFacts {
     let mut facts = NpmFacts {
         prefix: prefix.to_string_lossy().into_owned(),
@@ -439,7 +598,12 @@ async fn npm_facts(prefix: &Path, path: &OsStr, extensions: &[String]) -> NpmFac
         path_npm: None,
         writable: false,
     };
-    for (node, cli) in npm_candidates(prefix, path, extensions) {
+    let mut candidates = npm_candidates(prefix, path, extensions);
+    if candidates.is_empty() {
+        candidates = exec_path_candidates(prefix, path, extensions).await;
+    }
+    let own = same_path_key(&facts.prefix);
+    for (node, cli) in candidates {
         let path_with_node = with_first(node.parent(), path);
         let reported = read_output(
             &node,
@@ -457,13 +621,68 @@ async fn npm_facts(prefix: &Path, path: &OsStr, extensions: &[String]) -> NpmFac
         facts.npm_present = true;
         facts.node = Some(node.to_string_lossy().into_owned());
         facts.npm_cli = Some(cli.to_string_lossy().into_owned());
-        let matched = normalized(&reported) == normalized(&facts.prefix);
+        let matched = !reported.is_empty() && same_path_key(&reported) == own;
         facts.reported_prefix = reported;
         if matched {
             break;
         }
     }
     facts
+}
+
+/// A path as Windows compares it ([normalized]), through its real path when it resolves.
+fn same_path_key(path: &str) -> String {
+    let real = real_path(Path::new(path));
+    normalized(if real.is_empty() { path } else { &real })
+}
+
+/// [npm_candidates] for node.exe shims GOAT cannot read: the npm beside the real node each one
+/// reports (`node -p process.execPath`).
+async fn exec_path_candidates(
+    prefix: &Path,
+    path: &OsStr,
+    extensions: &[String],
+) -> Vec<(PathBuf, PathBuf)> {
+    let mut nodes: Vec<PathBuf> = Vec::new();
+    for hit in path_hits("node", path, extensions)
+        .into_iter()
+        .filter(|n| matches!(extension_of(n).as_str(), "exe" | "com"))
+    {
+        let path_with_node = with_first(hit.parent(), path);
+        let Some(out) = read_output(
+            &hit,
+            &[OsStr::new("-p"), OsStr::new("process.execPath")],
+            &path_with_node,
+        )
+        .await
+        else {
+            continue;
+        };
+        let Some(node) = out
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .filter(|n| n.is_absolute() && n.is_file())
+        else {
+            continue;
+        };
+        if !nodes.contains(&node) {
+            nodes.push(node);
+        }
+    }
+    let mut out = Vec::new();
+    if let (Some(node), Some(cli)) = (nodes.first(), npm_cli_in(prefix)) {
+        out.push((node.clone(), cli));
+    }
+    for node in &nodes {
+        if let Some(cli) = node.parent().and_then(npm_cli_in)
+            && !out.iter().any(|(_, c)| *c == cli)
+        {
+            out.push((node.clone(), cli));
+        }
+    }
+    out
 }
 
 /// `path` with `first` in front (npm runs node for package scripts, so its node comes first).
@@ -521,6 +740,21 @@ pub async fn probe(
     pathext: Option<&OsStr>,
     record: Option<RuntimeLocations>,
 ) -> ProbeFacts {
+    let std_folders = if cfg!(windows) {
+        goat2_engine_api::windows_installs::host_std_folders()
+    } else {
+        Vec::new()
+    };
+    probe_in(path, pathext, record, &std_folders).await
+}
+
+/// [probe] with the folders std searches after PATH for a native `<program>.exe` ([launch_order]).
+pub async fn probe_in(
+    path: &OsStr,
+    pathext: Option<&OsStr>,
+    record: Option<RuntimeLocations>,
+    std_folders: &[String],
+) -> ProbeFacts {
     let extensions = path_extensions(pathext);
     let mut facts = ProbeFacts {
         record: record.clone(),
@@ -538,7 +772,7 @@ pub async fn probe(
     for (runtime, _) in RUNTIME_PROGRAMS {
         let hits = program_aliases(runtime)
             .iter()
-            .map(|program| path_hits(program, path, &extensions))
+            .map(|program| launch_order(program, path, &extensions, std_folders))
             .find(|hits| !hits.is_empty())
             .unwrap_or_default();
         let Some((first, rest)) = hits.split_first() else {
@@ -631,12 +865,16 @@ pub fn update_command(
                 env_remove: Vec::new(),
             })
         }
-        InstallKind::SelfUpdating { args, .. } => Ok(NativeUpdate {
+        InstallKind::SelfUpdating { args, codex_home } => Ok(NativeUpdate {
             label: format!("{name} {}", args.join(" ")),
             program: PathBuf::from(&install.command),
             args: args.iter().map(OsString::from).collect(),
             path: OsString::from(login_path),
-            env: Vec::new(),
+            // A standalone Codex updates the install its CODEX_HOME names (runtime_install).
+            env: codex_home
+                .iter()
+                .map(|home| (OsString::from("CODEX_HOME"), OsString::from(home)))
+                .collect(),
             env_remove: Vec::new(),
         }),
         InstallKind::OpenCodexDesktopHeadless => Ok(desktop_headless(install, login_path, false)),
@@ -698,12 +936,18 @@ pub fn claude_direct_retry(
     })
 }
 
-/// `install`'s version now: its package's `package.json` for an npm install, else `--version`.
+/// `install`'s version now: its package's `package.json` for an npm install (while the command it
+/// was found by, npm's `.cmd` shim, is still there), else `--version`.
 pub async fn current_version(install: &RuntimeInstall, login_path: &str) -> Result<String, String> {
     let text = match &install.kind {
         InstallKind::WindowsNpm {
             prefix, package, ..
-        } => package_version(Path::new(prefix), package).unwrap_or_default(),
+        } => {
+            if !Path::new(&install.command).is_file() {
+                return Err(format!("{} is gone", install.command));
+            }
+            package_version(Path::new(prefix), package).unwrap_or_default()
+        }
         _ => native_version(Path::new(&install.command), OsStr::new(login_path)).await,
     };
     if text.is_empty() {
