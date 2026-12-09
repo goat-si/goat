@@ -18,6 +18,7 @@ import {
   scoreMobileCandidateText,
 } from "../threads/composerTriggerParity";
 import { buildMobileSkillSearchFields } from "../threads/mobileCrossHarnessSkills";
+import { formatGoatBotAtHandle } from "./goatBotAtTag";
 
 /**
  * The bot chat's `$`, `@` and `/` suggestions. They reuse the coding composer's trigger detection
@@ -46,21 +47,31 @@ export interface GoatBotTriggerMachine {
   readonly label: string;
 }
 
+export interface GoatBotTriggerBot {
+  readonly botId: string;
+  readonly name: string;
+  readonly role?: "main" | "member" | undefined;
+  readonly purpose?: string | null | undefined;
+}
+
 export interface GoatBotTriggerSources {
   readonly skills: ReadonlyArray<ServerProviderSkill>;
   readonly threads: ReadonlyArray<GoatBotTriggerThread>;
   /** True when `threads` is already sorted newest-first, avoiding an O(N log N) re-sort on every keystroke. */
   readonly threadsSortedByRecency?: boolean;
   readonly machines: ReadonlyArray<GoatBotTriggerMachine>;
+  /** Active bots reachable for `@` bot tagging (optional for backward-compatible callers/tests). */
+  readonly bots?: ReadonlyArray<GoatBotTriggerBot> | undefined;
   /** The bot model's own slash commands, offered only at the start of a message. */
   readonly providerCommands: ReadonlyArray<ServerProviderSlashCommand>;
 }
 
 export type GoatBotSuggestion = {
   readonly id: string;
-  readonly kind: "skill" | "thread" | "machine" | "command";
+  readonly kind: "bot" | "skill" | "thread" | "machine" | "command";
   readonly label: string;
   readonly description: string;
+  readonly botId?: string | undefined;
 } & (
   | { readonly insert: string; readonly action?: undefined }
   /** Runs on the phone and leaves no text behind. */
@@ -132,6 +143,19 @@ function threadSuggestion(thread: GoatBotTriggerThread): GoatBotSuggestion {
   };
 }
 
+function botSuggestion(bot: GoatBotTriggerBot): GoatBotSuggestion {
+  const handle = formatGoatBotAtHandle(bot.name, bot.botId);
+  const purpose = bot.purpose?.trim();
+  return {
+    id: `bot:${bot.botId}`,
+    kind: "bot",
+    botId: bot.botId,
+    label: `@${handle}`,
+    description: purpose && purpose.length > 0 ? purpose : bot.name.trim() || "Bot",
+    insert: `@${handle}`,
+  };
+}
+
 function machineSuggestion(machine: GoatBotTriggerMachine): GoatBotSuggestion {
   return {
     id: `machine:${machine.environmentId}`,
@@ -148,6 +172,7 @@ function threadUpdatedAtMs(thread: GoatBotTriggerThread): number {
 
 function mentionSuggestions(sources: GoatBotTriggerSources, rawQuery: string) {
   const query = rawQuery.trim();
+  const bots = sources.bots ?? [];
   const byRecency = sources.threadsSortedByRecency
     ? sources.threads
     : sources.threads
@@ -155,20 +180,33 @@ function mentionSuggestions(sources: GoatBotTriggerSources, rawQuery: string) {
         .sort((left, right) => right.updatedAtMs - left.updatedAtMs || left.index - right.index)
         .map(({ thread }) => thread);
   if (query.length === 0) {
-    // A bare `@`: a couple of machines, then the most recent threads.
-    return [...sources.machines.slice(0, 2).map(machineSuggestion), ...byRecency.map(threadSuggestion)];
+    // A bare `@`: up to 2 bots first, then up to 2 machines, then the most recent threads.
+    return [
+      ...bots.slice(0, 2).map(botSuggestion),
+      ...sources.machines.slice(0, 2).map(machineSuggestion),
+      ...byRecency.map(threadSuggestion),
+    ];
   }
   const scored = [
-    ...sources.machines.flatMap((machine) => {
+    ...bots.flatMap((bot, order) => {
+      const handle = formatGoatBotAtHandle(bot.name, bot.botId);
+      const score = scoreMobileCandidateText(query, {
+        primary: bot.name,
+        aliases: handle !== bot.name ? [handle] : [],
+        secondary: bot.purpose ? [{ text: bot.purpose, weight: 0.5 }] : [],
+      });
+      return score === null ? [] : [{ item: botSuggestion(bot), score, tier: 0, order }];
+    }),
+    ...sources.machines.flatMap((machine, order) => {
       const score = scoreMobileCandidateText(query, { primary: machine.label });
-      return score === null ? [] : [{ item: machineSuggestion(machine), score, tier: 0, order: 0 }];
+      return score === null ? [] : [{ item: machineSuggestion(machine), score, tier: 1, order }];
     }),
     ...byRecency.flatMap((thread, order) => {
       const score = scoreMobileCandidateText(query, {
         primary: thread.title,
         secondary: [{ text: String(thread.threadId), weight: 0.5 }],
       });
-      return score === null ? [] : [{ item: threadSuggestion(thread), score, tier: 1, order }];
+      return score === null ? [] : [{ item: threadSuggestion(thread), score, tier: 2, order }];
     }),
   ];
   return scored

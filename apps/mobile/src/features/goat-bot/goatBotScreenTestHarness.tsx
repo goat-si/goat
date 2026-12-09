@@ -72,8 +72,15 @@ const screenSession = vi.hoisted(() => ({
   // The connection retry the chat's availability offers (a member's Reconnect machine).
   retryAvailability: vi.fn(),
 }));
+const workspaceDetail = vi.hoisted(() => ({ select: vi.fn() }));
+const backHandlers = vi.hoisted(() => new Set<() => boolean>());
 // Where the screen navigates, and which remote computers a card's work thread can reach.
-const navigation = vi.hoisted(() => ({ dispatch: vi.fn(), navigate: vi.fn() }));
+const navigation = vi.hoisted(() => ({
+  dispatch: vi.fn(),
+  navigate: vi.fn(),
+  canGoBack: vi.fn(() => false),
+  goBack: vi.fn(),
+}));
 const remote = vi.hoisted(() => ({ connected: [] as string[] }));
 // Event lines resolve their routine or task against the home's reads, which these tests do not load.
 // Chat file cards read the Library through the environment runtime; GoatBotTimelineRow.files.test covers them.
@@ -390,6 +397,12 @@ vi.mock("../../native/GoatComposerEditor", async () => {
 vi.mock("react-native", () => ({
   StyleSheet: { hairlineWidth: 1 },
   I18nManager: { isRTL: false },
+  BackHandler: {
+    addEventListener: (_event: string, listener: () => boolean) => {
+      backHandlers.add(listener);
+      return { remove: () => backHandlers.delete(listener) };
+    },
+  },
   Keyboard: { dismiss: keyboard.dismiss },
   View: ({
     children,
@@ -449,6 +462,7 @@ vi.mock("react-native", () => ({
     children,
     style,
     className,
+    testID,
     accessibilityLabel,
     accessibilityHint,
     accessibilityState,
@@ -458,6 +472,7 @@ vi.mock("react-native", () => ({
     children?: ReactNode;
     style?: unknown;
     className?: string;
+    testID?: string;
     accessibilityLabel?: string;
     accessibilityHint?: string;
     accessibilityState?: { expanded?: boolean };
@@ -465,6 +480,7 @@ vi.mock("react-native", () => ({
     onPress?: () => void;
   }) => (
     <button
+      data-testid={testID}
       data-style={JSON.stringify(style)}
       data-class={className}
       aria-label={accessibilityLabel}
@@ -687,7 +703,12 @@ vi.mock("@react-navigation/elements", async () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => device.focused,
-  useNavigation: () => ({ dispatch: navigation.dispatch, navigate: navigation.navigate }),
+  useNavigation: () => ({
+    dispatch: navigation.dispatch,
+    navigate: navigation.navigate,
+    canGoBack: navigation.canGoBack,
+    goBack: navigation.goBack,
+  }),
   StackActions: { push: (name: string, params: object) => ({ name, params }) },
 }));
 vi.mock("react-native-reanimated", () => {
@@ -724,7 +745,7 @@ vi.mock("react-native-safe-area-context", () => ({
 vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: () => null }));
 vi.mock("../settings/SettingsMemoryRouteScreen", () => ({ MemoryReportLink: () => null }));
 vi.mock("../workspace/useSelectWorkspaceDetail", () => ({
-  useSelectWorkspaceDetail: () => () => {},
+  useSelectWorkspaceDetail: () => workspaceDetail.select,
 }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnectionStatus: () => ({
@@ -871,6 +892,7 @@ export async function render(element: ReactNode) {
 
 export {
   a11y,
+  backHandlers,
   triggers,
   appearance,
   botEditing,
@@ -887,4 +909,5 @@ export {
   screenSession,
   threadReads,
   touches,
+  workspaceDetail,
 };

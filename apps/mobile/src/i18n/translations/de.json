@@ -2637,5 +2637,10 @@
   "df4988ea50804a5b": "Dieses Telefon wählt nur private, Tailscale- und MagicDNS-Adressen.",
   "48cc7c83bd902d2f": "Direkte Verbindung",
   "b59a5f8d4e5008b9": "Direktmodus dieses Computers",
-  "d0ac774a83d0c1e3": "Direkte Adressen"
+  "d0ac774a83d0c1e3": "Direkte Adressen",
+  "13514d7eba8e567b": "Markierung @{name} entfernen",
+  "b07db1b3f831f2ce": "Chat mit {name} öffnen",
+  "c15ac7b46375d05b": "@{name} markieren",
+  "e224eec8fdda60de": "Bot markieren",
+  "f0c6101067ff9980": "@{name} markiert"
 }

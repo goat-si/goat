@@ -72,6 +72,8 @@ export function GoatBotComposer(props: {
    * the box offers no suggestions.
    */
   readonly triggerSources?: GoatBotTriggerSources | null | undefined;
+  /** Called when the person picks a `@bot` suggestion at the start of the message. */
+  readonly onSelectBotSuggestion?: ((botId: string) => void) | undefined;
   /** The cards above the surface: live status, approvals, naming, model notice, question chip. */
   readonly children?: ReactNode;
 }) {
@@ -115,6 +117,7 @@ export function GoatBotComposer(props: {
     }
   }, [props.text]);
   const [focused, setFocused] = useState(false);
+  const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
   const selection =
     caret !== null && caret.text === props.text
       ? caret
@@ -129,8 +132,10 @@ export function GoatBotComposer(props: {
     selection.start === selection.end
       ? detectGoatBotTrigger(props.text, selection.end)
       : null;
+  const triggerKey =
+    trigger === null ? null : `${trigger.kind}:${trigger.rangeStart}:${trigger.query}`;
   const suggestions =
-    trigger && props.triggerSources
+    trigger && props.triggerSources && triggerKey !== dismissedTriggerKey
       ? goatBotSuggestions(trigger, props.triggerSources, {
           canOpenModel: props.modelMenu !== null && props.onOpenModelSettings !== undefined,
         })
@@ -138,6 +143,7 @@ export function GoatBotComposer(props: {
   const changeText = (next: string) => {
     const at = goatBotCaretAfterEdit(latestText.current ?? props.text, next);
     setCaret({ text: next, start: at, end: at });
+    setDismissedTriggerKey(null);
     latestText.current = next === props.text ? null : next;
     onChangeText(next);
   };
@@ -146,19 +152,33 @@ export function GoatBotComposer(props: {
     // which may have been replaced from outside since this box last emitted.
     const basis = latestText.current ?? props.text;
     setCaret({ text: basis, start: next.start, end: next.end });
+    setDismissedTriggerKey(null);
     dictation.onSelectionChange(next);
   };
   const pickSuggestion = (item: GoatBotSuggestion) => {
     if (trigger === null) return;
-    const result = applyGoatBotSuggestion(props.text, trigger, item);
+    // When the top `@` tag bar is visible and the user picks a bot at the very start of the box,
+    // promote it to the top tag pill cleanly instead of duplicating `@handle` inside the text.
+    const promoteToTopTag =
+      item.kind === "bot" &&
+      item.botId !== undefined &&
+      trigger.rangeStart === 0 &&
+      props.onSelectBotSuggestion !== undefined;
+    const result = promoteToTopTag
+      ? applyGoatBotSuggestion(props.text, trigger, { ...item, insert: undefined, action: "model" })
+      : applyGoatBotSuggestion(props.text, trigger, item);
     const placed = { start: result.cursor, end: result.cursor };
     latestText.current = result.text === props.text ? null : result.text;
     setCaret({ text: result.text, ...placed });
+    setDismissedTriggerKey(null);
     onChangeText(result.text);
     dictation.onSelectionChange(placed);
     if (item.action === "model") {
       props.onOpenModelSettings?.();
       return;
+    }
+    if (promoteToTopTag && item.botId !== undefined) {
+      props.onSelectBotSuggestion?.(item.botId);
     }
     // The native editor takes the caret once the new text has committed.
     requestAnimationFrame(() => inputRef.current?.setSelection(placed));
@@ -185,7 +205,11 @@ export function GoatBotComposer(props: {
         pointerEvents="none"
       />
       {props.children}
-      <GoatBotSuggestTray items={suggestions} onSelect={pickSuggestion} />
+      <GoatBotSuggestTray
+        items={suggestions}
+        onSelect={pickSuggestion}
+        onDismiss={triggerKey !== null ? () => setDismissedTriggerKey(triggerKey) : undefined}
+      />
       <ComposerSurface
         animateLayout={false}
         style={{
@@ -238,8 +262,14 @@ export function GoatBotComposer(props: {
                 readOnly={voice.freezesEditor}
                 onChangeText={changeText}
                 onSelectionChange={changeSelection}
-                onFocus={() => setFocused(true)}
-                onBlur={() => setFocused(false)}
+                onFocus={() => {
+                  setFocused(true);
+                  setDismissedTriggerKey(null);
+                }}
+                onBlur={() => {
+                  setFocused(false);
+                  setDismissedTriggerKey(null);
+                }}
                 // Pasted images join the message as a pick's files do, while the box takes input;
                 // the native editor has already copied them, so a refused paste deletes the copies.
                 onPasteImages={(uris) => {

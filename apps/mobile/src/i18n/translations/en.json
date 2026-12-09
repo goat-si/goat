@@ -2637,5 +2637,10 @@
   "df4988ea50804a5b": "This phone dials only private, Tailscale and MagicDNS addresses.",
   "48cc7c83bd902d2f": "Direct connection",
   "b59a5f8d4e5008b9": "This computer's direct mode",
-  "d0ac774a83d0c1e3": "Direct addresses"
+  "d0ac774a83d0c1e3": "Direct addresses",
+  "13514d7eba8e567b": "Remove @{name} tag",
+  "b07db1b3f831f2ce": "Open {name} chat",
+  "c15ac7b46375d05b": "Tag @{name}",
+  "e224eec8fdda60de": "Tag a bot",
+  "f0c6101067ff9980": "Tagged @{name}"
 }
