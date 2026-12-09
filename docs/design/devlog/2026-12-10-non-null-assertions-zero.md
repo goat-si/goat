@@ -9,8 +9,9 @@ The last 15 non-null assertions outside tests are gone and the `non-null-asserti
 
 - `apps/forge-helper/src/host/process.ts` (12): `childPipes()` collects the child's stdin, stdout and stderr and, on
   unix, the wrapper's fds 3-6 (lifeline, control, launch, failure) once, right after spawn. A missing pipe (Node opens
-  every `"pipe"` entry, so this means a broken runtime) destroys the child's stdio, sends SIGKILL and fails the run with
-  `VcsProcessSpawnError`; the wrapper has not been told to launch anything at that point. `kill()` closes the
+  every `"pipe"` entry, so this means a broken runtime) marks the run as a spawn failure, closes the child's stdio and
+  ends its tree (SIGKILL to the unix group, `taskkill /t` on Windows) through the normal close path, so the run keeps
+  its permits and fails with `VcsProcessSpawnError` only after the tree is gone. The wrapper has not been told to launch anything at that point. `kill()` closes the
   lifeline and launch pipes through the same struct. The pid handed to `beforeHandoff` is narrowed (a missing pid
   goes through the existing spawn failure path), `waitGroupGone` checks both regex groups, and `notFoundDetail` is
   read once.
@@ -23,7 +24,7 @@ The last 15 non-null assertions outside tests are gone and the `non-null-asserti
 
 ## Verification (Node 26.12.1, the pinned version)
 
-- `apps/forge-helper` `pnpm test`: 325 pass, 0 fail. `apps/engine-helper` `pnpm test`: 658 pass, 0 fail.
+- `apps/forge-helper` `pnpm test`: 238 + 325 pass, 0 fail. `apps/engine-helper` `pnpm test`: 658 pass, 0 fail.
 - `apps/desktop` `pnpm test`: 1365 pass, 6 skipped, 1 fail under parallel load (`AutomationPorts.test.ts` tab cap;
   passes 3/3 alone, untouched file). `bootBundle.test.ts` passes; boot chunk 197,209 B (base 197,136 B) against the
   200,000 B budget.
@@ -31,3 +32,13 @@ The last 15 non-null assertions outside tests are gone and the `non-null-asserti
   `python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts origin/goat2 HEAD`: pass.
 - Under Node 22 some engine-helper and desktop tests are cancelled ("Promise resolution is still pending") on base and
   head alike; use the pinned Node 26.
+
+## Review
+
+Codex gpt-6.1-terra xhigh (A-Gate + C-Gate), round 1 PASS with no P0/P1. Its P2 (the missing-pipe path resumed at
+once, before the tree was confirmed gone, with no tree cleanup on Windows) is fixed: that path now goes through
+`kill()` and the shared close handler. It also confirmed the only consumer of `proveReplaceable` compares the pid,
+never the record object, and that a root event without a session id is already refused earlier in session.ts.
+
+NOT RUN: a fault-injection test for a missing child pipe (spawn is not injectable in process.ts and Node always returns
+requested pipes); Windows execution of the forge-helper spawn path (fast CI covers typecheck only).
