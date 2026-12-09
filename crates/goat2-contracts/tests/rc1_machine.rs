@@ -264,6 +264,34 @@ fn host_sample_boundaries_and_nested_closed_inputs() {
 }
 
 #[test]
+fn host_sample_from_a_peer_without_heavy_slots_reads_as_zero_and_is_written_back() {
+    use goat2_contracts::{FleetMachine, HostSample};
+    let mut older = json!({"cpuPercent":10,"memoryUsedBytes":1,"memoryTotalBytes":2,"loadPerCore":null,"disk":{"level":"ok","since":"2026-11-29T00:00:00Z","availableBytes":1,"totalBytes":2},"maxThreads":null,"heavySlots":3,"pressure":{"level":"ok","since":"2026-11-29T00:00:00Z","reasons":[],"loadPerCore":null,"eventLoopDelayMs":null},"admission":{"running":0,"waiting":0,"waitingThreadIds":[],"maxRuns":null}});
+    older.as_object_mut().unwrap().remove("heavySlots");
+    let parsed: HostSample = serde_json::from_value(older.clone()).unwrap();
+    assert_eq!(parsed.heavy_slots, 0);
+    // Written back with the field, so newer readers and the generated schema see it.
+    assert_eq!(serde_json::to_value(&parsed).unwrap()["heavySlots"], 0);
+    // A machine row carrying that sample keeps its sample instead of failing whole.
+    let machine = json!({"status":{"machine":{"nodeId":"older-peer","name":"Older"},"state":"online"},"sample":older});
+    let row: FleetMachine = serde_json::from_value(machine).unwrap();
+    assert_eq!(row.sample.map(|s| s.heavy_slots), Some(0));
+    // A present value is read as sent; a wrong type is still refused.
+    let mut v = serde_json::to_value(&parsed).unwrap();
+    v["heavySlots"] = json!(5);
+    assert_eq!(
+        serde_json::from_value::<HostSample>(v.clone())
+            .unwrap()
+            .heavy_slots,
+        5
+    );
+    v["heavySlots"] = json!(-1);
+    assert!(serde_json::from_value::<HostSample>(v.clone()).is_err());
+    v["heavySlots"] = json!(null);
+    assert!(serde_json::from_value::<HostSample>(v).is_err());
+}
+
+#[test]
 fn hello_normalizes_both_directions() {
     let raw = json!({"protocolVersion":2,"minProtocolVersion":1,"capabilities":[" fleet "],"hostVersion":" 1 "});
     let parsed: MeshHello = serde_json::from_value(raw).unwrap();

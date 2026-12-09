@@ -33,6 +33,67 @@ async fn local_status_uses_cached_metrics_before_machine_identity_is_ready() {
     assert_eq!(sample.memory_used_bytes, 25);
 }
 
+/// heavySlots is the scheduler's live heavy work: running runs, runs parked on a child wait and workspace
+/// preparations, back to 0 when they end.
+#[tokio::test]
+async fn local_heavy_slots_count_runs_parked_runs_and_preparations() {
+    use crate::core::sched::Priority;
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn crate::store::ThreadStore> =
+        Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
+    let opts = crate::core::HostOptions::new(
+        dir.path().to_owned(),
+        1,
+        "ui-token".into(),
+        dir.path().display().to_string(),
+    );
+    let host = Host::open(
+        opts,
+        store,
+        Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript::default(),
+        )),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.pressure_reading(&crate::pressure::Sample {
+        cpu_utilization: Some(0.25),
+        memory_available_bytes: Some(75),
+        memory_total_bytes: Some(100),
+        ..Default::default()
+    });
+    let heavy = |status: PeerHostStatus| {
+        let sample = status.sample.expect("sample");
+        (sample.admission.running, sample.heavy_slots)
+    };
+    assert_eq!(heavy(build_local_status(&host).await), (0, 0));
+
+    let running = host
+        .inner
+        .sched
+        .acquire(Priority::Human)
+        .await
+        .expect("run slot");
+    let waiting_on_child = host
+        .inner
+        .sched
+        .acquire(Priority::Human)
+        .await
+        .expect("run slot");
+    let parked = waiting_on_child.slot().park();
+    let preparing = host.inner.sched.preparation_activity();
+    // One running run; the parked run and the preparation still hold heavy slots.
+    assert_eq!(heavy(build_local_status(&host).await), (1, 3));
+
+    drop(preparing);
+    drop(waiting_on_child);
+    drop(running);
+    drop(parked);
+    assert_eq!(heavy(build_local_status(&host).await), (0, 0));
+    host.shutdown().await;
+}
+
 fn members(n: usize) -> Vec<Member> {
     (0..n)
         .map(|i| {

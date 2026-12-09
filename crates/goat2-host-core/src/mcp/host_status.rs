@@ -461,12 +461,13 @@ async fn build_local_status(host: &Host) -> PeerHostStatus {
     if status.sample.is_none()
         && let (Some(reading), Some(hs)) = (host.latest_fleet_reading(), WsHost::host_status(host))
     {
-        status.sample = goat2_fleet::host_sample(&reading, hs.pressure, hs.disk, hs.admission).map(
-            |mut sample| {
-                sample.folders_not_responding = hs.folders_not_responding;
-                sample
-            },
-        );
+        let active_work = *host.watch_active_runs().borrow();
+        status.sample =
+            goat2_fleet::host_sample(&reading, hs.pressure, hs.disk, hs.admission, active_work)
+                .map(|mut sample| {
+                    sample.folders_not_responding = hs.folders_not_responding;
+                    sample
+                });
     }
 
     status
@@ -637,6 +638,7 @@ fn entry_from_peer_status(
             load_per_core,
             running,
             pending,
+            heavy_slots: status.sample.as_ref().map_or(0, |s| s.heavy_slots),
             max_threads,
             memory_free_ratio,
             disk_available_bytes,
@@ -666,6 +668,7 @@ fn unsupported_entry(host_id: &str, compatibility: &'static str, message: &str) 
             load_per_core: None,
             running: 0,
             pending: 0,
+            heavy_slots: 0,
             max_threads: None,
             memory_free_ratio: None,
             disk_available_bytes: None,
@@ -758,6 +761,7 @@ fn unreachable_entry(
             load_per_core: None,
             running: 0,
             pending: 0,
+            heavy_slots: 0,
             max_threads: None,
             memory_free_ratio: None,
             disk_available_bytes: None,
@@ -949,41 +953,7 @@ fn rank_placement(entries: &[&EvaluatedEntry], reqs: &HostStatusPlacementArgs) -
     let candidates: Vec<PlacementCandidate> = entries.iter().map(|e| e.candidate.clone()).collect();
     let placement_reqs = placement_requirements(reqs);
     let ranking = crate::control::machine::select_placement_target(&candidates, &placement_reqs);
-
-    let ranked_json: Vec<Value> = ranking
-        .eligible
-        .iter()
-        .map(|r| {
-            json!({
-                "rank": r.rank,
-                "host": r.host_key,
-                "score": r.score,
-                "pressure": r.pressure_level,
-                "loadPerCore": r.load_per_core,
-                "running": r.running,
-                "relayed": r.relayed,
-            })
-        })
-        .collect();
-
-    let skipped_json: Vec<Value> = ranking
-        .skipped
-        .iter()
-        .map(|s| {
-            let reasons: Vec<&'static str> = s.reasons.iter().map(|r| r.as_str()).collect();
-            json!({
-                "host": s.host_key,
-                "reasons": reasons,
-            })
-        })
-        .collect();
-
-    let mut out = serde_json::Map::new();
-    if let Some(rec) = ranking.recommended {
-        out.insert("recommended".into(), rec.map_or(Value::Null, |h| json!(h)));
-    }
-    out.insert("eligible".into(), Value::Array(ranked_json));
-    out.insert("skipped".into(), Value::Array(skipped_json));
+    let out = crate::control::machine::placement_ranking_json(&ranking);
     Value::Object(out)
 }
 

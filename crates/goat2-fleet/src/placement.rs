@@ -268,6 +268,9 @@ pub struct PlacementCandidate {
     pub load_per_core: Option<f64>,
     pub running: u32,
     pub pending: u32,
+    /// Heavy-work slots the machine holds (HostSample.heavySlots: admitted runs, parked ones
+    /// included, plus workspace preparations); 0 when the machine reports none.
+    pub heavy_slots: u32,
     pub max_threads: Option<u32>,
     pub memory_free_ratio: Option<f64>,
     pub disk_available_bytes: Option<u64>,
@@ -337,6 +340,7 @@ pub struct RankedCandidate {
     pub pressure_level: Option<HostPressureLevel>,
     pub load_per_core: Option<f64>,
     pub running: u32,
+    pub heavy_slots: u32,
     pub relayed: bool,
 }
 
@@ -346,6 +350,41 @@ pub struct PlacementRanking {
     pub recommended: Option<Option<String>>,
     pub eligible: Vec<RankedCandidate>,
     pub skipped: Vec<SkippedCandidate>,
+}
+
+/// Why a ranking recommends no machine: every candidate was skipped, with how many candidates
+/// each exclusion reason hit (a candidate with two reasons counts under both).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoEligibleHost {
+    pub candidates: usize,
+    /// Reason counts in [PlacementExclusionReason] declaration order, zero counts left out.
+    pub reasons: Vec<(PlacementExclusionReason, usize)>,
+}
+
+impl NoEligibleHost {
+    /// Stable machine-readable code for the refusal.
+    pub const CODE: &'static str = "no_eligible_host";
+}
+
+impl PlacementRanking {
+    /// The structured refusal when no candidate is eligible; None when one is recommended.
+    pub fn no_eligible_host(&self) -> Option<NoEligibleHost> {
+        if !self.eligible.is_empty() {
+            return None;
+        }
+        let mut reasons: Vec<(PlacementExclusionReason, usize)> = Vec::new();
+        for reason in self.skipped.iter().flat_map(|s| s.reasons.iter()) {
+            match reasons.iter_mut().find(|(r, _)| r == reason) {
+                Some((_, n)) => *n += 1,
+                None => reasons.push((*reason, 1)),
+            }
+        }
+        reasons.sort_by_key(|(r, _)| *r as u8);
+        Some(NoEligibleHost {
+            candidates: self.skipped.len(),
+            reasons,
+        })
+    }
 }
 
 fn platform_matches(actual: &str, wanted: &str) -> bool {
@@ -383,6 +422,12 @@ fn normalized_memory_free(ratio: Option<f64>) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Work a candidate already carries: its running runs or the heavy-work slots it holds,
+/// whichever is larger (heavy slots also count parked runs and workspace preparations).
+fn busy(candidate: &PlacementCandidate) -> u32 {
+    candidate.running.max(candidate.heavy_slots)
+}
+
 fn candidate_score(candidate: &PlacementCandidate, prefer_direct: bool) -> f64 {
     let p_penalty = match pressure_rank(candidate.pressure_level.as_ref()) {
         0 => 0.0,
@@ -395,7 +440,7 @@ fn candidate_score(candidate: &PlacementCandidate, prefer_direct: bool) -> f64 {
         0.0
     };
     let load_penalty = normalized_load(candidate.load_per_core).clamp(0.0, 4.0) * 10.0;
-    let running_penalty = candidate.running.min(20) as f64 * 1.5;
+    let running_penalty = busy(candidate).min(20) as f64 * 1.5;
     let mem_bonus = normalized_memory_free(candidate.memory_free_ratio) * 5.0;
     let raw = (100.0 - p_penalty - relay_penalty - load_penalty - running_penalty + mem_bonus)
         .clamp(0.0, 100.0);
@@ -438,7 +483,7 @@ pub fn score_and_rank_candidates(
             reasons.push(PlacementExclusionReason::CriticalPressure);
         }
         if let Some(max) = candidate.max_threads
-            && candidate.running.saturating_add(candidate.pending) >= max
+            && busy(candidate).saturating_add(candidate.pending) >= max
         {
             reasons.push(PlacementExclusionReason::AtCapacity);
         }
@@ -500,7 +545,7 @@ pub fn score_and_rank_candidates(
             .cmp(&b.pressure)
             .then_with(|| a.relayed_penalty.cmp(&b.relayed_penalty))
             .then_with(|| a.load.partial_cmp(&b.load).unwrap_or(Ordering::Equal))
-            .then_with(|| a.candidate.running.cmp(&b.candidate.running))
+            .then_with(|| busy(a.candidate).cmp(&busy(b.candidate)))
             .then_with(|| {
                 b.mem_free
                     .partial_cmp(&a.mem_free)
@@ -524,6 +569,7 @@ pub fn score_and_rank_candidates(
             pressure_level: item.candidate.pressure_level.clone(),
             load_per_core: item.candidate.load_per_core,
             running: item.candidate.running,
+            heavy_slots: item.candidate.heavy_slots,
             relayed: item.candidate.relayed,
         })
         .collect();

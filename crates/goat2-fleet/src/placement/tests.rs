@@ -283,6 +283,7 @@ fn candidate(host_key: Option<&str>) -> PlacementCandidate {
         load_per_core: Some(0.25),
         running: 0,
         pending: 0,
+        heavy_slots: 0,
         max_threads: Some(8),
         memory_free_ratio: Some(0.75),
         disk_available_bytes: Some(100 * (1 << 30)),
@@ -510,4 +511,138 @@ fn platform_normalization_matches_macos_and_windows_aliases() {
     };
     let r_win = score_and_rank_candidates(&[mac, win], &req_win);
     assert_eq!(r_win.recommended, Some(Some("win".to_owned())));
+}
+
+#[test]
+fn heavy_slots_lower_the_score_break_ties_and_fill_the_cap() {
+    // Same load and running count; one machine also holds parked runs and preparations.
+    // Load 0.5 keeps both scores below the 100 ceiling so the full penalty shows.
+    let mut calm = candidate(Some("a-calm"));
+    calm.load_per_core = Some(0.5);
+    let mut heavy = calm.clone();
+    heavy.host_key = Some("b-heavy".to_owned());
+    heavy.heavy_slots = 4;
+    let reqs = PlacementRequirements::default();
+    let ranking = score_and_rank_candidates(&[heavy.clone(), calm.clone()], &reqs);
+    let keys: Vec<_> = ranking
+        .eligible
+        .iter()
+        .map(|r| r.host_key.as_deref())
+        .collect();
+    assert_eq!(keys, vec![Some("a-calm"), Some("b-heavy")]);
+    let score = |key: &str| {
+        ranking
+            .eligible
+            .iter()
+            .find(|r| r.host_key.as_deref() == Some(key))
+            .map(|r| (r.score, r.heavy_slots))
+            .unwrap()
+    };
+    let (calm_score, calm_slots) = score("a-calm");
+    let (heavy_score, heavy_slots) = score("b-heavy");
+    assert_eq!((calm_slots, heavy_slots), (0, 4));
+    assert!(heavy_score < calm_score, "{heavy_score} < {calm_score}");
+    assert_eq!(calm_score - heavy_score, 6.0, "1.5 per held heavy slot");
+
+    // The heavy machine wins the tie-break against a key that sorts later only on its own merit.
+    let mut later = calm.clone();
+    later.host_key = Some("0-first-key".to_owned());
+    later.heavy_slots = 1;
+    let r = score_and_rank_candidates(&[later, calm.clone()], &reqs);
+    assert_eq!(r.recommended, Some(Some("a-calm".to_owned())));
+
+    // A fixed cap counts held heavy slots, not only running runs: 1 running + 3 parked or
+    // preparing + 4 pending fills a cap of 8 even though running + pending is 5.
+    let mut full = candidate(Some("c-full"));
+    full.running = 1;
+    full.heavy_slots = 4;
+    full.pending = 4;
+    full.max_threads = Some(8);
+    let r = score_and_rank_candidates(&[full, calm], &reqs);
+    assert_eq!(r.recommended, Some(Some("a-calm".to_owned())));
+    assert_eq!(r.skipped.len(), 1);
+    assert_eq!(r.skipped[0].host_key.as_deref(), Some("c-full"));
+    assert_eq!(
+        r.skipped[0].reasons,
+        vec![PlacementExclusionReason::AtCapacity]
+    );
+
+    // Heavy slots below running never lower the busy count.
+    let mut stale = candidate(Some("d-stale"));
+    stale.running = 3;
+    stale.heavy_slots = 1;
+    let mut fresh = candidate(Some("e-fresh"));
+    fresh.running = 3;
+    fresh.heavy_slots = 3;
+    let r = score_and_rank_candidates(&[stale, fresh], &reqs);
+    assert_eq!(r.eligible[0].score, r.eligible[1].score);
+}
+
+#[test]
+fn a_lost_machine_is_skipped_and_the_next_healthy_one_is_chosen() {
+    let mut best = candidate(Some("a-best"));
+    best.load_per_core = Some(0.05);
+    let mut next = candidate(Some("b-next"));
+    next.load_per_core = Some(0.40);
+    let mut draining = candidate(Some("c-draining"));
+    draining.load_per_core = Some(0.01);
+    draining.drain_state = DrainState::Draining;
+    let reqs = PlacementRequirements::default();
+
+    let before = score_and_rank_candidates(&[best.clone(), next.clone(), draining.clone()], &reqs);
+    assert_eq!(before.recommended, Some(Some("a-best".to_owned())));
+
+    // The best machine goes away (its last status is still cached, so its numbers still look best).
+    best.reachable = false;
+    let after = score_and_rank_candidates(&[best.clone(), next.clone(), draining.clone()], &reqs);
+    assert_eq!(after.recommended, Some(Some("b-next".to_owned())));
+    assert_eq!(after.eligible.len(), 1);
+    assert_eq!(after.no_eligible_host(), None);
+    let reasons = |host: &str| {
+        after
+            .skipped
+            .iter()
+            .find(|s| s.host_key.as_deref() == Some(host))
+            .map(|s| s.reasons.clone())
+            .unwrap()
+    };
+    assert_eq!(
+        reasons("a-best"),
+        vec![PlacementExclusionReason::Unreachable]
+    );
+    assert_eq!(
+        reasons("c-draining"),
+        vec![PlacementExclusionReason::Draining]
+    );
+    // Deterministic: input order does not change the pick.
+    let shuffled =
+        score_and_rank_candidates(&[draining.clone(), next.clone(), best.clone()], &reqs);
+    assert_eq!(shuffled.recommended, after.recommended);
+
+    // The next one goes away too: no recommendation, and a structured reason instead of a guess.
+    next.reachable = false;
+    next.compatible = false;
+    let none = score_and_rank_candidates(&[best, next, draining], &reqs);
+    assert_eq!(none.recommended, None);
+    let refusal = none.no_eligible_host().expect("structured refusal");
+    assert_eq!(NoEligibleHost::CODE, "no_eligible_host");
+    assert_eq!(refusal.candidates, 3);
+    assert_eq!(
+        refusal.reasons,
+        vec![
+            (PlacementExclusionReason::Unreachable, 2),
+            (PlacementExclusionReason::Incompatible, 1),
+            (PlacementExclusionReason::Draining, 1),
+        ]
+    );
+
+    // No candidates at all is also a structured refusal.
+    let empty = score_and_rank_candidates(&[], &reqs);
+    assert_eq!(
+        empty.no_eligible_host(),
+        Some(NoEligibleHost {
+            candidates: 0,
+            reasons: vec![]
+        })
+    );
 }
