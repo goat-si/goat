@@ -88,7 +88,10 @@ export function useThreadTerminalCwd(threadId: string | null, cwd: string | null
 
 const NO_PROJECTS: ProjectsFeed = { projects: [], unavailable: null };
 const noSubscribe = () => () => {};
+// The last replayed feed per host client while a thread watches it. The last watcher leaving drops it, so a drawer
+// mounted later starts from no projects until watchProjects replays, as each mount did with its own state.
 const projectFeeds = new WeakMap<object, ProjectsFeed>();
+const projectFeedWatchers = new WeakMap<object, number>();
 
 function readProjectFeed(client: object | null): ProjectsFeed {
   if (client === null) return NO_PROJECTS;
@@ -101,10 +104,21 @@ function subscribeProjectFeed(
   onChange: () => void,
 ): () => void {
   if (client === null || projectId === null) return () => {};
-  return client.watchProjects((feed) => {
+  projectFeedWatchers.set(client, (projectFeedWatchers.get(client) ?? 0) + 1);
+  const stop = client.watchProjects((feed) => {
     projectFeeds.set(client, feed);
     onChange();
   });
+  return () => {
+    stop();
+    const left = (projectFeedWatchers.get(client) ?? 1) - 1;
+    if (left > 0) {
+      projectFeedWatchers.set(client, left);
+      return;
+    }
+    projectFeedWatchers.delete(client);
+    projectFeeds.delete(client);
+  };
 }
 
 /** The thread's run action and its last-run memory (v1 useChatTerminalActions runProjectScript +
