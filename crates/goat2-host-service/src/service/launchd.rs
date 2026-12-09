@@ -1344,6 +1344,8 @@ mod manager {
             lingers: RefCell<u32>,
             /// The job a plain bootout is still unloading.
             unloading: RefCell<Option<String>>,
+            /// What host status answers once a bootout unloaded the job.
+            host_after_bootout: RefCell<Option<Value>>,
             /// `launchctl print` fails with this (not absence) after a plain bootout.
             print_error: RefCell<Option<&'static str>>,
         }
@@ -1426,6 +1428,9 @@ mod manager {
                         if args.get(1) != Some(&"--wait") {
                             *self.unloading.borrow_mut() = unloading;
                         }
+                        if let Some(host) = self.host_after_bootout.borrow().clone() {
+                            *self.host.borrow_mut() = host;
+                        }
                         Ok(Output {
                             stdout: String::new(),
                         })
@@ -1487,6 +1492,7 @@ mod manager {
                 macos: RefCell::new("15.0"),
                 lingers: RefCell::new(0),
                 unloading: RefCell::new(None),
+                host_after_bootout: RefCell::new(None),
                 print_error: RefCell::new(None),
             }
         }
@@ -2410,6 +2416,7 @@ mod manager {
 
                 *runner.macos.borrow_mut() = macos;
                 *runner.lingers.borrow_mut() = 2;
+                *runner.host_after_bootout.borrow_mut() = Some(json!({"running": false}));
                 let old_job = fake(&_spec)
                     .bootstrap_job
                     .replace("\tpid = 42", "\tpid = 41");
