@@ -26,10 +26,13 @@ pub(crate) async fn queue_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
-    let mode = match write.then(|| remote_send_ceiling(host, caller)) {
-        Some(Ok(mode)) => Some(mode),
-        Some(Err(e)) => return e,
-        None => None,
+    let mode = if write {
+        match remote_send_ceiling(host, caller) {
+            Ok(mode) => Some(mode),
+            Err(e) => return e,
+        }
+    } else {
+        None
     };
     if write && (host.is_plan_mode(caller).await || host.caller_in_plan_mode(caller).await) {
         return SurfaceResult::err(
