@@ -31,6 +31,7 @@ use crate::api::{
     UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs, WorkspaceWriteArgs,
 };
 use crate::mcp::outbound::MCP_LIST_PAGE_MAX_BYTES;
+use crate::skills::builtin::{code_mode_off, effective_code_mode};
 use crate::util::new_id;
 
 // The rest of the MCP effects, by topic (PART_HOT W3 slice 2). Each module reads this one's names
@@ -1809,11 +1810,15 @@ impl McpHost for Host {
             return false;
         }
         let gate_reason = self.inner.screen.sandbox_probe().gate_reason();
+        // A process that starts with the code-mode skill off gets goat_run frozen out of tools/list.
+        let mut grant = grant.clone();
+        let disabled = self.inner.settings.get().disabled_built_in_skills;
+        grant.code_mode_setting = effective_code_mode(grant.code_mode_setting, &disabled);
         self.inner
             .mcp
             .code_mode_probes()
             .resolve_exposed_with_sandbox(
-                grant,
+                &grant,
                 crate::mcp::code_mode::DEFAULT_PROBE_WAIT,
                 gate_reason.as_deref(),
             )
@@ -1825,19 +1830,10 @@ impl McpHost for Host {
     }
 
     fn is_code_mode_disabled_live(&self, grant: &McpGrant) -> bool {
-        if grant.code_mode_setting == goat2_contracts::ProviderCodeMode::Off {
-            return true;
-        }
         // The code-mode built-in skill turned off in Settings refuses code.run in running
         // sessions too (tools/list stays frozen for prompt-cache stability).
-        if self
-            .inner
-            .settings
-            .get()
-            .disabled_built_in_skills
-            .iter()
-            .any(|s| s == "code-mode")
-        {
+        let disabled = self.inner.settings.get().disabled_built_in_skills;
+        if code_mode_off(grant.code_mode_setting, &disabled) {
             return true;
         }
         grant

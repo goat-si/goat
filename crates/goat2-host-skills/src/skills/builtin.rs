@@ -21,19 +21,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use goat2_contracts::BuiltInSkillName;
+use goat2_contracts::ProviderCodeMode;
 use goat2_engine_api::SessionSkills;
 
 pub use crate::skills::phone_use::{
     PHONE_USE_REFERENCE_MD, PHONE_USE_SKILL_MD, phone_use_skill_md, phone_use_skill_pointer,
 };
-
-/// Extra named built-in skills surfaced in unified skill listings and on-demand `$skill` loading
-/// alongside the legacy `BuiltInSkillName` enum variants.
-pub const EXTRA_NAMED_BUILT_IN_SKILLS: &[(&str, &str, &str)] = &[(
-    "phone-use",
-    "Phone Use",
-    "Built in. On a turn whose message names $phone-use, agents get GOAT's screen.phone() mobile automation, safety, and recovery guidance. Off keeps it out of the $ menu and out of turns.",
-)];
 
 /// Whether a built-in skill follows a host capability or loads on demand when named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +52,8 @@ impl BuiltInSkillKind {
 pub struct BuiltInSkillEntry {
     /// Canonical kebab-case slug, the value stored in `HostSettings.disabled_built_in_skills`.
     pub slug: &'static str,
+    /// The contracts enum variant; its serde name equals [Self::slug] (tested).
+    pub skill: BuiltInSkillName,
     pub kind: BuiltInSkillKind,
     /// One-line description for `skill.list`.
     pub description: &'static str,
@@ -69,41 +64,49 @@ pub struct BuiltInSkillEntry {
 pub const BUILT_IN_SKILL_REGISTRY: &[BuiltInSkillEntry] = &[
     BuiltInSkillEntry {
         slug: "computer-use",
+        skill: BuiltInSkillName::ComputerUse,
         kind: BuiltInSkillKind::Capability,
         description: "Operate admitted desktop application windows.",
     },
     BuiltInSkillEntry {
         slug: "browser",
+        skill: BuiltInSkillName::Browser,
         kind: BuiltInSkillKind::Capability,
         description: "Observe and automate browser tabs.",
     },
     BuiltInSkillEntry {
         slug: "screen-code",
+        skill: BuiltInSkillName::ScreenCode,
         kind: BuiltInSkillKind::Capability,
         description: "Execute bounded JavaScript cells on screen targets.",
     },
     BuiltInSkillEntry {
         slug: "goat-discipline",
+        skill: BuiltInSkillName::GoatDiscipline,
         kind: BuiltInSkillKind::Named,
         description: "Development workflow discipline guidance invoked on demand.",
     },
     BuiltInSkillEntry {
         slug: "goat-docs",
+        skill: BuiltInSkillName::GoatDocs,
         kind: BuiltInSkillKind::Named,
         description: "Host documentation guidance invoked on demand.",
     },
     BuiltInSkillEntry {
         slug: "code-mode",
+        skill: BuiltInSkillName::CodeMode,
         kind: BuiltInSkillKind::Capability,
         description: "Compose GOAT tool calls in one JavaScript cell (goat_run).",
     },
     BuiltInSkillEntry {
         slug: "phone-use",
+        skill: BuiltInSkillName::PhoneUse,
         kind: BuiltInSkillKind::Capability,
         description: "Automate iPhone, iOS Simulator and Android screens with screen.phone().",
     },
     BuiltInSkillEntry {
         slug: "artifacts",
+        skill: BuiltInSkillName::Artifacts,
         kind: BuiltInSkillKind::Capability,
         description: "Create and revise durable GOAT artifacts.",
     },
@@ -134,6 +137,22 @@ pub fn is_registered_built_in_skill_name(name: &str) -> bool {
     BUILT_IN_SKILL_REGISTRY.iter().any(|e| e.slug == name)
 }
 
+/// The provider Code Mode setting a session gets once the `code-mode` built-in skill is applied:
+/// `Off` while it is in `disabled` (`HostSettings.disabled_built_in_skills`), else `setting`.
+pub fn effective_code_mode(setting: ProviderCodeMode, disabled: &[String]) -> ProviderCodeMode {
+    let slug = built_in_skill_str(BuiltInSkillName::CodeMode);
+    if disabled.iter().any(|s| s == slug) {
+        ProviderCodeMode::Off
+    } else {
+        setting
+    }
+}
+
+/// True when [effective_code_mode] is `Off`: the provider setting or the `code-mode` skill.
+pub fn code_mode_off(setting: ProviderCodeMode, disabled: &[String]) -> bool {
+    effective_code_mode(setting, disabled) == ProviderCodeMode::Off
+}
+
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Directory name under `<dataDir>` for host-materialized built-in skills.
@@ -147,19 +166,18 @@ pub fn built_in_skill_str(skill: BuiltInSkillName) -> &'static str {
         BuiltInSkillName::ScreenCode => "screen-code",
         BuiltInSkillName::GoatDiscipline => "goat-discipline",
         BuiltInSkillName::GoatDocs => "goat-docs",
+        BuiltInSkillName::CodeMode => "code-mode",
+        BuiltInSkillName::PhoneUse => "phone-use",
+        BuiltInSkillName::Artifacts => "artifacts",
     }
 }
 
-/// Parses a kebab-case built-in skill name.
+/// Parses a kebab-case built-in skill name (exact match against [BUILT_IN_SKILL_REGISTRY]).
 pub fn parse_built_in_skill(name: &str) -> Option<BuiltInSkillName> {
-    match name {
-        "computer-use" => Some(BuiltInSkillName::ComputerUse),
-        "browser" => Some(BuiltInSkillName::Browser),
-        "screen-code" => Some(BuiltInSkillName::ScreenCode),
-        "goat-discipline" => Some(BuiltInSkillName::GoatDiscipline),
-        "goat-docs" => Some(BuiltInSkillName::GoatDocs),
-        _ => None,
-    }
+    BUILT_IN_SKILL_REGISTRY
+        .iter()
+        .find(|e| e.slug == name)
+        .map(|e| e.skill)
 }
 
 /// Named (on-demand) built-in skills that have no host hardware/runtime capability gate.
@@ -1053,7 +1071,10 @@ pub fn named_built_in_skill_body(
         BuiltInSkillName::GoatDocs => Some(goat_docs_skill(listed)),
         BuiltInSkillName::ComputerUse
         | BuiltInSkillName::Browser
-        | BuiltInSkillName::ScreenCode => None,
+        | BuiltInSkillName::ScreenCode
+        | BuiltInSkillName::CodeMode
+        | BuiltInSkillName::PhoneUse
+        | BuiltInSkillName::Artifacts => None,
     }
 }
 
@@ -1416,12 +1437,37 @@ mod tests {
             BuiltInSkillName::ScreenCode,
             BuiltInSkillName::GoatDiscipline,
             BuiltInSkillName::GoatDocs,
+            BuiltInSkillName::CodeMode,
+            BuiltInSkillName::PhoneUse,
+            BuiltInSkillName::Artifacts,
         ] {
             assert!(unique.contains(built_in_skill_str(skill)));
         }
+        for entry in BUILT_IN_SKILL_REGISTRY {
+            assert_eq!(built_in_skill_str(entry.skill), entry.slug);
+            assert_eq!(serde_json::to_value(entry.skill).unwrap(), entry.slug);
+            assert_eq!(parse_built_in_skill(entry.slug), Some(entry.skill));
+        }
+        assert_eq!(parse_built_in_skill(" browser"), None, "exact match");
         assert!(!is_registered_built_in_skill_name("goat:browser"));
         assert!(!is_registered_built_in_skill_name("Browser"));
         assert_eq!(canonical_built_in_skill_name("unknown"), None);
+    }
+
+    #[test]
+    fn effective_code_mode_is_off_only_while_the_code_mode_skill_is_disabled() {
+        let off = |names: &[&str]| names.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let auto = ProviderCodeMode::Auto;
+        assert_eq!(effective_code_mode(auto, &off(&[])), auto);
+        assert_eq!(effective_code_mode(auto, &off(&["browser"])), auto);
+        assert_eq!(
+            effective_code_mode(auto, &off(&["browser", "code-mode"])),
+            ProviderCodeMode::Off
+        );
+        assert_eq!(
+            effective_code_mode(ProviderCodeMode::Off, &off(&[])),
+            ProviderCodeMode::Off
+        );
     }
 
     #[test]
