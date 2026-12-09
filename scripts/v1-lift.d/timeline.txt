@@ -3,7 +3,7 @@ adapted:apps/web/src/components/chat/WorkLog.tsx a7153566b280d3036a1c9825da22d36
 apps/web/src/components/chat/TurnFoldLabel.tsx
 adapted:apps/web/src/components/chat/TimelineWorkGroupRows.tsx 381caface66bc40a486a2accac95e18cc983a53001cacffeb1f25f35edc45d6f  # GOAT 2 desktop redesign adaptation; Working line from GOAT 2 catalogs at full ink; UX2 runtime i18n
 apps/web/src/components/chat/TimelineWorkGroupRows.logic.ts
-adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx 64e021c25e61b7bf543f2034e09c6fbce5d330b52a0c5f19e1c77a5f083babab  # GOAT 2 (goat2_chat_media_parity S2): render inline promoted generated/viewed tool images via seam ViewedToolImages (2-line hook, timelineWorkEntryRowAdaptation.test.ts)
+adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx 79f5b9ff99b7751b6fb1200e2dbf60f3bc2809cb4c816b6c274aa12a4160c17e  # GOAT 2: seam ScreenRunRowIcon + ScreenRunInlineSummary single-line surface rows & ViewedToolImages (timelineWorkEntryRowAdaptation.test.ts)
 apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts
 apps/web/src/components/chat/TimelineRowParts.tsx
 apps/web/src/components/chat/TimelineToolActivityIcon.tsx

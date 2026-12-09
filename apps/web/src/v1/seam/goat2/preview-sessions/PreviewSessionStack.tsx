@@ -1,15 +1,17 @@
 // Adapted from GOAT 1 PreviewSessionStack / AgentScreenCard @ aff016ec4486.
 import { type ReactElement, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import {
+  BrowserUseIcon,
+  ComputerUseIcon,
+  PhoneUseIcon,
+} from "../../../../components/icons/SurfaceUseIcons.tsx";
+import {
   ExternalLinkIcon,
-  GlobeIcon,
   MaximizeIcon,
   MinimizeIcon,
-  MonitorIcon,
   MousePointerClickIcon,
   PinIcon,
   RotateCcwIcon,
-  SmartphoneIcon,
   SquareIcon,
   XIcon,
 } from "../../../components/solar/index.tsx";
@@ -137,8 +139,8 @@ function CardHeaderIcon({ card }: { readonly card: PreviewCard }) {
             : ({ _tag: "native-app-icon", app: { _tag: "display-name", displayName: ref.displayName } } as const);
   const minted = useAssetUrlState(GOAT2_ENVIRONMENT_ID, resource);
   const iconUrl = minted._tag === "Success" ? minted.url : null;
-  if (card.kind === "browser") return <GlobeIcon className="size-4" />;
-  if (card.kind === "device") return <SmartphoneIcon className="size-4" />;
+  if (card.kind === "browser") return <BrowserUseIcon className="size-4" />;
+  if (card.kind === "device") return <PhoneUseIcon className="size-4" />;
   if (iconUrl) {
     return (
       <span
@@ -149,7 +151,7 @@ function CardHeaderIcon({ card }: { readonly card: PreviewCard }) {
       />
     );
   }
-  return <MonitorIcon className="size-4" />;
+  return <ComputerUseIcon className="size-4" />;
 }
 
 function CardTooltip({
@@ -237,7 +239,7 @@ function DesktopSessionInfoButton({
             />
           }
         >
-          <MonitorIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <ComputerUseIcon aria-hidden="true" className="size-3.5 shrink-0" />
           {isRemote ? (
             <span
               aria-hidden="true"
