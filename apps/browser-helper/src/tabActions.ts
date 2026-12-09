@@ -55,8 +55,6 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "verify_state",
   "list_tabs",
   "select_tab",
-  "list_popups",
-  "adopt_popup",
   "status",
   "read_page",
   "fetch",
