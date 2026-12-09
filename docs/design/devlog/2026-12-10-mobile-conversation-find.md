@@ -99,8 +99,27 @@ before merge per AGENTS.md section 8).
 - Screen suites that render GoatBotScreen or ThreadDetailScreen mock the two find modules (they mock state/session and
   navigation partially); find is covered by its own suites.
 
+## C-Gate (codex xai/grok-4.7 xhigh)
+Round 1 on 95592c9767: BLOCK, two P1s, fixed red-first in 9193d0c670.
+- P1 a history hit was overwritten: reopening find with the hit's words made the bar reveal the newest match after the
+  feed's jump, so an older hit (still loading) was dropped. The store now carries `start` (the hit's entry, cleared on
+  typing); the bar starts there and leaves the move to the caller's jump.
+- P1 Bot hits looked rows up by turn item id while W4-1 names the message id. Bot `user` / `bot` rows keep
+  `messageId` (`packages/v1/client-runtime/src/goatBot/rows.ts`, pin in `scripts/v1-lift.d/v1_packages.txt`);
+  `botRowIndexOfMessage` resolves the hit.
+- P2 Load older now reveals once when it brings the first matches (once per settled query; streaming never moves the
+  view); Load older and Search history are 44 pt / 48 dp; P3 failure copy neutral.
+- `ConversationFind.test.tsx` mounts the real thread and Bot wrappers (the screen suites mock them): 2 of its 3 tests
+  fail on the pre-fix code and pass after.
+- Not taken (P3, recorded): hit context lines in the sheet, Bot find loading earlier rows, exact-range highlight.
+
 ## Verification Proofs
-On 57d89ca4ed:
+On 9193d0c670: mobile 364 files / 4251 tests pass (threads, goat-bot, keyboard, conversation-find, workspace, home,
+hermesRuntimeSafety, colorClassCoverage, reactCompilerCoverage, i18n); client-runtime goat2 + goatBot 121 files / 1255
+tests; web face tests (bot rows) pass; `pnpm -r typecheck` clean; `check:i18n` 0 missing, `check:ratchets`,
+`v1-lift --check` 0 problems, `check-discipline` 0 findings.
+
+Earlier, on 57d89ca4ed:
 
 - Red first: the new suites failed before their modules existed (import errors); the priority test fails on the base
   dispatcher ("runs a higher priority handler first, whatever registered last": list ran first) and passes after.
