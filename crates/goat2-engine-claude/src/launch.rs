@@ -1004,6 +1004,7 @@ mod host_identity_tests {
             "GOAT2_APP_OWNER_ID",
             "GOAT2_ENGINE_HELPER_ENTRY",
             "GOAT2_FORGE_HELPER_ENTRY",
+            "GOAT2_EMULATOR_IDLE_TIMEOUT_SECS",
         ] {
             assert!(
                 goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS.contains(&name),

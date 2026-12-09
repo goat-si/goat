@@ -164,8 +164,8 @@ describe("Preview managed popup screenshots and redaction diagnostics", () => {
     assert.equal(popupRecord.hidden, true);
     assert.match(popupRecord.tabId, /:popup:1$/);
 
-    const adopted = await autoPort.adoptPopup?.(popupRecord.tabId);
-    assert.ok(adopted && !("kind" in adopted), `expected adopted popup ref, got ${JSON.stringify(adopted)}`);
+    const adopted = await autoPort.selectTab({ tabId: popupRecord.tabId });
+    assert.ok(!("kind" in adopted), `expected adopted popup ref, got ${JSON.stringify(adopted)}`);
 
     // 1. Hidden popup screenshot takes CDP fast-path (zero capturePage calls) with pre+post verify & cleanup.
     const hiddenShot = await autoPort.capturePng(adopted.tabRef);

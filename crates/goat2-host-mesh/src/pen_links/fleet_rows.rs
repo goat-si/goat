@@ -246,4 +246,55 @@ impl PenLinks {
         self.notify_change();
         Trust::Done
     }
+
+    /// Build fail-closed tailnet fleet-matching hints for all bound remote members (strictly excluding
+    /// `self_device_id`), combining cached `PeerHostStatus` Tailscale metadata with host-internal SSH
+    /// config alias targets.
+    pub fn tailnet_match_hints(
+        &self,
+        self_device_id: Option<&str>,
+        ssh_aliases: &std::collections::BTreeMap<String, Vec<String>>,
+    ) -> Vec<crate::tailnet::FleetMemberMatchHint> {
+        let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+        let mut hints = Vec::new();
+        for (node_id, m) in held.iter() {
+            let Some(device_id) = self.bindings.device_of(node_id) else {
+                continue;
+            };
+            if self_device_id == Some(device_id.as_str()) {
+                continue;
+            }
+            let pen_name = if m.info.name.trim().is_empty() {
+                m.last_hello
+                    .as_ref()
+                    .map(|h| h.machine.name.clone())
+                    .unwrap_or_else(|| device_id.clone())
+            } else {
+                m.info.name.clone()
+            };
+            let tailscale_ips = m
+                .last_status
+                .as_ref()
+                .and_then(|s| s.tailscale_ipv4.as_deref())
+                .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+                .into_iter()
+                .collect();
+            let tailscale_dns_name = m
+                .last_status
+                .as_ref()
+                .and_then(|s| s.tailscale_dns_name.clone());
+            let ssh_hostnames = ssh_aliases
+                .get(&pen_name.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_default();
+            hints.push(crate::tailnet::FleetMemberMatchHint {
+                device_id,
+                pen_name,
+                tailscale_ips,
+                tailscale_dns_name,
+                ssh_hostnames,
+            });
+        }
+        hints
+    }
 }

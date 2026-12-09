@@ -75,6 +75,7 @@ pub fn build_peer_host_status_with_telemetry(
             usage: entry.usage,
         })
         .collect();
+    let (tailscale_ipv4, tailscale_dns_name) = goat2_fleet::naming::cached_self_tailscale();
     PeerHostStatus {
         machine,
         server_version: goat2_host_kit::build_info::version(),
@@ -99,5 +100,7 @@ pub fn build_peer_host_status_with_telemetry(
         drain_state,
         auto_update: host.auto_update_state(),
         live_heads: host.live_heads_poke(),
+        tailscale_ipv4,
+        tailscale_dns_name,
     }
 }

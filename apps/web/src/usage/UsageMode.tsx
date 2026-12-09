@@ -14,7 +14,6 @@ import {
 import * as P from "../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
-import type { ProviderFeedState } from "../host/client.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import type { BotRowData } from "../host/store.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
@@ -72,7 +71,6 @@ export function UsageMode(props: {
   const [tab, setTab] = useState<UsageScopeTab>(readInitialUsageTab);
   const [selectedProvider, setSelectedProvider] = useState<UsageProviderKind | null>(null);
   const [selectedMachineId, setSelectedMachineId] = useState<string | null>(null);
-  const [remoteFeeds, setRemoteFeeds] = useState<Readonly<Record<string, ProviderFeedState>>>({});
   const [quotaClockNow, setQuotaClockNow] = useState<number>(() => Date.now());
 
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH });
@@ -94,7 +92,8 @@ export function UsageMode(props: {
     name: t("usage.fleet.thisMachine"),
   };
 
-  // Stable list of online, enabled remote machines to watch for sanctioned read-only provider usage snapshots.
+  // Online, enabled remote machines: Refresh asks each to re-read its providers (a command; readings arrive on the
+  // host's fleet usage feed).
   const remoteOnlineMachines: MachineRef[] = [];
   for (const m of fleetMachines) {
     if (m.status.machine.nodeId === localNodeId) continue;
@@ -102,40 +101,10 @@ export function UsageMode(props: {
     if (m.status.state !== "online") continue;
     remoteOnlineMachines.push(m.status.machine);
   }
-  const remoteOnlineKey = remoteOnlineMachines
-    .map((m) => `${m.nodeId}:${m.name}`)
-    .sort()
-    .join("|");
-
-  // ratchet-allow react-effect-hooks -- subscribes to authenticated Pen 2 remote machines' read-only provider feeds
-  useEffect(() => {
-    if (remoteOnlineMachines.length === 0) {
-      setRemoteFeeds({});
-      return;
-    }
-    const activeIds = new Set(remoteOnlineMachines.map((m) => m.nodeId));
-    setRemoteFeeds((prev) => {
-      const next: Record<string, ProviderFeedState> = {};
-      for (const [id, value] of Object.entries(prev)) {
-        if (activeIds.has(id)) next[id] = value;
-      }
-      return next;
-    });
-    const stops = remoteOnlineMachines.map((machine) =>
-      client.watchMachineProviderState(machine, (state) => {
-        setRemoteFeeds((prev) => {
-          if (prev[machine.nodeId] === state) return prev;
-          return { ...prev, [machine.nodeId]: state };
-        });
-      }),
-    );
-    return () => {
-      for (const stop of stops) stop();
-    };
-  }, [client, remoteOnlineKey]);
-
-  // Build fleet provider sources: always include local host, plus every enabled machine in the fleet snapshot. The
-  // fleet usage feed keeps offline machines' last readings with their state and lastSeenAt.
+  // Build fleet provider sources: this machine from its own providers list, every other enabled machine from the host's
+  // one fleet usage stream, which keeps offline machines' last readings with their state and lastSeenAt.
+  const fleetUsageRefusal =
+    fleetUsage.refusal ?? (fleetUsage.supported === false ? t("usage.fleet.feedUnsupported") : null);
   const { sources, nodeIds: seenNodeIds } = buildUsageSources({
     local: {
       machine: localMachineRef,
@@ -147,8 +116,9 @@ export function UsageMode(props: {
     },
     localNodeKnown: localFleetMachine != null,
     fleetMachines,
-    remoteFeeds,
-    fleetUsage: fleetUsage.supported === true || fleetUsage.machines.length > 0 ? fleetUsage.machines : null,
+    fleetUsage: fleetUsage.machines,
+    fleetUsageStatus: fleetUsageRefusal !== null ? "refused" : fleetUsage.live ? "live" : "loading",
+    fleetUsageRefusal,
   });
 
   // If the selected machine disappeared from the fleet snapshot, fall back to All machines cleanly.

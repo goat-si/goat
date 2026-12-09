@@ -9,10 +9,14 @@
  *   node scripts/mobile-testflight.ts --export-only   # signed IPA, no upload
  *   node scripts/mobile-testflight.ts --distribute-only --build-number 42 --short-version 1.0.0
  *   node scripts/mobile-testflight.ts --dry-run       # print the commands and distribution plan
+ *   node scripts/mobile-testflight.ts --xcodebuild-api-key  # sign with the ASC API key (headless Macs)
  *
- * Signing is automatic for the GOAT team (GOAT_IOS_TEAM_ID, default U9ATA49N28). Xcode needs an
- * Apple account for that team (Xcode > Settings > Accounts), or an App Store Connect API key in
- * ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID (env, .env.local, or ~/.appstoreconnect/goat2.env).
+ * Signing is automatic for the GOAT team (GOAT_IOS_TEAM_ID, default U9ATA49N28). xcodebuild signs
+ * with the Apple account signed in to Xcode (Xcode > Settings > Accounts). An App Store Connect API
+ * key in ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID (env, .env.local, or
+ * ~/.appstoreconnect/goat2.env) drives external TestFlight distribution; xcodebuild uses it only with
+ * --xcodebuild-api-key or GOAT2_XCODEBUILD_USE_ASC_API_KEY=1, because the key overrides the Xcode
+ * account and lacks cloud signing permission on a Mac that has one.
  * See docs/operations/mobile-testflight-goat2.md.
  */
 import * as NodeChildProcess from "node:child_process";
@@ -36,6 +40,12 @@ import {
   type AscCredentials,
 } from "./lib/asc-testflight.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
+import {
+  archiveSigningArgs,
+  exportArchiveArgs,
+  formatLoggedCommand,
+  xcodebuildAuthArgs,
+} from "./lib/testflight-xcodebuild.ts";
 
 const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const MOBILE_ROOT = NodePath.join(REPO_ROOT, "apps/mobile");
@@ -53,6 +63,8 @@ export interface Options {
   readonly whatToTest: string | null;
   readonly shortVersion: string | null;
   readonly ascBuildId: string | null;
+  /** Pass the ASC API key to xcodebuild instead of using Xcode's signed-in Apple account. */
+  readonly xcodebuildApiKey: boolean;
 }
 
 export type ExternalDistributionPlan =
@@ -87,6 +99,7 @@ export function parseOptions(argv: ReadonlyArray<string>, now = Date.now()): Opt
   let whatToTest: string | null = null;
   let shortVersion: string | null = null;
   let ascBuildId: string | null = null;
+  let xcodebuildApiKey = false;
 
   const assertModeSwitch = (flag: string): void => {
     if (modeFlag !== null && modeFlag !== flag) {
@@ -145,6 +158,8 @@ export function parseOptions(argv: ReadonlyArray<string>, now = Date.now()): Opt
         throw new Error("--asc-build-id must be a non-empty App Store Connect build ID.");
       }
       ascBuildId = value;
+    } else if (arg === "--xcodebuild-api-key") {
+      xcodebuildApiKey = true;
     } else if (arg === "--dry-run") {
       dryRun = true;
     } else {
@@ -172,6 +187,9 @@ export function parseOptions(argv: ReadonlyArray<string>, now = Date.now()): Opt
   if (ascBuildId !== null && mode !== "distribute") {
     throw new Error("--asc-build-id can only be used with --distribute-only.");
   }
+  if (xcodebuildApiKey && (mode === "simulator" || mode === "distribute")) {
+    throw new Error(`Cannot combine ${modeFlag} with --xcodebuild-api-key.`);
+  }
 
   return {
     variant,
@@ -184,6 +202,7 @@ export function parseOptions(argv: ReadonlyArray<string>, now = Date.now()): Opt
     whatToTest,
     shortVersion,
     ascBuildId,
+    xcodebuildApiKey,
   };
 }
 
@@ -220,23 +239,6 @@ export function resolveExternalDistributionPlan(
     return { enabled: false, reason: "no_credentials", groupTarget, whatToTest };
   }
   return { enabled: true, groupTarget, whatToTest };
-}
-
-/** The xcodebuild flags that authenticate with an App Store Connect API key, if one is configured. */
-export function apiKeyArgs(
-  environment: NodeJS.ProcessEnv,
-  options?: { readonly homeDir?: string },
-): ReadonlyArray<string> | null {
-  const credentials = resolveAscCredentials(environment, options);
-  if (credentials === null) return null;
-  return [
-    "-authenticationKeyPath",
-    credentials.keyPath,
-    "-authenticationKeyID",
-    credentials.keyId,
-    "-authenticationKeyIssuerID",
-    credentials.issuerId,
-  ];
 }
 
 export function formatDryRunDistributionSummary(input: {
@@ -380,26 +382,6 @@ function hasXcodeAccountForTeam(teamId: string): boolean {
     { encoding: "utf8" },
   );
   return result.status === 0 && result.stdout.includes(teamId);
-}
-
-const REDACTED_XCODE_FLAGS = new Set([
-  "-authenticationKeyPath",
-  "-authenticationKeyID",
-  "-authenticationKeyIssuerID",
-]);
-
-/** Formats a subprocess command line for logging while redacting App Store Connect key flags. */
-export function formatLoggedCommand(command: string, args: ReadonlyArray<string>): string {
-  const displayArgs: Array<string> = [];
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index] ?? "";
-    displayArgs.push(arg);
-    if (REDACTED_XCODE_FLAGS.has(arg) && index + 1 < args.length) {
-      displayArgs.push("[REDACTED]");
-      index += 1;
-    }
-  }
-  return `${command} ${displayArgs.join(" ")}`;
 }
 
 function run(
@@ -701,7 +683,7 @@ async function main(): Promise<void> {
     options = parseOptions(NodeProcess.argv.slice(2));
     testFlightEnv = loadAscEnvOverlay(repoEnv);
     ascCredentials = resolveAscCredentials(testFlightEnv);
-    keyArgs = apiKeyArgs(testFlightEnv);
+    keyArgs = xcodebuildAuthArgs(options, testFlightEnv);
     distributionPlan = resolveExternalDistributionPlan(options, testFlightEnv, ascCredentials);
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
@@ -760,7 +742,7 @@ async function main(): Promise<void> {
   const signed = options.mode !== "simulator";
   if (signed && !options.dryRun && keyArgs === null && !hasXcodeAccountForTeam(teamId)) {
     fail(
-      `Xcode has no Apple account for team ${teamId}. Sign in under Xcode > Settings > Accounts, or set ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID.`,
+      `Xcode has no Apple account for team ${teamId}. Sign in under Xcode > Settings > Accounts, or pass --xcodebuild-api-key (or GOAT2_XCODEBUILD_USE_ASC_API_KEY=1) with ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID set.`,
     );
   }
 
@@ -826,16 +808,7 @@ async function main(): Promise<void> {
   }
 
   const archivePath = NodePath.join(output, `${identity.xcodeName}.xcarchive`);
-  const signing = [
-    "-allowProvisioningUpdates",
-    // Automatic signing archives with a development profile first, and Apple creates one only for
-    // a team with a registered iPhone. This registers an iPhone connected to the Mac.
-    "-allowProvisioningDeviceRegistration",
-    ...(keyArgs ?? []),
-    `DEVELOPMENT_TEAM=${teamId}`,
-    "CODE_SIGN_STYLE=Automatic",
-    `CURRENT_PROJECT_VERSION=${options.buildNumber}`,
-  ];
+  const signing = archiveSigningArgs({ teamId, buildNumber: options.buildNumber, authArgs: keyArgs });
   run(
     "xcodebuild",
     [
@@ -880,17 +853,12 @@ async function main(): Promise<void> {
   }
   run(
     "xcodebuild",
-    [
-      "-exportArchive",
-      "-archivePath",
+    exportArchiveArgs({
       archivePath,
-      "-exportOptionsPlist",
-      plistPath,
-      "-exportPath",
-      NodePath.join(output, "export"),
-      "-allowProvisioningUpdates",
-      ...(keyArgs ?? []),
-    ],
+      exportOptionsPlistPath: plistPath,
+      exportPath: NodePath.join(output, "export"),
+      authArgs: keyArgs,
+    }),
     at,
   );
   if (options.dryRun) {

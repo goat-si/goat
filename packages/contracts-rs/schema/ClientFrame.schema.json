@@ -15891,6 +15891,73 @@
     },
     {
       "additionalProperties": false,
+      "description": "Mint a single-use Pen 2 machine invite token so another computer can join this fleet over relays.\nNever cached for replay (the reply holds a secret token). Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "machine_invite_create",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Join another machine's Pen 2 fleet using a single-use invite token (`goat2pen1_...` / `goat2devpen1_...`).\nRefused by Pen if this machine is already in a multi-member fleet. Never replayed. Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "description": "Optional Pen name for this machine in the joined fleet.",
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "token": {
+          "description": "Single-use Pen 2 invite token minted by the target machine.",
+          "maxLength": 512,
+          "minLength": 8,
+          "pattern": "^[\\x21-\\x7e]{8,512}$",
+          "type": "string"
+        },
+        "type": {
+          "const": "machine_join_invite",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "token"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Read this machine's owner name, machine name and how it reaches its other machines (first run, account\nmenu). Never replayed: a repeat reads Pen and Tailscale again. Local UI socket only.",
       "properties": {
         "clientRequestId": {

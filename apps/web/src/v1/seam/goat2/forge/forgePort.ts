@@ -18,6 +18,7 @@ import { readFreshLru, writeLru, type CacheEntry } from "./forgeCache.ts";
 import { createPrActionsPort, type PrActionsPort, type PrActionMethod, type PrActionScope } from "./forgePrActionsPort.ts";
 import { dispatchIssueWrite } from "./issueWriteDispatch.ts";
 import { mergeSummaryIntoThreadStatus, pullRequestKey, resolveThreadPullRequests, summaryToRef } from "./forgeThreadPullRequests.ts";
+import { OwedRefreshes, watchPullRequestRefreshRevision } from "./pullRequestRefreshRevision.ts";
 import type { PrTemplateChoice } from "./PrTemplatePicker.tsx";
 import type {
   ForgeProviderStatus,
@@ -260,6 +261,11 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   let stopStatus: (() => void) | null = null;
   let stopCapability: (() => void) | null = null;
   let stopPullCapability: (() => void) | null = null;
+  // C-4: host pull request refresh epochs. A moved epoch drops what the port holds and owes each reference one read
+  // with refresh (v1 prMethods.ts hostRefreshes); reads started before it never fill a cache.
+  const owedRefreshes = new OwedRefreshes();
+  let refreshEpoch = 0;
+  let stopRefreshes: (() => void) | null = null;
 
   const notify = (listChanged = true) => {
     version += 1;
@@ -289,6 +295,12 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         if (next !== gitPullSupported) { gitPullSupported = next; notify(); }
       });
     }
+    stopRefreshes = watchPullRequestRefreshRevision(client, () => {
+      refreshEpoch++; owedRefreshes.oweAll(); timelineEpoch++; diffEpoch++;
+      threadCache.clear(); prCache.clear(); timelineCache.clear(); labelCache.clear();
+      diffCache.clear(); contentsCache.clear();
+      notify();
+    });
     stopCapability = client.watchForgeCapability((flag) => {
       const next = flag === true;
       if (next !== enabled) {
@@ -309,6 +321,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
   const stopWatching = () => {
     stopStatus?.();
     stopStatus = null;
+    stopRefreshes?.();
+    stopRefreshes = null;
+    owedRefreshes.clear();
     timelineSupported = false;
     timelineCache.clear();
     labelCache.clear();
@@ -557,7 +572,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       }
       const generation = threadGeneration.get(cacheKey) ?? 0;
       if (!threadGeneration.has(cacheKey)) threadGeneration.set(cacheKey, generation);
-      const flightKey = `thread_pull_request:${cacheKey}:g${generation}:${input.refresh ? "1" : "0"}`;
+      const epoch = refreshEpoch;
+      const flightKey = `thread_pull_request:${cacheKey}:g${generation}:e${epoch}:${input.refresh ? "1" : "0"}`;
       return coalesced(flightKey, async () => {
         const result = await client.threadPullRequest(input);
         if (!result.ok) {
@@ -572,7 +588,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
           ...(rawStatus.detail !== undefined ? { detail: rawStatus.detail } : {}),
           ...(mergedList.length > 0 ? { pullRequests: mergedList } : {}),
         };
-        if ((threadGeneration.get(cacheKey) ?? 0) !== generation) return status;
+        if ((threadGeneration.get(cacheKey) ?? 0) !== generation || epoch !== refreshEpoch) return status;
         threadCache.set(cacheKey, {
           value: status,
           expiresAt: Date.now() + PR_CHECKS_CACHE_TTL_MS,
@@ -603,7 +619,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const cursor = wireInput.cursor;
       const key = JSON.stringify([machineNodeId ?? null, wireInput.threadId ?? null, wireInput.cwd, wireInput.host ?? null, wireInput.repository ?? null, wireInput.query ?? null,
         wireInput.author ?? null, wireInput.draft ?? null, wireInput.review ?? null, wireInput.checks ?? null, wireInput.labels ?? null, wireInput.state, wireInput.involvement, wireInput.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
-      return coalesced(`pull_request_list:${key}`, async () => {
+      return coalesced(`pull_request_list:${key}:e${refreshEpoch}`, async () => {
         const result = await client.pullRequestList(wireInput);
         if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
         if (!result.value?.pullRequestList) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_list" }));
@@ -614,7 +630,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const key = JSON.stringify([machineNodeId ?? null, input]);
-      return coalesced(`pull_request_search:${key}`, async () => {
+      return coalesced(`pull_request_search:${key}:e${refreshEpoch}`, async () => {
         const result = await client.pullRequestSearch(input);
         if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
         if (!result.value?.pullRequestSearch) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_search" }));
@@ -675,14 +691,14 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const cached = readFreshLru(labelCache, key);
       if (cached !== undefined) return cached;
       const generation = timelineGeneration.get(key) ?? 0;
-      const epoch = prWriteEpoch;
-      return coalesced(`pull_request_labels:${key}:${epoch}:${generation}`, async () => {
+      const epoch = prWriteEpoch, moved = refreshEpoch;
+      return coalesced(`pull_request_labels:${key}:${epoch}:${generation}:e${moved}`, async () => {
         const result = await client.pullRequestLabelCandidates({ ...input, input: {} });
         if (!result.ok || !result.value?.pullRequestLabelCandidates) return [];
         const applied = result.value.pullRequestLabelCandidates.candidates
           .filter((candidate) => candidate.isApplied)
           .map((candidate) => ({ name: candidate.name, color: candidate.color }));
-        if (prWriteEpoch === epoch && (timelineGeneration.get(key) ?? 0) === generation) {
+        if (prWriteEpoch === epoch && moved === refreshEpoch && (timelineGeneration.get(key) ?? 0) === generation) {
           writeLru(labelCache, key, applied, 256);
         }
         return applied;
@@ -785,9 +801,10 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         return cached.value;
       }
       const generation = timelineGeneration.get(key) ?? 0;
-      const flightKey = `pull_request_get:${key}:${generation}:${input.includeDetail ? "1" : "0"}:${input.refresh ? "1" : "0"}`;
+      const owed = owedRefreshes.take(key), refresh = input.refresh === true || owed, epoch = refreshEpoch;
+      const flightKey = `pull_request_get:${key}:${generation}:e${epoch}:${input.includeDetail ? "1" : "0"}:${refresh ? "1" : "0"}`;
       return coalesced(flightKey, async () => {
-        const result = await client.pullRequestGet(input);
+        const result = await client.pullRequestGet(refresh ? { ...input, refresh: true } : input);
         if (!result.ok) {
           throw Object.assign(new Error(result.error?.message ?? webT("forge.prLoadFailed")), result.error);
         }
@@ -803,9 +820,14 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         const ttl =
           summary.state === "merged" ? PR_MERGED_DETAIL_CACHE_TTL_MS : PR_DETAIL_CACHE_TTL_MS;
         if ((timelineGeneration.get(key) ?? 0) !== generation) throw new Error("Pull request changed while loading. Refresh and try again.");
+        if (epoch !== refreshEpoch) return answer;
         prCache.set(key, { value: answer, expiresAt: Date.now() + ttl });
         updateCachedThreadsForSummary(summary, detail, undefined, machineNodeId);
         return answer;
+      }).catch((error: unknown) => {
+        // A later move already owes every key again: giving this one back would spend that read twice.
+        if (owed && epoch === refreshEpoch) owedRefreshes.restore(key);
+        throw error;
       });
     },
     subscribePullRequest(input, cb, onError) {

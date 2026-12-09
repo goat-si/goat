@@ -1,25 +1,49 @@
 // Pure GOAT 2 <-> GOAT 1 turn capability context serialization, display extraction, and draft collapse.
-// Bridges readable composer markdown (`[@Browser](capability:browser)`, `[@Computer](capability:computer-use)`)
-// with GOAT 1's canonical `<goat_context version="1">` provider envelope and sent-message context chips.
-import type { CapabilityContextRecord, TurnCapability } from "@goat/contracts";
+// Bridges readable composer markdown (`[@Browser](capability:browser)`, `[@Computer](capability:computer-use)`,
+// `[@Phone](capability:phone)`) with the canonical `<goat_context version="1">` provider envelope and
+// sent-message context chips.
+import {
+  ComposerContextId,
+  type CapabilityContextRecord,
+  type TurnCapability,
+  type UnknownContextRecord,
+} from "@goat/contracts";
 import {
   formatComposerContextReference,
   projectComposerContextForProvider,
 } from "../../../../../../../packages/v1/shared/src/composerContextReferences.ts";
 import { turnCapabilityContextRecord } from "../../../../../../../packages/v1/shared/src/turnCapabilities.ts";
-import { formatCapabilityChipMarkdown } from "./composerChipNodes.tsx";
+import {
+  formatCapabilityChipMarkdown,
+  type ComposerCapabilitySlug,
+} from "./composerChipNodes.tsx";
 
 const CONTEXT_ENVELOPE_OPEN = '<goat_context version="1">';
 const CONTEXT_ENVELOPE_CLOSE = "</goat_context>";
 
+const PHONE_CAPABILITY_CONTEXT_ID = ComposerContextId.make("capability_phone");
+const PHONE_CAPABILITY_PROVIDER_MARKER = "[Capability: Phone; ref=capability_phone]";
+const PHONE_CAPABILITY_CONTEXT_ENTRY =
+  '<context kind="capability" id="capability_phone">\ncapability: phone\nUse GOAT\'s Phone Use tools (device.list/device.open and screen.phone() in goat_screen_run) to see and operate a connected phone, iOS Simulator, or Android emulator for this turn.\n</context>';
+
+function phoneCapabilityContextRecord(): UnknownContextRecord {
+  return {
+    version: 1,
+    kind: "phone-capability",
+    contextId: PHONE_CAPABILITY_CONTEXT_ID,
+    label: "Phone",
+    payload: { capability: "phone" },
+  };
+}
+
 const CAPABILITY_DRAFT_LINK_PATTERN =
-  /(?<!!)(?:\[@Browser\]\(capability:browser\)|\[@Computer\]\(capability:computer-use\))/g;
+  /(?<!!)(?:\[@Browser\]\(capability:browser\)|\[@Computer\]\(capability:computer-use\)|\[@Phone\]\(capability:phone\))/g;
 
 const CAPABILITY_PROVIDER_MARKER_PATTERN =
-  /\[Capability: [^[\];\n]*; ref=(capability_browser|capability_computer-use)\]/g;
+  /\[Capability: [^[\];\n]*; ref=(capability_browser|capability_computer-use|capability_phone)\]/g;
 
 const CAPABILITY_CONTEXT_LINK_PATTERN =
-  /(?<!!)\[[^[\]\n]*\]\(goat-context:\/\/v1\/capability\/(capability_browser|capability_computer-use)\)/g;
+  /(?<!!)\[[^[\]\n]*\]\(goat-context:\/\/v1\/(?:capability|phone-capability)\/(capability_browser|capability_computer-use|capability_phone)\)/g;
 
 const TRAILING_REVIEW_COMMENTS_ONLY =
   /^(?:\s*<review_comment\b[^>]*>[\s\S]*?<\/review_comment>\s*)*$/;
@@ -185,16 +209,17 @@ function replaceOutsideCode(
   return out;
 }
 
-function capabilityForContextId(id: string): TurnCapability | null {
+function capabilityForContextId(id: string): ComposerCapabilitySlug | null {
   if (id === "capability_browser") return "browser";
   if (id === "capability_computer-use") return "computer-use";
+  if (id === "capability_phone") return "phone";
   return null;
 }
 
 /**
  * Expands composer capability markdown chips (`[@Browser](capability:browser)`,
- * `[@Computer](capability:computer-use)`) outside fenced/inline code into GOAT 1's canonical
- * inline markers + trailing `<goat_context version="1">` envelope.
+ * `[@Computer](capability:computer-use)`, `[@Phone](capability:phone)`) outside fenced/inline code
+ * into canonical inline markers + trailing `<goat_context version="1">` envelope.
  * Returns `text` unchanged when no capability chips appear outside code.
  */
 export function expandCapabilityChipsForSend(text: string): string {
@@ -202,10 +227,16 @@ export function expandCapabilityChipsForSend(text: string): string {
 
   const seenCaps = new Set<TurnCapability>();
   const records: CapabilityContextRecord[] = [];
+  let hasPhone = false;
   let matchCount = 0;
 
   const replaced = replaceOutsideCode(text, (segment) =>
     segment.replace(CAPABILITY_DRAFT_LINK_PATTERN, (fullMatch) => {
+      matchCount += 1;
+      if (fullMatch === "[@Phone](capability:phone)") {
+        hasPhone = true;
+        return PHONE_CAPABILITY_PROVIDER_MARKER;
+      }
       const capability: TurnCapability =
         fullMatch === "[@Browser](capability:browser)" ? "browser" : "computer-use";
       const record = turnCapabilityContextRecord(capability);
@@ -213,18 +244,30 @@ export function expandCapabilityChipsForSend(text: string): string {
         seenCaps.add(capability);
         records.push(record);
       }
-      matchCount += 1;
       return formatComposerContextReference(record);
     }),
   );
 
   if (matchCount === 0) return text;
-  return projectComposerContextForProvider({ text: replaced, records });
+  if (records.length === 0 && hasPhone) {
+    return `${replaced}\n\n${CONTEXT_ENVELOPE_OPEN}\n${PHONE_CAPABILITY_CONTEXT_ENTRY}\n${CONTEXT_ENVELOPE_CLOSE}`;
+  }
+  const projected = projectComposerContextForProvider({ text: replaced, records });
+  if (!hasPhone) return projected;
+  const closeIdx = projected.lastIndexOf(CONTEXT_ENVELOPE_CLOSE);
+  if (closeIdx === -1) {
+    return `${projected}\n\n${CONTEXT_ENVELOPE_OPEN}\n${PHONE_CAPABILITY_CONTEXT_ENTRY}\n${CONTEXT_ENVELOPE_CLOSE}`;
+  }
+  return `${projected.slice(0, closeIdx)}${PHONE_CAPABILITY_CONTEXT_ENTRY}\n${projected.slice(closeIdx)}`;
 }
 
 interface ParsedEnvelopeEntry {
   readonly raw: string;
-  readonly recognizedCapabilityId: "capability_browser" | "capability_computer-use" | null;
+  readonly recognizedCapabilityId:
+    | "capability_browser"
+    | "capability_computer-use"
+    | "capability_phone"
+    | null;
 }
 
 function parseEnvelopeEntries(inner: string): ParsedEnvelopeEntry[] | null {
@@ -258,7 +301,9 @@ function parseEnvelopeEntries(inner: string): ParsedEnvelopeEntry[] | null {
     const recognizedCapabilityId =
       !isSelfClosing &&
       kind === "capability" &&
-      (id === "capability_browser" || id === "capability_computer-use")
+      (id === "capability_browser" ||
+        id === "capability_computer-use" ||
+        id === "capability_phone")
         ? id
         : null;
 
@@ -273,7 +318,7 @@ function parseEnvelopeEntries(inner: string): ParsedEnvelopeEntry[] | null {
 
 export interface ExtractedCapabilityContext {
   readonly text: string;
-  readonly records: ReadonlyArray<CapabilityContextRecord>;
+  readonly records: ReadonlyArray<CapabilityContextRecord | UnknownContextRecord>;
 }
 
 /**
@@ -325,16 +370,24 @@ export function extractCapabilityContextForDisplay(
   const body = text.slice(0, bodyEnd);
 
   const matchedIds = new Set<string>();
-  const seenCaps = new Set<TurnCapability>();
-  const records: CapabilityContextRecord[] = [];
+  const seenCaps = new Set<ComposerCapabilitySlug>();
+  const records: Array<CapabilityContextRecord | UnknownContextRecord> = [];
 
   const replacedBody = replaceOutsideCode(body, (segment) =>
     segment.replace(CAPABILITY_PROVIDER_MARKER_PATTERN, (fullMatch, id: string) => {
       if (!envelopeCapabilityIds.has(id)) return fullMatch;
       const capability = capabilityForContextId(id);
       if (!capability) return fullMatch;
-      const record = turnCapabilityContextRecord(capability);
       matchedIds.add(id);
+      if (capability === "phone") {
+        const record = phoneCapabilityContextRecord();
+        if (!seenCaps.has(capability)) {
+          seenCaps.add(capability);
+          records.push(record);
+        }
+        return formatComposerContextReference(record);
+      }
+      const record = turnCapabilityContextRecord(capability);
       if (!seenCaps.has(capability)) {
         seenCaps.add(capability);
         records.push(record);
@@ -371,7 +424,12 @@ export function extractCapabilityContextForDisplay(
 export function collapseCapabilityContextForDraft(text: string): string {
   const extracted = extractCapabilityContextForDisplay(text);
   const base = extracted ? extracted.text : text;
-  if (!base.includes("](goat-context://v1/capability/")) return base;
+  if (
+    !base.includes("](goat-context://v1/capability/") &&
+    !base.includes("](goat-context://v1/phone-capability/")
+  ) {
+    return base;
+  }
 
   return replaceOutsideCode(base, (segment) =>
     segment.replace(CAPABILITY_CONTEXT_LINK_PATTERN, (fullMatch, id: string) => {

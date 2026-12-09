@@ -9,6 +9,7 @@ import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 // project here it shows under (remoteCardGroupOf), copies a link naming its machine, and keeps Project settings
 // disabled: Settings > Projects edits this machine's projects only (settingsScope.tsx SETTINGS_DEVICE_ONLY_PATHS).
 import { EnvironmentId, ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat/contracts";
+import { formatThreadLink } from "@goat/shared/threadLinks";
 import type { TimestampFormat } from "@goat/contracts/settings";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
@@ -222,7 +223,28 @@ export function threadMenuItems(
     supports: { settlement: true, autoSettleOptOut: true, snooze: true, pinning: true, titleRegeneration: true },
     snoozePresets,
   });
-  return { items: card.machine ? disableRemoteActions(laterDisabled(items), card.machine, options) : laterDisabled(items), snoozePresets };
+  const served = card.machine ? disableRemoteActions(laterDisabled(items), card.machine, options) : laterDisabled(items);
+  return { items: promoteCopyThread(served), snoozePresets };
+}
+
+/**
+ * "Copy thread" as a first-class item (owner 2026-12-10): first in the menu and out of the Copy submenu, which keeps
+ * Path, Branch and Thread ID. Copying needs no operate right and no forwarding host, so it is the same on a thread
+ * here, on a linked machine over Pen 2 or behind a hub. Pasting the link into a composer makes a thread chip.
+ */
+export function promoteCopyThread(
+  items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
+): ContextMenuItem<ThreadActionMenuId>[] {
+  const rest = items.map((item) =>
+    item.id === "copy" && item.children
+      ? { ...item, children: item.children.filter((child) => child.id !== "copy-thread") }
+      : item,
+  );
+  const [next, ...others] = rest;
+  return [
+    { id: "copy-thread", label: webT("sidebar.menu.copyThread"), icon: "copy" },
+    ...(next ? [{ ...next, separatorBefore: true }, ...others] : []),
+  ];
 }
 
 /**
@@ -232,7 +254,8 @@ export function threadMenuItems(
  * wherever it is pasted, so a bare id never resolves on the wrong machine.
  */
 export function threadLinkMarkdown(card: Pick<ThreadCard, "id" | "title"> & { readonly machine?: { readonly nodeId: string } | null | undefined }): string {
-  if (!card.machine) return "[" + card.title + "](goat-thread://v1/" + card.id + ")";
+  // GOAT's own formatter: brackets in a title would break the link (and the chip a paste makes of it).
+  if (!card.machine) return formatThreadLink(card.id, card.title);
   const label = card.title.replace(/[[\]\\\r\n]/g, " ").replace(/\s+/g, " ").trim() || card.id;
   return `[Thread: ${label}](thread:${encodeURIComponent(card.machine.nodeId)}:${encodeURIComponent(card.id)})`;
 }

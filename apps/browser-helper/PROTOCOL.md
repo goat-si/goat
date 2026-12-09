@@ -141,6 +141,14 @@ Response `result`:
   - `unknown`: `reason` (`lost_channel` | `not_in_ledger` | `epoch_changed`)
 - When `outcome` is `{ kind: "refused", reason: "browser_not_installed" }`, `result.detail` may carry `{ message, installHint }`.
 
+Popups (Electron parity, `apps/desktop/src/preview/PopupLifecycle.ts`): a page popup (`window.open`,
+`<a target="_blank">`) opened from a thread's tab becomes a tab of that thread with `tabId`
+`<openerTabId>:popup:<n>`. Each top-level opener numbers its popups from 1 and never reuses a number; a popup opened by
+a popup counts against the same top-level opener. `list_tabs` returns popups with `isPopup: true`, `openerTabId` and
+`adopted`, and their URLs without credentials, query or fragment. `select_tab` by `tabId` or URL marks a popup
+adopted and returns its `tabRef`. Any other op name, including the removed `list_popups` and `adopt_popup`, is
+refused with `unsupported_op`.
+
 ### `cancel`
 
 Aborts an in-flight or queued request immediately without waiting for `maxInFlight` slot availability or being blocked by `shutdown`.

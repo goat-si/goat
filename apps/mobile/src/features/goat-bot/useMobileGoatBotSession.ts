@@ -67,6 +67,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentQuery } from "../../state/query";
 import { updateMobilePreferencesAtom } from "../../state/preferences";
+import { environmentSession } from "../../state/session";
 import { environmentThreadDetails } from "../../state/threads";
 import { useThreadVisibleTurnItems } from "../../state/use-thread-detail";
 import { useServerConfigs, useThreadShell } from "../../state/entities";
@@ -176,6 +177,7 @@ function goat2HostShownKeys(
 }
 const NO_PERMISSION = Atom.make(false);
 const NO_CONNECTION = Atom.make(null);
+const NO_SESSION_STATE = Atom.make<AsyncResult.AsyncResult<unknown, unknown> | null>(null);
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => {
@@ -458,7 +460,7 @@ export function useMobileGoatBotSession(
   const environment = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
   const environmentId = environment?.environmentId ?? null;
   // The computer the bot belongs to even while this device does not list it.
-  const savedEnvironmentId = home.botRef?.environmentId ?? home.pickedEnvironmentId;
+  const savedEnvironmentId = home.botRef?.environmentId ?? home.pickedEnvironmentId ?? null;
   const configs = useServerConfigs();
   const capabilities =
     environmentId === null ? undefined : configs.get(environmentId)?.environment.capabilities;
@@ -484,7 +486,12 @@ export function useMobileGoatBotSession(
   // Offline the list is not read; the last answer for this computer and bot still decides which
   // task cards the chat leaves to Home, and Home gets that same answer to list them from.
   const workScope = goatBotWorkListScope(environmentId, member?.botId ?? null);
-  const keptList = useKeptWhileOffline(threads.data, workScope, environment?.connected !== true);
+  const keptList = useKeptWhileOffline(
+    threads.data,
+    workScope,
+    environment?.connected !== true,
+    threads.isPending,
+  );
   const keptWork: GoatBotKeptWork | null =
     keptList === null ? null : { scope: workScope, list: keptList };
   const keptTaskIds = useMemo(
@@ -510,6 +517,15 @@ export function useMobileGoatBotSession(
       ? NO_PERMISSION
       : channelEnvironment.ingest.permissionAtom(environmentId),
   );
+  const sessionStateResult = useAtomValue(
+    environmentId === null || typeof environmentSession?.sessionStateAtom !== "function"
+      ? NO_SESSION_STATE
+      : environmentSession.sessionStateAtom(environmentId),
+  );
+  const sessionPending =
+    sessionStateResult !== undefined &&
+    sessionStateResult !== null &&
+    AsyncResult.isInitial(sessionStateResult);
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
   const getSnapshot = () => (environmentId === null ? undefined : sessions.get(environmentId));
   const session = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
@@ -881,12 +897,29 @@ export function useMobileGoatBotSession(
           ensure,
         });
   const refusedBy = goatBotRefusedBy(resolved);
+  const targetEnvironment =
+    resolved.kind === "offline" || resolved.kind === "home_offline"
+      ? home.environments.find((entry) => entry.environmentId === resolved.environmentId)
+      : undefined;
+  const transportConnecting =
+    (resolved.kind === "offline" || resolved.kind === "home_offline") &&
+    refusedBy === null &&
+    targetEnvironment?.refused !== true &&
+    targetEnvironment?.connecting === true;
+  const permissionDenied =
+    connected &&
+    capable &&
+    (taskInputRefused || (!sessionPending && (!canEnsure || !canIngest)));
   const availability: GoatBotAvailability["kind"] | "permission" =
-    resolved.kind === "ready" || resolved.kind === "connecting"
-      ? connected && capable && (!canEnsure || !canIngest || taskInputRefused)
-        ? "permission"
-        : resolved.kind
-      : resolved.kind;
+    home.prefsLoading === true
+      ? "connecting"
+      : transportConnecting
+        ? "connecting"
+        : resolved.kind === "ready" || resolved.kind === "connecting"
+          ? permissionDenied
+            ? "permission"
+            : resolved.kind
+          : resolved.kind;
   const canSend =
     visible &&
     homeReady &&
@@ -1012,6 +1045,13 @@ export function useMobileGoatBotSession(
       rows.length === 0 &&
       historyError === null &&
       (historyStatus === "empty" || historyStatus === "synchronizing"),
+    /** Cached rows are already visible while live history catch-up is synchronizing after reconnect. */
+    historySyncing:
+      connected &&
+      historyRef !== null &&
+      rows.length > 0 &&
+      historyError === null &&
+      historyStatus === "synchronizing",
     /** The connected computer failed to send the conversation and nothing of it is shown. */
     historyFailed: connected && historyRef !== null && rows.length === 0 && historyError !== null,
     replyingSince,

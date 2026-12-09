@@ -12,6 +12,7 @@ pub mod live_control;
 pub mod live_frames;
 pub mod phone_port;
 pub mod relay;
+pub mod remote_app;
 pub mod site_notes;
 pub mod supervisor;
 mod tabs;

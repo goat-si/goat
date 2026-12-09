@@ -2555,3 +2555,20 @@ describe("Plan mode switch", () => {
     }
   });
 });
+describe("pull request watch updates (goat2-host-core core/pr_watch.rs)", () => {
+  it("keeps the engine's echo of GOAT's own input createdBy system, so the phone draws its event row", () => {
+    const text = "Pull request #4833 (https://github.com/goat-si/goat/pull/4833) was merged, so GOAT stopped watching it.";
+    const state = applyThreadEvents(emptyThreadState("t-1"), "t-1", [
+      makeLine(1, { type: "input.accepted", inputId: "w1", from: { kind: "system" }, mode: "steer", text, clientRequestId: "pr-watch:terminal:w1" } as unknown as Extract<LogLine, { type: "input.accepted" }>),
+      makeLine(2, { type: "run.started", runId: "run-1", inputIds: ["w1"], generation: 1, engineRef: null } as unknown as Extract<LogLine, { type: "run.started" }>),
+      makeLine(3, {
+        type: "item.completed",
+        runId: "run-1",
+        engineLocator: null,
+        item: { ...baseItem("echo-w1", 1), type: "user_message", messageId: "w1", text, createdBy: "user", creationSource: "provider", inputIntent: "steer", attachments: [] },
+      } as unknown as Extract<LogLine, { type: "item.completed" }>),
+    ]);
+    const users = projectGoat2Thread(state).messages.filter((message) => message.role === "user");
+    expect(users.map((message) => [message.text, message.createdBy])).toEqual([[text, "system"]]);
+  });
+});
