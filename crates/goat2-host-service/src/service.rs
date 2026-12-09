@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+pub mod activate;
 pub mod auto_update;
 pub mod env;
 pub mod fleet_latest;
@@ -116,6 +117,17 @@ pub fn dispatch(
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         systemd::dispatch(command, dir, std::env::consts::OS)
+    }
+}
+
+/// Print a service command's JSON report, or its error and exit with its code (`goat2-host service`).
+pub fn print_report(result: Result<serde_json::Value, (i32, String)>) {
+    match result {
+        Ok(report) => println!("{report}"),
+        Err((code, err)) => {
+            eprintln!("goat2-host service: {err}");
+            std::process::exit(code);
+        }
     }
 }
 
