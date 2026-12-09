@@ -40,8 +40,10 @@ impl Actor {
                 "Context compaction must run as a separate turn. Queue it or wait for the active turn to finish.",
             ));
         }
-        // A Stop reached this turn: it starts the next run once the engine answers.
-        if run.stopping || self.resend_blocked() || run.turn_id.is_empty() {
+        // A Stop reached this turn, or a switch's handoff waits (deferred /compact): next run.
+        let card = self.host.inner.store.card(&self.id);
+        let waits = card.as_ref().is_some_and(|c| c.handoff_pending.is_some());
+        if run.stopping || self.resend_blocked() || run.turn_id.is_empty() || waits {
             return Ok(None);
         }
         let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
@@ -65,7 +67,6 @@ impl Actor {
             run_id: run_id.clone(),
         })])?;
         let store = &self.host.inner.store;
-        let card = store.card(&self.id);
         let parent = card.as_ref().and_then(|c| c.side_chat_of.clone());
         let cwd = card
             .as_ref()
