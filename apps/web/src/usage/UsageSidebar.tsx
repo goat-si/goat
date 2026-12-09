@@ -2,6 +2,7 @@
 // --surface-shell geometry (zero right border, --goat2-sidebar-width resizable) and FE-COLOR-RESTRAINT-01.
 import type { CSSProperties, ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
+import { HintTooltip } from "@v1/hint-tooltip";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import { useWebT } from "../i18n/index.ts";
 import type {
@@ -139,21 +140,22 @@ function SidebarRow({
   readonly link?: boolean;
 }) {
   return (
-    <button
-      type="button"
-      className="us-sb-row"
-      data-active={active ? "true" : "false"}
-      {...(link ? {} : { "aria-pressed": active })}
-      {...(title === undefined ? {} : { title })}
-      onClick={onClick}
-      {...dataAttr}
-    >
-      <span style={{ alignItems: "center", display: "inline-flex", flexShrink: 0, width: 15, justifyContent: "center" }}>
-        {icon}
-      </span>
-      <span style={rowTextStyle(active)}>{label}</span>
-      {trailing !== undefined ? <span style={COUNT_STYLE}>{trailing}</span> : null}
-    </button>
+    <HintTooltip label={title} describe side="right">
+      <button
+        type="button"
+        className="us-sb-row"
+        data-active={active ? "true" : "false"}
+        {...(link ? {} : { "aria-pressed": active })}
+        onClick={onClick}
+        {...dataAttr}
+      >
+        <span style={{ alignItems: "center", display: "inline-flex", flexShrink: 0, width: 15, justifyContent: "center" }}>
+          {icon}
+        </span>
+        <span style={rowTextStyle(active)}>{label}</span>
+        {trailing !== undefined ? <span style={COUNT_STYLE}>{trailing}</span> : null}
+      </button>
+    </HintTooltip>
   );
 }
 

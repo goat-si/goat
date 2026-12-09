@@ -482,3 +482,16 @@ function placeholderHits(file: string, text: string): PlaceholderHit[] {
   return findings;
 }
 
+/** A JSX spread whose expression builds an object literal with a title key ({...{ title }}, {...(c ? { title } : {})}):
+ * on an intrinsic tag it is a native title tooltip like a title= attribute (native-title-tooltips). */
+export function spreadsLiteralTitle(expression: ts.Node): boolean {
+  if (ts.isObjectLiteralExpression(expression)) {
+    const titled = expression.properties.some((property) =>
+      (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
+      (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) &&
+      property.name.text === "title");
+    if (titled) return true;
+  }
+  return ts.forEachChild(expression, (child) => (spreadsLiteralTitle(child) ? true : undefined)) === true;
+}
+

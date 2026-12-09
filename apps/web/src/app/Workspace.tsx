@@ -42,7 +42,6 @@ import { closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, ope
 import { setProvidersOpener } from "../providers/navigation.ts";
 import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
-import { modShortcutLabel } from "../ui-state/shortcuts.ts";
 import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
 import { useMemoryDreamReview } from "../settings/memory/useMemoryDreamReview.ts";
 import { routineBotOptions } from "../settings/routines/types.ts";
@@ -392,7 +391,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         >
           {resolvedRailDestinations.filter((item) => item.shown).map((item) => (
             <div key={item.id} data-rail-dest={item.id} style={{ display: "contents" }}>
-              <RailDestinationTooltip label={item.id === "usage" ? webTForLocale("nav.usageShortcut", { shortcut: modShortcutLabel("U") }, locale) : railDestinationMeta[item.id].label}>{(trigger) => railDestinationMeta[item.id].renderRailItem(trigger)}</RailDestinationTooltip>
+              <RailDestinationTooltip label={railDestinationMeta[item.id].tooltip ?? railDestinationMeta[item.id].label}>{(trigger) => railDestinationMeta[item.id].renderRailItem(trigger)}</RailDestinationTooltip>
             </div>
           ))}
         </div>

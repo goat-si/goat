@@ -170,7 +170,9 @@ describe("UsageSidebar", () => {
     expect(container.querySelector('[data-usage-nav-provider="pi"]')).toBeNull();
     const notSetUp = container.querySelector<HTMLButtonElement>("[data-usage-nav-not-set-up]");
     expect(notSetUp?.textContent).toBe("Not set up2");
-    expect(notSetUp?.getAttribute("title")).toBe("Not set up on any machine: Claude Code, Pi. Open Providers to set them up.");
+    // The hint is the app tooltip (HintTooltip), not a native title; screen readers still get it as a description.
+    expect(notSetUp?.hasAttribute("title")).toBe(false);
+    expect(notSetUp?.getAttribute("aria-description")).toBe("Not set up on any machine: Claude Code, Pi. Open Providers to set them up.");
     expect(notSetUp?.hasAttribute("aria-pressed")).toBe(false);
     expect(container.querySelector('[data-usage-nav-provider="all"]')?.textContent).toContain("2");
     act(() => notSetUp?.click());
