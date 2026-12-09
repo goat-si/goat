@@ -35,7 +35,10 @@ fresh one is spawned from the card on the next message. A trivial first message 
   driver is never reclaimed. Codex, Claude, Pi and the SDK helper resume from their engine reference
   (the path a host restart already uses); ACP does only when the agent advertised `loadSession` or
   `session/resume`. Claude reports its process-bound background work. A queued engine continuation
-  counts as background work.
+  counts as background work, and so does any work only this session can finish (an open sign-in,
+  a runless request; review round 1). The Codex driver reports its own busy state (a native turn
+  GOAT does not own, a working native subagent). The card's engine reference must match the live
+  session's before a reclaim.
 - Actor eviction: after an idle reclaim the actor arms a retention timer (`ACTOR_IDLE_RETENTION_SECS`,
   10 min). On that check it leaves only when every in-memory field is idle (`Actor::quiescent`) and,
   under the actors lock, the map entry and its own sender are the only strong senders and the mailbox
@@ -50,7 +53,33 @@ fresh one is spawned from the card on the next message. A trivial first message 
 
 ## Proofs (observed on this branch)
 
-PROOFS_PLACEHOLDER
+Commits `86e3a09e27` (slice) and `dcb5174a9c` (review round 1 fixes), on lidge (Linux x86_64).
+
+- `cargo test --locked -p goat2-host-core --lib idle_reclaim_tests`: 7 passed (unfocused reclaim and resume
+  of the same engine reference; warm slot outlives the short time; non-resumable kept; background work
+  kept; open sign-in kept; quiescent actor evicted and a fresh one resumes with a higher process
+  generation; an actor with a live engine stays).
+- Failing first: with the old unconditional `stop_session("idle")` restored, 5 of those tests failed
+  (the unfocused-reclaim test passes on both); with `holds_work` removed, the sign-in test failed; with
+  the title guard disabled, `thread_title::a_trivial_first_message_takes_its_own_text_as_title_without_a_model_call`
+  failed.
+- `cargo test --locked -p goat2-host-core --lib`: 1449 passed, 0 failed, 3 ignored (on `86e3a09e27`).
+- `cargo test --locked -p goat2-host --test core_behaviour --test admission --test thread_title --test bot_runtime`:
+  all ok on `dcb5174a9c`; `--test thread_actions` 53 passed on `86e3a09e27`.
+- `cargo test --locked -p goat2-host-kit -p goat2-engine-api -p goat2-contracts`: 0 failed.
+- `cargo test --locked --no-fail-fast -p goat2-engine-codex`: 409 passed, 0 failed on `dcb5174a9c`. One earlier
+  run had `direct_goal_control_pause_and_clear_call_goal_rpcs_without_synthetic_assistant_turns` fail in its
+  shutdown helper; it passed 5 of 5 alone and in 3 full runs after.
+- `cargo test --locked -p goat2-engine-claude -p goat2-engine-acp -p goat2-engine-sdk -p goat2-host-engines`: 0 failed
+  (on `86e3a09e27` plus the fake-engine counter).
+- `cargo clippy -p goat2-host-core -p goat2-host -p goat2-host-kit -p goat2-host-engines -p goat2-engine-api -p goat2-engine-claude -p goat2-engine-acp -p goat2-engine-sdk -p goat2-engine-codex --all-targets --locked -- -D warnings`: exit 0.
+- `cargo fmt --all --check`: clean. `pnpm check:ratchets`: no ratchet raised (`host-core-src-lines` 170292 -> 170132).
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Review: Codex `xai/grok-4.7` round 1 found no P0 and one P1 (an idle reclaim could decline an open sign-in),
+  fixed in `dcb5174a9c` together with three P2s (Codex driver busy state, stored engine reference check,
+  weak-sender doc).
+
+NOT RUN: `cargo test --workspace`; macOS and Windows runs; a live-app RSS measurement.
 
 ## Open
 
