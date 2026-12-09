@@ -112,13 +112,15 @@ fn clean_name(label: &str) -> Option<String> {
 ///
 /// CPU and memory are percentages as v1 Fleet draws them (fleetTelemetry.ts:73-85: CPU busy x 100;
 /// memory used = total - available). `maxThreads` is null: GOAT 2 has no per-machine thread cap
-/// (owner decision 2026-11-29, no fixed run cap). `heavySlots` is 0: the heavy-work slots are a
-/// proposal not built yet (PRD part4/plan.md, goat2-fleet row).
+/// (owner decision 2026-11-29, no fixed run cap). `heavySlots` is [heavy_slots] of
+/// `active_work`: the host scheduler's live count of heavy work it holds (admitted runs, those
+/// parked on a child wait included, plus workspace preparations in flight).
 pub fn host_sample(
     reading: &Reading,
     pressure: HostPressure,
     disk: HostDiskPressure,
     admission: HostAdmission,
+    active_work: usize,
 ) -> Option<HostSample> {
     let cpu = reading.cpu_utilization.filter(|c| c.is_finite())?;
     let total = reading.memory_total_bytes.filter(|t| *t > 0)?;
@@ -133,11 +135,20 @@ pub fn host_sample(
             .map(|v| (v * 100.0).round() / 100.0),
         disk,
         max_threads: None,
-        heavy_slots: 0,
+        heavy_slots: heavy_slots(active_work, &admission),
         pressure,
         admission,
         folders_not_responding: Vec::new(),
     })
+}
+
+/// Heavy-work slots a machine holds: the scheduler's active count (admitted runs, parked ones
+/// included, plus workspace preparations), never below the runs admission counts as running (the
+/// two are read at slightly different moments), saturating at `u32::MAX`.
+pub fn heavy_slots(active_work: usize, admission: &HostAdmission) -> u32 {
+    u32::try_from(active_work)
+        .unwrap_or(u32::MAX)
+        .max(admission.running)
 }
 
 /// The fleet as this host sees it in stage A: this device alone, online (it answers, since it
@@ -328,7 +339,7 @@ mod tests {
 
     #[test]
     fn the_sample_uses_v1_percentages_and_used_memory() {
-        let s = host_sample(&reading(), pressure(), disk(), admission()).unwrap();
+        let s = host_sample(&reading(), pressure(), disk(), admission(), 2).unwrap();
         assert_eq!(s.cpu_percent, 43);
         assert_eq!(s.memory_total_bytes, 16 << 30);
         assert_eq!(s.memory_used_bytes, 10 << 30);
@@ -341,12 +352,32 @@ mod tests {
     }
 
     #[test]
+    fn heavy_slots_follow_the_heavy_work_the_host_holds() {
+        // Idle host: no heavy slot held.
+        let mut idle = admission();
+        idle.running = 0;
+        let s = host_sample(&reading(), pressure(), disk(), idle.clone(), 0).unwrap();
+        assert_eq!(s.heavy_slots, 0);
+        // Two running runs, one parked on a child wait and one workspace preparation: four held.
+        let s = host_sample(&reading(), pressure(), disk(), admission(), 4).unwrap();
+        assert_eq!(s.heavy_slots, 4);
+        assert_eq!(s.admission.running, 2);
+        // Never below what admission counts as running (the two reads race by a moment).
+        assert_eq!(heavy_slots(1, &admission()), 2);
+        // Saturates instead of wrapping on a 64-bit count.
+        assert_eq!(heavy_slots(usize::MAX, &idle), u32::MAX);
+        // The measured value is what goes on the wire.
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["heavySlots"], 4);
+    }
+
+    #[test]
     fn a_host_without_a_load_average_is_ranked_by_its_cpu() {
         // Windows reports no load average: placement takes CPU busy instead of a flat 0.5.
         let mut r = reading();
         r.load_per_core = None;
         r.cpu_utilization = Some(0.89);
-        let s = host_sample(&r, pressure(), disk(), admission()).unwrap();
+        let s = host_sample(&r, pressure(), disk(), admission(), 2).unwrap();
         assert_eq!(
             s.load_per_core, None,
             "the Machines card still shows no load"
@@ -358,15 +389,15 @@ mod tests {
     fn no_sample_until_cpu_and_memory_are_read() {
         let mut r = reading();
         r.cpu_utilization = None;
-        assert_eq!(host_sample(&r, pressure(), disk(), admission()), None);
+        assert_eq!(host_sample(&r, pressure(), disk(), admission(), 2), None);
         let mut r = reading();
         r.memory_total_bytes = Some(0);
-        assert_eq!(host_sample(&r, pressure(), disk(), admission()), None);
+        assert_eq!(host_sample(&r, pressure(), disk(), admission(), 2), None);
         // Available above total (a racing read) counts as nothing used, never an underflow.
         let mut r = reading();
         r.memory_available_bytes = Some(u64::MAX);
         assert_eq!(
-            host_sample(&r, pressure(), disk(), admission())
+            host_sample(&r, pressure(), disk(), admission(), 2)
                 .unwrap()
                 .memory_used_bytes,
             0
@@ -375,7 +406,7 @@ mod tests {
         let mut r = reading();
         r.load_per_core = None;
         assert_eq!(
-            host_sample(&r, pressure(), disk(), admission())
+            host_sample(&r, pressure(), disk(), admission(), 2)
                 .unwrap()
                 .load_per_core,
             None
@@ -532,7 +563,7 @@ mod tests {
         assert_eq!(sat.bytes_in, u64::MAX);
         assert_eq!(sat.total_bytes(), u64::MAX);
 
-        let sample = host_sample(&reading(), pressure(), disk(), admission()).unwrap();
+        let sample = host_sample(&reading(), pressure(), disk(), admission(), 2).unwrap();
         let projected_sample =
             project_host_sample_telemetry(&sample, admission::DrainState::Cordoned, a.clone());
         assert_eq!(projected_sample.sample, sample);

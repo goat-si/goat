@@ -1018,6 +1018,99 @@ pub fn select_placement_target(
     score_and_rank_candidates(candidates, reqs)
 }
 
+/// A bound remote machine as a placement candidate. `online`: its fleet row is Online
+/// (PenLinks::fleet_machines, as `host.status` ranks). A machine that went offline, whose host
+/// stopped answering or that needs an update is unreachable even while its last status is still
+/// cached, so placement moves on to the next eligible machine instead of its stale numbers.
+pub(crate) fn remote_placement_candidate(
+    device_id: String,
+    cached: Option<goat2_host_peer::peer::PeerHostStatus>,
+    online: bool,
+    connected: bool,
+    drain_state: DrainState,
+    relayed: bool,
+) -> PlacementCandidate {
+    let Some(remote) = cached else {
+        let reachable = connected && online;
+        return PlacementCandidate {
+            host_key: Some(device_id),
+            reachable,
+            compatible: reachable,
+            drain_state,
+            pressure_level: None,
+            load_per_core: None,
+            running: 0,
+            pending: 0,
+            heavy_slots: 0,
+            max_threads: None,
+            memory_free_ratio: None,
+            disk_available_bytes: None,
+            platform_os: None,
+            providers: Vec::new(),
+            relayed,
+        };
+    };
+    let mem_free = remote.sample.as_ref().and_then(|s| {
+        if s.memory_total_bytes > 0 {
+            let free = s.memory_total_bytes.saturating_sub(s.memory_used_bytes);
+            Some((free as f64 / s.memory_total_bytes as f64).clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    });
+    PlacementCandidate {
+        host_key: Some(device_id),
+        reachable: online,
+        compatible: true,
+        drain_state,
+        pressure_level: remote
+            .pressure
+            .as_ref()
+            .map(|p| p.level.clone())
+            .or_else(|| remote.sample.as_ref().map(|s| s.pressure.level.clone())),
+        load_per_core: remote
+            .sample
+            .as_ref()
+            .and_then(|s| s.load_per_core)
+            .or_else(|| remote.pressure.as_ref().and_then(|p| p.load_per_core))
+            .or_else(|| {
+                remote
+                    .sample
+                    .as_ref()
+                    .map(goat2_fleet::placement::cpu_as_load)
+            }),
+        running: remote
+            .admission
+            .as_ref()
+            .map(|a| a.running)
+            .unwrap_or(remote.threads.running),
+        pending: remote
+            .admission
+            .as_ref()
+            .map(|a| a.waiting)
+            .unwrap_or(remote.threads.queued),
+        heavy_slots: remote.sample.as_ref().map_or(0, |s| s.heavy_slots),
+        max_threads: remote.admission.as_ref().and_then(|a| a.max_runs),
+        memory_free_ratio: mem_free,
+        disk_available_bytes: remote
+            .sample
+            .as_ref()
+            .map(|s| s.disk.available_bytes)
+            .or_else(|| remote.disk.as_ref().map(|d| d.available_bytes)),
+        platform_os: Some(remote.platform),
+        providers: remote
+            .providers
+            .into_iter()
+            .map(|p| PlacementProvider {
+                instance_id: p.instance_id,
+                driver: p.driver,
+                active: p.enabled && p.installed && p.status == ServerProviderState::Ready,
+            })
+            .collect(),
+        relayed,
+    }
+}
+
 /// Serialize [RelayTrafficCounters] into a consistent camelCase JSON object.
 pub(crate) fn relay_telemetry_json(counters: &RelayTrafficCounters) -> Value {
     let mut obj = serde_json::Map::new();
@@ -1490,6 +1583,7 @@ pub(crate) async fn placement(
     let local_machine = WsHost::this_machine(host);
     let local_node_id = local_machine.as_ref().map(|m| m.node_id.clone());
     let local_status = WsHost::host_status(host);
+    let local_active_work = *host.watch_active_runs().borrow();
     let local_fleet_sample = WsHost::fleet(host).and_then(Result::ok).and_then(|snap| {
         local_node_id.as_deref().and_then(|id| {
             snap.machines
@@ -1545,6 +1639,10 @@ pub(crate) async fn placement(
             .as_ref()
             .map(|s| s.admission.waiting)
             .unwrap_or(0),
+        heavy_slots: local_status.as_ref().map_or_else(
+            || u32::try_from(local_active_work).unwrap_or(u32::MAX),
+            |s| goat2_fleet::heavy_slots(local_active_work, &s.admission),
+        ),
         max_threads: local_status.as_ref().and_then(|s| s.admission.max_runs),
         memory_free_ratio: local_mem_free,
         disk_available_bytes: local_fleet_sample
@@ -1558,6 +1656,14 @@ pub(crate) async fn placement(
 
     let pen_links = host.inner.mesh.pen_links();
     if let Some(links) = pen_links {
+        // Reachable means online in the fleet snapshot (as host.status ranks): a machine that went
+        // away keeps its last status cached, but it is no longer offered.
+        let online: std::collections::HashSet<String> = links
+            .fleet_machines()
+            .into_iter()
+            .filter(|m| m.status.state == goat2_contracts::MachineState::Online)
+            .map(|m| m.status.machine.node_id)
+            .collect();
         for (pen_node_id, device_id, _name) in links.bound_members() {
             if local_node_id.as_deref() == Some(device_id.as_str()) {
                 continue;
@@ -1576,86 +1682,14 @@ pub(crate) async fn placement(
                     .as_ref()
                     .and_then(|c| c.relay_telemetry.as_ref())
                     .is_some_and(|r| r.relayed_connections > 0 && r.direct_connections == 0);
-            let candidate = match cached {
-                Some(remote) => {
-                    let mem_free = remote.sample.as_ref().and_then(|s| {
-                        if s.memory_total_bytes > 0 {
-                            let free = s.memory_total_bytes.saturating_sub(s.memory_used_bytes);
-                            Some((free as f64 / s.memory_total_bytes as f64).clamp(0.0, 1.0))
-                        } else {
-                            None
-                        }
-                    });
-                    PlacementCandidate {
-                        host_key: Some(device_id),
-                        reachable: true,
-                        compatible: true,
-                        drain_state,
-                        pressure_level: remote
-                            .pressure
-                            .as_ref()
-                            .map(|p| p.level.clone())
-                            .or_else(|| remote.sample.as_ref().map(|s| s.pressure.level.clone())),
-                        load_per_core: remote
-                            .sample
-                            .as_ref()
-                            .and_then(|s| s.load_per_core)
-                            .or_else(|| remote.pressure.as_ref().and_then(|p| p.load_per_core))
-                            .or_else(|| {
-                                remote
-                                    .sample
-                                    .as_ref()
-                                    .map(goat2_fleet::placement::cpu_as_load)
-                            }),
-                        running: remote
-                            .admission
-                            .as_ref()
-                            .map(|a| a.running)
-                            .unwrap_or(remote.threads.running),
-                        pending: remote
-                            .admission
-                            .as_ref()
-                            .map(|a| a.waiting)
-                            .unwrap_or(remote.threads.queued),
-                        max_threads: remote.admission.as_ref().and_then(|a| a.max_runs),
-                        memory_free_ratio: mem_free,
-                        disk_available_bytes: remote
-                            .sample
-                            .as_ref()
-                            .map(|s| s.disk.available_bytes)
-                            .or_else(|| remote.disk.as_ref().map(|d| d.available_bytes)),
-                        platform_os: Some(remote.platform),
-                        providers: remote
-                            .providers
-                            .into_iter()
-                            .map(|p| PlacementProvider {
-                                instance_id: p.instance_id,
-                                driver: p.driver,
-                                active: p.enabled
-                                    && p.installed
-                                    && p.status == ServerProviderState::Ready,
-                            })
-                            .collect(),
-                        relayed,
-                    }
-                }
-                None => PlacementCandidate {
-                    host_key: Some(device_id),
-                    reachable: connected,
-                    compatible: connected,
-                    drain_state,
-                    pressure_level: None,
-                    load_per_core: None,
-                    running: 0,
-                    pending: 0,
-                    max_threads: None,
-                    memory_free_ratio: None,
-                    disk_available_bytes: None,
-                    platform_os: None,
-                    providers: Vec::new(),
-                    relayed,
-                },
-            };
+            let candidate = remote_placement_candidate(
+                device_id.clone(),
+                cached,
+                online.contains(&device_id),
+                connected,
+                drain_state,
+                relayed,
+            );
             candidates.push(candidate);
         }
     }
@@ -1668,39 +1702,7 @@ pub(crate) async fn placement(
         prefer_direct: args.prefer_direct.unwrap_or(true),
     };
     let ranking = select_placement_target(&candidates, &reqs);
-    let eligible: Vec<Value> = ranking
-        .eligible
-        .iter()
-        .map(|r| {
-            json!({
-                "rank": r.rank,
-                "host": r.host_key,
-                "score": r.score,
-                "pressure": r.pressure_level,
-                "loadPerCore": r.load_per_core,
-                "running": r.running,
-                "relayed": r.relayed,
-            })
-        })
-        .collect();
-    let skipped: Vec<Value> = ranking
-        .skipped
-        .iter()
-        .map(|s| {
-            let reasons: Vec<&'static str> = s.reasons.iter().map(|r| r.as_str()).collect();
-            json!({
-                "host": s.host_key,
-                "reasons": reasons,
-            })
-        })
-        .collect();
-
-    let mut out_map = serde_json::Map::new();
-    if let Some(rec) = ranking.recommended {
-        out_map.insert("recommended".into(), rec.map_or(Value::Null, |h| json!(h)));
-    }
-    out_map.insert("eligible".into(), Value::Array(eligible));
-    out_map.insert("skipped".into(), Value::Array(skipped));
+    let out_map = ranking.to_json();
     let mut out = Value::Object(out_map);
     crate::control::redact_host_value(host, &mut out);
     SurfaceResult::ok(out)

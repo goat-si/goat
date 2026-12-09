@@ -1571,6 +1571,7 @@ async fn host_cordon_drain_projects_to_machine_status_host_status_and_placement_
                 load_per_core: Some(0.1),
                 running: 0,
                 pending: 0,
+                heavy_slots: 0,
                 max_threads: None,
                 memory_free_ratio: Some(0.8),
                 disk_available_bytes: Some(50 * (1 << 30)),
@@ -1587,6 +1588,7 @@ async fn host_cordon_drain_projects_to_machine_status_host_status_and_placement_
                 load_per_core: Some(0.4),
                 running: 1,
                 pending: 0,
+                heavy_slots: 1,
                 max_threads: Some(4),
                 memory_free_ratio: Some(0.5),
                 disk_available_bytes: Some(50 * (1 << 30)),
@@ -3215,4 +3217,130 @@ async fn provider_diagnosis_returns_when_probe_hangs() {
     );
     hold.release();
     host.shutdown().await;
+}
+
+/// A machine that goes away keeps its last status cached (good numbers included); placement must skip it and pick
+/// the next healthy machine, read heavy slots from each machine's sample (0 from an older peer that sends none),
+/// and say why when nothing is left.
+#[test]
+fn a_lost_machine_with_a_cached_status_is_skipped_and_the_next_one_is_placed() {
+    use super::machine::{remote_placement_candidate, select_placement_target};
+    use goat2_fleet::admission::DrainState;
+    use goat2_fleet::placement::PlacementRequirements;
+
+    let status = |id: &str,
+                  load: f64,
+                  heavy: Option<u32>|
+     -> goat2_host_peer::peer::PeerHostStatus {
+        let mut sample = json!({
+            "cpuPercent": 10, "memoryUsedBytes": 1, "memoryTotalBytes": 4, "loadPerCore": load,
+            "disk": {"level": "ok", "since": "2026-12-09T00:00:00Z", "availableBytes": 1, "totalBytes": 2},
+            "maxThreads": null,
+            "pressure": {"level": "ok", "since": "2026-12-09T00:00:00Z", "reasons": [], "loadPerCore": load, "eventLoopDelayMs": null},
+            "admission": {"running": 1, "waiting": 0, "waitingThreadIds": [], "maxRuns": null}
+        });
+        if let Some(heavy) = heavy {
+            sample["heavySlots"] = json!(heavy);
+        }
+        serde_json::from_value(json!({
+            "machine": {"nodeId": id, "name": id},
+            "serverVersion": "x", "protocolVersion": 1, "minProtocolVersion": 1, "capabilities": [],
+            "platform": "linux", "arch": "x86_64", "collectedAt": "2026-12-09T00:00:00Z",
+            "admission": {"running": 1, "waiting": 0, "waitingThreadIds": [], "maxRuns": null},
+            "sample": sample,
+            "providers": []
+        }))
+        .expect("peer status")
+    };
+    // "fast" is an older peer (no heavySlots) with the best numbers; "steady" reports two held slots.
+    let fast = status("fast", 0.05, None);
+    let steady = status("steady", 0.60, Some(2));
+    let candidates = |fast_online: bool, steady_online: bool| {
+        vec![
+            remote_placement_candidate(
+                "fast".into(),
+                Some(fast.clone()),
+                fast_online,
+                fast_online,
+                DrainState::Active,
+                false,
+            ),
+            remote_placement_candidate(
+                "steady".into(),
+                Some(steady.clone()),
+                steady_online,
+                steady_online,
+                DrainState::Active,
+                false,
+            ),
+        ]
+    };
+    let reqs = PlacementRequirements::default();
+
+    let both = select_placement_target(&candidates(true, true), &reqs);
+    assert_eq!(both.recommended, Some(Some("fast".to_owned())));
+    let slots: Vec<(Option<&str>, u32)> = both
+        .eligible
+        .iter()
+        .map(|r| (r.host_key.as_deref(), r.heavy_slots))
+        .collect();
+    // The older peer's missing heavySlots reads as 0 (its running run still counts as busy work).
+    assert_eq!(slots, vec![(Some("fast"), 0), (Some("steady"), 2)]);
+
+    // "fast" goes away: its cached status still looks best, but placement moves to "steady".
+    let lost = select_placement_target(&candidates(false, true), &reqs);
+    assert_eq!(lost.recommended, Some(Some("steady".to_owned())));
+    let out = Value::Object(lost.to_json());
+    assert_eq!(out["recommended"], "steady");
+    assert_eq!(out["eligible"][0]["heavySlots"], 2);
+    assert_eq!(
+        out["skipped"],
+        json!([{"host": "fast", "reasons": ["unreachable"]}])
+    );
+    assert!(out.get("noEligibleHost").is_none());
+
+    // Both gone: no recommendation, and a structured reason.
+    let none = select_placement_target(&candidates(false, false), &reqs);
+    let out = Value::Object(none.to_json());
+    assert!(out.get("recommended").is_none());
+    assert_eq!(
+        out["noEligibleHost"],
+        json!({"code": "no_eligible_host", "candidates": 2, "reasons": {"unreachable": 2}})
+    );
+
+    // A machine never seen with a status is offered only while it is connected and online.
+    // With a cached status only the fleet's Online state counts: an unlinked machine Pen still sees
+    // online (probed, no open link) stays eligible; a connected link whose host went away does not.
+    let cached = |online: bool, connected: bool| {
+        remote_placement_candidate(
+            "steady".into(),
+            Some(steady.clone()),
+            online,
+            connected,
+            DrainState::Active,
+            false,
+        )
+    };
+    let r = select_placement_target(&[cached(true, false)], &reqs);
+    assert_eq!(r.recommended, Some(Some("steady".to_owned())));
+    let r = select_placement_target(&[cached(false, true)], &reqs);
+    assert_eq!(r.recommended, None);
+    assert_eq!(
+        r.skipped[0].reasons,
+        vec![goat2_fleet::placement::PlacementExclusionReason::Unreachable]
+    );
+    let unseen = |online: bool, connected: bool| {
+        remote_placement_candidate(
+            "new".into(),
+            None,
+            online,
+            connected,
+            DrainState::Active,
+            false,
+        )
+        .reachable
+    };
+    assert!(unseen(true, true));
+    assert!(!unseen(false, true));
+    assert!(!unseen(true, false));
 }
