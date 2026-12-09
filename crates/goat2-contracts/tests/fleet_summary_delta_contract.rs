@@ -22,6 +22,8 @@ fn sample_machine_summary(node_id: &str, name: &str, running: u32) -> FleetMachi
         cached: None,
         last_seen_at: Some("2026-12-01T12:00:00Z".into()),
         version: Some("0.9.0".into()),
+        enabled: Some(false),
+        hidden: Some(true),
         counters: None,
         live_heads: Some(goat2_contracts::FleetLiveHeads {
             store_epoch: 1_796_688_000_000,
@@ -111,6 +113,8 @@ fn fleet_machine_summary_roundtrips_and_omits_optional_none_fields() {
             "agents": 2,
             "lastSeenAt": "2026-12-01T12:00:00Z",
             "version": "0.9.0",
+            "enabled": false,
+            "hidden": true,
             "liveHeads": {
                 "storeEpoch": 1_796_688_000_000_u64,
                 "digestSeq": 3,
@@ -158,6 +162,8 @@ fn fleet_machine_summary_roundtrips_and_omits_optional_none_fields() {
         cached: None,
         last_seen_at: None,
         version: None,
+        enabled: None,
+        hidden: None,
         counters: None,
         live_heads: None,
     };
@@ -171,13 +177,17 @@ fn fleet_machine_summary_roundtrips_and_omits_optional_none_fields() {
     assert!(min_val.get("cached").is_none());
     assert!(min_val.get("lastSeenAt").is_none());
     assert!(min_val.get("version").is_none());
+    assert!(min_val.get("enabled").is_none());
+    assert!(min_val.get("hidden").is_none());
     assert_eq!(
         serde_json::from_value::<FleetMachineSummary>(min_val).unwrap(),
         minimal
     );
 
     // Null count or cached fields are rejected by present_nonnull and by JSON Schema.
-    for field in ["running", "waiting", "threads", "agents", "cached"] {
+    for field in [
+        "running", "waiting", "threads", "agents", "cached", "enabled", "hidden",
+    ] {
         let mut bad = json!({
             "machine": {"nodeId": "mac-2", "name": "Mac mini"},
             "state": "online",

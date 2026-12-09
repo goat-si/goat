@@ -32,6 +32,8 @@
   "botHome.liveThinking": "Pensando",
   "botHome.liveWorking": "Trabajando",
   "botHome.liveWrappingUp": "Terminando",
+  "botHome.modelDock.switchedOffDetail": "Este bot responde en este equipo. Enciéndelo en Ajustes > Equipos para enviar tu mensaje.",
+  "botHome.modelDock.switchedOffTitle": "{machine} está apagado",
   "botHome.newDivider": "Nuevos",
   "botHome.newDividerLabel": "Los mensajes nuevos empiezan aquí",
   "botHome.newMessagesMany": "{count} mensajes nuevos",

@@ -282,6 +282,31 @@ describe("BotChat model dock (S5c-C2)", () => {
     const { host } = mountBot(makeBotCard("t-scout", { botId: "scout", machine } as Partial<ThreadCard>));
     expect(dock(host)).toBeNull();
   });
+
+  it("#4778: a pinned machine switched Off here says switched off, points at Settings > Machines and offers no Reconnect", async () => {
+    const machine = { nodeId: "n-studio", name: "mac-studio" };
+    const { transport, host } = mountBot(makeBotCard("t-scout", { botId: "scout", title: "Scout", machine } as Partial<ThreadCard>));
+    await hostStatus(transport, { botModelPolicy: true });
+    const fleetSub = transport.sent.find((f) => f.type === "subscribe_fleet") as { subId: string };
+    act(() => {
+      // Pen still sees it (presence online), but this host keeps no link to it.
+      transport.emit({ type: "fleet", subId: fleetSub.subId, snapshot: { machines: [{ status: { machine, state: "online", enabled: false, lastSeenAt: "2026-11-30T09:15:00Z" } }] } } as unknown as HostFrame);
+    });
+    const d = dock(host);
+    expect(d?.hasAttribute("data-switched-off")).toBe(true);
+    expect(d?.querySelector("[data-model-dock-title]")?.textContent).toBe("mac-studio is switched off");
+    expect(d?.querySelector("[data-model-dock-detail]")?.textContent).toContain("Settings > Machines");
+    expect(host.textContent).not.toMatch(/offline|Reconnect machine/);
+    expect(primary(host)).toBeNull();
+    // The draft stays in the box: nothing goes out to a machine switched Off.
+    const textbox = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message Scout"]');
+    paste(textbox!, "Hold on");
+    act(() => {
+      textbox!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(transport.sent.some((f) => f.type === "send_input" || f.type === "open_machine")).toBe(false);
+    expect(textbox!.textContent).toContain("Hold on");
+  });
 });
 
 describe("reply execution caption (S5c-C2)", () => {

@@ -32,6 +32,8 @@
   "botHome.liveThinking": "생각 중",
   "botHome.liveWorking": "작업 중",
   "botHome.liveWrappingUp": "마무리하는 중",
+  "botHome.modelDock.switchedOffDetail": "이 봇은 이 기기에서 답해요. 설정 > 기기에서 켜면 메시지를 보낼 수 있어요.",
+  "botHome.modelDock.switchedOffTitle": "{machine} 꺼짐",
   "botHome.newDivider": "새 메시지",
   "botHome.newDividerLabel": "여기부터 새 메시지",
   "botHome.newMessagesMany": "새 메시지 {count}개",
