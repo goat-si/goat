@@ -19,6 +19,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
+	"github.com/goat-si/goat/apps/pen/internal/session"
 	"github.com/goat-si/goat/apps/pen/internal/stream"
 	"github.com/goat-si/goat/apps/pen/internal/traffic"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
@@ -44,13 +45,23 @@ const maxDialFrame = 1 << 20
 // ServiceDialFeature is the status feature naming op service.dial.
 const ServiceDialFeature = "service.dial/1"
 
+// ServiceDialDirectFeature is the status feature naming op service.dial.direct (v1.20).
+const ServiceDialDirectFeature = "service.dial.direct/1"
+
+// noDirectPathCode is the code of a service.dial.direct that had nothing to dial: the member publishes no direct
+// address this node may dial.
+const noDirectPathCode = "no_direct_path"
+
 // Version is the running build's version, set by main; the status op answers it.
 var Version = "dev"
 
 // release gives the connection's shared control slot back before the connection ends (a service stream).
 func (b boundedConn) release() { b.closed() }
 
-func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Reader, req Request, reply func(any), fail func(error)) {
+// With direct (op service.dial.direct, v1.20) the session races only the member's direct candidates, never a relay: a
+// host asks this to learn whether a link it holds through a relay can move to a direct path, so a member without a
+// direct address costs nothing (answered at once, nothing dialed) and a ready answer is always a direct path.
+func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Reader, req Request, reply func(any), fail func(error), direct bool) {
 	if !ValidServiceName(req.Name) {
 		fail(errors.New("a service name is 1 to 32 of a-z 0-9 -, starts with a letter, and is not pen"))
 		return
@@ -67,6 +78,14 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 	if !ok {
 		fail(errors.New("service.dial runs on the control socket only"))
 		return
+	}
+	// A direct-only dial to a member with nothing to dial is answered before it takes a stream place, so a node whose
+	// places are full still says no_direct_path (not busy) and the host stops asking for that member.
+	if direct {
+		if m, err := exactMember(d.view(), req.NodeID, req.NoisePub); err == nil && len(directURLs(m)) == 0 {
+			reply(map[string]string{"t": "failed", "code": noDirectPathCode, "error": fmt.Sprintf("node %s publishes no direct address", m.NodeID)})
+			return
+		}
 	}
 	select {
 	case d.dialSlots <- struct{}{}:
@@ -124,8 +143,14 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 	if tok == "" {
 		tok = LoadEntitlementToken(d.st)
 	}
-	plan := d.relayPlan()
-	sec, used, winner, err := openServicePathFallback(relay.WithEntitlement(dctx, tok), plan.mesh(), plan.fallback, d.id, m, req.Name)
+	var sec *session.Secure
+	var used, winner string
+	if direct {
+		sec, used, winner, err = openServicePathFallback(dctx, nil, nil, d.id, m, req.Name)
+	} else {
+		plan := d.relayPlan()
+		sec, used, winner, err = openServicePathFallback(relay.WithEntitlement(dctx, tok), plan.mesh(), plan.fallback, d.id, m, req.Name)
+	}
 	// The dial is over: stop the reader now (a read still waiting is interrupted), so the bytes it kept go to the frame
 	// reader at once and it does not wait for one more byte.
 	dialing.Store(false)

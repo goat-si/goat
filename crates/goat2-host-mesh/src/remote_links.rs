@@ -346,7 +346,18 @@ pub struct WsConn<S = tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> 
     writer: JoinHandle<()>,
     /// Frame types this build cannot decode that were already logged (each once).
     unknown: std::collections::HashSet<String>,
+    /// The stream ends when nothing at all arrives before this (PEER_SILENCE_TIMEOUT after the last message). Kept
+    /// across calls, so a [CardConn::next] that a batch window cancels does not restart the wait.
+    silent_at: tokio::time::Instant,
 }
+
+/// A peer stream (cards or mux) that receives nothing at all for this long is dead and ends (PERF-P1-08): the serving
+/// host pings every [goat2_contracts::limits::PING_INTERVAL_SECS] on every peer stream (since the first peer router)
+/// and itself drops a caller silent for three intervals; this is the same rule from the caller's side, and the TS
+/// client's `HOST_SILENCE_TIMEOUT_MS`. Pen's own keepalives only cover Pen's sockets, so without it a remote host that
+/// stopped serving behind live Pen daemons, or a half-open stream, held the link open until the process restarted.
+pub const PEER_SILENCE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(3 * goat2_contracts::limits::PING_INTERVAL_SECS);
 
 /// The frame types a card link reads; any other type is skipped (a newer peer's additive frame).
 const PEER_FRAMES_READ: [&str; 7] = [
@@ -392,6 +403,7 @@ where
         out,
         writer,
         unknown: std::collections::HashSet::new(),
+        silent_at: tokio::time::Instant::now() + PEER_SILENCE_TIMEOUT,
     })
 }
 
@@ -437,7 +449,17 @@ where
     /// mesh_hello ends the link.
     async fn next(&mut self) -> Option<SourceFrame> {
         loop {
-            let text = match self.read.next().await? {
+            let msg = match tokio::time::timeout_at(self.silent_at, self.read.next()).await {
+                Err(_) => {
+                    tracing::info!(
+                        "a peer card stream sent nothing within the silence timeout: closing it"
+                    );
+                    return None;
+                }
+                Ok(msg) => msg?,
+            };
+            self.silent_at = tokio::time::Instant::now() + PEER_SILENCE_TIMEOUT;
+            let text = match msg {
                 Ok(Message::Text(text)) => text,
                 Ok(Message::Close(_)) | Err(_) => return None,
                 Ok(_) => continue,

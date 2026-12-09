@@ -37,6 +37,18 @@ pub const FIRST_DIAL_JITTER: Duration = Duration::from_millis(250);
 /// Dial attempts kept per link for `/debug/mesh`.
 pub const DIAL_HISTORY: usize = 128;
 
+/// While a connected link runs through a relay, it tries this often (plus up to [UPGRADE_JITTER]) to move onto a
+/// direct path to its machine (PERF-P1-08): a link that fell back to a relay while a LAN or Tailnet path was briefly
+/// gone moves back once the path returns, without a disconnect.
+pub const DIRECT_UPGRADE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// A random extra wait before each upgrade attempt, so links that connected together do not try together.
+pub const UPGRADE_JITTER: Duration = Duration::from_secs(5);
+
+/// An upgrade attempt (a direct-only open and its subscription) that has not answered after this long is given up;
+/// the relayed connection runs on meanwhile and afterwards.
+pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// A card frame of the remote host's own cards (its `subscribe_cards` without `includeRemote`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum SourceFrame {
@@ -66,7 +78,8 @@ pub enum LinkError {
 }
 
 /// The machine's card stream, opened by the host (WebSocket to the remote goat2-host, over Pen or a test URL).
-pub trait CardSource: Send + 'static {
+/// `Sync`: a connected link's pump holds the source by reference while an upgrade attempt runs beside the connection.
+pub trait CardSource: Send + Sync + 'static {
     type Conn: CardConn;
     fn link_status_changed(&self, _status: MachineLinkStatus) {}
     /// Connect and subscribe from `after` (the remote's own cursor; none: from the start).
@@ -74,6 +87,21 @@ pub trait CardSource: Send + 'static {
         &mut self,
         after: Option<(Epoch, u64)>,
     ) -> impl Future<Output = Result<Self::Conn, LinkError>> + Send;
+
+    /// Opens a candidate connection over a direct path only, subscribed from `after`, for a link whose connection runs
+    /// through a relay ([CardConn::relayed]). The candidate is not the link's connection and changes nothing in the
+    /// link's state until [CardSource::commit_upgrade] takes it; dropping it uncommitted (an attempt cancelled, or the
+    /// projection moved on) changes nothing either. None when no direct path answers, or the source cannot tell (the
+    /// default): its links never move.
+    fn open_direct(&self, _after: (Epoch, u64)) -> impl Future<Output = Option<Self::Conn>> + Send {
+        std::future::ready(None)
+    }
+
+    /// Makes `candidate`, from [CardSource::open_direct], the link's connection; the relayed one is dropped right
+    /// after. False when the link moved on meanwhile: the candidate is then dropped and the relayed connection stays.
+    fn commit_upgrade(&self, _candidate: &mut Self::Conn) -> bool {
+        true
+    }
 }
 
 /// Wakes only an active retry wait; requests outside a wait are discarded.
@@ -106,6 +134,12 @@ impl Drop for RetryWait {
 pub trait CardConn: Send {
     /// The next card frame; None when the stream ended. Must be cancel safe (a batch window may drop it).
     fn next(&mut self) -> impl Future<Output = Option<SourceFrame>> + Send;
+
+    /// True when this connection's session runs through a relay. False when it is direct or not known (the default),
+    /// and such a connection never tries to move.
+    fn relayed(&self) -> bool {
+        false
+    }
 }
 
 /// One dial attempt, times in ms since the Unix epoch (lane D cross-checks them with its accept times).
@@ -129,6 +163,10 @@ pub struct DialRecord {
 pub struct LinkStats {
     pub dials: u64,
     pub connected: bool,
+    /// Attempts to move a relayed connection onto a direct path ([DIRECT_UPGRADE_INTERVAL]), and how many moved it.
+    /// They hold no dial gate slot and are not in `history`, which counts the link's own dials.
+    pub upgrade_attempts: u64,
+    pub upgrades: u64,
     /// The newest attempts, oldest first ([DIAL_HISTORY] at most).
     pub history: Vec<DialRecord>,
     /// The slot release of the dial still opening: read by [LinkStats::view], so a release by the 5 s hold shows
@@ -349,7 +387,7 @@ pub async fn run_link_with_retry<S: CardSource>(
         });
         failures = 0;
         established = true;
-        immediate = pump(&mut feed, &mut conn).await;
+        immediate = pump(&mut feed, &mut conn, &source, &stats).await;
         reason = Some(MachineLinkReason::Disconnected);
         feed.apply(|p| {
             p.disconnected();
@@ -375,15 +413,68 @@ impl Drop for Settle {
     }
 }
 
+/// The wait before the next upgrade attempt.
+fn upgrade_wait() -> Duration {
+    DIRECT_UPGRADE_INTERVAL + UPGRADE_JITTER.mul_f64(rand::rng().random::<f64>())
+}
+
+/// An upgrade attempt in flight: the direct candidate's open, and the cursor it subscribed from.
+type Attempt<'a, C> = (
+    std::pin::Pin<Box<dyn Future<Output = Option<C>> + Send + 'a>>,
+    Epoch,
+);
+
 /// Applies the connection's frames in windows until it ends, or until the projection wants a full replay (the
 /// link then reconnects without a cursor).
-async fn pump<C: CardConn>(feed: &mut Feed, conn: &mut C) -> bool {
+///
+/// While the connection runs through a relay it also tries, every [DIRECT_UPGRADE_INTERVAL], to move onto a direct
+/// path (PERF-P1-08). The attempt runs beside the connection, which keeps delivering frames and answering pings, and
+/// subscribes from the projection's cursor at that moment. Its candidate replaces the connection only when the
+/// projection still resumes under that cursor's epoch (no replay or reset began meanwhile) and the source commits it;
+/// frames the old connection delivered after that cursor arrive again on the new one and the per-card fences drop the
+/// repeats. Anything else drops the candidate and the relayed connection runs on.
+async fn pump<S: CardSource>(
+    feed: &mut Feed,
+    conn: &mut S::Conn,
+    source: &S,
+    stats: &Arc<Mutex<LinkStats>>,
+) -> bool {
     let wake = feed.replay_wake();
+    let mut try_at = tokio::time::Instant::now() + upgrade_wait();
+    let mut attempt: Option<Attempt<'_, S::Conn>> = None;
     loop {
         let first = tokio::select! {
             frame = conn.next() => match frame { Some(frame) => frame, None => return false },
             _ = wake.notified() => {
                 if feed.apply(|p| (Vec::new(), p.needs_replay())) { return true; }
+                continue;
+            }
+            _ = tokio::time::sleep_until(try_at), if attempt.is_none() => {
+                try_at = tokio::time::Instant::now() + upgrade_wait();
+                if !conn.relayed() {
+                    continue;
+                }
+                let Some(after) = feed.apply(|p| (Vec::new(), p.resume_from())) else {
+                    continue;
+                };
+                stats.lock().unwrap_or_else(|p| p.into_inner()).upgrade_attempts += 1;
+                let epoch = after.0.clone();
+                let open = tokio::time::timeout(UPGRADE_TIMEOUT, source.open_direct(after));
+                attempt = Some((Box::pin(async move { open.await.ok().flatten() }), epoch));
+                continue;
+            }
+            candidate = async { attempt.as_mut().expect("guarded").0.as_mut().await }, if attempt.is_some() => {
+                let (_, epoch) = attempt.take().expect("guarded");
+                try_at = tokio::time::Instant::now() + upgrade_wait();
+                let Some(mut candidate) = candidate else {
+                    continue;
+                };
+                let same = feed.apply(|p| (Vec::new(), p.resume_from()))
+                    .is_some_and(|(now, _)| now == epoch);
+                if same && source.commit_upgrade(&mut candidate) {
+                    *conn = candidate;
+                    stats.lock().unwrap_or_else(|p| p.into_inner()).upgrades += 1;
+                }
                 continue;
             }
         };
@@ -434,3 +525,7 @@ fn apply(p: &mut MachineCards, frame: SourceFrame) -> Vec<CardChange> {
 #[cfg(test)]
 #[path = "link_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "link_upgrade_tests.rs"]
+mod upgrade_tests;

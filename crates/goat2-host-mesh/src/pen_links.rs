@@ -645,8 +645,23 @@ impl MuxPeerConn {
         let closed_r = closed.clone();
         let pending_r = pending.clone();
         let pong_tx = req_tx.clone();
+        // Counted from the stream's creation, then from each message, whenever the reader task first runs.
+        let mut silent_at = tokio::time::Instant::now() + crate::remote_links::PEER_SILENCE_TIMEOUT;
         let reader_task = tokio::spawn(async move {
-            while let Some(msg) = stream.next().await {
+            // The serving host pings every interval; nothing at all for PEER_SILENCE_TIMEOUT is a dead stream (a
+            // half-open socket, or a remote host that stopped serving behind live Pen daemons).
+            loop {
+                let msg = match tokio::time::timeout_at(silent_at, stream.next()).await {
+                    Err(_) => {
+                        tracing::info!(
+                            "a multiplexed peer stream sent nothing within the silence timeout: closing it"
+                        );
+                        break;
+                    }
+                    Ok(None) => break,
+                    Ok(Some(msg)) => msg,
+                };
+                silent_at = tokio::time::Instant::now() + crate::remote_links::PEER_SILENCE_TIMEOUT;
                 match msg {
                     Ok(Message::Text(text)) => {
                         if let Ok(HostFrame::Ping { at }) = serde_json::from_str::<HostFrame>(&text)

@@ -3737,3 +3737,325 @@ async fn open_machine_keeps_ok_when_the_status_read_fails_but_an_earlier_status_
     );
     pen.stop();
 }
+
+// --- PERF-P1-08: a relayed card link moves onto a direct path; silent peer streams end ---
+
+/// A transport whose direct-only opens reach a stand-in peer host on memory: it sends its mesh_hello (naming
+/// `hello_device`) and reports the card subscription it reads. Its path is what `path` says.
+struct DirectPeerTransport {
+    hello_device: String,
+    path: PenPath,
+    subscribed: tokio::sync::mpsc::UnboundedSender<String>,
+    opens: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl PeerTransport for DirectPeerTransport {
+    fn open(&self, _: ServiceTarget) -> TransportFuture {
+        Box::pin(async { Err(LinkError::Unreachable) })
+    }
+
+    fn open_direct(&self, _: ServiceTarget) -> DirectTransportFuture {
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+        let device = self.hello_device.clone();
+        let subscribed = self.subscribed.clone();
+        tokio::spawn(async move {
+            let Ok(mut ws) = tokio_tungstenite::accept_async(server_io).await else {
+                return;
+            };
+            let h = hello(&device);
+            let frame = HostFrame::MeshHello {
+                hello: h.hello,
+                machine: h.machine,
+            };
+            if ws
+                .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            while let Some(Ok(msg)) = ws.next().await {
+                if let Message::Text(text) = msg {
+                    let _ = subscribed.send(text.to_string());
+                }
+            }
+        });
+        let (_, path) = watch::channel(Some(self.path.clone()));
+        Box::pin(async move { Some((Box::pin(client_io) as PeerIo, path)) })
+    }
+}
+
+struct DirectFixture {
+    pen: Arc<PenLinks>,
+    source: PenCardSource,
+    alerts: Arc<IdentityAlerts>,
+    subscribed: tokio::sync::mpsc::UnboundedReceiver<String>,
+    opens: Arc<std::sync::atomic::AtomicUsize>,
+    link_gen: u64,
+    relayed_gen: u64,
+}
+
+/// Device A's card link connected through a relay; its source opens direct candidates through `DirectPeerTransport`.
+fn direct_fixture(hello_device: &str, path: PenPath) -> DirectFixture {
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let (tx, subscribed) = tokio::sync::mpsc::unbounded_channel();
+    let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let transport: Arc<dyn PeerTransport> = Arc::new(DirectPeerTransport {
+        hello_device: hello_device.into(),
+        path,
+        subscribed: tx,
+        opens: opens.clone(),
+    });
+    let pen = PenLinks::with_transport(
+        transport.clone(),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        alerts.clone(),
+        None,
+    );
+    pen.sync(&[member(A)]);
+    pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+        .unwrap();
+    let link_gen = pen.members.lock().unwrap().get(A).unwrap().link_gen;
+    let relayed_gen = pen
+        .on_link_connected(A, "device-a", link_gen, hello("device-a"))
+        .unwrap();
+    pen.on_link_path(
+        A,
+        link_gen,
+        relayed_gen,
+        &PenPath::Relay(Some("https://pen-relay.example.invalid".into())),
+    );
+    let source = PenCardSource {
+        transport,
+        target: ServiceTarget {
+            node_id: A.into(),
+            noise_pub: "x".into(),
+        },
+        device: "device-a".into(),
+        link_gen,
+        pen_links: Arc::downgrade(&pen),
+    };
+    DirectFixture {
+        pen,
+        source,
+        alerts,
+        subscribed,
+        opens,
+        link_gen,
+        relayed_gen,
+    }
+}
+
+async fn pooled_mux(pen: &PenLinks) -> Arc<MuxPeerConn> {
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    // The far end stays open (held by a task) so the pooled stream is healthy.
+    tokio::spawn(async move {
+        let _held = server_io;
+        std::future::pending::<()>().await;
+    });
+    let ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
+        Box::pin(client_io) as PeerIo,
+        tokio_tungstenite::tungstenite::protocol::Role::Client,
+        None,
+    )
+    .await;
+    let member_gen = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    let conn = MuxPeerConn::from_socket(ws, hello("device-a"), member_gen, 1);
+    pen.mux_pool
+        .lock()
+        .unwrap()
+        .conns
+        .insert(A.to_owned(), conn.clone());
+    conn
+}
+
+/// A direct candidate opens and subscribes from the cursor without touching the link: until it is committed the
+/// link stays connected on its relay, and a candidate dropped uncommitted changes nothing. Committed, it is the
+/// link's connection (the relayed one's late drop is fenced off), the path is direct, and the pooled mux stream left
+/// the pool while a request holding it keeps it open.
+#[tokio::test]
+async fn a_committed_direct_candidate_takes_over_the_link_and_retires_the_mux_stream() {
+    let mut f = direct_fixture("device-a", PenPath::Direct(DirectClass::Tailscale));
+    let in_flight = pooled_mux(&f.pen).await;
+    let gen_before = f
+        .pen
+        .mux_pool
+        .lock()
+        .unwrap()
+        .peer_gen
+        .get(A)
+        .copied()
+        .unwrap_or(0);
+
+    let dropped = f
+        .source
+        .open_direct((goat2_contracts::Epoch::new("e"), 5))
+        .await
+        .expect("a direct candidate");
+    assert!(!dropped.relayed());
+    drop(dropped);
+    assert!(
+        f.pen.is_member_connected(A),
+        "an uncommitted candidate's drop reports nothing"
+    );
+    assert_eq!(f.pen.active_path_for_node(A), Some(MachinePath::Relay));
+
+    let mut candidate = f
+        .source
+        .open_direct((goat2_contracts::Epoch::new("e"), 5))
+        .await
+        .expect("a direct candidate");
+    let subscribe: serde_json::Value = loop {
+        let text = f.subscribed.recv().await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        if v["type"] == "subscribe_cards" {
+            break v;
+        }
+    };
+    assert_eq!(subscribe["after"]["cardSeq"], 5, "{subscribe}");
+    assert_eq!(f.pen.active_path_for_node(A), Some(MachinePath::Relay));
+    assert_eq!(
+        f.pen.members.lock().unwrap().get(A).unwrap().conn_gen,
+        f.relayed_gen
+    );
+    assert!(f.pen.mux_pool.lock().unwrap().conns.contains_key(A));
+
+    assert!(f.source.commit_upgrade(&mut candidate));
+    assert_eq!(f.pen.active_path_for_node(A), Some(MachinePath::Direct));
+    assert!(!f.pen.mux_pool.lock().unwrap().conns.contains_key(A));
+    assert_eq!(
+        f.pen
+            .mux_pool
+            .lock()
+            .unwrap()
+            .peer_gen
+            .get(A)
+            .copied()
+            .unwrap_or(0),
+        gen_before.wrapping_add(1),
+        "a dial started before the retirement cannot put its stream back"
+    );
+    assert!(
+        !in_flight.is_closed(),
+        "a request holding the retired stream finishes on it"
+    );
+
+    // The relayed connection is dropped right after the commit: fenced, the link stays connected.
+    f.pen.on_link_disconnected(A, f.link_gen, f.relayed_gen);
+    assert!(f.pen.is_member_connected(A));
+    // The committed connection's own end is reported.
+    drop(candidate);
+    assert!(!f.pen.is_member_connected(A));
+    assert_eq!(f.opens.load(Ordering::SeqCst), 2);
+    f.pen.stop();
+}
+
+/// A candidate whose hello names another machine is dropped and only logged: no identity alert, the relayed link
+/// stays connected (it passed the same check when it opened).
+#[tokio::test]
+async fn a_direct_candidate_with_the_wrong_identity_is_dropped_without_touching_the_link() {
+    let f = direct_fixture("device-b", PenPath::Direct(DirectClass::Lan));
+    assert!(
+        f.source
+            .open_direct((goat2_contracts::Epoch::new("e"), 5))
+            .await
+            .is_none()
+    );
+    assert!(f.alerts.claimed(A).is_none());
+    assert!(f.pen.is_member_connected(A));
+    assert_eq!(f.pen.active_path_for_node(A), Some(MachinePath::Relay));
+    f.pen.stop();
+}
+
+/// A stream whose path is not direct is never a candidate.
+#[tokio::test]
+async fn a_relayed_stream_is_never_a_direct_candidate() {
+    let f = direct_fixture("device-a", PenPath::Relay(None));
+    assert!(
+        f.source
+            .open_direct((goat2_contracts::Epoch::new("e"), 5))
+            .await
+            .is_none()
+    );
+    assert!(f.pen.is_member_connected(A));
+    f.pen.stop();
+}
+
+/// The card link's connection tells a relay from a direct path only by its path line; no line is never relayed.
+#[tokio::test]
+async fn a_card_connection_is_relayed_only_when_its_path_line_says_so() {
+    let f = direct_fixture("device-a", PenPath::Direct(DirectClass::Lan));
+    let conn = f
+        .source
+        .open_direct((goat2_contracts::Epoch::new("e"), 1))
+        .await
+        .unwrap();
+    assert!(!conn.relayed());
+    f.pen.stop();
+}
+
+/// Runs `check` after letting the runtime's other tasks run (paused clock, one thread).
+async fn settle() {
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A pooled mux stream whose remote sends nothing for the silence timeout closes (its requests fail and the pool dials
+/// a new one); one the remote pings every interval stays open.
+#[tokio::test(start_paused = true)]
+async fn a_silent_mux_stream_closes_after_the_silence_timeout_and_a_pinged_one_stays() {
+    let mux = |server: bool| async move {
+        let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+        let (client, server_ws) = tokio::join!(
+            tokio_tungstenite::client_async("ws://goat2/mesh/mux", Box::pin(client_io) as PeerIo),
+            tokio_tungstenite::accept_async(server_io)
+        );
+        let mut server_ws = server_ws.unwrap();
+        let pinger = tokio::spawn(async move {
+            if !server {
+                let _held = server_ws;
+                return std::future::pending::<()>().await;
+            }
+            let mut every = tokio::time::interval(Duration::from_secs(
+                goat2_contracts::limits::PING_INTERVAL_SECS,
+            ));
+            loop {
+                every.tick().await;
+                let ping = serde_json::to_string(&HostFrame::Ping { at: T.into() }).unwrap();
+                if server_ws.send(Message::Text(ping.into())).await.is_err() {
+                    return;
+                }
+            }
+        });
+        (
+            MuxPeerConn::from_socket(client.unwrap().0, hello("device-a"), 1, 1),
+            pinger,
+        )
+    };
+
+    let (silent, _held) = mux(false).await;
+    tokio::time::advance(crate::remote_links::PEER_SILENCE_TIMEOUT - Duration::from_secs(1)).await;
+    settle().await;
+    assert!(!silent.is_closed(), "closed before the silence timeout");
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    assert!(silent.is_closed(), "still open after the silence timeout");
+
+    let (pinged, _pinger) = mux(true).await;
+    for _ in 0..20 {
+        tokio::time::advance(Duration::from_secs(
+            goat2_contracts::limits::PING_INTERVAL_SECS,
+        ))
+        .await;
+        settle().await;
+    }
+    assert!(!pinged.is_closed(), "a pinged stream was closed");
+}

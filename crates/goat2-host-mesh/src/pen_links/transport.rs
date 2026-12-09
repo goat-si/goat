@@ -76,7 +76,16 @@ pub trait PeerTransport: Send + Sync + 'static {
         let open = self.open(target);
         Box::pin(async move { open.await.map(|io| (io, None)) })
     }
+
+    /// A stream over a direct path only, with its path (PERF-P1-08). None when nothing direct can be opened from here
+    /// (no member address, no answer, a transport or Pen node that cannot) — never a relayed stream. Default: None.
+    fn open_direct(&self, _target: ServiceTarget) -> DirectTransportFuture {
+        Box::pin(std::future::ready(None))
+    }
 }
+
+/// A direct-only stream with the path its session won, or None.
+pub type DirectTransportFuture = Pin<Box<dyn Future<Output = Option<(PeerIo, PathWatch)>> + Send>>;
 
 /// `open` with a path known as soon as the stream is (a transport that is not a pipe, or a test's).
 pub fn with_path(open: TransportFuture, path: PenPath) -> PathTransportFuture {
@@ -119,6 +128,22 @@ impl PeerTransport for PenServiceTransport {
             .map_err(|_| LinkError::Unreachable)?;
             let path = stream.path();
             Ok((Box::pin(stream) as PeerIo, Some(path)))
+        })
+    }
+
+    fn open_direct(&self, target: ServiceTarget) -> DirectTransportFuture {
+        let node = self.node.clone();
+        Box::pin(async move {
+            let stream = crate::pen_dial::open_pen_service_direct(
+                &node,
+                &target,
+                crate::pen_service::SERVICE,
+            )
+            .await
+            .ok()??;
+            let path = stream.path();
+            matches!(*path.borrow(), Some(PenPath::Direct(_)))
+                .then(|| (Box::pin(stream) as PeerIo, path.clone()))
         })
     }
 }

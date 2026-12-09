@@ -3,6 +3,20 @@
 use super::*;
 
 impl PenLinks {
+    /// Takes the machine's pooled mux stream out of the pool (PERF-P1-08: its card link just moved onto a direct
+    /// path), so the next request dials a fresh stream, which Pen races with the direct head start. Requests already
+    /// in flight hold the stream themselves and finish on it; it closes when the last one lets go. The peer generation
+    /// moves on, so a dial that started before this does not put an older stream back.
+    pub(super) fn retire_mux_conn(&self, pen_node_id: &str) {
+        let retired = {
+            let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+            let generation = pool.peer_gen.entry(pen_node_id.to_owned()).or_insert(0);
+            *generation = generation.wrapping_add(1);
+            pool.conns.remove(pen_node_id)
+        };
+        drop(retired);
+    }
+
     #[cfg(test)]
     pub(super) async fn get_or_dial_mux_conn(
         self: &Arc<Self>,

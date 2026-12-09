@@ -8,9 +8,15 @@ pub struct PenCardConn {
     pen_links: Weak<PenLinks>,
     pen_node_id: String,
     link_gen: u64,
-    conn_gen: u64,
+    /// The connection generation [PenLinks::on_link_connected] gave it; None for a direct candidate not yet committed
+    /// ([CardSource::commit_upgrade]), which reports nothing when dropped.
+    conn_gen: Option<u64>,
     /// Records the session's path once the pipe's path line is read; ends with the connection.
     path_task: Option<tokio::task::JoinHandle<()>>,
+    /// The path the session won, as its path line said (None: the transport cannot tell).
+    path: Option<PathWatch>,
+    /// A direct candidate's verified hello, used when it is committed.
+    candidate_hello: Option<PeerHello>,
 }
 
 impl Drop for PenCardConn {
@@ -18,8 +24,10 @@ impl Drop for PenCardConn {
         if let Some(task) = self.path_task.take() {
             task.abort();
         }
-        if let Some(links) = self.pen_links.upgrade() {
-            links.on_link_disconnected(&self.pen_node_id, self.link_gen, self.conn_gen);
+        if let Some(conn_gen) = self.conn_gen
+            && let Some(links) = self.pen_links.upgrade()
+        {
+            links.on_link_disconnected(&self.pen_node_id, self.link_gen, conn_gen);
         }
     }
 }
@@ -27,6 +35,13 @@ impl Drop for PenCardConn {
 impl CardConn for PenCardConn {
     async fn next(&mut self) -> Option<SourceFrame> {
         self.inner.next().await
+    }
+
+    /// Only a session whose path line said relay; an unknown path is never taken for one.
+    fn relayed(&self) -> bool {
+        self.path
+            .as_ref()
+            .is_some_and(|p| matches!(*p.borrow(), Some(PenPath::Relay(_))))
     }
 }
 
@@ -106,6 +121,7 @@ impl CardSource for PenCardSource {
                 ) else {
                     return Err(LinkError::Refused);
                 };
+                let watch = path.clone();
                 let path_task = path.map(|mut path| {
                     let weak = self.pen_links.clone();
                     let node = self.target.node_id.clone();
@@ -127,8 +143,10 @@ impl CardSource for PenCardSource {
                     pen_links: self.pen_links.clone(),
                     pen_node_id: self.target.node_id.clone(),
                     link_gen: self.link_gen,
-                    conn_gen,
+                    conn_gen: Some(conn_gen),
                     path_task,
+                    path: watch,
+                    candidate_hello: None,
                 })
             }
             Err(HelloError::Identity) => {
@@ -158,6 +176,74 @@ impl CardSource for PenCardSource {
                 Err(LinkError::Refused)
             }
         }
+    }
+
+    /// A card stream to the machine over a direct path only (PERF-P1-08): the Pen node's `service.dial.direct`, which
+    /// dials nothing when the member publishes no direct address and never a relay. The candidate is checked (its path
+    /// line says direct, its hello names this machine) and subscribed from `after`, with no effect on the link's state:
+    /// a refused or failed candidate is only logged and dropped, and the relayed link, which passed the same checks
+    /// when it opened, runs on. A refusal of the same kind on the link's own reconnect still raises its alert there.
+    fn open_direct(
+        &self,
+        after: (goat2_contracts::Epoch, u64),
+    ) -> impl std::future::Future<Output = Option<PenCardConn>> + Send {
+        let transport = self.transport.clone();
+        let target = self.target.clone();
+        let device = self.device.clone();
+        let pen_links = self.pen_links.clone();
+        let link_gen = self.link_gen;
+        async move {
+            let (stream, path) = transport.open_direct(target.clone()).await?;
+            if !matches!(*path.borrow(), Some(PenPath::Direct(_))) {
+                return None;
+            }
+            let mut socket = upgrade(stream, PEER_CARDS_PATH).await.ok()?;
+            let check = HelloCheck {
+                expect_device: Some(device),
+            };
+            let hello = match read_hello(&mut socket, &check).await {
+                Ok(hello) => hello,
+                Err(error) => {
+                    tracing::warn!(node = %target.node_id, ?error, "a direct card stream failed its hello: the relayed link stays");
+                    return None;
+                }
+            };
+            let inner = start_cards(socket, Some(after)).await.ok()?;
+            Some(PenCardConn {
+                inner,
+                pen_links,
+                pen_node_id: target.node_id,
+                link_gen,
+                conn_gen: None,
+                path_task: None,
+                path: Some(path),
+                candidate_hello: Some(hello),
+            })
+        }
+    }
+
+    /// Commits a direct candidate: it becomes the link's connection under a new generation (so the relayed one's drop
+    /// reports nothing), its direct path is recorded, and the machine's pooled mux stream is retired so the next
+    /// request dials again, with the direct head start.
+    fn commit_upgrade(&self, candidate: &mut PenCardConn) -> bool {
+        let Some(links) = self.pen_links.upgrade() else {
+            return false;
+        };
+        let Some(hello) = candidate.candidate_hello.take() else {
+            return false;
+        };
+        let Some(conn_gen) =
+            links.on_link_connected(&self.target.node_id, &self.device, self.link_gen, hello)
+        else {
+            return false;
+        };
+        candidate.conn_gen = Some(conn_gen);
+        let path = candidate.path.as_ref().and_then(|p| p.borrow().clone());
+        if let Some(path) = path {
+            links.on_link_path(&self.target.node_id, self.link_gen, conn_gen, &path);
+        }
+        links.retire_mux_conn(&self.target.node_id);
+        true
     }
 }
 
