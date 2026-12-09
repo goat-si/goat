@@ -140,6 +140,11 @@ export {
   type PlatformPreflightStatus,
 } from "./computerUsePermissions.ts";
 export {
+  ComputerUseAppsError, isRetryableComputerUseAppsError, parseComputerUseApps, readComputerUseApps, revokeComputerUseApp,
+  type ComputerUseApp, type ComputerUseApps, type ComputerUseAppsReport,
+} from "./computerUseApps.ts";
+export { followUpModeOf, type FollowUpBehaviorSetting, type ResolveFollowUpModeOptions } from "./followUpMode.ts";
+export {
   DEFAULT_COMPUTER_USE_CURSOR_SETTINGS,
   cuaTroubleshootingTips,
   cuaWaitingHint,

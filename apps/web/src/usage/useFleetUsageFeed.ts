@@ -2,7 +2,7 @@
 // subscription for every view, the last readings kept while the connection is down and for machines gone offline.
 import { useEffect, useState } from "react";
 import { useClient } from "../host/HostProvider.tsx";
-import type { FleetUsageFeed } from "../host/client/fleetUsageFeed.ts";
+import type { FleetUsageFeed } from "@goat2/client";
 
 const EMPTY: FleetUsageFeed = { supported: null, live: false, machines: [], refusal: null };
 

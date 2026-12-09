@@ -1,12 +1,7 @@
+// The C5-47 reply check and retry classification are tested in @goat2/client; this keeps the Web shim and live wiring.
 import { describe, expect, it, vi } from "vitest";
 import { HostClient } from "./client.ts";
-import {
-  ComputerUseAppsError,
-  isRetryableComputerUseAppsError,
-  parseComputerUseApps,
-  readComputerUseApps,
-  revokeComputerUseApp,
-} from "./computerUseApps.ts";
+import { readComputerUseApps, revokeComputerUseApp } from "./computerUseApps.ts";
 import { HostCapabilityFeed } from "./computerUsePermissions.ts";
 import { demoWorld } from "./demoWorld.ts";
 import { FakeHost } from "./fakeHost.ts";
@@ -26,31 +21,6 @@ describe("computerUseApps wire helpers and HostClient/FakeHost integration", () 
     feed.onClosed();
     expect(seen).toEqual([null, true, false, null]);
     stop();
-  });
-
-  it("gates readComputerUseApps and revokeComputerUseApp when capability is disabled", async () => {
-    const command = vi.fn();
-    expect(await readComputerUseApps(false, "t-1", command)).toBeNull();
-    await expect(revokeComputerUseApp(false, "t-1", "Notes", command)).rejects.toThrow(/not available/i);
-    expect(command).not.toHaveBeenCalled();
-  });
-
-  it("validates ComputerUseApps payloads strictly including threadId scope and uniqueness", () => {
-    expect(parseComputerUseApps({ threadId: "t-1", apps: [{ app: "Notes" }, { app: "Safari" }] }, "t-1")).toEqual({
-      threadId: "t-1",
-      apps: [{ app: "Notes" }, { app: "Safari" }],
-    });
-    // Cross-thread mismatch rejected
-    expect(parseComputerUseApps({ threadId: "t-2", apps: [{ app: "Notes" }] }, "t-1")).toBeNull();
-    // Duplicate apps rejected
-    expect(parseComputerUseApps({ threadId: "t-1", apps: [{ app: "Notes" }, { app: "Notes" }] }, "t-1")).toBeNull();
-    // Blank / untrimmed / control characters rejected
-    expect(parseComputerUseApps({ threadId: "t-1", apps: [{ app: " Notes" }] }, "t-1")).toBeNull();
-    expect(parseComputerUseApps({ threadId: "t-1", apps: [{ app: "Notes\n" }] }, "t-1")).toBeNull();
-    expect(parseComputerUseApps({ threadId: "t-1", apps: [{ app: "" }] }, "t-1")).toBeNull();
-    // Missing or null apps rejected
-    expect(parseComputerUseApps({ threadId: "t-1", apps: null }, "t-1")).toBeNull();
-    expect(parseComputerUseApps(null, "t-1")).toBeNull();
   });
 
   it("sends exact list_computer_use_apps and revoke_computer_use_app payloads and rejects malformed replies", async () => {
@@ -144,44 +114,5 @@ describe("computerUseApps wire helpers and HostClient/FakeHost integration", () 
 
     stop();
     client.close();
-  });
-
-  it("classifies 4xx/permission, not_available, and invalid responses as non-retryable and timeout/unavailable/5xx as retryable", async () => {
-    const command = vi.fn();
-    for (const code of ["permission_denied", "unauthenticated", "invalid_request", "not_found", "conflict", "failed_precondition", "expired", "cancelled"] as const) {
-      command.mockResolvedValueOnce({
-        type: "command_result",
-        reqId: `r-${code}`,
-        ok: false,
-        error: { code, reason: code, message: "Denied", retryable: false },
-      });
-      const err = await readComputerUseApps(true, "t-1", command).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(ComputerUseAppsError);
-      expect(isRetryableComputerUseAppsError(err)).toBe(false);
-    }
-
-    command.mockResolvedValueOnce({
-      type: "command_result",
-      reqId: "r-not-avail",
-      ok: false,
-      error: { code: "unavailable", reason: "not_available", message: "Not available", retryable: false },
-    });
-    const notAvailErr = await readComputerUseApps(true, "t-1", command).catch((e: unknown) => e);
-    expect(notAvailErr).toBeInstanceOf(ComputerUseAppsError);
-    expect(isRetryableComputerUseAppsError(notAvailErr)).toBe(false);
-
-    for (const code of ["timeout", "unavailable", "internal"] as const) {
-      command.mockResolvedValueOnce({
-        type: "command_result",
-        reqId: `r-${code}`,
-        ok: false,
-        error: { code, reason: "transient", message: "Transient", retryable: true },
-      });
-      const err = await readComputerUseApps(true, "t-1", command).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(ComputerUseAppsError);
-      expect(isRetryableComputerUseAppsError(err)).toBe(true);
-    }
-
-    expect(isRetryableComputerUseAppsError(new Error("network offline"))).toBe(true);
   });
 });
