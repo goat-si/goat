@@ -32,7 +32,8 @@ Class: **C4** (remote control of screens and phones, permissions, wire contracts
 | Owner command | `crates/goat2-host-core/src/core/commands/device_settings.rs:86-98` | Runs the relay. |
 
 **Finding F1 (security, existing):** `phoneInput` is live on goat2: any full Peer with ControlThreads can drive a
-physical iPhone as operator, and the phone's host has no way to say no. Default-on is the owner's choice, but the
+physical iPhone as operator (correction from the S12 build: the relay still honours the phone's `allowControl` and is
+refused `control_disabled` on a read-only iPhone, `physical_ios_wiring_tests.rs` `phone_relay_withholds_a_locked_iphone_and_relays_its_input`), and the phone's host has no way to say no. Default-on is the owner's choice, but the
 host's opt-out (S2) must cover this path before S5 makes it reachable, and viewers must not use it on an owner that
 cannot enforce the opt-out (A-gate R1 #1).
 
@@ -435,3 +436,88 @@ The reviewer confirmed round 1 #3 (S13), #4 (S12) and #5 (mobile default) resolv
 A-gate closed after two rounds with every P0/P1 folded into the plan text; no third round was run. The implementing
 lanes' C-gates check the round 2 folds (§5.3 advertisement order, the S2 fence and phone scope binding, the S5
 fallback) against the code.
+
+## 9. Build: S11, S12, S13 (branch `goat2_remote_device_s11_s12_s13`)
+
+Coordinator authorised B+C for the three slices that need no D2/D3 sign-off; S12 also covers the five state-machine
+cases of the CU Next-Nightly audit (G2-1).
+
+### S13 projectless threads (`crates/goat2-host-core/src/mcp/device_dispatch.rs`)
+
+- `CallerProject` (`Project`, `Projectless`, `Archived`, `UnknownCaller`, `MissingProject`, `LookupFailed`) with a pure
+  `classify` and `access_scope`; all three sites (`authorize_device_access`, `DeviceBackend::caller_refusal` before
+  `agent_access_allowed`, `agent_target`) go through it. Only `Project` and `Projectless` reach the host/project
+  setting (as `screen.phone()` already did, `core/phone_policy.rs:63-66`); the others are refused with
+  `thread_archived`, `caller_unknown`, `project_missing`, `project_lookup_failed` (retryable), never the switch text.
+- Red first: `screen::browser_helper_host_tests::device_access_follows_the_caller_outcome` failed on goat2
+  (`left: Some("device_access_disabled")`, project-less thread with the host default on).
+
+### S11 Settings > Devices (`apps/web/src/v1/seam/goat2/device/DeviceSettingsScreen.tsx`)
+
+- Device support ON sends `{enableDeviceSupport, onboardingCompleted, enableAgentDeviceAccess: true}` (support on =
+  Phone Use ready, owner default); OFF sends only `{enableDeviceSupport: false}` (the host already refuses agents while
+  support is off, `device/mod.rs` `agent_access_allowed_for`). The agent switch moved directly under Device support.
+- Red first: three `devicesSettingsPage.test.tsx` cases failed (ON body, OFF body, row order).
+- Evidence: `apps/web/e2e/device-settings-agent-access.spec.ts` (1280x800, light and dark), before/after PNGs in the
+  lane scratch folder; after: the agent switch is above the fold, asserted by the spec.
+
+### S12 physical phones on USB (\`crates/goat2-host-device\`)
+
+- \`config.rs\`: \`usbControlDefault\` (default true; false after an unreadable file, so a revoke it may have held is never
+  undone) and \`physicalControlRevoked\`: \`ios:<UDID>\`, \`android:<adb serial>\`, \`android-hw:<ro.serialno>\` and the
+  fail-closed fence \`android-unidentified:<serial>\`. \`usb_control_allowed\` also needs device support on.
+- iOS (\`physical_ios/mod.rs\`): \`DevicePolicy.auto_usb\`; \`set_usb_control_default\` (set by the device service);
+  \`prefer_usb\` keeps one entry per UDID, the USB one; \`apply_usb_control_default\` after each discovery pass grants USB
+  devices the default allows and ends an automatic control whose device left USB (epoch bump, leases and live touches
+  revoked, sidecar revoke, HID release). A person's Disable/Enable clears \`auto_usb\`, so discovery never changes it
+  again; pauses are never touched. \`DeviceService::set_physical_ios_control\` (route and remote Settings), serialised by
+  \`ios_control_lock\`: Disable records the key in memory, applies it on the phone, then saves (failure: \`settings_failed\`,
+  the phone stays read-only); Enable is saved first under \`config_save_lock\` and only then changes memory and the phone.
+- Android (\`device/mod.rs\`): \`settle_android_grants\` runs at the end of every discovery pass (\`refresh\`: list, open,
+  close, shutdown), one at a time: it ends the engine control of grants discovery dropped (queue cleared only after
+  delivery), resolves identity fences, re-reads granted phones' hardware serial (another phone behind the same adb serial:
+  grant revoked, lease ended, the new identity saved as revoked until a person enables it), and grants USB phones
+  (\`android_adb::is_usb_serial\`; hub rows carry no transport) only after their hardware serial was read, when neither
+  key is revoked and no fence is set. A person's revoke records the phone's own keys (adb serial, its own hardware
+  serial from its grant or the route, else a fence resolved by later reads) under the grant lock, ends the engine
+  control, then saves; an Enable is saved first, then re-checks the revoke generation before it grants.
+- CU audit cases: (1) before the first discovery pass nothing is granted; (2) one UDID on USB and Wi-Fi is the USB one;
+  (3) leaving USB ends the automatic control and its lease at once on any discovery pass; (4) a poll that misses a device
+  never undoes a person's Disable or a pause; (5) the hardware serial of an automatic Android grant is recorded and
+  re-checked.
+- Tests: \`physical_ios::tests::usb_control_default_follows_discovery_and_never_undoes_a_person\`,
+  \`without_a_usb_default_devices_start_read_only\`, \`device::physical_control_tests::*\` (10),
+  \`physical_ios_wiring_tests::physical_ios_usb_default_and_saved_disable_survive_restart\`,
+  \`physical_ios_enable_whose_save_fails_keeps_a_revoked_phone_read_only\`, \`config::tests::usb_control_defaults_on_and_revokes_persist\`.
+- Red first: the first five Android tests failed on goat2 (\`Some(Some(false))\` for a USB phone, no hardware serial); the
+  five tests added for C-gate R1 failed against the R1-input code (5 FAILED). The iOS service test, the config test and the
+  R2 fence test were written with the code they test.
+- Older tests of a person's grant/revoke (\`android_control_tests\` 2, \`android_routes\` 2, \`physical_ios_wiring_tests\` 4,
+  host-core \`phone_policy_tests\` 3) start from \`test_support::usb_control_default_off\` (a saved config with the default off),
+  assertions unchanged; host-core \`fresh_default_config_readies_virtual_devices_and_usb_physical_phones\` now expects USB
+  phones ready (owner 2026-12-09). Test builds (\`cfg(test)\` or \`test-support\`) never call a real adb for the hardware serial.
+
+### C-gate (codex gpt-6.1-terra xhigh, two rounds)
+
+- R1 BLOCK 4 P1 (Enable published before its save; revokes keyed by adb serial only; drop-revocation only on list;
+  grants made before identity known). Fixed in \`5a46355b11\` with five red-first tests.
+- R2 BLOCK 2 P1 (a revoke took another phone's identity / dropped the fence when unreadable; a changed identity was
+  re-granted next pass) + 2 P2 (counter leak on cancellation; pending revokes taken before delivery). Fixed in
+  \`de2ed4d9cc\` (persisted fence, own identity only, changed identity saved as revoked, queue cleared after delivery)
+  without a third round (repo rule: at most two). Open P2 (fix forward): Android \`android_discovery_incomplete\` does not
+  retain rows like \`incomplete_platforms\`; adb \`getprop\` per granted phone per discovery pass is not measured.
+
+### Verification (Linux x86_64 lane machine, head \`de2ed4d9cc\`, before this devlog commit)
+
+- \`cargo test -p goat2-host-device --features test-support\`: 278 passed, 0 failed (1 ignored).
+- \`cargo test -p goat2-host-core --lib\`: 1468 passed, 0 failed (3 ignored).
+- \`cargo test -p goat2-host --test remote_devices\`: 12 passed.
+- \`cargo clippy -p goat2-host-device -p goat2-host-core --all-targets --features goat2-host-device/test-support -- -D warnings\`: clean.
+- \`cargo check --workspace --all-targets\`: exit 0 (on \`34dcdcbc42\`; later commits touch only goat2-host-device internals and tests).
+- \`pnpm exec vitest run src/v1/seam/goat2/device src/settings\` (apps/web): 80 files, 643 passed (on \`2c16f84544\`, no web change after).
+- \`pnpm exec playwright test e2e/device-settings-agent-access.spec.ts\`: 2 passed (light, dark); after-shots checked by eye.
+- \`pnpm -r typecheck\`, \`pnpm check:ratchets\` (host-core-src-lines 170242 / 170313, file-lines-over-1000 9 / 9),
+  \`node scripts/check-discipline.ts origin/goat2 HEAD\` (0 findings), v1-lift check (0 problems): all exit 0.
+
+NOT RUN: a real USB iPhone or Android phone (identity reads, lock fail-closed with real hardware); macOS and Windows runs;
+full CI; the mobile app (no mobile change).
