@@ -27,6 +27,7 @@ function trustedExternalHelperPaths(opts: TrustedGuideTargetOptions = {}): reado
     resolve(opts.dataDir ?? process.env.GOAT2_DATA_DIR ?? join(home, ".goat2-dev")),
     join(home, ".goat2-dev"),
     join(home, ".goat2-nightly"),
+    join(home, ".goat2-release"),
     join(home, ".goat2"),
   ]);
   const paths: string[] = [];

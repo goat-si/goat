@@ -168,6 +168,16 @@ Gracefully stops accepting new requests, closes all tabs and the headless Chromi
 
 ## Security Hardening & Invariants
 
+### Secret Fill (`fill_secret` / `fill_login` / `fill_card`) & Delivery Fence
+
+The host does not route these ops to the helper today (`crates/goat2-host-screen/src/screen/browser_helper/fallback.rs` answers `unsupported_op` before a secret value leaves the host). When a helper does receive one, it holds these invariants (`src/tabSecretFill.ts`, `src/tabGuards.ts`, `src/deliverySession.ts`; tests in `test/secretFillP0.test.ts`):
+
+- **Typed arguments only.** The in-page fill functions are static source run with CDP `Runtime.callFunctionOn` on the target element (a `ref`) or the document (a `selector`, or no target). The expected origin, the values and the selector travel only as call `arguments`; no request value is ever written into script text, and no fill uses `evaluateExpression`. A page without CDP refuses `unsupported_op`.
+- **Origin gate.** A fill and an `evaluate` on the same `(thread, origin)` run one at a time. Inside the gate the fill checks the deadline, the live origin and the evaluate taint again after every await, and the in-page function checks the frame origin once more before it sets a field.
+- **History-bound fence.** The post-fill fence records the main-frame `loaderId` and navigation history entry id before and after the fill. Same-document `#hash` and `pushState` keep it; a reload, or going back or forward to a filled entry, engages it again; a new history entry clears it. It fails closed (the tab stays fenced until it closes, and same-origin sibling tabs of the thread too) when either document could not be identified, the main frame committed another document during the fill, or the fill's outcome is uncertain.
+- **Delivery fence.** The secret, password, card number and CVC a fill writes join the thread's delivery fence, which outlives the thread's tabs and contexts. Every `ok` reply except `screenshot` and `live_frame` is admitted before it is recorded or sent: a reply that, joined to the last 4096 characters already sent, contains a fenced value, or whose tokens would complete a fenced value together with tokens sent earlier, is refused `redaction_refused` for a read and answered `{ "kind": "unknown", "reason": "lost_channel" }` for an effecting op. A cap hit answers `redaction_history_lost` for that thread from then on.
+- **Refusals and uncertainty.** Every refusal before the page is touched (`expired`, `params_not_allowed`, `origin_mismatch`, `redaction_refused`, `redaction_history_lost`, `unsupported_op`) is one the host treats as nothing typed, so it keeps a one-use secret ref. A throw after a field was touched, a failed CDP call or a deadline during the call answers `{ "kind": "unknown", "reason": "lost_channel" }`.
+
 ### Upload Path Containment (Fail-Closed)
 
 - Every `upload` op validates all requested file paths against the active `allowedUploadRoots` (`tab_request.params.allowedUploadRoots ?? initialize.params.allowedUploadRoots`, defaulting to `[]`).

@@ -8,6 +8,7 @@
 mod adapter;
 mod adapter_helpers;
 mod batch;
+mod cover;
 mod engine;
 mod guards;
 pub mod pin;
@@ -31,6 +32,7 @@ pub use adapter::{
     DeviceDiscoveryReport, Goat2PhoneAdapter, Goat2PhoneConfig, Goat2PhoneRuntime,
     PlatformDiscoveryError, SwipeRequest, select_preferred_device_id,
 };
+pub use cover::CoverRecheck;
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
     ControlLockDenied, ControlLockLease, ControlLockState, ControlLockTable, CurtainSnapshot,

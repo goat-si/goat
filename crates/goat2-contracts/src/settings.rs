@@ -477,6 +477,12 @@ pub struct HostSettings {
     #[ts(as = "Option<Vec<String>>", optional)]
     #[schemars(length(max = 128))]
     pub provider_order: Vec<String>,
+    /// How far people on other machines and paired phones reach this machine's live surfaces
+    /// (devices, desktop, browser: `off`, `view` or `control`; default `control` each, owner
+    /// 2026-12-09 opt-out). A person's setting: agents never change it ([crate::live_access]).
+    #[serde(default)]
+    #[ts(as = "Option<crate::RemoteLiveAccess>", optional)]
+    pub remote_live_access: crate::RemoteLiveAccess,
     /// Policy for watched pull request events.
     #[serde(default)]
     #[ts(as = "Option<PullRequestWatchPolicy>", optional)]
@@ -626,6 +632,7 @@ impl Default for HostSettings {
             cli_proxy_enabled: false,
             cli_proxy_endpoint: None,
             provider_order: Vec::new(),
+            remote_live_access: crate::RemoteLiveAccess::default(),
         }
     }
 }
@@ -743,6 +750,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         #[serde(default, deserialize_with = "provider_order::deserialize_file")]
         provider_order: Vec<String>,
         #[serde(default)]
+        remote_live_access: crate::RemoteLiveAccess,
+        #[serde(default)]
         pull_request_watch_policy: PullRequestWatchPolicy,
     }
     let f = FileSettings::deserialize(d)?;
@@ -792,6 +801,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cli_proxy_enabled: f.cli_proxy_enabled,
         cli_proxy_endpoint: f.cli_proxy_endpoint,
         provider_order: f.provider_order,
+        remote_live_access: f.remote_live_access,
     })
 }
 

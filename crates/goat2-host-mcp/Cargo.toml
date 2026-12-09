@@ -28,6 +28,7 @@ goat2-host-kit.workspace = true
 goat2-host-mcp-catalog.workspace = true
 goat2-host-ports.workspace = true
 goat2-host-screen.workspace = true
+goat2-host-search.workspace = true
 goat2-host-secrets.workspace = true
 async-trait.workspace = true
 axum.workspace = true

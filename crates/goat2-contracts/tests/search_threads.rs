@@ -175,3 +175,58 @@ fn a_worst_case_search_answer_stays_far_under_the_host_frame_cap() {
     let bytes = serde_json::to_vec(&frame).unwrap().len();
     assert!(bytes < HOST_FRAME_MAX_BYTES / 64, "{bytes} bytes");
 }
+
+#[test]
+fn w4_1_scope_filter_and_context_fields_are_bounded_by_serde_and_schema_alike() {
+    let client =
+        jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<ClientFrame>())
+            .unwrap();
+    let host =
+        jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<HostFrame>()).unwrap();
+    let good = frame(json!({
+        "scope": "subtree", "threadId": "t1", "since": "2026-12-01", "until": "2026-12-08T00:00:00Z",
+        "roles": ["user", "assistant"], "hitsPerThread": 20, "contextMessages": 3,
+    }));
+    assert!(client.is_valid(&good), "{good}");
+    assert!(serde_json::from_value::<ClientFrame>(good).is_ok());
+    for bad in [
+        frame(json!({"scope": null})),
+        frame(json!({"scope": "everything"})),
+        frame(json!({"threadId": null})),
+        frame(json!({"hitsPerThread": 0})),
+        frame(json!({"hitsPerThread": 21})),
+        frame(json!({"contextMessages": 4})),
+        frame(json!({"roles": []})),
+        frame(json!({"roles": ["tool"]})),
+        frame(json!({"since": "   "})),
+        frame(json!({"until": "x".repeat(65)})),
+    ] {
+        assert!(!client.is_valid(&bad), "schema accepted {bad}");
+        assert!(
+            serde_json::from_value::<ClientFrame>(bad.clone()).is_err(),
+            "serde accepted {bad}"
+        );
+    }
+    let line = |text: &str| json!({"messageId":"m","role":"user","createdAt":"2026-12-01T00:00:00Z","text":text});
+    let mut with_context = hit("thread", "snippet");
+    with_context["context"] = json!({"before": [line("before")], "after": [line("after")]});
+    let mut value = answer(vec![with_context]);
+    value["value"]["searchThreads"]["localOnly"] = json!(true);
+    assert!(host.is_valid(&value), "{value}");
+    let parsed: HostFrame = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+    for context in [
+        json!({"before": [line(&"x".repeat(161))], "after": []}),
+        json!({"before": [line("a"), line("b"), line("c"), line("d")], "after": []}),
+        json!(null),
+    ] {
+        let mut item = hit("thread", "snippet");
+        item["context"] = context;
+        let bad = answer(vec![item]);
+        assert!(!host.is_valid(&bad), "schema accepted {bad}");
+        assert!(
+            serde_json::from_value::<HostFrame>(bad.clone()).is_err(),
+            "serde accepted {bad}"
+        );
+    }
+}

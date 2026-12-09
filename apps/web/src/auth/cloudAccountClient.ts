@@ -3,6 +3,8 @@
 // and gracefully no-ops in fake/demo/unit-test environments unless a preview fixture or test override is active.
 import { useSyncExternalStore } from "react";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
+import { refreshActiveMachineIdentity } from "../identity/machineIdentity.ts";
 import type { AccountSignInFlow } from "../settings/AccountSignInSheet.tsx";
 import type { EarlyAccessRedeemOutcome } from "../settings/EarlyAccessRedeemCard.tsx";
 import {
@@ -76,15 +78,30 @@ function authHeaders(token: string, jsonBody = false): Record<string, string> {
   return headers;
 }
 
-async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+class AccountHttpError extends Error {
+  readonly status: number;
+  readonly code: string | null;
+  constructor(message: string, status: number, code: string | null) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function readErrorDetails(res: Response, fallback: string): Promise<{ message: string; code: string | null }> {
   try {
     const body = asRecord(await res.json());
-    const msg = asString(body?.message) ?? asString(body?.error);
-    if (msg) return msg;
+    const code = asString(body?.error) ?? null;
+    const msg = asString(body?.message) ?? code;
+    if (msg) return { message: msg, code };
   } catch {
     // Ignore non-JSON error payloads safely.
   }
-  return fallback;
+  return { message: fallback, code: null };
+}
+
+async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  return (await readErrorDetails(res, fallback)).message;
 }
 
 export async function fetchCloudAccountStatus(
@@ -97,7 +114,8 @@ export async function fetchCloudAccountStatus(
     headers: authHeaders(config.token),
   });
   if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `account status failed (${res.status})`));
+    const details = await readErrorDetails(res, `account status failed (${res.status})`);
+    throw new AccountHttpError(details.message, res.status, details.code);
   }
   const parsed = parseCloudAccountStatus(await res.json());
   if (!parsed) throw new Error("malformed account status response");
@@ -105,20 +123,14 @@ export async function fetchCloudAccountStatus(
 }
 
 function resolveLoopbackCallbackOrigin(baseUrl: string): string | null {
-  const candidates: string[] = [baseUrl];
-  if (typeof window !== "undefined" && window.location?.origin) {
-    candidates.push(window.location.origin);
-  }
-  for (const candidate of candidates) {
-    try {
-      const parsed = new URL(candidate);
-      const host = parsed.hostname.toLowerCase();
-      if (parsed.protocol === "http:" && (host === "127.0.0.1" || host === "localhost")) {
-        return parsed.origin;
-      }
-    } catch {
-      // Ignore malformed origins.
+  try {
+    const parsed = new URL(baseUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol === "http:" && (host === "127.0.0.1" || host === "localhost")) {
+      return parsed.origin;
     }
+  } catch {
+    // Ignore malformed origins.
   }
   return null;
 }
@@ -186,15 +198,18 @@ export async function completeCloudAccountLogin(
   config: FleetHostHttpConfig,
   payload: { readonly provider: CloudAuthProvider; readonly deviceCode: string; readonly loginUrl?: string },
   fetchImpl: FetchLike = globalThis.fetch,
+  signal?: AbortSignal,
 ): Promise<CloudAccountStatusPayload> {
   const res = await fetchImpl(`${config.baseUrl}/api/account/login/complete`, {
     method: "POST",
     cache: "no-store",
     headers: authHeaders(config.token, true),
     body: JSON.stringify(payload),
+    ...(signal ? { signal } : {}),
   });
   if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `sign-in completion failed (${res.status})`));
+    const details = await readErrorDetails(res, `sign-in completion failed (${res.status})`);
+    throw new AccountHttpError(details.message, res.status, details.code);
   }
   const parsed = parseCloudAccountStatus(await res.json());
   if (!parsed) throw new Error("malformed login completion response");
@@ -262,22 +277,48 @@ function makeInitialSnapshot(): CloudAccountStoreSnapshot {
 
 let state: CloudAccountStoreSnapshot = makeInitialSnapshot();
 const listeners = new Set<() => void>();
-let hydratedForBase: string | null = null;
+let hydratedForKey: string | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let statusPollTimer: ReturnType<typeof setInterval> | null = null;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
+let penRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let penRetryAttempts = 0;
 let removeFocusListeners: (() => void) | null = null;
+let removeStoreFocusListeners: (() => void) | null = null;
+let stopDesktopEndpointWatch: (() => void) | null = null;
+let lastBackgroundRefreshAt = 0;
+let loginGeneration = 0;
+let loginAbort: AbortController | null = null;
 let completeInFlight = false;
 let statusRefreshInFlight = false;
 let testConfigOverride: FleetHostHttpConfig | null | undefined;
 let testFetchOverride: FetchLike | undefined;
+
+const PEN_RETRY_DELAYS_MS = [2000, 3000, 5000, 8000, 10000] as const;
+const BACKGROUND_FOCUS_COOLDOWN_MS = 8000;
+
+function configKey(config: FleetHostHttpConfig): string {
+  return `${config.baseUrl}\0${config.token}`;
+}
 
 function emit(next: CloudAccountStoreSnapshot): void {
   state = next;
   for (const listener of listeners) listener();
 }
 
+function clearPenRetryTimer(): void {
+  if (penRetryTimer !== null) {
+    clearTimeout(penRetryTimer);
+    penRetryTimer = null;
+  }
+}
+
 function stopLoginTimers(): void {
+  loginGeneration += 1;
+  if (loginAbort !== null) {
+    loginAbort.abort();
+    loginAbort = null;
+  }
   if (pollTimer !== null) {
     clearInterval(pollTimer);
     pollTimer = null;
@@ -336,13 +377,13 @@ export function configureCloudAccountFakeScene(scene: AuthGateFakeScene | null):
   stopLoginTimers();
   if (scene === null) {
     if (state.fakeMode !== null) {
-      hydratedForBase = null;
+      hydratedForKey = null;
       emit(makeInitialSnapshot());
     }
     return;
   }
   if (state.fakeMode === scene) return;
-  hydratedForBase = `fake:${scene}`;
+  hydratedForKey = `fake:${scene}`;
   emit(buildFakeAccountSnapshot(scene));
 }
 
@@ -353,8 +394,12 @@ export async function refreshCloudAccountStatus(opts?: {
   const config = activeConfig();
   if (!config) return null;
   if (opts?.silent && statusRefreshInFlight) return state.data;
-  hydratedForBase = config.baseUrl;
+  const key = configKey(config);
+  hydratedForKey = key;
   statusRefreshInFlight = true;
+  clearPenRetryTimer();
+  const prevAuth = state.data?.authenticated ?? null;
+  const prevAcctId = state.data?.account?.accountId ?? null;
   if (!opts?.silent) {
     emit({
       ...state,
@@ -365,6 +410,8 @@ export async function refreshCloudAccountStatus(opts?: {
   }
   try {
     const data = await fetchCloudAccountStatus(config, activeFetch());
+    penRetryAttempts = 0;
+    const authChanged = prevAuth !== data.authenticated || prevAcctId !== (data.account?.accountId ?? null);
     if (data.authenticated) {
       stopLoginTimers();
       writeSkippedLocalFlag(false);
@@ -390,8 +437,30 @@ export async function refreshCloudAccountStatus(opts?: {
         nowMs: Date.now(),
       });
     }
+    if (authChanged) {
+      refreshActiveMachineIdentity();
+    }
     return data;
   } catch (err) {
+    const isPenUnavailable =
+      err instanceof AccountHttpError && (err.status === 503 || err.code === "pen_unavailable");
+    if (isPenUnavailable) {
+      // Preserve any previously signed-in snapshot across transient Pen restarts/warm-up
+      // instead of kicking the user to the Sign-In gate, and schedule bounded retry.
+      if (listeners.size > 0 && penRetryAttempts < PEN_RETRY_DELAYS_MS.length) {
+        const delay = PEN_RETRY_DELAYS_MS[penRetryAttempts] ?? 5000;
+        penRetryAttempts += 1;
+        penRetryTimer = setTimeout(() => {
+          penRetryTimer = null;
+          void refreshCloudAccountStatus({ silent: true });
+        }, delay);
+      }
+      if (!opts?.silent && state.data === null) {
+        const message = err.message || "Network service is starting up.";
+        emit({ ...state, phase: "error", error: message, busyAction: null, nowMs: Date.now() });
+      }
+      return state.data;
+    }
     if (!opts?.silent) {
       const message = err instanceof Error ? err.message : "Could not reach host account service";
       emit({ ...state, phase: "error", error: message, busyAction: null, nowMs: Date.now() });
@@ -404,7 +473,9 @@ export async function refreshCloudAccountStatus(opts?: {
 
 function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
   stopLoginTimers();
+  const gen = loginGeneration;
   tickTimer = setInterval(() => {
+    if (gen !== loginGeneration) return;
     const now = Date.now();
     if (state.pendingLogin && now >= state.pendingLogin.expiresAtMs) {
       stopLoginTimers();
@@ -415,12 +486,13 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
   }, 1000);
 
   if (state.fakeMode !== null) return;
-  const config = activeConfig();
-  if (!config) return;
+  if (!activeConfig()) return;
   const intervalMs = Math.max(2000, login.intervalSec * 1000);
 
   const attemptCompleteOnce = (): void => {
-    if (completeInFlight || !state.pendingLogin) return;
+    if (gen !== loginGeneration || completeInFlight || !state.pendingLogin) return;
+    const liveConfig = activeConfig();
+    if (!liveConfig) return;
     if (Date.now() >= state.pendingLogin.expiresAtMs) {
       stopLoginTimers();
       emit({ ...state, loginExpired: true, nowMs: Date.now() });
@@ -428,16 +500,20 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
     }
     completeInFlight = true;
     const currentLogin = state.pendingLogin;
+    const controller = new AbortController();
+    loginAbort = controller;
     void completeCloudAccountLogin(
-      config,
+      liveConfig,
       {
         provider: currentLogin.provider,
         deviceCode: currentLogin.deviceCode,
         ...(state.data?.loginUrl ? { loginUrl: state.data.loginUrl } : {}),
       },
       activeFetch(),
+      controller.signal,
     )
       .then((updated) => {
+        if (gen !== loginGeneration || controller.signal.aborted) return;
         if (updated.authenticated) {
           stopLoginTimers();
           writeSkippedLocalFlag(false);
@@ -453,21 +529,29 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
             busyAction: null,
             nowMs: Date.now(),
           });
+          refreshActiveMachineIdentity();
         }
       })
       .catch(async (err: unknown) => {
-        // Always double-check live /api/account/status before surfacing an error: the host/Pen may
-        // already be authenticated (e.g. code consumed on another call or race on return from browser).
-        const latest = await refreshCloudAccountStatus({ silent: true });
-        if (latest?.authenticated || !state.pendingLogin) return;
+        if (gen !== loginGeneration || controller.signal.aborted) return;
         const msg = err instanceof Error ? err.message : "";
-        // Pending / slow_down errors are expected while user completes browser sign-in.
-        if (!/pending|slow_down|authorization_pending|428/i.test(msg) && msg.length > 0) {
+        const isExplicitRefusal = /denied|other mesh|deleting|conflict/i.test(msg);
+        if (!isExplicitRefusal) {
+          // Double-check live /api/account/status for transient races (never on explicit denial/conflict).
+          const latest = await refreshCloudAccountStatus({ silent: true });
+          if (gen !== loginGeneration || latest?.authenticated || !state.pendingLogin) return;
+        }
+        // Pending / slow_down / pre-expiry long-poll timeouts are expected while user completes browser sign-in.
+        if (
+          !/pending|slow_down|authorization_pending|428|pen request timed out/i.test(msg) &&
+          msg.length > 0
+        ) {
           emit({ ...state, loginError: msg, nowMs: Date.now() });
         }
       })
       .finally(() => {
-        completeInFlight = false;
+        if (loginAbort === controller) loginAbort = null;
+        if (gen === loginGeneration) completeInFlight = false;
       });
   };
 
@@ -600,6 +684,7 @@ export async function submitCloudLoginHandoff(rawHandoffCode: string): Promise<C
       busyAction: null,
       nowMs: Date.now(),
     });
+    refreshActiveMachineIdentity();
     return parsed;
   }
   const refreshed = await refreshCloudAccountStatus({ silent: true });
@@ -691,10 +776,10 @@ export async function signOutCloudAccount(): Promise<void> {
   }
   const config = activeConfig();
   if (!config) return;
-  writeSkippedLocalFlag(false);
-  emit({ ...state, busyAction: "logout", skippedLocal: false });
+  emit({ ...state, busyAction: "logout" });
   try {
     const data = await logoutCloudAccount(config, activeFetch());
+    writeSkippedLocalFlag(false);
     emit({
       ...state,
       phase: "ready",
@@ -707,6 +792,7 @@ export async function signOutCloudAccount(): Promise<void> {
       busyAction: null,
       nowMs: Date.now(),
     });
+    refreshActiveMachineIdentity();
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Could not sign out";
     emit({ ...state, busyAction: null, error: msg });
@@ -714,17 +800,68 @@ export async function signOutCloudAccount(): Promise<void> {
   }
 }
 
+function attachStoreWatchers(): void {
+  if (stopDesktopEndpointWatch === null && testConfigOverride === undefined) {
+    stopDesktopEndpointWatch = subscribeDesktopHostEndpoint(() => {
+      if (state.fakeMode !== null) return;
+      const next = activeConfig();
+      if (next && hydratedForKey !== configKey(next)) {
+        void refreshCloudAccountStatus({ silent: state.data !== null });
+      }
+    });
+  }
+  if (removeStoreFocusListeners === null && typeof window !== "undefined") {
+    const onFocusOrVisible = (): void => {
+      if (state.fakeMode !== null || state.pendingLogin !== null) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastBackgroundRefreshAt < BACKGROUND_FOCUS_COOLDOWN_MS) return;
+      lastBackgroundRefreshAt = now;
+      void refreshCloudAccountStatus({ silent: true });
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onFocusOrVisible);
+    }
+    removeStoreFocusListeners = () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onFocusOrVisible);
+      }
+    };
+  }
+}
+
+function detachStoreWatchers(): void {
+  clearPenRetryTimer();
+  if (stopDesktopEndpointWatch !== null) {
+    stopDesktopEndpointWatch();
+    stopDesktopEndpointWatch = null;
+  }
+  if (removeStoreFocusListeners !== null) {
+    removeStoreFocusListeners();
+    removeStoreFocusListeners = null;
+  }
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
+  attachStoreWatchers();
   if (state.fakeMode === null) {
     const config = activeConfig();
-    if (config && hydratedForBase !== config.baseUrl) {
+    if (config && hydratedForKey !== configKey(config)) {
       void refreshCloudAccountStatus({ silent: state.data !== null });
+    }
+    if (state.pendingLogin !== null && pollTimer === null && Date.now() < state.pendingLogin.expiresAtMs) {
+      startLoginCompletionPolling(state.pendingLogin);
     }
   }
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) stopLoginTimers();
+    if (listeners.size === 0) {
+      stopLoginTimers();
+      detachStoreWatchers();
+    }
   };
 }
 
@@ -747,7 +884,10 @@ export function __resetCloudAccountStoreForTests(opts?: {
   readonly fetchImpl?: FetchLike;
 }): void {
   stopLoginTimers();
-  hydratedForBase = null;
+  detachStoreWatchers();
+  hydratedForKey = null;
+  penRetryAttempts = 0;
+  lastBackgroundRefreshAt = 0;
   testConfigOverride = opts?.config;
   testFetchOverride = opts?.fetchImpl;
   emit(opts?.snapshot ?? makeInitialSnapshot());

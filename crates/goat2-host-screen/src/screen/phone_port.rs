@@ -173,6 +173,8 @@ pub struct PhoneError {
     raw_code: Option<SafeRefusalCode>,
     detail: Option<SafeRefusalCode>,
     recovery_action: Option<&'static str>,
+    /// u32 keeps the error small enough to return by value (clippy result_large_err).
+    retry_after_ms: Option<std::num::NonZeroU32>,
 }
 
 impl PhoneError {
@@ -185,6 +187,7 @@ impl PhoneError {
             raw_code: None,
             detail: None,
             recovery_action: None,
+            retry_after_ms: None,
         }
     }
 
@@ -216,6 +219,14 @@ impl PhoneError {
         self
     }
 
+    /// Tells the agent how long to wait before retrying (a person is using the phone).
+    /// Zero means "now" and sets nothing; values past u32::MAX ms saturate.
+    pub fn with_retry_after_ms(mut self, retry_after_ms: u64) -> Self {
+        self.retry_after_ms =
+            std::num::NonZeroU32::new(u32::try_from(retry_after_ms).unwrap_or(u32::MAX));
+        self
+    }
+
     pub fn code(&self) -> &'static str {
         self.code
     }
@@ -242,6 +253,10 @@ impl PhoneError {
 
     pub fn recovery_action(&self) -> Option<&'static str> {
         self.recovery_action
+    }
+
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        self.retry_after_ms.map(|ms| u64::from(ms.get()))
     }
 
     /// True only when the engine is certain nothing reached the phone.
@@ -366,6 +381,17 @@ pub trait PhoneEngine: Send + Sync {
 
     /// Propagates a host-side control-disabled / read-only toggle (revoking control).
     async fn revoke_device_control(&self, _device_id: &str) {}
+
+    /// A person touched or typed on `device_id` (live preview or its input socket). Agent
+    /// mutations on that phone then yield (see [crate::screen::collab]). Returns true when the
+    /// input opened a new yield episode. Default no-op for stub/test engines.
+    fn note_human_input(
+        &self,
+        _device_id: &str,
+        _kind: crate::screen::collab::HumanInputKind,
+    ) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -375,3 +401,11 @@ mod tests;
 #[cfg(test)]
 #[path = "phone_fill_secret_tests.rs"]
 mod fill_secret_tests;
+
+#[cfg(test)]
+#[path = "phone_collab_tests.rs"]
+mod collab_tests;
+
+#[cfg(all(test, unix))]
+#[path = "phone_tap_cover_tests.rs"]
+mod tap_cover_tests;

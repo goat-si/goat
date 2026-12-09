@@ -8,6 +8,7 @@ export interface DesktopHostEndpoint {
   readonly token: string | null;
   /** pending: the host is starting; ready: wsUrl and token are set; down: the host is not coming by itself. */
   readonly status?: "pending" | "ready" | "down";
+  readonly serviceVersion?: string;
 }
 
 /** The part of `window.goat2Host` this module reads. */
@@ -26,11 +27,11 @@ function bridgeOf(bridge?: DesktopHostEndpointBridge | null): DesktopHostEndpoin
   return typeof window !== "undefined" ? (window.goat2Host as DesktopHostEndpointBridge | undefined) : undefined;
 }
 
-function normalize(value: { readonly wsUrl?: unknown; readonly token?: unknown; readonly status?: unknown } | null | undefined): DesktopHostEndpoint {
+function normalize(value: { readonly wsUrl?: unknown; readonly token?: unknown; readonly status?: unknown; readonly serviceVersion?: unknown } | null | undefined): DesktopHostEndpoint {
   const wsUrl = value?.wsUrl;
   const token = value?.token;
   if (typeof wsUrl !== "string" || wsUrl.length === 0) return value?.status === "down" ? DOWN : PENDING;
-  return { wsUrl, token: typeof token === "string" && token.length > 0 ? token : null, status: "ready" };
+  return { wsUrl, token: typeof token === "string" && token.length > 0 ? token : null, status: "ready", ...(typeof value?.serviceVersion === "string" ? { serviceVersion: value.serviceVersion } : {}) };
 }
 
 /** The current endpoint in the desktop app (empty until the host is ready); null outside the desktop app. */

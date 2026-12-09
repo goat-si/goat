@@ -212,8 +212,9 @@ function latestNonEmpty(values: ReadonlyArray<string | null | undefined>): strin
   return null;
 }
 
-function toCandidateFromTurnItems(items: ReadonlyArray<SubagentTurnItem>): ConversationSubagentCandidate {
-  const latest = items[items.length - 1]!;
+function toCandidateFromTurnItems(items: ReadonlyArray<SubagentTurnItem>): ConversationSubagentCandidate | null {
+  const latest = items.at(-1);
+  if (latest === undefined) return null;
   const childSessionId = latestNonEmpty(items.map((item) => readChildSessionId(item)));
   const childThreadId = latestNonEmpty(items.map((item) => item.childThreadId));
   const title = latestNonEmpty(items.map((item) => item.title));
@@ -339,7 +340,8 @@ export function extractConversationSubagents(
     pushGrouped(remainingGroups, canonicalAgentKey(item), item);
   }
   for (const group of remainingGroups.values()) {
-    merged.push(toCandidateFromTurnItems(group));
+    const candidate = toCandidateFromTurnItems(group);
+    if (candidate !== null) merged.push(candidate);
   }
 
   return merged;

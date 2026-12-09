@@ -8,6 +8,7 @@
   "settings.scope.offline": "Оффлайн",
   "settings.scope.olderHost": "На этом хосте установлена более старая версия GOAT 2; обновите её, чтобы управлять настройками на другой машине.",
   "settings.scope.selectedEnvironment": "Выбранная среда",
+  "settings.scope.switchedOff": "Выключена",
   "settings.scope.thisMachine": "Эта машина",
   "settings.scope.triggerAria": "Область машины: {machine}",
   "settings.scope.unavailableSelection": "Выбранный вариант недоступен"

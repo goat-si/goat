@@ -95,3 +95,51 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 - Use `await tab.evaluate(expression)` strictly under the browser evaluation guard for read-only inspection against a known exact selector. Never read cookies, auth tokens, local/session storage secrets, or invoke site-internal mutation APIs — expressions accessing `document.cookie` or `cookieStore` are refused pre-execution with `redaction_refused` (`nothingSent: true`).
 - `tab.evaluate()` resolves to the expression's raw value (no `{ value }` wrapper). A JavaScript exception thrown inside the page returns `evaluation_failed` (NOT `unknown_outcome`); for a read-only expression nothing changed, so correct the expression (or catch inside it) and evaluate again.
 - Use `await tab.logs({ since })` (inclusive ISO 8601 timestamp) to read browser console and page diagnostics when debugging UI errors or failed requests.
+
+## Site checks: `tab.emulate`, `tab.network`, `tab.wsFrames`, `tab.analyze`
+
+- `await tab.emulate({ viewport: { width: 390, height: 844, isMobile: true, hasTouch: true }, colorScheme: "dark" })`
+  emulates a device, theme (`light`, `dark`, `no-preference`), `reducedMotion` (`reduce`, `no-preference`), `offline`
+  or `latencyMs`. Options left out keep their current value; `{ reset: true }` clears everything. Emulation lasts
+  until the cell ends (GOAT clears it then) or until a person takes the tab, so emulate, act and screenshot in one cell.
+- `await tab.network({ failedOnly: true })` lists recorded HTTP requests (method, scrubbed url, status, resource
+  type, mime type, timing, sizes, safe headers). Filters: `url` (substring of the scrubbed url), `method`, `status`,
+  `resourceType`, `failedOnly`, `limit` (1..200). URLs never carry query values, credentials or fragments; only
+  content-type, content-length, content-encoding, cache-control, access-control-allow-origin and server show values,
+  other headers are listed by name. Bodies are never returned.
+- `await tab.wsFrames({ direction: "received", limit: 20 })` lists recorded WebSocket frames (socket url, direction,
+  opcode, size, a masked 256-character preview).
+- `await tab.analyze()` returns page url/origin/title, navigation timing (TTFB, DOMContentLoaded, load), API
+  endpoints grouped by host and path (REST, GraphQL, WebSocket), failed requests, console error count, DOM and frame
+  counts, localStorage/sessionStorage key names (never values) and the active emulation.
+- After a secret fill on a page, network, wsFrames and analyze answer `redaction_refused` until the page navigates
+  to a new document or closes.
+
+## Test tools: locators, waits, profiles, PDF, annotated screenshots, HAR and routes
+
+- Locators: `tab.getByText("Save", { exact: true })`, `tab.getByLabel("Email")`, `tab.getByPlaceholder("Search")`,
+  `tab.getByTestId("submit")` (the `data-testid` attribute) sit beside `tab.getByRole` and `tab.locator`. They chain
+  (`tab.locator("form").getByTestId("submit")`) and act with `click`, `type`, `fill`, `press`, `hover`, `select`,
+  `text()` and `count()`; `.first()`, `.nth(i)` and `.filter({ hasText })` narrow a match. `getByText` picks the
+  innermost element holding the text.
+- `await tab.waitForFunction("window.app?.ready === true", { timeoutMs: 5000 })` polls a read-only expression until
+  it is truthy. The browser refuses any side effect (`evaluation_failed`), cookie reads are refused before anything
+  runs, and the value is masked. Like `evaluate`, it is refused after a secret fill on the page, and a fill on a page
+  it read is refused afterwards.
+- `await tab.waitFor({ download: { filename: ".csv" } }, { timeoutMs: 60000 })` after the click that starts a download
+  answers that download (`filename`, `path`, `bytes`, `mimeType`, `state`); each download answers one wait.
+- `await screen.openTab({ url, profileId: "work" })` opens the tab in a browser profile the person already set up;
+  `{ url, incognito: true }` uses the in-memory profile. The desktop confirms the profile before the page loads and
+  closes the tab otherwise; an unknown profile is refused.
+- `await tab.annotatedScreenshot()` returns the screenshot with numbered boxes: mark `n` is element `[n]` of that
+  observation, so `tab.click(n)` acts on it.
+- `await tab.pdf({ paper: "a4" })` saves a PDF (at most 4 MiB, no header or footer) on the host and answers its `path`.
+  It is refused (`redaction_refused`) when any DOM string (fields and closed shadow roots included) or the printed text
+  holds a secret, when the page embeds a frame from another site, or after a fill.
+- `await tab.exportHar({ url: "/api/" })` returns HAR 1.2 built from the same redacted record as `tab.network`.
+- `await tab.route("*/api/user", { fulfill: { json: { name: "Ada" } } })` mocks, aborts (`"abort"`), changes request
+  headers (`{ continue: { headers } }`) or delays (`{ delay: 500 }`) matching requests on that tab until the cell
+  ends; `tab.unroute(pattern?)` removes routes. The newest route wins and a held request always goes on. Sign-in and
+  payment hosts (and their parent domains) are never routed (`blocked_host`); setting or removing cookie, credential,
+  Origin, Referer, Sec-* and transport headers, and url rewrites are refused. Every request a route lets go passes the
+  egress checks again.

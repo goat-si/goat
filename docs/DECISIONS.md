@@ -12,7 +12,7 @@ Newest at the bottom.
   (they say what kind of content a chip is, not a state). `--color-decide` / `--color-done` in
   DESIGN.md are retired. Fleet panel exception (owner 2026-11-30): inside Fleet (graph, Table, Analysis) machine health and
   load keep v1/Paper colours (online `#34C759`, heat orange/red, red alerts); "Needs you" stays `#0169CC` there too. App needs-you dots now use `#0169CC` (`apps/web/src/v1/seam/goat2/face/BotFaceV1.tsx`,
-  `apps/web/src/paper/parts.tsx`). Needs sign-in / Needs repair dots are `#D83A3A` (`ModelChip.tsx`,
+  `apps/web/src/paper/parts/`). Needs sign-in / Needs repair dots are `#D83A3A` (`ModelChip.tsx`,
   decision 2026-11-29).
 - **Execution.** The record is structured events: Codex app-server, Claude Agent SDK, ACP for the
   rest. Bots and threads render the same orchestration v2 view. A terminal is a per-pane lens and a
@@ -253,3 +253,18 @@ Newest at the bottom.
   `goat2-pen.exe` and `goat2-host.exe`.
   (6) A Pen started outside GOAT's host (a service unit, a hand-run `up`) starts without the listener too; the host's
   switch opens it live, and `GOAT2_PEN_DIRECT=lan` keeps it for a Pen that runs without a host.
+
+## 2026-12-09
+
+- **Remote live access is allowed by default; a person opts out per surface** (owner, 2026-12-09; devlog
+  [2026-12-09-live-access-opt-out-s1-s2-s10](design/devlog/2026-12-09-live-access-opt-out-s1-s2-s10.md)).
+  `HostSettings.remoteLiveAccess` sets devices, desktop and browser to `off`, `view` or `control` each, default
+  `control` for trusted full peers and paired phones. It is a person's setting: agents never change it (a person on
+  another machine with settings trust may). The owner host enforces it on every remote live path and advertises
+  `live_access/1` once it does; lowering a surface ends remote previews, takeovers and queued or in-flight input there
+  at once. Lockscreen and secure-screen withholding, sensitive-app blocking, emergency stop and peer trust are unchanged.
+- **Computer use stays on by default, servers included; only a person turns it on** (owner, 2026-12-09, #4146).
+  Agents may turn `computerUseEnabled` off through the agent surface but never on (`setting_person_only_enable`), on
+  this machine or another. OS grants, per-app admission, auditing, privacy and stop controls are unchanged. The owner
+  cannot tell an agent's settings write relayed by another GOAT 2 host from a person's, so an older sending host is not
+  held to this.

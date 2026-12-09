@@ -10,7 +10,7 @@
 // Each list also keeps GOAT 1's frozen names (V1_LEGACY_SPELLINGS). A frozen name that the catalog starts to define is
 // removed from that file (the check says so); a name the catalog drops is never moved there automatically.
 // Two hand-kept lists are checked, not generated: catalog.rs SOURCES (its order feeds the catalog fingerprint) and
-// instructions.rs MCP_CATALOG_GROUPS (an editorial grouping).
+// instructions_catalog.rs MCP_CATALOG_GROUPS (an editorial grouping).
 // Run by scripts/mcp-catalog-codegen.ts (--check, --write), the Repo Hygiene CI job and pnpm check:ratchets.
 
 export const CATALOG_SRC = "crates/goat2-host-mcp-catalog/src";
@@ -18,7 +18,7 @@ export const REGISTRY_JSON = CATALOG_SRC + "/registry.json";
 export const CATALOG_DIR = CATALOG_SRC + "/catalog";
 export const CATALOG_RS = CATALOG_SRC + "/catalog.rs";
 export const V1_LEGACY_SPELLINGS = "crates/goat2-host-mcp-catalog/codegen/v1-legacy-spellings.json";
-export const INSTRUCTIONS_RS = "crates/goat2-host-core/src/core/instructions.rs";
+export const INSTRUCTIONS_RS = "crates/goat2-host-core/src/core/instructions_catalog.rs";
 export const WRITE_COMMAND = "node scripts/mcp-catalog-codegen.ts --write";
 
 export type ListId = "toolNames" | "readTargets";
@@ -243,7 +243,7 @@ export function checkSources(tree: Tree, problems: string[]): void {
   for (const s of seen) if (!expected.includes(s)) problems.push(CATALOG_RS + ": SOURCES lists " + s + ", which is not a catalog file");
 }
 
-/** instructions.rs MCP_CATALOG_GROUPS: every catalog path exactly once, nothing else. */
+/** instructions_catalog.rs MCP_CATALOG_GROUPS: every catalog path exactly once, nothing else. */
 export function checkGroups(tree: Tree, paths: ReadonlySet<string>, problems: string[]): void {
   const text = tree.get(INSTRUCTIONS_RS);
   if (text === undefined) {

@@ -13,8 +13,10 @@ import { useMobileRowTime } from "./useMobileRowTime";
 type TaskRow = Extract<BotThreadRow, { kind: "task" }>;
 type Section = "running" | "waiting" | "finished";
 
-/** Pull request chips a row shows; the rest are counted. Web shows the same number. */
-const VISIBLE_PULL_REQUESTS = 2;
+/** Pull request chips VoiceOver names; the rest are counted. */
+const SPOKEN_VISIBLE_PULL_REQUESTS = 2;
+/** Compact single-line PR chip count shown inline on row 2 so rows never wrap onto a 3rd line. */
+const COMPACT_VISIBLE_PULL_REQUESTS = 1;
 const CHIP_TEXT_CLASS: Record<GoatBotRowPullRequestChip["state"], string> = {
   open: "text-pr-open",
   merged: "text-pr-merged",
@@ -27,7 +29,7 @@ const CHIP_TEXT_CLASS: Record<GoatBotRowPullRequestChip["state"], string> = {
  * then each pull request shown and how many more there are.
  */
 export function mobileBotTaskLabel(row: TaskRow, chips: MobileTaskChips, spoken = ""): string {
-  const pullRequests = goatBotRowPullRequests(row, VISIBLE_PULL_REQUESTS);
+  const pullRequests = goatBotRowPullRequests(row, SPOKEN_VISIBLE_PULL_REQUESTS);
   return [
     row.task.title,
     mobileBotTaskStatus(row, chips),
@@ -64,8 +66,9 @@ export function MobileBotWorkRow(props: {
 }) {
   const { row, section } = props;
   const time = useMobileRowTime(row.lastActivityAt, props.ticking);
-  const pullRequests = goatBotRowPullRequests(row, VISIBLE_PULL_REQUESTS);
-  const hosts = props.remoteHosts ?? [];
+  const pullRequests = goatBotRowPullRequests(row, COMPACT_VISIBLE_PULL_REQUESTS);
+  const primaryChip = pullRequests.chips[0] ?? null;
+  const primaryHost = (props.remoteHosts ?? [])[0] ?? null;
   return (
     <Pressable
       accessibilityRole="button"
@@ -79,7 +82,7 @@ export function MobileBotWorkRow(props: {
       {...(props.onLongPress ? { onLongPress: props.onLongPress } : {})}
     >
       {section === "running" ? (
-        <View className="h-2 w-2 rounded-full bg-attention" />
+        <View className="h-2 w-2 shrink-0 rounded-full bg-attention" />
       ) : (
         <MobileBotSvgIcon
           name={section === "waiting" ? "alert-circle" : "check-circle"}
@@ -89,19 +92,30 @@ export function MobileBotWorkRow(props: {
           }
         />
       )}
-      <View className="flex-1 gap-1">
-        <Text className="text-foreground">{row.task.title}</Text>
-        <View className="flex-row flex-wrap items-center gap-1.5">
+      <View className="min-w-0 flex-1 gap-0.5">
+        <View className="min-w-0 flex-row items-center gap-1.5">
+          <Text numberOfLines={1} ellipsizeMode="tail" className="min-w-0 flex-1 text-foreground">
+            {row.task.title}
+          </Text>
+          {primaryHost ? (
+            <MobileBotMetaChip
+              icon="server"
+              label={primaryHost}
+              className="max-w-[124px] shrink-0 flex-row items-center gap-1 rounded-full border border-border bg-grouped-card px-2 py-0.5"
+            />
+          ) : null}
+        </View>
+        <View className="min-w-0 flex-row flex-nowrap items-center gap-1.5 overflow-hidden">
           {row.view.pinnedAt ? (
-            <MobileBotSvgIcon name="pin" size={14} colorClassName="accent-icon-muted" />
+            <MobileBotSvgIcon name="pin" size={13} colorClassName="accent-icon-muted" />
           ) : null}
           {row.unread ? (
             <View
               accessibilityElementsHidden
-              className="h-2 w-2 rounded-full bg-attention"
+              className="h-2 w-2 shrink-0 rounded-full bg-attention"
             />
           ) : null}
-          <Text className="text-xs text-foreground-muted">
+          <Text numberOfLines={1} className="shrink text-xs text-foreground-muted">
             {mobileBotTaskStatus(row, props.chips)}
             {time.text ? ` · ${time.text}` : ""}
             {row.unread ? " · Unread" : ""}
@@ -110,31 +124,36 @@ export function MobileBotWorkRow(props: {
             <MobileBotMetaChip
               icon={props.workKind === "coding" ? "code" : "briefcase"}
               label={props.workKind === "coding" ? "Coding" : "Chore"}
+              className="shrink-0 flex-row items-center gap-1 rounded-full border border-border bg-grouped-card px-2 py-0.5"
             />
           ) : null}
-          {hosts.slice(0, 1).map((host) => (
-            <MobileBotMetaChip key={host} icon="server" label={host} />
-          ))}
+          {primaryChip !== null || pullRequests.more > 0 ? (
+            // The row label above already says each pull request; these compact chips stay inline on row 2.
+            <View
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              className="shrink-0 flex-row flex-nowrap items-center gap-1"
+            >
+              {primaryChip !== null ? (
+                <MobileBotMetaChip
+                  key={primaryChip.key}
+                  label={
+                    pullRequests.more === 0 && primaryChip.state !== "unknown"
+                      ? `${primaryChip.text} ${primaryChip.stateLabel}`
+                      : primaryChip.text
+                  }
+                  className="max-w-[140px] shrink-0 flex-row items-center rounded-full border border-border bg-grouped-card px-2 py-0.5"
+                  textClassName={`shrink text-xs ${CHIP_TEXT_CLASS[primaryChip.state]}`}
+                />
+              ) : null}
+              {pullRequests.more > 0 ? (
+                <Text numberOfLines={1} className="shrink-0 text-xs text-foreground-muted">
+                  {primaryChip !== null ? `+${pullRequests.more}` : pullRequests.moreLabel}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
         </View>
-        {pullRequests.chips.length > 0 || pullRequests.moreLabel ? (
-          // The name above already says each pull request; these words are for the eye.
-          <View
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-            className="flex-row flex-wrap items-center gap-1.5"
-          >
-            {pullRequests.chips.map((chip) => (
-              <MobileBotMetaChip
-                key={chip.key}
-                label={chip.state === "unknown" ? chip.text : `${chip.text} ${chip.stateLabel}`}
-                textClassName={`text-xs ${CHIP_TEXT_CLASS[chip.state]}`}
-              />
-            ))}
-            {pullRequests.moreLabel ? (
-              <Text className="text-xs text-foreground-muted">{pullRequests.moreLabel}</Text>
-            ) : null}
-          </View>
-        ) : null}
       </View>
       <SymbolView name="chevron.right" size={14} tintColorClassName="accent-foreground-muted" />
     </Pressable>

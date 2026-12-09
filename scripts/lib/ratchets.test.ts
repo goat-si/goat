@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeRustSource, analyzePlaceholderSource, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from './ratchets.ts';
+import { analyzeRustSource, analyzePlaceholderSource, analyzeSource, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from './ratchets.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
 import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from './ratchet-windows-sync.ts';
@@ -19,6 +19,14 @@ import {
   rustItem,
   rustStringLiteralBytes,
 } from './ratchets-prompt-budget.ts';
+
+test('use-render-phase-calls counts useRenderPhase calls in production web code only', () => {
+  const lines = (file: string, source: string) => analyzeSource(file, source).filter(x => x.ratchet === 'use-render-phase-calls').map(x => x.line);
+  const source = 'export function useA() {\n  const a = useRenderPhase(() => 1);\n  useRenderPhase(() => {});\n  return a;\n}\n';
+  assert.deepEqual(lines('apps/web/src/a/useA.ts', source), [2, 3]);
+  assert.deepEqual(lines('apps/web/src/a/useA.test.ts', source), []);
+  assert.deepEqual(lines('apps/web/src/lib/renderPhase.ts', 'export function useRenderPhase<T>(run: () => T): T {\n  return run();\n}\n'), []);
+});
 
 test('Windows split_paths ratchet sends PATH splits through path_env', () => {
   const check = (file: string, source: string) => windowsSplitPathsFindings(file, source).map(x => x.line);
@@ -230,6 +238,8 @@ test('prompt-budget counts production Rust string literals, skill cores, signatu
   ].join('\n');
   assert.equal(productionPart(rust).includes('test text'), false);
   assert.equal(productionPart(rust).includes('thread.read'), false);
+  // The split-out index (instructions_catalog.rs) declares it pub(super); it is dropped too.
+  assert.equal(productionPart(rust.replace('const MCP_CATALOG_GROUPS', 'pub(super) const MCP_CATALOG_GROUPS')).includes('thread.read'), false);
   // abc (3) + x"y (3) + no (2) + esc\"aped (9)
   assert.equal(rustStringLiteralBytes(productionPart(rust)), 17);
   const skills = [

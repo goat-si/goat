@@ -7,7 +7,7 @@ import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
 import { isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
 import { StatusPill } from "../settings/projects/styles.tsx";
-import { hasDesktopOpener, startSignInFromTap } from "./signInTab.ts";
+import { hasDesktopOpener, openInDesktopBrowser, startSignInFromTap } from "./signInTab.ts";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "@v1/solar";
 import {
   cancelCloudSignIn,
@@ -294,7 +294,8 @@ export function CloudAuthGate({
   // A sign-in that could not start for a reason the account store does not hold (no host to ask).
   const [startError, setStartError] = useState<string | null>(null);
 
-  if (dismissedAfterUnlock || !shouldShowCloudAuthGate(snap, forceVisible)) {
+  // Keep overlay mounted while inviteSuccess is shown so the user sees confirmation and Continue fires onUnlocked.
+  if (dismissedAfterUnlock || (!inviteSuccess && !shouldShowCloudAuthGate(snap, forceVisible))) {
     return null;
   }
 
@@ -524,13 +525,15 @@ export function CloudAuthGate({
             const safeLaunchUrl = sanitizeExternalUrl(browserLaunchUrl);
             const isDirectFlow = Boolean(pending.directOAuthUrl);
             const providerLabel = pending.provider === "github" ? "GitHub" : "Google";
-            // A real link: a browser that blocks scripted tabs still opens one the person taps. The desktop app sends
-            // it through its opener instead.
+            // The desktop app opens the OS browser over IPC; when the OS refuses, the person copies the link instead.
+            const onDesktop = onOpenExternalUrl === undefined && hasDesktopOpener();
+            // A real link: a browser that blocks scripted tabs still opens one the person taps; the desktop app's opener.
             const openLaunchUrl = (event: MouseEvent<HTMLAnchorElement>) => {
               setTabBlocked(false);
               if (safeLaunchUrl === null || (onOpenExternalUrl === undefined && !hasDesktopOpener())) return;
               event.preventDefault();
-              openSafeExternalUrl(safeLaunchUrl, onOpenExternalUrl);
+              if (onDesktop) void openInDesktopBrowser(safeLaunchUrl).then((opened) => setTabBlocked(!opened));
+              else openSafeExternalUrl(safeLaunchUrl, onOpenExternalUrl);
             };
             return (
               <div data-auth-gate-device="" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -625,8 +628,15 @@ export function CloudAuthGate({
 
                 {tabBlocked && !snap.loginExpired && safeLaunchUrl !== null ? (
                   <div role="alert" data-auth-gate-popup-blocked="" className="goat2-onb-copy" style={ALERT_BOX}>
-                    {tr("authGate.popupBlocked")}
+                    {onDesktop ? tr("authGate.browserOpenFailed") : tr("authGate.popupBlocked")}
                   </div>
+                ) : null}
+
+                {tabBlocked && onDesktop && !snap.loginExpired && safeLaunchUrl !== null ? (
+                  <button type="button" className="goat2-onb-btn-secondary" data-auth-gate-copy-link="" onClick={() => void handleCopy(safeLaunchUrl)} style={SECONDARY_BTN}>
+                    {copiedCode === safeLaunchUrl ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                    <span>{copiedCode === safeLaunchUrl ? tr("settings.account.copiedAction") : tr("providers.auth.copyLink")}</span>
+                  </button>
                 ) : null}
 
                 {loginError ? (
@@ -790,7 +800,14 @@ export function CloudAuthGate({
                     type="button"
                     className="goat2-onb-btn-quiet"
                     data-auth-gate-signout=""
-                    onClick={() => void signOutCloudAccount()}
+                    disabled={snap.busyAction === "logout"}
+                    onClick={() => {
+                      void signOutCloudAccount().catch((err: unknown) => {
+                        setInviteError(
+                          err instanceof Error ? err.message : tr("settings.account.earlyAccessRedeemErrorFallback"),
+                        );
+                      });
+                    }}
                     style={{ ...QUIET_BTN, fontSize: 12, padding: "4px 8px", minHeight: 32 }}
                   >
                     {tr("settings.account.signOutAction")}
@@ -830,10 +847,11 @@ export function CloudAuthGate({
                     type="text"
                     autoComplete="off"
                     spellCheck={false}
+                    disabled={snap.busyAction === "redeem"}
                     placeholder={tr("settings.account.earlyAccessCodePlaceholder")}
                     value={inviteCode}
                     onChange={(e) => {
-                      setInviteCode(e.target.value.toUpperCase());
+                      setInviteCode(e.target.value.trim().toUpperCase().slice(0, 14));
                       if (inviteError) setInviteError(null);
                     }}
                     style={CODE_INPUT_STYLE}
@@ -847,10 +865,12 @@ export function CloudAuthGate({
                     type="submit"
                     className="goat2-onb-btn-primary"
                     data-auth-gate-redeem=""
-                    disabled={snap.busyAction === "redeem"}
+                    disabled={snap.busyAction === "redeem" || inviteCode.trim().length === 0}
                     style={PRIMARY_BTN}
                   >
-                    {tr("authGate.redeemCta")}
+                    {snap.busyAction === "redeem"
+                      ? tr("settings.account.earlyAccessRedeemingAction")
+                      : tr("authGate.redeemCta")}
                   </button>
                 </form>
               )}

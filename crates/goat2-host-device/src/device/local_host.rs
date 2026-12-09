@@ -40,6 +40,9 @@ pub struct LocalHostReady {
 
 struct RunningHub {
     child: Child,
+    /// The hub's process tree (Windows job): what the hub starts ends with it, and when the
+    /// host dies, instead of surviving an update (#4771). Unix keeps its own handling.
+    tree: goat2_engine_api::spawn_guard::ProcessTree,
     pid: u32,
     origin: String,
     node_path: PathBuf,
@@ -206,6 +209,7 @@ impl LocalDeviceHost {
         let hub = self.runtime.lock().await.hub.take();
         if let Some(mut running) = hub {
             terminate_child_gracefully(&mut running.child, running.pid, HUB_SHUTDOWN_GRACE).await;
+            running.tree.close();
             let _ = tokio::fs::remove_file(self.hub_state_path()).await;
             tracing::info!(pid = running.pid, "Stopped idle device hub");
         }
@@ -216,6 +220,7 @@ impl LocalDeviceHost {
         let hub = self.runtime.lock().await.hub.take();
         if let Some(mut running) = hub {
             terminate_child_gracefully(&mut running.child, running.pid, HUB_SHUTDOWN_GRACE).await;
+            running.tree.close();
             let _ = tokio::fs::remove_file(self.hub_state_path()).await;
         }
     }
@@ -321,8 +326,11 @@ impl LocalDeviceHost {
             .stdin(Stdio::null())
             .kill_on_drop(true);
 
-        let mut child =
-            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).map_err(|err| {
+        let (mut child, tree) =
+            goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| {
+                goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            })
+            .map_err(|err| {
                 DeviceError::host_unavailable(
                     LOCAL_DEVICE_HOST_ID,
                     format!("Failed starting the device hub: {err}"),
@@ -346,6 +354,7 @@ impl LocalDeviceHost {
         .await
         {
             terminate_child_gracefully(&mut child, pid, HUB_SHUTDOWN_GRACE).await;
+            tree.close();
             return Err(err);
         }
 
@@ -354,12 +363,18 @@ impl LocalDeviceHost {
             port,
             entry_path: entry_str,
             version: Some(device_hub_version().to_owned()),
+            node_path: Some(node_path.to_string_lossy().into_owned()),
+            written_at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|d| u64::try_from(d.as_millis()).ok()),
         };
         let _ = write_hub_state_record(&self.hub_state_path(), &record).await;
         tracing::info!(pid, port, "Device hub started");
 
         Ok(RunningHub {
             child,
+            tree,
             pid,
             origin,
             node_path: node_path.to_path_buf(),
@@ -396,6 +411,36 @@ mod tests {
     #[cfg(unix)]
     use std::time::Instant;
 
+    /// Windows recognises a stale hub by its executable and by having been created no later than
+    /// the record; a reused pid (created after it) or a record from an older host matches nothing.
+    #[test]
+    fn stale_hub_identity_needs_same_image_and_an_earlier_start() {
+        let node = if cfg!(windows) {
+            r"C:\Program Files\GOAT 2\GOAT 2.exe"
+        } else {
+            "/opt/goat2/goat2"
+        };
+        let record = HubStateRecord {
+            pid: 4242,
+            port: 41234,
+            entry_path: "cli.mjs".to_owned(),
+            version: None,
+            node_path: Some(node.to_owned()),
+            written_at_ms: Some(1_000),
+        };
+        let matches = super::super::local_host_proc::stale_hub_identity_matches;
+        assert!(matches(&record, Path::new(node), 999));
+        assert!(matches(&record, Path::new(node), 1_000));
+        assert!(
+            !matches(&record, Path::new(node), 1_001),
+            "a reused pid starts later"
+        );
+        assert!(!matches(&record, Path::new("/usr/bin/other"), 999));
+        let legacy: HubStateRecord =
+            serde_json::from_str(r#"{"pid":4242,"port":41234,"entryPath":"cli.mjs"}"#).unwrap();
+        assert!(!matches(&legacy, Path::new(node), 0));
+    }
+
     #[tokio::test]
     async fn hub_state_record_roundtrip_and_stale_reap_removes_dead_pid() {
         let tmp = tempfile::tempdir().unwrap();
@@ -407,6 +452,8 @@ mod tests {
             port: 41234,
             entry_path: "/nonexistent/expo-device-hub/cli.mjs".to_owned(),
             version: Some("0.19.1".to_owned()),
+            node_path: None,
+            written_at_ms: None,
         };
         write_hub_state_record(&state_path, &rec).await.unwrap();
         assert_eq!(read_hub_state_record(&state_path).await.unwrap(), rec);

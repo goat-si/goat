@@ -7,8 +7,22 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 const alert = vi.hoisted(() => vi.fn());
 vi.mock("react-native", () => ({
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  View: ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div data-class={className}>{children}</div>
+  ),
+  Text: ({
+    children,
+    numberOfLines,
+    className,
+  }: {
+    children?: ReactNode;
+    numberOfLines?: number;
+    className?: string;
+  }) => (
+    <span data-lines={numberOfLines} data-class={className}>
+      {children}
+    </span>
+  ),
   Alert: { alert },
   Pressable: (props: {
     children?: ReactNode;
@@ -390,7 +404,7 @@ const rowNamed = (title: string) =>
     item.getAttribute("aria-label")?.startsWith(`${title}, `),
   );
 
-it("a work row names its pull requests and their state, two at most, and counts the rest", async () => {
+it("a work row renders compact single-line PR chip with +N overflow while VoiceOver names up to two and counts the rest", async () => {
   using _clock = pinClock("2026-11-11T04:00:00.000Z");
   const row = withPullRequests(
     "task-pr",
@@ -405,9 +419,10 @@ it("a work row names its pull requests and their state, two at most, and counts 
     2,
   );
   await show({ work: finishedWork(row), rows: [row] });
-  expect(container.textContent).toContain("#9 Open");
-  // A pull request whose state is not read shows its number alone, without a state word.
-  expect(container.textContent).toContain("#8+5 more");
+  // Compact single-line mode: primary PR number + compact +N overflow (1 visible + 6 remaining).
+  expect(container.textContent).toContain("#9");
+  expect(container.textContent).toContain("+6");
+  expect(container.textContent).not.toContain("#8");
   expect(container.textContent).not.toContain("#7");
   expect(rowNamed("Fix the slow test")?.getAttribute("aria-label")).toBe(
     "Fix the slow test, Done, 2 hours ago, Pull request goat-si/goat#9, open, " +
@@ -425,10 +440,9 @@ it("pull requests across repositories name their repository, in full where short
     { repository: "beta/app", number: 42, state: "closed" },
   ]);
   await show({ work: finishedWork(spread, twins), rows: [spread, twins] });
-  expect(container.textContent).toContain("goat#42 Merged");
-  expect(container.textContent).toContain("app#7 Open");
-  expect(container.textContent).toContain("alpha/app#42 Open");
-  expect(container.textContent).toContain("beta/app#42 Closed");
+  expect(container.textContent).toContain("goat#42");
+  expect(container.textContent).toContain("+1");
+  expect(container.textContent).toContain("alpha/app#42");
   expect(rowNamed("Twins")?.getAttribute("aria-label")).toContain(
     "Pull request alpha/app#42, open, Pull request beta/app#42, closed",
   );
@@ -577,4 +591,44 @@ it("keeps the 51st snoozed task out of Earlier in chat and opens it from Show mo
   expect(lastRow).toBeDefined();
   await act(async () => lastRow?.click());
   expect(calls.open).toHaveBeenCalledWith(last.task.taskId, last.task.title);
+});
+
+it("enforces single-line title truncation, compact non-wrapping 2-line PR chips, and 2-row finished cutoff (#4820 parity)", async () => {
+  using _clock = pinClock("2026-11-11T04:00:00.000Z");
+  const rows = [
+    withPullRequests(
+      "task-compact-1",
+      "A very long task title that must truncate on one line instead of wrapping onto multiple rows",
+      [
+        { repository: "goat-si/goat", number: 41, state: "open" },
+        { repository: "goat-si/goat", number: 42, state: "merged" },
+        { repository: "goat-si/goat", number: 43, state: "closed" },
+      ],
+    ),
+    withPullRequests("task-compact-2", "Second finished task", []),
+    withPullRequests("task-compact-3", "Third finished task behind Show more", []),
+  ];
+  await show({ work: finishedWork(...rows), rows });
+
+  // Compact finished cutoff = 2: first two visible, third sits behind Show more.
+  expect(rowNamed("Second finished task")).toBeDefined();
+  expect(rowNamed("Third finished task behind Show more")).toBeUndefined();
+
+  const firstRow = rowNamed(
+    "A very long task title that must truncate on one line instead of wrapping onto multiple rows",
+  );
+  expect(firstRow).toBeDefined();
+  const titleNode = [...(firstRow?.querySelectorAll("span") ?? [])].find((node) =>
+    node.textContent?.startsWith("A very long task title"),
+  );
+  expect(titleNode?.getAttribute("data-lines")).toBe("1");
+
+  // No flex-wrap anywhere inside MobileBotWorkRow; PR chip stays compact inline (+2 overflow, no #42).
+  const wrapped = [...(firstRow?.querySelectorAll("[data-class]") ?? [])].filter((node) =>
+    (node.getAttribute("data-class") ?? "").includes("flex-wrap"),
+  );
+  expect(wrapped).toHaveLength(0);
+  expect(firstRow?.textContent).toContain("#41");
+  expect(firstRow?.textContent).toContain("+2");
+  expect(firstRow?.textContent).not.toContain("#42");
 });

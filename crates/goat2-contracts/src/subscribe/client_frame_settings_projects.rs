@@ -777,6 +777,17 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "Vec<String>", length(max = 128))]
                 provider_order: Option<Vec<String>>,
+                /// Changes [crate::HostSettings::remote_live_access] for the surfaces it names; absent
+                /// leaves it, null and an empty object are invalid. A person's setting: never built by
+                /// the agent surface.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::RemoteLiveAccessPatch")]
+                remote_live_access: Option<crate::RemoteLiveAccessPatch>,
                 /// Replace the pull request watch policy; absent leaves it unchanged.
                 #[serde(
                     default,

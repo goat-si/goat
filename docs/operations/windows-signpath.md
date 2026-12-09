@@ -87,7 +87,7 @@ unsigned, and the second `makensis` run (about 9 minutes for Stable's solid lzma
 1. **Apply to SignPath Foundation** for the open source program with the public repository (`goat-si/goat`, branch
    `goat2`). Foundation requires a code signing policy page and the attribution "Free code signing provided by
    SignPath.io, certificate by SignPath Foundation" on the download page, naming the committers, reviewers and approvers.
-   Writing that page and adding it to the releases repository's README is part of onboarding and is not done yet.
+   That page is [`docs/security/code-signing.md`](../security/code-signing.md), linked from the root `README.md`.
 2. **Create the project** `goat2` with the GitHub repository as its source, and link the trusted build system
    **GitHub.com** (SignPath's GitHub Actions connector). Foundation signs only artifacts the connector can trace to a
    GitHub-hosted run of this repository; both Windows legs run on GitHub-hosted runners (`windows-2025`,

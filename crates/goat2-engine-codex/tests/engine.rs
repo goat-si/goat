@@ -2193,6 +2193,126 @@ async fn idle_process_stops() {
 
 // ---- review round 1 regressions ----
 
+/// SB-04: a terminals list the transcript expects for this thread, answered by `answer`.
+fn terminals_list(rpc: u64, thread: &str, data: Value) -> [Entry; 2] {
+    [
+        expect(
+            json!({"id": rpc, "method": "thread/backgroundTerminals/list", "params": {"threadId": thread}}),
+        ),
+        emit(json!({"id": rpc, "result": {"data": data, "nextCursor": null}})),
+    ]
+}
+
+#[tokio::test]
+async fn a_background_terminal_keeps_the_process_until_codex_lists_none() {
+    // SB-04 (v1 codexThreadStatuses.ts terminalsRunning): a dev server the turn left running on a
+    // PTY dies with the app-server, so the driver stays busy (the host's idle reclaim keeps the
+    // engine) and its own idle exit waits until Codex lists no terminal.
+    let mut t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let dev = json!([{"command": "pnpm dev", "cwd": "/w", "itemId": "exec-1", "processId": "p-1"}]);
+    t.entries.extend(terminals_list(90, &thread, dev));
+    t.entries.extend(terminals_list(91, &thread, json!([])));
+    let scratch = GateScratch::new("terminals");
+    let stdin_log = scratch.path("stdin.jsonl");
+    let recheck = Duration::from_millis(600);
+    let idle = Duration::from_millis(300);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        o.idle_timeout = Some(idle);
+        o.terminal_recheck = recheck;
+        log_child_stdin(o, &stdin_log);
+    })
+    .await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    until(&mut h, is_finished).await;
+    let finished = std::time::Instant::now();
+    // Busy from the quiet edge on: the list is out, then a terminal runs.
+    busy_until_second_terminals_list(&h, &stdin_log).await;
+    match tokio::time::timeout(Duration::from_secs(10), h.events.recv()).await {
+        Ok(Some(EngineEvent::Exited { reason })) => assert_eq!(reason, "idle"),
+        other => panic!("expected an idle exit, got {other:?}"),
+    }
+    assert!(
+        finished.elapsed() >= recheck + idle,
+        "the idle exit waited for the empty list: {:?}",
+        finished.elapsed()
+    );
+    let lists = child_read(&stdin_log)
+        .into_iter()
+        .filter(|(method, _)| method == "thread/backgroundTerminals/list")
+        .count();
+    assert_eq!(
+        lists, 2,
+        "asked once quiet, then once more after the recheck"
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_busy_thread_that_ends_with_a_terminal_running_keeps_the_process() {
+    // C-Gate P1: the resume answers busy and the foreign turn ends (leaving a dev server on a
+    // PTY) before the driver's loop ever sees it busy. The driver still asks, and stays busy
+    // until Codex lists no terminal.
+    let (mut entries, thread) = busy_resume_prefix();
+    entries.push(emit(json!({"method": "item/completed", "params": {"threadId": thread, "turnId": "foreign-turn",
+        "item": {"type": "commandExecution", "id": "exec-1", "command": "pnpm dev", "status": "completed", "processId": "p-1"}}})));
+    entries.push(turn_completed(&thread, "foreign-turn", "completed"));
+    entries.push(thread_idle(&thread));
+    let dev = json!([{"command": "pnpm dev", "cwd": "/w", "itemId": "exec-1", "processId": "p-1"}]);
+    entries.extend(terminals_list(90, &thread, dev));
+    entries.extend(terminals_list(91, &thread, json!([])));
+    let t = synthetic("busy-resume-terminal", entries);
+    let scratch = GateScratch::new("resume-terminals");
+    let stdin_log = scratch.path("stdin.jsonl");
+    let h = start(&t, RuntimeMode::ApprovalRequired, Some(&thread), |o| {
+        o.idle_timeout = Some(Duration::from_secs(60));
+        o.terminal_recheck = Duration::from_millis(600);
+        log_child_stdin(o, &stdin_log);
+    })
+    .await;
+    busy_until_second_terminals_list(&h, &stdin_log).await;
+    let lists = child_read(&stdin_log)
+        .into_iter()
+        .filter(|(method, _)| method == "thread/backgroundTerminals/list")
+        .count();
+    assert_eq!(lists, 2, "asked after the batch, then after the recheck");
+    finish(h).await;
+}
+
+/// SB-04: waits (bounded, 10 s) for the driver's busy flag to clear and checks it never cleared
+/// before the fake read the second terminals list. The flag is read first: a false reading means
+/// the driver already applied the empty answer, which the fake sends only after it logged the
+/// list it answers. So the check holds however slowly the machine runs.
+async fn busy_until_second_terminals_list(h: &EngineHandle, stdin_log: &std::path::Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let busy = h.session.has_pending_background_work();
+        let lists = child_read(stdin_log)
+            .into_iter()
+            .filter(|(method, _)| method == "thread/backgroundTerminals/list")
+            .count();
+        if !busy {
+            assert!(
+                lists >= 2,
+                "quiet before Codex listed no terminal ({lists} lists)"
+            );
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "still busy 10 s after the empty list was due"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll (10 s deadline) of the busy flag, never a fixed wait
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn resume_onto_an_active_thread_lists_turns_and_adopts() {
     // v1 CodexTurnStartGuard.ts:58-73,113-116: a resume that reports the thread busy is checked

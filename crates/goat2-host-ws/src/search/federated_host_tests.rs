@@ -43,6 +43,7 @@ fn make_hit(
         side_chat: None,
         host_name: None,
         host: None,
+        context: None,
     }
 }
 
@@ -166,6 +167,7 @@ async fn partial_failure_surfaces_unavailable_hosts_and_targeted_retry_queries_o
                         progress: None,
                         peer_warnings: Vec::new(),
                         unavailable_hosts: Vec::new(),
+                        local_only: false,
                     },
                 });
             }
@@ -193,6 +195,7 @@ async fn partial_failure_surfaces_unavailable_hosts_and_targeted_retry_queries_o
                         progress: None,
                         peer_warnings: Vec::new(),
                         unavailable_hosts: Vec::new(),
+                        local_only: false,
                     },
                 });
             }

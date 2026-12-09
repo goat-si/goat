@@ -18,6 +18,17 @@ export type ClientRequestCommandBody<T extends ClientRequestCommandType = Client
     ? Omit<FrameOf<ClientRequestCommandFrame, T>, "reqId" | "clientRequestId">
     : never;
 
+/** The frames HostClient.command sends: every ClientFrame except subscriptions, streams and reads with their own path. */
+export type CommandFrame = Exclude<
+  ClientFrame,
+  { type: "subscribe_cards" | "subscribe_thread" | "subscribe_terminal" | "subscribe_projects" | "subscribe_project_clones" | "subscribe_host_status" | "subscribe_workspace" | "subscribe_fleet" | "subscribe_phones" | "subscribe_pull_request" | "subscribe_pull_request_refreshes" | "subscribe_memory" | "subscribe_usage" | "subscribe_preview_frames" | "query_usage" | "terminal_input" | "terminal_resize" | "unsubscribe" | "read_page" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "resync_item" | "pong" }
+>;
+export type CommandType = CommandFrame["type"];
+/** A command without the correlation ids; the client adds reqId and clientRequestId. */
+export type CommandBody<T extends CommandType = CommandType> = T extends CommandType
+  ? Omit<FrameOf<CommandFrame, T>, "reqId" | "clientRequestId">
+  : never;
+
 export type CommandResult = FrameOf<HostFrame, "command_result">;
 export type ReadFrame = Extract<
   ClientFrame,
@@ -44,6 +55,7 @@ export const TERMINAL_INPUT_OVERFLOW =
   ": input dropped: the terminal core is not keeping up; type or paste it again";
 
 export const PHONE_WIRE_PROTOCOL_VERSION = 1;
+export const PHONE_WIRE_MIN_PROTOCOL_VERSION = 1;
 // WS_MAX_CLIENT_MESSAGE_BYTES in crates/goat2-contracts/src/limits.rs is not generated in TS.
 export const CLIENT_FRAME_MAX_BYTES = 8 * 1024 * 1024;
 // The host emits a ping every 30s (goat2-contracts/src/limits.rs PING_INTERVAL_SECS) and waits

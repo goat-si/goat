@@ -57,7 +57,8 @@ import {
   releasePersonHolds,
   usePersonHeldBrowserTabs,
 } from "./personHold";
-import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, DEFAULT_BROWSER_WARM_SOFT_CAP, selectWarmBrowserTabIds } from "./browserWarmSet";
+import { BROWSER_REQUEST_GRACE_MS, browserWarmLimits, selectWarmBrowserTabIds } from "./browserWarmSet";
+import { browserMemoryToneStore } from "./browserMemoryPressure";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
 import { usePreviewSessionStack } from "../preview-sessions/previewSessionStackStore";
@@ -214,7 +215,9 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
     return;
   }
   const existing = readGoat2ThreadBrowser(panelRef).tabs[request.tabId];
-  openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId);
+  // Browser 4.1: an agent profile tab (profileId, "incognito" for the in-memory profile) opens its guest in that profile;
+  // the desktop reads the partition back before it loads the agent's page.
+  openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId, request.profileId);
   if (!existing) setGoat2BrowserTabViewport(panelRef, request.tabId, { _tag: "freeform", width: 1280, height: 800 });
   agentOwnedTabs.add(runtimeTabId);
   const stackState = usePreviewSessionStack.getState();
@@ -563,6 +566,9 @@ function Goat2BrowserHostContent() {
   const cards = tabCardKey === "" ? NO_CARDS : client?.getSnapshot().state.cards ?? NO_CARDS;
   const now = Date.now();
   const recordings = useActiveBrowserRecordingTabIds();
+  // SB-09: fewer warm idle guests, for less time, while this machine's memory is pressed.
+  const memoryTone = browserMemoryToneStore(client);
+  const limits = browserWarmLimits(useSyncExternalStore(memoryTone.subscribe, memoryTone.getSnapshot, () => null));
   const candidates = tabs.map(({ threadRef, tab, runtimeTabId }) => {
     const request = requests.get(runtimeTabId) ?? { version: 0, at: now };
     const overlay = byThreadKey[scopedThreadKey(threadRef)]?.desktopByTabId[tab.tabId];
@@ -573,9 +579,9 @@ function Goat2BrowserHostContent() {
     const known = !!overlay && overlay.hasWebContents && overlay.captureKnown && overlay.responsivenessKnown && Number.isFinite(updated) && !!card && !card.machine && (card.status === "idle" || card.status === "failed") && !card.activeRunId;
     return { runtimeTabId, requestVersion: request.version, requestedAt: request.at, lastActivityAt: Math.max(request.at, Number.isFinite(updated) ? updated : 0), readiness: known ? "knownIdle" as const : "unknown" as const, agentOwned: agentOwnedTabs.has(runtimeTabId), protected: surface === true || (activities[runtimeTabId] ?? 0) > 0 || recordings.has(runtimeTabId) || !!overlay && (overlay.loading || overlay.audible || overlay.downloading === true || overlay.pictureInPicture || overlay.unresponsive || overlay.capturing || overlay.controller !== "none") };
   });
-  const warm = selectWarmBrowserTabIds({ now, candidates });
-  const overWarmCap = candidates.length > DEFAULT_BROWSER_WARM_SOFT_CAP;
-  const deadlines = candidates.flatMap((candidate) => candidate.readiness === "knownIdle" && !candidate.protected && !candidate.agentOwned ? [candidate.lastActivityAt + DEFAULT_BROWSER_IDLE_TTL_MS, ...(overWarmCap ? [candidate.requestedAt + BROWSER_REQUEST_GRACE_MS] : [])].filter((deadline) => deadline > now) : []);
+  const warm = selectWarmBrowserTabIds({ now, candidates, ...limits });
+  const overWarmCap = candidates.length > limits.softCap;
+  const deadlines = candidates.flatMap((candidate) => candidate.readiness === "knownIdle" && !candidate.protected && !candidate.agentOwned ? [candidate.lastActivityAt + limits.idleTtlMs, ...(overWarmCap ? [candidate.requestedAt + BROWSER_REQUEST_GRACE_MS] : [])].filter((deadline) => deadline > now) : []);
   const deadline = deadlines.length ? Math.min(...deadlines) : null;
   // ratchet-allow react-effect-hooks -- schedules a window timer to re-evaluate warm browser tab deadlines for idle hibernation
   useEffect(() => {

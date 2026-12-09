@@ -7,7 +7,7 @@ import {
   type EnvironmentId,
   type ScopedThreadRef,
 } from "@goat/contracts";
-import { createContext, useContext } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 import type { PluggableList } from "unified";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { useWebT } from "~/seam/goat2/forge/webI18n";
@@ -210,14 +210,17 @@ export function PullRequestMarkdown({
   const resolvedThreadRef = threadRef ?? context?.threadRef ?? undefined;
   if (blocks.length > 0) {
     let offset = 0;
-    const parts = blocks.flatMap((block) => {
-      if (block.type !== "code" || block.position?.start.offset === undefined || block.position.end.offset === undefined) return [];
+    // A loop, not flatMap: React Compiler cannot compile a callback that reassigns offset.
+    const parts: ReactNode[] = [];
+    for (const block of blocks) {
+      if (block.type !== "code" || block.position?.start.offset === undefined || block.position.end.offset === undefined) continue;
       const start = block.position.start.offset, end = block.position.end.offset;
       const preceding = text.slice(offset, start), precedingOffset = offset;
       offset = end;
-      return [<PullRequestMarkdown key={`text-${start}`} text={preceding} cwd={cwd} environmentId={environmentId} threadRef={threadRef} lineBreaks={lineBreaks} onTaskListChange={onTaskListChange ? (value) => onTaskListChange({ ...value, markerOffset: value.markerOffset + precedingOffset }) : undefined} />, <div key={`suggestion-${start}`} data-suggestion className="overflow-hidden rounded-md border border-border text-xs"><div className="bg-muted px-3 py-2 text-muted-foreground">{t("pullRequestPanel.suggestedChange")}</div>{suggestionBefore !== undefined && blocks.length === 1 ? <pre data-suggestion-before className="overflow-x-auto bg-diff-deletion/10 px-3 py-2 font-mono text-diff-deletion"><code>{suggestionBefore}</code></pre> : null}<pre className="overflow-x-auto bg-diff-addition/10 px-3 py-2 font-mono text-diff-addition-foreground"><code>{block.value}</code></pre></div>];
-    });
-    return <div className={cn("space-y-3", className)}>{parts}<PullRequestMarkdown text={text.slice(offset)} cwd={cwd} environmentId={environmentId} threadRef={threadRef} lineBreaks={lineBreaks} onTaskListChange={onTaskListChange ? (value) => onTaskListChange({ ...value, markerOffset: value.markerOffset + offset }) : undefined} /></div>;
+      parts.push(<PullRequestMarkdown key={`text-${start}`} text={preceding} cwd={cwd} environmentId={environmentId} threadRef={threadRef} lineBreaks={lineBreaks} onTaskListChange={onTaskListChange ? (value) => onTaskListChange({ ...value, markerOffset: value.markerOffset + precedingOffset }) : undefined} />, <div key={`suggestion-${start}`} data-suggestion className="overflow-hidden rounded-md border border-border text-xs"><div className="bg-muted px-3 py-2 text-muted-foreground">{t("pullRequestPanel.suggestedChange")}</div>{suggestionBefore !== undefined && blocks.length === 1 ? <pre data-suggestion-before className="overflow-x-auto bg-diff-deletion/10 px-3 py-2 font-mono text-diff-deletion"><code>{suggestionBefore}</code></pre> : null}<pre className="overflow-x-auto bg-diff-addition/10 px-3 py-2 font-mono text-diff-addition-foreground"><code>{block.value}</code></pre></div>);
+    }
+    const restOffset = offset;
+    return <div className={cn("space-y-3", className)}>{parts}<PullRequestMarkdown text={text.slice(restOffset)} cwd={cwd} environmentId={environmentId} threadRef={threadRef} lineBreaks={lineBreaks} onTaskListChange={onTaskListChange ? (value) => onTaskListChange({ ...value, markerOffset: value.markerOffset + restOffset }) : undefined} /></div>;
   }
   return (
     <div

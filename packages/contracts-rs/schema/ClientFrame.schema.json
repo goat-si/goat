@@ -2073,6 +2073,26 @@
       ],
       "type": "object"
     },
+    "LiveAccessMode": {
+      "description": "How far remote people may reach one live surface. Ordered: `off` < `view` < `control`.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No remote picture and no remote input.",
+          "type": "string"
+        },
+        {
+          "const": "view",
+          "description": "Remote people watch; taking over and input are refused.",
+          "type": "string"
+        },
+        {
+          "const": "control",
+          "description": "Remote people watch, take over and send input (the default).",
+          "type": "string"
+        }
+      ]
+    },
     "LiveViewHistoryDirection": {
       "description": "Browser history step direction for paired-person live-view control.",
       "enum": [
@@ -4252,6 +4272,21 @@
       ],
       "type": "object"
     },
+    "RemoteLiveAccessPatch": {
+      "description": "`update_settings.remoteLiveAccess`: the surfaces to change; absent ones stay. At least one is\nrequired and `null` is refused.",
+      "properties": {
+        "browser": {
+          "$ref": "#/$defs/LiveAccessMode"
+        },
+        "desktop": {
+          "$ref": "#/$defs/LiveAccessMode"
+        },
+        "devices": {
+          "$ref": "#/$defs/LiveAccessMode"
+        }
+      },
+      "type": "object"
+    },
     "ReplyModelOverride": {
       "description": "`SendInput.modelOverride`: this one reply runs on `selection`; the thread's and the bot's own\nmodel stay as they are, and so does every later reply. Bound to the input (and its\n`clientRequestId`): a retry with the same key and another override is `idempotency_conflict`.\nAn override on another provider than the thread's carries consent with scope `one_reply`.",
       "properties": {
@@ -5580,6 +5615,39 @@
         "user"
       ],
       "type": "string"
+    },
+    "ThreadSearchRole": {
+      "description": "Who wrote a searched message. Tool output is never indexed.",
+      "enum": [
+        "user",
+        "assistant"
+      ],
+      "type": "string"
+    },
+    "ThreadSearchScope": {
+      "description": "Which threads a chat history search reads (W4-1).",
+      "oneOf": [
+        {
+          "const": "thread",
+          "description": "One thread (`threadId`).",
+          "type": "string"
+        },
+        {
+          "const": "subtree",
+          "description": "A thread and every thread under it: its `task.create` / `thread.start` children, the\nthreads it launched and its forks, at any depth (at most 500 threads).",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "The threads of one project.",
+          "type": "string"
+        },
+        {
+          "const": "all",
+          "description": "Every thread.",
+          "type": "string"
+        }
+      ]
     },
     "VcsRefKind": {
       "description": "v1 `VcsListRefsInput.refKind` (git.ts:151). Closed: an unknown kind is refused.",
@@ -7516,6 +7584,10 @@
         "pullRequestWatchPolicy": {
           "$ref": "#/$defs/PullRequestWatchPolicy",
           "description": "Replace the pull request watch policy; absent leaves it unchanged."
+        },
+        "remoteLiveAccess": {
+          "$ref": "#/$defs/RemoteLiveAccessPatch",
+          "description": "Changes [crate::HostSettings::remote_live_access] for the surfaces it names; absent\nleaves it, null and an empty object are invalid. A person's setting: never built by\nthe agent surface."
         },
         "reqId": {
           "maxLength": 256,
@@ -11476,9 +11548,23 @@
           "minLength": 1,
           "type": "string"
         },
+        "contextMessages": {
+          "description": "Neighbouring messages returned on each side of a message hit (0..=3; absent: 0).",
+          "format": "uint32",
+          "maximum": 3,
+          "minimum": 0,
+          "type": "integer"
+        },
         "excludeSideChats": {
           "description": "When `true`, exclude side-chat threads in SQL before `limit` (absent = include).",
           "type": "boolean"
+        },
+        "hitsPerThread": {
+          "description": "Up to this many hits of each thread, newest message first (1..=20; absent: one).",
+          "format": "uint32",
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
         },
         "hosts": {
           "description": "Retry only these remote peer host ids (skipping local and other peers); absent searches local + all connected peers.",
@@ -11532,12 +11618,43 @@
           "minLength": 1,
           "type": "string"
         },
+        "roles": {
+          "description": "Only messages by these roles; titles are then not matched.",
+          "items": {
+            "$ref": "#/$defs/ThreadSearchRole"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "type": "array"
+        },
+        "scope": {
+          "$ref": "#/$defs/ThreadSearchScope",
+          "description": "Which threads to read (W4-1): `thread` and `subtree` need `threadId` and read this\nmachine only; `project` needs `projectIds`; `all` takes none. Absent: `projectIds`\ndecides, as before."
+        },
+        "since": {
+          "description": "Only messages written at or after this time (RFC 3339 or `YYYY-MM-DD` UTC); titles\nare then not matched.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The thread a `thread` or `subtree` scope starts at."
+        },
         "titlesOnly": {
           "description": "Titles only, no message search (v1 `titlesOnly`, for pickers).",
           "type": "boolean"
         },
         "type": {
           "const": "search_threads",
+          "type": "string"
+        },
+        "until": {
+          "description": "Only messages written before this time (a bare date covers that whole day).",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "\\S",
           "type": "string"
         }
       },

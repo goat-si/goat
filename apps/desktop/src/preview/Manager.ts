@@ -38,6 +38,7 @@ import {
 } from "./ManagerErrors.ts";
 import type {
   DesktopPreviewAgentTabRequest,
+  DesktopPreviewDownloadRecord,
   DesktopPreviewFindInput,
   DesktopPreviewFindResult,
   DesktopPreviewTabDefaults,
@@ -91,6 +92,9 @@ export const createPreviewManager = (
     readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
     readonly onGuestPromptReset?: (webContentsId: number) => void;
     readonly egress?: AgentEgressOptions;
+    /** Browser 4.1: registered browser partitions (agent profile readback) and the download records. */
+    readonly browserPartitions?: { readonly partitionOf: (session: unknown) => string | undefined; readonly has: (partition: string) => boolean };
+    readonly downloads?: () => ReadonlyArray<DesktopPreviewDownloadRecord>;
   },
 ) => {
   const egress: AgentEgressOptions = { dnsCheck: true, failClosedOnDnsError: true, ...options?.egress };
@@ -274,6 +278,20 @@ export const createPreviewManager = (
         return popup ? syntheticPopupTabState(popup) : null;
       },
       listPopups: tabs.listPopups,
+      ...(options?.browserPartitions ? {
+        guestPartition: (tabId: string) => {
+          const webContentsId = store.get().get(tabId)?.webContentsId;
+          const wc = webContentsId != null ? port.fromId(webContentsId) : undefined;
+          return wc && !wc.isDestroyed() ? (options.browserPartitions?.partitionOf(wc.session) ?? null) : null;
+        },
+        hasPartition: (partition: string) => options.browserPartitions?.has(partition) === true,
+      } : {}),
+      ...(options?.downloads ? {
+        downloadsFor: (tabId: string) => {
+          const webContentsId = store.get().get(tabId)?.webContentsId;
+          return webContentsId == null ? [] : (options.downloads?.() ?? []).filter((record) => record.webContentsId === webContentsId);
+        },
+      } : {}),
       getPopup: tabs.getPopup,
       adoptPopup: tabs.adoptPopup,
       subscribe: (listener) => store.subscribe(listener),

@@ -495,6 +495,7 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             req_id: "seed-b".into(),
             client_request_id: "seed-b".into(),
             provider_order: None,
+            remote_live_access: None,
             machine: None,
             goat_bot_alerts: None,
             storage_cleanup: None,
@@ -617,7 +618,7 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
         &gated_token,
         "environment.settings_update",
         json!({
-            "patch": { "computerUseEnabled": true },
+            "patch": { "computerUseEnabled": false },
             "clientRequestId": "gated-upd-local"
         }),
     )
@@ -647,7 +648,7 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
         &gated_token,
         "environment.settings_update",
         json!({
-            "patch": { "computerUseEnabled": true },
+            "patch": { "computerUseEnabled": false },
             "clientRequestId": "gated-upd-local"
         }),
     )
@@ -732,6 +733,93 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             .unwrap()
             .borrow()
             .new_worktrees_start_from_origin
+    );
+
+    mesh.close().await;
+}
+
+/// #4146: an agent never turns computer use on, on another machine either. The refusal
+/// (`setting_person_only_enable`) comes from validating the patch on the sending host, before the
+/// write gate, so an approval-required thread gets no approval card for it, a full-access thread is
+/// refused too, and Mac B stays off.
+#[tokio::test]
+async fn mcp_remote_agent_cannot_turn_computer_use_on_before_any_approval() {
+    let mesh = McpMesh::new().await;
+    let (_full_tid, full_token) = mesh.start_thread("full", RuntimeMode::FullAccess).await;
+    let (gated_tid, gated_token) = mesh
+        .start_thread("gated", RuntimeMode::ApprovalRequired)
+        .await;
+    let b_enabled = || {
+        WsHost::watch_settings(&mesh.b.host)
+            .unwrap()
+            .borrow()
+            .computer_use_enabled
+    };
+
+    // An agent may turn computer use off on Mac B.
+    let off = goat_call(
+        &mesh.mcp_url,
+        &full_token,
+        "environment.settings_update",
+        json!({
+            "host": "device-b",
+            "patch": { "computerUseEnabled": false },
+            "clientRequestId": "cu-off-b"
+        }),
+    )
+    .await;
+    assert_eq!(off["status"], "ok", "{off}");
+    assert!(!b_enabled(), "Mac B must be off");
+
+    for (token, key) in [
+        (&gated_token, "cu-on-b-gated"),
+        (&full_token, "cu-on-b-full"),
+    ] {
+        let on = goat_call(
+            &mesh.mcp_url,
+            token,
+            "environment.settings_update",
+            json!({
+                "host": "device-b",
+                "patch": { "computerUseEnabled": true },
+                "clientRequestId": key
+            }),
+        )
+        .await;
+        assert_eq!(on["status"], "error", "{key}: {on}");
+        assert_eq!(
+            on["error"]["reason"], "setting_person_only_enable",
+            "{key}: {on}"
+        );
+        assert!(
+            on.get("handoff").is_none(),
+            "{key}: no approval handoff: {on}"
+        );
+        assert!(!b_enabled(), "{key}: Mac B must stay off");
+    }
+
+    let approvals: Vec<RequestOpened> = mesh
+        .a
+        .host
+        .store()
+        .read_after(&gated_tid, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::RequestOpened(opened) if opened.kind == RequestKind::Approval => Some(opened),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        approvals.is_empty(),
+        "no approval card before the refusal: {approvals:?}"
+    );
+    assert!(
+        WsHost::watch_settings(&mesh.a.host)
+            .unwrap()
+            .borrow()
+            .computer_use_enabled,
+        "Mac A stays as it was"
     );
 
     mesh.close().await;
@@ -1083,7 +1171,7 @@ async fn mcp_remote_settings_failure_modes_worker_offline_outdated_and_unknown_o
         "environment.settings_update",
         json!({
             "host": "device-b",
-            "patch": { "computerUseEnabled": true },
+            "patch": { "computerUseEnabled": false },
             "clientRequestId": "outdated-key-1"
         }),
     )
@@ -1101,7 +1189,7 @@ async fn mcp_remote_settings_failure_modes_worker_offline_outdated_and_unknown_o
         "environment.settings_update",
         json!({
             "host": "device-b",
-            "patch": { "computerUseEnabled": true },
+            "patch": { "computerUseEnabled": false },
             "clientRequestId": "dropped-key-1"
         }),
     )
@@ -1114,7 +1202,7 @@ async fn mcp_remote_settings_failure_modes_worker_offline_outdated_and_unknown_o
         "environment.settings_update",
         json!({
             "host": "device-b",
-            "patch": { "computerUseEnabled": true },
+            "patch": { "computerUseEnabled": false },
             "clientRequestId": "dropped-key-1"
         }),
     )
@@ -1241,6 +1329,7 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             req_id: "set-title-b".into(),
             client_request_id: "set-title-b".into(),
             provider_order: None,
+            remote_live_access: None,
             machine: None,
             goat_bot_alerts: None,
             storage_cleanup: None,

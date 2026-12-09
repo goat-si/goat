@@ -5,7 +5,7 @@
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import { RunId, ThreadId, type AssistantCitation, type MessageId, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import type { HandoffTimelineRun } from "../../../components/chat/V2LifecycleRow.tsx";
@@ -100,7 +100,7 @@ import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 import { findThreadCard, threadKey as machineThreadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { SetupRefusalContext, setupRefusalActions } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable, useRemoteCheckpointControls } from "./timelineHelpers.tsx";
+import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, forkFromTimeline, latestRunOf, noop, renderComputerUseHistoryEntry, reportUndecodableItems, useRemoteCheckpointControls } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
 import { LiveVisualFollowUpContext, type LiveVisualFollowUp } from "../../components/chat/liveVisualFollowUp.ts";
 
@@ -187,6 +187,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   return <TimelineConversationLinkContext.Provider value={conversationLinkContext}><LiveVisualFollowUpContext value={body.onVisualFollowUp}><V1ThreadTimelineMemo {...body} /></LiveVisualFollowUpContext></TimelineConversationLinkContext.Provider>;
 }
 
+
 const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadTimelineBodyProps) {
   const {
     threadId, lines, streaming, streamKinds, running, childCards: childCardsProp, onOpenThread,
@@ -211,7 +212,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const composerHandleRef = useThreadComposerHandleRef(threadId);
   const mainComposer = useMainComposer(threadId);
   const attachComposerReplyTarget = useComposerReplyTarget(composerFormRef, composerHandleRef);
-  const hasActiveComposer = composerHandleRef.current !== null;
+  // Whether a composer handle is mounted is read on every render, as before this component compiled.
+  const hasActiveComposer = useRenderPhase(() => composerHandleRef.current !== null);
   const [uiState, setUiState] = useState<{
     readonly threadId: string;
     readonly expandedImage: ExpandedImagePreview | null;
@@ -372,12 +374,13 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
         }
       });
     },
-    [client, cwd, onRunShellCommand, threadId],
+    [client, cwd, onRunShellCommand, threadId, webT],
   );
 
   // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the streaming items.
   const [decodeCache] = useState(createDecodeCache);
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot", botResultSeed), [threadId, lines, childCards, decodeCache, variant, card?.kind, botResultSeed, webLocale]);
+  // Caches keyed on their arguments: React Compiler may cache these calls on the same arguments.
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
   const toolRowDecorations = cachedToolRowDecorations(lines, running);
   let latestEscStopAttachmentId: string | null = null;
@@ -396,7 +399,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     outboxById.size > 0
       ? (rows: MessagesTimelineRow[]) => insertOutboxStatusRows(rowsFilter ? rowsFilter(rows) : rows, outboxById)
       : rowsFilter, replyCaptions);
-  const renderCuaOrHtmlRow =
+  // A new renderer per render, as before (React Compiler flags the refs its resume handler reaches).
+  const renderCuaOrHtmlRow = useRenderPhase(() =>
     projectedLines.computerUseHistoryByAttachmentId.size > 0 || outboxById.size > 0 || (replyCaptions?.size ?? 0) > 0
       ? (row: Extract<MessagesTimelineRow, { kind: "html-render" }>) => {
           const caption = replyCaptionFor(row.htmlRender.attachmentId, replyCaptions); if (caption !== undefined) return caption;
@@ -423,17 +427,19 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           }
           return <DefaultHtmlRenderRow row={row} />;
         }
-      : undefined;
+      : undefined);
   const childProjected = useMemo(
     () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),
     [projectedLines, threadId, streaming, streamKinds, running],
   );
   const [historyProjection] = useState(createForkHistoryProjection);
-  const inheritedProjection = historyProjection.inheritedProjection(inherited?.segments, card?.forkedFrom != null);
-  const childProjection = historyProjection.childProjection(inheritedProjection !== null, threadId, lines, childProjected, streaming, running);
-  const composed = historyProjection.combine(inheritedProjection, childProjection);
+  const { childProjection, composed } = useRenderPhase(() => {
+    const inheritedProjection = historyProjection.inheritedProjection(inherited?.segments, card?.forkedFrom != null);
+    const childProjection = historyProjection.childProjection(inheritedProjection !== null, threadId, lines, childProjected, streaming, running);
+    return { childProjection, composed: historyProjection.combine(inheritedProjection, childProjection) };
+  });
   useHistoryAddresses(client, threadId, composed);
-  const projected = historyProjection.project(childProjected, composed, threadId);
+  const projected = useRenderPhase(() => historyProjection.project(childProjected, composed, threadId));
   // Installed skills a message names draw as chips (GOAT 1 ChatView gave MessagesTimeline its skills; messageSkills.ts).
   const messageSkills = useThreadMessageSkills({ threadId, cwd: cwd ?? null, enabled: itemsMayNameSkills(projected.visibleTurnItems) });
   const setupRefusal = (() => {
@@ -449,14 +455,10 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     }
     return null;
   })();
-  const historyScreenCellImages = historyProjection.images(composed, inherited, screenCellImages, threadId, lines);
-  const historyToolDecorations = historyProjection.decorations(composed, inherited, toolRowDecorations, threadId);
-  for (const bad of projected.undecodable) {
-    const key = `${threadId}:${bad.itemId}`;
-    if (reportedUndecodable.has(key)) continue;
-    reportedUndecodable.add(key);
-    console.error("v1 timeline: an item v1 cannot decode", bad);
-  }
+  const historyScreenCellImages = useRenderPhase(() => historyProjection.images(composed, inherited, screenCellImages, threadId, lines));
+  const historyToolDecorations = useRenderPhase(() => historyProjection.decorations(composed, inherited, toolRowDecorations, threadId));
+  // Logs each undecodable item once; new items only arrive with a new projection.
+  reportUndecodableItems(threadId, projected.undecodable);
   const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);
   const threadKey = scopedThreadKey(threadRef);
 
@@ -537,10 +539,11 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     (availableRevertTurnCounts?.has(0) ?? false) &&
     firstVisibleRunStartsAtTurn1;
 
+  const childRuns = childProjected.runs;
   const openTurnDiff = useCallback<OpenTurnDiff>(
     (runId, filePath, sourceItem) => {
       const address = composed?.runs.get(runId);
-      if (composed && (address ? address.sourceThreadId !== threadId : !childProjected.runs.some((run) => run.runId === runId))) return;
+      if (composed && (address ? address.sourceThreadId !== threadId : !childRuns.some((run) => run.runId === runId))) return;
       const hostRunId = address ? RunId.make(address.originalRunId) : runId;
       if (onOpenTurnDiffProp) {
         onOpenTurnDiffProp(hostRunId, filePath);
@@ -555,7 +558,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       useRightPanelStore.getState().open(threadRef, "diff");
       onShowTurnDiff?.();
     },
-    [childProjected.runs, composed, onOpenTurnDiffProp, onShowTurnDiff, threadId, threadKey, threadRef],
+    [childRuns, composed, onOpenTurnDiffProp, onShowTurnDiff, threadId, threadKey, threadRef],
   );
   const effectiveOpenTurnDiff = onOpenTurnDiffProp !== undefined || ((variant === "thread" || onShowTurnDiff !== undefined) && Boolean(cwd))
     ? openTurnDiff
@@ -602,20 +605,13 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       });
       return;
     }
-    forkInFlightRef.current = true;
-    setForking(true);
-    try {
-      await forkOperation({ client, threadId: card?.machine && card.id === sourceThreadId ? machineThreadKey(card.id, card.machine) : sourceThreadId, runId, ...(worktree ? { worktree } : {}), open: onOpenThread,
-        onCreated: (forkedId) => {
-          setForkMenu(null);
-          setEditFromHereMenu(null);
-          if (initialDraft !== undefined) setComposerDraftText(composerDraftKeyForThread(forkedId), initialDraft);
-        },
-      });
-    } finally {
-      forkInFlightRef.current = false;
-      setForking(false);
-    }
+    await forkFromTimeline(forkInFlightRef, setForking, () => forkOperation({ client, threadId: card?.machine && card.id === sourceThreadId ? machineThreadKey(card.id, card.machine) : sourceThreadId, runId, ...(worktree ? { worktree } : {}), open: onOpenThread,
+      onCreated: (forkedId) => {
+        setForkMenu(null);
+        setEditFromHereMenu(null);
+        if (initialDraft !== undefined) setComposerDraftText(composerDraftKeyForThread(forkedId), initialDraft);
+      },
+    }));
   };
 
   const defaultForkEnabled =
@@ -648,7 +644,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     : defaultForkEnabled
       ? handleDefaultForkFromRun
       : undefined;
-  const effectiveOnForkFromRun = forkHandler ? (input: { readonly sourceThreadId: ThreadId; readonly runId: RunId; readonly anchor?: { readonly x: number; readonly y: number } }) => resolveForkRun(composed, input, forkHandler) : undefined;
+  // A new handler per render, as before (React Compiler flags the fork guard ref it reaches).
+  const effectiveOnForkFromRun = useRenderPhase(() => forkHandler ? (input: { readonly sourceThreadId: ThreadId; readonly runId: RunId; readonly anchor?: { readonly x: number; readonly y: number } }) => resolveForkRun(composed, input, forkHandler) : undefined);
 
   // Wave B-2: Checkpoint Rollback handlers (timeline "Edit from here" + V2ItemInspector "Roll back").
   const applyMessageToComposer = (text: string) => {
@@ -805,7 +802,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   );
   const derivedEntries = useIncrementalTimelineEntries(threadKey, { visibleTurnItems: projected.visibleTurnItems, optimisticMessages });
   // A steer sits below what showed before it and above what showed after it (steerOrder.ts), in a fork's ids too.
-  const steerSources = useMemo(() => steerOrderSources({ threadId, lines, owners: projectedLines.itemOwners, activeRunId: projectedLines.activeRunId, running, firstSeen, inherited: composed ? inherited?.segments : null }), [threadId, lines, projectedLines, running, firstSeen, composed, inherited?.segments]);
+  const inheritedSegments = inherited?.segments;
+  const steerSources = useMemo(() => steerOrderSources({ threadId, lines, owners: projectedLines.itemOwners, activeRunId: projectedLines.activeRunId, running, firstSeen, inherited: composed ? inheritedSegments : null }), [threadId, lines, projectedLines, running, firstSeen, composed, inheritedSegments]);
   const entries = useSteerOrderedEntries(derivedEntries, steerSources, projected.activeRunId);
   const latestRun = latestRunOf(projected.runs);
   const historyControls: MessagesTimelineHistoryControls | undefined = history

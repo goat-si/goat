@@ -166,6 +166,10 @@ pub trait SpeechBackend: Send + Sync {
     ) -> Result<String, SpeechBackendError>;
 
     async fn cancel_session(&self, _session_id: &str) {}
+
+    /// Host shutdown, after the session drain timed out: end every engine process (and what it
+    /// started) now, so a session stuck in a request cannot keep one alive past the host.
+    fn kill_all_sessions(&self) {}
 }
 
 /// Opt-in dev/test no-op relay backend (returns empty text) enabled only when
@@ -738,8 +742,18 @@ impl SpeechService {
         {
             tracing::warn!(
                 remaining = self.active_session_count(),
-                "timed out waiting for speech sessions to drain during shutdown"
+                "timed out waiting for speech sessions to drain during shutdown; ending their engines"
             );
+            // A session stuck in an engine request never sees the shutdown signal: end the
+            // engines so the stuck reads fail and the sessions unwind (#4771).
+            let backend = self
+                .backend
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(backend) = backend {
+                backend.kill_all_sessions();
+            }
         }
     }
 }

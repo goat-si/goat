@@ -8371,6 +8371,90 @@ fn fleet_summary_carries_thread_counters_and_a_counter_step_is_a_delta() {
     assert_eq!(updated[0].counters, Some(counters(8, 5)));
 }
 
+/// #4778: the summary carries whether a machine is switched on here, so a summary-fed client reads a machine switched
+/// Off (still `online` while Pen sees it) as switched off before the full fleet sync; flipping the switch is a delta.
+#[test]
+fn fleet_summary_carries_the_machine_switch_and_a_flip_is_a_delta() {
+    let mut m = test_fleet_machine("node-a", "Node A", 2, 1, 10);
+    let snap = |m: &goat2_contracts::FleetMachine| goat2_contracts::FleetSnapshot {
+        machines: vec![m.clone()],
+        alerts: Vec::new(),
+        control_plane: None,
+        home: None,
+        relay: None,
+    };
+    let keyed = |s: Vec<goat2_contracts::FleetMachineSummary>| -> BTreeMap<String, _> {
+        s.into_iter()
+            .map(|s| (s.machine.node_id.clone(), s))
+            .collect()
+    };
+    // A host without the switch sends no `enabled`.
+    m.status.enabled = None;
+    let (legacy, _) = super::project_fleet_summary(&snap(&m));
+    assert_eq!(legacy[0].enabled, None);
+    assert!(
+        serde_json::to_value(&legacy[0])
+            .unwrap()
+            .get("enabled")
+            .is_none()
+    );
+
+    m.status.enabled = Some(true);
+    let (on, _) = super::project_fleet_summary(&snap(&m));
+    assert_eq!(on[0].enabled, Some(true));
+    let prev = keyed(on);
+
+    m.status.enabled = Some(false);
+    let (off, _) = super::project_fleet_summary(&snap(&m));
+    assert_eq!(off[0].state, goat2_contracts::MachineState::Online);
+    assert_eq!(off[0].enabled, Some(false));
+    assert_eq!(
+        serde_json::to_value(&off[0]).unwrap()["enabled"],
+        json!(false)
+    );
+    let (updated, removed, _) =
+        super::diff_fleet_summary(&prev, 0, &keyed(off), 0).expect("switching Off is a delta");
+    assert!(removed.is_empty());
+    assert_eq!(updated[0].enabled, Some(false));
+}
+
+/// #4438: the summary carries whether this hub hides a machine (the phone keeps only the summary feed); a hide is a delta.
+#[test]
+fn fleet_summary_carries_hidden_and_a_hide_is_a_delta() {
+    let mut m = test_fleet_machine("node-a", "Node A", 2, 1, 10);
+    let snap = |m: &goat2_contracts::FleetMachine| goat2_contracts::FleetSnapshot {
+        machines: vec![m.clone()],
+        alerts: Vec::new(),
+        control_plane: None,
+        home: None,
+        relay: None,
+    };
+    let keyed = |s: Vec<goat2_contracts::FleetMachineSummary>| -> BTreeMap<String, _> {
+        s.into_iter()
+            .map(|s| (s.machine.node_id.clone(), s))
+            .collect()
+    };
+    m.status.hidden = None;
+    let (shown, _) = super::project_fleet_summary(&snap(&m));
+    assert_eq!(shown[0].hidden, None);
+    assert!(
+        serde_json::to_value(&shown[0])
+            .unwrap()
+            .get("hidden")
+            .is_none()
+    );
+    let prev = keyed(shown);
+    m.status.hidden = Some(true);
+    let (hidden, _) = super::project_fleet_summary(&snap(&m));
+    assert_eq!(
+        serde_json::to_value(&hidden[0]).unwrap()["hidden"],
+        json!(true)
+    );
+    let (updated, _, _) =
+        super::diff_fleet_summary(&prev, 0, &keyed(hidden), 0).expect("a hide is a delta");
+    assert_eq!(updated[0].hidden, Some(true));
+}
+
 fn test_machine_usage(node: &str, used: f64) -> goat2_contracts::FleetMachineUsage {
     let usage: goat2_contracts::ProviderWireUsage = serde_json::from_value(json!({
         "providerInstanceId": "codex",
@@ -9321,7 +9405,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
     let tx = Tx::new(raw_tx, 1024 * 1024);
     let conn_id = hub.alloc_control_conn_id();
     let conn_alive = Arc::new(AtomicBool::new(true));
-    let queue = LiveViewControlQueue::spawn(host.clone(), tx, conn_id);
+    let queue = LiveViewControlQueue::spawn(host.clone(), tx, conn_id, true);
 
     let t1 = ThreadId::new("t-flood-1");
     let t2 = ThreadId::new("t-flood-2");
@@ -9330,6 +9414,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
     // 1. Take control on t1 and wait for command_result ok.
     queue.enqueue_take(
         "take-1".into(),
+        None,
         conn_alive.clone(),
         t1.clone(),
         PreviewFrameSurface::Browser,
@@ -9349,6 +9434,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
     tokio::pin!(started_wait);
     queue.enqueue_input(
         "in-block".into(),
+        None,
         t1.clone(),
         PreviewFrameSurface::Browser,
         tab.clone(),
@@ -9362,6 +9448,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
     for i in 0..(LIVE_VIEW_CONTROL_QUEUE_CAP - 1) {
         queue.enqueue_input(
             format!("in-flood-{i}"),
+            None,
             t1.clone(),
             PreviewFrameSurface::Browser,
             tab.clone(),
@@ -9370,6 +9457,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
     }
     queue.enqueue_take(
         "take-t2-queued".into(),
+        None,
         conn_alive.clone(),
         t2.clone(),
         PreviewFrameSurface::Browser,
@@ -9378,6 +9466,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
     // Confirm queue is indeed full: an extra input returns "overloaded".
     queue.enqueue_input(
         "in-overflow".into(),
+        None,
         t1.clone(),
         PreviewFrameSurface::Browser,
         tab.clone(),

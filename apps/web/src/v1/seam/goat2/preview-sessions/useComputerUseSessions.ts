@@ -1,4 +1,5 @@
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from "@goat2/contracts-rs";
 import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isBrowserTabCursorTargetId } from "../../../../host/agentCursor.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
@@ -16,6 +17,11 @@ import {
 
 const SCREEN_TOOL = /(?:^|__)goat_screen_run$/i;
 const RECENT_MS = 60_000;
+/**
+ * After a screen cell ends, its card keeps watching the live picture this long while the run goes on,
+ * so the next cell (usually seconds later) continues the same live view without a flicker.
+ */
+export const CELL_END_LINGER_MS = 5_000;
 const EMPTY_SNAPSHOT = { state: emptyState(), connection: "closed" as const, fromCache: false, outbox: [], demo: null };
 const EMPTY_SESSIONS: Readonly<Record<string, AgentBrowserSession>> = {};
 const EMPTY_CLOSED_TABS: Readonly<Record<string, true>> = {};
@@ -288,6 +294,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       image?: ScreenCellImageRef,
       tabId?: string,
       status: PreviewCard["status"] = "working",
+      lingering = false,
     ) => {
       if ((target.kind !== "app" && target.kind !== "tab") || !target.label) return;
       if (machine && target.kind !== "app") return;
@@ -371,7 +378,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       const finalTabId = resolvedTabId ?? previous?.tabId;
       const isPopupTab = target.kind === "tab" && Boolean(finalTabId?.includes(":popup:"));
       const keepLive =
-        target.kind === "app"
+        target.kind === "app" || (lingering && Boolean(finalTabId))
           ? true
           : effectiveStatus !== "stopped" || (Boolean(finalTabId) && !isPopupTab);
       setCardPreservingOrder(result, replacedId, id, {
@@ -440,7 +447,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         }
         // Completed cells retain a dimmed post-step preview ("stopped" unless waiting on handoff)
         // rather than falsely claiming the agent is still "working" on that surface.
-        if (Number.isFinite(age) && age >= 0 && age <= RECENT_MS) add(target, image, target.tabId, "stopped");
+        if (Number.isFinite(age) && age >= 0 && age <= RECENT_MS) add(target, image, target.tabId, "stopped", age <= CELL_END_LINGER_MS);
       }
     }
     const unresolvedRunningIds: string[] = [];
@@ -538,6 +545,15 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
  * display during `RECENT_MS` do not count as active control.
  */
 export function hasActiveDesktopControl(state: SessionState, cursors: readonly Cursor[]): boolean {
+  return hasActiveScreenControl(state, cursors, "app");
+}
+
+/** The browser twin of {@link hasActiveDesktopControl}: an agent is driving a built-in browser tab. */
+export function hasActiveBrowserControl(state: SessionState, cursors: readonly Cursor[]): boolean {
+  return hasActiveScreenControl(state, cursors, "tab");
+}
+
+function hasActiveScreenControl(state: SessionState, cursors: readonly Cursor[], kind: "app" | "tab"): boolean {
   for (const cursor of cursors) {
     const card = state.cards[cursor.threadId];
     if (
@@ -547,7 +563,7 @@ export function hasActiveDesktopControl(state: SessionState, cursors: readonly C
       !card.fenced &&
       !card.machine &&
       !cursor.needsYou &&
-      !isBrowserTabCursorTargetId(cursor.targetId) &&
+      isBrowserTabCursorTargetId(cursor.targetId) === (kind === "tab") &&
       (cursor.phase === "moving" || cursor.phase === "acting" || cursor.phase === "thinking")
     ) {
       return true;
@@ -560,7 +576,7 @@ export function hasActiveDesktopControl(state: SessionState, cursors: readonly C
     for (const item of Object.values(view.running)) {
       if (!isKnownTurnItem(item) || item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
       const targets = item.outputMeta?.screenRun?.targets ?? [];
-      if (targets.some((target) => target.kind === "app")) return true;
+      if (targets.some((target) => target.kind === kind)) return true;
     }
   }
   return false;
@@ -573,9 +589,7 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   // PERF-P0-05: the app-root emergency stop coordinator (trackPreviewExpiry false) reads only the active run ids, the
   // stop state and whether desktop control is live, so it re-renders when one of those changes, not on every host
   // change (card changes, streamed text). The preview stack observes active local cards and their views.
-  const projection = useRef<ReturnType<typeof createActiveProjection> | null>(null);
-  if (!projection.current) projection.current = createActiveProjection();
-  const project = projection.current;
+  const [project] = useState(createActiveProjection);
   const readActive = () => project(read());
   const active = useSyncExternalStore(subscribe, trackPreviewExpiry ? readActive : readNoActive);
   const [cursors, setCursors] = useState<readonly Cursor[]>([]);
@@ -586,7 +600,9 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
   const activeRuns = useSyncExternalStore(subscribe, () => readActive().runs);
   const stopped = useSyncExternalStore(subscribe, () => read().computerUseState?.emergencyStopped === true);
   const desktopControl = useSyncExternalStore(subscribe, () => hasActiveDesktopControl(readActive().state, cursors));
-  const now = Date.now();
+  const browserControl = useSyncExternalStore(subscribe, () => hasActiveBrowserControl(readActive().state, cursors));
+  // Preview expiry reads the clock on every render, as before this hook compiled.
+  const now = useRenderPhase(() => Date.now());
   let expiry = Infinity;
   if (trackPreviewExpiry) for (const card of active.cards) {
     if (!card.activeRunId || card.archivedAt !== null || card.fenced) continue;
@@ -597,7 +613,10 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
       if (!item.outputMeta?.screenRun?.targets?.some((target) => (target.kind === "app" || target.kind === "tab") && target.label)) continue;
       const at = Date.parse(item.completedAt ?? line.at);
       if (Number.isFinite(at)) {
+        // Only a scoped browser tab lingers on its live picture; app cards always keep it.
+        const lingers = item.outputMeta.screenRun.targets.some((target) => target.kind === "tab" && Boolean(target.tabId));
         if (at > now && at - now <= RECENT_MS) expiry = Math.min(expiry, at);
+        else if (lingers && at <= now && at + CELL_END_LINGER_MS >= now) expiry = Math.min(expiry, at + CELL_END_LINGER_MS + 1);
         else if (at <= now && at + RECENT_MS >= now) expiry = Math.min(expiry, at + RECENT_MS + 1);
       }
     }
@@ -806,5 +825,6 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
     }
   }
   const desktopActive = !stopped && desktopControl;
-  return { cards, desktopActive, stopped, client };
+  const browserActive = !stopped && browserControl;
+  return { cards, desktopActive, browserActive, stopped, client };
 }

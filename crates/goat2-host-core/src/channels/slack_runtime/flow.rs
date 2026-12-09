@@ -3,6 +3,8 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
+pub(crate) use goat2_host_channels::slack_bridge::conversation_of;
+use goat2_host_channels::slack_bridge::{inbound_event, short_hash};
 
 // ---------------------------------------------------------------------------------------------
 // Helper events
@@ -133,78 +135,6 @@ async fn sidecar_event(host: &Host, rt: &Arc<SlackRuntime>, connection_id: &str,
 // ---------------------------------------------------------------------------------------------
 // Inbound
 
-fn inbound_event(
-    rt: &SlackRuntime,
-    connection_id: &str,
-    envelope: &Value,
-) -> Result<SlackInboundEvent, String> {
-    let dedup = envelope.get("dedup").cloned().unwrap_or(Value::Null);
-    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
-    let required = |v: &Value, key: &str| {
-        text(v, key)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| format!("the Slack envelope has no {key}"))
-    };
-    Ok(SlackInboundEvent {
-        connection_id: connection_id.to_owned(),
-        holder_machine_id: rt.holder.clone(),
-        lease_seq: envelope
-            .get("leaseSeq")
-            .and_then(Value::as_u64)
-            .ok_or("the Slack envelope has no leaseSeq")?,
-        event_id: text(&dedup, "eventId"),
-        client_msg_id: text(&dedup, "clientMsgId"),
-        team_id: required(&dedup, "teamId")?,
-        channel_id: required(&dedup, "channelId")?,
-        is_direct_message: envelope
-            .get("isDirectMessage")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        user_id: required(&dedup, "userId")?,
-        bot_id: text(envelope, "botId"),
-        app_id: text(envelope, "appId"),
-        thread_ts: text(&dedup, "threadTs"),
-        message_ts: required(&dedup, "messageTs")?,
-        reply_broadcast: false,
-        text: text(envelope, "text").unwrap_or_default(),
-        requested_runtime_mode: None,
-    })
-}
-
-/// `teamId:channelId:rootTs` in a channel; a direct message (threaded or not) is one conversation
-/// per DM channel, answered in the DM itself.
-pub(crate) fn conversation_of(event: &SlackInboundEvent) -> (String, ReplyAddress) {
-    let team = &event.team_id;
-    let channel = &event.channel_id;
-    let (key, thread_ts) = if event.is_direct_message {
-        (format!("{team}:{channel}:dm"), None)
-    } else {
-        let root = event.thread_ts.as_ref().unwrap_or(&event.message_ts);
-        (format!("{team}:{channel}:{root}"), Some(root.clone()))
-    };
-    let address = ReplyAddress {
-        channel_id: channel.clone(),
-        thread_ts,
-        team_id: Some(team.clone()),
-        reply_broadcast: false,
-    };
-    (key, address)
-}
-
-fn short_hash(parts: &[&str]) -> String {
-    let mut hasher = Sha256::new();
-    for part in parts {
-        hasher.update(part.as_bytes());
-        hasher.update([0u8]);
-    }
-    hasher
-        .finalize()
-        .iter()
-        .take(12)
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// Commits one inbound Slack message; Ok = the helper may ACK it to Slack.
 pub(crate) async fn handle_inbound(
     host: &Host,
@@ -212,7 +142,7 @@ pub(crate) async fn handle_inbound(
     connection_id: &str,
     envelope: &Value,
 ) -> Result<(), String> {
-    let event = inbound_event(rt, connection_id, envelope)?;
+    let event = inbound_event(&rt.holder, connection_id, envelope)?;
     let message_key = format!(
         "{}:{}:{}",
         event.team_id, event.channel_id, event.message_ts

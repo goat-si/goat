@@ -95,6 +95,7 @@ import type { PullRequestThreadReplyWireInput } from "./PullRequestThreadReplyWi
 import type { PullRequestThreadResolutionWireInput } from "./PullRequestThreadResolutionWireInput.ts";
 import type { PullRequestUpdateWireInput } from "./PullRequestUpdateWireInput.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
+import type { RemoteLiveAccessPatch } from "./RemoteLiveAccessPatch.ts";
 import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
@@ -132,6 +133,8 @@ import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadEnvModeKnown } from "./ThreadEnvModeKnown.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKindKnown } from "./ThreadKindKnown.ts";
+import type { ThreadSearchRole } from "./ThreadSearchRole.ts";
+import type { ThreadSearchScope } from "./ThreadSearchScope.ts";
 import type { VcsRefKind } from "./VcsRefKind.ts";
 import type { WorkspaceFileRange } from "./WorkspaceFileRange.ts";
 import type { WorkspaceRestoreMode } from "./WorkspaceRestoreMode.ts";
@@ -406,6 +409,12 @@ disabledBuiltInSkills?: Array<string>,
  * only way to change it.
  */
 providerOrder?: Array<string>,
+/**
+ * Changes [crate::HostSettings::remote_live_access] for the surfaces it names; absent
+ * leaves it, null and an empty object are invalid. A person's setting: never built by
+ * the agent surface.
+ */
+remoteLiveAccess?: RemoteLiveAccessPatch,
 /**
  * Replace the pull request watch policy; absent leaves it unchanged.
  */
@@ -837,7 +846,38 @@ offset?: number,
 /**
  * Retry only these remote peer host ids (skipping local and other peers); absent searches local + all connected peers.
  */
-hosts?: Array<string>, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef,
+hosts?: Array<string>,
+/**
+ * Which threads to read (W4-1): `thread` and `subtree` need `threadId` and read this
+ * machine only; `project` needs `projectIds`; `all` takes none. Absent: `projectIds`
+ * decides, as before.
+ */
+scope?: ThreadSearchScope,
+/**
+ * The thread a `thread` or `subtree` scope starts at.
+ */
+threadId?: ThreadId,
+/**
+ * Only messages written at or after this time (RFC 3339 or `YYYY-MM-DD` UTC); titles
+ * are then not matched.
+ */
+since?: string,
+/**
+ * Only messages written before this time (a bare date covers that whole day).
+ */
+until?: string,
+/**
+ * Only messages by these roles; titles are then not matched.
+ */
+roles?: Array<ThreadSearchRole>,
+/**
+ * Up to this many hits of each thread, newest message first (1..=20; absent: one).
+ */
+hitsPerThread?: number,
+/**
+ * Neighbouring messages returned on each side of a message hit (0..=3; absent: 0).
+ */
+contextMessages?: number, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef,
 /**
  * Ask for `terminal_resized` frames: the terminal's grid now, then each time it changes
  * (another viewer or another client of the core resized it). A host that predates this

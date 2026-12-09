@@ -138,6 +138,10 @@ libc.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 
+# The Windows Pen supervisor tests read the process table (tests/pen_supervisor_default_relays.rs).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_ToolHelp"] }
+
 [dev-dependencies]
 goat2-host-testkit.workspace = true
 goat2-host-peer = { workspace = true, features = ["test-support"] }

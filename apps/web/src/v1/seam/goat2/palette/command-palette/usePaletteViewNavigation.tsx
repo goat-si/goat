@@ -84,7 +84,7 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
     browseNavigation,
     canBrowsePaths,
     clearTypedHighlight,
-    cloneLookupGeneration,
+    cloneLookupGeneration: cloneLookupGenerationRef,
     currentView,
     defaultAddProjectEnvironmentId,
     dispatchSearch,
@@ -119,7 +119,7 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
   });
   const popView = useStableCallback((): void => {
     browseNavigation.invalidate();
-    cloneLookupGeneration.current += 1;
+    cloneLookupGenerationRef.current += 1;
     setIsRemoteProjectLookingUp(false);
     setAddProjectCloneFlow(null);
     setNewProjectFlow(null);

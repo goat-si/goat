@@ -223,6 +223,12 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
         None
     }
+    /// This host's remote live access fence ([goat2_host_kit::live_access]): what people on other
+    /// machines and paired phones may watch and control live. None = this host serves no settings,
+    /// so it enforces nothing and never advertises `live_access/1`.
+    fn live_access(&self) -> Option<goat2_host_kit::live_access::LiveAccessFence> {
+        None
+    }
     /// Client appearance settings (`<dataDir>/settings/client.json`), current value and every
     /// change; None = this host serves no appearance feed.
     fn watch_appearance(
@@ -1021,6 +1027,18 @@ pub trait McpHost: Send + Sync + 'static {
     async fn project_update(&self, caller: &Caller, args: ProjectUpdateArgs) -> SurfaceResult;
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult;
     async fn thread_turn_diff(&self, caller: &Caller, args: ThreadTurnDiffArgs) -> SurfaceResult;
+    /// A remote surface path (`goat2_host_peer::remote_surface`: a thread's diff, workspace,
+    /// worktree or pull requests, or the schedules) whose `host` (`machine` on `pull_request.list`)
+    /// names another machine: that machine's answer. `None` runs the call here (no such argument,
+    /// or it names this machine). Called after the call's gates and key reservation.
+    async fn surface_remote(
+        &self,
+        _caller: &Caller,
+        _path: &str,
+        _args: &serde_json::Value,
+    ) -> Option<SurfaceResult> {
+        None
+    }
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
     /// `thread.replies_inbox` (lane goat2_mcp_reply_delivery S3): the outside MCP client's replies after

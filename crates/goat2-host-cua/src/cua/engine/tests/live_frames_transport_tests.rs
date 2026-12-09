@@ -600,7 +600,7 @@ async fn zero_rt_crash_loop_breaker_and_respawn_cap_preserve_pause() {
 
     // User pause state must remain intact across driver drop/recovery.
     let now = now_ms();
-    engine.pause().human_input(now, &[(now, None)]);
+    engine.pause().hold_for_person(now);
     assert!(engine.pause().is_paused());
     engine.record_driver_drop().await;
     assert!(

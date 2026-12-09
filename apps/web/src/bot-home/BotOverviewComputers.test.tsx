@@ -43,18 +43,19 @@ function rowNames(host: HTMLElement): string[] {
 }
 
 describe("BotOverviewComputers", () => {
-  it("lists this computer first, then online and offline pool computers, each state as text beside its dot", () => {
+  it("lists this computer first, then online and offline pool computers, capping default rows at two", () => {
     setWebLocaleForTest("en");
     const snapshot: FleetSnapshot = { machines: [peerOffline, peerOnline, local] };
     const host = render({ snapshot, unavailable: null, connection: "open", onManageMachines: vi.fn() });
-    expect(rowNames(host)).toEqual(["Studio", "Linux Runner", "Old Laptop"]);
+    expect(rowNames(host)).toEqual(["Studio", "Linux Runner"]);
     const rows = [...host.querySelectorAll<HTMLElement>("[data-computer-row]")];
-    expect(rows.map((row) => row.getAttribute("data-computer-state"))).toEqual(["online", "online", "offline"]);
+    expect(rows.map((row) => row.getAttribute("data-computer-state"))).toEqual(["online", "online"]);
     expect(rows[0]?.querySelector("[data-computer-tag]")?.textContent).toBe("This computer");
-    expect(rows.map((row) => row.querySelector("[data-computer-status]")?.textContent)).toEqual(["Online", "Online", "Offline"]);
+    expect(rows.map((row) => row.querySelector("[data-computer-status]")?.textContent)).toEqual(["Online", "Online"]);
     // The dot never carries the state alone: it is hidden from assistive tech and the text says it.
     for (const row of rows) expect(row.querySelector("[data-computer-dot]")?.getAttribute("aria-hidden")).toBe("true");
     expect(host.querySelector("[data-computers-count]")?.textContent).toBe("2/3 online");
+    expect(host.querySelector("button[data-computers-more]")?.textContent).toBe("1 more");
     expect(host.querySelector("[data-computers-loading]")).toBeNull();
     expect(host.querySelector("[data-computers-empty]")).toBeNull();
   });
@@ -117,15 +118,15 @@ describe("BotOverviewComputers", () => {
     expect(onManageMachines).toHaveBeenCalledTimes(1);
   });
 
-  it("Manage opens Settings > Machines and folds rows past five into a clickable footer inside the card", () => {
+  it("Manage opens Settings > Machines and folds rows past two into a clickable footer inside the card", () => {
     setWebLocaleForTest("en");
     expect(BOT_HOME_MACHINES_SETTINGS_PATH).toBe("/settings/machines");
     const onManageMachines = vi.fn();
     const peers = Array.from({ length: 6 }, (_, i) => machine(`peer-${i}`, `Peer ${i}`, "online", { path: "relay" }));
     const host = render({ snapshot: { machines: [local, ...peers] }, unavailable: null, connection: "open", onManageMachines });
-    expect(host.querySelectorAll("[data-computer-row]")).toHaveLength(5);
+    expect(host.querySelectorAll("[data-computer-row]")).toHaveLength(2);
     const more = host.querySelector<HTMLButtonElement>("button[data-computers-more]");
-    expect(more?.textContent).toBe("2 more");
+    expect(more?.textContent).toBe("5 more");
     act(() => more?.click());
     act(() => host.querySelector<HTMLButtonElement>("button[data-computers-manage]")?.click());
     expect(onManageMachines).toHaveBeenCalledTimes(2);

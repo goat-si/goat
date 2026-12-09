@@ -19,6 +19,7 @@ import {
   type PageLike,
 } from "./pageAdapter.ts";
 import { runPageNavWithAbort } from "./abortUtils.ts";
+import { fenceReply } from "./deliverySession.ts";
 import { isHumanTakeoverActive } from "./liveControl.ts";
 import { ThreadReceiptLedger } from "./receiptLedger.ts";
 import { TabGuardStore } from "./tabGuards.ts";
@@ -513,6 +514,20 @@ export class TabManager {
     });
   }
   private async dispatchOperation(
+    op: string,
+    requestId: string,
+    threadKey: string,
+    request: Readonly<Record<string, unknown>>,
+    deadline: number,
+    signal: AbortSignal,
+    requestUploadRoots?: ReadonlyArray<string>,
+  ): Promise<TabRequestResult> {
+    const result = await this.dispatchOperationUnfenced(op, requestId, threadKey, request, deadline, signal, requestUploadRoots);
+    // Every reply passes the thread's delivery fence before it is recorded or sent (deliverySession.ts).
+    const outcome = fenceReply(op, EFFECTING_OPS.has(op), result.outcome, (texts) => this.guards.admitDelivery(threadKey, texts));
+    return { ...result, outcome };
+  }
+  private async dispatchOperationUnfenced(
     op: string,
     requestId: string,
     threadKey: string,

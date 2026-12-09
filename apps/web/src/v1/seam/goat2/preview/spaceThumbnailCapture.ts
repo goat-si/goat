@@ -71,7 +71,8 @@ function findCapturableWebview(runtimeTabId: string): CapturableWebviewElement |
 function uint8ToBase64(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]!);
+    const byte = bytes[i] ?? 0;
+    binary += String.fromCharCode(byte);
   }
   return btoa(binary);
 }

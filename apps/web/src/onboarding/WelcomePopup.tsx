@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
+import { setWelcomeOpen } from "./identityEditorStore.ts";
 import { OnboardingIdentity, type OnboardingIdentitySaveResult } from "./OnboardingIdentity.tsx";
 import { WelcomeMachines } from "./WelcomeMachines.tsx";
 import { WelcomeProviders } from "./WelcomeProviders.tsx";
@@ -9,6 +10,25 @@ import { WelcomePreferences } from "./WelcomePreferences.tsx";
 import { WelcomeShell } from "./WelcomeShell.tsx";
 import { readWelcomeSettings, writeWelcomeSettings } from "./welcomeSettings.ts";
 import { primaryButtonStyle } from "./onboardingStyles.ts";
+
+export const WELCOME_IN_PROGRESS_KEY = "goat2.welcome.inProgress";
+
+export function readWelcomeInProgress(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(WELCOME_IN_PROGRESS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeWelcomeInProgress(active: boolean): void {
+  try {
+    if (active) globalThis.localStorage?.setItem(WELCOME_IN_PROGRESS_KEY, "1");
+    else globalThis.localStorage?.removeItem(WELCOME_IN_PROGRESS_KEY);
+  } catch {
+    // Private mode: skip local resume marker.
+  }
+}
 
 type Step = "loading" | "error" | "greeting" | "identity" | "machines" | "providers" | "preferences" | "ready" | "done" | "unsupported";
 export function WelcomePopup({ client, identity, save, replay, onClose, onHome }: {
@@ -20,25 +40,42 @@ export function WelcomePopup({ client, identity, save, replay, onClose, onHome }
   const dismissed = useRef(false);
   const starting = useRef(false);
   const startedAt = useRef<string | null>(null);
-  const dismiss = () => { dismissed.current = true; onClose(); };
+  const identityConfirmed = identity !== null && !identity.needsConfirmation;
+  const dismiss = () => {
+    dismissed.current = true;
+    writeWelcomeInProgress(false);
+    setWelcomeOpen(false);
+    onClose();
+  };
   const [step, setStep] = useState<Step>(replay ? "providers" : "loading");
   const [retry, setRetry] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(false);
-  // oxlint-disable-next-line goat/react-effect-budget -- Load persisted welcome progress from the host on mount and retry.
+  // oxlint-disable-next-line goat/react-effect-budget -- Track welcome modal visibility for CodeJoinGate and load persisted progress on mount/retry.
   useEffect(() => {
-    if (replay) return;
+    setWelcomeOpen(true);
+    if (replay) return () => { setWelcomeOpen(false); };
     let active = true;
     void readWelcomeSettings(client).then((result) => {
       if (!active || dismissed.current) return;
       if (!result.ok) setStep(result.unsupported ? "unsupported" : "error");
-      else if (result.value.onboardingCompletedAt) { setStep("done"); onClose(); }
-      else setStep("greeting");
+      else if (result.value.onboardingCompletedAt) {
+        writeWelcomeInProgress(false);
+        setWelcomeOpen(false);
+        setStep("done");
+        onClose();
+      } else if (result.value.onboardingStartedAt && identityConfirmed) {
+        setStep("machines");
+      } else if (result.value.onboardingStartedAt) {
+        setStep("identity");
+      } else {
+        setStep("greeting");
+      }
     }, () => { if (active && !dismissed.current) setStep("error"); });
-    return () => { active = false; };
+    return () => { active = false; setWelcomeOpen(false); };
   }, [client, replay, retry]);
   if (step === "done") return null;
-  if (step === "unsupported" && identity) return <div data-identity-overlay="" className="welcome-backdrop"><OnboardingIdentity identity={identity} mode="first_run" onCancel={dismiss} onSave={async (input) => { const result = await save(input); if (result.ok && !dismissed.current) onClose(); return result; }} /></div>;
+  if (step === "unsupported" && identity) return <div data-identity-overlay="" className="welcome-backdrop"><OnboardingIdentity identity={identity} mode="first_run" onCancel={dismiss} onSave={async (input) => { const result = await save(input); if (result.ok && !dismissed.current) { writeWelcomeInProgress(false); onClose(); } return result; }} /></div>;
   const start = async () => {
     if (starting.current) return;
     starting.current = true; setSaving(true); setError(false);
@@ -48,7 +85,12 @@ export function WelcomePopup({ client, identity, save, replay, onClose, onHome }
       try {
         const result = await writeWelcomeSettings(client, { onboardingStartedAt });
         if (dismissed.current) return;
-        if (result.ok) setStep("identity"); else setError(true);
+        if (result.ok) {
+          writeWelcomeInProgress(true);
+          setStep(identityConfirmed ? "machines" : "identity");
+        } else {
+          setError(true);
+        }
       } catch { if (!dismissed.current) setError(true); }
     })().finally(() => { starting.current = false; if (!dismissed.current) setSaving(false); });
   };
@@ -60,12 +102,14 @@ export function WelcomePopup({ client, identity, save, replay, onClose, onHome }
         const result = await writeWelcomeSettings(client, { onboardingCompletedAt: new Date().toISOString() });
         if (dismissed.current) return;
         if (!result.ok) { setError(true); return; }
+        writeWelcomeInProgress(false);
+        setWelcomeOpen(false);
         setStep("done"); onHome(); onClose();
         requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.focus());
       } catch { setError(true); }
     })().finally(() => setSaving(false));
   };
-  return <WelcomeShell onClose={dismiss} machineName={identity?.machineName ?? null} stage={step === "greeting" ? 0 : step === "identity" ? 1 : step === "machines" ? 2 : step === "ready" ? 4 : 3}>
+  return <WelcomeShell onClose={dismiss} machineName={identity?.machineName ?? null} stage={step === "loading" || step === "error" || step === "greeting" ? 0 : step === "identity" ? 1 : step === "machines" ? 2 : step === "ready" ? 4 : 3}>
     {step === "loading" ? <p role="status">{t("welcome.flow.saving")}</p> : null}
     {step === "error" ? <div role="alert"><p>{t("welcome.flow.saveError")}</p><button type="button" onClick={() => { setStep("loading"); setRetry((n) => n + 1); }}>{t("welcome.flow.retry")}</button></div> : null}
     {step === "greeting" ? <div data-welcome-step="greeting"><p className="welcome-bubble">{t("welcome.flow.greeting")}</p><p>{t("welcome.flow.signInLater")}</p>{error ? <p role="alert">{t("welcome.flow.saveError")}</p> : null}<button type="button" style={primaryButtonStyle} disabled={saving} onClick={() => void start()}>{t(saving ? "welcome.flow.saving" : "welcome.flow.anonymous")}</button></div> : null}

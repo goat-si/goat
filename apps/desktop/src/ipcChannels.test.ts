@@ -11,12 +11,16 @@ it("keeps sandboxed preload channels and main handlers in sync", () => {
   const snapshotIpc = readFileSync(new URL("./snapShot/ipc.ts", import.meta.url), "utf8");
   const passkeyIpc = readFileSync(new URL("./passkeys/DesktopPasskeyIpc.ts", import.meta.url), "utf8");
   const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+  const mainIpc = readFileSync(new URL("./mainIpcHandlers.ts", import.meta.url), "utf8");
   const literals = new Set([...preload.matchAll(/["'](goat2:[a-z-]+)["']/gu)].map((match) => match[1]));
   for (const match of helperPreload.matchAll(/["'](goat2:[a-z-]+)["']/gu)) literals.add(match[1]);
   const values = Object.values(IPC_CHANNELS);
   assert.equal(new Set(values).size, values.length);
   assert.deepEqual([...literals].sort(), [...values].sort());
   const used = new Set([...main.matchAll(/(?:ipcMain\.(?:on|handle)|(?:contents|win\.webContents)\.send)\(IPC_CHANNELS\.([A-Z_]+)/gu)].map((match) => match[1]));
+  for (const match of mainIpc.matchAll(/(?:ipcMain\.(?:on|handle)|(?:contents|win\.webContents)\.send)\(IPC_CHANNELS\.([A-Z_]+)/gu)) {
+    if (match[1]) used.add(match[1]);
+  }
   for (const match of updaterIpc.matchAll(/(?:ipcMain\.handle|target\.send)\(\s*IPC_CHANNELS\.([A-Z_]+)/gu)) {
     if (match[1]) used.add(match[1]);
   }

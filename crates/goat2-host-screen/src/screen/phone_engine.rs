@@ -5,7 +5,7 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use goat2_contracts::ThreadId;
 use goat2_phone::{
-    ActionEffect, CommandReceipt, CommandTarget, CommandVerdict, ControlLockDenied,
+    ActionEffect, CommandReceipt, CommandTarget, CommandVerdict, ControlLockDenied, CoverRecheck,
     DeviceDescriptor, DigitizerEdge, FillSecretMode, Goat2PhoneAdapter, LiveInputEvent,
     PhoneCommand, PhoneError as AdapterError, SecretHandle, SnapshotId, SwipeMotion, SwipeRequest,
     select_preferred_device_id,
@@ -21,6 +21,8 @@ use super::{
 /// begin and end arrive back to back as a no-op; this matches a short human tap.
 pub(super) const PHONE_TAP_DWELL: std::time::Duration = std::time::Duration::from_millis(80);
 
+#[path = "phone_engine_collab.rs"]
+mod collab;
 #[path = "phone_engine_wait_auth.rs"]
 mod wait_auth;
 #[path = "phone_engine_waits.rs"]
@@ -35,6 +37,8 @@ pub struct Goat2PhoneEngine {
     /// delivery, and a ref can be bound to the app it is for (devlog
     /// `2026-12-08-r3-phone-fill-secret.md`). Off, host refs refuse `secret_fill_unsupported` unsent.
     host_secret_fill: bool,
+    /// Yield clocks per device: a person's touch or typing pauses agent mutations on that phone.
+    collab: crate::screen::collab::LiveCollabBoard,
 }
 
 impl std::fmt::Debug for Goat2PhoneEngine {
@@ -84,6 +88,7 @@ impl Goat2PhoneEngine {
             adapter,
             access_policy: RwLock::new(policy),
             host_secret_fill: false,
+            collab: crate::screen::collab::LiveCollabBoard::default(),
         }
     }
 
@@ -476,95 +481,138 @@ impl Goat2PhoneEngine {
             args.get("x").and_then(Value::as_f64),
             args.get("y").and_then(Value::as_f64),
         ) {
-            if !x.is_finite() || !y.is_finite() {
-                return Err(invalid_arg("Tap coordinates must be finite numbers."));
+            return self.tap_point(binding, x, y).await;
+        }
+        let (ref_id, snapshot_id) = parse_phone_ref_and_snapshot(args)?;
+        // The snapshot the ref resolves against: the one named, else the one the adapter fills in.
+        let resolved_snapshot = snapshot_id
+            .clone()
+            .or_else(|| self.adapter.cached_snapshot_id(&binding.device_id));
+        let receipt = self
+            .adapter
+            .act(
+                Self::command_target(binding),
+                PhoneCommand::Tap {
+                    ref_id: ref_id.clone(),
+                    snapshot_id,
+                },
+            )
+            .await;
+        // The sidecar counts a container of the same window enclosing the target as covering it
+        // (#4777); GOAT rechecks the same snapshot and taps the element's center only if nothing
+        // real covers it.
+        if receipt.verdict == CommandVerdict::Refused
+            && receipt.effect == ActionEffect::NotSent
+            && receipt.error_code.as_deref() == Some("target_covered")
+            && let CoverRecheck::Clear {
+                x,
+                y,
+                ignored_containers,
+            } = self.adapter.recheck_covered_ref_tap(
+                &binding.device_id,
+                &ref_id,
+                resolved_snapshot.as_ref(),
+                &receipt.detail,
+            )
+        {
+            let mut reply = self.tap_point(binding, x, y).await?;
+            if let Some(obj) = reply.value.as_object_mut() {
+                obj.insert("refId".into(), json!(ref_id));
+                obj.insert(
+                    "coverRecheck".into(),
+                    json!({
+                        "sidecarRefusal": "target_covered",
+                        "ignoredContainers": ignored_containers,
+                    }),
+                );
             }
-            let Some(epoch) = binding.control_epoch else {
+            return Ok(reply);
+        }
+        map_receipt(receipt, true)
+    }
+
+    /// Taps the point `(x, y)` with a touch begin, a short dwell and a touch end.
+    async fn tap_point(
+        &self,
+        binding: &PhoneBinding,
+        x: f64,
+        y: f64,
+    ) -> Result<PhoneReply, PhoneError> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(invalid_arg("Tap coordinates must be finite numbers."));
+        }
+        let Some(epoch) = binding.control_epoch else {
+            return Err(PhoneError::new(
+                "control_locked",
+                "Phone is read-only; claim control before tapping coordinates.",
+                Effect::NotSent,
+            )
+            .with_next_step("Call phone.claimControl() before mutating.")
+            .with_raw_code(SafeRefusalCode::parse_or_unknown("control_locked")));
+        };
+        let begin = self
+            .adapter
+            .send_live_input(
+                &binding.device_id,
+                epoch,
+                LiveInputEvent::TouchBegin {
+                    contact_id: 1,
+                    x,
+                    y,
+                    edge: DigitizerEdge::None,
+                },
+            )
+            .await
+            .map_err(|err| map_adapter_error(&err, Effect::NotSent))?;
+        match begin {
+            ActionEffect::Done => {}
+            ActionEffect::NotSent => {
                 return Err(PhoneError::new(
-                    "control_locked",
-                    "Phone is read-only; claim control before tapping coordinates.",
+                    "phone_refused",
+                    "Phone touch begin was not sent.",
                     Effect::NotSent,
-                )
-                .with_next_step("Call phone.claimControl() before mutating.")
-                .with_raw_code(SafeRefusalCode::parse_or_unknown("control_locked")));
-            };
-            let begin = self
-                .adapter
+                ));
+            }
+            ActionEffect::Unknown => return Err(unknown_phone_error("touch_begin_unknown")),
+        }
+        // TouchBegin already landed on the wire; any TouchEnd fault is conservatively Unknown.
+        // Hold, then lift, in a task of its own: if this call is cancelled during the dwell
+        // the touch is still lifted instead of being left down on the phone.
+        let adapter = Arc::clone(&self.adapter);
+        let device_id = binding.device_id.clone();
+        let end = tokio::spawn(async move {
+            tokio::time::sleep(PHONE_TAP_DWELL).await;
+            adapter
                 .send_live_input(
-                    &binding.device_id,
+                    &device_id,
                     epoch,
-                    LiveInputEvent::TouchBegin {
+                    LiveInputEvent::TouchEnd {
                         contact_id: 1,
                         x,
                         y,
-                        edge: DigitizerEdge::None,
                     },
                 )
                 .await
-                .map_err(|err| map_adapter_error(&err, Effect::NotSent))?;
-            match begin {
-                ActionEffect::Done => {}
-                ActionEffect::NotSent => {
-                    return Err(PhoneError::new(
-                        "phone_refused",
-                        "Phone touch begin was not sent.",
-                        Effect::NotSent,
-                    ));
-                }
-                ActionEffect::Unknown => return Err(unknown_phone_error("touch_begin_unknown")),
-            }
-            // TouchBegin already landed on the wire; any TouchEnd fault is conservatively Unknown.
-            // Hold, then lift, in a task of its own: if this call is cancelled during the dwell
-            // the touch is still lifted instead of being left down on the phone.
-            let adapter = Arc::clone(&self.adapter);
-            let device_id = binding.device_id.clone();
-            let end = tokio::spawn(async move {
-                tokio::time::sleep(PHONE_TAP_DWELL).await;
-                adapter
-                    .send_live_input(
-                        &device_id,
-                        epoch,
-                        LiveInputEvent::TouchEnd {
-                            contact_id: 1,
-                            x,
-                            y,
-                        },
-                    )
-                    .await
-            })
-            .await
-            .map_err(|_| unknown_phone_error("touch_end_unknown"))?
-            .map_err(|err| map_adapter_error(&err, Effect::Unknown))?;
-            match end {
-                // Both touch events were delivered; nothing here checked that the screen changed.
-                ActionEffect::Done => Ok(PhoneReply {
-                    value: json!({
-                        "method": "phone.tap",
-                        "verdict": "delivered",
-                        "screenVerified": false,
-                        "x": x,
-                        "y": y,
-                    }),
-                    effect: Effect::Started,
-                    image: None,
+        })
+        .await
+        .map_err(|_| unknown_phone_error("touch_end_unknown"))?
+        .map_err(|err| map_adapter_error(&err, Effect::Unknown))?;
+        match end {
+            // Both touch events were delivered; nothing here checked that the screen changed.
+            ActionEffect::Done => Ok(PhoneReply {
+                value: json!({
+                    "method": "phone.tap",
+                    "verdict": "delivered",
+                    "screenVerified": false,
+                    "x": x,
+                    "y": y,
                 }),
-                ActionEffect::NotSent | ActionEffect::Unknown => {
-                    Err(unknown_phone_error("touch_end_unknown"))
-                }
+                effect: Effect::Started,
+                image: None,
+            }),
+            ActionEffect::NotSent | ActionEffect::Unknown => {
+                Err(unknown_phone_error("touch_end_unknown"))
             }
-        } else {
-            let (ref_id, snapshot_id) = parse_phone_ref_and_snapshot(args)?;
-            let receipt = self
-                .adapter
-                .act(
-                    Self::command_target(binding),
-                    PhoneCommand::Tap {
-                        ref_id,
-                        snapshot_id,
-                    },
-                )
-                .await;
-            map_receipt(receipt, true)
         }
     }
 
@@ -891,6 +939,13 @@ impl PhoneEngine for Goat2PhoneEngine {
                     self.is_emergency_stopped(),
                     self.is_device_stopped(&binding.device_id),
                 );
+                let collab = self.collab_state(
+                    &binding.device_id,
+                    matches!(decision, PhoneAccessDecision::Denied { .. }),
+                );
+                if let Some(obj) = summary.as_object_mut() {
+                    obj.insert("collabState".into(), json!(collab.as_str()));
+                }
                 Ok(PhoneReply {
                     value: summary,
                     effect: Effect::NotSent,
@@ -900,42 +955,50 @@ impl PhoneEngine for Goat2PhoneEngine {
             PhoneMethod::PhoneObserve => {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
-                self.handle_observe(&ctx, binding, &args).await
+                let reply = self.handle_observe(&ctx, binding, &args).await?;
+                self.collab_observed(&binding.device_id);
+                Ok(reply)
             }
             PhoneMethod::PhoneTap => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_tap(binding, &args).await
             }
             PhoneMethod::PhoneType => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_type(binding, &args).await
             }
             PhoneMethod::PhoneSwipe => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_swipe(binding, &args).await
             }
             PhoneMethod::PhonePress => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_press(binding, &args).await
             }
             PhoneMethod::PhoneOpenApp => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_open_app(binding, &args).await
             }
             PhoneMethod::PhoneFillSecret => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_fill_secret(&ctx, binding, &args).await
             }
             PhoneMethod::PhoneClaimControl => {
@@ -952,6 +1015,7 @@ impl PhoneEngine for Goat2PhoneEngine {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_press_key(binding, &args).await
             }
             PhoneMethod::PhoneWaitFor | PhoneMethod::PhoneWaitGone => {
@@ -1045,6 +1109,14 @@ impl PhoneEngine for Goat2PhoneEngine {
 
     fn is_device_stopped(&self, device_id: &str) -> bool {
         Goat2PhoneEngine::is_device_stopped(self, device_id)
+    }
+
+    fn note_human_input(
+        &self,
+        device_id: &str,
+        kind: crate::screen::collab::HumanInputKind,
+    ) -> bool {
+        self.collab_note_human_input(device_id, kind)
     }
 
     async fn revoke_device_control(&self, device_id: &str) {

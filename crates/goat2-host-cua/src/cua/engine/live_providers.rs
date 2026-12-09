@@ -501,10 +501,14 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
         engine
             .pause()
             .agent_input_started(thread_id.as_str(), &call_key, now, &kinds);
+        engine
+            .window_yield
+            .note_open(&call_key, Some(target.window_id));
         let span = CallSpan {
             pause: engine.pause.clone(),
             owner: thread_id.as_str().to_owned(),
             call: call_key,
+            window_yield: engine.window_yield.clone(),
         };
         let session = host_cursor_session_for_generation(inner.generation);
         let Some(driver) = inner.driver.as_ref() else {

@@ -1,7 +1,7 @@
 # P3-T project script terminals (run side): v1's scripts control, its bundled editor dialog, and the run helpers.
 apps/web/src/components/ProjectScriptsControl.tsx
 apps/web/src/components/projectScriptEditor.tsx
-apps/web/src/components/chat/ThreadDetailsControl.tsx
+adapted:apps/web/src/components/chat/ThreadDetailsControl.tsx bb630d9ac33ed34fac340b1172557a876434f6e7b285f38121206b1246fb9f4d  # SB-09: no permanent will-change layer on the details buttons (the press scale still animates)
 apps/web/src/components/chat/threadDetailsPanelStyles.ts
 apps/web/src/lib/projectScriptTerminal.ts
 apps/web/src/lib/projectScriptTerminal.test.ts

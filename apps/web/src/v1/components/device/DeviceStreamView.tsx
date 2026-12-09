@@ -18,6 +18,8 @@ import { DeviceDuoViewport } from "./DeviceDuoViewport";
 import { DeviceDuoControls } from "./DeviceDuoControls";
 import { DeviceAndroidFoldControls } from "./DeviceAndroidFoldControls";
 import { useDocumentVisible } from "./useDocumentVisible";
+import { useElementVisible } from "~/seam/components/device/useElementVisible";
+import { useEscapeLayer } from "~/seam/goat2/cua/useEscapeLayer";
 import { DeviceLoadingView } from "./DeviceLoadingView";
 import type { DeviceAxElement } from "./deviceHubApi";
 import { androidFoldViewAtom, deviceAxElementsAtom } from "./deviceHubAtoms";
@@ -137,7 +139,9 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
   }, []);
   const access = useDeviceHubAccess(props.environmentId, props.hostId);
   const documentVisible = useDocumentVisible();
-  const activeVisible = props.visible && documentVisible;
+  // A preview in a collapsed or covered panel stops streaming (0 fps) until it is on screen again.
+  const [elementVisible, observeVisibility] = useElementVisible();
+  const activeVisible = props.visible && documentVisible && elementVisible;
   const ownViewId = useId();
   const viewId = props.viewId ?? ownViewId;
   const session = useAtomValue(
@@ -223,8 +227,13 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
       );
     };
     update();
-    return observeResize(element, update);
-  }, []);
+    const stopResize = observeResize(element, update);
+    const stopVisibility = observeVisibility(element);
+    return () => {
+      stopResize();
+      stopVisibility();
+    };
+  }, [observeVisibility]);
   const frame = fitDeviceFrame(aspect, host.width, host.height, controlsInset, props.allowPhoneView ? 16 : 0);
 
   const rotation = screenRotation(props.platform, screen);
@@ -324,11 +333,10 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
     }
     const nextX = clamp(gesture.curX + stepX, 0.02, 0.98);
     const nextY = clamp(gesture.curY + stepY, 0.02, 0.98);
-    gesture.curX = nextX;
-    gesture.curY = nextY;
     client.sendTouch("move", nextX, nextY);
     if (gesture.timer !== null) clearTimeout(gesture.timer);
-    gesture.timer = setTimeout(endWheelGesture, 120);
+    // A fresh gesture object in the ref, not a mutation: React Compiler cannot compile a write to the ref's value.
+    wheelGestureRef.current = { curX: nextX, curY: nextY, timer: setTimeout(endWheelGesture, 120) };
   };
 
   const isImeKeyEvent = (event: React.KeyboardEvent) =>
@@ -364,6 +372,22 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
     hostContainerRef.current?.blur();
     props.onYieldControl?.();
   };
+
+  // Escape on the focused preview (or its IME field, even mid-composition) belongs to this layer of
+  // the Escape coordinator: it yields keyboard capture and goes no further, so the same key never
+  // also closes the panel or stops the turn behind the preview.
+  useEscapeLayer({
+    tier: "liveDeviceControl",
+    enabled: true,
+    duringComposition: true,
+    claims: (event) =>
+      (event.target === hostContainerRef.current || event.target === imeInputRef.current) &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey,
+    onEscape: () => yieldControlCapture(),
+  });
 
   const endPointer = (event: React.PointerEvent<HTMLElement>) => {
     const pointer = activePointer.current;

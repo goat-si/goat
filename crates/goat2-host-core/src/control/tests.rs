@@ -972,6 +972,43 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
     assert_eq!(updated["updated"], json!(["computerUseEnabled"]));
     assert!(!host.inner.settings.get().computer_use_enabled);
 
+    // #4146: an agent never turns computer use on (a person does), and never touches remote live
+    // access (person-only); both are refused before anything changes.
+    for (key, value, code, reason) in [
+        (
+            "computerUseEnabled",
+            json!(true),
+            ErrorCode::PermissionDenied,
+            "setting_person_only_enable",
+        ),
+        (
+            "remoteLiveAccess",
+            json!({"desktop": "control"}),
+            ErrorCode::PermissionDenied,
+            "setting_not_allowed",
+        ),
+    ] {
+        let mut patch = Map::new();
+        patch.insert(key.to_owned(), value);
+        let (got_code, got_reason, _) = err_parts(
+            host.environment_settings_update(
+                &full_caller,
+                EnvironmentSettingsUpdateArgs {
+                    patch,
+                    client_request_id: format!("refused-{key}"),
+                    host: None,
+                },
+            )
+            .await,
+        );
+        assert_eq!((got_code, got_reason.as_str()), (code, reason), "{key}");
+    }
+    assert!(!host.inner.settings.get().computer_use_enabled);
+    assert_eq!(
+        host.inner.settings.get().remote_live_access,
+        goat2_contracts::RemoteLiveAccess::default()
+    );
+
     let read_back = ok_val(
         host.environment_settings_read(
             &full_caller,
@@ -1327,9 +1364,12 @@ fn validators_cli_parser_and_redact_value_unit_checks() {
         settings::parse_cli_value("computerUseEnabled", "off").unwrap(),
         json!(false)
     );
+    // #4146: agents turn computer use off, never on.
     assert_eq!(
-        settings::parse_cli_value("computerUseEnabled", "1").unwrap(),
-        json!(true)
+        settings::parse_cli_value("computerUseEnabled", "1")
+            .unwrap_err()
+            .reason,
+        "setting_person_only_enable"
     );
     assert_eq!(
         settings::parse_cli_value("agentToolListing", "full").unwrap(),
@@ -1872,8 +1912,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    // 41 on goat2 + mcpLazyStartServers (PERF-P0-09) + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1).
-    assert_eq!(descriptors.len(), 44);
+    // 41 on goat2 + mcpLazyStartServers (PERF-P0-09) + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1) + remoteLiveAccess (2026-12-09).
+    assert_eq!(descriptors.len(), 45);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1943,7 +1983,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["description"], desc.description);
     }
     assert_eq!(agent_count, 19);
-    assert_eq!(person_count, 25);
+    assert_eq!(person_count, 26);
 }
 
 #[test]
@@ -2076,6 +2116,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             mcp_lazy_start_servers,
             disabled_built_in_skills,
             provider_order,
+            remote_live_access: _,
             machine: _,
         } => {
             assert_eq!(req_id, "human-req-1");

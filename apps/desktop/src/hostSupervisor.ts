@@ -208,6 +208,7 @@ export class HostSupervisor {
       owner: record.owner,
       updateNeeded,
       announce: {
+        ...(record.owner === "service" ? { serviceVersion: record.version } : {}),
         wsUrl: `ws://127.0.0.1:${record.port}/ws`,
         mcpUrl: `http://127.0.0.1:${record.port}/mcp`,
         port: record.port,

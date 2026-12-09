@@ -33,4 +33,19 @@ describe("demo host search_threads", () => {
     const page = searchFakeThreads(threads, { type: "search_threads", reqId: "r", clientRequestId: "k", query: "plover", limit: 1 });
     expect(page).toMatchObject({ total: 2, hasMore: true, nextOffset: 1 });
   });
+
+  it("keeps a thread or subtree scope and several hits per thread (W4-1)", () => {
+    const at = (n: number) => "2026-12-02T00:00:0" + n + "Z";
+    const family = [
+      { ...thread("root", "Root", at(1), "p1", [answer("r1", "petrel one", at(1)), answer("r2", "petrel two", at(2))]) },
+      { ...thread("child", "Child", at(3), "p1", [answer("r3", "petrel child", at(3))]) },
+      { ...thread("other", "Other", at(4), "p1", [answer("r4", "petrel other", at(4))]) },
+    ];
+    (family[1]!.card as { parent?: unknown }).parent = { threadId: "root", byItemId: "i" };
+    const base = { type: "search_threads", reqId: "r", clientRequestId: "k", query: "petrel" } as const;
+    const one = searchFakeThreads(family, { ...base, scope: "thread", threadId: "root", hitsPerThread: 5 });
+    expect(one.matches.map((m) => m.snippet)).toEqual(["petrel two", "petrel one"]);
+    const tree = searchFakeThreads(family, { ...base, scope: "subtree", threadId: "root" });
+    expect(tree.matches.map((m) => m.threadId).sort()).toEqual(["child", "root"]);
+  });
 });

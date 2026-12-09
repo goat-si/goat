@@ -266,6 +266,7 @@ impl PeerSearchClient for FakePeerSearch {
             side_chat: None,
             host: None,
             host_name: None,
+            context: None,
         };
         Ok(PeerSearchOutput {
             peer_id: "peer-b".into(),
@@ -280,6 +281,7 @@ impl PeerSearchClient for FakePeerSearch {
                 progress: None,
                 peer_warnings: Vec::new(),
                 unavailable_hosts: Vec::new(),
+                local_only: false,
             },
         })
     }
@@ -330,6 +332,19 @@ async fn remote_thread_search_keeps_the_scope_explicit_and_names_the_machine() {
         (
             &user,
             serde_json::json!({"query": "kittiwake", "host": "peer-b", "allProjects": true, "cursor": "1000"}),
+        ),
+        // W4-1: thread ids are this machine's, and /mesh/search carries no message filter.
+        (
+            &user,
+            serde_json::json!({"query": "kittiwake", "host": "peer-b", "scope": "subtree"}),
+        ),
+        (
+            &user,
+            serde_json::json!({"query": "kittiwake", "host": "peer-b", "scope": "all", "since": "2026-12-01"}),
+        ),
+        (
+            &user,
+            serde_json::json!({"query": "kittiwake", "host": "peer-b", "scope": "project"}),
         ),
     ] {
         let refused = surface_error(a.host.thread_search(caller, search_args(value)).await);

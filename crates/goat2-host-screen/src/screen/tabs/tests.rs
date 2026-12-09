@@ -357,7 +357,7 @@ async fn golden_single_cell_e2e_open_observe_type_press_wait_screenshot() {
     assert_eq!(result.possibly_landed_call_ids, vec![1, 3, 4]);
 }
 
-/// Review P1-4 + W2-C: `waitFor({download: true})` remains refused before anything leaves the
+/// Review P1-4 + W2-C (updated by Browser 4.1): `verify({download: true})` is a short download check on the
 /// host, while newly wired options (`waitFor({value})`, `click({checked})`,
 /// `screen.tab({mentionId})`) forward cleanly to the desktop.
 #[tokio::test]
@@ -388,7 +388,7 @@ async fn unsupported_prelude_options_are_refused_before_sending() {
                 code: "const t = await screen.openTab({url:'http://localhost:3000'}); \
                     const out = []; \
                     for (const step of [ \
-                        () => t.waitFor({download: true}), \
+                        () => t.verify({download: true}), \
                         () => t.waitFor({value: 'abc'}), \
                         () => t.click('#box', {checked: true}), \
                         () => screen.tab({mentionId: 'm-1'}) \
@@ -408,18 +408,17 @@ async fn unsupported_prelude_options_are_refused_before_sending() {
         .unwrap();
     assert_eq!(
         result.frame["value"],
-        json!([
-            ["unsupported", true],
-            ["ok", false],
-            ["ok", false],
-            ["ok", false]
-        ]),
+        json!([["ok", false], ["ok", false], ["ok", false], ["ok", false]]),
         "{}",
         result.frame
     );
     // Open + waitFor({value}) + click({checked}) + select_tab({mentionId}) reached desktop;
-    // waitFor({download: true}) was refused pre-send.
-    assert_eq!(desktop.requests().len(), 4);
+    // verify({download: true}) reached the desktop as a zero-timeout wait_for_download.
+    assert_eq!(desktop.requests().len(), 5);
+    assert!(matches!(
+        desktop.requests()[1].2,
+        ScreenTabRequest::WaitForDownload { .. }
+    ));
     assert_eq!(result.possibly_landed_call_ids, vec![1, 4]);
 }
 
@@ -3370,6 +3369,16 @@ async fn tab_fill_secret_validation_failure_does_not_burn_one_use_ref() {
 async fn fill_secret_thrice_first_refused(
     reason: goat2_contracts::screen_relay::ScreenTabRefusalReason,
 ) -> Value {
+    fill_secret_thrice(None, Some(reason)).await
+}
+
+/// Three `fillSecret` calls with one one-use ref. `first_status_url` is the tab's live URL on the
+/// first status read only (a host pre-flight refusal); `first_refusal` refuses the first fill that
+/// reaches the browser. Every later status reads `https://app.example/login` and every later fill lands.
+async fn fill_secret_thrice(
+    first_status_url: Option<&'static str>,
+    first_refusal: Option<goat2_contracts::screen_relay::ScreenTabRefusalReason>,
+) -> Value {
     use crate::secrets::{
         FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
         system_clock,
@@ -3454,17 +3463,27 @@ async fn fill_secret_thrice_first_refused(
 
     let fills = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let fills_c = fills.clone();
+    let statuses = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-        ScreenTabRequest::Status { .. } => Some(ok(Some(
-            json!({"url": "https://app.example/login", "title": "Login", "phase": "loaded"}),
-        ))),
+        ScreenTabRequest::Status { .. } => {
+            let first = statuses.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let url = match first_status_url {
+                Some(url) if first => url,
+                _ => "https://app.example/login",
+            };
+            Some(ok(Some(
+                json!({"url": url, "title": "Login", "phase": "loaded"}),
+            )))
+        }
         ScreenTabRequest::FillSecret { value, .. } => {
             assert_eq!(value.as_str(), "CANARY-REFUSED-PW-555");
             // The first fill is refused before anything is typed; later ones land.
-            if fills_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            if fills_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+                && let Some(reason) = first_refusal.clone()
+            {
                 Some(ScreenTabOutcome::Refused {
-                    reason: reason.clone(),
+                    reason,
                     receipt: None,
                 })
             } else {
@@ -3517,6 +3536,58 @@ async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
                 ["credential_unavailable", true]
             ]),
             "{code}"
+        );
+    }
+}
+
+/// The host's own checks refuse before the vault is read (a tab off http(s), a blocked sign-in
+/// host), so the one-use ref stays usable for the next fill on the right page.
+#[tokio::test]
+async fn tab_fill_secret_host_preflight_refusals_keep_one_use_ref() {
+    for (url, code) in [
+        ("about:blank", "origin_required"),
+        ("https://accounts.google.com/signin", "blocked_host"),
+    ] {
+        let out = fill_secret_thrice(Some(url), None).await;
+        assert_eq!(out[0], json!([code, true]), "{url}: {out}");
+        assert_eq!(
+            out[1],
+            json!({"filled": true, "delivery": "complete"}),
+            "{url}: {out}"
+        );
+        assert_eq!(
+            out[2],
+            json!(["credential_unavailable", true]),
+            "{url}: {out}"
+        );
+    }
+}
+
+/// The refusals the headless browser helper gives before it touches the page (`unsupported_op`
+/// from the host's helper gate, and the helper's own taint, masking-memory, deadline and parameter
+/// checks) leave the one-use ref usable.
+#[tokio::test]
+async fn tab_fill_secret_helper_refusals_before_typing_keep_one_use_ref() {
+    use goat2_contracts::screen_relay::ScreenTabRefusalReason as R;
+    for reason in [
+        R::UnsupportedOp,
+        R::RedactionRefused,
+        R::RedactionHistoryLost,
+        R::Expired,
+        R::ParamsNotAllowed,
+    ] {
+        let label = format!("{reason:?}");
+        let out = fill_secret_thrice(None, Some(reason)).await;
+        assert_eq!(out[0][1], json!(true), "{label}: {out}");
+        assert_eq!(
+            out[1],
+            json!({"filled": true, "delivery": "complete"}),
+            "{label}: {out}"
+        );
+        assert_eq!(
+            out[2],
+            json!(["credential_unavailable", true]),
+            "{label}: {out}"
         );
     }
 }
@@ -5930,3 +6001,246 @@ async fn unavailable_tab_port_reports_structured_reason() {
         );
     }
 }
+
+#[tokio::test]
+async fn tab_emulate_sends_checked_options_and_the_cell_end_resets_the_tab() {
+    let relay = relay();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let seen_c = seen.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Emulate { tab_ref, emulation } => {
+            seen_c
+                .lock()
+                .unwrap()
+                .push(json!({"tab": tab_ref.tab_id.as_str(), "emulation": emulation}));
+            Some(ok(Some(json!({"emulation": emulation}))))
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-emulate",
+        "c-emulate",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            await t.emulate({ viewport: { width: 390, height: 844, isMobile: true, hasTouch: true }, colorScheme: 'dark' });
+            await t.emulate({ reducedMotion: 'reduce', offline: true, latencyMs: 300 });
+            const bad = [];
+            for (const o of [{}, { reset: true, offline: true }, { viewport: { width: 50, height: 800 } }, { latencyMs: 20000 }, { reset: false }]) {
+                try { await t.emulate(o); bad.push('ok'); }
+                catch (e) { bad.push([e.code, e.nothingSent]); }
+            }
+            try { await t.emulate({ geolocation: {} }); bad.push('ok'); } catch (e) { bad.push(e.code); }
+            return bad;
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let refused = json!(["invalid_argument", true]);
+    assert_eq!(
+        res.frame["value"],
+        json!([
+            refused,
+            refused,
+            refused,
+            refused,
+            refused,
+            "invalid_argument"
+        ])
+    );
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(
+        seen.len(),
+        3,
+        "two emulate calls and one end-of-cell reset: {seen:?}"
+    );
+    assert_eq!(
+        seen[0]["emulation"],
+        json!({"viewport":{"width":390,"height":844,"isMobile":true,"hasTouch":true},"colorScheme":"dark"})
+    );
+    assert_eq!(
+        seen[1]["emulation"],
+        json!({"reducedMotion":"reduce","offline":true,"latencyMs":300})
+    );
+    assert_eq!(seen[2]["emulation"], json!({"reset": true}));
+    assert_eq!(seen[2]["tab"], seen[0]["tab"]);
+}
+
+#[tokio::test]
+async fn tab_emulate_reset_inside_the_cell_needs_no_second_reset_and_reads_send_none() {
+    let relay = relay();
+    let emulations = Arc::new(std::sync::Mutex::new(0usize));
+    let emulations_c = emulations.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Emulate { .. } => {
+            *emulations_c.lock().unwrap() += 1;
+            Some(ok(Some(json!({}))))
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-emulate-reset",
+        "c-emulate-reset",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            await t.emulate({ colorScheme: 'light' });
+            await t.emulate({ reset: true });
+            return 'done';
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(*emulations.lock().unwrap(), 2);
+
+    let res = cell(
+        &s,
+        "turn-emulate-reset",
+        "c-reads-only",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            await t.analyze();
+            return 'done';
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(
+        *emulations.lock().unwrap(),
+        2,
+        "a cell that never emulated sends no reset"
+    );
+}
+
+#[tokio::test]
+async fn tab_network_ws_frames_and_analyze_route_filters_and_fit_the_return_budget() {
+    let relay = relay();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let seen_c = seen.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Network { query, .. } => {
+            seen_c.lock().unwrap().push(json!({"network": query}));
+            let entries: Vec<Value> = (0..200)
+                .map(|i| json!({"url": format!("https://example.test/api/{i}"), "pad": "x".repeat(1024)}))
+                .collect();
+            Some(ok(Some(json!({"entries": entries, "dropped": 0}))))
+        }
+        ScreenTabRequest::WsFrames { query, .. } => {
+            seen_c.lock().unwrap().push(json!({"ws": query}));
+            Some(ok(Some(
+                json!({"entries": [{"direction": "received", "size": 12}]}),
+            )))
+        }
+        ScreenTabRequest::Analyze { .. } => {
+            seen_c.lock().unwrap().push(json!("analyze"));
+            Some(ok(Some(
+                json!({"page": {"origin": "https://example.test"}}),
+            )))
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-inspect",
+        "c-inspect",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            const net = await t.network({ url: '/api/', method: 'GET', status: 200, resourceType: 'fetch', failedOnly: false, limit: 200 });
+            const ws = await t.wsFrames({ direction: 'received', limit: 5 });
+            const site = await t.analyze();
+            const bad = [];
+            for (const call of [() => t.network({ limit: 0 }), () => t.network({ status: 42 }), () => t.wsFrames({ direction: 'both' })]) {
+                try { await call(); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
+            }
+            try { await t.network({ includeBody: true }); bad.push('ok'); } catch (e) { bad.push(e.code); }
+            return { kept: net.entries.length, truncated: net.truncated, lastUrl: net.entries[net.entries.length - 1].url, ws: ws.entries.length, origin: site.page.origin, bad };
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let value = &res.frame["value"];
+    assert_eq!(value["truncated"], true, "{value}");
+    assert!(value["kept"].as_u64().unwrap() < 200, "{value}");
+    assert_eq!(
+        value["lastUrl"], "https://example.test/api/199",
+        "newest entries are kept"
+    );
+    assert_eq!(value["ws"], 1);
+    assert_eq!(value["origin"], "https://example.test");
+    let refused = json!(["invalid_argument", true]);
+    assert_eq!(
+        value["bad"],
+        json!([refused, refused, refused, "invalid_argument"])
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            json!({"network": {"url": "/api/", "method": "GET", "status": 200, "resourceType": "fetch", "failedOnly": false, "limit": 200}}),
+            json!({"ws": {"direction": "received", "limit": 5}}),
+            json!("analyze"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn tab_emulate_is_reset_when_the_cell_is_stopped() {
+    let relay = relay();
+    let emulations = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let emulations_c = emulations.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Emulate { emulation, .. } => {
+            emulations_c.lock().unwrap().push(json!(emulation));
+            Some(ok(Some(json!({}))))
+        }
+        other => desktop(other),
+    });
+    let s = Arc::new(supervisor(&relay, None));
+    let runner = s.clone();
+    let run = tokio::spawn(async move {
+        let request = CellRequest {
+            brain_deadline: None,
+            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+            upload_roots: &[],
+            run_id: "run",
+            turn_id: "turn-stop",
+            cell_id: "c-stop",
+            code: "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.emulate({ offline: true }); await new Promise(() => {});",
+            reset: false,
+            limits: json!({}),
+            wall_ms: 30_000,
+            mode: crate::screen::goat_port::CellMode::Screen,
+            code_ctx: None,
+        };
+        runner.run(runner.admit("t").unwrap(), request).await
+    });
+    // The cell proves it emulated before it is stopped (bounded wait, no fixed sleep).
+    let started = tokio::time::Instant::now();
+    while emulations.lock().unwrap().is_empty() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the cell never emulated"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    s.cancel("t");
+    let _ = run.await;
+    let stopped = tokio::time::Instant::now();
+    while emulations.lock().unwrap().len() < 2 {
+        assert!(
+            stopped.elapsed() < std::time::Duration::from_secs(10),
+            "no reset after the stop: {:?}",
+            emulations.lock().unwrap()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        *emulations.lock().unwrap(),
+        vec![json!({"offline": true}), json!({"reset": true})]
+    );
+}
+
+#[path = "leapfrog_tests.rs"]
+mod leapfrog;

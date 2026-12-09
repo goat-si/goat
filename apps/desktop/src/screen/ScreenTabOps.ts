@@ -10,6 +10,20 @@ import type {
 } from "../preview/automation/AutomationPort.ts";
 import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
+import { serveEmulateOp } from "./ScreenTabEmulate.ts";
+import {
+  MAX_DRAG_POINTS,
+  parsePointArray,
+  interpolateDragSegment,
+  raceWithTimeout,
+  stepRequestId,
+  parseModifiers,
+  quadCenter,
+  keyDescriptor,
+} from "./ScreenTabInput.ts";
+import { LEAPFROG_EFFECTING_OPS, LEAPFROG_READ_OPS, serveLeapfrogOp } from "./ScreenTabLeapfrog.ts";
+import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
+import { noteFieldWrite, refuseIfHumanEdited } from "./ScreenTabHumanEdits.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
   serveFetchOp,
@@ -47,6 +61,7 @@ import {
 
 export type { ScreenTabOutcome };
 export { serveTablessOp };
+export { serveOpenWithProfileOp } from "./ScreenTabLeapfrog.ts";
 
 export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "open",
@@ -71,6 +86,7 @@ export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "fill_secret",
   "fill_login",
   "fill_card",
+  "emulate", ...LEAPFROG_EFFECTING_OPS,
 ]);
 
 export const READ_OPS: ReadonlySet<string> = new Set([
@@ -89,6 +105,9 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "read_page",
   "wait_for",
   "fetch",
+  "network",
+  "ws_frames",
+  "analyze", ...LEAPFROG_READ_OPS,
 ]);
 
 export const KNOWN_OPS: ReadonlySet<string> = new Set([...EFFECTING_OPS, ...READ_OPS]);
@@ -96,116 +115,6 @@ export const KNOWN_OPS: ReadonlySet<string> = new Set([...EFFECTING_OPS, ...READ
 const MAX_SELECT_VALUES = 64;
 const DEFAULT_WAIT_FOR_TIMEOUT_MS = 15_000;
 const SCROLL_WHEEL_TIMEOUT_MS = 1_500;
-const DEFAULT_DRAG_MIN_STEPS = 8;
-const DEFAULT_DRAG_MAX_STEPS = 24;
-const DEFAULT_DRAG_STEP_SPACING_PX = 12;
-const MAX_DRAG_POINTS = 64;
-
-function parsePointArray(raw: unknown): ReadonlyArray<{ readonly x: number; readonly y: number }> | null {
-  if (!Array.isArray(raw) || raw.length < 2 || raw.length > MAX_DRAG_POINTS) return null;
-  const out: Array<{ readonly x: number; readonly y: number }> = [];
-  for (const item of raw) {
-    if (typeof item !== "object" || item === null) return null;
-    const rec = item as Record<string, unknown>;
-    if (typeof rec["x"] !== "number" || !Number.isFinite(rec["x"]) || typeof rec["y"] !== "number" || !Number.isFinite(rec["y"])) {
-      return null;
-    }
-    out.push({ x: rec["x"], y: rec["y"] });
-  }
-  return out;
-}
-
-function interpolateDragSegment(
-  start: { readonly x: number; readonly y: number },
-  end: { readonly x: number; readonly y: number },
-  requestedSteps: number | undefined,
-): Array<{ readonly x: number; readonly y: number }> {
-  const dist = Math.hypot(end.x - start.x, end.y - start.y);
-  const count =
-    requestedSteps ??
-    Math.max(DEFAULT_DRAG_MIN_STEPS, Math.min(DEFAULT_DRAG_MAX_STEPS, Math.ceil(dist / DEFAULT_DRAG_STEP_SPACING_PX)));
-  const out: Array<{ readonly x: number; readonly y: number }> = [start];
-  for (let step = 1; step <= count; step += 1) {
-    const frac = step / count;
-    out.push({ x: Math.round(start.x + (end.x - start.x) * frac), y: Math.round(start.y + (end.y - start.y) * frac) });
-  }
-  return out;
-}
-
-async function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<{ readonly timedOut: false; readonly value: T } | { readonly timedOut: true }> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise.then((value) => ({ timedOut: false as const, value })),
-      new Promise<{ readonly timedOut: true }>((resolve) => {
-        timer = setTimeout(() => resolve({ timedOut: true }), Math.max(1, timeoutMs));
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
-
-const MODIFIER_BITS: Readonly<Record<string, number>> = {
-  alt: 1,
-  ctrl: 2,
-  meta: 4,
-  shift: 8,
-};
-
-const NAMED_KEYS: Readonly<Record<string, { readonly key: string; readonly code: string; readonly vk: number; readonly text?: string }>> = {
-  Enter: { key: "Enter", code: "Enter", vk: 13, text: "\r" },
-  Tab: { key: "Tab", code: "Tab", vk: 9 },
-  Escape: { key: "Escape", code: "Escape", vk: 27 },
-  Esc: { key: "Escape", code: "Escape", vk: 27 },
-  Backspace: { key: "Backspace", code: "Backspace", vk: 8 },
-  Delete: { key: "Delete", code: "Delete", vk: 46 },
-  Insert: { key: "Insert", code: "Insert", vk: 45 },
-  Space: { key: " ", code: "Space", vk: 32, text: " " },
-  " ": { key: " ", code: "Space", vk: 32, text: " " },
-  ArrowUp: { key: "ArrowUp", code: "ArrowUp", vk: 38 },
-  ArrowDown: { key: "ArrowDown", code: "ArrowDown", vk: 40 },
-  ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", vk: 37 },
-  ArrowRight: { key: "ArrowRight", code: "ArrowRight", vk: 39 },
-  Home: { key: "Home", code: "Home", vk: 36 },
-  End: { key: "End", code: "End", vk: 35 },
-  PageUp: { key: "PageUp", code: "PageUp", vk: 33 },
-  PageDown: { key: "PageDown", code: "PageDown", vk: 34 },
-};
-
-/** Derives a valid ledger sub-requestId from the host's `<epoch>.<client>:<seq>` without exceeding 95 client chars. */
-function stepRequestId(baseId: string, step: string): string {
-  const dot = baseId.indexOf(".");
-  const colon = baseId.lastIndexOf(":");
-  if (dot <= 0 || colon <= dot) return baseId;
-  const epoch = baseId.slice(0, dot);
-  const client = baseId.slice(dot + 1, colon);
-  const seq = baseId.slice(colon + 1);
-  const suffix = `-${step}`;
-  const trimmed = client.length + suffix.length <= 95 ? client : client.slice(0, 95 - suffix.length);
-  return `${epoch}.${trimmed}${suffix}:${seq}`;
-}
-
-function parseModifiers(raw: unknown): number | null {
-  if (raw === undefined) return 0;
-  if (!Array.isArray(raw)) return null;
-  let mask = 0;
-  for (const item of raw) {
-    if (typeof item !== "string" || !(item in MODIFIER_BITS)) return null;
-    mask |= MODIFIER_BITS[item] ?? 0;
-  }
-  return mask;
-}
-
-function quadCenter(quad: unknown): { readonly x: number; readonly y: number } | null {
-  if (!Array.isArray(quad) || quad.length < 8) return null;
-  const nums = quad.slice(0, 8);
-  if (!nums.every((n): n is number => typeof n === "number" && Number.isFinite(n))) return null;
-  const x = ((nums[0] ?? 0) + (nums[2] ?? 0) + (nums[4] ?? 0) + (nums[6] ?? 0)) / 4;
-  const y = ((nums[1] ?? 0) + (nums[3] ?? 0) + (nums[5] ?? 0) + (nums[7] ?? 0)) / 4;
-  return { x: Math.round(x), y: Math.round(y) };
-}
-
 interface StepState {
   effectStarted: boolean;
   readonly deadline: number;
@@ -333,39 +242,6 @@ async function sendEffectStep(
     return receiptToOutcome(answer.receipt);
   }
   return failStep(state, answer.receipt.reason);
-}
-
-function keyDescriptor(rawKey: string, modifiers: number): { readonly key: string; readonly code?: string; readonly vk?: number; readonly text?: string } {
-  const named = NAMED_KEYS[rawKey];
-  if (named) {
-    return {
-      key: named.key,
-      code: named.code,
-      vk: named.vk,
-      ...(named.text !== undefined && (modifiers & 6) === 0 ? { text: named.text } : {}),
-    };
-  }
-  if (/^F([1-9]|1[0-2])$/.test(rawKey)) {
-    const num = Number(rawKey.slice(1));
-    return { key: rawKey, code: rawKey, vk: 111 + num };
-  }
-  if (rawKey.length === 1) {
-    const upper = rawKey.toUpperCase();
-    const charCode = upper.charCodeAt(0);
-    const code =
-      upper >= "A" && upper <= "Z"
-        ? `Key${upper}`
-        : rawKey >= "0" && rawKey <= "9"
-          ? `Digit${rawKey}`
-          : undefined;
-    return {
-      key: rawKey,
-      ...(code !== undefined ? { code } : {}),
-      vk: charCode,
-      ...((modifiers & 6) === 0 ? { text: rawKey } : {}),
-    };
-  }
-  return { key: rawKey };
 }
 
 async function withLease(
@@ -536,6 +412,7 @@ export async function serveExtendedTabOp(input: {
       const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
       const verifyTarget = target?.kind === "ref" ? target.elementRef : undefined;
+      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget, id); if (edited) return edited;
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
@@ -549,7 +426,7 @@ export async function serveExtendedTabOp(input: {
         const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
-      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) });
+      return noteFieldWrite(port, tabRef, verifyTarget, null, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
     case "press_key": {
       const key = request["key"];
@@ -684,6 +561,7 @@ export async function serveExtendedTabOp(input: {
       const text = request["text"];
       if (!target || typeof text !== "string") return refused("params_not_allowed");
       const verifyTarget = target.kind === "ref" ? target.elementRef : undefined;
+      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget, id); if (edited) return edited;
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
@@ -713,7 +591,7 @@ export async function serveExtendedTabOp(input: {
         const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
-      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) });
+      return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
     case "drag": {
       const rawPath = request["path"];
@@ -821,8 +699,9 @@ export async function serveExtendedTabOp(input: {
       }
       const node = await resolveTargetNode(port, tabRef, target);
       if ("kind" in node) return node;
+      const edited = await refuseIfHumanEdited(port, tabRef, node, id); if (edited) return edited;
       const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
-      const outcome = receiptToOutcome(
+      const outcome = noteFieldWrite(port, tabRef, node, typeof value === "string" && label === undefined && values === undefined ? value : null, receiptToOutcome(
         await port.selectOption(id, tabRef, node.backendNodeId, {
           ...(typeof value === "string" ? { value } : {}),
           ...(typeof label === "string" ? { label } : {}),
@@ -830,7 +709,7 @@ export async function serveExtendedTabOp(input: {
           ...(node.frameId !== undefined ? { frameId: node.frameId } : {}),
           deadlineAt: deadline,
         }),
-      );
+      ));
       if (outcome.kind !== "ok" || !before) return outcome;
       const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
       return attachVerification(outcome, classifyBrowserActionOutcome("select", before, after));
@@ -922,6 +801,14 @@ export async function serveExtendedTabOp(input: {
       return serveHumanInputOp(input);
     case "fetch":
       return serveFetchOp(input);
+    case "emulate":
+      return serveEmulateOp(input);
+    case "network":
+      return serveNetworkOp(input);
+    case "ws_frames":
+      return serveWsFramesOp(input);
+    case "analyze":
+      return serveAnalyzeOp(input);
     case "fill_secret":
       return serveFillSecretOp(input);
     case "fill_login":
@@ -976,6 +863,6 @@ export async function serveExtendedTabOp(input: {
         : { kind: "unknown", reason: "lost_channel" };
     }
     default:
-      return refused("unsupported_op");
+      return serveLeapfrogOp(input);
   }
 }

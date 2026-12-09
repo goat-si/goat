@@ -24,7 +24,7 @@ import type { ThreadCard } from "../host/wire.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";
 import { listCardOf, marksOf } from "./listCards.ts";
 export { listCardsOf } from "./listCards.ts";
-import { cardsSettled, type TranscriptEntry, type WorkStep } from "../host/store.ts";
+import { cardsSettled } from "../host/store.ts";
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } from "../settings/bot/botThreadsVisibility.ts";
 import { BotCodingFold } from "./BotCodingFold.tsx";
@@ -41,7 +41,6 @@ import {
   markThreadUnread,
   useManualUnreadThreads,
 } from "./useReadBaselines.ts";
-import { duration } from "../lib/format.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { useSidebarSyncStatus } from "./sidebarSyncStatus.ts";
 import { askText, NEW_THREAD_COMPOSER, useMainComposer } from "./mainComposer.ts";
@@ -626,7 +625,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
         <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread} onOpenThreadKey={openThreadKey}
           agentsCount={panelAgents.total}
-          agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={openAgent} />}
+          agentsSurface={ui.threadId === null ? undefined : (key, revision) => {
+            const threadId = ui.threadId;
+            return threadId === null ? null : <AgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={openAgent} />;
+          }}
           onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
           // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
           sideChat={sideChatAvailable ? (id: string) => (
@@ -719,32 +721,4 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       </div>} />
     </V1StartedThreadDetailsProvider>
   );
-}
-
-function stepRow(s: WorkStep) {
-  const text = `${s.verb} ${s.detail}`.trim();
-  if (s.verb === "Edited") {
-    const m = /^\+(\d+) −(\d+)$/.exec(s.extra ?? "");
-    return <P.TlRowEdited key={s.key} text={text} add={m ? `+${m[1]}` : ""} del={m ? `-${m[2]}` : ""} />;
-  }
-  if (s.extra === "failed") return <P.TlRowFailed key={s.key} text={`Failed ${s.detail}`} />;
-  if (s.verb === "Explored" || s.verb === "Read" || s.verb === "Searched") return <P.TlRowExplored key={s.key} text={text} />;
-  return <P.TlRowRan key={s.key} text={text} />;
-}
-
-export function WorkFold({ e, nowIso }: { e: Extract<TranscriptEntry, { kind: "work" }>; nowIso: string }) {
-  const [open, setOpen] = useState(true);
-  if (e.finishedAt === null) {
-    const last = e.steps.at(-1);
-    return <>
-      <P.TlWorking label={`Working for ${duration(e.startedAt, nowIso)}`} />
-      {e.steps.slice(0, -1).map(stepRow)}
-      {last && <P.TlRowRunning text={`Running ${last.detail}`} />}
-    </>;
-  }
-  const label = e.outcome === "interrupted" ? `You stopped after ${duration(e.startedAt, e.finishedAt)}` : `Worked for ${duration(e.startedAt, e.finishedAt)}`;
-  return <>
-    <P.TlFold label={label} open={open} root={btn(open ? "Collapse work" : "Expand work", () => setOpen((v) => !v), { "aria-expanded": open })} />
-    {open && e.steps.map(stepRow)}
-  </>;
 }

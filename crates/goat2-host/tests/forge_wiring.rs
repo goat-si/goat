@@ -4778,10 +4778,11 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
         .as_array()
         .expect("pullRequests array");
     assert_eq!(list.len(), 2);
-    assert_eq!(list[0]["number"], 101);
-    assert_eq!(list[0]["title"], "PR 101 Live");
-    assert_eq!(list[1]["number"], 202);
-    assert_eq!(list[1]["title"], "PR 202 Live");
+    // Newest link first (#4813, thread_pr.rs): 202 was linked after 101.
+    assert_eq!(list[0]["number"], 202);
+    assert_eq!(list[0]["title"], "PR 202 Live");
+    assert_eq!(list[1]["number"], 101);
+    assert_eq!(list[1]["title"], "PR 101 Live");
 
     // 2. git_status matches the linked PR for the currently checked-out branch (`feat/pr-101`).
     send_json(
@@ -5154,13 +5155,14 @@ async fn ws_link_and_unlink_thread_pull_request_roundtrip() {
         .as_array()
         .expect("pullRequests array with both PRs");
     assert_eq!(prs_after_77.len(), 2);
-    assert_eq!(prs_after_77[0]["number"], 42);
-    assert_eq!(prs_after_77[1]["number"], 77);
-    assert_eq!(prs_after_77[1]["title"], "#77");
+    // Newest link first (#4813, thread_pr.rs): 77 was linked after 42.
+    assert_eq!(prs_after_77[0]["number"], 77);
+    assert_eq!(prs_after_77[0]["title"], "#77");
     assert_eq!(
-        prs_after_77[1]["url"],
+        prs_after_77[0]["url"],
         "https://github.com/owner/repo/pull/77"
     );
+    assert_eq!(prs_after_77[1]["number"], 42);
 
     // 3. Unlink PR #42: PR #77 remains linked and becomes the primary pullRequest.
     send_json(

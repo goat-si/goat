@@ -24,11 +24,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use tokio::time::Instant;
 
+mod annotate;
 mod args;
 mod binding;
 mod cookie_guard;
 mod cursor;
 mod images;
+mod inspect_args;
+mod leapfrog_args;
 mod observation;
 mod observe_budget;
 mod relay_send;
@@ -41,6 +44,10 @@ use self::binding::*;
 use self::cookie_guard::*;
 use self::cursor::*;
 use self::images::*;
+pub(in crate::screen) use self::inspect_args::reset_cell_emulation;
+use self::inspect_args::*;
+pub(in crate::screen) use self::leapfrog_args::reset_cell_routes;
+use self::leapfrog_args::*;
 use self::observation::*;
 use self::observe_budget::*;
 use self::relay_send::*;
@@ -159,6 +166,15 @@ pub(super) enum TabMethod {
     WaitFor,
     ReadSiteNote,
     WriteSiteNote,
+    Emulate,
+    Network,
+    WsFrames,
+    Analyze,
+    WaitForFunction,
+    Pdf,
+    ExportHar,
+    Route,
+    Unroute,
 }
 
 impl TabMethod {
@@ -188,6 +204,15 @@ impl TabMethod {
             "tab_fill_login" => Self::FillLogin,
             "tab_fill_card" => Self::FillCard,
             "tab_fill_one_time_code" => Self::FillOneTimeCode,
+            "tab_emulate" => Self::Emulate,
+            "tab_network" => Self::Network,
+            "tab_ws_frames" => Self::WsFrames,
+            "tab_analyze" => Self::Analyze,
+            "tab_wait_for_function" => Self::WaitForFunction,
+            "tab_pdf" => Self::Pdf,
+            "tab_export_har" => Self::ExportHar,
+            "tab_route" => Self::Route,
+            "tab_unroute" => Self::Unroute,
             "read_site_note" if tab_target => Self::ReadSiteNote,
             "write_site_note" if tab_target => Self::WriteSiteNote,
             "observe" if tab_target => Self::Observe,
@@ -220,6 +245,12 @@ impl TabMethod {
             | Self::ReadPage
             | Self::Fetch
             | Self::WaitFor
+            | Self::Network
+            | Self::WsFrames
+            | Self::Analyze
+            | Self::WaitForFunction
+            | Self::Pdf
+            | Self::ExportHar
             | Self::ReadSiteNote => false,
             Self::Open
             | Self::Close
@@ -246,6 +277,9 @@ impl TabMethod {
             | Self::FillLogin
             | Self::FillCard
             | Self::FillOneTimeCode
+            | Self::Emulate
+            | Self::Route
+            | Self::Unroute
             | Self::WriteSiteNote => true,
         }
     }
@@ -424,13 +458,18 @@ async fn call_impl(
     }
 
     let mut observe_meta: Option<ObserveMeta> = None;
+    let mut annotate_marks = false;
     let mut staged_upload_roots: Option<Vec<std::path::PathBuf>> = None;
     let mut staged_upload_dirs: Vec<super::upload_guard::StagedUploadDir> = Vec::new();
 
     let (request, target) = match method {
-        TabMethod::Open => match url() {
-            Some(url) => (ScreenTabRequest::Open { url }, None),
-            None => return (bad_url(), false),
+        TabMethod::Open => match (url(), open_profile(&args)) {
+            (_, Err(refusal)) => return (refusal, false),
+            (Some(url), Ok(Some(profile))) => {
+                (ScreenTabRequest::OpenWithProfile { url, profile }, None)
+            }
+            (Some(url), Ok(None)) => (ScreenTabRequest::Open { url }, None),
+            (None, Ok(_)) => return (bad_url(), false),
         },
         TabMethod::ListTabs => (ScreenTabRequest::ListTabs {}, None),
         TabMethod::SelectTab => {
@@ -635,6 +674,28 @@ async fn call_impl(
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
+                    // annotate: a fresh full viewport observation with its screenshot; the host
+                    // draws the numbered boxes on the redacted capture.
+                    match parse_bool_opt(args.get("annotate")) {
+                        Ok(None | Some(false)) => {}
+                        Ok(Some(true))
+                            if wants_observe_screenshot
+                                && !want_diff
+                                && base_observation_id.is_none()
+                                && full_page != Some(true) =>
+                        {
+                            annotate_marks = true;
+                        }
+                        _ => {
+                            return (
+                                invalid_arg(
+                                    "annotate takes true with screenshot: true on a fresh viewport observation (no diff, baseObservationId or fullPage); nothing was sent.",
+                                    "Call tab.annotatedScreenshot().",
+                                ),
+                                false,
+                            );
+                        }
+                    }
                     observe_meta = Some(ObserveMeta {
                         interactive_only: interactive_only.unwrap_or(false),
                         full_page: full_page.unwrap_or(false),
@@ -1125,6 +1186,12 @@ async fn call_impl(
                         condition: Box::new(condition),
                     }
                 }
+                TabMethod::WaitFor if is_download_wait(&args) => {
+                    match download_wait_request(&args, &tab_ref) {
+                        Ok(request) => request,
+                        Err(refusal) => return (refusal, false),
+                    }
+                }
                 TabMethod::WaitFor => {
                     let condition = match parse_condition(&args) {
                         Ok(condition) => condition,
@@ -1549,6 +1616,50 @@ async fn call_impl(
                         values,
                     }
                 }
+                TabMethod::Emulate => match emulate_request(&args, &tab_ref) {
+                    Ok(request) => {
+                        match &request {
+                            ScreenTabRequest::Emulate { emulation, .. } if emulation.is_reset() => {
+                                note_reset(tabs, &tab_ref)
+                            }
+                            _ => note_emulated(tabs, &tab_ref),
+                        }
+                        request
+                    }
+                    Err(refusal) => return (refusal, false),
+                },
+                TabMethod::Network => match network_request(&args, &tab_ref) {
+                    Ok(request) => request,
+                    Err(refusal) => return (refusal, false),
+                },
+                TabMethod::WsFrames => match ws_frames_request(&args, &tab_ref) {
+                    Ok(request) => request,
+                    Err(refusal) => return (refusal, false),
+                },
+                TabMethod::Analyze => match analyze_request(&args, &tab_ref) {
+                    Ok(request) => request,
+                    Err(refusal) => return (refusal, false),
+                },
+                TabMethod::WaitForFunction => match wait_for_function_request(&args, &tab_ref) {
+                    Ok(request) => request,
+                    Err(refusal) => return (refusal, false),
+                },
+                TabMethod::Pdf => match pdf_request(&args, &tab_ref) {
+                    Ok(request) => request,
+                    Err(refusal) => return (refusal, false),
+                },
+                TabMethod::ExportHar => match export_har_request(&args, &tab_ref) {
+                    Ok(request) => request,
+                    Err(refusal) => return (refusal, false),
+                },
+                TabMethod::Route => match route_request(&args, &tab_ref, tabs) {
+                    Ok(request) => request,
+                    Err(refusal) => return (refusal, false),
+                },
+                TabMethod::Unroute => match unroute_request(&args, &tab_ref) {
+                    Ok(request) => request,
+                    Err(refusal) => return (refusal, false),
+                },
                 TabMethod::Evaluate => {
                     let Some(expression) = args
                         .get("expression")
@@ -1948,7 +2059,25 @@ async fn call_impl(
                     );
                 }
                 let obs_id = obs["observationId"].as_str().unwrap_or_default().to_owned();
-                match store_screenshot_image(&shot_reply.value, images, ctx.image_bytes, obs_id) {
+                let shot_value = if annotate_marks {
+                    let Some((annotated, marks)) =
+                        annotate::annotate_shot(&shot_reply.value, &ok.value)
+                    else {
+                        return (
+                            refused(
+                                "invalid_image",
+                                "The capture could not be annotated; nothing un-annotated is passed off as marked.",
+                                "Take tab.annotatedScreenshot() again.",
+                            ),
+                            false,
+                        );
+                    };
+                    obs["marks"] = marks;
+                    annotated
+                } else {
+                    shot_reply.value
+                };
+                match store_screenshot_image(&shot_value, images, ctx.image_bytes, obs_id) {
                     Ok(image_meta) => obs["image"] = image_meta,
                     Err(err) => return (err, false),
                 }
@@ -2000,6 +2129,20 @@ async fn call_impl(
             logs["truncated"] = json!(ok.truncated || ok.value["truncated"] == true);
             logs
         }
+        TabMethod::Pdf => match store_pdf(&ok.value, ctx.thread, ctx.cell_id, ctx.call_id) {
+            Ok(saved) => saved,
+            Err(err) => return (err, false),
+        },
+        TabMethod::ExportHar => fit_har(
+            ok.value,
+            ok.truncated,
+            ctx.return_bytes.saturating_sub(RESULT_WRAPPER_BYTES),
+        ),
+        TabMethod::Network | TabMethod::WsFrames => fit_entries(
+            ok.value,
+            ok.truncated,
+            ctx.return_bytes.saturating_sub(RESULT_WRAPPER_BYTES),
+        ),
         TabMethod::ListTabs => {
             if ok.value.is_null() {
                 json!({"tabs": []})

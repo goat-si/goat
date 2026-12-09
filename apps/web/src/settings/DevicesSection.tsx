@@ -1,9 +1,11 @@
 // Settings › Machines › "Devices that can connect": Pair a device shows a QR code with expiry countdown,
 // a phone that scanned it waits with its six-digit code until accepted or declined here, and paired phones are
 // listed with Remove and Revoke all others. The QR text carries the invite secret and stays in local state only.
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
+import { directModeOf } from "@goat2/client";
 import { confirmDialog, V1QRCodeSvg } from "@v1/surfaces";
+import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { PAIRING_OUTCOME as OUTCOME, phoneCommandMessage as message, type PhonePairing, type PhonesFeed } from "../host/phones.ts";
 import type { CommandResult } from "../host/wire.ts";
@@ -26,11 +28,55 @@ const t = (size: number, line: number, color: string, weight?: number): CSSPrope
 const BUTTON: CSSProperties = { all: "unset", alignItems: "center", borderRadius: 8, boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, gap: 6, height: 30, paddingInline: 12 };
 const FRAMED: CSSProperties = { ...BUTTON, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" };
 
+const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], unavailable: null };
+
+interface PhonesClient {
+  watchPhones(cb: (feed: PhonesFeed) => void): () => void;
+}
+
+interface PhonesStore {
+  readonly subscribe: (notify: () => void) => () => void;
+  readonly getSnapshot: () => PhonesFeed | null;
+}
+
+const phoneStores = new WeakMap<PhonesClient, PhonesStore>();
+
+function phonesStore(client: PhonesClient): PhonesStore {
+  const existing = phoneStores.get(client);
+  if (existing) return existing;
+  let snapshot: PhonesFeed | null = null;
+  const listeners = new Set<() => void>();
+  let stop: (() => void) | null = null;
+  const store: PhonesStore = {
+    subscribe(notify) {
+      listeners.add(notify);
+      if (stop === null) {
+        stop = client.watchPhones((feed) => {
+          snapshot = feed;
+          for (const listener of [...listeners]) listener();
+        });
+      }
+      return () => {
+        listeners.delete(notify);
+        if (listeners.size > 0 || stop === null) return;
+        stop();
+        stop = null;
+        snapshot = null;
+      };
+    },
+    getSnapshot() {
+      return snapshot;
+    },
+  };
+  phoneStores.set(client, store);
+  return store;
+}
+
 export function usePhonesFeed(): PhonesFeed {
   const client = useClient();
-  const [feed, setFeed] = useState<PhonesFeed | null>(null);
-  useEffect(() => client.watchPhones(setFeed), [client]);
-  return feed ?? { known: false, capacity: null, phones: null, pairings: [], ended: [], unavailable: null };
+  const store = phonesStore(client);
+  const feed = useSyncExternalStore(store.subscribe, store.getSnapshot, () => null);
+  return feed ?? EMPTY_PHONES;
 }
 
 /** "in 9:41" until the invite's expiry; null once it passed. */
@@ -98,6 +144,11 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   // to it: the QR says both. Unknown until the host answered identity_read, and then nothing is said.
   const accountless = isAnonymousIdentity(useMachineIdentity().state);
   const anonymous = accountless === true;
+  const cloudAccount = useCloudAccountStore(false);
+  const waitlistNoRelay =
+    cloudAccount.data?.authenticated === true &&
+    cloudAccount.data.earlyAccess !== null &&
+    cloudAccount.data.earlyAccess.relayAllowed === false;
   // Without an account this machine has no relay, so a phone reaches it only over Pen's direct listener on Tailscale
   // or this network, which stays closed until the person turns connections on (docs/design/pen-lan-off.md rule 1;
   // never on Windows, rule 3). Pairing then offers that choice instead of failing with the host's no-path refusal.
@@ -160,7 +211,10 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
       if (made) void client.command({ type: "cancel_phone_invite", inviteId: made.inviteId });
       return result;
     }
-    if (made) setInvite(made);
+    if (made) {
+      setNow(Date.now());
+      setInvite(made);
+    }
     return result;
   };
   // Each pairing attempt owns offerWait's controller; Cancel, a new attempt and leaving the page abort it.
@@ -196,11 +250,18 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
       return;
     }
     const lan = read.lan;
-    // An identity not read yet counts as no account: asking costs a click, guessing wrong loses the phone later.
-    if (accountless !== false && lan !== null) {
-      // Only a saved "on" counts: a live Add a machine lease ends within 10 minutes and an undecided setting (a node
-      // migrating) may be stored off, either of which would cut the phone off after pairing.
-      const blocked = lan.relayOnly ? (anonymous ? "windows" : null) : lan.setting === true ? null : "lan";
+    // An identity not read yet counts as no account, and a signed-in waitlist user also has no relay yet.
+    const needsDirectPath = accountless !== false || waitlistNoRelay;
+    if (needsDirectPath && lan !== null) {
+      // Respect DirectMode::Tailnet as well as LAN: never block or overwrite Tailnet direct with lanConnections: true.
+      // Only a saved direct mode ("lan" or "tailnet") counts; a temporary Add a machine lease or undecided setting does not.
+      const savedMode = directModeOf(lan);
+      const directSavedOn = savedMode === "lan" || savedMode === "tailnet";
+      const blocked = lan.relayOnly
+        ? (directSavedOn ? null : anonymous || waitlistNoRelay ? "windows" : null)
+        : directSavedOn
+          ? null
+          : "lan";
       if (blocked !== null) {
         endAttempt(attempt);
         setOffer(blocked);
