@@ -363,6 +363,29 @@ pub struct ProviderWireUsage {
     #[ts(optional)]
     #[schemars(with = "String", length(min = 1, max = 96))]
     pub account_label: Option<String>,
+    /// How the instance reached its provider when these limits were read (Track C-2): its own
+    /// login, or a custom endpoint whose limits belong to an upstream account the host cannot name
+    /// (Codex through OpenCodex). With the window resets, a UI may say two custom-route readings
+    /// without an account key are likely one account; it never merges them on this alone. Names no
+    /// endpoint, plan or account. Absent from older hosts; a value this build cannot read reads as
+    /// absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_route"
+    )]
+    #[ts(optional)]
+    pub route: Option<ProviderUsageRoute>,
+}
+
+/// [ProviderWireUsage::route].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderUsageRoute {
+    /// The provider's own login on this machine.
+    Native,
+    /// A custom endpoint (`auth.endpoint`): the limits are its upstream account's.
+    Custom,
 }
 
 impl From<ProviderUsageSnapshot> for ProviderWireUsage {
@@ -375,6 +398,7 @@ impl From<ProviderUsageSnapshot> for ProviderWireUsage {
             status_detail: sanitize_usage_status_detail(value.status_detail),
             account_key: None,
             account_label: None,
+            route: None,
         }
     }
 }
@@ -517,6 +541,16 @@ fn read_account_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Str
 
 fn read_account_label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Ok(read_lenient(d)?.filter(|label| is_usage_account_label(label)))
+}
+
+fn read_route<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<ProviderUsageRoute>, D::Error> {
+    Ok(match read_lenient(d)?.as_deref() {
+        Some("native") => Some(ProviderUsageRoute::Native),
+        Some("custom") => Some(ProviderUsageRoute::Custom),
+        _ => None,
+    })
 }
 
 mod non_neg_f64 {

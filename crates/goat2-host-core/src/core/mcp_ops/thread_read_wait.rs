@@ -1,6 +1,7 @@
 //! thread.read, thread.wait and thread interrupts: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
+use goat2_host_ports::unshipped::Unshipped;
 
 impl Host {
     /// The [McpHost::thread_read] effect.
@@ -399,11 +400,7 @@ impl Host {
             return error.into();
         }
         if args.stop_cascade {
-            return err(
-                ErrorCode::Unavailable,
-                "not_available",
-                "stopCascade is not available yet",
-            );
+            return Unshipped::StopCascade.surface();
         }
         // Held across the interrupt as thread_stop holds it across Msg::Stop: a call whose run
         // has ended (or was fenced by a person's Stop) interrupts nothing (lane E P2).

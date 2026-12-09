@@ -27,6 +27,9 @@ Rules: `AGENTS.md` "Landing and review (owner 2026-12-07)"; template: `.github/P
   gets past the splash screen with no JS errors, and upload a real simulator screenshot with
   `scripts/pr-evidence-upload.sh <pr-number> <png>` after every push. The PR Evidence check fails with
   `missing_mobile_simulator_screenshot` until then; `ui-screenshot-waived` is only for zero-runtime-change PRs.
+  The screenshot shows the changed screen populated, from a phone paired to an isolated seeded GOAT Dev host
+  (`node scripts/mobile-paired-e2e.ts`, [test-goat-mobile](../../test-goat-mobile/SKILL.md)); a landing, splash or
+  empty first screen does not count.
 - Docs-only and skill-only PRs need no screenshots.
 
 ## CI slices

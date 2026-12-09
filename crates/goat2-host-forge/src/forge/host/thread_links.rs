@@ -539,6 +539,18 @@ impl ForgeHost {
             .map(|l| l.summary.clone())
     }
 
+    /// [Self::merged_pr_for_worktree] for `card`'s thread: the storage cleanup plan and the
+    /// recheck before each move ask the same question (none without a branch).
+    pub fn merged_pr_for_card(
+        &self,
+        card: &goat2_contracts::ThreadCard,
+        worktree: &Path,
+        branch: Option<&str>,
+    ) -> Option<PullRequestSummary> {
+        let created = card.created_at.as_ref().map(|t| t.0.as_str());
+        self.merged_pr_for_worktree(&card.id, created, worktree, branch?)
+    }
+
     /// Return all thread IDs that currently have at least one visible (non-dismissed) linked PR.
     pub fn linked_thread_ids(&self) -> Vec<ThreadId> {
         let mut ids: Vec<ThreadId> = self

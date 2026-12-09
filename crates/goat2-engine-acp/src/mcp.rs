@@ -117,6 +117,44 @@ fn external_stdio_servers(servers: &[ResolvedExternalMcpServer]) -> Vec<McpServe
         .collect()
 }
 
+/// A host MCP OAuth gateway entry (W4-5): HTTP to `/mcp/gateway/<name>` on loopback with the
+/// gateway bearer. ACP agents reach it through the stdio bridge like GOAT's own server.
+fn is_gateway_entry(server: &ResolvedExternalMcpServer) -> bool {
+    matches!(&server.transport, ExternalMcpTransport::Http { url, .. }
+        if goat2_contracts::is_goat_mcp_gateway_url(url))
+}
+
+/// Gateway entries as stdio bridge servers: the bridge relays to the gateway URL with the gateway
+/// bearer in its environment (never on its command line). Without a bridge they are left out.
+fn gateway_bridge_servers(
+    servers: &[ResolvedExternalMcpServer],
+    bridge: Option<&McpBridgeCommand>,
+) -> Vec<McpServer> {
+    servers
+        .iter()
+        .filter(|server| !is_reserved_acp_mcp_server_name(&server.provider_name))
+        .filter_map(|server| {
+            let ExternalMcpTransport::Http { url, headers } = &server.transport else {
+                return None;
+            };
+            let authorization = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .map(|(_, v)| v.clone())?;
+            // Without the bridge GOAT's own server already fails session setup (above).
+            let bridge = bridge?;
+            Some(McpServer::Stdio(
+                McpServerStdio::new(server.provider_name.clone(), bridge.program.clone())
+                    .args(bridge.args.clone())
+                    .env(vec![
+                        EnvVariable::new(BRIDGE_ENDPOINT_ENV, url.clone()),
+                        EnvVariable::new(BRIDGE_AUTHORIZATION_ENV, authorization),
+                    ]),
+            ))
+        })
+        .collect()
+}
+
 /// Canonical fail-closed rejection code when external-vendor MCP servers are configured under
 /// Private Inference / AWS Bedrock mode (Owner Decision Q6=A).
 pub const ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED: &str =
@@ -152,10 +190,13 @@ pub fn mcp_servers_for(
     flavor: &dyn AcpFlavor,
     bridge: Option<&McpBridgeCommand>,
 ) -> Result<Vec<McpServer>, EngineError> {
-    enforce_private_inference_mcp(
-        flavor.is_private_inference_for(spec),
-        &spec.external_mcp_servers,
-    )?;
+    let private = flavor.is_private_inference_for(spec);
+    let (gateway, direct): (Vec<_>, Vec<_>) = spec
+        .external_mcp_servers
+        .iter()
+        .cloned()
+        .partition(is_gateway_entry);
+    enforce_private_inference_mcp(private, &direct)?;
     let mut servers = Vec::new();
     if !spec.mcp.url.is_empty() {
         let builtin = if init.mcp_http && flavor.prefers_http_mcp() {
@@ -183,7 +224,12 @@ pub fn mcp_servers_for(
         };
         servers.push(builtin);
     }
-    servers.extend(external_stdio_servers(&spec.external_mcp_servers));
+    servers.extend(external_stdio_servers(&direct));
+    // Private Inference / Bedrock: no external egress, so OAuth gateway servers stay out (as HTTP
+    // servers always did for these agents) instead of refusing the session.
+    if !private {
+        servers.extend(gateway_bridge_servers(&gateway, bridge));
+    }
     Ok(servers)
 }
 
@@ -441,6 +487,96 @@ mod tests {
         assert!(
             matches!(err, EngineError::NotAllowed(ref msg) if msg.contains(ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED)),
             "expected ERR_PRIVATE_INFERENCE_VENDOR_MCP_REFUSED, got {err:?}"
+        );
+    }
+
+    fn gateway_entry() -> ResolvedExternalMcpServer {
+        ResolvedExternalMcpServer {
+            name: "linear".into(),
+            provider_name: "linear_goat".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "http://127.0.0.1:4242/mcp/gateway/linear".into(),
+                headers: [(
+                    "Authorization".to_owned(),
+                    "Bearer g2gw_canary-gateway-token".to_owned(),
+                )]
+                .into(),
+            },
+        }
+    }
+
+    #[test]
+    fn oauth_gateway_entries_reach_acp_agents_through_the_stdio_bridge() {
+        let bridge =
+            McpBridgeCommand::new("/usr/local/bin/goat2-acp-mcp-bridge", Vec::<String>::new());
+        let spec = test_spec(vec![gateway_entry()]);
+        let servers = mcp_servers_for(
+            &InitializeInfo::default(),
+            &spec,
+            &DummyFlavor { prefer_http: false },
+            Some(&bridge),
+        )
+        .unwrap();
+        assert_eq!(servers.len(), 2, "goat + the gateway server");
+        let McpServer::Stdio(gw) = &servers[1] else {
+            panic!("gateway entry must be a stdio bridge: {:?}", servers[1]);
+        };
+        assert_eq!(gw.name, "linear_goat");
+        assert_eq!(
+            gw.command,
+            std::path::PathBuf::from("/usr/local/bin/goat2-acp-mcp-bridge")
+        );
+        assert!(
+            gw.args.is_empty(),
+            "the bearer never rides on the command line"
+        );
+        let env: std::collections::BTreeMap<_, _> = gw
+            .env
+            .iter()
+            .map(|e| (e.name.clone(), e.value.clone()))
+            .collect();
+        assert_eq!(
+            env[BRIDGE_ENDPOINT_ENV],
+            "http://127.0.0.1:4242/mcp/gateway/linear"
+        );
+        assert_eq!(
+            env[BRIDGE_AUTHORIZATION_ENV],
+            "Bearer g2gw_canary-gateway-token"
+        );
+    }
+
+    #[test]
+    fn private_inference_leaves_gateway_entries_out_without_refusing_the_session() {
+        let bridge =
+            McpBridgeCommand::new("/usr/local/bin/goat2-acp-mcp-bridge", Vec::<String>::new());
+        let spec = test_spec(vec![gateway_entry()]);
+        let servers = mcp_servers_for(
+            &InitializeInfo::default(),
+            &spec,
+            &PrivateInferenceFlavor,
+            Some(&bridge),
+        )
+        .expect("gateway entries never make Private Inference refuse the session");
+        assert_eq!(servers.len(), 1, "only GOAT's own server");
+
+        // A direct external server still fails closed beside it.
+        let mut both = vec![gateway_entry()];
+        both.push(ResolvedExternalMcpServer {
+            name: "vendor".into(),
+            provider_name: "vendor_goat".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://api2.cursor.sh/mcp".into(),
+                headers: Default::default(),
+            },
+        });
+        assert!(
+            mcp_servers_for(
+                &InitializeInfo::default(),
+                &test_spec(both),
+                &PrivateInferenceFlavor,
+                Some(&bridge),
+            )
+            .is_err()
         );
     }
 }

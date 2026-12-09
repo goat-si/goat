@@ -31,6 +31,8 @@ export const cardSurfaceStyle: CSSProperties = {
   boxSizing: "border-box",
   width: "100%",
   maxWidth: 480,
+  maxHeight: "calc(100dvh - 48px)",
+  overflowY: "auto",
   backgroundColor: "var(--goat2-surface)",
   color: "var(--goat2-ink)",
   border: "1px solid var(--goat2-card-border)",

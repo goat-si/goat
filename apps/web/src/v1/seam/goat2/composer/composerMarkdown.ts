@@ -323,6 +323,12 @@ function tryChipFromMarkdownLink(
       attrs: createCapabilityChipAttrs("computer-use"),
     };
   }
+  if (href === "capability:phone" && rawLabel === "@Phone") {
+    return {
+      type: "composer-capability",
+      attrs: createCapabilityChipAttrs("phone"),
+    };
+  }
   // Thread chip: [Thread: <title>](thread:<id>) or [Thread: <title>](thread:<host>:<id>)
   if (href.startsWith("thread:") && /^Thread:\s+/.test(rawLabel)) {
     const rest = href.slice("thread:".length);

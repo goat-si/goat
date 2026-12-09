@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 280] = [
+pub const ROOTS: [&str; 285] = [
     "IssueWriteInput",
     "IssueWriteResult",
     "PullRequestPermissionsResult",
@@ -252,6 +252,11 @@ pub const ROOTS: [&str; 280] = [
     "DesktopAppsListing",
     "McpServerConfig",
     "McpServerInput",
+    "McpOAuthStatusResponse",
+    "McpOAuthLoginRequest",
+    "McpOAuthLoginResponse",
+    "McpOAuthRevokeRequest",
+    "McpOAuthErrorBody",
     "MemoryFileEntry",
     "MemoryFileDocument",
     "MemorySearchResult",
@@ -614,6 +619,11 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<NativeAppIconRef>(&cfg)?;
         export::<McpServerConfig>(&cfg)?;
         export::<McpServerInput>(&cfg)?;
+        export::<McpOAuthStatusResponse>(&cfg)?;
+        export::<McpOAuthLoginRequest>(&cfg)?;
+        export::<McpOAuthLoginResponse>(&cfg)?;
+        export::<McpOAuthRevokeRequest>(&cfg)?;
+        export::<McpOAuthErrorBody>(&cfg)?;
         export::<BuiltInSkillName>(&cfg)?;
         export::<MemoryAccessCeiling>(&cfg)?;
         export::<MemoryFileEntry>(&cfg)?;
@@ -1159,6 +1169,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<DesktopAppsListing>(&mut files, "DesktopAppsListing");
     schema_file::<McpServerConfig>(&mut files, "McpServerConfig");
     schema_file::<McpServerInput>(&mut files, "McpServerInput");
+    schema_file::<McpOAuthStatusResponse>(&mut files, "McpOAuthStatusResponse");
+    schema_file::<McpOAuthLoginRequest>(&mut files, "McpOAuthLoginRequest");
+    schema_file::<McpOAuthLoginResponse>(&mut files, "McpOAuthLoginResponse");
+    schema_file::<McpOAuthRevokeRequest>(&mut files, "McpOAuthRevokeRequest");
+    schema_file::<McpOAuthErrorBody>(&mut files, "McpOAuthErrorBody");
     schema_file::<MemoryFileEntry>(&mut files, "MemoryFileEntry");
     schema_file::<MemoryFileDocument>(&mut files, "MemoryFileDocument");
     schema_file::<MemorySearchResult>(&mut files, "MemorySearchResult");

@@ -1,5 +1,6 @@
 {
   "usage.fleet.exhaustedCount": "{count}개 한도 도달",
+  "usage.fleet.feedUnsupported": "이 호스트는 다른 기기의 한도를 알려 주지 않습니다. 보려면 이 기기의 GOAT를 업데이트하세요.",
   "usage.fleet.likelySameAccount": "같은 계정일 가능성이 높아요",
   "usage.fleet.likelySameAccountDetail": "이 머신들의 한도가 같은 초에 초기화돼요. 프로바이더가 계정을 알려주지 않아요.",
   "usage.fleet.localAccount": "로컬 계정",

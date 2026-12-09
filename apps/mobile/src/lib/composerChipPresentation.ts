@@ -133,6 +133,9 @@ export function contextChipPresentation(
         : kind === "review-comment" && record?.sectionId?.startsWith("pull-request:")
           ? "pull-request"
           : kind;
+  if (presentationKind === "phone-capability") {
+    return { ...CONTEXT_CHIP_PRESENTATIONS.capability, icon: "smartphone" };
+  }
   if (presentationKind === "capability" && record?.capability === "browser") {
     return { ...CONTEXT_CHIP_PRESENTATIONS.capability, icon: "globe" };
   }
