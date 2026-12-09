@@ -1112,6 +1112,11 @@ fn a_peer_settings_command_fits_a_small_thread_stack() {
             assert!(size <= 16 * 1024, "peer RPC future is {size} bytes");
             let reply = handled.await;
             assert!(reply.error.is_none(), "{reply:?}");
+            // The settings handler answers its own Result inside a successful RPC response.
+            let answer = reply.value.expect("a settings answer");
+            serde_json::from_value::<Result<Value, goat2_contracts::CommandError>>(answer)
+                .expect("a settings result")
+                .expect("the provider change ran");
             let settings = execute_peer_settings_frame(
                 &host,
                 Box::new(ClientFrame::SubscribeSettings {
