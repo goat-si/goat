@@ -74,6 +74,8 @@ On `996fdd9281` unless noted (merge base `3fa5fbeaa6`):
 - Playwright `apps/web/e2e/remote-reports-ux.spec.ts` (Chromium, fake host), light and dark: 2 passed; before frames from the same spec with the base row and queue files.
 - A-Gate (codex xai/grok-4.7 xhigh) on `e184e067ac`: FAIL, 3 P1 (unheld report opened on a guessed machine on mobile; ambiguous pasted id chipped as local on web; mobile caret inside the new chip), all fixed in `996fdd9281` with tests, plus P2 single-holder machine check, remote snooze/auto-settle, P3 closer rule.
 
+- C-Gate (codex xai/grok-4.7 xhigh) on `996fdd9281`: PASS, no P0/P1. Its P2 (a thread on this machine matched a report naming another machine, also through `locate_thread`'s local answer) was already fixed in `815e0f8a00` (`findRemoteReportSource` takes this machine's names; `remoteReportNamesOtherMachine`). P3 taken: remote mobile rows offer Snooze only when the row can snooze. P3 left: the phone header for a remote thread keeps only Copy thread (row menu has the forwarded actions); `contextThreadId: null` on phone paste.
+
 NOT RUN: Hermes iOS Simulator screenshot (this Mac has no Xcode; a Mac with Xcode must boot `GOAT Dev iPhone` on the PR head and upload it with `scripts/pr-evidence-upload.sh`). NOT RUN: mobile paste on a device. NOT RUN: `pnpm -r typecheck` across every package (web, mobile and client-runtime ran).
 
 ## Open Gaps
