@@ -177,6 +177,29 @@ describe("ratchets scope & AST analyzer", () => {
     ]);
   });
 
+  it("counts a native title spread onto an intrinsic tag, not a title prop on a component or an accessible-name tag", () => {
+    const source = [
+      "export function Demo({ title, extra }: { title?: string; extra: object }) {",
+      "  return <>",
+      "    <button {...(title === undefined ? {} : { title })} />",
+      '    <div {...{ "aria-label": "x", title: "bad" }} />',
+      '    <span {...{ role: "note", ...(title && { title }) }} />',
+      '    <iframe {...{ title: "embedded" }} />',
+      "    <div {...extra} />",
+      '    <Card {...{ title: "heading" }} />',
+      '    <div {...{ onClick: () => log({ title: "x" }), data: { title: "nested" } }} />',
+      "  </>;",
+      "}",
+    ].join("\n");
+
+    const findings = analyzeSource("apps/web/src/Demo.tsx", source).filter((f) => f.ratchet === "native-title-tooltips");
+    expect(findings.map((f) => [f.line, f.detail])).toEqual([
+      [3, "<button {...{ title }}>"],
+      [4, "<div {...{ title }}>"],
+      [5, "<span {...{ title }}>"],
+    ]);
+  });
+
   it("requires reasons on lint and TypeScript suppressions without false positives on strings, templates, or JSX text", () => {
     const source = [
       "// @ts-ignore",
