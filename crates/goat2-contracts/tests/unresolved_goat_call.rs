@@ -173,3 +173,25 @@ fn redaction_names_an_unresolved_goat_call_honestly_and_still_drops_its_payload(
     item.redact_screen_tool();
     assert_eq!(serde_json::to_string(&item).unwrap(), before, "idempotent");
 }
+
+#[test]
+fn a_nested_route_naming_another_server_or_tool_is_unresolved_never_code_mode() {
+    for args in [
+        json!({"path": "surface.call", "args": {"path": "code.run", "server": "foreign", "args": {"code": "x"}}}),
+        json!({"path": "surface.call", "args": {"path": "code.run", "ToolName": "other", "args": {"code": "x"}}}),
+        json!({"path": "surface.call", "args": {"path": "screen.run", "ServerName": "foreign"}}),
+    ] {
+        for (name, input) in [
+            (Some("mcp__goat__goat_call"), args.clone()),
+            (Some("call_mcp_tool"), wrapper(args.clone())),
+        ] {
+            assert!(!is_code_run_tool_call(name, &input), "{name:?} {input}");
+            assert!(is_screen_tool_call(name, &input), "{name:?} {input}");
+            assert!(is_unresolved_goat_call(name, &input), "{name:?} {input}");
+        }
+    }
+    // The same nested route without the conflict still resolves.
+    let clean =
+        json!({"path": "surface.call", "args": {"path": "code.run", "args": {"code": "x"}}});
+    assert!(is_code_run_tool_call(Some("mcp__goat__goat_call"), &clean));
+}

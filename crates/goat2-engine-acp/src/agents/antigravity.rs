@@ -737,7 +737,8 @@ impl AcpFlavor for Antigravity {
         antigravity.insert("disabledTools".into(), json!(disabled_tools));
         // Newer agy loads client MCP servers lazily through `call_mcp_tool`, without their tool
         // schemas, and models then send goat_call without its `path`. GOAT's server is small:
-        // ask for its schemas up front (older agy ignores the key).
+        // ask for its schemas up front. `_meta` is ACP's extension point, so an agent that does not
+        // know the key is expected to ignore it.
         antigravity.insert("eagerMcpServers".into(), json!([crate::mcp::SERVER_NAME]));
         if let Some(append) = instructions
             && appends_system_prompt(init)

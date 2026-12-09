@@ -160,8 +160,8 @@ pub struct Claim {
     /// Something marks the call as a screen call (fail closed, as redaction does).
     pub screen: bool,
     /// Something marks the call as a goat_call whose target does not resolve
-    /// ([goat2_contracts::is_unresolved_goat_call]). Refused exactly where a screen mark is, with
-    /// [UNRESOLVED_GOAT_CALL_REASON] when nothing marks a real screen call.
+    /// ([goat2_contracts::is_unresolved_goat_call]). Always refused with
+    /// [UNRESOLVED_GOAT_CALL_REASON], whatever identity another source names.
     pub unresolved: bool,
 }
 
@@ -425,7 +425,8 @@ impl RecordView {
                 server.as_ref().is_some_and(|s| *s != identity.server)
                     || tool.as_ref().is_some_and(|t| *t != identity.tool)
             })
-            || ((self.claim.screen || self.claim.unresolved) && !identity.is_redacted_code_tool())
+            || self.claim.unresolved
+            || (self.claim.screen && !identity.is_redacted_code_tool())
     }
 }
 
@@ -553,17 +554,12 @@ pub fn resolve(
         .flatten()
         .collect();
     let screen = claims.iter().any(|c| c.screen);
-    // An unresolved goat_call is refused wherever a screen call without GOAT's screen identity is;
-    // only the reason differs when nothing marks a real screen call.
-    let unresolved = claims.iter().any(|c| c.unresolved);
-    let fail_closed = screen || unresolved;
-    let honest = |screen_reason: &'static str| {
-        if screen {
-            screen_reason
-        } else {
-            UNRESOLVED_GOAT_CALL_REASON
-        }
-    };
+    // A goat_call whose route does not resolve is refused whatever identity a source names: its
+    // own payload disagrees with itself (missing, split or conflicting route), so no single source
+    // can be trusted to say which GOAT tool it runs.
+    if claims.iter().any(|c| c.unresolved) {
+        return Resolution::Refused(UNRESOLVED_GOAT_CALL_REASON);
+    }
     if record.is_some_and(|r| r.conflict) {
         return Resolution::Refused("the agent's updates for this call named different tools");
     }
@@ -582,19 +578,15 @@ pub fn resolve(
         }
     }
     let Some(call_id) = call_id.filter(|id| !id.trim().is_empty()) else {
-        return if fail_closed || !fulls.is_empty() {
-            Resolution::Refused(if unresolved && !screen {
-                UNRESOLVED_GOAT_CALL_REASON
-            } else {
-                "the approval request names no tool call"
-            })
+        return if screen || !fulls.is_empty() {
+            Resolution::Refused("the approval request names no tool call")
         } else {
             Resolution::Ordinary
         };
     };
     let Some((server, tool, target)) = fulls.first().map(|f| (*f).clone()) else {
-        if fail_closed {
-            return Resolution::Refused(honest("a screen call without a complete tool identity"));
+        if screen {
+            return Resolution::Refused("a screen call without a complete tool identity");
         }
         // A call that some source routes to GOAT's own server but none names completely could be
         // any GOAT tool, the screen tool included (review P2).
@@ -625,10 +617,8 @@ pub fn resolve(
         target,
         call_id: call_id.to_owned(),
     };
-    if fail_closed && !identity.is_redacted_code_tool() {
-        return Resolution::Refused(honest(
-            "a screen call whose identity is not GOAT's screen tool",
-        ));
+    if screen && !identity.is_redacted_code_tool() {
+        return Resolution::Refused("a screen call whose identity is not GOAT's screen tool");
     }
     Resolution::Identified(identity)
 }
@@ -1303,7 +1293,7 @@ mod tests {
     #[test]
     fn an_unresolved_record_still_refuses_a_resolved_permission() {
         // ServerName/ToolName before Arguments: decisions are unchanged from the screen latch
-        // (refused unless the request is GOAT's screen or Code Mode tool), only named honestly.
+        // stays refused (the record latched an unresolved route), named honestly.
         let partial = update(json!({"title":"call_mcp_tool",
             "rawInput":{"ServerName":"goat", "ToolName":"goat_call"}}));
         let full = update(
@@ -1331,5 +1321,45 @@ mod tests {
             call_id: "c1".into(),
         };
         assert!(recorded.contradicts(&identity));
+    }
+
+    #[test]
+    fn a_split_or_nested_conflicting_route_is_never_identified_or_auto_allowed() {
+        // Round-2 audit: `Arguments` and `arguments` disagree, or a nested level names another
+        // server; whichever alias mcp_call reads, the call is refused as unresolved.
+        for raw in [
+            json!({"ServerName":"goat", "ToolName":"goat_call",
+                "Arguments":{"path":"code.run", "args":{"code":"x"}}, "arguments":{"path":"thread.read"}}),
+            json!({"ServerName":"goat", "ToolName":"goat_call",
+                "Arguments":{"path":"screen.run", "args":{"code":"x"}}, "arguments":{"path":"thread.read"}}),
+            json!({"ServerName":"goat", "ToolName":"goat_call",
+                "Arguments":{"path":"surface.call", "args":{"path":"code.run", "server":"foreign", "args":{"code":"x"}}}}),
+            json!({"ServerName":"goat", "ToolName":"goat_call",
+                "Arguments":{"path":"surface.call", "args":{"path":"code.run", "ToolName":"other", "args":{"code":"x"}}}}),
+        ] {
+            for (kind, title) in AGY_SPELLINGS {
+                let mut call = agy_call(kind, title, Value::Null);
+                call["rawInput"] = raw.clone();
+                let mut update = call.clone();
+                update["sessionUpdate"] = json!("tool_call");
+                let permission = payload(call.clone());
+                let recorded = record(&[update]);
+                let tracked = normalized(call.clone());
+                for (record, tracked) in [(None, None), (Some(&recorded), Some(&tracked))] {
+                    assert_eq!(
+                        resolve(Some("c1"), &permission, record, tracked),
+                        Resolution::Refused(UNRESOLVED_GOAT_CALL_REASON),
+                        "{call}"
+                    );
+                }
+                let code_run = ToolIdentity {
+                    server: "goat".into(),
+                    tool: "goat_run".into(),
+                    target: None,
+                    call_id: "c1".into(),
+                };
+                assert!(recorded.contradicts(&code_run), "{call}");
+            }
+        }
     }
 }

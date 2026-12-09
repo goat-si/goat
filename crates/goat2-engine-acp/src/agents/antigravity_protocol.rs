@@ -718,13 +718,26 @@ fn has_shell_command_input(raw_input: Option<&Value>) -> bool {
     })
 }
 
-/// agy's lazy MCP proxy (`call_mcp_tool`): `rawInput` names the server and tool as strings
-/// (`ServerName`, `ToolName`) and carries no shell command, whatever `kind` agy gives it.
-fn is_structured_mcp_proxy(raw_input: Option<&Value>) -> bool {
-    raw_input.and_then(Value::as_object).is_some_and(|input| {
-        input.get("ServerName").is_some_and(Value::is_string)
-            && input.get("ToolName").is_some_and(Value::is_string)
-    }) && !has_shell_command_input(raw_input)
+/// agy's lazy MCP proxy (`call_mcp_tool`): named `call_mcp_tool` or titled `MCP Tool <ToolName>`,
+/// with `rawInput` naming the server and tool as strings (`ServerName`, `ToolName`) and no shell
+/// command, whatever `kind` agy gives it.
+fn is_structured_mcp_proxy(update: &Map<String, Value>) -> bool {
+    let raw_input = update.get("rawInput").filter(|v| !v.is_null());
+    let Some(input) = raw_input.and_then(Value::as_object) else {
+        return false;
+    };
+    let (Some(Value::String(_)), Some(Value::String(tool))) =
+        (input.get("ServerName"), input.get("ToolName"))
+    else {
+        return false;
+    };
+    let named = update.get("name").and_then(Value::as_str) == Some("call_mcp_tool");
+    let titled = update
+        .get("title")
+        .and_then(Value::as_str)
+        .and_then(|title| PROXIED_MCP_TITLE.captures(title.trim()))
+        .is_some_and(|c| &c["tool"] == tool.as_str());
+    (named || titled) && !has_shell_command_input(raw_input)
 }
 
 /// Strict GOAT screen MCP classifier for `normalize_session_update`: only matches canonical
@@ -862,7 +875,7 @@ pub fn normalize_session_update(mut params: Value) -> Value {
     let raw_input_opt = update.get("rawInput").filter(|v| !v.is_null());
     // agy reports its lazy `call_mcp_tool` proxy with `kind: "execute"`; its structured
     // ServerName/ToolName input still names an MCP tool, so it is classified here too.
-    if (!is_non_mcp_tool_kind(kind) || is_structured_mcp_proxy(raw_input_opt))
+    if (!is_non_mcp_tool_kind(kind) || is_structured_mcp_proxy(update))
         && !has_shell_command_input(raw_input_opt)
     {
         let name = update.get("name").and_then(Value::as_str);
@@ -1188,11 +1201,11 @@ pub fn normalize_tool_command(mut params: Value) -> Value {
     // T3Code #48973: agy reports `run_command` as `completed` even when the shell exits non-zero.
     // An MCP tool's result is not a shell exit status, even under agy's `execute` proxy kind.
     // `normalize_session_update` may already have renamed GOAT's proxied calls.
-    let mcp_proxy = is_structured_mcp_proxy(update.get("rawInput").filter(|v| !v.is_null()))
-        || matches!(
+    let mcp_proxy = is_structured_mcp_proxy(update)
+        || (matches!(
             update.get("name").and_then(Value::as_str),
             Some("call_mcp_tool" | "goat_screen_run" | "goat_run" | "goat_call")
-        );
+        ) && !has_shell_command_input(update.get("rawInput").filter(|v| !v.is_null())));
     if update.get("kind").and_then(Value::as_str) == Some("execute")
         && !mcp_proxy
         && update.get("status").and_then(Value::as_str) == Some("completed")
@@ -2266,7 +2279,7 @@ mod tests {
             json!({"name":"call_mcp_tool", "rawInput":{"ServerName":"goat", "ToolName":"goat_call",
                 "Arguments":{"path":"thread.read"}}}),
             json!({"name":"goat_screen_run", "rawInput":{"path":"screen.run"}}),
-            json!({"rawInput":{"ServerName":"goat", "ToolName":"goat_call"}}),
+            json!({"title":"MCP Tool goat_call", "rawInput":{"ServerName":"goat", "ToolName":"goat_call"}}),
         ] {
             let mut update = update;
             update["sessionUpdate"] = json!("tool_call_update");
@@ -2276,6 +2289,23 @@ mod tests {
             update["rawOutput"] = json!({"code": 1, "content": []});
             let normalized = normalize_tool_command(json!({"sessionId":"s", "update":update}));
             assert_eq!(normalized["update"]["status"], "completed", "{normalized}");
+        }
+        // A shell command keeps its exit status, whatever it is named, and proxy-looking keys
+        // without the proxy's name or title are not a proxy.
+        for update in [
+            json!({"name":"call_mcp_tool", "rawInput":{"CommandLine":"false", "ServerName":"goat",
+                "ToolName":"goat_call"}}),
+            json!({"name":"goat_run", "rawInput":{"CommandLine":"false"}}),
+            json!({"title":"run_command", "rawInput":{"ServerName":"goat", "ToolName":"goat_call"}}),
+        ] {
+            let mut update = update;
+            update["sessionUpdate"] = json!("tool_call_update");
+            update["toolCallId"] = json!("c1");
+            update["kind"] = json!("execute");
+            update["status"] = json!("completed");
+            update["rawOutput"] = json!({"exitCode": 1});
+            let normalized = normalize_tool_command(json!({"sessionId":"s", "update":update}));
+            assert_eq!(normalized["update"]["status"], "failed", "{normalized}");
         }
     }
 

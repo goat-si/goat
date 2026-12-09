@@ -1332,6 +1332,62 @@ enum ScreenClass {
     Unresolved,
 }
 
+/// GOAT's dispatcher named as an MCP tool identity (`tool_name` / `ToolName`).
+fn is_dispatcher_identity(name: &str) -> bool {
+    matches!(
+        name,
+        "goat_call"
+            | "goat_goat_call"
+            | "goat__goat_call"
+            | "mcp__goat__goat_call"
+            | "mcp_goat_goat_call"
+    ) || is_prefixed_goat_id(name, "_goat_call")
+}
+
+/// True when any level of a (possibly nested) goat_call route names another tool or server: such a
+/// route is never trusted to reach the target its `path` spells.
+fn nested_routing_conflict(args: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    let mut level = args;
+    for _ in 0..=MAX_DISPATCH_DEPTH {
+        for key in ["tool_name", "ToolName"] {
+            if level
+                .get(key)
+                .is_some_and(|v| !v.as_str().is_some_and(is_dispatcher_identity))
+            {
+                return true;
+            }
+        }
+        for key in ["server", "ServerName"] {
+            if level.get(key).is_some_and(|v| v.as_str() != Some("goat")) {
+                return true;
+            }
+        }
+        let path = ["path", "name", "tool"]
+            .iter()
+            .find_map(|key| level.get(key).and_then(Value::as_str));
+        let joined = level
+            .get("resource")
+            .and_then(Value::as_str)
+            .zip(level.get("verb").and_then(Value::as_str))
+            .map(|(r, v)| format!("{r}.{v}"));
+        if !matches!(
+            path.or(joined.as_deref()),
+            Some("surface.call" | "goat_call")
+        ) {
+            return false;
+        }
+        let Some(next) = ["args", "arguments", "input"]
+            .iter()
+            .find_map(|key| level.get(key))
+        else {
+            return false;
+        };
+        level = next;
+    }
+    false
+}
+
 fn screen_class(name: Option<&str>, input: &serde_json::Value) -> ScreenClass {
     use serde_json::Value;
     if is_code_run_tool_call(name, input) {
@@ -1355,16 +1411,6 @@ fn screen_class(name: Option<&str>, input: &serde_json::Value) -> ScreenClass {
                     | "@goat/goat_call"
             ) || is_prefixed_goat_id(id, "_goat_call")
         })
-    }
-    fn dispatcher_identity(name: &str) -> bool {
-        matches!(
-            name,
-            "goat_call"
-                | "goat_goat_call"
-                | "goat__goat_call"
-                | "mcp__goat__goat_call"
-                | "mcp_goat_goat_call"
-        ) || is_prefixed_goat_id(name, "_goat_call")
     }
     let own = name.unwrap_or_default().trim();
     if direct(own) {
@@ -1427,7 +1473,7 @@ fn screen_class(name: Option<&str>, input: &serde_json::Value) -> ScreenClass {
     if identities
         .iter()
         .flatten()
-        .any(|v| !v.as_str().is_some_and(dispatcher_identity))
+        .any(|v| !v.as_str().is_some_and(is_dispatcher_identity))
         || [get("server"), get("ServerName")]
             .iter()
             .flatten()
@@ -1456,42 +1502,8 @@ fn screen_class(name: Option<&str>, input: &serde_json::Value) -> ScreenClass {
     } else {
         std::borrow::Cow::Borrowed(input)
     };
-    let mut level = &*args;
-    for _ in 0..=MAX_DISPATCH_DEPTH {
-        for key in ["tool_name", "ToolName"] {
-            if level
-                .get(key)
-                .is_some_and(|v| !v.as_str().is_some_and(dispatcher_identity))
-            {
-                return ScreenClass::Unresolved;
-            }
-        }
-        for key in ["server", "ServerName"] {
-            if level.get(key).is_some_and(|v| v.as_str() != Some("goat")) {
-                return ScreenClass::Unresolved;
-            }
-        }
-        let path = ["path", "name", "tool"]
-            .iter()
-            .find_map(|key| level.get(key).and_then(Value::as_str));
-        let joined = level
-            .get("resource")
-            .and_then(Value::as_str)
-            .zip(level.get("verb").and_then(Value::as_str))
-            .map(|(r, v)| format!("{r}.{v}"));
-        if !matches!(
-            path.or(joined.as_deref()),
-            Some("surface.call" | "goat_call")
-        ) {
-            break;
-        }
-        let Some(next) = ["args", "arguments", "input"]
-            .iter()
-            .find_map(|key| level.get(key))
-        else {
-            break;
-        };
-        level = next;
+    if nested_routing_conflict(&args) {
+        return ScreenClass::Unresolved;
     }
     match goat_call_target(&args).get("path").and_then(Value::as_str) {
         Some("screen.run" | "goat_screen_run") => ScreenClass::Screen,
@@ -1702,6 +1714,10 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
     } else {
         std::borrow::Cow::Borrowed(input)
     };
+    // A nested route naming another tool or server is unresolved, never Code Mode.
+    if nested_routing_conflict(&args) {
+        return false;
+    }
     matches!(
         goat_call_target(&args).get("path").and_then(Value::as_str),
         Some("code.run" | "goat_run" | "goat_code_run")

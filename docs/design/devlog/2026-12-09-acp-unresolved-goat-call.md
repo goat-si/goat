@@ -75,9 +75,9 @@ refusal it is a tightening (a tracked unresolved goat_call is no longer rewritte
   is_unresolved_goat_call true; screen.run (object and string Arguments) -> Screen, not unresolved;
   thread.read string Arguments -> not screen; redact_screen_tool honest label + input/output dropped.
 - acp unit (approval_identity): live shape -> Refused(UNRESOLVED_GOAT_CALL_REASON), never Ordinary/
-  Identified; partial-then-full -> Identified (goat, goat_call, thread.read); string Arguments
-  goat_call thread.read / screen.run / goat_run -> correct identity; resolved-then-unresolved permission
-  -> refused.
+  Identified; partial-then-full stays refused (record latches unresolved, see 10); strict string
+  Arguments goat_call thread.read / screen.run -> correct identity; repeated-key or invalid string ->
+  refused.
 - acp unit (antigravity normalize + ToolState): unresolved never becomes goat_screen_run; Arguments
   stripped.
 - acp engine test: agy call_mcp_tool missing path -> one refusal notice with the goat_call reason,
@@ -121,3 +121,22 @@ Observed ACP shape of agy's lazy proxy: `name: "call_mcp_tool"`, `kind: "execute
   `cargo test -p goat2-engine-acp --test engine agy_lazy_goat_call` fails with the live notice
   "... a screen call whose identity is not GOAT's screen tool.", and `--test antigravity
   run_workflow_disabled` fails (no eagerMcpServers). The contracts tests do not compile there (new API).
+
+## Round 2 audit (FAIL) fixes
+
+- P1 split aliases (`Arguments` code.run vs `arguments` thread.read): `resolve` now refuses any
+  unresolved claim before any identity is accepted, and `RecordView::contradicts` is true for any
+  latched unresolved record. This also closes the same hole on origin/goat2, where the latched screen
+  mark let a code.run identity through to auto-allow.
+- P1 nested conflicts: `nested_routing_conflict` (every surface.call/goat_call level: ToolName /
+  tool_name must be GOAT's dispatcher, server must be goat) now runs before `is_code_run_tool_call`
+  accepts a target, so `{path:surface.call, args:{path:code.run, server:foreign}}` is unresolved,
+  never Code Mode.
+- P2 execute gate: `is_structured_mcp_proxy` also needs `name: call_mcp_tool` or the title
+  `MCP Tool <ToolName>`; the exit-code exemption by name never applies when a shell command field is
+  present.
+- P2 eagerMcpServers: ACP `_meta` is the protocol's extension point; agents that do not know a key
+  are expected to ignore it. Not verified against every older agy build (NOT RUN: live older agy).
+- Parsing: GOAT's MCP server receives an object and rejects unknown fields; if agy forwarded a string
+  unchanged, the call fails at the server after an approval that named its decoded target. The strict
+  rules only ever resolve a string the server would read the same way when decoded.
