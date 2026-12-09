@@ -13,7 +13,10 @@ import {
   hostEnv,
   iosCommands,
   parseArgs,
+  readEnvironmentId,
+  redactPairLinks,
   replayProviderInstance,
+  scratchProviderInstances,
   stopProcess,
 } from "./mobile-paired-e2e.ts";
 import { mockScreenshotPng, replayScript, SEED_BOT_PROMPT, SEED_THREADS, LIVE_TURN_PROMPT } from "./lib/mobile-e2e/fixtures.ts";
@@ -145,6 +148,24 @@ describe("device commands", () => {
     assert.equal(deepLink("goat2-dev", { kind: "settings" }), "goat2-dev://settings");
     assert.equal(deepLink("goat2-dev", { kind: "route", path: "/settings/about" }), "goat2-dev://settings/about");
   });
+
+  it("links threads with the id from <dataDir>/environment-id, the one the phone knows the machine by", (t) => {
+    const dir = fs.mkdtempSync("/tmp/mpe-env-");
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    assert.equal(readEnvironmentId(dir), undefined);
+    fs.writeFileSync(path.join(dir, "environment-id"), "  \n");
+    assert.equal(readEnvironmentId(dir), undefined);
+    fs.writeFileSync(path.join(dir, "environment-id"), "3f0c9a52-6d1e-4b7a-9c3e-2a1b0c9d8e7f\n");
+    const id = readEnvironmentId(dir) as string;
+    assert.equal(deepLink("goat2-dev", { kind: "thread", environmentId: id, threadId: "thr_1" }), "goat2-dev://threads/3f0c9a52-6d1e-4b7a-9c3e-2a1b0c9d8e7f/thr_1");
+  });
+
+  it("masks pair link payloads in error text", () => {
+    assert.equal(
+      redactPairLinks("openurl failed for goat2-dev://pair?pen=AbC_d-1xyz and goat2://pair?pen=Q9"),
+      "openurl failed for goat2-dev://pair?pen=<redacted> and goat2://pair?pen=<redacted>",
+    );
+  });
 });
 
 describe("decodePairLink", () => {
@@ -213,6 +234,15 @@ describe("replayProviderInstance", () => {
       config: { source: "local", commandPath: "/bin/node", commandArgs: JSON.stringify(["/repo/agent.ts", "--script", "/run/replay.json"]) },
     });
   });
+
+  it("saves every built-in provider off except the one a live turn keeps", () => {
+    const replay = replayProviderInstance("/bin/node", "/a.ts", "/r.json");
+    const all = scratchProviderInstances(replay);
+    assert.equal(all[0], replay);
+    assert.ok(all.slice(1).every((i) => "enabled" in i && i.enabled === false));
+    assert.ok(all.some((i) => i.instanceId === "codex"));
+    assert.equal(scratchProviderInstances(replay, "codex").some((i) => i.instanceId === "codex"), false);
+  });
 });
 
 describe("stopProcess", () => {
@@ -225,7 +255,8 @@ describe("stopProcess", () => {
       } catch {}
     });
     // Bounded by the test's own timeout (READY_BOUND): the deadline under test starts only after "ready".
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolve, reject) => {
+      child.once("exit", (code) => reject(new Error("child exited (" + code + ") before it said ready")));
       child.stdout.on("data", (d) => {
         if (String(d).includes("ready")) resolve();
       });

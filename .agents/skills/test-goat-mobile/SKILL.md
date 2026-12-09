@@ -36,8 +36,8 @@ applies; this rule adds what the screenshot must show.
 
    It clones `goat2-host` (`target/debug` first, else the installed one; `--host-bin` picks another) with its
    `goat2` and `goat2-acp-mcp-bridge` siblings into the scratch `bin/`, builds `goat2-dev-pen` there once, starts
-   the host under a scrubbed allowlist environment, seeds it, mints a real `goat2-dev://pair?pen=…` link (LAN and
-   Tailscale addresses), opens it on the device, accepts the pairing on the host and opens the target. stdout gets one
+   the host under a scrubbed allowlist environment, seeds it, mints a real `goat2-dev://pair?pen=…` link (the direct
+   LAN or Tailscale addresses this Mac has), opens it on the device, accepts the pairing on the host and opens the target. stdout gets one
    JSON line with `hostUrl`, `port`, `dataDir`, `pairUrl`, `pid`, `environmentId`, the pairing `code`, every
    seeded thread with its deep link, and `opened`.
 3. Drive and capture through GOAT Phone Use only (`device.open`, then `screen.phone()` in `goat_screen_run`):
@@ -53,7 +53,8 @@ applies; this rule adds what the screenshot must show.
 
 All of it comes from the host's own commands (`create_project`, `start_thread`, `send_input`) answered by the
 **Replay (dev)** provider: `scripts/lib/mobile-e2e/replay-acp-agent.ts`, a scripted ACP agent registered as a local
-`acpRegistry` instance. It needs no network and no sign-in; every other provider on the scratch host is switched off.
+`acpRegistry` instance. It needs no network and no sign-in. Every built-in provider is saved off before the host starts, so none is probed or
+listed (the host still restores the login shell `PATH` and real `HOME`, so only the data dir is scratch).
 
 | `--open-thread` key | Thread | Shows |
 |---|---|---|

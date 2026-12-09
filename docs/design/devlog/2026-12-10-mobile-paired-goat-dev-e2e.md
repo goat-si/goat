@@ -33,6 +33,10 @@ Baseline `origin/goat2` e02c13d8e7 (2026-12-10).
 - Seed through the host's own commands, answered by Replay (dev): a scripted ACP agent registered as a local
   `acpRegistry` instance. Every other provider is disabled on the scratch host; the GOAT bot is switched to Replay.
 - The harness accepts the pairing on the host (`answer_phone_pairing`) and prints the code for the phone side.
+- Thread deep links use `<dataDir>/environment-id` (the id `phone_machine` gives the phone), never the Pen node id
+  (review round 1, P1).
+- Built-in providers are saved off in `provider-instances.json` before the host starts, so none is probed; the host
+  still restores the login shell `PATH` and real `HOME`, so only the data dir is scratch.
 - Owner update (2026-12-10): rich seed on by default, `--live-turn` (Replay or `--live-model codex:gpt-6-luna`),
   `--open-thread` / `--open-bot` / `--open-settings` / `--route`, and the skill states that an empty first screen
   is not evidence.
@@ -43,13 +47,18 @@ Baseline `origin/goat2` e02c13d8e7 (2026-12-10).
 | goat2_mobile-paired-goat-dev-e2e | mobile paired E2E lane | harness, Replay (dev), skill | see PR |
 
 ## Verification Proofs
-- `node --test scripts/mobile-paired-e2e.test.ts`: 21 pass, 0 fail (red first: the suite failed to load before the
+- `node --test scripts/mobile-paired-e2e.test.ts`: 24 pass, 0 fail (red first: the suite failed to load before the
   harness existed).
 - `node scripts/mobile-paired-e2e.ts --platform none` on the installed Nightly host: seeded 4 threads and a GOAT Bot
   conversation on Replay (dev), minted a version 2 pair link with LAN and Tailscale direct addresses, stopped the
   host with SIGTERM; 0 `goat2-dev-pen` processes before and after, run folder removed.
 - Same run with SIGTERM sent mid-seed: exit 143, host stopped, 0 host, Pen node or Replay agent processes left.
 - Strict `tsc --noEmit` over the harness, tests and `scripts/lib/mobile-e2e/*`: no errors.
+- Review round 1 (codex xai/grok-4.7 xhigh): one P1 (thread links used the Pen node id) and six P2s (pairing answer
+  retry, `failed` seed status, pair links in error text, per-port adb cleanup, built-in provider probes, group
+  SIGTERM), all fixed; smoke rerun green with links on the environment id.
+- `pnpm -r typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`,
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: all exit 0.
 
 NOT RUN: an iOS Simulator or Android emulator pass (this machine has no `simctl` and no Android SDK); whether the
 mobile thread view renders the Replay screenshot image block.

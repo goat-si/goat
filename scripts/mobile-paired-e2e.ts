@@ -53,6 +53,8 @@ const REPLAY_INSTANCE = "replay-dev";
 const HOST_SIBLINGS = ["goat2", "goat2-acp-mcp-bridge"];
 /** macOS sun_path is 104 bytes with its NUL; Pen's control socket lives at <dataDir>/pen/control.sock. */
 const MAX_SOCKET_PATH = 103;
+/** Built-in drivers saved off before the host starts, so none is probed or listed on the scratch host. */
+const BUILT_IN_INSTANCES = ["codex", "claudeAgent", "grok", "fx", "antigravity", "pi", "omo", "cursor", "opencode", "muse"];
 
 export type Target =
   | { readonly kind: "thread"; readonly key: string }
@@ -236,6 +238,33 @@ export function replayProviderInstance(node: string, agent: string, script: stri
   };
 }
 
+/** provider-instances.json for the scratch host: Replay (dev) on, every built-in off except `keepOn`. */
+export function scratchProviderInstances(replay: ReturnType<typeof replayProviderInstance>, keepOn?: string) {
+  return [
+    replay,
+    ...BUILT_IN_INSTANCES.filter((id) => id !== keepOn).map((id) => ({ instanceId: id, driver: id, enabled: false })),
+  ];
+}
+
+/**
+ * The id a paired phone knows this machine by (phone_machine / phone_hello environmentId): the device id the host
+ * writes once to <dataDir>/environment-id. Thread links must use it; the Pen node id is a different id.
+ */
+export function readEnvironmentId(dataDir: string): string | undefined {
+  try {
+    const id = fs.readFileSync(path.join(dataDir, "environment-id"), "utf8").trim();
+    return id === "" ? undefined : id;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Error text with every Pen pair link's invite payload masked (a child's stderr can echo the link). */
+export function redactPairLinks(text: string): string {
+  return text.replace(/([a-z0-9-]+:\/\/pair\?pen=)[A-Za-z0-9_-]+/g, "$1<redacted>");
+}
+
+
 export function iosCommands(udid: string, url: string) {
   return {
     boot: ["xcrun", "simctl", "boot", udid],
@@ -328,11 +357,15 @@ export function decodePairLink(link: string) {
   return { scheme: m[1] as string, version, expiresAt, relays, direct };
 }
 
-/** SIGTERM, then SIGKILL (to its process group when it leads one) after \`graceMs\`. Returns the signal that ended it. */
+/** SIGTERM, then SIGKILL after `graceMs`, each to its process group when it leads one. Returns what ended it. */
 export async function stopProcess(child: cp.ChildProcess, graceMs: number): Promise<"exited" | "SIGTERM" | "SIGKILL"> {
   if (child.exitCode !== null || child.signalCode !== null) return "exited";
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-  child.kill("SIGTERM");
+  try {
+    process.kill(-(child.pid as number), "SIGTERM");
+  } catch {
+    child.kill("SIGTERM");
+  }
   const timer = new Promise<"late">((resolve) => setTimeout(() => resolve("late"), graceMs));
   if ((await Promise.race([exited.then(() => "ok" as const), timer])) === "ok") return "SIGTERM";
   try {
@@ -353,7 +386,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function run(argv: ReadonlyArray<string>, opts: { readonly allowFail?: boolean; readonly env?: NodeJS.ProcessEnv } = {}): string {
   const res = cp.spawnSync(argv[0] as string, argv.slice(1), { encoding: "utf8", env: opts.env ?? process.env, timeout: 120_000 });
   if (res.status !== 0 && !opts.allowFail) {
-    throw new Error(argv.slice(0, 3).join(" ") + " failed (" + (res.status ?? res.signal) + "): " + (res.stderr || res.stdout).trim().slice(0, 400));
+    throw new Error(argv.slice(0, 3).join(" ") + " failed (" + (res.status ?? res.signal) + "): " + redactPairLinks((res.stderr || res.stdout).trim()).slice(0, 400));
   }
   return res.stdout ?? "";
 }
@@ -453,7 +486,13 @@ async function main(argv: ReadonlyArray<string>) {
     fs.rmSync(o.runDir, { recursive: true, force: true });
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     fs.chmodSync(o.runDir, 0o700);
-    if (!o.keep) cleanup.push(() => fs.rmSync(o.runDir, { recursive: true, force: true }));
+    if (!o.keep) {
+      cleanup.push(() => {
+        // Checked again at delete time: the folder must still resolve inside the scratch root.
+        assertIsolatedDataDir(path.join(o.runDir, ".goat2-dev"), { home, scratchRoots: [scratchRoot] });
+        fs.rmSync(o.runDir, { recursive: true, force: true });
+      });
+    }
     const hostExe = prepareBin(bin, o.hostBin);
     const cliEnv = { HOME: home, PATH: "/usr/bin:/bin" };
     const cli = (...a: string[]) => JSON.parse(run([path.join(bin, "goat2"), "--json", "--data-dir", dataDir, ...a], { env: cliEnv }) || "{}");
@@ -462,7 +501,12 @@ async function main(argv: ReadonlyArray<string>) {
     fs.writeFileSync(replayFile, JSON.stringify(replayScript()));
     fs.writeFileSync(
       path.join(dataDir, "provider-instances.json"),
-      JSON.stringify([replayProviderInstance(process.execPath, path.join(REPO, "scripts", "lib", "mobile-e2e", "replay-acp-agent.ts"), replayFile)]),
+      JSON.stringify(
+        scratchProviderInstances(
+          replayProviderInstance(process.execPath, path.join(REPO, "scripts", "lib", "mobile-e2e", "replay-acp-agent.ts"), replayFile),
+          o.liveTurn ? o.liveModel.instanceId : undefined,
+        ),
+      ),
     );
 
     // Host.
@@ -472,7 +516,14 @@ async function main(argv: ReadonlyArray<string>) {
       const how = await stopProcess(host, 20_000);
       log("host stopped (" + how + ")");
       const pen = path.join(dataDir, "pen", "control.sock");
-      await waitUntil("the scratch Pen node to stop", 15_000, async () => ((await socketAnswers(pen)) ? undefined : true)).catch((e) => log(String(e)));
+      const penGone = () => waitUntil("the scratch Pen node to stop", 15_000, async () => ((await socketAnswers(pen)) ? undefined : true));
+      await penGone().catch(async (e) => {
+        log(String(e) + "; killing the host's process group");
+        try {
+          process.kill(-(host.pid as number), "SIGKILL");
+        } catch {}
+        await penGone();
+      });
     });
     const record = await waitUntil("host.json", o.timeoutMs, () => {
       if (host.exitCode !== null) throw new Error("goat2-host exited (" + host.exitCode + "); see " + path.join(o.runDir, "host.log"));
@@ -532,7 +583,9 @@ async function main(argv: ReadonlyArray<string>) {
         const states = ids.map((id) => cards.get(id));
         const stuck = states.find((c) => c?.status === "needs_you");
         if (stuck) throw new Error("seeded thread " + stuck.title + " stopped: " + (stuck.needsYou?.summary ?? "needs you"));
-        return states.every((c) => c?.status === "idle" || c?.status === "completed") ? true : undefined;
+        const failed = states.find((c) => c?.status === "failed");
+        if (failed) throw new Error("seeded thread " + failed.title + " failed");
+        return states.every((c) => c?.status === "idle") ? true : undefined;
       }, 500);
       log("seeded " + threads.length + " threads and a GOAT Bot conversation on Replay (dev)");
     }
@@ -547,8 +600,7 @@ async function main(argv: ReadonlyArray<string>) {
       }
     }, 1000);
     const pairQr = decodePairLink(invite.qr);
-    const status = cli("connect", "status") as { penNodeId?: string };
-    const environmentId = String(status.penNodeId ?? "");
+    const environmentId = await waitUntil("<dataDir>/environment-id", o.timeoutMs, () => readEnvironmentId(dataDir));
     log("pair link minted (QR v" + pairQr.version + ", direct " + (pairQr.direct.join(", ") || "none") + ", relays " + pairQr.relays.length + ")");
 
     const summary: Record<string, unknown> = {
@@ -585,8 +637,11 @@ async function main(argv: ReadonlyArray<string>) {
     } else {
       const serial = o.serial ?? androidSerial();
       const c = androidCommands(serial, invite.qr, record.port);
-      for (const line of c.reverse) run(line);
-      cleanup.push(() => c.unreverse.forEach((line) => run(line, { allowFail: true })));
+      c.reverse.forEach((line, i) => {
+        run(line);
+        const undo = c.unreverse[i] as string[];
+        cleanup.push(() => void run(undo, { allowFail: true }));
+      });
       open = (url) => void run(androidCommands(serial, url, record.port).open);
       summary.device = { platform: "android", serial };
     }
@@ -601,7 +656,16 @@ async function main(argv: ReadonlyArray<string>) {
     log("phone \"" + String(asked.name) + "\" asks to pair, code " + String(asked.code));
     if (o.accept) {
       const paired = ws.waitFor((f) => f.type === "phones" && f.subId === phones.subId && (f.phones as unknown[]).length > before, o.timeoutMs, "the phone list to include the phone");
-      await ws.command({ type: "answer_phone_pairing", pairingId: asked.pairingId, accept: true });
+      // The host refuses with a passing not_available until its machine identity is known; the pairing stays open.
+      await waitUntil("the host to take the pairing answer", o.timeoutMs, async () => {
+        try {
+          await ws.command({ type: "answer_phone_pairing", pairingId: asked.pairingId, accept: true });
+          return true;
+        } catch (e) {
+          if (/not_available/i.test(String((e as Error).message))) return undefined;
+          throw e;
+        }
+      }, 1000);
       await paired;
       log("paired");
     }
@@ -641,7 +705,7 @@ async function main(argv: ReadonlyArray<string>) {
     await new Promise(() => {});
   } catch (e) {
     if (tornDown) return; // a signal closed the socket under a pending step
-    log("failed: " + (e as Error).message);
+    log("failed: " + redactPairLinks((e as Error).message));
     await teardown(1);
   }
 }

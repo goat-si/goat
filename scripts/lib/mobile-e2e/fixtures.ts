@@ -107,7 +107,7 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplaySc
             "@@ -85,6 +85,9 @@\n     let child = spawn_fake_relay(&dir);\n+    // Bounded wait for the child's ready file before the deadline under test starts.\n+    wait_for_file(&dir.join(\"ready\"), Duration::from_secs(10)).await?;\n     let deadline = arm_deadline(Duration::from_secs(2));"),
           tool("t3", "cargo test -p goat2-mesh dial_retry (50x, RUST_TEST_THREADS=4)", "execute", { command: "for i in $(seq 50); do cargo test -q -p goat2-mesh dial_retry; done" },
             "test pen::dial_tests::dial_retry_backs_off ... ok\n50 runs, 0 failures (load 9.8 on 10 cores)"),
-          { text: "Fixed. The test now waits up to 10 s for the fake relay's ready file before it arms the 2 s deadline it measures, so a slow start no longer counts as a missed retry.\n\n- **Root cause:** deadline armed before the child proved it started\n- **Proof:** 50/50 runs green under CPU load\n- **Changed:** \`crates/goat2-mesh/src/pen/dial_tests.rs\` (+3 lines)" },
+          { text: "Fixed. The test now waits up to 10 s for the fake relay's ready file before it arms the 2 s deadline it measures, so a slow start no longer counts as a missed retry.\n\n- **Root cause:** deadline armed before the child proved it started\n- **Proof:** 50/50 runs green under CPU load\n- **Changed:** `crates/goat2-mesh/src/pen/dial_tests.rs` (+3 lines)" },
         ],
       },
       {
@@ -131,14 +131,14 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplaySc
         match: "[seed:pr]",
         steps: [
           tool("p1", "pull_request.watch #4875", "fetch", { url: "https://github.com/goat-si/goat/pull/4875" }, "watching goat-si/goat#4875 head 3f9c2e1"),
-          { text: "PR watch updates for #4875:\n\n1. Repo Hygiene ✅\n2. Fast TypeScript checks ✅ (typecheck, ratchets)\n3. Fast Rust check ✅ (goat2-mesh, goat2-host-device)\n4. PR Fast Gate ✅\n\nAll fast checks are green on head \`3f9c2e1\`. The change adds a bounded ready wait to the Pen dial test and a Replay (dev) provider for mobile E2E." },
+          { text: "PR watch updates for #4875:\n\n1. Repo Hygiene ✅\n2. Fast TypeScript checks ✅ (typecheck, ratchets)\n3. Fast Rust check ✅ (goat2-mesh, goat2-host-device)\n4. PR Fast Gate ✅\n\nAll fast checks are green on head `3f9c2e1`. The change adds a bounded ready wait to the Pen dial test and a Replay (dev) provider for mobile E2E." },
         ],
       },
       {
         match: "[seed:bot]",
         steps: [
           { thought: "List running work first, then what finished, with the thread each lives in." },
-          { text: "**Running (2)**\n- *Check Settings on GOAT Dev iPhone* — simulator pass, screenshot taken\n- *Watch PR #4875 checks* — waiting for fast CI\n\n**Finished today (3)**\n- *Fix flaky pairing retry* — 50/50 green under load\n- *Collect lane reports* — one decision waiting for you\n- Nightly build \`20261209.2\` installed on this Mac" },
+          { text: "**Running (2)**\n- *Check Settings on GOAT Dev iPhone* — simulator pass, screenshot taken\n- *Watch PR #4875 checks* — waiting for fast CI\n\n**Finished today (3)**\n- *Fix flaky pairing retry* — 50/50 green under load\n- *Collect lane reports* — one decision waiting for you\n- Nightly build `20261209.2` installed on this Mac" },
         ],
       },
       {
