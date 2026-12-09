@@ -2060,7 +2060,8 @@ app.on("before-quit", (event) => {
     if (answer === "cancel") {
       log("quit: cancelled, work keeps running");
       quitting = false;
-      if (subsystemsInstalled) desktopUpdaterBackend.clearQuittingForUpdate();
+      // A swap helper may already wait for this app to exit: it must not swap under the app that keeps running.
+      if (subsystemsInstalled) await desktopUpdaterBackend.cancelHandOff();
       // A signal that arrived while the question was open does not decide a later quit.
       quitFromSignal = false;
       return;
@@ -2076,7 +2077,7 @@ app.on("before-quit", (event) => {
       };
       await (win ? dialog.showMessageBox(win, failed) : dialog.showMessageBox(failed));
       quitting = false;
-      if (subsystemsInstalled) desktopUpdaterBackend.clearQuittingForUpdate();
+      if (subsystemsInstalled) await desktopUpdaterBackend.cancelHandOff();
       quitFromSignal = false;
       return;
     }

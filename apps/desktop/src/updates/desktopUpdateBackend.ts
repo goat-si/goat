@@ -3,7 +3,7 @@ import { isPersonAway, type PresencePort } from "./updatePresence.ts";
 import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
 import { createPublicKey } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, realpath, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import {
   DesktopUpdates,
@@ -151,6 +151,12 @@ export interface DesktopUpdaterBackend {
   configure(): void;
   isQuittingForUpdate(): boolean;
   clearQuittingForUpdate(): void;
+  /**
+   * The app keeps running after a quit that would have installed a handed-off update (the person cancelled it, or
+   * the host did not detach): the waiting swap helper is told to give up, and a newer update may stage again.
+   * A successful quit calls clearQuittingForUpdate only. Hand-offs with no cancel channel (installers, Windows) stay.
+   */
+  cancelHandOff(): Promise<void>;
   /**
    * Runs at quit (main.ts will-quit). Waits for an install still staging, so the app never exits with an update
    * disk image attached inside a staging folder; an install already handed to its helper counts as done; otherwise
@@ -524,6 +530,8 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   // a handoff, while the app is still quitting (host stop, browser tabs), and a quit that lands mid-staging.
   let installRun: Promise<unknown> | null = null;
   let handedOff = false;
+  // The waiting Unix swap helper's cancel marker (applyVerifiedUpdate.ts SWAP_HELPER_SCRIPT $13).
+  let handOffCancelPath: string | null = null;
   let leftoverSweep: Promise<UpdateLeftoverSweep> | null = null;
 
   const adapter = createElectronUpdaterAdapter({
@@ -616,6 +624,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         return deferred();
       } else if (applied.kind === "helper-spawned") {
         handedOff = true;
+        handOffCancelPath = applied.cancelPath ?? null;
         // The Windows helper runs setup.exe from the cache after this app exits, possibly after a new GOAT started.
         if (applied.method === "windows-installer") await recordHandoff(downloadedFile, applied.helperPid ?? null);
         options.log?.(
@@ -757,6 +766,23 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     },
     clearQuittingForUpdate(): void {
       quittingForUpdate = false;
+    },
+    async cancelHandOff(): Promise<void> {
+      quittingForUpdate = false;
+      const cancelPath = handOffCancelPath;
+      if (!handedOff || cancelPath === null) return;
+      try {
+        await writeFile(cancelPath, "", { flag: "w" });
+      } catch (error) {
+        // The helper already finished or gave up and removed its staging folder: nothing waits any more.
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          options.log?.(`updates: could not cancel the waiting update helper: ${String(error)}`);
+          return;
+        }
+      }
+      handedOff = false;
+      handOffCancelPath = null;
+      options.log?.("updates: the app keeps running; the waiting update helper was told to leave the installed app unchanged");
     },
     async installOnQuit(): Promise<boolean> {
       installingOnQuit = true;

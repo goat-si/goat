@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -348,6 +348,14 @@ describe("createDesktopUpdaterBackend", () => {
       assert.deepEqual(inPlace.spawns[0]!.args.slice(0, 5), ["-c", SWAP_HELPER_SCRIPT, "goat2-update-helper", "4242", appDir]);
       assert.equal(backend.isQuittingForUpdate(), true);
       assert.equal(quitCalls, 1);
+      // The quit is cancelled after all: the waiting helper is told to leave the app alone, and the update can be
+      // handed off again instead of being locked out behind a helper that will never swap.
+      const cancelMarker = inPlace.spawns[0]!.args[15]!;
+      await backend.cancelHandOff();
+      assert.equal(backend.isQuittingForUpdate(), false);
+      assert.equal((await lstat(cancelMarker)).isFile(), true);
+      assert.equal(await backend.adapter.quitAndInstall(), undefined);
+      assert.equal(inPlace.spawns.length, 2, "a new hand-off after the cancelled one");
       assert.ok(broadcastStatuses.includes("checking"));
       assert.ok(broadcastStatuses.includes("available"));
       assert.ok(broadcastStatuses.includes("downloading"));
@@ -423,7 +431,8 @@ describe("createDesktopUpdaterBackend", () => {
       const next = await backend.adapter.quitAndInstall({ automatic: true });
       assert.equal(next, undefined);
       assert.equal(inPlace.spawns.length, 1);
-      assert.equal(inPlace.spawns[0]!.args.at(-1), "background");
+      // $12 relaunch activation (applyVerifiedUpdate.ts SWAP_HELPER_SCRIPT), before the cancel marker and journal.
+      assert.equal(inPlace.spawns[0]!.args[14], "background");
       assert.equal(quitCalls, 1);
     } finally {
       backend.dispose();
