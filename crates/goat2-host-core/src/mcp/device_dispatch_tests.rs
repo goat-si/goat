@@ -664,8 +664,9 @@ async fn phone_use_off_refuses_device_paths_releases_a_mid_open_session_and_keep
 /// the access check; every other caller outcome is refused with its own reason, lookups failing closed.
 #[test]
 fn caller_project_outcomes_fail_closed() {
+    type Card<'a> = Option<(bool, Option<&'a str>)>;
     let known = |id: &str| Ok::<bool, ()>(id == "prj-a");
-    let cases: [(Option<(bool, Option<&str>)>, CallerProject); 6] = [
+    let cases: [(Card, CallerProject); 6] = [
         (
             Some((false, Some("prj-a"))),
             CallerProject::Project("prj-a".into()),

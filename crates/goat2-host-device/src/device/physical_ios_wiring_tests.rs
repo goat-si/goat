@@ -12,6 +12,7 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 use super::test_support::{
     FakeDeviceHost, FakeHubDevice, disable_device_support, enable_device_support,
+    usb_control_default_off,
 };
 use super::{DeviceIdleConfig, DeviceService, PhysicalIosFactory, proxy, proxy_tests};
 use crate::physical_ios::*;
@@ -550,7 +551,24 @@ impl Fixture {
         .await
     }
     async fn with_host(ui_token: &str, host: Arc<FakeDeviceHost>) -> Self {
+        Self::with_host_and_dir(ui_token, host, tempfile::tempdir().unwrap()).await
+    }
+    /// The phone starts read-only (USB control default off): tests of a person's grant and revoke.
+    async fn read_only(ui_token: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        usb_control_default_off(dir.path());
+        Self::with_host_and_dir(
+            ui_token,
+            FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]),
+            dir,
+        )
+        .await
+    }
+    async fn with_host_and_dir(
+        ui_token: &str,
+        host: Arc<FakeDeviceHost>,
+        dir: tempfile::TempDir,
+    ) -> Self {
         let backend = FakePhysicalIosBackend::new();
         let factory_calls = Arc::new(AtomicUsize::new(0));
         let factory: PhysicalIosFactory = {
@@ -689,7 +707,7 @@ async fn physical_ios_wiring_authentication_and_zero_eager_initialization() {
 
 #[tokio::test]
 async fn physical_ios_wiring_agent_access_control_and_project_revocation() {
-    let f = Fixture::new(UI).await;
+    let f = Fixture::read_only(UI).await;
     enable_device_support(&f.service, true).await;
     let agent = f
         .service
@@ -1801,7 +1819,7 @@ async fn device_service_routes_physical_ios_open_screenshot_and_sensitive_policy
 
 #[tokio::test]
 async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_routing() {
-    let f = Fixture::new(UI).await;
+    let f = Fixture::read_only(UI).await;
     enable_device_support(&f.service, true).await;
     let _ = f.service.list(false, None).await.unwrap();
 
@@ -2272,7 +2290,7 @@ fn physical_summary(service: &DeviceService) -> super::DeviceSummary {
 /// and SSE right away (no extra list), including after a partial failure.
 #[tokio::test]
 async fn physical_ios_policy_changes_publish_to_state_and_events_immediately() {
-    let f = Fixture::new(UI).await;
+    let f = Fixture::read_only(UI).await;
     enable_device_support(&f.service, true).await;
     let listed = f
         .client
@@ -2680,7 +2698,7 @@ async fn input_ticket_requires_udid_is_single_use_scoped_and_revoked_on_device_d
 #[tokio::test]
 async fn phone_relay_withholds_a_locked_iphone_and_relays_its_input() {
     use goat2_contracts::PhoneRelayInput;
-    let f = Fixture::new(UI).await;
+    let f = Fixture::read_only(UI).await;
     enable_device_support(&f.service, false).await;
     f.backend.state.lock().unwrap().screenshot_bytes =
         Some(super::test_support::real_png(30, 60, "lock-screen-note"));
@@ -2762,4 +2780,51 @@ async fn phone_relay_withholds_a_locked_iphone_and_relays_its_input() {
     assert!(err.message.contains("device_locked"), "{err:?}");
     assert_eq!(sent(&f), 1, "{:?}", f.backend.calls());
     f.finish().await;
+}
+
+/// Plan 2026-12-09 S12: a USB iPhone is listed with agent control; a person's Disable through the
+/// control-mode route is saved, so a restart and rediscovery keep it read-only until the person enables it.
+#[tokio::test]
+async fn physical_ios_usb_default_and_saved_disable_survive_restart() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let _ = f.service.list(false, None).await.unwrap();
+    assert_eq!(physical_summary(&f.service).allow_control, Some(true));
+
+    let res = f
+        .post(
+            &f.physical("control-mode"),
+            UI,
+            json!({"allowControl": false}),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let _ = f.service.list(false, None).await.unwrap();
+    assert_eq!(physical_summary(&f.service).allow_control, Some(false));
+
+    // Restart: a new device service over the same data folder and phone.
+    let data_dir = f._dir.path().to_path_buf();
+    let backend = f.backend.clone();
+    f.service.shutdown_all().await;
+    let factory: PhysicalIosFactory =
+        Arc::new(move || Ok(Arc::new(PhysicalIosService::new(backend.clone()))));
+    let restarted = DeviceService::with_host_and_physical_ios(
+        data_dir,
+        UI.into(),
+        FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]),
+        DeviceIdleConfig::default(),
+        factory,
+    );
+    enable_device_support(&restarted, true).await;
+    let _ = restarted.list(false, None).await.unwrap();
+    assert_eq!(physical_summary(&restarted).allow_control, Some(false));
+    let phys = restarted.resolve_physical_ios().unwrap();
+    restarted
+        .set_physical_ios_control(&phys, UDID, true)
+        .await
+        .unwrap();
+    let _ = restarted.list(false, None).await.unwrap();
+    assert_eq!(physical_summary(&restarted).allow_control, Some(true));
+    restarted.shutdown_all().await;
+    f.server.abort();
 }

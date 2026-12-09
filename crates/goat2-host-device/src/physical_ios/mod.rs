@@ -123,6 +123,8 @@ pub enum PhysicalIosError {
     /// and input are withheld. Retryable; distinct from a real `device_locked` signal.
     LockStateUnknown,
     UpstreamError(String),
+    /// A person's control change could not be saved (`config.json`); a Disable stays in effect.
+    SettingsFailed(String),
 }
 impl PhysicalIosError {
     /// Whether retrying the same request shortly can succeed without a person acting.
@@ -156,6 +158,7 @@ impl PhysicalIosError {
             Self::DeviceBusy => "device_busy",
             Self::LockStateUnknown => "lock_state_unknown",
             Self::UpstreamError(_) => "upstream_error",
+            Self::SettingsFailed(_) => "settings_failed",
         }
     }
     pub fn http_status(&self) -> StatusCode {
@@ -172,6 +175,7 @@ impl PhysicalIosError {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             Self::UpstreamError(_) => StatusCode::BAD_GATEWAY,
+            Self::SettingsFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::LaunchRejected => StatusCode::CONFLICT,
             _ => StatusCode::CONFLICT,
         }
@@ -204,6 +208,7 @@ impl PhysicalIosError {
             Self::DeviceBusy => "Device is busy; retry shortly",
             Self::LockStateUnknown => "Device lock state could not be confirmed; retry shortly",
             Self::UpstreamError(_) => "Device operation failed",
+            Self::SettingsFailed(_) => "The device control setting could not be saved",
         }
     }
 }
@@ -344,6 +349,36 @@ pub trait PhysicalIosBackend: Send + Sync {
 pub struct DevicePolicy {
     pub allow_control: bool,
     pub paused: bool,
+    /// The control came from the USB default (not a person's Enable): it ends when the device leaves
+    /// USB and comes back when it returns on USB, unless a person changed it meanwhile.
+    pub auto_usb: bool,
+}
+/// Whether a physical iPhone or iPad on USB gets agent control without a person's grant (its UDID).
+pub type UsbControlDefault = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// One entry per UDID, the USB one when a device shows on both USB and Wi-Fi (its Wi-Fi host is kept),
+/// so the USB default and the device list never depend on the order discovery reported them in.
+fn prefer_usb(devices: Vec<PhysicalDeviceInfo>) -> Vec<PhysicalDeviceInfo> {
+    let mut out: Vec<PhysicalDeviceInfo> = Vec::with_capacity(devices.len());
+    for device in devices {
+        match out
+            .iter_mut()
+            .find(|o| o.udid.eq_ignore_ascii_case(&device.udid))
+        {
+            Some(kept)
+                if kept.transport != TransportKind::Usb
+                    && device.transport == TransportKind::Usb =>
+            {
+                let wifi_host = kept.wifi_host.take();
+                *kept = device;
+                if kept.wifi_host.is_none() {
+                    kept.wifi_host = wifi_host;
+                }
+            }
+            Some(_) => {}
+            None => out.push(device),
+        }
+    }
+    out
 }
 struct LiveTouchAuth<'a> {
     owner: &'a str,
@@ -361,6 +396,7 @@ struct ActiveLiveTouch {
 pub struct PhysicalIosService {
     backend: Arc<dyn PhysicalIosBackend>,
     policies: StdMutex<HashMap<String, DevicePolicy>>,
+    usb_control_default: StdMutex<Option<UsbControlDefault>>,
     wifi_hosts: StdMutex<BoundedWifiHosts>,
     control_epochs: StdMutex<HashMap<String, u64>>,
     locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -394,6 +430,7 @@ impl PhysicalIosService {
         Self {
             backend,
             policies: StdMutex::new(HashMap::new()),
+            usb_control_default: StdMutex::new(None),
             wifi_hosts: StdMutex::new(BoundedWifiHosts::default()),
             control_epochs: StdMutex::new(HashMap::new()),
             locks: StdMutex::new(HashMap::new()),
@@ -527,6 +564,67 @@ impl PhysicalIosService {
         self.clear_all_active_live_touches();
         self.backend.set_block_sensitive_apps(enabled);
     }
+    /// Sets who decides whether a USB device gets agent control on discovery (the device service: on
+    /// unless a person revoked it). Without it every device starts read-only, as before.
+    pub fn set_usb_control_default(&self, decide: UsbControlDefault) {
+        *self
+            .usb_control_default
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(decide);
+    }
+    /// Applies the USB default after a discovery pass (plan 2026-12-09 S12): a USB device with no policy,
+    /// or whose automatic control ended when it left USB, gets control when the default allows it; an
+    /// automatic control whose device is no longer on USB (now Wi-Fi only, or gone) ends at once: its
+    /// epoch is bumped, leases and live touches are revoked and its HID is released. A person's own
+    /// choices (Disable, Enable) and pauses are never changed here. Before the first pass nothing is
+    /// granted, so a device opened before discovery stays read-only.
+    async fn apply_usb_control_default(&self, devices: &[PhysicalDeviceInfo]) {
+        let Some(decide) = self
+            .usb_control_default
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        else {
+            return;
+        };
+        // Keyed like a person's choice (`validate_udid` upper-cases), so both meet in one policy.
+        let usb: std::collections::HashSet<String> = devices
+            .iter()
+            .filter(|d| d.transport == TransportKind::Usb)
+            .map(|d| d.udid.to_ascii_uppercase())
+            .collect();
+        let allowed: Vec<&String> = usb.iter().filter(|udid| decide(udid)).collect();
+        let mut ended = Vec::new();
+        {
+            let mut policies = self.policies.lock().unwrap();
+            for udid in allowed {
+                let policy = policies.entry(udid.clone()).or_insert(DevicePolicy {
+                    allow_control: false,
+                    paused: false,
+                    auto_usb: true,
+                });
+                if policy.auto_usb {
+                    policy.allow_control = true;
+                }
+            }
+            for (udid, policy) in policies.iter_mut() {
+                if policy.auto_usb && policy.allow_control && !usb.contains(udid) {
+                    policy.allow_control = false;
+                    ended.push(udid.clone());
+                }
+            }
+        }
+        for udid in ended {
+            let epoch = self.bump_control_epoch(&udid);
+            self.clear_active_live_touches_for_device(&udid);
+            self.leases.lock().unwrap().revoke_udid(&udid);
+            self.revoke();
+            if let Err(err) = self.backend.revoke_control(&udid, epoch).await {
+                tracing::warn!(error = %err, "ending automatic USB control failed at the sidecar");
+            }
+            let _ = self.backend.release_hid(&udid).await;
+        }
+    }
     pub fn device_policy(&self, id: &str) -> DevicePolicy {
         self.policies
             .lock()
@@ -541,7 +639,8 @@ impl PhysicalIosService {
     }
     async fn list_devices_inner(&self) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError> {
         self.ensure_running()?;
-        let mut devices = self.backend.list_devices().await?;
+        let mut devices = prefer_usb(self.backend.list_devices().await?);
+        self.apply_usb_control_default(&devices).await;
         self.ensure_running()?;
         *self.last_list_activity.lock().unwrap() = Some(Instant::now());
         for d in &mut devices {
@@ -1418,12 +1517,12 @@ impl PhysicalIosService {
         self.ensure_running()?;
         let id = validate_udid(id)?;
         let epoch = if !enabled {
-            self.policies
-                .lock()
-                .unwrap()
-                .entry(id.clone())
-                .or_default()
-                .allow_control = false;
+            // A person's choice: the USB default never changes it again (auto_usb off).
+            let mut policies = self.policies.lock().unwrap();
+            let policy = policies.entry(id.clone()).or_default();
+            policy.allow_control = false;
+            policy.auto_usb = false;
+            drop(policies);
             let epoch = self.bump_control_epoch(&id);
             self.clear_active_live_touches_for_device(&id);
             self.leases.lock().unwrap().revoke_udid(&id);
@@ -1440,12 +1539,12 @@ impl PhysicalIosService {
         }
         let lock = self.lock(&id);
         let _guard = lock.lock().await;
-        self.policies
-            .lock()
-            .unwrap()
-            .entry(id.clone())
-            .or_default()
-            .allow_control = enabled;
+        {
+            let mut policies = self.policies.lock().unwrap();
+            let policy = policies.entry(id.clone()).or_default();
+            policy.allow_control = enabled;
+            policy.auto_usb = false;
+        }
         if !enabled {
             self.ensure_running()?;
             let _ = self.backend.release_hid(&id).await;

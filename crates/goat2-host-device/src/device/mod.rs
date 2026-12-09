@@ -50,7 +50,8 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
 use tokio::task::AbortHandle;
 
 use self::config::{
-    PersistedDeviceConfig, config_allows_project, load_persisted_config, save_persisted_config,
+    PersistedDeviceConfig, android_control_key, config_allows_project, ios_control_key,
+    load_persisted_config, save_persisted_config, usb_control_allowed,
 };
 
 use self::agent::{
@@ -204,6 +205,9 @@ struct DeviceServiceInner {
     /// shutdown). A grant that read the phone's identity before a revoke landed is refused, so an
     /// in-flight grant can never undo a revoke that already returned.
     android_control_generation: u64,
+    /// Android serials whose grant discovery dropped (unplugged, or moved from USB to Wi-Fi): the phone
+    /// engine's control of them is ended by the next [DeviceService::settle_android_grants].
+    pending_android_revokes: Vec<String>,
     shutting_down: bool,
 }
 
@@ -285,6 +289,11 @@ pub struct DeviceService {
     /// Answers the phone relay's Android reads (`dumpsys window windows`, `screencap`); `None`
     /// uses adb. Tests set a fake.
     android_adb_probe: StdMutex<Option<phone_relay::AndroidAdbProbe>>,
+    /// Serialises writes of `config.json`: each save writes the in-memory config as it is then, so a
+    /// person's phone control change and a settings change never overwrite each other on disk.
+    config_save_lock: AsyncMutex<()>,
+    /// Serialises a person's physical iPhone/iPad control changes (Disable, Enable) end to end.
+    ios_control_lock: AsyncMutex<()>,
 }
 
 /// Which phones are attached right now, from usbmuxd (iOS, USB and paired Wi-Fi) and the adb
@@ -521,6 +530,7 @@ impl DeviceService {
             android_avd_aliases: HashMap::new(),
             android_control_grants: HashMap::new(),
             android_control_generation: 0,
+            pending_android_revokes: Vec::new(),
             shutting_down: false,
         }));
         let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
@@ -561,6 +571,8 @@ impl DeviceService {
             presence_watch: StdMutex::new(None),
             discovery_requested: std::sync::atomic::AtomicBool::new(false),
             android_adb_probe: StdMutex::new(None),
+            config_save_lock: AsyncMutex::new(()),
+            ios_control_lock: AsyncMutex::new(()),
             presence_probe: StdMutex::new({
                 // Unit tests never touch real usbmuxd/adb unless a test injects a probe.
                 #[cfg(test)]
@@ -975,15 +987,22 @@ impl DeviceService {
             guard.android_control_generation = guard.android_control_generation.wrapping_add(1);
         }
         if devices_updated && !guard.android_control_grants.is_empty() {
+            let mut dropped = Vec::new();
             guard.android_control_grants.retain(|(h, serial), _| {
-                next.devices.iter().any(|d| {
+                let keep = next.devices.iter().any(|d| {
                     d.host_id == *h
                         && d.id == *serial
                         && d.platform == DevicePlatform::Android
                         && d.physical
-                })
+                });
+                if !keep {
+                    dropped.push(serial.clone());
+                }
+                keep
             });
+            guard.pending_android_revokes.extend(dropped);
         }
+        grant_usb_android_locked(&mut guard, &next);
         overlay_android_control(&mut next, &guard.android_control_grants);
         next.revision = prev.revision + 1;
         let next = with_boot_records(&prev, next, devices_updated);
@@ -1153,6 +1172,14 @@ impl DeviceService {
         }
         let svc = (self.physical_ios_factory)()?;
         svc.set_block_sensitive_apps(self.block_sensitive_apps());
+        // USB iPhones and iPads not revoked by a person get agent control on discovery (owner 2026-12-09).
+        let inner = Arc::downgrade(&self.inner);
+        svc.set_usb_control_default(Arc::new(move |udid: &str| {
+            inner.upgrade().is_some_and(|inner| {
+                let guard = inner.lock().unwrap_or_else(|p| p.into_inner());
+                usb_control_allowed(&guard.config, &ios_control_key(udid))
+            })
+        }));
         guard.physical_ios = Some(svc.clone());
         Ok(svc)
     }
@@ -1765,6 +1792,7 @@ impl DeviceService {
         observed_generation: u64,
     ) -> Result<DeviceServiceState, DeviceError> {
         let host = Self::ensure_local_host_id(host_id)?;
+        let mut unrevoked: Vec<String> = Vec::new();
         let revoked: Vec<String> = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             if guard.shutting_down || !guard.config.enable_device_support {
@@ -1792,6 +1820,12 @@ impl DeviceService {
                         true,
                     ));
                 }
+                // A person's Enable clears a saved revoke of this phone (saved below).
+                for key in android_control_keys(serial) {
+                    if guard.config.physical_control_revoked.remove(&key) {
+                        unrevoked.push(key);
+                    }
+                }
                 guard.android_control_grants.insert(
                     (host.to_owned(), serial.to_owned()),
                     hardware_serial.filter(|s| !s.is_empty()),
@@ -1802,11 +1836,30 @@ impl DeviceService {
                 if !revoked.iter().any(|s| s == serial) {
                     revoked.push(serial.to_owned());
                 }
+                // Recorded under the same lock as the grant removal, so no discovery pass can grant it
+                // again; saved below, after the phone engine's control has ended.
+                for key in revoked.iter().flat_map(|s| android_control_keys(s)) {
+                    guard.config.physical_control_revoked.insert(key);
+                }
                 revoked
             }
         };
         let next = self.publish(false, |cur, _| cur.clone());
         self.revoke_phone_control(&revoked).await;
+        if let Err(err) = self.save_config_now().await {
+            if allow_control {
+                // The Enable was not saved: undo it so memory never grants more than disk would.
+                let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                guard.config.physical_control_revoked.extend(unrevoked);
+                guard
+                    .android_control_grants
+                    .remove(&(host.to_owned(), serial.to_owned()));
+                guard.android_control_generation = guard.android_control_generation.wrapping_add(1);
+                drop(guard);
+                self.publish(false, |cur, _| cur.clone());
+            }
+            return Err(err);
+        }
         Ok(next)
     }
 
@@ -1854,6 +1907,134 @@ impl DeviceService {
             .android_control_grants
             .keys()
             .any(|(h, _)| h == host)
+    }
+
+    /// Saves the in-memory device config as it is now. Every save path takes [Self::config_save_lock], so
+    /// the last write always carries the latest person's choices.
+    async fn save_config_now(&self) -> Result<(), DeviceError> {
+        let _save = self.config_save_lock.lock().await;
+        let cfg = self
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .config
+            .clone();
+        save_persisted_config(&self.data_dir, &cfg).await
+    }
+
+    /// Ends the phone engine's control of Android phones whose grant discovery dropped (unplugged, or
+    /// moved from USB to Wi-Fi) and records the hardware serial of grants made without one (automatic USB
+    /// grants), so a later revoke through another transport of the same phone finds it.
+    async fn settle_android_grants(&self) {
+        let (dropped, unknown, generation) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let unknown: Vec<(String, String)> = guard
+                .android_control_grants
+                .iter()
+                .filter(|(_, hw)| hw.is_none())
+                .map(|(key, _)| key.clone())
+                .collect();
+            (
+                std::mem::take(&mut guard.pending_android_revokes),
+                unknown,
+                guard.android_control_generation,
+            )
+        };
+        self.revoke_phone_control(&dropped).await;
+        for (host, serial) in unknown {
+            let Some(hw) = self.android_hardware_serial(&serial).await else {
+                continue;
+            };
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.android_control_generation != generation {
+                return;
+            }
+            if let Some(slot) = guard.android_control_grants.get_mut(&(host, serial))
+                && slot.is_none()
+            {
+                *slot = Some(hw);
+            }
+        }
+    }
+
+    async fn android_hardware_serial(&self, serial: &str) -> Option<String> {
+        // Unit tests never reach a real adb unless they set a probe.
+        #[cfg(test)]
+        if self
+            .android_adb_probe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none()
+        {
+            return None;
+        }
+        let raw = self
+            .android_read(serial, phone_relay::AndroidRead::HardwareSerial)
+            .await?;
+        let hw = String::from_utf8_lossy(&raw).trim().to_owned();
+        (!hw.is_empty()).then_some(hw)
+    }
+
+    /// A person's Enable/Disable of agent control for a physical iPhone or iPad (Settings, the Device
+    /// panel, another machine's Settings). Disable is recorded and applied on the phone first, then saved;
+    /// a failed save leaves the phone read-only and returns the error. Enable is saved first, then applied.
+    pub(crate) async fn set_physical_ios_control(
+        &self,
+        phys: &Arc<crate::physical_ios::PhysicalIosService>,
+        udid: &str,
+        allow_control: bool,
+    ) -> Result<(), crate::physical_ios::PhysicalIosError> {
+        let _serial = self.ios_control_lock.lock().await;
+        let key = ios_control_key(udid);
+        let saved = |res: Result<(), DeviceError>| {
+            res.map_err(|e| crate::physical_ios::PhysicalIosError::SettingsFailed(e.message))
+        };
+        if allow_control {
+            let removed = self
+                .inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .config
+                .physical_control_revoked
+                .remove(&key);
+            if let Err(err) = saved(self.save_config_now().await) {
+                if removed {
+                    self.inner
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .config
+                        .physical_control_revoked
+                        .insert(key);
+                }
+                return Err(err);
+            }
+            return phys.set_control_mode(udid, true).await;
+        }
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .config
+            .physical_control_revoked
+            .insert(key);
+        let applied = phys.set_control_mode(udid, false).await;
+        let stored = saved(self.save_config_now().await);
+        applied.and(stored)
+    }
+
+    /// The hardware serial recorded with a physical Android phone's control grant, if any.
+    pub fn android_grant_hardware_serial(
+        &self,
+        host_id: Option<&str>,
+        serial: &str,
+    ) -> Option<String> {
+        let host = host_id.unwrap_or(LOCAL_DEVICE_HOST_ID);
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .android_control_grants
+            .get(&(host.to_owned(), serial.to_owned()))
+            .cloned()
+            .flatten()
     }
 
     async fn revoke_phone_control(&self, device_ids: &[String]) {
@@ -2060,6 +2241,7 @@ impl DeviceService {
                 DeviceHostStatusEntry::simple(DeviceHostStatus::Failed, Some(err.message)),
             );
         }
+        self.settle_android_grants().await;
         if self.should_poll_physical_ios_on_list().await {
             match self.resolve_physical_ios() {
                 Ok(phys) => match phys.list_devices().await {
@@ -2113,6 +2295,9 @@ impl DeviceService {
     ) -> Result<DeviceServiceState, DeviceError> {
         {
             let _lifecycle = self.lifecycle_lock.lock().await;
+            // Held until the new config is in memory: a phone control change saved meanwhile then
+            // writes this config with its own choice on top (see [Self::save_config_now]).
+            let _save = self.config_save_lock.lock().await;
             let mut next_cfg = self
                 .inner
                 .lock()
@@ -2143,11 +2328,18 @@ impl DeviceService {
                     }
                 }
             }
+            {
+                // A person's phone control choices are not part of this request: keep the current ones.
+                let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                next_cfg.physical_control_revoked = guard.config.physical_control_revoked.clone();
+                next_cfg.usb_control_default = guard.config.usb_control_default;
+            }
             save_persisted_config(&self.data_dir, &next_cfg).await?;
 
             // Publish config first while holding lifecycle_lock so any waiting agent_target sees revocation immediately.
             let (old_phys, revoke_phys) = {
                 let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                next_cfg.physical_control_revoked = guard.config.physical_control_revoked.clone();
                 guard.config = next_cfg.clone();
                 guard.discovery_details.clear();
                 if !next_cfg.enable_device_support {
@@ -3403,6 +3595,44 @@ fn resolve_device_alias_locked(
     device_id.to_owned()
 }
 
+/// Grants agent control to every physical Android phone on USB that a person has not revoked (owner
+/// 2026-12-09). Wi-Fi transports (`ip:port`, mDNS) are never granted here; the hub's rows carry no
+/// transport, so it is read from the serial as adb discovery does. Runs under the service lock, so a
+/// revoke that already recorded its key can never be undone by a discovery pass.
+fn grant_usb_android_locked(inner: &mut DeviceServiceInner, next: &DeviceServiceState) {
+    for d in &next.devices {
+        if d.platform == DevicePlatform::Android
+            && d.physical
+            && d.transport.as_deref().map_or_else(
+                || android_adb::is_usb_serial(&d.id),
+                |transport| transport == "usb",
+            )
+            && usb_control_allowed(&inner.config, &android_control_key(&d.id))
+        {
+            inner
+                .android_control_grants
+                .entry((d.host_id.clone(), d.id.clone()))
+                .or_insert(None);
+        }
+    }
+}
+
+/// The persisted keys a person's Android control change applies to: the serial itself and, for an mDNS
+/// Wireless debugging name, the USB serial it derives from.
+fn android_control_keys(serial: &str) -> Vec<String> {
+    let mut keys = vec![android_control_key(serial)];
+    if let Some(usb) = serial
+        .strip_suffix("._adb-tls-connect._tcp")
+        .and_then(|s| s.strip_prefix("adb-"))
+        .and_then(|s| s.rsplit_once('-'))
+        .map(|(usb, _)| usb)
+        .filter(|usb| !usb.is_empty())
+    {
+        keys.push(android_control_key(usb));
+    }
+    keys
+}
+
 /// Publishes each physical Android phone's operator control grant as `allow_control`:
 /// `Some(true)` when granted, otherwise `Some(false)` (read-only). Discovery rebuilds rows with
 /// `None`, so every publish runs this to keep the access policy fail-closed.
@@ -3500,6 +3730,10 @@ mod tests;
 #[cfg(test)]
 #[path = "android_control_tests.rs"]
 mod android_control_tests;
+
+#[cfg(test)]
+#[path = "physical_control_tests.rs"]
+mod physical_control_tests;
 
 /// Whether a usbmuxd `ListDevices` XML plist response contains an attached physical iOS device.
 pub(crate) fn parse_usbmuxd_list_has_devices(xml: &str) -> bool {

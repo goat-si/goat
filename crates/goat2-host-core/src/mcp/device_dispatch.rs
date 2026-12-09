@@ -109,11 +109,16 @@ pub(crate) fn resolve_caller_project(host: &Host, caller: &Caller) -> CallerProj
 }
 
 /// The project whose device access applies to `caller`, or the refusal for a caller that cannot be resolved.
-fn caller_access_scope(host: &Host, caller: &Caller) -> Result<Option<String>, SurfaceResult> {
+fn caller_access_scope(host: &Host, caller: &Caller) -> Result<Option<String>, Box<SurfaceResult>> {
     resolve_caller_project(host, caller)
         .access_scope()
         .map_err(|(reason, message, retryable)| {
-            SurfaceResult::err(ErrorCode::PermissionDenied, reason, message, retryable)
+            Box::new(SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                reason,
+                message,
+                retryable,
+            ))
         })
 }
 
@@ -137,7 +142,7 @@ pub(crate) async fn authorize_device_access(
     if phone_use_skill_disabled(host) {
         return Err(phone_use_disabled_error());
     }
-    let project_id = caller_access_scope(host, caller)?;
+    let project_id = caller_access_scope(host, caller).map_err(|refusal| *refusal)?;
     if host
         .devices()
         .agent_access_allowed_for(project_id.as_deref())
@@ -266,7 +271,9 @@ impl DeviceBackend for HostDeviceBackend<'_> {
             .await
     }
     fn caller_refusal(&self) -> Option<SurfaceResult> {
-        caller_access_scope(self.host, self.caller).err()
+        caller_access_scope(self.host, self.caller)
+            .err()
+            .map(|refusal| *refusal)
     }
     fn phone_use_disabled(&self) -> bool {
         phone_use_skill_disabled(self.host)
