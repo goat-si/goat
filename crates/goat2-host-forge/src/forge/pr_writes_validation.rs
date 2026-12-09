@@ -81,8 +81,6 @@ pub(super) fn issue_input_valid(method: &str, input: &Value) -> bool {
     }
 }
 
-/// Split the same host and credential scope into bounded batches.
-
 pub(super) fn valid_response(method: &str, value: &Value, request: &PullRequestRef) -> bool {
     let Some(object) = value.as_object() else {
         return false;

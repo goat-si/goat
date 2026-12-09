@@ -34,6 +34,7 @@ struct IssuePermissions {
     metadata: bool,
 }
 
+/// Split the same host and credential scope into bounded batches.
 fn watch_scope_batches<T: Eq + std::hash::Hash + Clone>(scopes: &[(String, T)]) -> Vec<Vec<usize>> {
     use std::collections::HashMap;
     let mut groups: HashMap<(String, T), Vec<usize>> = HashMap::new();

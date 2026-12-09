@@ -255,8 +255,7 @@ fn provider_scope_diagnostics_are_bounded_and_pass_through() {
     ))
     .unwrap();
     let validated = validate_providers(serde_json::json!([fixture.clone()])).unwrap();
-    let public: goat2_contracts::ForgeProviderStatus =
-        validated.into_iter().next().unwrap().into();
+    let public: goat2_contracts::ForgeProviderStatus = validated.into_iter().next().unwrap().into();
     assert_eq!(serde_json::to_value(public).unwrap(), fixture);
     for bad in [
         serde_json::json!({"kind":"fine-grained","missingScopes":["repo"]}),

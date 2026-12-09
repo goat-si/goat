@@ -32,11 +32,11 @@ pub mod github_app;
 pub mod helper;
 pub mod host;
 pub mod protocol;
+mod read_flight;
 pub mod vcs_broadcaster;
 mod vcs_broadcaster_loops;
 mod vcs_noisy_policy;
 mod vcs_watcher;
-mod read_flight;
 
 use protocol::{ForgeProviderStatus, PullRequestActivity, PullRequestDetail};
 
