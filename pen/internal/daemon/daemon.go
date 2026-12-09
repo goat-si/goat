@@ -10,6 +10,7 @@ import (
 	"maps"
 	randv2 "math/rand/v2"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"sync"
@@ -150,6 +151,14 @@ type Options struct {
 	// InterfaceAddrs, when set, replaces this machine's interface addresses where the addrs record looks for Tailscale
 	// ones (tests).
 	InterfaceAddrs func() []IfaceAddr
+	// DefaultRouteAddr, when set, replaces finding the address this machine's default route sends from, which puts that
+	// interface's LAN addresses first (tests; lanaddrs.go).
+	DefaultRouteAddr func() (netip.Addr, bool)
+	// DirectProbe, when set, replaces the self-probe that checks this node's own listener answers on a LAN address
+	// before it is handed out (tests; lanaddrs.go).
+	DirectProbe func(ctx context.Context, ap netip.AddrPort) error
+	// LANCheckEvery is how often lan mode diagnoses its LAN addresses for status (0: 30 s).
+	LANCheckEvery time.Duration
 	// OnPushRevoke, when set, is called with no daemon locks held during account deletion, logout,
 	// member/device revocation, node leave, and dropped service clients to revoke push device
 	// registrations remotely.
@@ -223,6 +232,7 @@ type Daemon struct {
 	learned []string
 
 	direct    directState
+	lanProbes lanProbes
 	codeJoins codeJoinBook
 	// rendezvous is the code join rendezvous on the relays while the host keeps it open (codejoin_relay.go).
 	rendezvous rendezvousBook
