@@ -141,6 +141,7 @@ impl Inner {
             reader_done,
             retired: AtomicBool::new(false),
             closing: AtomicBool::new(false),
+            blocked_hosts: AtomicBool::new(false),
         });
         Ok((
             generation,
@@ -295,6 +296,16 @@ pub(super) async fn initialize_generation(
         return;
     };
     let _ = generation.epoch.set(epoch);
+    let lists_blocked_hosts = obj
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .is_some_and(|caps| {
+            caps.iter()
+                .any(|c| c.as_str() == Some(BLOCKED_HOSTS_CAPABILITY))
+        });
+    generation
+        .blocked_hosts
+        .store(lists_blocked_hosts, Ordering::SeqCst);
     if let Some(owner) = generation.owner.upgrade() {
         let mut machine = owner.machine.lock().unwrap_or_else(|e| e.into_inner());
         if !owner.closed.load(Ordering::SeqCst)

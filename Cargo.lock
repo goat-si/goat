@@ -1174,6 +1174,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "ts-rs",
+ "url",
 ]
 
 [[package]]
@@ -1773,6 +1774,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-fleet",
  "hmac",
+ "jiff 1.0.3",
  "libc",
  "rand 0.9.5",
  "regex",
@@ -1894,6 +1896,7 @@ dependencies = [
  "goat2-host-secrets",
  "goat2-host-testkit",
  "goat2-mesh",
+ "goat2-secret-redaction",
  "goat2-thread-store",
  "libc",
  "rand 0.9.5",
@@ -1939,6 +1942,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "futures-util",
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-fleet",
@@ -1967,6 +1971,8 @@ dependencies = [
  "goat2-host-worktree",
  "goat2-mesh",
  "rand 0.9.5",
+ "regex",
+ "reqwest",
  "ring",
  "rmcp",
  "rusqlite",

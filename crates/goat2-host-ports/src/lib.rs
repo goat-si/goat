@@ -23,6 +23,7 @@ pub mod remote_symmetry;
 pub mod scheduled_tasks;
 pub mod terminal;
 pub mod thread_rules;
+pub mod unshipped;
 pub mod vcs_refs;
 pub mod ws;
 

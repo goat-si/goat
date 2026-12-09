@@ -20,6 +20,7 @@ pub(crate) async fn plan_facts(
     let by_id: HashMap<&str, &ThreadCard> = cards.iter().map(|c| (c.id.as_str(), c)).collect();
     let live = live_threads(host);
     let homes = other_homes::read_async(host.inner.opts.data_dir.clone()).await;
+    let terminals = host.inner.files.terminals().open_terminals().await;
     let candidates: Vec<&WorktreeFacts> = facts
         .iter()
         .filter(|f| !f.entry.main && f.entry.managed && !f.entry.missing)
@@ -79,6 +80,7 @@ pub(crate) async fn plan_facts(
                 owner: owner.clone(),
                 remove: None,
                 keep: why.to_string(),
+                merged_pr: None,
             }))
         };
         if owners.len() > 1 {
@@ -97,7 +99,8 @@ pub(crate) async fn plan_facts(
             slots.push(keep("contains a project checkout"));
             continue;
         }
-        if let Some(why) = homes.reason(&facts.entry.path) {
+        let path = &facts.entry.path;
+        if let Some(why) = homes.reason(path).or_else(|| terminals.reason(path)) {
             slots.push(keep(&why));
             continue;
         }
@@ -176,14 +179,11 @@ pub(crate) async fn plan_facts(
                     )))
                 } else if let Some(pr) = rules
                     .worktree_on_merge
-                    .then_some(facts.entry.branch.as_deref())
-                    .flatten()
-                    .and_then(|branch| {
-                        let created = card.created_at.as_ref().map(|t| t.0.as_str());
-                        let path = &facts.entry.path;
-                        host.forge()
-                            .merged_pr_for_worktree(&card.id, created, path, branch)
+                    .then(|| {
+                        let branch = facts.entry.branch.as_deref();
+                        host.forge().merged_pr_for_card(card, path, branch)
                     })
+                    .flatten()
                 {
                     Some(Reason::Merged(
                         pr.number,

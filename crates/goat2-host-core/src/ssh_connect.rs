@@ -3,53 +3,14 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{MachineRef, SshHostPrepareResult};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
 use crate::core::Host;
 use crate::ssh::connect::{FleetJoin, SshConnector};
 use crate::ssh::host_key::ProcessSshRunner;
 use crate::ssh::host_prepare::{SshHostPrepareRequest, prepare_host};
-
-/// A join code lives this long (the install runs inside it).
-const INVITE_TTL: Duration = Duration::from_secs(10 * 60);
-const PEN_ANSWER_CAP: u64 = 64 * 1024;
-/// The most characters of Pen's own refusal shown to the person.
-const PEN_REASON_CAP: usize = 300;
-
-/// Pen's refusal as one short line a person can act on (GOAT 1 #3761: the reason, not a guess). Pen's control
-/// errors are its own sentences ("no relay configured; invite tokens require at least one relay", "account deletion
-/// is in progress"); control characters and line breaks become spaces, and a long one is cut short.
-fn pen_refusal(error: &serde_json::Value) -> String {
-    const REFUSED: &str = "this machine's Pen refused to make an invite";
-    let Some(text) = error.as_str() else {
-        return REFUSED.to_owned();
-    };
-    // As GOAT 1 does with Pen's refusals (connect.rs map_pen_error -> scrub_text): no secret a future Pen error might
-    // name reaches the dialog or an agent.
-    let text = goat2_secret_redaction::redact_text(text);
-    let cleaned: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if cleaned.is_empty() {
-        return REFUSED.to_owned();
-    }
-    let reason = if cleaned.chars().count() > PEN_REASON_CAP {
-        let mut cut: String = cleaned.chars().take(PEN_REASON_CAP).collect();
-        cut.push('…');
-        cut
-    } else {
-        cleaned
-    };
-    format!("{REFUSED}: {reason}")
-}
 
 /// This host's connector: the system ssh, the home the system ssh reads (Windows: the profile folder, never
 /// `HOME`), scratch under the data folder. Without that home the connector lists nothing and every ssh it would
@@ -65,47 +26,6 @@ pub fn default_connector(data_dir: &Path) -> Arc<SshConnector> {
     ))
 }
 
-/// Asks this machine's Pen node for a single-use join code (control op `invite`). The code never leaves this
-/// process except into the install command on the host being added.
-async fn pen_invite(data_dir: &Path) -> Result<String, String> {
-    let node = goat2_host_peer::pen::pen_node(data_dir);
-    let stream = tokio::time::timeout(Duration::from_secs(5), goat2_mesh::pen::connect(&node))
-        .await
-        .map_err(|_| "this machine's Pen did not answer".to_owned())?
-        .map_err(|_| "this machine's Pen is not running".to_owned())?;
-    let (read, mut write) = tokio::io::split(stream);
-    let mut line = serde_json::to_vec(
-        &serde_json::json!({"op": "invite", "ttlMs": INVITE_TTL.as_millis() as u64}),
-    )
-    .map_err(|e| e.to_string())?;
-    line.push(b'\n');
-    let answer = tokio::time::timeout(Duration::from_secs(10), async {
-        write.write_all(&line).await.map_err(|e| e.to_string())?;
-        let mut buf = Vec::new();
-        BufReader::new(read)
-            .take(PEN_ANSWER_CAP)
-            .read_until(b'\n', &mut buf)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok::<_, String>(buf)
-    })
-    .await
-    .map_err(|_| "this machine's Pen did not answer".to_owned())??;
-    let value: serde_json::Value = serde_json::from_slice(&answer)
-        .map_err(|_| "this machine's Pen gave an answer GOAT cannot read".to_owned())?;
-    if let Some(error) = value.get("error") {
-        return Err(pen_refusal(error));
-    }
-    value
-        .get("token")
-        .or_else(|| value.get("code"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 512 && s.bytes().all(|b| (33..=126).contains(&b)))
-        .map(str::to_owned)
-        .ok_or_else(|| "this machine's Pen gave an invite without a code".into())
-}
-
 /// The fleet side of a connect on a live host.
 pub struct HostFleetJoin<'a> {
     pub host: &'a Host,
@@ -114,7 +34,7 @@ pub struct HostFleetJoin<'a> {
 #[async_trait]
 impl FleetJoin for HostFleetJoin<'_> {
     async fn invite(&self) -> Result<String, String> {
-        pen_invite(&self.host.inner.opts.data_dir).await
+        crate::machine_invite::create_invite_token(&self.host.inner.opts.data_dir).await
     }
 
     async fn prepare(
@@ -154,7 +74,13 @@ impl FleetJoin for HostFleetJoin<'_> {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
     use super::*;
+    use crate::machine_invite::create_invite_token as pen_invite;
+
+    const PEN_REASON_CAP: usize = 300;
 
     /// A Pen node folder under data_dir whose control socket answers one request line with the given reply line.
     async fn fake_pen(data_dir: &Path, reply: &'static str) -> tokio::task::JoinHandle<()> {

@@ -256,6 +256,24 @@ export async function createComposerFileAttachment(input: {
   }
 }
 
+export function resolvePickedFileMimeType(
+  name: string,
+  rawMimeType?: string | null,
+): string {
+  const trimmed = rawMimeType?.trim() ?? "";
+  // iOS document pickers can report Apple UTIs (e.g. `public.mpeg-4`) instead of MIME types;
+  // strip non-MIME identifiers only when probing for video so extension inference still runs.
+  const probeMime = trimmed.includes("/") ? trimmed : "";
+  const normalizedVideo = videoMimeType({ name, mimeType: probeMime });
+  if (normalizedVideo !== null) {
+    if (normalizedVideo === "video/x-m4v") return "video/mp4";
+    if (normalizedVideo === "video/mov") return "video/quicktime";
+    if (normalizedVideo === "video/avi") return "video/x-msvideo";
+    return normalizedVideo;
+  }
+  return trimmed.length > 0 ? trimmed : "application/octet-stream";
+}
+
 export async function pickComposerFiles(input: {
   readonly existingCount: number;
   readonly maxBytes?: number;
@@ -304,10 +322,11 @@ export async function pickComposerFiles(input: {
     const name = file.name.trim().length > 0 ? file.name : "file";
     try {
       const mimeType = imageMimeType({ name, mimeType: file.mimeType ?? "" });
+      const resolvedMimeType = resolvePickedFileMimeType(name, file.mimeType);
       const attachment = await createComposerFileAttachment({
         uri: file.uri,
         name,
-        mimeType: file.mimeType || "application/octet-stream",
+        mimeType: resolvedMimeType,
         sizeBytes: file.size ?? null,
         maxBytes:
           mimeType === null ? maxBytes : Math.max(maxBytes, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES),
@@ -455,11 +474,12 @@ export async function pickComposerMedia(input: {
       try {
         const { File } = await import("expo-file-system");
         const file = new File(asset.uri);
+        const videoName = asset.fileName?.trim() || file.name || "video";
         attachments.push(
           await createComposerFileAttachment({
             uri: asset.uri,
-            name: asset.fileName?.trim() || file.name || "video",
-            mimeType: mimeType || file.type || "application/octet-stream",
+            name: videoName,
+            mimeType: resolvePickedFileMimeType(videoName, mimeType || file.type),
             sizeBytes: asset.fileSize ?? null,
             maxBytes: clampFileAttachmentUploadBytes(input.maxVideoBytes),
           }),

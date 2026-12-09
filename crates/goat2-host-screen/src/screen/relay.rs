@@ -52,6 +52,10 @@ pub enum TabSend {
 /// The desktop's capability to show the macOS permission guide (C5-44).
 pub const PERMISSION_GUIDE_CAPABILITY: &str = "permission_guide";
 
+/// The desktop's capability to enforce the blocked browser hosts each request carries (Track 6A-2). While the list is
+/// non-empty, an attachment without it gets no tab request (refused blocked_hosts_unsupported, nothing sent).
+pub const BLOCKED_HOSTS_CAPABILITY: &str = "blocked_browser_hosts";
+
 /// Local environment id shared by host screen_relay and web's right-panel preview (`GOAT2_ENVIRONMENT_ID`).
 pub const LOCAL_SCREEN_ENVIRONMENT_ID: &str = "goat2-local";
 
@@ -289,6 +293,8 @@ struct Attachment {
     pending: HashMap<String, Pending>,
     /// The attach listed "permission_guide".
     guide: bool,
+    /// The attach listed [BLOCKED_HOSTS_CAPABILITY].
+    blocked_hosts: bool,
     /// Guides this attachment may still show (shown or unanswered), each closed at most once.
     open_guides: VecDeque<String>,
 }
@@ -436,6 +442,13 @@ pub struct TabRelay {
     /// Bounded in-memory `(thread_key, tab_id) -> (origin, sha256_hash)` map populated by
     /// side-channel `ScreenTabFavicon` frames; never retains raw base64 bytes.
     tab_favicons: Mutex<HashMap<(String, String), (String, String)>>,
+    /// The person's agent browser policy (Track 6A-2), set by [super::browser_helper::FallbackTabPort]; stamped on
+    /// every request and pushed to a capable attachment on each change and on attach. Permissive until set: the
+    /// supervisor's tab gate denies until the host installs its policy.
+    browser_policy: Mutex<goat2_contracts::screen_relay::ScreenBrowserPolicy>,
+    /// Signalled on every attach (Track 6A-2): the policy watcher tears down an incapable desktop that attaches while
+    /// the policy is restrictive, not only one that is attached when the policy changes.
+    attach_signal: Arc<tokio::sync::Notify>,
 }
 
 impl std::fmt::Debug for TabRelay {
@@ -623,6 +636,88 @@ impl TabRelay {
         map.insert(key, (clean_origin, hash));
     }
 
+    /// The agent browser policy requests carry now (Track 6A-2).
+    pub fn browser_policy(&self) -> goat2_contracts::screen_relay::ScreenBrowserPolicy {
+        self.browser_policy.lock().unwrap().clone()
+    }
+
+    /// Installs a new agent browser policy (Track 6A-2) and pushes it to the attachment if it listed
+    /// [BLOCKED_HOSTS_CAPABILITY]. Returns false when the attachment cannot enforce a restrictive policy: the caller
+    /// tears its agent tabs down ([Self::open_tabs] and Close requests, which an older desktop still serves).
+    pub fn set_browser_policy(
+        &self,
+        policy: goat2_contracts::screen_relay::ScreenBrowserPolicy,
+    ) -> bool {
+        *self.browser_policy.lock().unwrap() = policy.clone();
+        let mut state = self.state.lock().unwrap();
+        let Some(current) = state.current.as_ref() else {
+            return true;
+        };
+        if !current.blocked_hosts {
+            return !policy.is_restrictive();
+        }
+        if !self.queue_policy(current, policy) {
+            drop(state.current.take());
+            self.unknown_owners(&mut state);
+            drop(state);
+            self.changed();
+        }
+        true
+    }
+
+    /// Tabs the attached desktop has shown open (newest generation not closed), for a policy teardown.
+    pub fn open_tabs(&self) -> Vec<ScreenTabRef> {
+        let state = self.state.lock().unwrap();
+        state
+            .tabs
+            .iter()
+            .filter(|(_, (_, closed))| !closed)
+            .filter_map(|((thread, tab), (generation, _))| {
+                Some(ScreenTabRef {
+                    thread_id: ThreadId::new(thread),
+                    tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new(tab)?,
+                    generation: *generation,
+                })
+            })
+            .collect()
+    }
+
+    /// Wakes on every attach ([Self::attach_with_caps]); a permit is kept when nobody waits.
+    pub fn attach_signal(&self) -> Arc<tokio::sync::Notify> {
+        self.attach_signal.clone()
+    }
+
+    /// False while the attached desktop did not list [BLOCKED_HOSTS_CAPABILITY] and the policy is restrictive: its
+    /// agent tabs must be closed. No attachment, a capable one or a permissive policy is true.
+    pub fn enforces_policy(&self) -> bool {
+        let restrictive = self.browser_policy().is_restrictive();
+        let state = self.state.lock().unwrap();
+        !restrictive || state.current.as_ref().is_none_or(|a| a.blocked_hosts)
+    }
+
+    /// The thread a relay thread key ("<environmentId>:<threadId>") names on this host.
+    pub fn thread_of(&self, thread_key: &str) -> Option<ThreadId> {
+        let environment = self.environment.get()?;
+        thread_key
+            .strip_prefix(environment.as_str())?
+            .strip_prefix(':')
+            .map(ThreadId::new)
+    }
+
+    /// Queues one ScreenBrowserPolicy frame for the attachment (called under the state lock).
+    fn queue_policy(
+        &self,
+        current: &Attachment,
+        policy: goat2_contracts::screen_relay::ScreenBrowserPolicy,
+    ) -> bool {
+        let gate = WriteGate {
+            state: Arc::downgrade(&self.state),
+            seq: current.seq,
+            id: None,
+        };
+        (current.sink)(HostFrame::ScreenBrowserPolicy { policy }, gate)
+    }
+
     /// A relay that takes attachments (tests, and the switch on).
     pub fn with_credential(credential: String) -> Self {
         Self {
@@ -642,6 +737,12 @@ impl TabRelay {
             live_frames_signal: OnceLock::new(),
             surface_icon_store: OnceLock::new(),
             tab_favicons: Mutex::new(HashMap::new()),
+            browser_policy: Mutex::new(goat2_contracts::screen_relay::ScreenBrowserPolicy {
+                generation: 0,
+                agent_access: true,
+                blocked_browser_hosts: Vec::new(),
+            }),
+            attach_signal: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -727,6 +828,17 @@ impl TabRelay {
     /// [Self::attach], recording whether the desktop listed "permission_guide" (C5-44); a guide
     /// is only ever sent to an attachment that did.
     pub fn attach_with(&self, epoch: ScreenRelayEpoch, sink: RelaySink, guide: bool) -> u64 {
+        self.attach_with_caps(epoch, sink, guide, false)
+    }
+
+    /// [Self::attach_with], also recording whether the desktop listed [BLOCKED_HOSTS_CAPABILITY].
+    pub fn attach_with_caps(
+        &self,
+        epoch: ScreenRelayEpoch,
+        sink: RelaySink,
+        guide: bool,
+        blocked_hosts: bool,
+    ) -> u64 {
         let mut state = self.state.lock().unwrap();
         if state.current.is_some() {
             self.unknown_owners(&mut state);
@@ -742,9 +854,19 @@ impl TabRelay {
             sink,
             pending: HashMap::new(),
             guide,
+            blocked_hosts,
             open_guides: VecDeque::new(),
         }));
+        // Track 6A-2: a capable desktop gets the current policy before any request (its floor reset with this attach).
+        if blocked_hosts
+            && let Some(current) = state.current.as_ref()
+            && !self.queue_policy(current, self.browser_policy())
+        {
+            drop(state.current.take());
+            self.unknown_owners(&mut state);
+        }
         drop(state);
+        self.attach_signal.notify_one();
         self.changed();
         seq
     }
@@ -1272,6 +1394,11 @@ impl TabPort for TabRelay {
             ScreenTabRequest::Receipt { request_id } => Some(request_id.as_str().to_owned()),
             _ => None,
         };
+        // Track 6A-2: the policy this frame carries; a restrictive one never goes to a desktop that cannot enforce
+        // it (closing a tab stays allowed, so an old desktop's agent tabs can still be torn down).
+        let policy = self.browser_policy();
+        let unsupported =
+            policy.is_restrictive() && !matches!(request, ScreenTabRequest::Close { .. });
         let queued = self
             .queue_and_wait(
                 deadline,
@@ -1280,7 +1407,12 @@ impl TabPort for TabRelay {
                 Kind::Tab,
                 // Checked under the lock that admits the send: an event that lands meanwhile is
                 // seen either here or not at all before this request is queued.
-                |state, _| tab.as_ref().and_then(|t| state.refusal(t)).map(refused),
+                |state, current| {
+                    if unsupported && current.is_some_and(|a| !a.blocked_hosts) {
+                        return Some(refused(ScreenTabRefusalReason::BlockedHostsUnsupported));
+                    }
+                    tab.as_ref().and_then(|t| state.refusal(t)).map(refused)
+                },
                 |id, _| HostFrame::ScreenTabRequest {
                     id,
                     thread_key,
@@ -1288,6 +1420,7 @@ impl TabPort for TabRelay {
                     budget_ms: 0,
                     deadline_at_ms: 0,
                     request,
+                    browser_policy: policy,
                 },
             )
             .await;
@@ -1348,6 +1481,7 @@ pub mod fake {
                         request,
                         budget_ms,
                         deadline_at_ms,
+                        ..
                     } = frame
                     else {
                         return;
@@ -2140,6 +2274,129 @@ mod tests {
             guide,
         );
         (seq, gates)
+    }
+
+    // ---- Track 6A-2: the agent browser policy on the desktop relay ----
+
+    fn browser_policy(
+        generation: u64,
+        agent_access: bool,
+        hosts: &[&str],
+    ) -> goat2_contracts::screen_relay::ScreenBrowserPolicy {
+        goat2_contracts::screen_relay::ScreenBrowserPolicy {
+            generation,
+            agent_access,
+            blocked_browser_hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+        }
+    }
+
+    fn holding_caps(relay: &Arc<TabRelay>, blocked_hosts: bool) -> (u64, Held) {
+        let gates: Held = Arc::default();
+        let held = gates.clone();
+        let seq = relay.attach_with_caps(
+            ScreenRelayEpoch::new(EPOCH).unwrap(),
+            Arc::new(move |frame, gate| {
+                held.lock().unwrap().push((frame, gate));
+                true
+            }),
+            false,
+            blocked_hosts,
+        );
+        (seq, gates)
+    }
+
+    fn sent_policies(held: &Held) -> Vec<goat2_contracts::screen_relay::ScreenBrowserPolicy> {
+        held.lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(frame, _)| match frame {
+                HostFrame::ScreenBrowserPolicy { policy } => Some(policy.clone()),
+                HostFrame::ScreenTabRequest { browser_policy, .. } => Some(browser_policy.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A desktop that did not list "blocked_browser_hosts" never gets a request under a restrictive policy (nothing
+    /// written), except Close, so the host can still tear its agent tabs down; set_browser_policy reports it.
+    #[tokio::test]
+    async fn a_restrictive_policy_never_reaches_a_desktop_that_cannot_enforce_it() {
+        let relay = relay();
+        let (_, held) = holding_caps(&relay, false);
+        assert!(!relay.set_browser_policy(browser_policy(1, true, &["example.com"])));
+        match relay.send(&ThreadId::new("t"), open(), soon()).await {
+            TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => {
+                assert_eq!(reason, ScreenTabRefusalReason::BlockedHostsUnsupported)
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(held.lock().unwrap().is_empty(), "nothing was written");
+        let close = ScreenTabRequest::Close {
+            tab_ref: tab("env:t", "tab", 1),
+        };
+        let relay2 = relay.clone();
+        let pending = tokio::spawn(async move {
+            relay2
+                .send(
+                    &ThreadId::new("t"),
+                    close,
+                    Instant::now() + Duration::from_millis(200),
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            matches!(
+                held.lock().unwrap().first(),
+                Some((
+                    HostFrame::ScreenTabRequest {
+                        request: ScreenTabRequest::Close { .. },
+                        ..
+                    },
+                    _
+                ))
+            ),
+            "Close is still written so the tab can be torn down"
+        );
+        drop(pending.await);
+        assert!(
+            relay.set_browser_policy(browser_policy(2, true, &[])),
+            "a permissive policy needs no teardown"
+        );
+    }
+
+    /// A capable desktop gets the current policy on attach, every change at once, and the same policy on each
+    /// request frame (cleanup ones included).
+    #[tokio::test]
+    async fn a_capable_desktop_gets_the_policy_on_attach_on_change_and_on_every_request() {
+        let relay = relay();
+        relay.set_browser_policy(browser_policy(3, true, &["example.com"]));
+        let (_, held) = holding_caps(&relay, true);
+        assert_eq!(
+            sent_policies(&held),
+            vec![browser_policy(3, true, &["example.com"])]
+        );
+        assert!(relay.set_browser_policy(browser_policy(4, false, &["example.com"])));
+        let relay2 = relay.clone();
+        let pending = tokio::spawn(async move {
+            relay2
+                .send(
+                    &ThreadId::new("t"),
+                    open(),
+                    Instant::now() + Duration::from_millis(200),
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            sent_policies(&held),
+            vec![
+                browser_policy(3, true, &["example.com"]),
+                browser_policy(4, false, &["example.com"]),
+                browser_policy(4, false, &["example.com"]),
+            ]
+        );
+        drop(pending.await);
     }
 
     fn guide_target() -> PermissionGuideTarget {

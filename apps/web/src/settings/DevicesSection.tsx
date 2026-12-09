@@ -14,6 +14,7 @@ import { SECURITY_RED } from "../fleet/machineActions.tsx";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { readLanConnections, waitForLanListener } from "./machines/lanConnectionsStore.ts";
+import { OnboardingDiagnosticsBanner } from "./onboarding/OnboardingDiagnosticsBanner.tsx";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -366,7 +367,17 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
         {invite === null && offer === null && feed.pairings.length === 0 && phones.length === 0
           ? <div style={{ ...t(12, 16, FAINT), paddingBlock: 12, paddingInline: 14 }}>{feed.phones === null ? (feed.unavailable ?? webT("settings.devices.reading")) : webT("settings.devices.empty")}</div>
           : null}
-        {note === null ? null : <div role="alert" style={{ ...t(12, 16, SECURITY_RED), paddingBlock: 10, paddingInline: 14 }}>{note}</div>}
+        {note === null ? null : (
+          <div style={{ paddingBlock: 10, paddingInline: 14 }}>
+            <OnboardingDiagnosticsBanner
+              error={note}
+              stage="pairing"
+              primaryDataAttr="data-devices-error"
+              preserveRawMessage
+              onDismiss={() => setNote(null)}
+            />
+          </div>
+        )}
       </div>
     </section>
   );

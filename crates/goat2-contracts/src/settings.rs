@@ -396,6 +396,16 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub enable_agent_browser_access: bool,
+    /// Hosts agent browser tabs may never reach, each blocking itself and its subdomains (v1 `blockedBrowserHosts`;
+    /// [crate::blocked_browser_hosts]). A person's setting, enforced on every request in both the desktop and the
+    /// headless browser egress guards. Read strictly: an entry that does not normalize, or more than 256, makes the
+    /// settings file unreadable (agent browser access then stays off), never a silently shorter list.
+    #[serde(
+        default,
+        deserialize_with = "crate::blocked_browser_hosts::deserialize"
+    )]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub blocked_browser_hosts: Vec<String>,
     /// Whether the agent cursor overlay is shown during screen automation (default true).
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
@@ -491,6 +501,10 @@ pub struct HostSettings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub pull_request_watch_policy_supported: bool,
+    /// Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing).
+    #[serde(default)]
+    #[ts(as = "Option<crate::HostNotificationSettings>", optional)]
+    pub notifications: crate::HostNotificationSettings,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -616,6 +630,7 @@ impl Default for HostSettings {
             computer_use_enabled: true,
             cua_strict_input_guards: true,
             enable_agent_browser_access: true,
+            blocked_browser_hosts: Vec::new(),
             show_agent_cursor: true,
             cursor_name_label: CursorNameLabel::Minimal,
             cursor_window_border: true,
@@ -633,6 +648,7 @@ impl Default for HostSettings {
             cli_proxy_endpoint: None,
             provider_order: Vec::new(),
             remote_live_access: crate::RemoteLiveAccess::default(),
+            notifications: crate::HostNotificationSettings::default(),
         }
     }
 }
@@ -714,6 +730,11 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cua_strict_input_guards: bool,
         #[serde(default = "default_true")]
         enable_agent_browser_access: bool,
+        #[serde(
+            default,
+            deserialize_with = "crate::blocked_browser_hosts::deserialize"
+        )]
+        blocked_browser_hosts: Vec<String>,
         #[serde(default = "default_true")]
         show_agent_cursor: bool,
         #[serde(default)]
@@ -753,6 +774,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         remote_live_access: crate::RemoteLiveAccess,
         #[serde(default)]
         pull_request_watch_policy: PullRequestWatchPolicy,
+        #[serde(default)]
+        notifications: crate::HostNotificationSettings,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -785,6 +808,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         computer_use_enabled: f.computer_use_enabled,
         cua_strict_input_guards: f.cua_strict_input_guards,
         enable_agent_browser_access: f.enable_agent_browser_access,
+        blocked_browser_hosts: f.blocked_browser_hosts,
         show_agent_cursor: f.show_agent_cursor,
         cursor_name_label: f.cursor_name_label,
         cursor_window_border: f.cursor_window_border,
@@ -802,6 +826,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cli_proxy_endpoint: f.cli_proxy_endpoint,
         provider_order: f.provider_order,
         remote_live_access: f.remote_live_access,
+        notifications: f.notifications.normalized(),
     })
 }
 

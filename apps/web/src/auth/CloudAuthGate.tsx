@@ -5,7 +5,8 @@ import { useRef, useState, type CSSProperties, type FormEvent, type KeyboardEven
 import "./recessedOnboarding.css";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
-import { isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
+import { formatEarlyAccessInputChange, isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
+import { OnboardingDiagnosticsBanner } from "../settings/onboarding/OnboardingDiagnosticsBanner.tsx";
 import { StatusPill } from "../settings/projects/styles.tsx";
 import { hasDesktopOpener, openInDesktopBrowser, startSignInFromTap } from "./signInTab.ts";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "@v1/solar";
@@ -71,7 +72,7 @@ const SHELL_STYLE: CSSProperties = {
   overflowY: "auto",
   backgroundColor: WELL,
   display: "flex",
-  alignItems: "center",
+  alignItems: "flex-start",
   justifyContent: "center",
   padding: 24,
   boxSizing: "border-box",
@@ -80,6 +81,7 @@ const SHELL_STYLE: CSSProperties = {
 const COLUMN_STYLE: CSSProperties = {
   width: "100%",
   maxWidth: 420,
+  margin: "auto",
   boxSizing: "border-box",
 };
 
@@ -255,7 +257,7 @@ export function shouldShowCloudAuthGate(
 ): boolean {
   if (forceVisible) return true;
   if (snap.skippedLocal === true) return false;
-  if (snap.data === null) return false;
+  if (snap.data === null) return snap.phase === "error";
   if (!snap.data.authGateRequired) return false;
   if (!snap.data.authenticated) return true;
   return snap.data.earlyAccess?.tier === "waitlist" && snap.data.earlyAccess.relayAllowed === false;
@@ -753,11 +755,7 @@ export function CloudAuthGate({
                             {tr("authGate.handoffConnectCta")}
                           </button>
                         </div>
-                        {handoffError ? (
-                          <div role="alert" data-auth-gate-handoff-error="" className="goat2-onb-copy" style={ALERT_BOX}>
-                            {handoffError}
-                          </div>
-                        ) : null}
+                        {handoffError ? <OnboardingDiagnosticsBanner error={handoffError} stage="auth" primaryDataAttr="data-auth-gate-handoff-error" preserveRawMessage /> : null}
                       </form>
                     ) : null}
                   </div>
@@ -851,16 +849,12 @@ export function CloudAuthGate({
                     placeholder={tr("settings.account.earlyAccessCodePlaceholder")}
                     value={inviteCode}
                     onChange={(e) => {
-                      setInviteCode(e.target.value.trim().toUpperCase().slice(0, 14));
+                      setInviteCode(formatEarlyAccessInputChange(e.target.value));
                       if (inviteError) setInviteError(null);
                     }}
                     style={CODE_INPUT_STYLE}
                   />
-                  {inviteError ? (
-                    <div role="alert" data-auth-gate-invite-error="" className="goat2-onb-copy" style={ALERT_BOX}>
-                      {inviteError}
-                    </div>
-                  ) : null}
+                  {inviteError ? <OnboardingDiagnosticsBanner error={inviteError} stage="auth" primaryDataAttr="data-auth-gate-invite-error" preserveRawMessage /> : null}
                   <button
                     type="submit"
                     className="goat2-onb-btn-primary"
@@ -921,11 +915,7 @@ export function CloudAuthGate({
                 ) : null}
               </div>
 
-              {loginError ? (
-                <div role="alert" data-auth-gate-login-error="" className="goat2-onb-copy" style={ALERT_BOX}>
-                  {loginError}
-                </div>
-              ) : null}
+              {loginError ? <OnboardingDiagnosticsBanner error={loginError} stage="auth" primaryDataAttr="data-auth-gate-login-error" preserveRawMessage /> : null}
             </div>
           ) : null}
 

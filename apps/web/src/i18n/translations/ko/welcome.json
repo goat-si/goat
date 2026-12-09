@@ -66,5 +66,6 @@
   "welcome.providers.setupAction": "설정",
   "welcome.providers.skip": "지금은 건너뛰기",
   "welcome.providers.title": "에이전트 연결",
-  "welcome.providers.unknown": "상태를 알 수 없음"
+  "welcome.providers.unknown": "상태를 알 수 없음",
+  "welcome.providers.zeroConnectedHint": "아직 연결된 에이전트가 없습니다. 지금은 건너뛰고 언제든 모델 선택기 또는 설정 › 프로바이더에서 설치·로그인할 수 있습니다."
 }

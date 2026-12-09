@@ -70,6 +70,7 @@ const defaults = {
   computerUseEnabled: true,
   cuaStrictInputGuards: true,
   enableAgentBrowserAccess: true,
+  blockedBrowserHosts: [],
   showAgentCursor: true,
   cursorNameLabel: "minimal",
   cursorWindowBorder: true,
@@ -94,6 +95,13 @@ const defaults = {
     botRemarks: "ignore",
     allowedBotLogins: [],
     conflictMaxIdleDays: 3,
+  },
+  notifications: {
+    turnCompleteMode: "unfocused",
+    phoneOnlyWhenAway: true,
+    awayAfterSecs: 60,
+    heldEscalationSecs: 30,
+    muteExemptNeedsYou: true,
   },
 } satisfies HostSettingsDefaults;
 

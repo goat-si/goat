@@ -21,7 +21,7 @@ fn relay_attach_redacts_and_validates() {
 
 #[test]
 fn unknown_op_is_preserved_and_bad_id_rejected() {
-    let value = json!({"type":"screen_tab_request","id":"0123456789abcdef0123456789abcdef.host0123456789abcdef-1:1","threadKey":"env:thread","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":{"op":"future","extra":true}});
+    let value = json!({"type":"screen_tab_request","browserPolicy":{"generation":1,"agentAccess":true,"blockedBrowserHosts":[]},"id":"0123456789abcdef0123456789abcdef.host0123456789abcdef-1:1","threadKey":"env:thread","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":{"op":"future","extra":true}});
     let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(frame).unwrap(), value);
     let mut invalid = value;
@@ -46,7 +46,7 @@ fn typed_requests_round_trip_and_known_ops_stay_closed() {
         json!({"op":"logs","tabRef":tab(),"since":12}),
         json!({"op":"receipt","requestId":ID}),
     ] {
-        let value = json!({"type":"screen_tab_request","id":ID,"threadKey":"env-1:thread-1","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":request});
+        let value = json!({"type":"screen_tab_request","browserPolicy":{"generation":1,"agentAccess":true,"blockedBrowserHosts":[]},"id":ID,"threadKey":"env-1:thread-1","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":request});
         let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&frame).unwrap(), value);
     }
@@ -57,11 +57,11 @@ fn typed_requests_round_trip_and_known_ops_stay_closed() {
         json!({"op":"open","url":"x".repeat(8193)}),
         json!({"op":"close","tabRef":{"threadId":"t","tabId":"a","generation":9007199254740992u64}}),
     ] {
-        let value = json!({"type":"screen_tab_request","id":ID,"threadKey":"env-1:thread-1","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":request});
+        let value = json!({"type":"screen_tab_request","browserPolicy":{"generation":1,"agentAccess":true,"blockedBrowserHosts":[]},"id":ID,"threadKey":"env-1:thread-1","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":request});
         assert!(serde_json::from_value::<HostFrame>(value).is_err());
     }
     for key in ["nocolon", ":thread", "env:", "env:thr ead"] {
-        let value = json!({"type":"screen_tab_request","id":ID,"threadKey":key,"budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":{"op":"open","url":"u"}});
+        let value = json!({"type":"screen_tab_request","browserPolicy":{"generation":1,"agentAccess":true,"blockedBrowserHosts":[]},"id":ID,"threadKey":key,"budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":{"op":"open","url":"u"}});
         assert!(serde_json::from_value::<HostFrame>(value).is_err(), "{key}");
     }
     for id in [
@@ -69,7 +69,7 @@ fn typed_requests_round_trip_and_known_ops_stay_closed() {
         "0123456789abcdef0123456789abcdef.client1:1",
         "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:",
     ] {
-        let value = json!({"type":"screen_tab_request","id":id,"threadKey":"e:t","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":{"op":"open","url":"u"}});
+        let value = json!({"type":"screen_tab_request","browserPolicy":{"generation":1,"agentAccess":true,"blockedBrowserHosts":[]},"id":id,"threadKey":"e:t","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":{"op":"open","url":"u"}});
         assert!(serde_json::from_value::<HostFrame>(value).is_err(), "{id}");
     }
 }
@@ -172,7 +172,7 @@ fn serde_and_schema_agree_on_every_expressible_bound() {
     let host =
         jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<HostFrame>()).unwrap();
     let attach = json!({"type":"desktop_screen_attach","reqId":"r1","version":2,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":"A".repeat(43)});
-    let request = |request: serde_json::Value, id: &str, key: &str| json!({"type":"screen_tab_request","id":id,"threadKey":key,"budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":request});
+    let request = |request: serde_json::Value, id: &str, key: &str| json!({"type":"screen_tab_request","browserPolicy":{"generation":1,"agentAccess":true,"blockedBrowserHosts":[]},"id":id,"threadKey":key,"budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":request});
     let open = json!({"op":"open","url":"https://example.com/"});
     let valid_client = [
         attach.clone(),
@@ -284,7 +284,7 @@ fn optional_fields_are_absent_only() {
             "{outcome}"
         );
     }
-    let request = |r: serde_json::Value| json!({"type":"screen_tab_request","id":ID,"threadKey":"e:t","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":r});
+    let request = |r: serde_json::Value| json!({"type":"screen_tab_request","browserPolicy":{"generation":1,"agentAccess":true,"blockedBrowserHosts":[]},"id":ID,"threadKey":"e:t","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":r});
     for r in [
         json!({"op":"observe","tabRef":tab(),"limits":null}),
         json!({"op":"observe","tabRef":tab(),"limits":{"elements":null}}),
@@ -310,7 +310,7 @@ fn optional_fields_are_absent_only() {
 #[test]
 fn requests_carry_a_budget_ids_fit_the_port_and_newer_outcomes_never_say_nothing_sent() {
     let epoch = "0123456789abcdef0123456789abcdef";
-    let frame = |id: String, budget: serde_json::Value| json!({"type":"screen_tab_request","id":id,"threadKey":"e:t","budgetMs":budget,"deadlineAtMs":1800000000000u64,"request":{"op":"open","url":"http://x.test"}});
+    let frame = |id: String, budget: serde_json::Value| json!({"type":"screen_tab_request","browserPolicy":{"generation":1,"agentAccess":true,"blockedBrowserHosts":[]},"id":id,"threadKey":"e:t","budgetMs":budget,"deadlineAtMs":1800000000000u64,"request":{"op":"open","url":"http://x.test"}});
     let id15 = format!("{epoch}.host0123456789abcdef-1:{}", "9".repeat(15));
     let id16 = format!("{epoch}.host0123456789abcdef-1:{}", "9".repeat(16));
     let parsed: HostFrame = serde_json::from_value(frame(id15.clone(), json!(250))).unwrap();

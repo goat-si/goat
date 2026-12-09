@@ -13,7 +13,7 @@ import {
 } from "../../goat2/palette/palettePort";
 import { browserClaimPaletteItem } from "./browserClaimPaletteItem";
 
-function makePalettePort(activeThreadId: string | null): PaletteHostPort {
+function makePalettePort(activeThreadId: string | null, connected = true): PaletteHostPort {
   return {
     browse: async () => ({ error: { message: "unused" } }),
     openProjectFolder: async () => ({ error: "unused" }),
@@ -23,7 +23,7 @@ function makePalettePort(activeThreadId: string | null): PaletteHostPort {
     openBot: () => undefined,
     projectsUnavailable: () => null,
     searcher: null,
-    connected: true,
+    connected,
     bots: [],
     activeThreadId,
   };
@@ -123,5 +123,31 @@ describe("FA-P1-2: browserClaimPaletteItem", () => {
     const panelState = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
     expect(panelState.isOpen).toBe(true);
     expect(panelState.activeSurfaceId).toBe("browser:new");
+  });
+
+  it("enables over Web WS without the desktop bridge while the host is connected and opens the thread's Browser panel", async () => {
+    installPalettePort(makePalettePort("thread-ws"));
+
+    const item = browserClaimPaletteItem();
+    expect(item.disabled).not.toBe(true);
+    expect(item.description).toBeUndefined();
+
+    await item.run();
+
+    const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("thread-ws"));
+    const panelState = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+    expect(panelState.isOpen).toBe(true);
+    expect(panelState.activeSurfaceId).toBe("browser:new");
+  });
+
+  it("stays disabled over Web WS while the host is disconnected and there is no desktop bridge", async () => {
+    installPalettePort(makePalettePort("thread-ws", false));
+
+    const item = browserClaimPaletteItem();
+    expect(item.disabled).toBe(true);
+    expect(item.description).toBe(webT("preview.notAvailableYet"));
+
+    await item.run();
+    expect(useRightPanelStore.getState().byThreadKey).toEqual({});
   });
 });

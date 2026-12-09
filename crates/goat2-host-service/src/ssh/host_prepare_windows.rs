@@ -279,9 +279,19 @@ fn install_command(
 
 fn service_command(subcommand: &str, data_dir: &str) -> Result<String, String> {
     powershell_command(&format!(
-        "{FIND_HOST}{HOST_FOUND}& $b service {subcommand} --data-dir {}\nexit $LASTEXITCODE",
-        ps_path(data_dir)
+        "{FIND_HOST}{HOST_FOUND}{}& $b service {subcommand} --data-dir $d\nexit $LASTEXITCODE",
+        native_data_dir(data_dir)
     ))
+}
+
+/// Sets $d: the data folder as goat2-host.exe's `--data-dir`. Windows PowerShell 5.1 passes a native argument holding a
+/// space as "value", so a trailing \ ended the quote (goat2-host.exe read 'C:\a b\' as C:\a b"); trailing separators
+/// go unless only a drive (or device) prefix would stay. scripts/install-goat2-server.ps1 trims -DataDir the same way.
+fn native_data_dir(data_dir: &str) -> String {
+    format!(
+        "$d={};$t=$d.TrimEnd('\\','/');if($t -and $t -notmatch ':$'){{$d=$t}}\n",
+        ps_path(data_dir)
+    )
 }
 
 /// Stops a script after [FIND_HOST] when no goat2-host.exe is usable.
@@ -295,8 +305,8 @@ const ACTIVATION_ROOT: &str = r"goat2-host\activation";
 /// The goat2-host.exe to run is in `host` (found by [FIND_HOST] in the session).
 fn activate_script(data_dir: &str) -> String {
     format!(
-        "$r=Split-Path -Parent $PSCommandPath;$o=\"$r\\out\";$c=1\ntry{{$b=[IO.File]::ReadAllText(\"$r\\host\");$d={};if($d.Length -gt 3){{$d=$d.TrimEnd('\\')}};& $b service install --data-dir $d *> $o;$c=$LASTEXITCODE}}catch{{Add-Content -LiteralPath $o -Value \"$_\"}}\n[IO.File]::WriteAllText(\"$r\\code.tmp\",\"$c\");Move-Item -LiteralPath \"$r\\code.tmp\" -Destination \"$r\\code\"\n",
-        ps_path(data_dir)
+        "$r=Split-Path -Parent $PSCommandPath;$o=\"$r\\out\";$c=1\ntry{{$b=[IO.File]::ReadAllText(\"$r\\host\");{}& $b service install --data-dir $d *> $o;$c=$LASTEXITCODE}}catch{{Add-Content -LiteralPath $o -Value \"$_\"}}\n[IO.File]::WriteAllText(\"$r\\code.tmp\",\"$c\");Move-Item -LiteralPath \"$r\\code.tmp\" -Destination \"$r\\code\"\n",
+        native_data_dir(data_dir)
     )
 }
 
@@ -371,7 +381,7 @@ fn provider_diagnosis_command() -> Result<String, String> {
     powershell_command(&format!(
         r#"$env:Path=(Join-Path $env:LOCALAPPDATA 'goat2-host\bin')+';'+$env:Path
 foreach($n in @({clis})){{
-$c=Get-Command $n -CommandType Application,ExternalScript -ErrorAction SilentlyContinue|Select-Object -First 1
+$c=Get-Command $n -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1
 if(-not $c){{"PROVIDER`t$n`t0`t`t0`tnot installed";continue}}
 $q=$c.Source -replace "[`t`r`n]",' '
 $global:LASTEXITCODE=0

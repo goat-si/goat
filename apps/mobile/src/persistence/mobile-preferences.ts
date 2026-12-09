@@ -182,6 +182,10 @@ export interface Preferences {
   readonly workspaceSelections?: WorkspaceSelections;
   readonly pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
   readonly pullRequestSavedViewsStatus?: "overflow" | "unreadable";
+  /** Whether the re-entrant Setup Checklist in Settings is collapsed by the user. */
+  readonly onboardingChecklistDismissed?: boolean;
+  /** Serialized non-secret onboarding checkpoint for crash/backgrounding resume. */
+  readonly onboardingCheckpointJson?: string | null;
 }
 
 export class MobilePreferencesLoadError extends Schema.TaggedError<MobilePreferencesLoadError>()(
@@ -271,6 +275,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     computerUseAdvancedExpanded?: boolean;
     workspaceSelections?: WorkspaceSelections;
     pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
+    onboardingChecklistDismissed?: boolean;
+    onboardingCheckpointJson?: string | null;
   } = {};
 
   if (parsed.homeMode === "thread" || parsed.homeMode === "bot") {
@@ -461,6 +467,17 @@ function sanitizePreferences(parsed: Preferences): Preferences {
         console.debug("Discarding malformed saved pull request view");
         return false;
       });
+  }
+  if (typeof parsed.onboardingChecklistDismissed === "boolean") {
+    preferences.onboardingChecklistDismissed = parsed.onboardingChecklistDismissed;
+  }
+  if (
+    parsed.onboardingCheckpointJson === null ||
+    (typeof parsed.onboardingCheckpointJson === "string" &&
+      parsed.onboardingCheckpointJson.length > 0 &&
+      parsed.onboardingCheckpointJson.length <= 4_096)
+  ) {
+    preferences.onboardingCheckpointJson = parsed.onboardingCheckpointJson;
   }
   return preferences;
 }

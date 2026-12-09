@@ -189,7 +189,13 @@ pub fn write_record(data_dir: &Path, record: &RuntimeLocations) -> std::io::Resu
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
     }
-    std::fs::rename(&tmp, &path)
+    // A reader holding the record without delete sharing (a scanner, an indexer, a backup tool)
+    // makes Windows refuse the rename for a moment; the lock is waited out, and a rename that still
+    // fails takes its temporary along (docs/design/windows-landmine-audit.md
+    // atomic-rename-loses-to-scanner).
+    crate::lock_retry::retry_io(|| std::fs::rename(&tmp, &path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 // ---------------------------------------------------------------------------------------------

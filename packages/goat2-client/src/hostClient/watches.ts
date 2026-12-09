@@ -81,6 +81,8 @@ export abstract class HostClientWatches extends HostClientFeeds {
   watchTailnetPeersCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "tailnetPeers"); }
   /** host_status.codeJoin: this host answers code_join_start / code_join_finish / code_join_answer (Pen v1.10). */
   watchCodeJoinCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "codeJoin"); }
+  /** host_status.machineInvite: this host answers machine_invite_create / machine_join_invite (Pen 2 desktop invites). */
+  watchMachineInviteCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "machineInvite"); }
   getRemoteThreadContextSupported(): boolean | null { return this.hostFlags.remoteThreadContextSupported; }
   /** S5c-C1b host_status.botModelPolicy: send modelOverride / approvedFallbacks only while this is true. */
   watchBotModelPolicyCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "botModelPolicy"); }

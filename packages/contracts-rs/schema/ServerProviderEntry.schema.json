@@ -254,6 +254,16 @@
             "array",
             "null"
           ]
+        },
+        "videoInput": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VideoInputCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "type": "object"
@@ -1018,6 +1028,21 @@
       ],
       "type": "object"
     },
+    "ProviderUsageRoute": {
+      "description": "[ProviderWireUsage::route].",
+      "oneOf": [
+        {
+          "const": "native",
+          "description": "The provider's own login on this machine.",
+          "type": "string"
+        },
+        {
+          "const": "custom",
+          "description": "A custom endpoint (`auth.endpoint`): the limits are its upstream account's.",
+          "type": "string"
+        }
+      ]
+    },
     "ProviderUsageStatus": {
       "anyOf": [
         {
@@ -1118,6 +1143,17 @@
         },
         "providerInstanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderUsageRoute"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the instance reached its provider when these limits were read (Track C-2): its own\nlogin, or a custom endpoint whose limits belong to an upstream account the host cannot name\n(Codex through OpenCodex). With the window resets, a UI may say two custom-route readings\nwithout an account key are likely one account; it never merges them on this alone. Names no\nendpoint, plan or account. Absent from older hosts; a value this build cannot read reads as\nabsent."
         },
         "status": {
           "$ref": "#/$defs/ProviderUsageStatus",
@@ -1760,6 +1796,38 @@
           "type": "string"
         }
       ]
+    },
+    "VideoInputCapabilities": {
+      "description": "Native video input support advertised by a model on its active runtime.",
+      "properties": {
+        "maxBytes": {
+          "description": "Maximum raw byte size of one video attachment sent natively to the model.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxTotalBytes": {
+          "description": "Maximum cumulative inline media bytes per turn when video attachments are included.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mimeTypes": {
+          "description": "Canonical MIME types the runtime sends natively for this model.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "maxBytes",
+        "maxTotalBytes",
+        "mimeTypes"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

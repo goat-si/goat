@@ -14,5 +14,10 @@
     "limits": {
       "elements": 200
     }
+  },
+  "browserPolicy": {
+    "generation": 2,
+    "agentAccess": true,
+    "blockedBrowserHosts": ["example.com"]
   }
 }

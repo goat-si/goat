@@ -346,5 +346,6 @@ pub(super) fn wire_usage_in(
         wire.account_key = Some(id.key);
         wire.account_label = Some(id.label);
     }
+    wire.route = Some(usage_account::route(probe));
     Some(wire)
 }

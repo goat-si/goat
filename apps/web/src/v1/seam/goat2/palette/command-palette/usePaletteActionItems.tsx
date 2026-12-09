@@ -20,6 +20,7 @@ import {
   FolderGitIcon as FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  KeyboardIcon,
   MessageCircleQuestionIcon,
   MessageSquareDashedIcon,
   LinkIcon,
@@ -59,6 +60,7 @@ import { readPullRequestListPreferences } from "../../../../components/pullReque
 import { useWebT } from "../../../../../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
 import { openHistorySearch } from "../../historySearch/historySearch.ts";
+import { openShortcutsHelp } from "../../shortcutsHelpStore.ts";
 import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";
@@ -618,8 +620,20 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
     searchTerms: ["settings", "preferences", "configuration", "keybindings"],
     title: "Open settings",
     icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "settings.open",
     run: async () => {
       await navigate({ to: "/settings" });
+    },
+  });
+  actionItems.push({
+    kind: "action",
+    value: "action:shortcuts-help",
+    searchTerms: ["shortcuts", "keyboard", "keybindings", "cheatsheet", "help", "hotkeys"],
+    title: tr("shortcuts.help.paletteAction"),
+    icon: <KeyboardIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "shortcuts.help",
+    run: async () => {
+      openShortcutsHelp();
     },
   });
   // Every group, so an archived project's thread still opens its own settings.

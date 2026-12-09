@@ -2,6 +2,7 @@
 //! `mcp/remote_dispatch.rs`, PART_HOT Wave 2 W2-ports): the router runs them before it reserves a
 //! `clientRequestId`; the rest of `remote_dispatch` is host side.
 
+use crate::unshipped::Unshipped;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{StartMode, ThreadKind};
 
@@ -83,12 +84,7 @@ pub fn precheck_thread_launch(
         ));
     }
     if args.report_delivery == Some(ReportDeliveryMode::Inbox) {
-        return Err(SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "not_available",
-            "reportDelivery 'inbox' is not available yet; use 'wake' or 'none'",
-            false,
-        ));
+        return Err(Unshipped::InboxReportDelivery.surface());
     }
     Ok(())
 }

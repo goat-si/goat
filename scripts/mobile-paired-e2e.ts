@@ -1,0 +1,736 @@
+#!/usr/bin/env node
+// Paired mobile E2E harness (2026-12-10): boots an isolated GOAT Dev host in a scratch data folder, seeds it with a
+// project, threads and a GOAT Bot conversation through the Replay (dev) provider, mints a real Pen pairing link, pairs
+// the shared iOS Simulator or Android emulator to it, accepts the pairing on the host, opens the screen under test and
+// tears everything down on exit. It never reads or writes a live data home (~/.goat2, ~/.goat2-dev, ~/.t3, ...).
+//
+//   node scripts/mobile-paired-e2e.ts --platform ios                      GOAT Dev iPhone, seeded, held until Ctrl-C
+//   node scripts/mobile-paired-e2e.ts --platform android --open-thread simulator
+//   node scripts/mobile-paired-e2e.ts --platform ios --open-bot --live-turn
+//   node scripts/mobile-paired-e2e.ts --platform none                     host smoke: seed, invite, verify, stop
+//
+// Options:
+//   --platform ios|android|none   required
+//   --device <name> | --udid <id> iOS Simulator (default "GOAT Dev iPhone")
+//   --serial <id>                 Android device (default: the only one adb lists)
+//   --open-thread <key|live>      open a seeded thread (fix, simulator, reports, pr) or the live turn after pairing
+//   --open-bot | --open-settings | --route <path>   open another screen after pairing (one target)
+//   --live-turn                   start one streaming turn after pairing (Replay (dev) unless --live-model)
+//   --live-model <instance:model> e.g. codex:gpt-6-luna (keeps that provider on; its own sign-in is used)
+//   --no-seed  --no-accept  --keep (keep the scratch run)  --keep-device (do not shut down a simulator it booted)
+//   --exit-after-pair             tear down once paired and the target opened (default for scripted runs: --hold)
+//   --host-bin <path>             goat2-host to clone (default target/debug/goat2-host, else goat2-host on PATH)
+//   --name <run>                  scratch run folder name (default latest)
+//   --timeout-s <n>               per-step timeout (default 180)
+//
+// stdout gets one JSON line when the phone is paired (or, for --platform none, once the invite is minted):
+// { hostUrl, port, dataDir, pairUrl, pid, environmentId, pairQr, pairing, threads, links, device }. Progress goes to
+// stderr. SIGINT / SIGTERM tear down: host stopped (SIGTERM, then SIGKILL after its grace), its Pen node gone,
+// adb reverses removed, a simulator this run booted shut down, the scratch run removed unless --keep.
+import * as cp from "node:child_process";
+import * as fs from "node:fs";
+import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { MOBILE_APP_IDENTITY } from "../packages/v1/shared/src/mobileAppIdentity.ts";
+import {
+  LIVE_TURN_PROMPT,
+  replayScript,
+  SEED_BOT_PROMPT,
+  SEED_PROJECT_TITLE,
+  SEED_THREADS,
+} from "./lib/mobile-e2e/fixtures.ts";
+import { HostSocket } from "./lib/mobile-e2e/host-client.ts";
+import { isMain, REPLAY_MODEL_ID } from "./lib/mobile-e2e/replay-acp-agent.ts";
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SCHEME = MOBILE_APP_IDENTITY.development.scheme;
+const ANDROID_PACKAGE = MOBILE_APP_IDENTITY.development.androidPackage;
+const REPLAY_INSTANCE = "replay-dev";
+/** Executables cloned beside goat2-host: the CLI and the MCP bridge every ACP agent (Replay included) needs. */
+const HOST_SIBLINGS = ["goat2", "goat2-acp-mcp-bridge"];
+/** macOS sun_path is 104 bytes with its NUL; Pen's control socket lives at <dataDir>/pen/control.sock. */
+const MAX_SOCKET_PATH = 103;
+/** Built-in drivers saved off before the host starts, so none is probed or listed on the scratch host. */
+const BUILT_IN_INSTANCES = ["codex", "claudeAgent", "grok", "fx", "antigravity", "pi", "omo", "cursor", "opencode", "muse"];
+
+export type Target =
+  | { readonly kind: "thread"; readonly key: string }
+  | { readonly kind: "bot" }
+  | { readonly kind: "settings" }
+  | { readonly kind: "route"; readonly path: string };
+
+export interface Options {
+  readonly platform: "ios" | "android" | "none";
+  readonly device: string;
+  readonly udid?: string;
+  readonly serial?: string;
+  readonly target?: Target;
+  readonly seed: boolean;
+  readonly accept: boolean;
+  readonly liveTurn: boolean;
+  readonly liveModel: { readonly instanceId: string; readonly model: string };
+  readonly hold: boolean;
+  readonly keep: boolean;
+  readonly keepDevice: boolean;
+  readonly hostBin?: string;
+  readonly runDir: string;
+  readonly timeoutMs: number;
+}
+
+export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir()): Options {
+  let platform: Options["platform"] | undefined;
+  let device = "GOAT Dev iPhone";
+  let udid: string | undefined;
+  let serial: string | undefined;
+  const targets: Target[] = [];
+  let seed = true;
+  let accept = true;
+  let liveTurn = false;
+  let liveModel = { instanceId: REPLAY_INSTANCE, model: REPLAY_MODEL_ID };
+  let exitAfterPair = false;
+  let keep = false;
+  let keepDevice = false;
+  let hostBin: string | undefined;
+  let name = "latest";
+  let timeoutS = 180;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string;
+    const value = () => {
+      const next = argv[++i];
+      if (next === undefined || next.startsWith("--")) throw new Error(arg + " needs a value");
+      return next;
+    };
+    switch (arg) {
+      case "--platform": {
+        const p = value();
+        if (p !== "ios" && p !== "android" && p !== "none") throw new Error("--platform must be ios, android or none");
+        platform = p;
+        break;
+      }
+      case "--device": device = value(); break;
+      case "--udid": udid = value(); break;
+      case "--serial": serial = value(); break;
+      case "--open-thread": targets.push({ kind: "thread", key: value() }); break;
+      case "--open-bot": targets.push({ kind: "bot" }); break;
+      case "--open-settings": targets.push({ kind: "settings" }); break;
+      case "--route": targets.push({ kind: "route", path: value() }); break;
+      case "--no-seed": seed = false; break;
+      case "--no-accept": accept = false; break;
+      case "--live-turn": liveTurn = true; break;
+      case "--live-model": {
+        const m = /^([a-zA-Z0-9_-]+):(\S+)$/.exec(value());
+        if (!m) throw new Error("--live-model needs instance:model, e.g. codex:gpt-6-luna");
+        liveModel = { instanceId: m[1] as string, model: m[2] as string };
+        break;
+      }
+      case "--exit-after-pair": exitAfterPair = true; break;
+      case "--keep": keep = true; break;
+      case "--keep-device": keepDevice = true; break;
+      case "--host-bin": hostBin = value(); break;
+      case "--name": {
+        name = value();
+        if (!/^[a-zA-Z0-9_-]{1,32}$/.test(name)) throw new Error("--name: letters, digits, - and _ only (at most 32)");
+        break;
+      }
+      case "--timeout-s": {
+        timeoutS = Number(value());
+        if (!Number.isFinite(timeoutS) || timeoutS < 10) throw new Error("--timeout-s needs a number of seconds >= 10");
+        break;
+      }
+      default:
+        throw new Error("unknown argument " + arg);
+    }
+  }
+  if (platform === undefined) throw new Error("--platform ios|android|none is required");
+  if (targets.length > 1) throw new Error("pick one target: --open-thread, --open-bot, --open-settings or --route");
+  return {
+    platform,
+    device,
+    ...(udid === undefined ? {} : { udid }),
+    ...(serial === undefined ? {} : { serial }),
+    ...(targets[0] === undefined ? {} : { target: targets[0] }),
+    seed,
+    accept,
+    liveTurn,
+    liveModel,
+    hold: platform !== "none" && !exitAfterPair,
+    keep,
+    keepDevice,
+    ...(hostBin === undefined ? {} : { hostBin }),
+    runDir: path.join(home, ".cache", "goat2", "scratch", "mobile-paired-e2e", name),
+    timeoutMs: timeoutS * 1000,
+  };
+}
+
+/** The path with its existing part resolved through symlinks (the rest appended as written). */
+function resolveExisting(p: string): string {
+  let head = p;
+  const rest: string[] = [];
+  while (!fs.existsSync(head)) {
+    const parent = path.dirname(head);
+    if (parent === head) break;
+    rest.unshift(path.basename(head));
+    head = parent;
+  }
+  return path.join(fs.existsSync(head) ? fs.realpathSync(head) : head, ...rest);
+}
+
+const inside = (child: string, parent: string) => child === parent || child.startsWith(parent + path.sep);
+
+/**
+ * Refuses any data dir that is, or resolves into, a live GOAT data home (~/.goat2, ~/.goat2-dev, ~/.goat2-release,
+ * ~/.goat, ~/.t3, the CLIsu volume), lies outside the scratch roots, is not named .goat2-dev (the Dev Pen channel the
+ * Dev app pairs with) or would give Pen a control socket path macOS cannot bind. Returns the dir as given.
+ */
+export function assertIsolatedDataDir(dataDir: string, opts: { readonly home: string; readonly scratchRoots: ReadonlyArray<string> }): string {
+  if (!path.isAbsolute(dataDir)) throw new Error("refusing data dir " + dataDir + ": it must be an absolute path");
+  if (path.basename(dataDir) !== ".goat2-dev") {
+    throw new Error("refusing data dir " + dataDir + ": its folder must be named .goat2-dev (the Dev Pen channel)");
+  }
+  const live = [".goat2", ".goat2-dev", ".goat2-release", ".goat", ".t3"].map((d) => path.join(opts.home, d));
+  live.push("/Volumes/CLIsu");
+  const written = path.normalize(dataDir);
+  const resolved = resolveExisting(written);
+  for (const root of live) {
+    for (const candidate of [root, resolveExisting(root)]) {
+      if (inside(written, candidate) || inside(resolved, candidate)) {
+        throw new Error("refusing data dir " + dataDir + ": it is inside live GOAT data (" + root + ")");
+      }
+    }
+  }
+  const roots = opts.scratchRoots.map((r) => resolveExisting(path.normalize(r)));
+  if (!roots.some((r) => inside(resolved, r) && resolved !== r)) {
+    throw new Error("refusing data dir " + dataDir + ": it is outside the scratch root (" + opts.scratchRoots.join(", ") + ")");
+  }
+  const socket = path.join(resolved, "pen", "control.sock");
+  if (Buffer.byteLength(socket) > MAX_SOCKET_PATH) {
+    throw new Error("refusing data dir " + dataDir + ": the Pen control socket path would be " + Buffer.byteLength(socket) + " bytes (max " + MAX_SOCKET_PATH + "); use a shorter --name");
+  }
+  return dataDir;
+}
+
+/** The scratch host's whole environment: an allowlist from the parent plus the scratch host settings. */
+export function hostEnv(parent: NodeJS.ProcessEnv, dataDir: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SHELL"]) {
+    const v = parent[key];
+    if (v !== undefined && v !== "") env[key] = v;
+  }
+  env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+  env.GOAT2_DATA_DIR = dataDir;
+  env.GOAT2_HOST_PORT = "0";
+  env.GOAT2_HOST_OWNER = "service";
+  return env;
+}
+
+/** The provider-instances.json entry for Replay (dev): a local ACP command, no network and no sign-in. */
+export function replayProviderInstance(node: string, agent: string, script: string) {
+  return {
+    instanceId: REPLAY_INSTANCE,
+    driver: "acpRegistry",
+    acpAgentId: REPLAY_INSTANCE,
+    displayName: "Replay (dev)",
+    enabled: true,
+    config: { source: "local", commandPath: node, commandArgs: JSON.stringify([agent, "--script", script]) },
+  };
+}
+
+/** provider-instances.json for the scratch host: Replay (dev) on, every built-in off except `keepOn`. */
+export function scratchProviderInstances(replay: ReturnType<typeof replayProviderInstance>, keepOn?: string) {
+  return [
+    replay,
+    ...BUILT_IN_INSTANCES.filter((id) => id !== keepOn).map((id) => ({ instanceId: id, driver: id, enabled: false })),
+  ];
+}
+
+/**
+ * The id a paired phone knows this machine by (phone_machine / phone_hello environmentId): the device id the host
+ * writes once to <dataDir>/environment-id. Thread links must use it; the Pen node id is a different id.
+ */
+export function readEnvironmentId(dataDir: string): string | undefined {
+  try {
+    const id = fs.readFileSync(path.join(dataDir, "environment-id"), "utf8").trim();
+    return id === "" ? undefined : id;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Error text with every Pen pair link's invite payload masked (a child's stderr can echo the link). */
+export function redactPairLinks(text: string): string {
+  return text.replace(/([a-z0-9-]+:\/\/pair\?pen=)[A-Za-z0-9_-]+/g, "$1<redacted>");
+}
+
+
+export function iosCommands(udid: string, url: string) {
+  return {
+    boot: ["xcrun", "simctl", "boot", udid],
+    waitBooted: ["xcrun", "simctl", "bootstatus", udid, "-b"],
+    open: ["xcrun", "simctl", "openurl", udid, url],
+    shutdown: ["xcrun", "simctl", "shutdown", udid],
+  };
+}
+
+const shellQuote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
+
+/** adb lines: Metro (8081) and the host port reversed, the link opened in the Dev app, the reverses removed. */
+export function androidCommands(serial: string, url: string, hostPort: number, pkg: string = ANDROID_PACKAGE) {
+  const adb = (...a: string[]) => ["adb", "-s", serial, ...a];
+  const ports = [8081, hostPort];
+  return {
+    reverse: ports.map((p) => adb("reverse", "tcp:" + p, "tcp:" + p)),
+    open: adb("shell", "am start -W -a android.intent.action.VIEW -d " + shellQuote(url) + " " + pkg),
+    unreverse: ports.map((p) => adb("reverse", "--remove", "tcp:" + p)),
+  };
+}
+
+export type LinkTarget =
+  | { readonly kind: "thread"; readonly environmentId: string; readonly threadId: string }
+  | { readonly kind: "bot" }
+  | { readonly kind: "settings" }
+  | { readonly kind: "route"; readonly path: string };
+
+/** A link into the Dev app (apps/mobile/src/Stack.tsx linking paths). */
+export function deepLink(scheme: string, target: LinkTarget): string {
+  switch (target.kind) {
+    case "thread":
+      return scheme + "://threads/" + encodeURIComponent(target.environmentId) + "/" + encodeURIComponent(target.threadId);
+    case "bot":
+      return scheme + "://bot";
+    case "settings":
+      return scheme + "://settings";
+    case "route":
+      return scheme + "://" + target.path.replace(/^\/+/, "");
+  }
+}
+
+function formatV6(bytes: Buffer): string {
+  const groups = Array.from({ length: 8 }, (_, i) => bytes.readUInt16BE(i * 2));
+  let best = { at: -1, len: 0 };
+  for (let i = 0; i < 8; ) {
+    if (groups[i] !== 0) { i++; continue; }
+    let j = i;
+    while (j < 8 && groups[j] === 0) j++;
+    if (j - i > best.len && j - i > 1) best = { at: i, len: j - i };
+    i = j;
+  }
+  const hex = groups.map((g) => g.toString(16));
+  if (best.at < 0) return hex.join(":");
+  return hex.slice(0, best.at).join(":") + "::" + hex.slice(best.at + best.len).join(":");
+}
+
+/**
+ * What a Pen pairing link offers (CONTRACT v1.7 "Pairing QR"): version, expiry, relays and direct addresses. The
+ * node key and invite secret are skipped, so the result is safe to print.
+ */
+export function decodePairLink(link: string) {
+  const m = /^([a-z0-9-]+):\/\/pair\?pen=([A-Za-z0-9_-]+)$/.exec(link.trim());
+  if (!m) throw new Error("not a Pen pair link");
+  const b = Buffer.from(m[2] as string, "base64url");
+  if (b.length < 86) throw new Error("pair link is too short");
+  const version = b[0] as number;
+  const expiresAt = new Date(b.readUInt32BE(81) * 1000).toISOString();
+  let at = 85;
+  const relays: string[] = [];
+  const count = b[at++] as number;
+  for (let i = 0; i < count; i++) {
+    const len = b[at++] as number;
+    relays.push(b.subarray(at, at + len).toString("ascii"));
+    at += len;
+  }
+  const direct: string[] = [];
+  if (version >= 2 && at < b.length) {
+    const n = b[at++] as number;
+    for (let i = 0; i < n; i++) {
+      const family = b[at++];
+      const size = family === 6 ? 16 : 4;
+      const ip = b.subarray(at, at + size);
+      at += size;
+      const port = b.readUInt16BE(at);
+      at += 2;
+      direct.push(family === 6 ? "[" + formatV6(ip) + "]:" + port : [...ip].join(".") + ":" + port);
+    }
+  }
+  return { scheme: m[1] as string, version, expiresAt, relays, direct };
+}
+
+/** SIGTERM, then SIGKILL after `graceMs`, each to its process group when it leads one. Returns what ended it. */
+export async function stopProcess(child: cp.ChildProcess, graceMs: number): Promise<"exited" | "SIGTERM" | "SIGKILL"> {
+  if (child.exitCode !== null || child.signalCode !== null) return "exited";
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  try {
+    process.kill(-(child.pid as number), "SIGTERM");
+  } catch {
+    child.kill("SIGTERM");
+  }
+  const timer = new Promise<"late">((resolve) => setTimeout(() => resolve("late"), graceMs));
+  if ((await Promise.race([exited.then(() => "ok" as const), timer])) === "ok") return "SIGTERM";
+  try {
+    process.kill(-(child.pid as number), "SIGKILL");
+  } catch {
+    child.kill("SIGKILL");
+  }
+  await exited;
+  return "SIGKILL";
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The run.
+
+const log = (msg: string) => process.stderr.write("mobile-paired-e2e: " + msg + "\n");
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function run(argv: ReadonlyArray<string>, opts: { readonly allowFail?: boolean; readonly env?: NodeJS.ProcessEnv } = {}): string {
+  const res = cp.spawnSync(argv[0] as string, argv.slice(1), { encoding: "utf8", env: opts.env ?? process.env, timeout: 120_000 });
+  if (res.status !== 0 && !opts.allowFail) {
+    throw new Error(argv.slice(0, 3).join(" ") + " failed (" + (res.status ?? res.signal) + "): " + redactPairLinks((res.stderr || res.stdout).trim()).slice(0, 400));
+  }
+  return res.stdout ?? "";
+}
+
+function cloneFile(from: string, to: string) {
+  fs.rmSync(to, { force: true });
+  fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE);
+  fs.chmodSync(to, 0o755);
+}
+
+function which(name: string): string | undefined {
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    const p = path.join(dir, name);
+    if (dir && fs.existsSync(p)) return p;
+  }
+  return undefined;
+}
+
+/** Clones goat2-host and its siblings into the scratch bin and makes sure goat2-dev-pen sits beside them. */
+function prepareBin(bin: string, hostBin: string | undefined): string {
+  const candidate = hostBin ?? [path.join(REPO, "target", "debug", "goat2-host")].find((p) => fs.existsSync(p)) ?? which("goat2-host");
+  if (candidate === undefined || !fs.existsSync(candidate)) throw new Error("no goat2-host found: build it (cargo build -p goat2-host) or pass --host-bin");
+  const source = fs.realpathSync(candidate);
+  fs.mkdirSync(bin, { recursive: true });
+  cloneFile(source, path.join(bin, "goat2-host"));
+  for (const sibling of HOST_SIBLINGS) {
+    const from = path.join(path.dirname(source), sibling);
+    if (!fs.existsSync(from)) throw new Error(sibling + " is missing beside " + source + " (build it with cargo build -p goat2-host)");
+    cloneFile(from, path.join(bin, sibling));
+  }
+  const pen = path.join(bin, "goat2-dev-pen");
+  if (!fs.existsSync(pen)) {
+    log("building goat2-dev-pen into " + bin + " (once)");
+    run([path.join(REPO, "pen", "scripts", "devbuild.sh"), pen]);
+  }
+  log("host " + source);
+  return path.join(bin, "goat2-host");
+}
+
+/** The fixture repository the seeded project opens. */
+function makeRepo(dir: string) {
+  fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "README.md"), "# goat-mobile-demo\n\nFixture project for paired mobile E2E runs.\n");
+  fs.writeFileSync(path.join(dir, "src", "pairing.ts"), "export const RETRY_WINDOW_MS = 2_000;\n");
+  const git = (...a: string[]) => run(["git", "-C", dir, "-c", "user.email=e2e@goat.invalid", "-c", "user.name=GOAT E2E", ...a]);
+  git("init", "-q", "-b", "main");
+  git("add", ".");
+  git("commit", "-qm", "Fixture project");
+}
+
+/** True while something answers on the unix socket. */
+function socketAnswers(socket: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const c = net.createConnection(socket);
+    c.once("connect", () => { c.destroy(); resolve(true); });
+    c.once("error", () => resolve(false));
+  });
+}
+
+async function waitUntil<T>(what: string, timeoutMs: number, probe: () => Promise<T | undefined> | T | undefined, everyMs = 250): Promise<T> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const got = await probe();
+    if (got !== undefined) return got;
+    if (Date.now() > end) throw new Error("timed out after " + timeoutMs + " ms waiting for " + what);
+    await sleep(everyMs);
+  }
+}
+
+interface Card { readonly id: string; readonly kind: string; readonly title: string; readonly status: string; readonly needsYou?: { readonly summary?: string } | null }
+
+async function main(argv: ReadonlyArray<string>) {
+  const o = parseArgs(argv);
+  const home = os.homedir();
+  const scratchRoot = path.join(home, ".cache", "goat2", "scratch");
+  const dataDir = assertIsolatedDataDir(path.join(o.runDir, ".goat2-dev"), { home, scratchRoots: [scratchRoot] });
+  const bin = path.join(path.dirname(o.runDir), "bin");
+  const cleanup: Array<() => Promise<void> | void> = [];
+  let tornDown = false;
+  const teardown = async (code: number) => {
+    if (tornDown) return;
+    tornDown = true;
+    for (const step of cleanup.reverse()) {
+      try {
+        await step();
+      } catch (e) {
+        log("cleanup: " + (e as Error).message);
+      }
+    }
+    process.exit(code);
+  };
+  process.on("SIGINT", () => void teardown(130));
+  process.on("SIGTERM", () => void teardown(143));
+
+  try {
+    // Scratch: the previous run's folder is replaced; only this run's folder under the scratch root is touched.
+    fs.rmSync(o.runDir, { recursive: true, force: true });
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(o.runDir, 0o700);
+    if (!o.keep) {
+      cleanup.push(() => {
+        // Checked again at delete time: the folder must still resolve inside the scratch root.
+        assertIsolatedDataDir(path.join(o.runDir, ".goat2-dev"), { home, scratchRoots: [scratchRoot] });
+        fs.rmSync(o.runDir, { recursive: true, force: true });
+      });
+    }
+    const hostExe = prepareBin(bin, o.hostBin);
+    const cliEnv = { HOME: home, PATH: "/usr/bin:/bin" };
+    const cli = (...a: string[]) => JSON.parse(run([path.join(bin, "goat2"), "--json", "--data-dir", dataDir, ...a], { env: cliEnv }) || "{}");
+
+    const replayFile = path.join(o.runDir, "replay.json");
+    fs.writeFileSync(replayFile, JSON.stringify(replayScript()));
+    fs.writeFileSync(
+      path.join(dataDir, "provider-instances.json"),
+      JSON.stringify(
+        scratchProviderInstances(
+          replayProviderInstance(process.execPath, path.join(REPO, "scripts", "lib", "mobile-e2e", "replay-acp-agent.ts"), replayFile),
+          o.liveTurn ? o.liveModel.instanceId : undefined,
+        ),
+      ),
+    );
+
+    // Host.
+    const logFd = fs.openSync(path.join(o.runDir, "host.log"), "w");
+    const host = cp.spawn(hostExe, ["serve"], { env: hostEnv(process.env, dataDir), stdio: ["ignore", logFd, logFd], detached: true });
+    cleanup.push(async () => {
+      const how = await stopProcess(host, 20_000);
+      log("host stopped (" + how + ")");
+      const pen = path.join(dataDir, "pen", "control.sock");
+      const penGone = () => waitUntil("the scratch Pen node to stop", 15_000, async () => ((await socketAnswers(pen)) ? undefined : true));
+      await penGone().catch(async (e) => {
+        log(String(e) + "; killing the host's process group");
+        try {
+          process.kill(-(host.pid as number), "SIGKILL");
+        } catch {}
+        await penGone();
+      });
+    });
+    const record = await waitUntil("host.json", o.timeoutMs, () => {
+      if (host.exitCode !== null) throw new Error("goat2-host exited (" + host.exitCode + "); see " + path.join(o.runDir, "host.log"));
+      try {
+        return JSON.parse(fs.readFileSync(path.join(dataDir, "host.json"), "utf8")) as { port: number; token: string; pid: number };
+      } catch {
+        return undefined;
+      }
+    });
+    const health = (await (await fetch("http://127.0.0.1:" + record.port + "/health")).json()) as { pid: number; dataDir: string };
+    if (health.pid !== host.pid || fs.realpathSync(health.dataDir) !== fs.realpathSync(dataDir)) {
+      throw new Error("another server answers on the scratch host port");
+    }
+    log("scratch host pid " + host.pid + " on 127.0.0.1:" + record.port + " (" + dataDir + ")");
+    const ws = await HostSocket.connect(record.port, record.token);
+    cleanup.push(() => ws.close());
+
+    // Connections on this network on, so the pairing QR names this Mac's LAN address for the phone to dial.
+    cli("settings", "set", "lanConnections", "true");
+    const cards = new Map<string, Card>();
+    ws.listen((f) => {
+      if (f.type === "card_changed") {
+        const c = f.card as Card;
+        cards.set(c.id, c);
+      }
+    });
+    await ws.subscribe({ type: "subscribe_cards" }, "cards_caught_up", o.timeoutMs);
+    const providers = await waitUntil("Replay (dev) to be probed", o.timeoutMs, async () => {
+      const { first, subId } = await ws.subscribe({ type: "subscribe_providers" }, "providers");
+      ws.send({ type: "unsubscribe", subId });
+      const list = first.providers as Array<{ instanceId: string; probe?: { models?: Array<{ slug: string }> } }>;
+      return list.find((p) => p.instanceId === REPLAY_INSTANCE)?.probe?.models?.length ? list : undefined;
+    }, 1000);
+    // Every other provider off (no real CLI spends anything), except the one a live turn asks for.
+    for (const p of providers) {
+      if (p.instanceId !== REPLAY_INSTANCE && !(o.liveTurn && p.instanceId === o.liveModel.instanceId)) cli("provider", "disable", p.instanceId);
+    }
+    const replay = { instanceId: REPLAY_INSTANCE, model: REPLAY_MODEL_ID };
+    cli("bot", "update", "goat", "--provider", REPLAY_INSTANCE, "--model", REPLAY_MODEL_ID);
+
+    // Seed through the host's own commands, so the phone reads ordinary host state.
+    const threads: Array<{ key: string; title: string; threadId: string; link?: string }> = [];
+    let botThreadId: string | undefined;
+    if (o.seed) {
+      const repo = path.join(o.runDir, SEED_PROJECT_TITLE);
+      makeRepo(repo);
+      const project = await ws.command({ type: "create_project", title: SEED_PROJECT_TITLE, workspaceRoot: repo });
+      const projectId = (project.projectCreated as { id: string }).id;
+      for (const t of SEED_THREADS) {
+        const started = await ws.command({ type: "start_thread", kind: "user", title: t.title, modelSelection: replay, text: t.prompt, projectId });
+        threads.push({ key: t.key, title: t.title, threadId: String(started.threadId) });
+      }
+      botThreadId = await waitUntil("the GOAT bot thread", o.timeoutMs, () => [...cards.values()].find((c) => c.kind === "bot")?.id);
+      await ws.command({ type: "send_input", threadId: botThreadId, text: SEED_BOT_PROMPT, mode: "followup" });
+      const ids = [...threads.map((t) => t.threadId), botThreadId];
+      await waitUntil("seeded turns to finish", o.timeoutMs, () => {
+        const states = ids.map((id) => cards.get(id));
+        const stuck = states.find((c) => c?.status === "needs_you");
+        if (stuck) throw new Error("seeded thread " + stuck.title + " stopped: " + (stuck.needsYou?.summary ?? "needs you"));
+        const failed = states.find((c) => c?.status === "failed");
+        if (failed) throw new Error("seeded thread " + failed.title + " failed");
+        return states.every((c) => c?.status === "idle") ? true : undefined;
+      }, 500);
+      log("seeded " + threads.length + " threads and a GOAT Bot conversation on Replay (dev)");
+    }
+
+    // A real pairing invite (Pen registers a few seconds after the host starts).
+    const invite = await waitUntil("a phone invite", o.timeoutMs, async () => {
+      try {
+        return (await ws.command({ type: "create_phone_invite" })).phoneInvite as { inviteId: string; qr: string; expiresAt: string };
+      } catch (e) {
+        if (/not_available|unavailable|not running/i.test(String((e as Error).message))) return undefined;
+        throw e;
+      }
+    }, 1000);
+    const pairQr = decodePairLink(invite.qr);
+    const environmentId = await waitUntil("<dataDir>/environment-id", o.timeoutMs, () => readEnvironmentId(dataDir));
+    log("pair link minted (QR v" + pairQr.version + ", direct " + (pairQr.direct.join(", ") || "none") + ", relays " + pairQr.relays.length + ")");
+
+    const summary: Record<string, unknown> = {
+      hostUrl: "http://127.0.0.1:" + record.port,
+      port: record.port,
+      dataDir,
+      pairUrl: invite.qr,
+      pid: host.pid,
+      environmentId,
+      pairQr,
+      threads: threads.map((t) => ({ ...t, link: deepLink(SCHEME, { kind: "thread", environmentId, threadId: t.threadId }) })),
+      links: { bot: deepLink(SCHEME, { kind: "bot" }), settings: deepLink(SCHEME, { kind: "settings" }) },
+      device: { platform: o.platform },
+    };
+
+    if (o.platform === "none") {
+      process.stdout.write(JSON.stringify(summary) + "\n");
+      return teardown(0);
+    }
+
+    // The device: open the pair link there.
+    let open: (url: string) => void;
+    if (o.platform === "ios") {
+      const udid = o.udid ?? simulatorUdid(o.device);
+      const c = iosCommands(udid, invite.qr);
+      const booted = run(["xcrun", "simctl", "list", "devices", "booted"]).includes(udid);
+      if (!booted) {
+        run(c.boot, { allowFail: true });
+        if (!o.keepDevice) cleanup.push(() => void run(c.shutdown, { allowFail: true }));
+      }
+      run(c.waitBooted);
+      open = (url) => void run(iosCommands(udid, url).open);
+      summary.device = { platform: "ios", udid, name: o.device };
+    } else {
+      const serial = o.serial ?? androidSerial();
+      const c = androidCommands(serial, invite.qr, record.port);
+      c.reverse.forEach((line, i) => {
+        run(line);
+        const undo = c.unreverse[i] as string[];
+        cleanup.push(() => void run(undo, { allowFail: true }));
+      });
+      open = (url) => void run(androidCommands(serial, url, record.port).open);
+      summary.device = { platform: "android", serial };
+    }
+
+    const phones = await ws.subscribe({ type: "subscribe_phones" }, "phones");
+    const before = (phones.first.phones as unknown[]).length;
+    const pairing = ws.waitFor((f) => f.type === "phone_pairing" && f.subId === phones.subId, o.timeoutMs, "the phone to ask to pair");
+    open(invite.qr);
+    log("pair link opened on the " + o.platform + " device; waiting for the phone");
+    const asked = await pairing;
+    summary.pairing = { code: asked.code, name: asked.name, platform: asked.platform, accepted: o.accept };
+    log("phone \"" + String(asked.name) + "\" asks to pair, code " + String(asked.code));
+    if (o.accept) {
+      const paired = ws.waitFor((f) => f.type === "phones" && f.subId === phones.subId && (f.phones as unknown[]).length > before, o.timeoutMs, "the phone list to include the phone");
+      // The host refuses with a passing not_available until its machine identity is known; the pairing stays open.
+      await waitUntil("the host to take the pairing answer", o.timeoutMs, async () => {
+        try {
+          await ws.command({ type: "answer_phone_pairing", pairingId: asked.pairingId, accept: true });
+          return true;
+        } catch (e) {
+          if (/not_available/i.test(String((e as Error).message))) return undefined;
+          throw e;
+        }
+      }, 1000);
+      await paired;
+      log("paired");
+    }
+
+    // Live turn, then the screen under test.
+    if (o.liveTurn) {
+      const live = await ws.command({
+        type: "start_thread",
+        kind: "user",
+        title: "Live turn",
+        modelSelection: o.liveModel,
+        text: o.liveModel.instanceId === REPLAY_INSTANCE ? LIVE_TURN_PROMPT : "In two short sentences, explain what pairing a phone to a GOAT machine proves.",
+      });
+      threads.push({ key: "live", title: "Live turn", threadId: String(live.threadId) });
+      (summary.threads as unknown[]).push({ key: "live", title: "Live turn", threadId: String(live.threadId), link: deepLink(SCHEME, { kind: "thread", environmentId, threadId: String(live.threadId) }) });
+      log("live turn started on " + o.liveModel.instanceId + ":" + o.liveModel.model);
+    }
+    const target = o.target ?? (o.liveTurn ? { kind: "thread" as const, key: "live" } : undefined);
+    if (target) {
+      let link: string;
+      if (target.kind === "thread") {
+        const t = threads.find((x) => x.key === target.key) ?? (target.key === "first" ? threads[0] : undefined);
+        if (!t) throw new Error("--open-thread " + target.key + ": no such thread (seeded: " + threads.map((x) => x.key).join(", ") + ")");
+        link = deepLink(SCHEME, { kind: "thread", environmentId, threadId: t.threadId });
+      } else {
+        link = deepLink(SCHEME, target);
+      }
+      await sleep(1500); // let the phone's first session settle before navigating
+      open(link);
+      summary.opened = link;
+      log("opened " + link);
+    }
+
+    process.stdout.write(JSON.stringify(summary) + "\n");
+    if (!o.hold) return teardown(0);
+    log("holding the paired host; Ctrl-C (SIGINT) or SIGTERM tears down");
+    await new Promise(() => {});
+  } catch (e) {
+    if (tornDown) return; // a signal closed the socket under a pending step
+    log("failed: " + redactPairLinks((e as Error).message));
+    await teardown(1);
+  }
+}
+
+function simulatorUdid(name: string): string {
+  const list = JSON.parse(run(["xcrun", "simctl", "list", "devices", "available", "--json"])) as { devices: Record<string, Array<{ name: string; udid: string }>> };
+  const hit = Object.entries(list.devices)
+    .filter(([runtime]) => runtime.includes("iOS"))
+    .flatMap(([, d]) => d)
+    .find((d) => d.name === name);
+  if (!hit) throw new Error("no available iOS Simulator named \"" + name + "\"; create the shared one once: xcrun simctl create \"" + name + "\" <device type> <iOS runtime>");
+  return hit.udid;
+}
+
+function androidSerial(): string {
+  const devices = run(["adb", "devices"])
+    .split("\n")
+    .slice(1)
+    .map((l) => l.trim().split(/\s+/))
+    .filter((p) => p[1] === "device")
+    .map((p) => p[0] as string);
+  if (devices.length !== 1) {
+    throw new Error("adb lists " + devices.length + " devices; start the shared emulator (emulator -avd goat-dev -no-snapshot-save) or pass --serial");
+  }
+  return devices[0] as string;
+}
+
+if (isMain(import.meta.url, process.argv[1])) void main(process.argv.slice(2));

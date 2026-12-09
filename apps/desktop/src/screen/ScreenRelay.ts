@@ -26,6 +26,8 @@
 import { cancelRelayRequest, deadlineClock, settleRelayRequest, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
 import { diffObservations, scopeObservation, type Observation } from "../preview/automation/Observation.ts";
 import type { ScreenTabOutcome } from "./ScreenTabOps.ts";
+import { installAgentBrowserPolicy, parseAgentBrowserPolicy, resetAgentBrowserPolicyFloor } from "../preview/automation/browserPolicy.ts";
+import { closeDisallowedAgentTabs } from "./relayBrowserPolicy.ts";
 
 // The tab operations and their verification are loaded on the first relayed request, so app startup does not load
 // them (docs/design/devlog/2026-12-08-desktop-preload-startup-opt.md). A failed load is retried on the next request.
@@ -40,7 +42,6 @@ function loadScreenTabModules(): Promise<ScreenTabModules> {
 }
 
 const LOG_TIMESTAMP_THRESHOLD_MS = 1_000_000_000_000;
-const RELAY_POPUP_OPS = new Set(["list_popups", "adopt_popup"]);
 const ISO_8601_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
 
 function parseLogsSince(
@@ -240,7 +241,7 @@ export async function serveRequest(
   const op = request["op"];
   const tabRef = request["tabRef"];
   const url = request["url"];
-  if (typeof op !== "string" || (!KNOWN_OPS.has(op) && !RELAY_POPUP_OPS.has(op))) return refused("unsupported_op");
+  if (typeof op !== "string" || !KNOWN_OPS.has(op)) return refused("unsupported_op");
   // The last check before anything is dispatched: past the cell's budget nothing is sent.
   if (now() >= deadline) return refused("expired");
   const effecting = EFFECTING_OPS.has(op);
@@ -273,33 +274,6 @@ export async function serveRequest(
       case "select_tab": {
         const tabless = await serveTablessOp(port, op, request, SCREEN_RELAY_VALUE_MAX_BYTES);
         return tabless ?? refused("unsupported_op");
-      }
-      case "list_popups": {
-        if (typeof port.listPopups !== "function") return refused("unsupported_op");
-        const openerTabId = request["openerTabId"];
-        if (openerTabId !== undefined && typeof openerTabId !== "string") return refused("params_not_allowed");
-        const listed = await port.listPopups(openerTabId);
-        if (isRefusal(listed)) return refused(listed.reason);
-        const value = { popups: listed.popups };
-        return Buffer.byteLength(JSON.stringify(value), "utf8") <= SCREEN_RELAY_VALUE_MAX_BYTES ? { kind: "ok", value } : refused("unavailable");
-      }
-      case "adopt_popup": {
-        if (typeof port.adoptPopup !== "function") return refused("unsupported_op");
-        const popupTabId = request["popupTabId"] ?? request["tabId"];
-        if (typeof popupTabId !== "string" || popupTabId.length === 0) return refused("params_not_allowed");
-        const adopted = await port.adoptPopup(popupTabId);
-        if (isRefusal(adopted)) return refused(adopted.reason);
-        return {
-          kind: "ok",
-          tabRef: adopted.tabRef,
-          value: {
-            owner: adopted.owner,
-            ...(adopted.openerTabId !== undefined ? { openerTabId: adopted.openerTabId } : {}),
-            url: adopted.url,
-            title: adopted.title,
-            adopted: adopted.adopted,
-          },
-        };
       }
     }
     if (!isTabRef(tabRef)) return refused("params_not_allowed");
@@ -595,6 +569,14 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       reply(refused(attached ? "params_not_allowed" : "not_authorized"));
       return;
     }
+    // Track 6A-2: every request carries the person's agent browser policy; one without a valid policy is refused and
+    // never replaces the installed one (an older generation is ignored, the installed newer one applies).
+    const policy = parseAgentBrowserPolicy(frame["browserPolicy"]);
+    if (policy === null) {
+      reply(refused("params_not_allowed"));
+      return;
+    }
+    installAgentBrowserPolicy(policy);
     const at = frame["deadlineAtMs"];
     const budgetMs = Number.isSafeInteger(budget) && (budget as number) > 0 ? (budget as number) : 0;
     const wallLeft = Number.isSafeInteger(at) ? (at as number) - now() : 0;
@@ -722,6 +704,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
         attachReqId = null;
         if (frame["ok"] === true) {
           attached = true;
+          resetAgentBrowserPolicyFloor();
           backoff = retry.min;
           deps.log("screen relay: attached to the host");
           return;
@@ -738,6 +721,13 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       case "screen_tab_request":
         onRequest(own, frame);
         return;
+      case "screen_browser_policy": {
+        const policy = attached ? parseAgentBrowserPolicy(frame["policy"]) : null;
+        if (policy !== null && installAgentBrowserPolicy(policy)) {
+          void closeDisallowedAgentTabs([...ports.values()].map((entry) => entry.port), policy, deps.log);
+        }
+        return;
+      }
       case "screen_tab_cancel": {
         const entry = attached && typeof frame["id"] === "string" ? serving.get(frame["id"]) : undefined;
         if (entry) cancelServing(frame["id"] as string, entry);
@@ -792,7 +782,8 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
         epoch: deps.automation.epoch,
         relayCredential: current.credential,
         machine: deps.machine.slice(0, 256) || "GOAT desktop",
-        ...(deps.permissionGuideAvailable ? { capabilities: ["permission_guide"] } : {}),
+        // blocked_browser_hosts: this desktop enforces the host's agent browser policy (Track 6A-2).
+        capabilities: deps.permissionGuideAvailable ? ["blocked_browser_hosts", "permission_guide"] : ["blocked_browser_hosts"],
       });
     };
     own.onmessage = (event) => onMessage(own, event.data);

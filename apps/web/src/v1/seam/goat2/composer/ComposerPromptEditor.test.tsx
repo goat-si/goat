@@ -23,6 +23,10 @@ import {
 import { createMainComposerHandle } from "../../composerHandleContext.ts";
 import { draftWithInsert } from "../../../../threads/mainComposer.ts";
 import { readDomShortcutContext, resolveDailyShortcut } from "../../../../ui-state/shortcuts.ts";
+import {
+  __resetKeybindingsForTests,
+  upsertLocalKeybindingRule,
+} from "../keybindingsStore.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -86,6 +90,41 @@ afterEach(() => {
 });
 
 describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integration)", () => {
+  it("stacks pasted thread links as removable thread chips that send as thread references", async () => {
+    let handle: ComposerEditorHandle | null = null;
+    const records: unknown[] = [];
+    function Harness() {
+      const [value, setValue] = useState("");
+      return createElement(ComposerPromptEditor, {
+        ref: (instance) => { handle = instance; }, value, placeholder: "Message",
+        onChange: setValue, onSubmit: () => {},
+        onContextRecordsChange: (next) => records.push(next),
+      });
+    }
+    act(() => root.render(createElement(Harness)));
+    const editor = host.querySelector('[contenteditable="true"]')!;
+    const paste = createClipboardEvent({
+      plain: "[Fix login](goat-thread://v1/thr_a)\n[Thread: Wave F](thread:node-cc05:thr_b)\n",
+    });
+    await act(async () => editor.dispatchEvent(paste));
+    expect(paste.defaultPrevented).toBe(true);
+    expect(handle!.getValue()).toBe("[Thread: Fix login](thread:thr_a) [Thread: Wave F](thread:node-cc05:thr_b) ");
+    const chips = host.querySelectorAll('[data-composer-chip="thread"]');
+    expect(Array.from(chips, (chip) => chip.textContent)).toEqual(["Fix login", "Wave F· node-cc05"]);
+    expect(host.textContent).not.toContain("goat-thread://");
+    // One click on the chip's × removes it.
+    const remove = chips[0]!.querySelector<HTMLButtonElement>("[data-composer-thread-remove]")!;
+    expect(remove.getAttribute("aria-label")).toBe("Remove Fix login");
+    await act(async () => remove.click());
+    expect(host.querySelectorAll('[data-composer-chip="thread"]')).toHaveLength(1);
+    expect(handle!.getValue()).not.toContain("thr_a");
+    // Cmd/Ctrl+Shift+V keeps a link as text.
+    act(() => window.dispatchEvent(new Event(DESKTOP_PASTE_AS_TEXT_EVENT)));
+    const plain = createClipboardEvent({ plain: "goat-thread://v1/thr_c" });
+    await act(async () => editor.dispatchEvent(plain));
+    expect(host.querySelectorAll('[data-composer-chip="thread"]')).toHaveLength(1);
+  });
+
   it("inserts voice text at the current selection without replacing surrounding edits", () => {
     let handle: ComposerEditorHandle | null = null;
     function Harness() {
@@ -855,6 +894,80 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
       expect(sentPayloads).toHaveLength(7);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("honors custom composer.stash rebinds and unassigns at runtime and in stashShortcutLabel", () => {
+    __resetKeybindingsForTests();
+    let stateApi!: ReturnType<typeof useThreadComposerState>;
+    const stashed: string[] = [];
+
+    function StashRebindHarness() {
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      const state = useThreadComposerState({
+        threadId: "t-stash-rebind",
+        historyScopeKey: "scope-stash-rebind",
+        editorRef: ref,
+      });
+      stateApi = state;
+      return createElement(ComposerPromptEditor, {
+        ref,
+        value: state.draft,
+        placeholder: "Ask anything",
+        onChange: state.setDraft,
+        onSubmit: () => {},
+        onStash: () => {
+          stashed.push(state.draft);
+          return state.stashCurrentDraft();
+        },
+      });
+    }
+
+    act(() => root.render(createElement(StashRebindHarness)));
+    const textbox = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')!;
+    try {
+      // Rebind composer.stash from mod+s to mod+alt+s -> old Ctrl+S stops triggering, new Ctrl+Alt+S triggers.
+      act(() => {
+        upsertLocalKeybindingRule({
+          command: "composer.stash",
+          key: "mod+alt+s",
+          when: "!terminalFocus",
+          replace: { command: "composer.stash", key: "mod+s", when: "!terminalFocus" },
+        });
+      });
+      expect(stateApi.stashShortcutLabel).toBe("Ctrl+Alt+S");
+      act(() => stateApi.setDraft("keep draft"));
+      act(() => {
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(stashed).toHaveLength(0);
+      act(() => {
+        textbox.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+      expect(stashed).toHaveLength(1);
+
+      // Unassign composer.stash -> label clears and neither default nor previous custom chord fires.
+      act(() => {
+        upsertLocalKeybindingRule({
+          command: "composer.stash",
+          key: "mod+s",
+          when: "false",
+          replace: { command: "composer.stash", key: "mod+alt+s", when: "!terminalFocus" },
+        });
+      });
+      expect(stateApi.stashShortcutLabel).toBe("");
+      act(() => stateApi.setDraft("still editable"));
+      act(() => {
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, bubbles: true, cancelable: true }));
+        textbox.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+      expect(stashed).toHaveLength(1);
+    } finally {
+      __resetKeybindingsForTests();
     }
   });
 });

@@ -14,7 +14,7 @@ import {
 import { buildEnvironmentCaptureCommand, extractEnvironmentValues } from "./shellEnvironmentCapture.ts";
 
 const HOME = "/Users/me";
-const WELL_KNOWN = ":/Users/me/.local/bin:/Users/me/.bun/bin:/opt/homebrew/bin:/usr/local/bin";
+const WELL_KNOWN = ":/Users/me/.local/bin:/Users/me/.bun/bin:/Users/me/.npm-global/bin:/Users/me/.volta/bin:/Users/me/.cargo/bin:/Users/me/.nodenv/shims:/Users/me/.asdf/shims:/Users/me/.local/share/mise/shims:/Users/me/.nvm/current/bin:/Users/me/Library/pnpm:/Users/me/Library/Application Support/fnm/aliases/default/bin:/opt/homebrew/bin:/usr/local/bin";
 
 /** A login shell that answers with the given variables (marker output as the real capture prints it). */
 function answering(values: Record<string, string>, calls: string[] = []): CommandRunner {

@@ -1,8 +1,9 @@
 // HostClient layer 4: workspace files and watches, terminals, ref listing and thread search. The commands and terminal
 // input queue are the shared core (@goat2/client workspaceCommands.ts); this layer keeps the watches and dispatch.
+import type { ClientFrame } from "@goat2/contracts-rs";
 import { createWorkspaceCommands, writeTerminalInput, type WorkspaceCommands } from "../workspaceCommands.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "../threadCwd.ts";
-import type { CommandBody } from "../wire.ts";
+import type { CommandBody, FrameOf } from "../wire.ts";
 import { type WorkspaceFileScope, newId, type TerminalGrid, type TerminalWatch, type WorkspaceWatch, capWatch } from "../clientSharedTypes.ts";
 import { HostClientThreads } from "./threads.ts";
 
@@ -127,6 +128,13 @@ export abstract class HostClientWorkspace extends HostClientThreads {
       if (watch.terminalId === terminalId) watch.grid = grid;
     }
     this.send({ type: "terminal_resize", terminalId, ...grid, ...this.openTerminalScope(terminalId, scope) });
+  }
+
+  /** Fire-and-forget client surface presence heartbeat; cached and replayed on reconnect. */
+  setClientPresence(input: Omit<FrameOf<ClientFrame, "set_client_presence">, "type" | "seq">) {
+    this.lastClientPresence = input;
+    if (this.snapshot.connection !== "open") return;
+    this.send({ type: "set_client_presence", seq: ++this.clientPresenceSeq, ...input });
   }
 
   /** The scope of a terminal this client may send input to now: connected, and a remote one only through remote panels. */

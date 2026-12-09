@@ -87,7 +87,7 @@ pub async fn host_cleanup_preview(
 /// units, or with leading/trailing whitespace that ProjectText would trim) is left out and
 /// `truncated` is set, as are rows past the list caps or past the 4 MiB inventory budget; the host
 /// never shortens a path. `lastUsedAt` and `cleanup` come from the cleanup planner on the same
-/// scanned facts; `sizeBytes` stays null until the APFS-clone-aware measurement slice.
+/// scanned facts; `sizeBytes` is measured within a time budget (`disk_usage`, null when unmeasured).
 pub async fn host_list_worktrees(
     host: &crate::core::Host,
     repo: Option<&Path>,

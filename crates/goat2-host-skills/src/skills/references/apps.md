@@ -10,6 +10,14 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 - Bound app targets expose `app.note` when the host attaches a per-app runtime note. Always inspect `app.note` and `app.observe()` before acting.
 - Note on screenshots: `screen.screenshot()` via `goat_call` returns an `imageRef`, while `goat_screen_run` (`tab.observe({ screenshot: true })` / `app.screenshot()`) returns visible image blocks directly in the tool result.
 
+## Another machine's desktop (`screen.app({ host })`)
+
+- `await screen.app({ host: "Mac B", bundleId, windowId })` binds an app on another trusted machine of the mesh over Pen 2; `host` is its name or device id, and `screen.app` runs its discovery (`list_apps`, `list_windows`) there too. Every later call on the bound app goes to that machine; pass `host` only to `screen.app`.
+- That machine's person decides with Settings > `remoteLiveAccess.desktop`: `off` refuses every call (`live_access_off`), `view` serves reads (observe, screenshot, waitFor, bind) and refuses input (`live_access_view_only`), `control` serves both. `live_access_revoked` means the person lowered it during the call. `computer_use_disabled` means computer use is off there; only that person can turn it on. A worker or voter machine is refused (`remote_app_not_allowed`), an older one answers `remote_outdated`, an offline one `peer_unreachable`.
+- Secrets never cross machines: a call that names a secret, secret reference or credential fill is refused before it leaves (`remote_secret_refused`). Ask the person on that machine to enter credentials themselves.
+- That machine's `remoteLiveAccess.desktop` is the consent: no Allow / Deny card opens in any of its conversations, and excluded apps stay refused (`app_excluded`). Bind with `bundleId` / `name` / `windowId`; `mentionId` names apps on this machine only (`unsupported`).
+- `remote_unknown_outcome` on an input means the other machine stopped answering mid-call: observe before trying again, never replay blindly.
+
 ## Excluded apps and protected surfaces (Tier 1 Hard-Block)
 
 - Never attempt to bind or control excluded apps: OS settings/security panels, credential stores and password managers (1Password, Bitwarden, KeePassXC, LastPass, Dashlane, NordPass, Proton Pass, Keychain Access, Passwords), authentication/lock-screen agents, or GOAT itself. Requests targeting excluded apps are always refused (`app_excluded` / `permission_denied`); ask the person to perform those actions directly.

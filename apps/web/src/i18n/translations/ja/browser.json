@@ -37,6 +37,7 @@
   "browser.find.noMatches": "一致なし",
   "browser.find.placeholder": "ページ内を検索",
   "browser.find.previous": "前の一致項目",
+  "browser.live.thisHost": "GOAT 2 ホスト",
   "browser.loadToAnnotate": "注釈するページを読み込んでください",
   "browser.pageUnreachable": "ページにアクセスできません",
   "browser.permissions.allowOnce": "今回のみ許可",

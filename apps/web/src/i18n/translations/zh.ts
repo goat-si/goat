@@ -39,6 +39,7 @@ import ns_fleetUpdates from "./zh/fleetUpdates.json";
 import ns_forge from "./zh/forge.json";
 import ns_fork from "./zh/fork.json";
 import ns_handoff from "./zh/handoff.json";
+import ns_help from "./zh/help.json";
 import ns_hostError from "./zh/hostError.json";
 import ns_hosted from "./zh/hosted.json";
 import ns_inbox from "./zh/inbox.json";
@@ -49,10 +50,12 @@ import ns_nav from "./zh/nav.json";
 import ns_newBot from "./zh/newBot.json";
 import ns_newThread from "./zh/newThread.json";
 import ns_onboarding from "./zh/onboarding.json";
+import ns_onboardingDiag from "./zh/onboardingDiag.json";
 import ns_outbox from "./zh/outbox.json";
 import ns_passkeys from "./zh/passkeys.json";
 import ns_planned from "./zh/planned.json";
 import ns_prLink from "./zh/prLink.json";
+import ns_prWatch from "./zh/prWatch.json";
 import ns_preview from "./zh/preview.json";
 import ns_previewSessions from "./zh/previewSessions.json";
 import ns_providers from "./zh/providers.json";
@@ -99,6 +102,8 @@ import ns_settings_snapshots from "./zh/settings.snapshots.json";
 import ns_settings_sourceControl from "./zh/settings.sourceControl.json";
 import ns_settings_storage from "./zh/settings.storage.json";
 import ns_settings_voice from "./zh/settings.voice.json";
+import ns_setupChecklist from "./zh/setupChecklist.json";
+import ns_shortcuts from "./zh/shortcuts.json";
 import ns_sideChat from "./zh/sideChat.json";
 import ns_sidebar from "./zh/sidebar.json";
 import ns_sidebarUndo from "./zh/sidebarUndo.json";
@@ -161,6 +166,7 @@ const catalog = {
   ...ns_forge,
   ...ns_fork,
   ...ns_handoff,
+  ...ns_help,
   ...ns_hostError,
   ...ns_hosted,
   ...ns_inbox,
@@ -171,10 +177,12 @@ const catalog = {
   ...ns_newBot,
   ...ns_newThread,
   ...ns_onboarding,
+  ...ns_onboardingDiag,
   ...ns_outbox,
   ...ns_passkeys,
   ...ns_planned,
   ...ns_prLink,
+  ...ns_prWatch,
   ...ns_preview,
   ...ns_previewSessions,
   ...ns_providers,
@@ -221,6 +229,8 @@ const catalog = {
   ...ns_settings_sourceControl,
   ...ns_settings_storage,
   ...ns_settings_voice,
+  ...ns_setupChecklist,
+  ...ns_shortcuts,
   ...ns_sideChat,
   ...ns_sidebar,
   ...ns_sidebarUndo,

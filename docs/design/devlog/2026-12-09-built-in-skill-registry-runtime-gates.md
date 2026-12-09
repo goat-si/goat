@@ -62,6 +62,7 @@ toggles between cells and surface independence. GOAT 1 parity was not checked by
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `goat2_c1_6a1_skill_ssot_browser_gate` | C-1 / 6A-1 lane | this entry | code `21a3569006` + round 2 on base `6c49e20b8fe3` (2026-12-09) |
+| `goat2_track-c1-builtin-skills-seam-b` | Track C-1 (Part 2, Seam B) | enum SSOT + goat_run listing | base `96ca4710a1` (2026-12-09) |
 
 ## Verification Proofs
 
@@ -105,7 +106,37 @@ the home Mac unreachable from the auditor).
 
 ## Open Gaps
 
-- `tools/list` still lists `goat_run` while code-mode is off (kept frozen for prompt-cache
-  stability); calls are refused with `code_mode_disabled`. Hiding it would need a per-session
-  listing rebuild.
+- A process that is already running when code-mode is turned off keeps `goat_run` in
+  `tools/list` (frozen for prompt-cache stability); its calls are refused with
+  `code_mode_disabled`. A process that starts with code-mode off no longer lists it (Track C-1
+  follow-up below).
 - The forge_wiring failure above belongs to the forge lane.
+
+## Track C-1 follow-up: one enum, goat_run listing (base `96ca4710a1`)
+
+Audit on `96ca4710a1`: the registry, `skill.set_enabled`, the prompt gate in `permit.rs` and the
+live `code.run` refusal from the entry above were in place, and Seam B
+(`builtin-skill-core-wiring`) was already 0. Two gaps remained:
+
+- `goat2_contracts::BuiltInSkillName` (and the generated TypeScript union) still had five
+  variants, `phone-use` was listed through a second table (`EXTRA_NAMED_BUILT_IN_SKILLS`), and
+  `parse_built_in_skill` was a separate hand list.
+- `Host::resolve_code_mode_exposed` (`crates/goat2-host-core/src/core/mcp_ops.rs`) froze the
+  `goat_run` exposure from the provider Code Mode setting only, so a process started with
+  code-mode off still listed `goat_run` in `tools/list`.
+
+Decisions: `BuiltInSkillName` gains `CodeMode`, `PhoneUse` and `Artifacts`; each
+`BUILT_IN_SKILL_REGISTRY` entry carries its variant (a test pins slug == serde name ==
+`built_in_skill_str`), `parse_built_in_skill` reads the registry, and phone-use's listing row moves
+into `NAMED_BUILT_IN_SKILL_META` (same `skill.list` order). `is_named_built_in_skill` and the
+new `named_built_in_skill_body` arms are unchanged in behavior (phone-use still loads through
+`named_built_in_skill_body_by_name`). `effective_code_mode` / `code_mode_off` in
+`goat2-host-skills` turn the code-mode skill into `ProviderCodeMode::Off`; exposure resolves with
+that setting (frozen false for the process, like provider Off) and the live check keeps its
+provider-instance read. `packages/goat2-client` `SPECS` gets the three entries. The web Settings
+list and composer `MESSAGE_INVOCABLE_BUILTIN_SKILLS` are unchanged subsets. A-Gate (codex
+xai/grok-4.7 xhigh): PASS, no P0/P1; its P2s were taken.
+
+Red first: `disabled_code_mode_skill_keeps_goat_run_out_of_a_new_process_listing`
+(`crates/goat2-host-core/src/screen/browser_helper_host_tests.rs`) failed on base at the
+code-mode-off assertion (`goat_run` exposed), green after.

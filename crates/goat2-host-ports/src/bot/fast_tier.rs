@@ -1,19 +1,12 @@
 //! The fast tier of a bot turn (PRD bot redesign 4.1 #4): a deterministic check, in no time and
 //! without a model, of whether a person's message is small talk or a quick question the bot can
 //! answer at once from the conversation. A fast-tier turn gets a one-line hint in the engine text
-//! ([FAST_TIER_HINT]) so the session answers in its final message with no tool calls at all:
-//! goat2-host-core `bot::guards::run_finished` delivers that message as the result, so the reply takes one
-//! model round trip (a goat_send_to_user call would need a second one, which wrote filler such as
-//! "전송했습니다."). Nothing else changes: the bot's model and options stay what the person chose
-//! (S5c-C1a, no silent downgrade), and the person's words in the log stay as sent.
+//! ([FAST_TIER_HINT]) so the session answers in its final message with no tool calls at all.
+//! Nothing else changes: the bot's model and options stay what the person chose (S5c-C1a, no
+//! silent downgrade), and the person's words in the log stay as sent.
 //!
-//! A message is fast tier only when every signal says so: at most 280 characters and 4 lines,
-//! no code fence, URL or file path, no word that asks for work (code, files, tools, a routine,
-//! a search, a look into something) in English or Korean, no attachment, sent directly by the
-//! person, the bot's previous turn used no tools, and the session's context is at most 60% full
-//! and at most [MAX_CONTEXT_TOKENS] tokens (the bot's context budget holds on 1M-token windows
-//! too, and an unknown window still has a bound). Anything else is [TurnTier::Standard], and a
-//! standard turn is sent exactly as before.
+//! Moved down from `goat2-host-core/src/bot/fast_tier.rs` so `goat2-host-ports` owns the pure
+//! classifier shared across bot prompt/guard helpers.
 
 /// The most characters a fast-tier message has.
 pub const MAX_CHARS: usize = 280;
@@ -25,7 +18,7 @@ pub const MAX_CONTEXT_RATIO: f64 = 0.60;
 pub const MAX_CONTEXT_TOKENS: u64 = 150_000;
 
 /// The hint a fast-tier turn carries ahead of the person's message (engine text only).
-pub const FAST_TIER_HINT: &str = "[Quick message: if this conversation already answers it, reply now in one short message as your final message, with no tool calls (do not call goat_send_to_user): GOAT delivers your final message.]";
+pub const FAST_TIER_HINT: &str = "[Quick message: if this conversation already completely answers it with zero tool calls or edits needed, reply now in one short message as your final message (do not call goat_send_to_user): GOAT delivers your final message.]";
 
 /// What the classifier looks at.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -118,7 +111,9 @@ fn has_path(text: &str) -> bool {
     })
 }
 
-/// English words that ask for work: coding, files, tools, routines, searches, sending.
+/// English whole-words that ask for work: coding, files, tools, routines, searches, sending,
+/// settings, connections, or host lookups. Matched on alphanumeric word boundaries so short
+/// tokens like `ip` or `ssh` never match inside words like `description`.
 const WORK_WORDS: &[&str] = &[
     "fix",
     "build",
@@ -200,9 +195,47 @@ const WORK_WORDS: &[&str] = &[
     "news",
     "price",
     "github",
+    // Action / mutation / host-lookup / settings / export words (whole-word only):
+    "add",
+    "append",
+    "include",
+    "extract",
+    "export",
+    "copy",
+    "move",
+    "save",
+    "apply",
+    "remember",
+    "rule",
+    "rules",
+    "instruction",
+    "instructions",
+    "setting",
+    "settings",
+    "connect",
+    "pair",
+    "pairing",
+    "machine",
+    "machines",
+    "computer",
+    "host",
+    "log",
+    "logs",
+    "transcript",
+    "report",
+    "feedback",
+    "bug",
+    "diagnostic",
+    "diagnostics",
+    "continue",
+    "proceed",
+    "ssh",
+    "port",
+    "ip",
 ];
 
 /// Korean stems that ask for work (matched inside words, since Korean attaches endings).
+/// Avoids overly broad substrings like `지금` or `로그` (which matches `블로그`/`로그인`).
 const WORK_STEMS_KO: &[&str] = &[
     "고쳐",
     "고치",
@@ -222,6 +255,7 @@ const WORK_STEMS_KO: &[&str] = &[
     "검색",
     "찾아",
     "알아봐",
+    "알아와",
     "알려줘",
     "확인",
     "보내",
@@ -240,6 +274,7 @@ const WORK_STEMS_KO: &[&str] = &[
     "생성",
     "작성",
     "써줘",
+    "써달",
     "코드",
     "코딩",
     "다운로드",
@@ -265,11 +300,48 @@ const WORK_STEMS_KO: &[&str] = &[
     "날씨",
     "뉴스",
     "주가",
+    // Action / mutation / settings / host-lookup / export stems:
+    "진행",
+    "반영",
+    "넣어",
+    "넣으",
+    "추출",
+    "저장",
+    "기억해",
+    "규칙",
+    "지침",
+    "설정",
+    "연결",
+    "페어링",
+    "내보내",
+    "채팅 로그",
+    "대화 로그",
+    "대화 기록",
+    "바꿔",
+    "변경",
+    "복사",
+    "옮겨",
+    "꺼내",
+    "가져와",
+    "보완",
+    "채워",
+    "적용",
+    "호스트",
+    "포트번호",
+    "포트 번호",
+    "포트가",
+    "포트를",
+    "원문",
+    "긁어",
 ];
 
-fn asks_for_work(text: &str) -> bool {
+/// Returns true when the person's message asks for a lookup, file edit, tool run, or setup action.
+pub fn asks_for_work(text: &str) -> bool {
     let lower = text.to_lowercase();
     if WORK_STEMS_KO.iter().any(|stem| lower.contains(stem)) {
+        return true;
+    }
+    if lower.contains("do it") || lower.contains("go ahead") {
         return true;
     }
     lower
@@ -282,11 +354,82 @@ fn asks_for_work(text: &str) -> bool {
 }
 
 /// The engine text of a fast-tier turn: the hint, then the message as the person sent it (what
-/// goat2-host-core `bot::frame_turn` builds with `EngineInput::prepend_context`).
+/// `bot::frame_turn` builds with `EngineInput::prepend_context`).
 pub fn with_hint(text: &str) -> String {
     format!("{FAST_TIER_HINT}\n\n{text}")
 }
 
 #[cfg(test)]
-#[path = "fast_tier_tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    fn fast_input(text: &str) -> FastTierInput<'_> {
+        FastTierInput {
+            text,
+            attachments: 0,
+            from_person: true,
+            prior_turn_used_tools: false,
+            context_usage_ratio: Some(0.1),
+            used_tokens: Some(1_000),
+        }
+    }
+
+    #[test]
+    fn real_user_korean_action_requests_never_route_to_fast_tier() {
+        for msg in [
+            "영구 반영까지 진행",
+            "각 스레드에 넣어",
+            "알아와달라고",
+            "그니까 넣으라고 지금",
+            "추출해서 넣어",
+            "ssh 호스트 또는 별칭 이랑 이름이랑 포트",
+            "이 기기가 뭔지 확인해서 연결해줘",
+            "우선 채팅 로그 긁어서 md로 만들어줘",
+            "바탕에 설치",
+            "아니 출처 고트 대화를 써달라고",
+        ] {
+            assert_eq!(
+                classify_fast_tier(&fast_input(msg)),
+                TurnTier::Standard,
+                "expected Standard for: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_work_chat_and_substrings_stay_fast_tier() {
+        for msg in [
+            "ㅎㅇ",
+            "안녕!",
+            "고마워",
+            "thanks!",
+            "what is the description of that?",
+            "내 블로그 어때?",
+            "로그인 화면이 뭐야?",
+            "이 리포트 괜찮아?",
+            "내 포트폴리오 어때?",
+        ] {
+            assert_eq!(
+                classify_fast_tier(&fast_input(msg)),
+                TurnTier::FastTier,
+                "expected FastTier for: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn whole_word_ascii_ip_and_ssh_trigger_standard_without_substring_false_positives() {
+        assert_eq!(
+            classify_fast_tier(&fast_input("what is my ip")),
+            TurnTier::Standard
+        );
+        assert_eq!(
+            classify_fast_tier(&fast_input("how do I use ssh here")),
+            TurnTier::Standard
+        );
+        assert_eq!(
+            classify_fast_tier(&fast_input("nice description")),
+            TurnTier::FastTier
+        );
+    }
+}

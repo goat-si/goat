@@ -413,7 +413,11 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
         ...(baseline.inbox !== undefined ? { inbox: [...baseline.inbox] } : {}),
       };
       const encoded = JSON.stringify(payload);
-      if (utf8ByteLength(encoded) > MAX_SHELL_BASELINE_BYTES) {
+      const exceeds =
+        encoded.length * 3 > MAX_SHELL_BASELINE_BYTES &&
+        (encoded.length > MAX_SHELL_BASELINE_BYTES ||
+          utf8ByteLength(encoded) > MAX_SHELL_BASELINE_BYTES);
+      if (exceeds) {
         kv.deleteKeySync(baselineKey);
         kv.deleteKeySync(cursorKey);
         return;

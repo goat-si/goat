@@ -455,6 +455,155 @@ async fn a_windows_upgrade_switches_the_service_to_the_new_version() {
     assert!(script(&calls[6]).contains("HEALTH_BODY="));
 }
 
+/// Windows PowerShell 5.1 passes a native argument holding a space as "value", so a trailing \ ended the quote and
+/// goat2-host.exe read 'C:\Users\x\My Data\' as C:\Users\x\My Data" (docs/design/windows-landmine-audit.md
+/// backslash-quote-ends-span). Stage 5b runs service_command itself, so its --data-dir goes without trailing
+/// separators, like the installer's. The real script runs here with a marked shim whose goat2-host.exe is a copy of
+/// node.exe that records its arguments (NODE_OPTIONS --require) and exits.
+#[cfg(windows)]
+#[test]
+fn service_commands_hand_goat2_host_the_data_dir_intact_under_windows_powershell() {
+    let node = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("node.exe"))
+        .find(|candidate| candidate.is_file())
+        .expect("node.exe on PATH stands in for goat2-host.exe");
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("local");
+    let version = local.join(r"goat2-host\versions\1.0.0");
+    std::fs::create_dir_all(&version).unwrap();
+    std::fs::create_dir_all(local.join(r"goat2-host\bin")).unwrap();
+    std::fs::write(
+        local.join(r"goat2-host\bin\goat2-host.cmd"),
+        "@rem GOAT2-HOST INSTALLER SHIM v1\r\n@echo off\r\n\"%~dp0..\\versions\\1.0.0\\goat2-host.exe\" %*\r\n",
+    )
+    .unwrap();
+    std::fs::copy(&node, version.join("goat2-host.exe")).unwrap();
+    let dump = dir.path().join("dump.cjs");
+    let out = dir.path().join("argv.json");
+    std::fs::write(
+        &dump,
+        "require('node:fs').writeFileSync(process.env.GOAT2_ARGV_OUT, JSON.stringify(process.argv.slice(2)));process.exit(0);\n",
+    )
+    .unwrap();
+    let system_root = std::env::var_os("SystemRoot").expect("SystemRoot");
+    let system32 = Path::new(&system_root).join("System32");
+    let powershell = system32.join(r"WindowsPowerShell\v1.0\powershell.exe");
+    for (given, expected) in [
+        (r"C:\Users\x\My Data\", r"C:\Users\x\My Data"),
+        (r"C:\Users\x\한글 폴더\", r"C:\Users\x\한글 폴더"),
+        (r"C:\Users\R&D x\.goat2", r"C:\Users\R&D x\.goat2"),
+        (r"D:\", r"D:\"),
+        (r"\\?\C:\", r"\\?\C:\"),
+    ] {
+        let _ = std::fs::remove_file(&out);
+        let cmd = super::Platform::Windows
+            .service_command("install", given)
+            .unwrap();
+        let encoded = cmd.strip_prefix(PS_PREFIX).unwrap();
+        let run = std::process::Command::new(&powershell)
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+            ])
+            .args(["-EncodedCommand", encoded])
+            .env_clear()
+            .env("SystemRoot", &system_root)
+            // Without SystemDrive Windows writes its shell caches under a literal %SystemDrive% folder in the cwd.
+            .env(
+                "SystemDrive",
+                std::env::var_os("SystemDrive").expect("SystemDrive"),
+            )
+            .env("PATH", &system32)
+            // Without PATHEXT PowerShell opens goat2-host.exe like a document and does not wait for it.
+            .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+            .env("TEMP", dir.path())
+            .env("TMP", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("LOCALAPPDATA", &local)
+            // NODE_OPTIONS reads \ inside double quotes as an escape.
+            .env(
+                "NODE_OPTIONS",
+                format!(
+                    "--require \"{}\"",
+                    dump.display().to_string().replace('\\', "/")
+                ),
+            )
+            .env("GOAT2_ARGV_OUT", &out)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{given}: {run:?}");
+        let recorded = std::fs::read(&out)
+            .unwrap_or_else(|e| panic!("{given}: {e} {run:?}\n{}", script(&cmd)));
+        let argv: Vec<String> = serde_json::from_slice(&recorded).unwrap();
+        assert_eq!(argv, ["install", "--data-dir", expected], "{given}");
+    }
+}
+
+/// get-command-where-disagree (docs/design/windows-landmine-audit.md): Get-Command ranks npm's codex.ps1 above the
+/// codex.cmd beside it and runs it under the command's -ExecutionPolicy Bypass, while goat2-host starts only what
+/// CreateProcess can (the PATHEXT hit, npm shims followed to their native binary). The diagnosis names that hit,
+/// and a provider that is only a .ps1 is not installed for goat2-host.
+#[cfg(windows)]
+#[test]
+fn the_windows_provider_diagnosis_reports_what_goat2_host_can_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let npm = dir.path().join("npm");
+    std::fs::create_dir_all(&npm).unwrap();
+    std::fs::write(npm.join("codex.cmd"), "@echo codex-cli 1.0.0\r\n").unwrap();
+    std::fs::write(npm.join("codex.ps1"), "Write-Output 'codex-cli ps1'\r\n").unwrap();
+    std::fs::write(npm.join("claude.ps1"), "Write-Output 'claude ps1'\r\n").unwrap();
+    let system_root = std::env::var_os("SystemRoot").expect("SystemRoot");
+    let system32 = Path::new(&system_root).join("System32");
+    let cmd = super::Platform::Windows
+        .provider_diagnosis_command()
+        .unwrap();
+    let run = std::process::Command::new(system32.join(r"WindowsPowerShell\v1.0\powershell.exe"))
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+        ])
+        .args(["-EncodedCommand", cmd.strip_prefix(PS_PREFIX).unwrap()])
+        .env_clear()
+        .env("SystemRoot", &system_root)
+        .env(
+            "SystemDrive",
+            std::env::var_os("SystemDrive").expect("SystemDrive"),
+        )
+        .env("ComSpec", system32.join("cmd.exe"))
+        .env(
+            "PATH",
+            std::env::join_paths([npm.clone(), system32.clone()]).unwrap(),
+        )
+        .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        .env("TEMP", dir.path())
+        .env("TMP", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env("LOCALAPPDATA", dir.path().join("local"))
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let line = |cli: &str| {
+        stdout
+            .lines()
+            .find(|l| l.starts_with(&format!("PROVIDER\t{cli}\t")))
+            .unwrap_or_else(|| panic!("{cli}: {stdout}"))
+            .to_owned()
+    };
+    let codex = npm.join("codex.cmd").display().to_string();
+    assert_eq!(
+        line("codex"),
+        format!("PROVIDER\tcodex\t1\t{codex}\t1\tcodex-cli 1.0.0")
+    );
+    assert_eq!(line("claude"), "PROVIDER\tclaude\t0\t\t0\tnot installed");
+}
+
 /// #4763: through the goat2-host.cmd shim cmd.exe splits an & in an argument (C:\Users\R&D); the service
 /// commands run the goat2-host.exe a marked shim names, and a foreign shim is reported, not bypassed.
 #[test]
@@ -471,7 +620,7 @@ fn service_commands_run_the_exe_the_marked_shim_names() {
         .unwrap();
     let service = script(&cmd);
     assert!(
-        service.contains(r"--data-dir 'C:\Users\R&D\.goat2'"),
+        service.contains(r"$d='C:\Users\R&D\.goat2';") && service.contains("--data-dir $d\n"),
         "{service}"
     );
     assert!(
