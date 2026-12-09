@@ -27,9 +27,9 @@ pub(super) fn fork_worktree_options(
 /// on the same instance, else the instance's first listed model; one the instance's list does not
 /// hold (slug or alias) is `model_unavailable` (an instance with no list yet takes any id). An
 /// Antigravity `<family>-<thinking>` id becomes the family model with that thinking option.
-/// Options inherit only on the same instance and model; each requested id replaces its
-/// inherited value, others stay, an empty list clears them; options the model's descriptors do
-/// not allow are refused as `invalid_request`.
+/// Options inherit on the same instance (another model keeps only those it accepts, P4-F); each
+/// requested id replaces its inherited value, an empty list clears them; options the model's
+/// descriptors do not allow are refused as `invalid_request`.
 #[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
 pub(super) fn child_selection(
     host: &Host,

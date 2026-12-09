@@ -105,14 +105,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Ok(mode) => mode,
         Err(error) => return *error,
     };
-    let forwarded_model_selection = args.model_selection.map(|sel| {
-        crate::api::child_options::launch_selection(
-            caller_card
-                .as_ref()
-                .map(|card| &card.engine.model_selection),
-            sel,
-        )
-    });
+    let caller_selection = caller_card.as_ref().map(|c| &c.engine.model_selection);
+    let forwarded_model_selection = (args.model_selection)
+        .map(|sel| crate::api::child_options::launch_selection(caller_selection, sel));
     if caller_is_plan
         && forwarded_model_selection
             .as_ref()
@@ -206,13 +201,11 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         {
             return refused;
         }
-        let forwarded_model_selection = match &sent {
-            Some(sent) => match sent.pin_selection(host, forwarded_model_selection) {
+        let forwarded_model_selection =
+            match SentLaunch::pinned(sent.as_ref(), host, forwarded_model_selection) {
                 Ok(selection) => selection,
                 Err(refused) => return refused,
-            },
-            None => forwarded_model_selection,
-        };
+            };
         let result = launch_on_remote_peer(
             host,
             caller,

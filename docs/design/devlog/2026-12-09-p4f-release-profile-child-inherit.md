@@ -20,16 +20,18 @@ Observed: two of the four new host tests in `child_model_inherit_tests.rs` faile
 
 ## Decisions
 - Pure rules live in `crates/goat2-host-api/src/api/child_options.rs` (host-core production lines go
-  down: ratchet 170288 -> 170241).
+  down: ratchet 170288 -> 170284).
 - Same instance, other model: carry only the options the new model's descriptors accept (id and
   value); none when its descriptors are unknown. Another instance: carry none. v1 resolveTarget does
   not carry across a model switch; this goes further for the "no silent effort drop" requirement.
 - Remote: the peer's descriptors are unknown here, so a remote model switch carries none.
 - Review r1 (P1): a keyed remote launch now pins its outbound selection on the pending receipt
-  (`SentLaunch::pin_selection`, kept in the pending response JSON, no persisted struct change).
+  (`SentLaunch::pinned`, kept in the pending response JSON, no persisted struct change). Review r2
+  (P1): a pin that cannot be written is taken back and the launch is refused (`not_available`, retryable).
 - Release link: thin LTO internalizes std's weak `__isPlatformVersionAtLeast`, which static ONNX
   Runtime's CoreML objects need on macOS. `crates/goat2-memory/build.rs` links `libclang_rt.osx.a`
-  for macOS static-ORT builds only.
+  for macOS static-ORT builds only, found in the Xcode developer folders without spawning a process
+  (spawn ratchets).
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
@@ -37,7 +39,7 @@ Observed: two of the four new host tests in `child_model_inherit_tests.rs` faile
 | goat2_part4_p4f_release_profile_and_child_inherit | P4-F lane | this slice | see PR |
 
 ## Verification Proofs
-- `cargo test --locked -p goat2-host-core -p goat2-host-api`: 1451 + 32 passed, 0 failed (on 71b24730dfb).
+- `cargo test --locked -p goat2-host-core -p goat2-host-api`: 1452 + 32 passed, 0 failed (final head).
 - Targeted host-core (`remote_dispatch child_model_inherit bot_work_kind`): 93 passed; pin test passed.
 - `cargo test --locked -p goat2-memory`: all suites passed.
 - `cargo clippy -p goat2-memory -p goat2-host-core -p goat2-host -p goat2-host-api --all-targets --locked -- -D warnings`: clean.

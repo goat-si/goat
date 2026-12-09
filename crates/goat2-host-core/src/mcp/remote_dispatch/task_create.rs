@@ -237,12 +237,9 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         {
             return refused;
         }
-        let model_selection = match &sent {
-            Some(sent) => match sent.pin_selection(host, model_selection) {
-                Ok(selection) => selection,
-                Err(refused) => return refused,
-            },
-            None => model_selection,
+        let model_selection = match SentLaunch::pinned(sent.as_ref(), host, model_selection) {
+            Ok(selection) => selection,
+            Err(refused) => return refused,
         };
         let result = launch_on_remote_peer(
             host,

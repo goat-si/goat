@@ -263,46 +263,43 @@ impl SentLaunch {
         }
     }
 
-    /// The selection a reserved launch sends (P4-F review r1): the first attempt's is kept with the
-    /// reservation and every retry of the key sends it again, so options inherited from the parent
-    /// and changed since do not turn the retry into a mismatch at the peer. Unpinnable: as given.
-    /// Only a pin on disk counts: one that cannot be written is taken back and nothing is sent.
+    /// The selection a keyed launch sends (P4-F review r1, r2): the first attempt's is pinned on disk
+    /// with the reservation and every retry resends it; one that cannot be written sends nothing.
     #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
-    pub(super) fn pin_selection(
-        &self,
+    pub(super) fn pinned(
+        sent: Option<&Self>,
         host: &Host,
         selection: Option<goat2_contracts::ModelSelection>,
     ) -> Result<Option<goat2_contracts::ModelSelection>, SurfaceResult> {
         let dispatch = host.inner.mesh.remote_dispatch();
         let mut state = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(pending) = (state.persisted.launch_receipts.get_mut(&self.key))
-            .filter(|r| receipt_pending(r))
-            .and_then(|r| r.response.as_object_mut())
+        let key = sent.map(|s| s.key.as_str()).unwrap_or_default();
+        let Some(pending) =
+            (state.persisted.launch_receipts.get_mut(key)).filter(|r| receipt_pending(r))
         else {
             return Ok(selection);
         };
-        if let Some(pinned) = pending.get("modelSelection") {
-            return Ok(serde_json::from_value(pinned.clone()).ok().or(selection));
+        let before = pending.response.clone();
+        let pinned =
+            (before.get("modelSelection")).and_then(|v| serde_json::from_value(v.clone()).ok());
+        match (pinned, &selection) {
+            (Some(pinned), _) => return Ok(Some(pinned)),
+            (None, None) => return Ok(None),
+            (None, Some(chosen)) => pending.response["modelSelection"] = json!(chosen),
         }
-        let Some(chosen) = &selection else {
-            return Ok(None);
+        let Err(error) = dispatch.persist_checked(&state.persisted) else {
+            return Ok(selection);
         };
-        pending.insert("modelSelection".to_owned(), json!(chosen));
-        if let Err(error) = dispatch.persist_checked(&state.persisted) {
-            if let Some(pending) = (state.persisted.launch_receipts.get_mut(&self.key))
-                .and_then(|r| r.response.as_object_mut())
-            {
-                pending.remove("modelSelection");
-            }
-            tracing::warn!(%error, "keyed remote launch selection not pinned");
-            return Err(SurfaceResult::err(
-                ErrorCode::Unavailable,
-                "not_available",
-                "This machine could not record the launch, so nothing was sent; try again.",
-                true,
-            ));
+        if let Some(receipt) = state.persisted.launch_receipts.get_mut(key) {
+            receipt.response = before;
         }
-        Ok(selection)
+        tracing::warn!(%error, "keyed remote launch selection not pinned");
+        Err(SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_available",
+            "This machine could not record the launch, so nothing was sent; try again.",
+            true,
+        ))
     }
 
     /// Pins the content a reserved transfer moves (artifacts, PR 4 review r1): the first attempt's
