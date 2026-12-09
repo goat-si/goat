@@ -308,7 +308,7 @@ fn implicit_observation_followed_by_input_failure_preserves_unsent_error_code() 
     assert_eq!(obs2["method"], "get_accessibility_tree", "{obs2}");
     p.send(json!({"t":"reply","cellId":"implicit-raise-refusal","callId":obs2["callId"],"result":{"v":{"targetRef":reference2,"observationId":"obs-2","elements":[{"index":1,"id":"_NS:441","role":"AXWindow","name":"Doc","ref":{"id":"e1","targetId":"two","observationId":"obs-2","surfaceGeneration":1}}]}}}));
     let click = p.next_work();
-    assert_eq!(click["method"], "click", "{click}");
+    assert_eq!(click["method"], "press_key", "{click}");
     p.send(json!({"t":"reply","cellId":"implicit-raise-refusal","callId":click["callId"],"error":{"code":"unsupported","message":"raise refused","effectStarted":false}}));
     let res2 = p.next_work();
     assert_eq!(res2["t"], "result", "{res2}");
@@ -773,7 +773,7 @@ fn pagination_keeps_handles_from_same_observation() {
         p.send(json!({"t":"reply","cellId":"page-handle","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"same","elements":elements}}}));
     }
     let click = p.next_work();
-    assert_eq!(click["method"], "click", "{click}");
+    assert_eq!(click["method"], "press_key", "{click}");
     assert_eq!(click["args"][0]["elementRef"], element);
     p.send(json!({"t":"reply","cellId":"page-handle","callId":click["callId"],"result":{"v":{}}}));
     assert_eq!(p.next_work()["value"], true);
@@ -1225,7 +1225,7 @@ fn v1_handle_identity_copies_nesting_and_retirement() {
     let observe = p.next_work();
     p.send(json!({"t":"reply","cellId":"v1-handles","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"old","elements":[{"index":1,"name":"Apply","role":"button","ref":element}]}}}));
     let click = p.next_work();
-    assert_eq!(click["method"], "click", "{click}");
+    assert_eq!(click["method"], "press_key", "{click}");
     assert_eq!(
         click["args"],
         json!([{"targetRef":reference,"elementRef":element}])
@@ -1282,7 +1282,7 @@ fn v1_app_implicit_observation_and_screenshot_pixels() {
     assert_eq!(observe["method"], "get_accessibility_tree", "{observe}");
     p.send(json!({"t":"reply","cellId":"v1-app-pixels","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"Apply","role":"button","ref":element}]}}}));
     let click = p.next_work();
-    assert_eq!(click["method"], "click", "{click}");
+    assert_eq!(click["method"], "press_key", "{click}");
     assert_eq!(
         click["args"],
         json!([{"targetRef":reference,"elementRef":element}])
@@ -2368,4 +2368,44 @@ fn cua_n1_prelude_guards_mutations_forwards_candidates_and_updates_window_id() {
         res["value"]["refused"]["candidateWindows"],
         json!([{"windowId": 101, "title": "Notes"}])
     );
+}
+
+#[test]
+fn screen_app_host_sends_every_lookup_call_to_that_machine() {
+    let mut p = ChildProcess::new();
+    let reference = json!({"kind":"app","environmentId":"e","runId":"r","turnId":"t","id":"a-remote","generation":1});
+    p.cell(
+        "remote-bind",
+        r#"
+          let bad = null;
+          try { await screen.app({ host: 5, name: 'TextEdit' }); } catch (e) { bad = e.code; }
+          const app = await screen.app({ host: ' Mac B ', bundleId: 'com.apple.TextEdit' });
+          await app.press("Enter");
+          return { bad, windowId: app.windowId };
+        "#,
+    );
+    let la = p.next_work();
+    assert_eq!(la["method"], "list_apps");
+    assert_eq!(la["args"][0], json!({"host": "Mac B"}), "{la}");
+    p.send(json!({"t":"reply","cellId":"remote-bind","callId":la["callId"],"result":{"v":{"apps":[{"bundle_id":"com.apple.TextEdit","name":"TextEdit","pid":42,"running":true}]}}}));
+    let lw = p.next_work();
+    assert_eq!(lw["method"], "list_windows");
+    assert_eq!(lw["args"][0], json!({"pid": 42, "host": "Mac B"}), "{lw}");
+    p.send(json!({"t":"reply","cellId":"remote-bind","callId":lw["callId"],"result":{"v":{"windows":[{"window_id":10,"pid":42,"title":"A"}]}}}));
+    let bind = p.next_work();
+    assert_eq!(bind["method"], "bind_app");
+    assert_eq!(bind["args"][0]["host"], "Mac B", "{bind}");
+    assert_eq!(bind["args"][0]["window_id"], 10);
+    p.send(json!({"t":"reply","cellId":"remote-bind","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":10,"pid":-1,"host":"Mac B"}}}));
+    let click = p.next_work();
+    assert_eq!(click["method"], "press_key", "{click}");
+    assert!(
+        click["args"][0].get("host").is_none(),
+        "the bound target routes later calls: {click}"
+    );
+    p.send(json!({"t":"reply","cellId":"remote-bind","callId":click["callId"],"result":{"v":{}}}));
+    let res = p.next_work();
+    assert_eq!(res["status"], "completed", "{res}");
+    assert_eq!(res["value"]["bad"], "invalid_argument", "{res}");
+    assert_eq!(res["value"]["windowId"], 10);
 }

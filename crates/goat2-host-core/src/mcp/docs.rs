@@ -341,9 +341,7 @@ struct SearchCandidate {
     line: u32,
 }
 
-fn invalid_params(message: impl Into<String>) -> SurfaceResult {
-    SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false)
-}
+use goat2_host_ports::mcp::control_extended::invalid_params;
 
 /// Resolves the caller's workspace root directory from their thread card, if any.
 pub(crate) async fn caller_workspace_root(host: &Host, caller: &Caller) -> Option<PathBuf> {

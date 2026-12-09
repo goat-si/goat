@@ -2766,6 +2766,9 @@ impl WsHost for Host {
     fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
         Some(self.inner.screen.screen_relay().clone())
     }
+    fn desktop_screen_supervisor(&self) -> Option<Arc<crate::screen::supervisor::Supervisor>> {
+        Some(self.inner.screen.supervisor().clone())
+    }
 
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         let machine = match self.inner.mesh.machine().get()? {

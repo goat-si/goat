@@ -542,6 +542,14 @@ pub enum PeerRpcBody {
         caller_thread_title: Option<String>,
         input: goat2_contracts::DecisionAnswerInput,
     },
+    /// Agent-origin `screen.app({ host })` ([goat2_contracts::REMOTE_APP_CAPABILITY]): one desktop app
+    /// method for this machine's engine. Served on the `/mesh/rpc` socket itself (goat2-host-ws
+    /// `ws::remote_app`): owner-trusted full peers only ([crate::peer::PeerCapability::ControlThreads]),
+    /// while computer use is on here and within this machine's `remoteLiveAccess.desktop`; a command
+    /// naming a secret is refused.
+    RemoteApp {
+        command: goat2_contracts::RemoteAppCommand,
+    },
     DeliverOriginReport {
         correlation_id: String,
         remote_thread_id: ThreadId,
@@ -561,6 +569,17 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<goat2_contracts::ChatAttachment>,
     },
+}
+
+/// The answer of a host's generic peer RPC handler to [PeerRpcBody::RemoteApp]: that body is served on
+/// the `/mesh/rpc` socket itself (goat2-host-ws `ws::remote_app`) and never reaches the handler from it.
+pub fn remote_app_off_socket() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::Unavailable,
+        "not_available",
+        "Remote app calls are served on the peer socket",
+        false,
+    )
 }
 
 impl PeerRpcBody {
@@ -627,7 +646,10 @@ impl PeerRpcBody {
             | Self::UiAttachmentChunk { .. }
             | Self::UiAssetOpen { .. }
             | Self::UiAssetRead { .. }
-            | Self::UiArtifactRead { .. } => false,
+            | Self::UiArtifactRead { .. }
+            // Desktop control is a person surface: the owner gates it with remoteLiveAccess.desktop and
+            // computer use, not with the Pool brain lease (it never starts, sends to or changes a thread).
+            | Self::RemoteApp { .. } => false,
         }
     }
 }

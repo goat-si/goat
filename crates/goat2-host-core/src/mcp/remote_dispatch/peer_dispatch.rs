@@ -866,6 +866,7 @@ pub(super) async fn handle_peer_rpc_body(
             )
             .await
         }
+        PeerRpcBody::RemoteApp { .. } => goat2_host_peer::rpc::remote_app_off_socket(),
     };
     PeerRpcResponse::from_surface(req_id, result)
 }

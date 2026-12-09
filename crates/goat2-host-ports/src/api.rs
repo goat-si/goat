@@ -526,6 +526,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
         None
     }
+    /// The screen cell supervisor: `screen.app({ host })` routing and this machine's own desktop
+    /// engine for another machine's remote app calls. None = no desktop automation here.
+    fn desktop_screen_supervisor(&self) -> Option<Arc<crate::screen::supervisor::Supervisor>> {
+        None
+    }
     /// This host's test-only overflow trigger (the mesh test switch, debug builds only); None everywhere else.
     fn overflow_trigger(&self) -> Option<Arc<crate::ws::OverflowTrigger>> {
         None

@@ -1728,6 +1728,8 @@ pub type SurfacePolicy = Arc<dyn Fn(&str) -> DisabledScreenSurfaces + Send + Syn
 
 pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
+    /// The local engine wrapped with `screen.app({ host })` routing, once a Pen 2 transport is attached.
+    routed_app_engine: std::sync::OnceLock<Arc<dyn super::app_port::AppEngine>>,
     phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
     tab_port: Option<Arc<dyn super::relay::TabPort>>,
     cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
@@ -1762,6 +1764,33 @@ impl Supervisor {
         let mut supervisor = Self::new(path);
         supervisor.app_engine = app_engine;
         supervisor
+    }
+    /// This machine's own desktop engine (never the routed one): the owner side of a remote app
+    /// call runs here so a command from another machine is never routed again.
+    pub fn app_engine(&self) -> Option<&Arc<dyn super::app_port::AppEngine>> {
+        self.app_engine.as_ref()
+    }
+    /// Lets screen cells reach other machines' desktops with `screen.app({ host })` through
+    /// `transport`. The first transport wins; without a local engine there is nothing to route.
+    pub fn set_remote_app_transport(
+        &self,
+        transport: Arc<dyn super::remote_app::RemoteAppTransport>,
+    ) {
+        if let Some(local) = &self.app_engine {
+            let _ = self.routed_app_engine.get_or_init(|| {
+                Arc::new(super::remote_app::RoutingAppEngine::new(
+                    local.clone(),
+                    transport,
+                ))
+            });
+        }
+    }
+    /// The engine screen cells call: the routed one when a transport is attached, else the local one.
+    pub fn cell_app_engine(&self) -> Option<Arc<dyn super::app_port::AppEngine>> {
+        self.routed_app_engine
+            .get()
+            .cloned()
+            .or_else(|| self.app_engine.clone())
     }
     /// The Tier-1 phone automation engine behind `screen.phone()`.
     pub fn with_phone_engine(
@@ -1870,6 +1899,7 @@ impl Supervisor {
     pub fn with_idle(path: PathBuf, idle: Duration) -> Self {
         Self {
             app_engine: None,
+            routed_app_engine: std::sync::OnceLock::new(),
             phone_engine: None,
             tab_port: None,
             cursor_phases: None,
@@ -2193,7 +2223,7 @@ impl Supervisor {
                 tokio::spawn(async move { super::tabs::reset_cell_emulation(port.as_deref(), &thread, &bindings).await });
                 return Err(cancel_error());
             },
-            result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
+            result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.cell_app_engine(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
         // Emulation is cell-scoped: clear it on every tab this cell emulated, however the cell ended.
         super::tabs::reset_cell_emulation(
