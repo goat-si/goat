@@ -18,7 +18,7 @@ use tokio::sync::watch;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "phase", rename_all = "camelCase")]
 pub enum StartupPhase {
-    /// Recovery runs: reads answer, writes wait, new runs are held.
+    /// Recovery runs: snapshot reads and `/health` answer, commands wait, new runs are held.
     Recovering,
     /// Recovery finished: everything runs.
     Operational,
@@ -57,18 +57,14 @@ impl StartupBarrier {
         self.phase.send_replace(StartupPhase::Recovering);
     }
 
-    /// Recovery finished: drop the guard and let waiters on. A barrier that failed stays failed.
+    /// Recovery finished: drop the guard (runs recovery queued are admitted first), then let
+    /// waiting commands on. A barrier that failed stays failed.
     pub fn open(&self) {
-        let opened = self.phase.send_if_modified(|phase| {
-            let recovering = *phase == StartupPhase::Recovering;
-            if recovering {
-                *phase = StartupPhase::Operational;
-            }
-            recovering
-        });
-        if opened {
-            drop(self.hold.lock().unwrap_or_else(|e| e.into_inner()).take());
+        if *self.phase.borrow() != StartupPhase::Recovering {
+            return;
         }
+        drop(self.hold.lock().unwrap_or_else(|e| e.into_inner()).take());
+        self.phase.send_replace(StartupPhase::Operational);
     }
 
     /// Recovery failed: keep the guard for good and refuse waiters with `error`.

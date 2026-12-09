@@ -51,8 +51,8 @@ impl Host {
         {
             tracing::warn!(?err, "merge-back receipt reconciliation failed");
         }
-        self.inner.sched.startup.open();
         settle::resume_queued_runs(self, settled);
+        self.inner.sched.startup.open();
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
         crate::artifacts::start_maintenance(self);

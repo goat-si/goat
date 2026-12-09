@@ -8,7 +8,7 @@
 //! - a parent whose child finished without a report (crash in between) gets that report;
 //! - a parent whose settled run recorded a child result for a wait that died with the process
 //!   is woken with that result;
-//! - queued inputs start in order ([resume_queued_runs], once the startup barrier opens: P4-B).
+//! - queued inputs start in order ([resume_queued_runs], when the startup barrier opens: P4-B).
 
 use std::collections::{HashMap, HashSet};
 
@@ -178,7 +178,7 @@ pub(crate) async fn settle_interrupted_runs(host: &Host, settled: &[ThreadId]) -
     Ok(())
 }
 
-/// Wakes the actors with queued work, once recovery opened the startup barrier (P4-B).
+/// Wakes the actors with queued work as recovery ends; their runs start once the barrier opens.
 pub(crate) fn resume_queued_runs(host: &Host, settled: &[ThreadId]) {
     let store = host.inner.store.clone();
     let restarted: HashSet<&ThreadId> = settled.iter().collect();

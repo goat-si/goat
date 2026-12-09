@@ -880,10 +880,11 @@ async fn start_inner(
     // OperationalReady: recovery opens the startup barrier (or keeps it closed when it fails).
     let recovering = host.clone();
     let recovery = tokio::spawn(async move {
-        let store = recovering.store().clone();
-        let catch_up = search.map(|index| crate::search::catch_up_at_start(index, store));
-        let catch_up = futures_util::future::OptionFuture::from(catch_up);
-        let (_, started) = tokio::join!(catch_up, recovering.start(&settled));
+        // Search catches up first, so no command searches an index behind the store.
+        if let Some(index) = search {
+            crate::search::catch_up_at_start(index, recovering.store().clone()).await;
+        }
+        let started = recovering.start(&settled).await;
         let tasks = recovering.scheduled_tasks();
         match started {
             Ok(()) => tasks.start_webhook_consumer(&recovering, gateway_store),
