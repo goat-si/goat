@@ -12,13 +12,10 @@ import {
 } from "../packages/v1/shared/src/mobileAppIdentity.ts";
 
 import {
-  apiKeyArgs,
   archiveProblems,
   assertGoatPenXcframework,
-  exportArchiveArgs,
   exportOptionsPlist,
   formatDryRunDistributionSummary,
-  formatLoggedCommand,
   formatNoCredentialsFallbackNotice,
   parseOptions,
   readMachOSection,
@@ -26,10 +23,15 @@ import {
   resolvePenChannel,
   SIMULATOR_SIGNING_SETTINGS,
   simulatorAppProblems,
-  xcodebuildAuthArgs,
   type ArchiveFacts,
 } from "./mobile-testflight.ts";
 import { resolveAscCredentials } from "./lib/asc-testflight.ts";
+import {
+  apiKeyArgs,
+  exportArchiveArgs,
+  formatLoggedCommand,
+  xcodebuildAuthArgs,
+} from "./lib/testflight-xcodebuild.ts";
 
 const SCRIPT_PATH = NodePath.join(
   NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
