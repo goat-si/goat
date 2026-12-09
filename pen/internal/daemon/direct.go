@@ -3,26 +3,64 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/pathrace"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 )
 
-// directState is the node's direct listener. One listener runs at a time; each open gets a new generation, so the
-// goroutines of a listener that was closed can never clear the state of the one that replaced it.
-type directState struct {
-	mu   sync.Mutex
+// The direct listener's modes (op direct.set "mode", contract "Direct listener", v1.16): off runs no listener (relay
+// only), tailnet listens on this machine's Tailscale addresses only (no wildcard bind, no LAN discovery), and lan runs
+// the wildcard listener with LAN discovery, which also serves the Tailscale addresses.
+const (
+	DirectModeOff     = "off"
+	DirectModeTailnet = "tailnet"
+	DirectModeLAN     = "lan"
+)
+
+// parseDirectMode reads op direct.set: its mode when it names one, else the v1.12 switch lan, where a request without
+// lan (an older host's payload) means off.
+func parseDirectMode(req Request) (string, error) {
+	switch req.Mode {
+	case "":
+		if req.LAN {
+			return DirectModeLAN, nil
+		}
+		return DirectModeOff, nil
+	case DirectModeOff, DirectModeTailnet, DirectModeLAN:
+		return req.Mode, nil
+	}
+	return "", fmt.Errorf("direct.set: unknown mode %q (off, tailnet or lan)", req.Mode)
+}
+
+// boundListener is one backend listener: the socket the node accepts direct sessions on. A tailnet node runs one per
+// Tailscale address, a lan node one wildcard listener.
+type boundListener struct {
+	// addr is the address it serves on (the listener's own address).
 	addr string
-	// gen counts opens; a listener's goroutines touch addr only while gen is still theirs.
-	gen uint64
-	// stop ends the current listener (its HTTP server and every upgraded socket); done closes once they are gone.
+	// stop ends it (its HTTP server and every upgraded socket); done closes once they are gone.
 	stop context.CancelFunc
 	done chan struct{}
+}
+
+// directState is the node's direct listeners and their mode. Each listener's goroutines remove only that listener, so
+// one that was closed can never clear the state of one that replaced it.
+type directState struct {
+	mu sync.Mutex
+	// listeners are the backend listeners that run now, in the order they opened.
+	listeners []*boundListener
+	// mode is the mode in force: DirectModeOff, DirectModeTailnet or DirectModeLAN.
+	mode string
 	// failed is the last open's error while no listener runs.
 	failed string
 	// runCtx is the daemon run's context, kept so direct.set can open a listener after startup.
@@ -31,6 +69,8 @@ type directState struct {
 	controlled bool
 	// stopping is set under op when the run ends: no direct.set opens, starts mDNS or spawns after it.
 	stopping bool
+	// tailnetStop ends the tailnet watcher while tailnet mode is in force.
+	tailnetStop context.CancelFunc
 	// op serializes startup, opens, closes and the run's end.
 	op sync.Mutex
 	// addrsQueued is set while the addrs worker runs; addrsDirty asks it for another pass (kickAddrsLocked).
@@ -43,8 +83,22 @@ type directState struct {
 // goos is runtime.GOOS; tests set it to check the Windows rule.
 var goos = runtime.GOOS
 
+// forgetNodeRelayWinner is pathrace.ForgetNodeRelayWinner; tests record the calls.
+var forgetNodeRelayWinner = pathrace.ForgetNodeRelayWinner
+
 // errRelayOnly answers a direct.set lan on Windows (owner decision 2026-12-07, docs/design/pen-lan-off.md rule 3).
 const errRelayOnly = "connections on this network are off on Windows; this machine uses its relays"
+
+// errNoTailnet answers a tailnet mode with no Tailscale address to listen on (Tailscale down or not installed); the
+// tailnet watcher opens the listeners once one appears.
+const errNoTailnet = "no Tailscale address on this machine; this machine uses its relays until one appears"
+
+// Defaults for the tailnet watcher: how often it reads the interfaces, and how long a changed set of Tailscale
+// addresses must stay unchanged before the listeners follow it and the addrs record is signed again.
+const (
+	defaultTailnetEvery = 5 * time.Second
+	defaultDirectSettle = 15 * time.Second
+)
 
 // relayOnly reports an address this node must not listen on: on Windows every address beyond loopback, so Windows
 // Defender Firewall never asks (rule 3). Loopback stays allowed (tests, forwards).
@@ -63,43 +117,146 @@ func relayOnly(addr string) bool {
 	return ip == nil || !ip.IsLoopback()
 }
 
-// DirectAddr is the address the direct listener serves on, or "" when none runs.
+// virtualIface reports an interface a tailnet listener never binds, whatever address it holds: container and VM
+// bridges and veth pairs (Docker, Podman, libvirt, VMware, VirtualBox, Kubernetes CNIs) and macOS's bridges and
+// peer-to-peer links. Their addresses can fall in Tailscale's ranges (100.64.0.0/10 is shared address space) without
+// being reachable over the tailnet.
+func virtualIface(name string) bool {
+	n := strings.ToLower(name)
+	for _, p := range []string{"bridge", "docker", "veth", "br-", "virbr", "vmnet", "vboxnet", "cni", "flannel", "cali", "podman", "lxc", "lxd", "awdl", "llw", "anpi"} {
+		if strings.HasPrefix(n, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// tailnetBindIPs are the addresses a tailnet listener binds: this machine's Tailscale addresses (tailscaleAddr) on a
+// Tailscale interface, never on a virtual bridge (virtualIface) or another VPN's utun (macOS: only Tailscale's MTU),
+// without zone, unique and sorted, IPv4 first.
+func tailnetBindIPs(ifaces []IfaceAddr) []netip.Addr {
+	v6 := map[string]bool{}
+	for _, a := range ifaces {
+		if tailscaleV6.Contains(a.Addr.WithZone("")) {
+			v6[a.Name] = true
+		}
+	}
+	var out []netip.Addr
+	for _, a := range ifaces {
+		if virtualIface(a.Name) {
+			continue
+		}
+		if n := strings.ToLower(a.Name); strings.HasPrefix(n, "utun") && a.MTU != 1280 {
+			continue
+		}
+		ip := a.Addr.WithZone("").Unmap()
+		if !tailscaleAddr(IfaceAddr{Name: a.Name, MTU: a.MTU, Addr: ip}, v6) || slices.Contains(out, ip) {
+			continue
+		}
+		out = append(out, ip)
+	}
+	slices.SortFunc(out, netip.Addr.Compare)
+	return out
+}
+
+// listenTCP opens a backend listener: net.Listen, or Options.ListenTCP (tests).
+func (d *Daemon) listenTCP(addr string) (net.Listener, error) {
+	if d.opt.ListenTCP != nil {
+		return d.opt.ListenTCP(addr)
+	}
+	return net.Listen("tcp", addr)
+}
+
+// DirectAddr is the address the first direct listener serves on, or "" when none runs.
 func (d *Daemon) DirectAddr() string {
 	d.direct.mu.Lock()
 	defer d.direct.mu.Unlock()
-	return d.direct.addr
+	if len(d.direct.listeners) == 0 {
+		return ""
+	}
+	return d.direct.listeners[0].addr
 }
 
-// directReport is the listener's state for status and snapshots: "off", "failed" or the address it serves on.
+// backendListeners are the addresses the direct listeners serve on now (what the node accepts direct sessions on), as
+// opposed to advertisedEndpoints (what it publishes for others to dial).
+func (d *Daemon) backendListeners() []netip.AddrPort {
+	d.direct.mu.Lock()
+	defer d.direct.mu.Unlock()
+	var out []netip.AddrPort
+	for _, l := range d.direct.listeners {
+		if ap, err := netip.ParseAddrPort(l.addr); err == nil && ap.Port() != 0 {
+			out = append(out, netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()))
+		}
+	}
+	return out
+}
+
+// serving is the address and port a direct session to ip would reach: ip with the port of a listener bound to ip or
+// to the wildcard; false when no listener serves ip.
+func serving(listeners []netip.AddrPort, ip netip.Addr) (netip.AddrPort, bool) {
+	ip = ip.WithZone("").Unmap()
+	for _, l := range listeners {
+		if l.Addr() == ip {
+			return netip.AddrPortFrom(ip, l.Port()), true
+		}
+	}
+	for _, l := range listeners {
+		if l.Addr().IsUnspecified() {
+			return netip.AddrPortFrom(ip, l.Port()), true
+		}
+	}
+	return netip.AddrPort{}, false
+}
+
+// DirectMode is the direct listener's mode in force: off, tailnet or lan.
+func (d *Daemon) DirectMode() string {
+	d.direct.mu.Lock()
+	defer d.direct.mu.Unlock()
+	if d.direct.mode == "" {
+		return DirectModeOff
+	}
+	return d.direct.mode
+}
+
+// directReport is the listener's state for status and snapshots: "off", "failed" or the address it serves on (the
+// first one when several run).
 func (d *Daemon) directReport() (state, failure string) {
 	d.direct.mu.Lock()
 	defer d.direct.mu.Unlock()
 	switch {
-	case d.direct.addr != "":
-		return d.direct.addr, ""
+	case len(d.direct.listeners) > 0:
+		return d.direct.listeners[0].addr, ""
 	case d.direct.failed != "":
 		return "failed", d.direct.failed
 	}
 	return "off", ""
 }
 
-// startDirect opens the direct listener when Options.DirectListen names one. Its sessions join the uplinks' on
-// d.accept, so everything after the handshake is the same whichever path a session took.
-// The run context is published under op, so a direct.set either comes before it (and is refused) or after the
-// startup open (and sees its listener).
+// startDirect opens the direct listeners the options ask for: Options.DirectMode tailnet listens on the Tailscale
+// addresses, else Options.DirectListen names the one listener. Its sessions join the uplinks' on d.accept, so
+// everything after the handshake is the same whichever path a session took. The run context is published under op,
+// so a direct.set either comes before it (and is refused) or after the startup open (and sees its listener).
 func (d *Daemon) startDirect(ctx context.Context) {
 	d.direct.op.Lock()
 	defer d.direct.op.Unlock()
 	d.direct.mu.Lock()
 	d.direct.runCtx = ctx
+	d.direct.mode = DirectModeOff
 	hook := d.direct.startupHook
 	d.direct.mu.Unlock()
 	if hook != nil {
 		hook()
 	}
+	if d.opt.DirectMode == DirectModeTailnet {
+		d.setMode(DirectModeTailnet)
+		d.reconcileTailnetLocked(ctx)
+		d.startTailnetWatchLocked(ctx)
+		return
+	}
 	if d.opt.DirectListen == "" {
 		return
 	}
+	d.setMode(DirectModeLAN)
 	if relayOnly(d.opt.DirectListen) {
 		d.opt.Logf("direct: not listening on %s: %s", d.opt.DirectListen, errRelayOnly)
 		return
@@ -107,20 +264,27 @@ func (d *Daemon) startDirect(ctx context.Context) {
 	d.openDirectLocked(ctx, d.opt.DirectListen, d.opt.DirectPrivatePeersOnly)
 }
 
+func (d *Daemon) setMode(mode string) {
+	d.direct.mu.Lock()
+	d.direct.mode = mode
+	d.direct.mu.Unlock()
+}
+
 // endDirect marks the run as ending, under op: an in-flight direct.set finishes first, and none starts a listener,
-// mDNS or a goroutine afterwards. The listener itself closes with the run's context.
+// mDNS or a goroutine afterwards. The listeners themselves close with the run's context.
 func (d *Daemon) endDirect() {
 	d.direct.op.Lock()
 	defer d.direct.op.Unlock()
+	d.stopTailnetWatchLocked()
 	d.direct.mu.Lock()
 	d.direct.stopping = true
 	d.direct.runCtx = nil
 	d.direct.mu.Unlock()
 }
 
-// openDirectLocked listens on addr; d.direct.op is held and no listener runs.
+// openDirectLocked adds a listener on addr; d.direct.op is held.
 func (d *Daemon) openDirectLocked(ctx context.Context, addr string, privateOnly bool) bool {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := d.listenTCP(addr)
 	if err != nil {
 		d.opt.Logf("direct: cannot listen on %s: %v; this node is reached through its relays only", addr, err)
 		d.direct.mu.Lock()
@@ -132,14 +296,10 @@ func (d *Daemon) openDirectLocked(ctx context.Context, addr string, privateOnly 
 	ds := &relay.DirectServer{NodeID: d.nodeID, NoisePub: ident.B64.EncodeToString(d.id.NoisePub), Accept: d.accept, Ctx: lctx, Logf: d.opt.Logf, PrivatePeersOnly: privateOnly, Now: d.opt.DirectNow}
 	srv := ds.Server()
 	ln = ds.Listen(ln)
-	done := make(chan struct{})
+	bl := &boundListener{addr: ln.Addr().String(), stop: stop, done: make(chan struct{})}
 	d.direct.mu.Lock()
-	d.direct.gen++
-	gen := d.direct.gen
-	d.direct.addr = ln.Addr().String()
+	d.direct.listeners = append(d.direct.listeners, bl)
 	d.direct.failed = ""
-	d.direct.stop = stop
-	d.direct.done = done
 	d.direct.mu.Unlock()
 	d.opt.Logf("direct: listening on %s", ln.Addr())
 	d.spawn(func() {
@@ -148,17 +308,15 @@ func (d *Daemon) openDirectLocked(ctx context.Context, addr string, privateOnly 
 		srv.Close()
 	})
 	d.spawn(func() {
-		defer close(done)
+		defer close(bl.done)
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			d.opt.Logf("direct: %v", err)
 		}
-		// However Serve ended, this generation is over: end its sockets too, so its goroutines finish now.
+		// However Serve ended, this listener is over: end its sockets too, so its goroutines finish now.
 		stop()
-		// The listener is gone from here on, whatever ended it; a newer listener's state is not this one's to clear.
+		// Only this listener leaves the list; another one (or one that replaced it) is not this one's to clear.
 		d.direct.mu.Lock()
-		if d.direct.gen == gen {
-			d.direct.addr = ""
-		}
+		d.direct.listeners = slices.DeleteFunc(d.direct.listeners, func(l *boundListener) bool { return l == bl })
 		d.direct.mu.Unlock()
 		// Serve ends when lctx does (srv.Close); every upgraded socket closes on lctx too, so wait for them here.
 		<-lctx.Done()
@@ -167,37 +325,213 @@ func (d *Daemon) openDirectLocked(ctx context.Context, addr string, privateOnly 
 	return true
 }
 
-// closeDirectLocked ends the current listener and every live direct session on it (they resume over a relay through
-// the normal reconnect path), and returns once they are gone; d.direct.op is held.
+// closeListenerLocked ends one listener and every live direct session on it, and returns once they are gone;
+// d.direct.op is held.
+func (d *Daemon) closeListenerLocked(bl *boundListener) {
+	d.direct.mu.Lock()
+	d.direct.listeners = slices.DeleteFunc(d.direct.listeners, func(l *boundListener) bool { return l == bl })
+	d.direct.mu.Unlock()
+	bl.stop()
+	<-bl.done
+}
+
+// closeDirectLocked ends every listener and every live direct session on them (they resume over a relay through the
+// normal reconnect path), and returns once they are gone; d.direct.op is held.
 func (d *Daemon) closeDirectLocked() {
 	d.direct.mu.Lock()
-	stop, done := d.direct.stop, d.direct.done
-	d.direct.stop, d.direct.done = nil, nil
-	d.direct.gen++
-	d.direct.addr = ""
+	ls := d.direct.listeners
+	d.direct.listeners = nil
 	d.direct.failed = ""
 	d.direct.mu.Unlock()
-	if stop == nil {
+	for _, bl := range ls {
+		bl.stop()
+	}
+	for _, bl := range ls {
+		<-bl.done
+	}
+}
+
+// directPort is the port the listeners take: the configured address's (Options.DirectListen, else Options.DirectLAN).
+func (d *Daemon) directPort() (string, bool) {
+	addr := d.opt.DirectListen
+	if addr == "" {
+		addr = d.opt.DirectLAN
+	}
+	_, port, err := net.SplitHostPort(addr)
+	return port, err == nil && port != ""
+}
+
+// reconcileTailnetLocked makes the tailnet listeners match this machine's Tailscale addresses now: it closes the
+// listeners on addresses that are gone and opens one per new address, each admitting private peers only, and reports
+// whether the set changed. d.direct.op is held.
+func (d *Daemon) reconcileTailnetLocked(ctx context.Context) bool {
+	port, ok := d.directPort()
+	if !ok {
+		d.direct.mu.Lock()
+		d.direct.failed = "no port for connections over the tailnet (GOAT2_PEN_DIRECT)"
+		d.direct.mu.Unlock()
+		return false
+	}
+	want := tailnetBindIPs(d.interfaceAddrs())
+	changed := false
+	d.direct.mu.Lock()
+	current := append([]*boundListener{}, d.direct.listeners...)
+	d.direct.mu.Unlock()
+	var have []netip.Addr
+	for _, bl := range current {
+		ap, err := netip.ParseAddrPort(bl.addr)
+		if err != nil || !slices.Contains(want, ap.Addr().Unmap()) {
+			d.closeListenerLocked(bl)
+			changed = true
+			continue
+		}
+		have = append(have, ap.Addr().Unmap())
+	}
+	var failure string
+	for _, ip := range want {
+		if slices.Contains(have, ip) {
+			continue
+		}
+		bind := net.JoinHostPort(ip.String(), port)
+		if relayOnly(bind) {
+			failure = errRelayOnly
+			continue
+		}
+		if d.openDirectLocked(ctx, bind, true) {
+			changed = true
+		} else {
+			d.direct.mu.Lock()
+			failure = d.direct.failed
+			d.direct.mu.Unlock()
+		}
+	}
+	d.direct.mu.Lock()
+	switch {
+	case len(want) == 0:
+		d.direct.failed = errNoTailnet
+	case len(d.direct.listeners) == 0:
+		d.direct.failed = failure
+	default:
+		d.direct.failed = ""
+	}
+	d.direct.mu.Unlock()
+	return changed
+}
+
+// tailnetBound are the addresses the tailnet listeners serve on, sorted.
+func (d *Daemon) tailnetBound() []netip.Addr {
+	var out []netip.Addr
+	for _, ap := range d.backendListeners() {
+		out = append(out, ap.Addr())
+	}
+	slices.SortFunc(out, netip.Addr.Compare)
+	return out
+}
+
+// tailnetWatch is the tailnet watcher's debounce: a set of Tailscale addresses that differs from the listeners' and
+// since when it has stayed unchanged.
+type tailnetWatch struct {
+	pending []netip.Addr
+	since   time.Time
+	armed   bool
+}
+
+// startTailnetWatchLocked runs the tailnet watcher while tailnet mode is in force; d.direct.op is held.
+func (d *Daemon) startTailnetWatchLocked(ctx context.Context) {
+	if d.direct.tailnetStop != nil {
 		return
 	}
-	stop()
-	<-done
+	wctx, stop := context.WithCancel(ctx)
+	d.direct.tailnetStop = stop
+	every := d.opt.TailnetEvery
+	if every <= 0 {
+		every = defaultTailnetEvery
+	}
+	d.spawn(func() {
+		var w tailnetWatch
+		d.every(wctx, every, func() { d.tailnetStep(wctx, &w) })
+	})
+}
+
+// stopTailnetWatchLocked ends the tailnet watcher; d.direct.op is held. It does not wait: a step that is under way
+// checks its context under op and changes nothing once it ended.
+func (d *Daemon) stopTailnetWatchLocked() {
+	if d.direct.tailnetStop != nil {
+		d.direct.tailnetStop()
+		d.direct.tailnetStop = nil
+	}
+}
+
+// tailnetStep is one pass of the tailnet watcher: when this machine's Tailscale addresses differ from the listeners'
+// and have stayed the same for Options.DirectSettle, the listeners follow them and the addrs record is signed again.
+// An interface that flaps back within the settle time changes nothing, so flaps never re-sign the record.
+func (d *Daemon) tailnetStep(ctx context.Context, w *tailnetWatch) {
+	want := tailnetBindIPs(d.interfaceAddrs())
+	if slices.Equal(want, d.tailnetBound()) {
+		*w = tailnetWatch{}
+		return
+	}
+	now := d.now()
+	if !w.armed || !slices.Equal(want, w.pending) {
+		*w = tailnetWatch{pending: want, since: now, armed: true}
+		return
+	}
+	settle := d.opt.DirectSettle
+	if settle <= 0 {
+		settle = defaultDirectSettle
+	}
+	if now.Sub(w.since) < settle {
+		return
+	}
+	*w = tailnetWatch{}
+	d.direct.op.Lock()
+	d.direct.mu.Lock()
+	runCtx, stopping, mode := d.direct.runCtx, d.direct.stopping, d.direct.mode
+	d.direct.mu.Unlock()
+	if ctx.Err() != nil || runCtx == nil || stopping || mode != DirectModeTailnet {
+		d.direct.op.Unlock()
+		return
+	}
+	before := len(d.backendListeners())
+	if d.reconcileTailnetLocked(runCtx) {
+		if before == 0 && len(d.backendListeners()) > 0 {
+			d.forgetRelayWinners()
+		}
+		d.kickAddrsLocked(runCtx)
+	}
+	d.direct.op.Unlock()
+	d.mu.Lock()
+	d.publishSnapshotLocked()
+	d.mu.Unlock()
+}
+
+// forgetRelayWinners forgets, for every other member, that a relay won this node's last race to it: direct
+// connections just came on here, so the next dial races the direct candidates first again.
+func (d *Daemon) forgetRelayWinners() {
+	for _, m := range d.view().SortedMembers() {
+		if m.NodeID != d.nodeID {
+			forgetNodeRelayWinner(m.NodeID)
+		}
+	}
 }
 
 // DirectSetResult answers op direct.set.
 type DirectSetResult struct {
 	Direct      string `json:"direct"`
 	DirectError string `json:"directError,omitempty"`
+	// DirectMode is the mode in force after the op (v1.16).
+	DirectMode string `json:"directMode,omitempty"`
 }
 
-// setDirect runs op direct.set: the host's switch for connections on this network. lan opens the listener on the
-// configured address (Options.DirectListen, else Options.DirectLAN) and starts mDNS with it; !lan closes both. The
-// signed addrs record follows at once. The first call hands mDNS to the listener for the rest of the run.
-func (d *Daemon) setDirect(lan bool) (DirectSetResult, error) {
+// setDirect runs op direct.set: the host's switch for direct connections. lan opens the listener on the configured
+// address (Options.DirectListen, else Options.DirectLAN) and starts mDNS with it; tailnet listens on the Tailscale
+// addresses only, with the configured port, without mDNS, and follows them while it is in force; off closes every
+// listener and mDNS. The signed addrs record follows at once. The first call hands mDNS to the listener for the rest
+// of the run. Turning direct connections on from none forgets the members' relay wins (forgetRelayWinners).
+func (d *Daemon) setDirect(mode string) (DirectSetResult, error) {
 	d.direct.op.Lock()
 	d.direct.mu.Lock()
-	ctx, stopping := d.direct.runCtx, d.direct.stopping
-	running := d.direct.addr != ""
+	ctx, stopping, prev := d.direct.runCtx, d.direct.stopping, d.direct.mode
 	d.direct.mu.Unlock()
 	if ctx == nil || stopping {
 		d.direct.op.Unlock()
@@ -207,29 +541,52 @@ func (d *Daemon) setDirect(lan bool) (DirectSetResult, error) {
 	if addr == "" {
 		addr, privateOnly = d.opt.DirectLAN, true
 	}
-	if lan && addr == "" {
+	if mode != DirectModeOff && addr == "" {
 		d.direct.op.Unlock()
-		return DirectSetResult{}, errors.New("no address for connections on this network (GOAT2_PEN_DIRECT)")
+		return DirectSetResult{}, errors.New("no address for direct connections (GOAT2_PEN_DIRECT)")
 	}
+	before := len(d.backendListeners())
 	d.direct.mu.Lock()
 	d.direct.controlled = true
 	d.direct.mu.Unlock()
-	switch {
-	case lan && !running && relayOnly(addr):
-		d.stopMDNS()
-		d.direct.mu.Lock()
-		d.direct.failed = errRelayOnly
-		d.direct.mu.Unlock()
-	case lan && !running:
-		if d.openDirectLocked(ctx, addr, privateOnly) {
-			d.startMDNSOnce(ctx)
-		} else {
-			// No listener, so no mDNS either, whatever ran before the switch took over.
-			d.stopMDNS()
+	switch mode {
+	case DirectModeLAN:
+		d.stopTailnetWatchLocked()
+		if prev == DirectModeTailnet {
+			// Tailnet listeners serve one address each; lan's listener serves them all.
+			d.closeDirectLocked()
 		}
-	case !lan:
+		running := len(d.backendListeners()) > 0
+		switch {
+		case !running && relayOnly(addr):
+			d.stopMDNS()
+			d.direct.mu.Lock()
+			d.direct.failed = errRelayOnly
+			d.direct.mu.Unlock()
+		case !running:
+			if d.openDirectLocked(ctx, addr, privateOnly) {
+				d.startMDNSOnce(ctx)
+			} else {
+				// No listener, so no mDNS either, whatever ran before the switch took over.
+				d.stopMDNS()
+			}
+		}
+	case DirectModeTailnet:
+		// No LAN discovery and never the wildcard listener: a lan listener closes before the tailnet ones open.
+		d.stopMDNS()
+		if prev != DirectModeTailnet {
+			d.closeDirectLocked()
+		}
+		d.reconcileTailnetLocked(ctx)
+		d.startTailnetWatchLocked(ctx)
+	default:
+		d.stopTailnetWatchLocked()
 		d.stopMDNS()
 		d.closeDirectLocked()
+	}
+	d.setMode(mode)
+	if before == 0 && len(d.backendListeners()) > 0 {
+		d.forgetRelayWinners()
 	}
 	// Withdraw or republish the signed addresses now, not on the periodic pass (one pending check at a time), and
 	// tell snapshot watchers. Spawned under op, so never after endDirect.
@@ -239,7 +596,7 @@ func (d *Daemon) setDirect(lan bool) (DirectSetResult, error) {
 	d.publishSnapshotLocked()
 	d.mu.Unlock()
 	state, failure := d.directReport()
-	return DirectSetResult{Direct: state, DirectError: failure}, nil
+	return DirectSetResult{Direct: state, DirectError: failure, DirectMode: mode}, nil
 }
 
 // kickAddrsLocked asks for an addrs check: one worker runs at a time and runs again while kicks keep coming, so slow

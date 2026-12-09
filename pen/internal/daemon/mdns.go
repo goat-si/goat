@@ -485,7 +485,8 @@ func (d *Daemon) startMDNSOnce(ctx context.Context) {
 func (d *Daemon) startupMDNS(ctx context.Context) {
 	d.direct.op.Lock()
 	defer d.direct.op.Unlock()
-	if d.DirectAddr() == "" || goos == "windows" {
+	// Tailnet mode never runs LAN discovery: its listeners serve Tailscale addresses only.
+	if d.DirectAddr() == "" || d.DirectMode() == DirectModeTailnet || goos == "windows" {
 		return
 	}
 	d.startMDNSOnce(ctx)

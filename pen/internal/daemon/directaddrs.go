@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"net/netip"
 	"slices"
 
 	"github.com/goat-si/goat/apps/pen/internal/directaddrs"
@@ -78,16 +77,16 @@ func (d *Daemon) serveAddrs(sec *session.Secure, a addrsAdmission) {
 	sec.Close(wire.CodeNormal)
 }
 
-// directCandidates is what a paired phone may dial this node on: the addrs record's addresses (Tailscale and
-// Options.DirectAddrs) and this machine's private-network addresses as the mDNS advertisement picks them, without
-// link-local ones (a candidate carries no zone), each with the direct listener's port; canonical, sorted, at most
-// directaddrs.MaxAddrs. None when no listener runs, and a listener bound to one IP gives only that IP.
+// directCandidates is what a paired phone may dial this node on: the addrs record's addresses (advertisedEndpoints)
+// and this machine's private-network addresses as the mDNS advertisement picks them, without link-local ones (a
+// candidate carries no zone), each only when a backend listener serves it and with that listener's port; canonical,
+// sorted, at most directaddrs.MaxAddrs. None when no listener runs; tailnet listeners give their Tailscale addresses
+// only.
 func (d *Daemon) directCandidates() []string {
-	ap, err := netip.ParseAddrPort(d.DirectAddr())
-	if err != nil || ap.Port() == 0 {
+	listeners := d.backendListeners()
+	if len(listeners) == 0 {
 		return nil
 	}
-	bound := ap.Addr().Unmap()
 	seen := map[string]bool{}
 	var out []string
 	add := func(s string) {
@@ -96,15 +95,17 @@ func (d *Daemon) directCandidates() []string {
 			out = append(out, s)
 		}
 	}
-	for _, s := range d.stableAddrs() {
+	for _, s := range d.advertisedEndpoints() {
 		add(s)
 	}
 	for _, a := range d.interfaceAddrs() {
 		ip := a.Addr.WithZone("").Unmap()
-		if !mdnsPrivateAddr(ip) || ip.IsLinkLocalUnicast() || !bound.IsUnspecified() && ip != bound {
+		if !mdnsPrivateAddr(ip) || ip.IsLinkLocalUnicast() {
 			continue
 		}
-		add(netip.AddrPortFrom(ip, ap.Port()).String())
+		if ap, ok := serving(listeners, ip); ok {
+			add(ap.String())
+		}
 	}
 	slices.Sort(out)
 	if len(out) > directaddrs.MaxAddrs {

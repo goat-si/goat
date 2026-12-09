@@ -36,8 +36,10 @@ type Request struct {
 	// Account is a login-bind's binding; On is a lock's state.
 	Account *mesh.Account `json:"account,omitempty"`
 	On      bool          `json:"on,omitempty"`
-	// LAN is op direct.set's switch: open (true) or close (false) the listener for connections on this network.
-	LAN bool `json:"lan,omitempty"`
+	// LAN is op direct.set's v1.12 switch: open (true) or close (false) the listener for connections on this network.
+	// Mode (v1.16) is "off", "tailnet" or "lan" and wins over LAN when present; without either the op means off.
+	LAN  bool   `json:"lan,omitempty"`
+	Mode string `json:"mode,omitempty"`
 	// Relays is the new relay list of op "relays".
 	Relays []string `json:"relays,omitempty"`
 	// Port and Key are a service.register's loopback port and base64url key.
@@ -313,10 +315,15 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	case "join.code.answer":
 		return d.answerCodeJoin(req.ID, req.Accept), nil
 	case "direct.set":
-		return d.setDirect(req.LAN)
+		mode, err := parseDirectMode(req)
+		if err != nil {
+			return nil, err
+		}
+		return d.setDirect(mode)
 	case "status":
 		s := d.status()
 		s.Direct, s.DirectError = d.directReport()
+		s.DirectMode = d.DirectMode()
 		s.LANAdvice = d.currentLANAdvice()
 		s.Version = Version
 		s.Features = Features
@@ -516,7 +523,9 @@ type Status struct {
 	// carries them, ahead of Features, so every other op keeps its shape (docs/design/pen-lan-off.md).
 	Direct      string `json:"direct,omitempty"`
 	DirectError string `json:"directError,omitempty"`
-	LANAdvice   string `json:"lanAdvice,omitempty"`
+	// DirectMode is the direct listener's mode in force: "off", "tailnet" or "lan" (v1.16; status op only).
+	DirectMode string `json:"directMode,omitempty"`
+	LANAdvice  string `json:"lanAdvice,omitempty"`
 	// Version is this node's build version (what goat2-pen version prints after "pen "), so a host can tell a node
 	// older than the goat2-pen it ships. Only the status op carries it, ahead of Features.
 	Version  string   `json:"version,omitempty"`

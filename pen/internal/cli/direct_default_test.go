@@ -39,6 +39,16 @@ func TestDaemonOptionsRunsNoDirectListenerByDefault(t *testing.T) {
 		if opt.DirectListen != tc.listen || opt.DirectPrivatePeersOnly != tc.privateOnly {
 			t.Errorf("GOAT2_PEN_DIRECT=%q: listen %q privateOnly %v, want %q %v", tc.env, opt.DirectListen, opt.DirectPrivatePeersOnly, tc.listen, tc.privateOnly)
 		}
+		if opt.DirectMode != "" {
+			t.Errorf("GOAT2_PEN_DIRECT=%q: direct mode %q, want none", tc.env, opt.DirectMode)
+		}
+	}
+	// tailnet: no wildcard listener; the daemon binds the Tailscale addresses at the channel's port.
+	for _, v := range []string{"tailnet", " Tailnet "} {
+		t.Setenv(state.Env("DIRECT"), v)
+		if opt := daemonOptions(st); opt.DirectListen != "" || opt.DirectMode != "tailnet" || opt.DirectLAN != ":47021" {
+			t.Errorf("GOAT2_PEN_DIRECT=%q: listen %q mode %q port from %q, want none, tailnet, :47021", v, opt.DirectListen, opt.DirectMode, opt.DirectLAN)
+		}
 	}
 
 	old := state.Channel

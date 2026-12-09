@@ -20,7 +20,9 @@ type Snapshot struct {
 	// on this network ("off" or "lan", absent while undecided); docs/design/pen-lan-off.md.
 	Direct      string `json:"direct,omitempty"`
 	DirectError string `json:"directError,omitempty"`
-	LANAdvice   string `json:"lanAdvice,omitempty"`
+	// DirectMode is the direct listener's mode in force: "off", "tailnet" or "lan" (v1.16).
+	DirectMode string `json:"directMode,omitempty"`
+	LANAdvice  string `json:"lanAdvice,omitempty"`
 }
 
 // SnapshotRelay is a relay and its uplink's state: connecting, up or replaced. Source is absent for a configured relay
@@ -51,6 +53,7 @@ func (d *Daemon) snapshotLineLocked() []byte {
 	s := Snapshot{T: "snapshot", Gen: d.snapGen, Mesh: v.MeshID, Self: d.nodeID, Members: []SnapshotMember{}, Revoked: refs(v.SortedRevoked()),
 		Relays: append([]SnapshotRelay{}, d.snapRelays...), LANAdvice: d.lanAdvice}
 	s.Direct, s.DirectError = d.directReport()
+	s.DirectMode = d.DirectMode()
 	for _, m := range v.SortedMembers() {
 		s.Members = append(s.Members, SnapshotMember{
 			NodeID: m.NodeID, SignPub: m.SignPub, NoisePub: m.NoisePub, Name: m.Name, User: m.User,
