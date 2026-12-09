@@ -33,6 +33,16 @@ pub(super) fn android_hardware_key(hardware_serial: &str) -> String {
     format!("android-hw:{hardware_serial}")
 }
 
+/// Prefix of [android_unidentified_key].
+pub(super) const ANDROID_UNIDENTIFIED_PREFIX: &str = "android-unidentified:";
+
+/// A person revoked this Android serial before its hardware serial could be read: a fail-closed fence that
+/// holds every automatic Android grant (it could be the same phone on another transport) until the identity
+/// is read or a person enables that phone. Persisted, so it survives restarts and cancelled requests.
+pub(super) fn android_unidentified_key(serial: &str) -> String {
+    format!("{ANDROID_UNIDENTIFIED_PREFIX}{serial}")
+}
+
 /// Whether a physical phone on USB may be controlled by agents without a person's grant: on by
 /// default (owner 2026-12-09), never for a phone a person disabled or revoked.
 pub(super) fn usb_control_allowed(cfg: &PersistedDeviceConfig, key: &str) -> bool {
