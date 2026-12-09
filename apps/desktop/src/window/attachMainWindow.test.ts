@@ -1,0 +1,132 @@
+// Regression tests for attachPreviewWebviews: main-window registration order, partition guard, and main.ts wiring.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { describe, it } from "node:test";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+
+interface LoadedAttachMainWindow {
+  readonly attachPreviewWebviews: (
+    win: unknown,
+    deps: {
+      readonly guestPreload: string;
+      readonly log: (line: string) => void;
+      readonly browserSessions: {
+        isPartition(partition: string): boolean;
+        getSessionByPartition(partition: string): unknown;
+      };
+      readonly installGuestContextMenu: (win: unknown, contents: unknown, log: (line: string) => void) => void;
+      readonly previewManager: {
+        setMainWindow(win: unknown): void;
+        prepareWebview(contents: unknown): void | Promise<void>;
+      };
+    },
+  ) => void;
+}
+
+function loadAttachMainWindow(): LoadedAttachMainWindow {
+  const path = new URL("./attachMainWindow.ts", import.meta.url);
+  const source = readFileSync(path, "utf8");
+  const js = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports: Record<string, unknown> = {};
+  const require = createRequire(import.meta.url);
+  runInNewContext(js, {
+    exports,
+    process,
+    setTimeout,
+    clearTimeout,
+    require: (id: string) =>
+      id === "electron" ? { screen: { getAllDisplays: () => [] } } : require(id),
+  });
+  return exports as unknown as LoadedAttachMainWindow;
+}
+
+describe("attachPreviewWebviews", () => {
+  it("registers the main window with previewManager before attaching webview listeners and forwards prepareWebview", () => {
+    const { attachPreviewWebviews } = loadAttachMainWindow();
+    const order: string[] = [];
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const win = {
+      webContents: {
+        on(event: string, listener: (...args: unknown[]) => void) {
+          order.push(`on:${event}`);
+          listeners.set(event, listener);
+        },
+      },
+    };
+    const logs: string[] = [];
+    const contextMenuCalls: Array<{ readonly win: unknown; readonly contents: unknown }> = [];
+    const prepared: unknown[] = [];
+    const setMainWindows: unknown[] = [];
+
+    attachPreviewWebviews(win, {
+      guestPreload: "/app/guest-preload.cjs",
+      log: (line) => logs.push(line),
+      browserSessions: {
+        isPartition: (partition) => partition === "persist:browser-1",
+        getSessionByPartition: (partition) => (partition === "persist:browser-1" ? {} : undefined),
+      },
+      installGuestContextMenu: (owner, contents) => {
+        contextMenuCalls.push({ win: owner, contents });
+      },
+      previewManager: {
+        setMainWindow: (target) => {
+          order.push("setMainWindow");
+          setMainWindows.push(target);
+        },
+        prepareWebview: (contents) => {
+          prepared.push(contents);
+        },
+      },
+    });
+
+    assert.deepEqual(setMainWindows, [win]);
+    assert.deepEqual(order, ["setMainWindow", "on:will-attach-webview", "on:did-attach-webview"]);
+
+    const willAttach = listeners.get("will-attach-webview");
+    assert.equal(typeof willAttach, "function");
+
+    let denied = false;
+    const deniedPrefs: Record<string, unknown> = {};
+    willAttach?.({ preventDefault: () => (denied = true) }, deniedPrefs, { partition: "persist:other" });
+    assert.equal(denied, true);
+    assert.equal(logs.length, 1);
+
+    let allowedDenied = false;
+    const allowedPrefs: Record<string, unknown> = {};
+    willAttach?.({ preventDefault: () => (allowedDenied = true) }, allowedPrefs, {
+      partition: "persist:browser-1",
+    });
+    assert.equal(allowedDenied, false);
+    assert.deepEqual(allowedPrefs, {
+      preload: "/app/guest-preload.cjs",
+      sandbox: true,
+      nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
+      contextIsolation: true,
+      disableHtmlFullscreenWindowResize: true,
+      navigateOnDragDrop: false,
+    });
+
+    const didAttach = listeners.get("did-attach-webview");
+    assert.equal(typeof didAttach, "function");
+    const guestContents = { id: 42 };
+    didAttach?.({}, guestContents);
+    assert.deepEqual(contextMenuCalls, [{ win, contents: guestContents }]);
+    assert.deepEqual(prepared, [guestContents]);
+  });
+
+  it("wires previewManager into attachPreviewWebviews from main.ts createWindow", () => {
+    const mainSource = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
+    const callMatch = mainSource.match(/attachPreviewWebviews\(\s*win\s*,\s*\{([\s\S]*?)\}\s*\);/u);
+    assert.ok(callMatch !== null, "main.ts must call attachPreviewWebviews(win, { ... })");
+    assert.match(
+      callMatch[1] ?? "",
+      /(?:^|[,{\s])previewManager(?:\s*,|\s*:|\s*$)/u,
+      "main.ts must pass previewManager directly to attachPreviewWebviews so setMainWindow(win) runs",
+    );
+  });
+});

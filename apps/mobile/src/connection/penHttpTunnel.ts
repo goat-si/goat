@@ -26,7 +26,7 @@ const PEN_HTTP_TUNNEL_DISABLED_ERROR =
 
 export type PenMediaKind = "video" | "image" | "other";
 export type PenHttpPriority = "high" | "normal" | "low";
-type PenHttpLane = "default" | "video";
+export type PenHttpLane = "default" | "video";
 
 const VIDEO_EXTENSIONS = new Set([".mp4", ".m4v", ".mov", ".webm", ".ogv", ".mkv", ".avi"]);
 const IMAGE_EXTENSIONS = new Set([
@@ -562,12 +562,13 @@ export async function uploadPenFile(input: {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly priority?: PenHttpPriority;
+  readonly lane?: PenHttpLane;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
   return withPenHttpConcurrencySlot(
-    { signal: input.signal, priority: input.priority ?? "high", lane: "default" },
+    { signal: input.signal, priority: input.priority ?? "high", lane: input.lane ?? "default" },
     async () => {
       const { Pen, node } = await loadPenNodeOptions(
         input.target,

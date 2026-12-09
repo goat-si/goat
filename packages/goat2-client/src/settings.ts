@@ -70,6 +70,7 @@ const defaults = {
   computerUseEnabled: true,
   cuaStrictInputGuards: true,
   enableAgentBrowserAccess: true,
+  blockedBrowserHosts: [],
   showAgentCursor: true,
   cursorNameLabel: "minimal",
   cursorWindowBorder: true,

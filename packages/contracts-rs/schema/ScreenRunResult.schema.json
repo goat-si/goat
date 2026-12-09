@@ -244,7 +244,8 @@
             "paused",
             "private",
             "helper_unavailable",
-            "no_host"
+            "no_host",
+            "browser_not_installed"
           ],
           "type": "string"
         },

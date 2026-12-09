@@ -68,6 +68,12 @@ impl DecommissionHooks for FakeHooks {
         Ok(())
     }
     fn start_finalizer(&self, plan: &FinalizePlan) -> Result<Value, String> {
+        // The real finalizer blocks on its own runtime (Windows: `task::ProcessRunner` starts the scheduled task), which
+        // panics on an async worker: the teardown must call it from a blocking thread.
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .map_err(|e| e.to_string())?
+            .block_on(async {});
         if self.fail_start.load(Ordering::SeqCst) {
             return Err("spawn refused".into());
         }

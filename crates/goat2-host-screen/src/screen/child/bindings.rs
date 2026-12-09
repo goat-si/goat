@@ -55,6 +55,7 @@ pub(super) struct StoredPhoneRef {
     pub(super) minted: Value,
     pub(super) binding: crate::screen::phone_port::PhoneBinding,
     pub(super) highest_generation: u64,
+    pub(super) display_label: Option<String>,
 }
 
 /// A host-minted app targetRef. The host is the only validator: a cell ref is accepted when
@@ -189,6 +190,7 @@ impl Bindings {
         id: String,
         minted: Value,
         binding: crate::screen::phone_port::PhoneBinding,
+        display_label: Option<String>,
     ) {
         let highest_generation = generation(&minted).unwrap_or(1);
         self.phones.insert(
@@ -197,8 +199,16 @@ impl Bindings {
                 minted,
                 binding,
                 highest_generation,
+                display_label,
             },
         );
+    }
+
+    pub(super) fn phone_display_label(&self, accepted: Option<&Value>) -> Option<String> {
+        let accepted_id = accepted
+            .and_then(|reference| reference.get("id"))
+            .and_then(Value::as_str)?;
+        self.phones.get(accepted_id)?.display_label.clone()
     }
 
     pub(super) fn resolve_phone(

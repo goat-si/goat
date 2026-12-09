@@ -2,7 +2,7 @@
 // Keeps 0 useEffect hooks by using a React 19 ref cleanup callback for the non-passive wheel shield.
 import { useState } from "react";
 import type { DeviceServiceState } from "@goat/contracts";
-import { SmartphoneIcon } from "../../../components/solar/index.tsx";
+import { PhoneUseIcon } from "../../../../components/icons/SurfaceUseIcons.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { useWebT } from "../../../../i18n/index.ts";
@@ -128,7 +128,7 @@ export function DeviceSessionInfoButton({
             />
           }
         >
-          <SmartphoneIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <PhoneUseIcon aria-hidden="true" className="size-3.5 shrink-0" />
           {isRemote ? (
             <span
               aria-hidden="true"

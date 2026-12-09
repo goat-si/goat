@@ -1,15 +1,17 @@
 // Adapted from GOAT 1 PreviewSessionStack / AgentScreenCard @ aff016ec4486.
 import { type ReactElement, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import {
+  BrowserUseIcon,
+  ComputerUseIcon,
+  PhoneUseIcon,
+} from "../../../../components/icons/SurfaceUseIcons.tsx";
+import {
   ExternalLinkIcon,
-  GlobeIcon,
   MaximizeIcon,
   MinimizeIcon,
-  MonitorIcon,
   MousePointerClickIcon,
   PinIcon,
   RotateCcwIcon,
-  SmartphoneIcon,
   SquareIcon,
   XIcon,
 } from "../../../components/solar/index.tsx";
@@ -23,7 +25,7 @@ import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSe
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
-import type { MachineRef, PreviewFrameNoPicture, ScreenCellImageRef } from "@goat2/contracts-rs";
+import type { BrowserEngine, EngineChoice, MachineRef, PreviewFrameNoPicture, ScreenCellImageRef } from "@goat2/contracts-rs";
 import { useWebT } from "../../../../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
@@ -40,6 +42,7 @@ import {
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
 import { useDocumentVisible } from "./livePictureSource.ts";
 import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
+import { ThreadBrowserEnginePill } from "../browser/ThreadBrowserEnginePill.tsx";
 import { useLocalMachineName } from "../browser/localMachineName.ts";
 import {
   deviceAndroidResume,
@@ -91,6 +94,10 @@ export interface PreviewCard {
   readonly handoffReason?: string;
   /** The machine of a thread on another machine: it captures the picture, and Stop and Take over act there. */
   readonly machine?: MachineRef | undefined;
+  /** Browser cards: the engine the latest screen_run cell on this tab used (screen_cell / ScreenRunResult.engine). */
+  readonly engine?: BrowserEngine | undefined;
+  /** Browser cards: the host's full engine choice for that cell, when the log kept the result. */
+  readonly engineChoice?: EngineChoice | undefined;
 }
 
 export function resumePhysicalDevice(
@@ -137,8 +144,8 @@ function CardHeaderIcon({ card }: { readonly card: PreviewCard }) {
             : ({ _tag: "native-app-icon", app: { _tag: "display-name", displayName: ref.displayName } } as const);
   const minted = useAssetUrlState(GOAT2_ENVIRONMENT_ID, resource);
   const iconUrl = minted._tag === "Success" ? minted.url : null;
-  if (card.kind === "browser") return <GlobeIcon className="size-4" />;
-  if (card.kind === "device") return <SmartphoneIcon className="size-4" />;
+  if (card.kind === "browser") return <BrowserUseIcon className="size-4" />;
+  if (card.kind === "device") return <PhoneUseIcon className="size-4" />;
   if (iconUrl) {
     return (
       <span
@@ -149,7 +156,7 @@ function CardHeaderIcon({ card }: { readonly card: PreviewCard }) {
       />
     );
   }
-  return <MonitorIcon className="size-4" />;
+  return <ComputerUseIcon className="size-4" />;
 }
 
 function CardTooltip({
@@ -237,7 +244,7 @@ function DesktopSessionInfoButton({
             />
           }
         >
-          <MonitorIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <ComputerUseIcon aria-hidden="true" className="size-3.5 shrink-0" />
           {isRemote ? (
             <span
               aria-hidden="true"
@@ -521,14 +528,29 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
               className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/35 to-transparent"
             />
             {card.kind === "browser" ? (
-              <BrowserEnginePill
-                engine="builtin"
-                device={machineName}
-                variant="card"
-                thread={card.thread}
-                onOpenChange={(open) => setOpenInfoCardId((prev) => (open ? card.id : prev === card.id ? null : prev))}
-                className="absolute top-2 left-2"
-              />
+              // The engine this tab's latest cell recorded; without one, the thread's latest (host-reported).
+              card.engine ? (
+                <BrowserEnginePill
+                  engine={card.engine}
+                  choice={card.engineChoice ?? null}
+                  device={card.machine ? card.machine.name.trim() || card.machine.nodeId : machineName}
+                  isRemote={Boolean(card.machine)}
+                  variant="card"
+                  thread={card.thread}
+                  onOpenChange={(open) => setOpenInfoCardId((prev) => (open ? card.id : prev === card.id ? null : prev))}
+                  className="absolute top-2 left-2"
+                />
+              ) : (
+                <ThreadBrowserEnginePill
+                  threadId={card.threadId}
+                  device={card.machine ? card.machine.name.trim() || card.machine.nodeId : machineName}
+                  isRemote={Boolean(card.machine)}
+                  variant="card"
+                  thread={card.thread}
+                  onOpenChange={(open) => setOpenInfoCardId((prev) => (open ? card.id : prev === card.id ? null : prev))}
+                  className="absolute top-2 left-2"
+                />
+              )
             ) : card.kind === "desktop" ? (
               <DesktopSessionInfoButton
                 device={card.machine ? card.machine.name.trim() || card.machine.nodeId : machineName}

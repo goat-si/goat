@@ -15,6 +15,12 @@ vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/SurfaceUseIcons", () => ({
+  BrowserUseIcon: () => null,
+  ComputerUseIcon: () => null,
+  PhoneUseIcon: () => null,
+  SurfaceUseIcon: () => null,
+}));
 vi.mock("../../components/PierreEntryIcon", () => ({ PierreEntryIcon: () => null }));
 vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("../pull-requests/pullRequestStatus", () => ({ pullRequestStatus: () => null }));

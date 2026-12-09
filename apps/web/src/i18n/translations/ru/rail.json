@@ -2,6 +2,8 @@
   "rail.account.aboutAria": "О GOAT ({build})",
   "rail.account.accountLinked": "Аккаунт GOAT",
   "rail.account.actionAccount": "Аккаунт",
+  "rail.account.actionHelp": "Справка и документация",
+  "rail.account.actionReportProblem": "Сообщить о проблеме",
   "rail.account.actionSettings": "Настройки",
   "rail.account.actionShortcuts": "Сочетания клавиш",
   "rail.account.editNames": "Изменить имя владельца и машины",

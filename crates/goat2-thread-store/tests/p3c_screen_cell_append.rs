@@ -169,3 +169,67 @@ fn directly_built_screen_cell_violations_are_refused_and_never_logged() {
         );
     }
 }
+
+/// P3-11: the engine choice on a cell row is checked on append: known engines, at most eight
+/// attempts, and reasons that are short and never URL-shaped (the row stores no page address).
+#[test]
+fn screen_cell_engine_choice_is_checked_on_append() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let thread = tid("t");
+    store
+        .create_thread(Some(thread.clone()), created("b", "/w"))
+        .unwrap();
+    store
+        .append(&thread, vec![input("i", "q"), started("r", &["i"])])
+        .unwrap();
+    let with_choice = |choice: Value| {
+        let mut body = cell("completed", "open", "aside", "image/png");
+        body["engineChoice"] = choice;
+        body
+    };
+    let attempt =
+        |engine: &str, reason: &str| json!({"engine": engine, "ok": false, "reason": reason});
+    let good = with_choice(
+        json!({"device": "mac", "engine": "aside", "reason": "Aside is the first ready engine",
+        "attempts": [{"engine": "aside", "ok": true}]}),
+    );
+    store.append(&thread, vec![item("r", "ok", good)]).unwrap();
+    for (n, (choice, field)) in [
+        (
+            json!({"device": "mac", "engine": "future", "reason": "x", "attempts": []}),
+            "item.engineChoice.engine",
+        ),
+        (
+            json!({"device": "mac", "engine": "aside", "reason": "x", "attempts": [attempt("future", "x")]}),
+            "item.engineChoice.attempts.engine",
+        ),
+        (
+            json!({"device": "mac", "engine": "aside", "reason": "x", "attempts": vec![attempt("ego", "x"); 9]}),
+            "item.engineChoice.attempts",
+        ),
+        (
+            json!({"device": "mac", "engine": "aside", "reason": "opened https://bank.example/login", "attempts": []}),
+            "item.engineChoice.reason",
+        ),
+        (
+            json!({"device": "mac", "engine": "aside", "reason": "x".repeat(513), "attempts": []}),
+            "item.engineChoice.reason",
+        ),
+        (
+            json!({"device": "mac", "engine": "builtin", "reason": "x", "attempts": [attempt("aside", "failed at http://a.example")]}),
+            "item.engineChoice.attempts.reason",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let err = store
+            .append(&thread, vec![item("r", &format!("bad{n}"), with_choice(choice))])
+            .unwrap_err();
+        assert!(
+            matches!(err, StoreError::InvalidEvent(ref s) if s.contains(field)),
+            "{field}: {err:?}"
+        );
+    }
+}

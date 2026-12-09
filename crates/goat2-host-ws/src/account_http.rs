@@ -258,6 +258,8 @@ pub struct AccountLoginStartPayload {
     pub user_code: String,
     pub verification_uri: String,
     pub expires_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_sec: Option<i64>,
     pub interval_sec: u32,
     #[serde(rename = "directOAuthUrl", skip_serializing_if = "Option::is_none")]
     pub direct_oauth_url: Option<String>,
@@ -1126,19 +1128,32 @@ async fn post_login(
                                             .duration_since(UNIX_EPOCH)
                                             .map(|d| d.as_millis() as i64)
                                             .unwrap_or(0);
-                                        let expires_at_ms = val
+                                        let explicit_expires_in = val
+                                            .get("expiresIn")
+                                            .or_else(|| val.get("expiresInSec"))
+                                            .and_then(Value::as_i64)
+                                            .filter(|&s| s > 0);
+                                        let (expires_at_ms, expires_in_sec) = if let Some(secs) =
+                                            explicit_expires_in
+                                        {
+                                            (now_ms.saturating_add(secs.saturating_mul(1000)), secs)
+                                        } else if let Some(raw_exp) = val
                                             .get("expiresAtMs")
                                             .or_else(|| val.get("expiresAt"))
                                             .and_then(Value::as_i64)
-                                            .filter(|&ms| ms > 0)
-                                            .unwrap_or_else(|| {
-                                                let secs = val
-                                                    .get("expiresIn")
-                                                    .and_then(Value::as_i64)
-                                                    .filter(|&s| s > 0)
-                                                    .unwrap_or(600);
-                                                now_ms.saturating_add(secs.saturating_mul(1000))
-                                            });
+                                            .filter(|&v| v > 0)
+                                        {
+                                            let ms = if raw_exp < 10_000_000_000 {
+                                                raw_exp.saturating_mul(1000)
+                                            } else {
+                                                raw_exp
+                                            };
+                                            let secs =
+                                                ((ms.saturating_sub(now_ms)) / 1000).clamp(1, 3600);
+                                            (ms, secs)
+                                        } else {
+                                            (now_ms.saturating_add(600_000), 600)
+                                        };
                                         let interval_sec = val
                                             .get("intervalSec")
                                             .or_else(|| val.get("interval"))
@@ -1189,6 +1204,7 @@ async fn post_login(
                                                 user_code,
                                                 verification_uri,
                                                 expires_at_ms,
+                                                expires_in_sec: Some(expires_in_sec),
                                                 interval_sec,
                                                 direct_oauth_url,
                                             },

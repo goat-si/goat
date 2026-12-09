@@ -100,7 +100,10 @@ export function BrowserEnginePill({
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
 
-  if (variant === "toolbar" && engine === "builtin" && !isRemote) {
+  // The local GOAT browser hides in the address bar, unless the host fell back to it: then the
+  // skipped engines and why stay one click away.
+  const fellBack = choice?.attempts.some((attempt) => !attempt.ok) ?? false;
+  if (variant === "toolbar" && engine === "builtin" && !isRemote && !fellBack) {
     return null;
   }
 
@@ -206,7 +209,7 @@ export function BrowserEnginePill({
                 <div className="text-muted-foreground">{t("browser.enginePill.attempts")}</div>
                 <ul className="space-y-0.5">
                   {choice.attempts.map((attempt, index) => (
-                    <li key={`${attempt.engine}-${index}`} className="truncate text-foreground">
+                    <li key={`${attempt.engine}-${index}`} className="break-words text-foreground">
                       {resolveEngineTitle(attempt.engine, builtinName)}
                       {attempt.reason ? ` · ${attempt.reason}` : ""}
                     </li>

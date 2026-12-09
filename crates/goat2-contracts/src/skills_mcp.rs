@@ -52,7 +52,9 @@ pub enum AgentToolListing {
     CoreEval,
 }
 
-/// Built-in skills shipped with GOAT (v1 `BuiltInSkillName`, `builtinSkills.ts:10-16`).
+/// Built-in skills shipped with GOAT (v1 `BuiltInSkillName`, `builtinSkills.ts:10-16`, plus the
+/// GOAT 2 `code-mode`, `phone-use` and `artifacts` skills). `goat2-host-skills`
+/// `BUILT_IN_SKILL_REGISTRY` holds one entry per variant.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS, JsonSchema,
 )]
@@ -63,6 +65,9 @@ pub enum BuiltInSkillName {
     ScreenCode,
     GoatDiscipline,
     GoatDocs,
+    CodeMode,
+    PhoneUse,
+    Artifacts,
 }
 
 /// Where an external MCP server's secret value is stored on the host.

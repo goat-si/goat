@@ -164,7 +164,14 @@ export async function startCloudAccountLogin(
   if (!deviceCode || !userCode || !verificationUri) {
     throw new Error("incomplete sign-in response from host");
   }
-  const expiresAtMs = asNullableNumber(rec?.expiresAtMs) ?? Date.now() + 10 * 60 * 1000;
+  const explicitExpiresInSec = asNullableNumber(rec?.expiresInSec) ?? asNullableNumber(rec?.expiresIn);
+  const rawExpiresAt = asNullableNumber(rec?.expiresAtMs) ?? asNullableNumber(rec?.expiresAt);
+  const expiresAtMs =
+    explicitExpiresInSec !== null && explicitExpiresInSec > 0
+      ? Date.now() + explicitExpiresInSec * 1000
+      : rawExpiresAt !== null && rawExpiresAt > 0
+        ? (rawExpiresAt < 10_000_000_000 ? rawExpiresAt * 1000 : rawExpiresAt)
+        : Date.now() + 10 * 60 * 1000;
   const intervalSec = Math.max(2, Math.min(30, asNullableNumber(rec?.intervalSec) ?? 5));
   return {
     provider: rec?.provider === "github" ? "github" : provider,
@@ -443,20 +450,29 @@ export async function refreshCloudAccountStatus(opts?: {
     }
     return data;
   } catch (err) {
+    if (err instanceof AccountHttpError && err.status === 404) {
+      // Host does not expose /api/account/status: keep local-only flow unblocked.
+      if (!opts?.silent && state.data === null) {
+        emit({ ...state, phase: "idle", error: null, busyAction: null, nowMs: Date.now() });
+      }
+      return state.data;
+    }
     const isPenUnavailable =
       err instanceof AccountHttpError && (err.status === 503 || err.code === "pen_unavailable");
     if (isPenUnavailable) {
       // Preserve any previously signed-in snapshot across transient Pen restarts/warm-up
       // instead of kicking the user to the Sign-In gate, and schedule bounded retry.
-      if (listeners.size > 0 && penRetryAttempts < PEN_RETRY_DELAYS_MS.length) {
+      const hasMoreRetries = listeners.size > 0 && penRetryAttempts < PEN_RETRY_DELAYS_MS.length;
+      if (hasMoreRetries) {
         const delay = PEN_RETRY_DELAYS_MS[penRetryAttempts] ?? 5000;
         penRetryAttempts += 1;
         penRetryTimer = setTimeout(() => {
           penRetryTimer = null;
           void refreshCloudAccountStatus({ silent: true });
         }, delay);
+        return state.data;
       }
-      if (!opts?.silent && state.data === null) {
+      if (state.data === null) {
         const message = err.message || "Network service is starting up.";
         emit({ ...state, phase: "error", error: message, busyAction: null, nowMs: Date.now() });
       }
@@ -475,12 +491,27 @@ export async function refreshCloudAccountStatus(opts?: {
 function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
   stopLoginTimers();
   const gen = loginGeneration;
+  let expiringCheckInFlight = false;
+  const expireAfterFinalCheck = (now: number): void => {
+    if (expiringCheckInFlight || gen !== loginGeneration) return;
+    if (state.fakeMode !== null) {
+      stopLoginTimers();
+      emit({ ...state, loginExpired: true, nowMs: now });
+      return;
+    }
+    expiringCheckInFlight = true;
+    void refreshCloudAccountStatus({ silent: true }).finally(() => {
+      expiringCheckInFlight = false;
+      if (gen !== loginGeneration || state.data?.authenticated || !state.pendingLogin) return;
+      stopLoginTimers();
+      emit({ ...state, loginExpired: true, nowMs: Date.now() });
+    });
+  };
   tickTimer = setInterval(() => {
     if (gen !== loginGeneration) return;
     const now = Date.now();
     if (state.pendingLogin && now >= state.pendingLogin.expiresAtMs) {
-      stopLoginTimers();
-      emit({ ...state, loginExpired: true, nowMs: now });
+      expireAfterFinalCheck(now);
       return;
     }
     emit({ ...state, nowMs: now });
@@ -495,8 +526,7 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
     const liveConfig = activeConfig();
     if (!liveConfig) return;
     if (Date.now() >= state.pendingLogin.expiresAtMs) {
-      stopLoginTimers();
-      emit({ ...state, loginExpired: true, nowMs: Date.now() });
+      expireAfterFinalCheck(Date.now());
       return;
     }
     completeInFlight = true;
@@ -551,8 +581,10 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
         }
       })
       .finally(() => {
-        if (loginAbort === controller) loginAbort = null;
-        if (gen === loginGeneration) completeInFlight = false;
+        if (loginAbort === controller) {
+          loginAbort = null;
+          if (gen === loginGeneration) completeInFlight = false;
+        }
       });
   };
 
@@ -567,7 +599,7 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
     void refreshCloudAccountStatus({ silent: true });
   }, 2000);
 
-  // Immediately refresh when the user returns from the OS browser back to GOAT 2.
+  // Immediately refresh when the user returns from the OS browser, wakes from sleep, or regains network.
   if (typeof window !== "undefined") {
     const onFocus = (): void => {
       if (!state.pendingLogin) return;
@@ -578,12 +610,27 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
         void refreshCloudAccountStatus({ silent: true });
       }
     };
+    const onResume = (): void => {
+      if (gen !== loginGeneration || !state.pendingLogin) return;
+      // Abort only a wedged in-flight complete request without resetting timers or generation.
+      if (loginAbort !== null) {
+        loginAbort.abort();
+        loginAbort = null;
+        completeInFlight = false;
+      }
+      void refreshCloudAccountStatus({ silent: true });
+      attemptCompleteOnce();
+    };
     window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onResume);
+    const unsubWake = window.goat2Desktop?.onSystemWake?.(onResume);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
     }
     removeFocusListeners = () => {
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onResume);
+      unsubWake?.();
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
       }

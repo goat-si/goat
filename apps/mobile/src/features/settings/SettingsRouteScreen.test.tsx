@@ -107,6 +107,9 @@ vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
   SettingsEnvironmentFilterHeader: () => null,
   AndroidSettingsEnvironmentFilter: () => null,
 }));
+vi.mock("./onboarding/MobileSetupChecklistSection", () => ({
+  MobileSetupChecklistSection: () => null,
+}));
 vi.mock("./components/SettingsSection", async () => {
   const { createContext: create } = await import("react");
   return {

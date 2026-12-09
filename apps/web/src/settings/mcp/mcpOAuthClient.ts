@@ -1,0 +1,252 @@
+// Host HTTP client and store for the MCP OAuth gateway (W4-5): /api/mcp/oauth/{status,login,revoke}.
+// The host keeps every token; this client only ever sees connection metadata and the authorization URL
+// it opens in the browser. It polls the status only while a sign-in is waiting for its browser step.
+import { useSyncExternalStore } from "react";
+import type {
+  McpOAuthConnection,
+  McpOAuthErrorCode,
+  McpOAuthLoginResponse,
+  McpOAuthStatusResponse,
+} from "@goat2/contracts-rs";
+import { hostAuthToken, hostHttpBase } from "../../host/hostHttpBase.ts";
+
+/** Host HTTP origin and UI bearer token. */
+export interface McpOAuthHostConfig {
+  readonly baseUrl: string;
+  readonly token: string;
+}
+
+type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+export type McpOAuthFailure = McpOAuthErrorCode | "network";
+
+export interface McpOAuthSnapshot {
+  readonly phase: "idle" | "loading" | "ready" | "unavailable";
+  readonly connections: Readonly<Record<string, McpOAuthConnection>>;
+  /** The server whose sign-in or sign-out request is in flight. */
+  readonly busy: string | null;
+  readonly failure: { readonly server: string; readonly code: McpOAuthFailure } | null;
+}
+
+export interface McpOAuthStore {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): McpOAuthSnapshot;
+  refresh(): Promise<void>;
+  signIn(server: string, clientId?: string): Promise<boolean>;
+  signOut(server: string): Promise<boolean>;
+}
+
+export interface McpOAuthStoreDeps {
+  readonly config: () => McpOAuthHostConfig | null;
+  readonly fetch: FetchLike;
+  readonly openUrl: (url: string) => void;
+  readonly pollMs?: number;
+  readonly now?: () => number;
+}
+
+const ERROR_CODES: ReadonlySet<string> = new Set<McpOAuthErrorCode>([
+  "not_http_server",
+  "oauth_unsupported",
+  "discovery",
+  "unsafe_endpoint",
+  "pkce_unsupported",
+  "registration_unavailable",
+  "registration",
+  "token_exchange",
+  "refresh",
+  "invalid_state",
+  "issuer_mismatch",
+  "access_denied",
+  "store",
+  "invalid_request",
+]);
+
+function headers(token: string, json: boolean): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (token) out.Authorization = `Bearer ${token}`;
+  if (json) out["Content-Type"] = "application/json";
+  return out;
+}
+
+function parseConnections(raw: unknown): Record<string, McpOAuthConnection> | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const list = (raw as Partial<McpOAuthStatusResponse>).connections;
+  if (!Array.isArray(list)) return null;
+  const out: Record<string, McpOAuthConnection> = {};
+  for (const item of list) {
+    if (item && typeof item === "object" && typeof item.server === "string" && typeof item.state === "string") {
+      out[item.server] = item;
+    }
+  }
+  return out;
+}
+
+async function failureOf(resp: Response): Promise<McpOAuthFailure> {
+  try {
+    const body: unknown = await resp.json();
+    const code = body && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
+    return typeof code === "string" && ERROR_CODES.has(code) ? (code as McpOAuthErrorCode) : "network";
+  } catch {
+    return "network";
+  }
+}
+
+/** Accepts only https (or http to loopback) authorization URLs before opening them. */
+export function safeAuthorizationUrl(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    if (url.protocol === "https:") return url.toString();
+    if (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
+      return url.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
+  const pollMs = deps.pollMs ?? 1_500;
+  const now = deps.now ?? (() => Date.now());
+  const listeners = new Set<() => void>();
+  let snapshot: McpOAuthSnapshot = { phase: "idle", connections: {}, busy: null, failure: null };
+  let pollUntil = 0;
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const set = (next: Partial<McpOAuthSnapshot>) => {
+    snapshot = { ...snapshot, ...next };
+    for (const l of listeners) l();
+  };
+
+  const schedulePoll = () => {
+    if (pollTimer !== null || listeners.size === 0) return;
+    const pending = Object.values(snapshot.connections).some((c) => c.state === "pending");
+    if (!pending || now() > pollUntil) return;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      void refresh();
+    }, pollMs);
+  };
+
+  async function refresh(): Promise<void> {
+    const config = deps.config();
+    if (!config) {
+      set({ phase: "unavailable" });
+      return;
+    }
+    if (snapshot.phase === "idle") set({ phase: "loading" });
+    try {
+      const resp = await deps.fetch(`${config.baseUrl}/api/mcp/oauth/status`, {
+        method: "GET",
+        headers: headers(config.token, false),
+      });
+      const connections = resp.ok ? parseConnections(await resp.json()) : null;
+      if (connections === null) {
+        set({ phase: "unavailable" });
+        return;
+      }
+      set({ phase: "ready", connections });
+      schedulePoll();
+    } catch {
+      set({ phase: "unavailable" });
+    }
+  }
+
+  async function signIn(server: string, clientId?: string): Promise<boolean> {
+    const config = deps.config();
+    if (!config || snapshot.busy) return false;
+    set({ busy: server, failure: null });
+    try {
+      const body: { server: string; clientId?: string } = { server };
+      const trimmed = clientId?.trim();
+      if (trimmed) body.clientId = trimmed;
+      const resp = await deps.fetch(`${config.baseUrl}/api/mcp/oauth/login`, {
+        method: "POST",
+        headers: headers(config.token, true),
+        body: JSON.stringify(body),
+      });
+      if (!resp.ok) {
+        set({ busy: null, failure: { server, code: await failureOf(resp) } });
+        return false;
+      }
+      const started = (await resp.json()) as McpOAuthLoginResponse;
+      const url = safeAuthorizationUrl(started.authorizationUrl);
+      if (!url) {
+        set({ busy: null, failure: { server, code: "unsafe_endpoint" } });
+        return false;
+      }
+      deps.openUrl(url);
+      pollUntil = Math.min(started.expiresAtMs, now() + 10 * 60_000);
+      set({ busy: null });
+      await refresh();
+      return true;
+    } catch {
+      set({ busy: null, failure: { server, code: "network" } });
+      return false;
+    }
+  }
+
+  async function signOut(server: string): Promise<boolean> {
+    const config = deps.config();
+    if (!config || snapshot.busy) return false;
+    set({ busy: server, failure: null });
+    try {
+      const resp = await deps.fetch(`${config.baseUrl}/api/mcp/oauth/revoke`, {
+        method: "POST",
+        headers: headers(config.token, true),
+        body: JSON.stringify({ server }),
+      });
+      if (!resp.ok) {
+        set({ busy: null, failure: { server, code: await failureOf(resp) } });
+        return false;
+      }
+      const connections = parseConnections(await resp.json());
+      set({ busy: null, ...(connections ? { connections } : {}) });
+      return true;
+    } catch {
+      set({ busy: null, failure: { server, code: "network" } });
+      return false;
+    }
+  }
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      if (snapshot.phase === "idle") void refresh();
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0 && pollTimer !== null) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+      };
+    },
+    getSnapshot: () => snapshot,
+    refresh,
+    signIn,
+    signOut,
+  };
+}
+
+let shared: McpOAuthStore | null = null;
+
+function openInBrowser(url: string): void {
+  if (typeof window !== "undefined") window.open(url, "_blank", "noopener,noreferrer");
+}
+
+/** The page-wide store, talking to this window's host. */
+export function sharedMcpOAuthStore(openUrl: (url: string) => void = openInBrowser): McpOAuthStore {
+  shared ??= createMcpOAuthStore({
+    config: () => {
+      const baseUrl = hostHttpBase();
+      return baseUrl === null ? null : { baseUrl, token: hostAuthToken() ?? "" };
+    },
+    fetch: (input, init) => globalThis.fetch(input, init),
+    openUrl: (url) => openUrl(url),
+  });
+  return shared;
+}
+
+export function useMcpOAuth(store: McpOAuthStore): McpOAuthSnapshot {
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+}

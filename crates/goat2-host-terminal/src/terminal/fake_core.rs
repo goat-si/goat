@@ -35,6 +35,8 @@ struct FakeState {
     hang_status: bool,
     /// Answer `server.status` with this result instead of the computed one.
     status_result: Option<Value>,
+    /// `terminal.list` answers with this instead of the terminals (a malformed list).
+    list_result: Option<Value>,
     /// Refuse `terminal.attach` as the real core does while a kept terminal waits for its new shell.
     refuse_attach: bool,
     log: Vec<String>,
@@ -164,6 +166,11 @@ impl FakeCore {
     /// From now on `server.status` answers with `result`.
     pub fn status_result(&self, result: Value) {
         self.state.lock().unwrap().status_result = Some(result);
+    }
+
+    /// From now on `terminal.list` answers with `result`.
+    pub fn list_result(&self, result: Value) {
+        self.state.lock().unwrap().list_result = Some(result);
     }
 
     /// Ends every open connection, as a core that stops or restarts does.
@@ -448,6 +455,9 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                     r["rows"] = params["size"]["rows"].clone();
                     st.terminals.push(r.clone());
                     json!({"jsonrpc": "2.0", "id": id, "result": r})
+                }
+                "terminal.list" if st.list_result.is_some() => {
+                    json!({"jsonrpc": "2.0", "id": id, "result": st.list_result.clone()})
                 }
                 "terminal.list" => {
                     st.log.push("list".into());

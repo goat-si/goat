@@ -70,6 +70,7 @@ export function buildApplicationMenuTemplate(
     },
     {
       label: t("edit"),
+      // No Find item: Cmd/Ctrl+F reaches the renderer, which opens the thread and bot find bar (or the preview's own find).
       submenu: [
         { role: "undo" },
         { role: "redo" },

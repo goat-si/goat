@@ -67,6 +67,12 @@ pub fn hello_for_host(host: &dyn WsHost) -> goat2_contracts::MeshHello {
             .capabilities
             .push(goat2_contracts::remote_phone::REMOTE_PHONE_CAPABILITY.to_owned());
     }
+    // Advertised only by a host with a desktop engine that enforces remoteLiveAccess.desktop on it.
+    if crate::ws::remote_app::serves_remote_app(host) {
+        hello
+            .capabilities
+            .push(goat2_contracts::REMOTE_APP_CAPABILITY.to_owned());
+    }
     hello
 }
 

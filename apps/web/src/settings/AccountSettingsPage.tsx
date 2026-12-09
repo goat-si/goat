@@ -672,6 +672,7 @@ export function AccountSettingsMain({
             signingIn={busyAction === "sign_in"}
             signingOut={busyAction === "sign_out"}
             actionError={actionError}
+            onDismissActionError={() => setScopedActionError(null)}
             hasLocalOnlyControl={hasLocalOnlyControl}
             canCancelSignIn={effectiveOnCancelSignIn !== undefined || inlineFlow !== null}
             onStartSignIn={effectiveOnStartSignIn ? handleStartSignIn : undefined}

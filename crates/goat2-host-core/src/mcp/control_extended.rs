@@ -882,12 +882,24 @@ fn mcp_server_status_json(
         }
     }
 
+    // W4-5: an HTTP server's OAuth state; a refused session asks the person to sign in again.
+    let oauth = match (config, host.inner.mcp.oauth()) {
+        (McpServerConfig::Http { .. }, Some(broker)) => {
+            Some(broker.connection(&host.inner.settings.get(), name))
+        }
+        _ => None,
+    };
+    let needs_sign_in = oauth
+        .as_ref()
+        .is_some_and(|c| c.state == goat2_contracts::McpOAuthState::NeedsSignIn);
     let status = if !enabled {
         "disabled"
     } else if !secret_store_ready && expected_secret_count > 0 {
         "store_unavailable"
     } else if !missing_secret_keys.is_empty() {
         "missing_secrets"
+    } else if needs_sign_in {
+        "needs_sign_in"
     } else {
         "ready"
     };
@@ -899,6 +911,9 @@ fn mcp_server_status_json(
         obj.insert("presentSecretCount".into(), json!(present_secret_count));
         obj.insert("missingSecretKeys".into(), json!(missing_secret_keys));
         obj.insert("secretStoreReady".into(), json!(secret_store_ready));
+        if let Some(oauth) = oauth {
+            obj.insert("oauth".into(), json!(oauth));
+        }
     }
     base
 }

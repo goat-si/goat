@@ -9,12 +9,13 @@
 
 pub mod account_http;
 pub mod fleet_routing_http;
+pub mod mcp_oauth_http;
 pub mod phone_pairing;
 pub mod remote_mcp_http;
 pub mod ws;
 
 /// Combined local-UI HTTP router for `/api/account/*`, `/api/fleet/{runtime-status,routing-settings}`,
-/// and `/api/fleet/remote-mcp/*`.
+/// `/api/fleet/remote-mcp/*` and, when the host has the broker, `/api/mcp/oauth/*` (W4-5).
 pub fn auth_routing_router(
     host: (
         std::sync::Arc<dyn api::WsHost>,
@@ -22,7 +23,12 @@ pub fn auth_routing_router(
     ),
     auth: (std::path::PathBuf, String, http_guard::HttpGuard),
 ) -> axum::Router {
+    let mcp_oauth = match host.0.mcp_oauth_api() {
+        Some(api) => mcp_oauth_http::router(api, auth.1.clone(), auth.2.clone()),
+        None => axum::Router::new(),
+    };
     account_http::router_with_host(auth.0, Some(host.0.clone()), auth.1.clone(), auth.2.clone())
+        .merge(mcp_oauth)
         .merge(fleet_routing_http::router(
             host.0.clone(),
             host.1,

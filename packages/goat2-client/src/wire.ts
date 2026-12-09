@@ -123,6 +123,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   pull_request_refreshes: true,
   screen_tab_cancel: true,
   screen_tab_request: true,
+  screen_browser_policy: true,
   settings: true,
   show_permission_guide: true,
   storage_cleanup_report: true,

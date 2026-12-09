@@ -234,7 +234,8 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 // Modifiers: cmd/option on macOS; ctrl/alt on Windows and Linux. Set macOS pop-up buttons via setValue rather than clicking them open in background. Windows pixel clicks require proven window geometry (stale_basis/stale_reference after move/resize/DPI change -> re-screenshot); Linux Wayland may return background_unavailable (adapt with app.bringToFront() when permitted).
 // screen.menuBarExtras({ pid?, owner_pid? }) lists menu bar extras (macOS, read-only; clicking menu bar extras is refused).
 // App.selectText (macOS): selects text by number/id/role+name (never point) without modifying value; occurrence/prefix/suffix disambiguate; selection: "text" | "cursor_before" | "cursor_after".
-// App verify: true reads window list before/after (plus acted element when uniquely named), relisting up to 3x (100 ms apart); a suspected_noop right after a whole observe gets one extra window read."#;
+// App verify: true reads window list before/after (plus acted element when uniquely named), relisting up to 3x (100 ms apart); a suspected_noop right after a whole observe gets one extra window read.
+// Another machine: screen.app({ host, bundleId?, name?, windowId? }) binds an app on that trusted machine over Pen 2 (host = its name or device id); later calls on the bound app go there. Its person decides: remoteLiveAccess.desktop off -> live_access_off, view -> reads only (live_access_view_only on input), control -> all; computer use off there -> computer_use_disabled; workers -> remote_app_not_allowed. Secrets never cross machines (remote_secret_refused)."#;
 
 /// Detailed mobile / `Phone` topic notes for `goat_describe { path: "screen.run", topic: "phone" }`.
 pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (contract screen-target/36): physical iPhone (USB/Wi-Fi), iOS Simulator, and Android / foldable via screen.phone().
@@ -828,5 +829,18 @@ mod listed_contract_schema_shape_tests {
             &mut problems,
         );
         assert_eq!(problems.len(), 2, "{problems:#?}");
+    }
+
+    #[test]
+    fn screen_run_guide_matches_a_host_that_refuses_every_invocation_token() {
+        let guide = entry("screen.run").expect("screen.run")["guide"]
+            .as_str()
+            .expect("guide");
+        assert!(!guide.contains("runtime-supplied"), "{guide}");
+        assert!(guide.contains("Omit invocationToken"), "{guide}");
+        assert!(
+            guide.contains("screen_invocation_token_unvalidated"),
+            "{guide}"
+        );
     }
 }

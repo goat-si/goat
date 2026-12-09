@@ -1,0 +1,5 @@
+{
+  "server": "linear",
+  "clientId": "goat-desktop",
+  "scopes": ["read", "write"]
+}

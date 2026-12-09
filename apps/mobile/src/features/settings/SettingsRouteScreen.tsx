@@ -43,6 +43,7 @@ import {
 } from "./SettingsRouteScreen.logic";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
+import { MobileSetupChecklistSection } from "./onboarding/MobileSetupChecklistSection";
 import { SettingsScreen } from "./components/SettingsScreen";
 import type { SettingsPageTarget } from "./components/settings-page-targets";
 import {
@@ -246,6 +247,9 @@ function SettingsList(props: {
             : Math.max(Math.max(insets.bottom, 18) + 18, workspace?.bottomClearance ?? 0),
         }}
       >
+        {query.trim().length === 0 ? (
+          <MobileSetupChecklistSection visibility={props.visibility} />
+        ) : null}
         {sections.length ? (
           sections.map((section) => (
             <SettingsSection key={section.title ?? "tabs"} title={section.title}>

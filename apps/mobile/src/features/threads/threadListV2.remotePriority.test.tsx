@@ -7,6 +7,10 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity.ts";
+import {
+  clearRemoteThreadCommandsCapability,
+  setRemoteThreadCommandsCapability,
+} from "../../../../../packages/v1/client-runtime/src/goat2/remotePanelCapability.ts";
 import { projectThreadShell } from "../../../../../packages/v1/client-runtime/src/goat2/shellProjection.ts";
 
 type ThreadCard = Parameters<typeof projectThreadShell>[0];
@@ -680,14 +684,15 @@ describe("M2 mobile Priority list, remote fold, and remote mark-read", () => {
     const remoteRunMenu = Array.from(mocks.menuActionsByLabel.entries()).find(([label]) =>
       label.includes("Remote running"),
     )?.[1];
-    expect(remoteRunMenu?.map((a) => a.id)).toEqual(["stop", "copy-thread", "copy-thread-id"]);
+    // Copy thread comes first on every row (owner 2026-12-10).
+    expect(remoteRunMenu?.map((a) => a.id)).toEqual(["copy-thread", "stop", "copy-thread-id"]);
 
     const remoteUnreadMenu = Array.from(mocks.menuActionsByLabel.entries()).find(([label]) =>
       label.includes("Remote unread"),
     )?.[1];
     expect(remoteUnreadMenu?.map((a) => a.id)).toEqual([
-      "mark-read",
       "copy-thread",
+      "mark-read",
       "copy-thread-id",
     ]);
 
@@ -695,6 +700,24 @@ describe("M2 mobile Priority list, remote fold, and remote mark-read", () => {
       label.includes("Remote idle"),
     )?.[1];
     expect(remoteIdleMenu?.map((a) => a.id)).toEqual(["copy-thread", "copy-thread-id"]);
+
+    // A host that forwards thread commands to the thread's machine (host_status.remoteThreadCommands) gets pin, settle,
+    // snooze, rename and auto-settle on remote rows too, as on the web, over Pen 2 or a hub alike (owner 2026-12-10).
+    const capabilityOwner = {};
+    act(() => setRemoteThreadCommandsCapability(ENV_ID, capabilityOwner, true));
+    const forwardedMenu = Array.from(mocks.menuActionsByLabel.entries()).find(([label]) =>
+      label.includes("Remote idle"),
+    )?.[1];
+    expect(forwardedMenu?.map((a) => a.id)).toEqual([
+      "copy-thread",
+      "pin",
+      "settle",
+      "snooze",
+      "rename",
+      "auto-settle",
+      "copy-thread-id",
+    ]);
+    act(() => clearRemoteThreadCommandsCapability(ENV_ID, capabilityOwner));
   });
 
   it("projects remote woken ThreadCards into Priority with Woke badge, dismiss, Read swipe/menu, and Mark all as read", async () => {
@@ -858,14 +881,14 @@ describe("M2 mobile Priority list, remote fold, and remote mark-read", () => {
       }),
     ]);
 
-    // 3. Long-press menu exposes ["mark-read", "copy-thread", "copy-thread-id"] and triggers mark-read.
+    // 3. Long-press menu exposes ["copy-thread", "mark-read", "copy-thread-id"] and triggers mark-read.
     mocks.visitCalls = [];
     const wokeMenuEntry = Array.from(mocks.menuActionsByLabel.entries()).find(([label]) =>
       label.includes("Remote timer woke"),
     );
     expect(wokeMenuEntry?.[1].map((a) => a.id)).toEqual([
-      "mark-read",
       "copy-thread",
+      "mark-read",
       "copy-thread-id",
     ]);
     const wokeMenuPress = mocks.menuPressByLabel.get(wokeMenuEntry![0]);

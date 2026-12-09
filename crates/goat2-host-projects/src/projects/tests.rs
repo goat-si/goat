@@ -1535,25 +1535,45 @@ fn create_named_preserves_commit_error_on_keyed_replay_and_cleans_up_on_scaffold
             .exists()
     );
 
-    // Missing git executable returns v1 message and cleans up the claimed folder.
+    // Missing git executable keeps the created folder + scaffolded files with a warning instead of failing.
     let missing_git = env.data.join("definitely-missing-git");
-    let err = projects
+    let gitless = projects
         .create_named_with_git(
             pid("named-2"),
             ProjectText::parse("Missing Git Repo").unwrap(),
             None,
             Some(&missing_git),
         )
-        .unwrap_err();
+        .expect("missing git should still create and register the project folder");
     assert!(
-        err.to_string()
-            .contains("Git isn't installed on this machine. Install Git to create a project."),
-        "{err}"
+        gitless
+            .commit_error
+            .as_deref()
+            .is_some_and(|m| m.contains("Git isn't installed")),
+        "{:?}",
+        gitless.commit_error
     );
+    let gitless_root = Path::new(gitless.project.workspace_root.as_str());
+    assert!(gitless_root.join("README.md").is_file());
+    assert!(gitless_root.join("assets/icon.svg").is_file());
+
+    // A failing git init still returns an error and cleans up the claimed folder.
+    let broken_git = env.data.join("fake-git-init-fail.sh");
+    std::fs::write(&broken_git, "#!/bin/sh\necho 'init boom' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&broken_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = projects
+        .create_named_with_git(
+            pid("named-3"),
+            ProjectText::parse("Broken Git Repo").unwrap(),
+            None,
+            Some(&broken_git),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("init boom"), "{err}");
     assert!(
         !projects
             .named_projects_root()
-            .join("missing-git-repo")
+            .join("broken-git-repo")
             .exists(),
         "claimed folder must be removed on scaffold failure"
     );

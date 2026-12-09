@@ -5,6 +5,7 @@ import { HostErrorText } from "../i18n/HostErrorText";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
 import { AccountSignInSheet, sanitizeExternalUrl, type AccountSignInFlow } from "./AccountSignInSheet.tsx";
+import { OnboardingDiagnosticsBanner } from "./onboarding/OnboardingDiagnosticsBanner.tsx";
 import type { DeleteAccountStep } from "../auth/cloudAccountManage.ts";
 import {
   CARD_STYLE,
@@ -279,6 +280,7 @@ export interface AccountProfileCardProps {
   readonly signingIn: boolean;
   readonly signingOut: boolean;
   readonly actionError: string | null;
+  readonly onDismissActionError?: (() => void) | undefined;
   readonly hasLocalOnlyControl: boolean;
   readonly canCancelSignIn: boolean;
   readonly onStartSignIn?: (() => void) | undefined;
@@ -301,6 +303,7 @@ export function AccountProfileCard({
   signingIn,
   signingOut,
   actionError,
+  onDismissActionError,
   hasLocalOnlyControl,
   canCancelSignIn,
   onStartSignIn,
@@ -608,9 +611,13 @@ export function AccountProfileCard({
       )}
 
       {actionError && effectiveSession.status !== "signing_in" ? (
-        <div role="alert" data-account-action-error="" style={ALERT_BOX_STYLE}>
-          <HostErrorText message={actionError} />
-        </div>
+        <OnboardingDiagnosticsBanner
+          error={actionError}
+          stage="auth"
+          primaryDataAttr="data-account-action-error"
+          preserveRawMessage
+          onDismiss={onDismissActionError}
+        />
       ) : null}
     </section>
   );

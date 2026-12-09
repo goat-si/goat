@@ -1,8 +1,10 @@
 {
   "devImport.action": "Import settings from GOAT 2 (Dev)",
   "devImport.bannerDescription": "Copy your provider instances, settings, projects, and approved setup scripts from GOAT 2 (Dev). Existing files, secrets, provider logins, Pen state, and threads are never touched.",
+  "devImport.dismissErrorFallback": "Could not dismiss the import offer.",
   "devImport.done": "Done",
   "devImport.eyebrow": "GOAT 2 (Dev) found on this machine",
+  "devImport.importErrorFallback": "Could not import settings from GOAT 2 (Dev).",
   "devImport.importing": "Importing…",
   "devImport.item.approvedSetupScripts": "Approved setup scripts",
   "devImport.item.projects": "Projects",

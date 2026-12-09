@@ -1,5 +1,5 @@
 import type { GoatBotGroupPosition, GoatBotReplyRepository } from "@goat/client-runtime/goatBot";
-import { useMemo, type ReactNode } from "react";
+import { memo, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 
 import { goatBotChangeRequestContext } from "./goatBotChangeRequestText";
@@ -17,7 +17,7 @@ import {
  * A bot reply as cards: its words, then each table in a card of its own, then the words after it.
  * A reply without a table stays one card.
  */
-export function GoatBotReplyCards(props: {
+export const GoatBotReplyCards = memo(function GoatBotReplyCards(props: {
   /** The reply as the bot wrote it. */
   readonly text: string;
   /**
@@ -114,4 +114,4 @@ export function GoatBotReplyCards(props: {
       {body}
     </GoatBotCollapsibleBubble>
   );
-}
+});

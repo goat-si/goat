@@ -298,8 +298,10 @@ pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 /// a reader in another process), with ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION or
 /// ERROR_LOCK_VIOLATION. Every 100 ms, up to 20 retries (about two seconds), so a denial that
 /// never clears still reaches the caller. Each failed attempt leaves the old value in place.
+/// Public for the host's other replace-by-rename writers (docs/design/windows-landmine-audit.md
+/// atomic-rename-loses-to-scanner).
 #[cfg(windows)]
-pub(crate) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     const LOCKED_RENAME_RETRIES: u32 = 20;
     const LOCKED_RENAME_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
     const ERROR_ACCESS_DENIED: i32 = 5;
@@ -324,7 +326,7 @@ pub(crate) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 

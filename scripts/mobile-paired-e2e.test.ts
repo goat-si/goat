@@ -1,0 +1,323 @@
+import assert from "node:assert/strict";
+import * as cp from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { PassThrough } from "node:stream";
+import { describe, it } from "node:test";
+
+import {
+  androidCommands,
+  assertIsolatedDataDir,
+  decodePairLink,
+  deepLink,
+  hostEnv,
+  iosCommands,
+  parseArgs,
+  readEnvironmentId,
+  redactPairLinks,
+  replayProviderInstance,
+  scratchProviderInstances,
+  stopProcess,
+} from "./mobile-paired-e2e.ts";
+import { mockScreenshotPng, replayScript, SEED_BOT_PROMPT, SEED_THREADS, LIVE_TURN_PROMPT } from "./lib/mobile-e2e/fixtures.ts";
+import { pickTurn, runAgent } from "./lib/mobile-e2e/replay-acp-agent.ts";
+
+/** A fake home with a scratch root and live data folders, removed after the test. */
+function fakeHome(t: { after(fn: () => void): void }) {
+  const home = fs.realpathSync(fs.mkdtempSync("/tmp/mpe-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const scratch = path.join(home, ".cache", "goat2", "scratch");
+  fs.mkdirSync(scratch, { recursive: true });
+  for (const live of [".goat2", ".goat2-dev", ".t3"]) fs.mkdirSync(path.join(home, live, "userdata"), { recursive: true });
+  return { home, scratch };
+}
+
+describe("assertIsolatedDataDir", () => {
+  it("accepts a .goat2-dev folder under the scratch root", (t) => {
+    const { home, scratch } = fakeHome(t);
+    const dir = path.join(scratch, "mobile-paired-e2e", "latest", ".goat2-dev");
+    assert.equal(assertIsolatedDataDir(dir, { home, scratchRoots: [scratch] }), dir);
+  });
+
+  it("refuses every live data home, its userdata and the CLIsu volume", (t) => {
+    const { home, scratch } = fakeHome(t);
+    const opts = { home, scratchRoots: [scratch] };
+    for (const dir of [
+      path.join(home, ".goat2"),
+      path.join(home, ".goat2", "userdata", ".goat2-dev"),
+      path.join(home, ".goat2-dev"),
+      path.join(home, ".goat2-release", ".goat2-dev"),
+      path.join(home, ".t3", "x", ".goat2-dev"),
+      "/Volumes/CLIsu/.goat2-dev",
+    ]) {
+      assert.throws(() => assertIsolatedDataDir(dir, opts), /refus/, dir);
+    }
+  });
+
+  it("refuses a scratch path that a symlink leads into a live home", (t) => {
+    const { home, scratch } = fakeHome(t);
+    const link = path.join(scratch, "sneaky");
+    fs.symlinkSync(path.join(home, ".goat2"), link);
+    assert.throws(() => assertIsolatedDataDir(path.join(link, ".goat2-dev"), { home, scratchRoots: [scratch] }), /live GOAT data/);
+  });
+
+  it("refuses folders outside the scratch roots, relative paths and other names", (t) => {
+    const { home, scratch } = fakeHome(t);
+    const opts = { home, scratchRoots: [scratch] };
+    assert.throws(() => assertIsolatedDataDir(path.join(home, "Documents", ".goat2-dev"), opts), /scratch root/);
+    assert.throws(() => assertIsolatedDataDir("relative/.goat2-dev", opts), /absolute/);
+    assert.throws(() => assertIsolatedDataDir(path.join(scratch, "x", "data"), opts), /\.goat2-dev/);
+  });
+
+  it("refuses a data dir whose Pen control socket path is too long for macOS", (t) => {
+    const { home, scratch } = fakeHome(t);
+    const deep = path.join(scratch, "x".repeat(90), ".goat2-dev");
+    assert.throws(() => assertIsolatedDataDir(deep, { home, scratchRoots: [scratch] }), /socket path/);
+  });
+});
+
+describe("parseArgs", () => {
+  const home = "/Users/e2e";
+  it("defaults to the shared simulator, seeding on and the latest scratch run", () => {
+    const o = parseArgs(["--platform", "ios"], home);
+    assert.equal(o.platform, "ios");
+    assert.equal(o.device, "GOAT Dev iPhone");
+    assert.equal(o.seed, true);
+    assert.equal(o.accept, true);
+    assert.equal(o.hold, true);
+    assert.equal(o.runDir, "/Users/e2e/.cache/goat2/scratch/mobile-paired-e2e/latest");
+    assert.deepEqual(o.liveModel, { instanceId: "replay-dev", model: "replay-dev" });
+  });
+
+  it("reads Android, live turns and target screens", () => {
+    const o = parseArgs(["--platform", "android", "--serial", "emulator-5554", "--live-turn", "--live-model", "codex:gpt-6-luna", "--open-thread", "simulator", "--no-seed"], home);
+    assert.equal(o.serial, "emulator-5554");
+    assert.equal(o.liveTurn, true);
+    assert.deepEqual(o.liveModel, { instanceId: "codex", model: "gpt-6-luna" });
+    assert.deepEqual(o.target, { kind: "thread", key: "simulator" });
+    assert.equal(o.seed, false);
+  });
+
+  it("platform none is a host smoke run that exits after the invite", () => {
+    const o = parseArgs(["--platform", "none"], home);
+    assert.equal(o.hold, false);
+  });
+
+  it("refuses unknown flags, platforms, two targets and a bad live model", () => {
+    assert.throws(() => parseArgs([], home), /--platform/);
+    assert.throws(() => parseArgs(["--platform", "web"], home), /--platform/);
+    assert.throws(() => parseArgs(["--platform", "ios", "--open-bot", "--open-settings"], home), /one target/);
+    assert.throws(() => parseArgs(["--platform", "ios", "--live-model", "luna"], home), /instance:model/);
+    assert.throws(() => parseArgs(["--platform", "ios", "--frobnicate"], home), /unknown/);
+    assert.throws(() => parseArgs(["--platform", "ios", "--name", "../x"], home), /--name/);
+  });
+});
+
+describe("device commands", () => {
+  const url = "goat2-dev://pair?pen=AbC_d-1";
+  it("opens the link on the named iOS simulator", () => {
+    assert.deepEqual(iosCommands("UDID-1", url), {
+      boot: ["xcrun", "simctl", "boot", "UDID-1"],
+      waitBooted: ["xcrun", "simctl", "bootstatus", "UDID-1", "-b"],
+      open: ["xcrun", "simctl", "openurl", "UDID-1", url],
+      shutdown: ["xcrun", "simctl", "shutdown", "UDID-1"],
+    });
+  });
+
+  it("reverses Metro and the host port and starts the Dev app's VIEW intent on Android", () => {
+    const link = "goat2-dev://threads/env/thr_1?x=1&y='2'";
+    const c = androidCommands("emulator-5554", link, 4310, "si.goat.goat2.mobile.dev");
+    assert.deepEqual(c.reverse, [
+      ["adb", "-s", "emulator-5554", "reverse", "tcp:8081", "tcp:8081"],
+      ["adb", "-s", "emulator-5554", "reverse", "tcp:4310", "tcp:4310"],
+    ]);
+    // adb shell joins its arguments for the device's sh: the link is one single-quoted word.
+    assert.deepEqual(c.open, [
+      "adb", "-s", "emulator-5554", "shell",
+      "am start -W -a android.intent.action.VIEW -d 'goat2-dev://threads/env/thr_1?x=1&y='\\''2'\\''' si.goat.goat2.mobile.dev",
+    ]);
+    assert.deepEqual(c.unreverse, [
+      ["adb", "-s", "emulator-5554", "reverse", "--remove", "tcp:8081"],
+      ["adb", "-s", "emulator-5554", "reverse", "--remove", "tcp:4310"],
+    ]);
+  });
+
+  it("builds deep links to the screen under test", () => {
+    assert.equal(deepLink("goat2-dev", { kind: "thread", environmentId: "envabc", threadId: "thr_1" }), "goat2-dev://threads/envabc/thr_1");
+    assert.equal(deepLink("goat2-dev", { kind: "bot" }), "goat2-dev://bot");
+    assert.equal(deepLink("goat2-dev", { kind: "settings" }), "goat2-dev://settings");
+    assert.equal(deepLink("goat2-dev", { kind: "route", path: "/settings/about" }), "goat2-dev://settings/about");
+  });
+
+  it("links threads with the id from <dataDir>/environment-id, the one the phone knows the machine by", (t) => {
+    const dir = fs.mkdtempSync("/tmp/mpe-env-");
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    assert.equal(readEnvironmentId(dir), undefined);
+    fs.writeFileSync(path.join(dir, "environment-id"), "  \n");
+    assert.equal(readEnvironmentId(dir), undefined);
+    fs.writeFileSync(path.join(dir, "environment-id"), "3f0c9a52-6d1e-4b7a-9c3e-2a1b0c9d8e7f\n");
+    const id = readEnvironmentId(dir) as string;
+    assert.equal(deepLink("goat2-dev", { kind: "thread", environmentId: id, threadId: "thr_1" }), "goat2-dev://threads/3f0c9a52-6d1e-4b7a-9c3e-2a1b0c9d8e7f/thr_1");
+  });
+
+  it("masks pair link payloads in error text", () => {
+    assert.equal(
+      redactPairLinks("openurl failed for goat2-dev://pair?pen=AbC_d-1xyz and goat2://pair?pen=Q9"),
+      "openurl failed for goat2-dev://pair?pen=<redacted> and goat2://pair?pen=<redacted>",
+    );
+  });
+});
+
+describe("decodePairLink", () => {
+  const head = (version: number) => {
+    const b = Buffer.alloc(85);
+    b[0] = version;
+    b.writeUInt32BE(1_900_000_000, 81);
+    return b;
+  };
+  const link = (bytes: Buffer) => "goat2-dev://pair?pen=" + bytes.toString("base64url");
+
+  it("reads a direct-address QR (version 2) without exposing the secret", () => {
+    const relay = Buffer.from("relay.dev.goat.si");
+    const body = Buffer.concat([
+      head(2),
+      Buffer.from([1, relay.length]), relay,
+      Buffer.from([2, 4, 192, 168, 1, 20, 0x1f, 0x90, 6]), Buffer.alloc(16, 0), Buffer.from([0x00, 0x50]),
+    ]);
+    body[85 + 2 + relay.length + 9 + 15] = 1; // ::1-style last byte for the v6 entry
+    const d = decodePairLink(link(body));
+    assert.equal(d.scheme, "goat2-dev");
+    assert.equal(d.version, 2);
+    assert.equal(d.expiresAt, new Date(1_900_000_000_000).toISOString());
+    assert.deepEqual(d.relays, ["relay.dev.goat.si"]);
+    assert.deepEqual(d.direct, ["192.168.1.20:8080", "[::1]:80"]);
+    assert.equal(JSON.stringify(d).includes(body.subarray(49, 81).toString("base64url")), false);
+  });
+
+  it("reads a relay-only QR (version 1) and refuses what is not a pair link", () => {
+    const d = decodePairLink(link(Buffer.concat([head(1), Buffer.from([0])])));
+    assert.equal(d.version, 1);
+    assert.deepEqual(d.direct, []);
+    assert.throws(() => decodePairLink("https://example.com/?pen=abc"), /pair link/);
+    assert.throws(() => decodePairLink("goat2-dev://pair?pen=AAAA"), /short/);
+  });
+});
+
+describe("hostEnv", () => {
+  it("passes an allowlist only: no parent host identity, token or Electron mode", () => {
+    const env = hostEnv(
+      { HOME: "/Users/e2e", USER: "e2e", LANG: "C", TMPDIR: "/tmp/", GOAT2_HOST_TOKEN: "secret", GOAT2_DATA_DIR: "/Users/e2e/.goat2", GOAT_X: "1", ELECTRON_RUN_AS_NODE: "1", T3CODE_HOME: "x", OPENAI_API_KEY: "sk" },
+      "/scratch/.goat2-dev",
+    );
+    assert.deepEqual(env, {
+      HOME: "/Users/e2e",
+      USER: "e2e",
+      LANG: "C",
+      TMPDIR: "/tmp/",
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+      GOAT2_DATA_DIR: "/scratch/.goat2-dev",
+      GOAT2_HOST_PORT: "0",
+      GOAT2_HOST_OWNER: "service",
+    });
+  });
+});
+
+describe("replayProviderInstance", () => {
+  it("is a local acpRegistry command running the replay agent on its script", () => {
+    const i = replayProviderInstance("/bin/node", "/repo/agent.ts", "/run/replay.json");
+    assert.deepEqual(i, {
+      instanceId: "replay-dev",
+      driver: "acpRegistry",
+      acpAgentId: "replay-dev",
+      displayName: "Replay (dev)",
+      enabled: true,
+      config: { source: "local", commandPath: "/bin/node", commandArgs: JSON.stringify(["/repo/agent.ts", "--script", "/run/replay.json"]) },
+    });
+  });
+
+  it("saves every built-in provider off except the one a live turn keeps", () => {
+    const replay = replayProviderInstance("/bin/node", "/a.ts", "/r.json");
+    const all = scratchProviderInstances(replay);
+    assert.equal(all[0], replay);
+    assert.ok(all.slice(1).every((i) => "enabled" in i && i.enabled === false));
+    assert.ok(all.some((i) => i.instanceId === "codex"));
+    assert.equal(scratchProviderInstances(replay, "codex").some((i) => i.instanceId === "codex"), false);
+  });
+});
+
+describe("stopProcess", () => {
+  /** A child that printed "ready" (so its signal handler is armed) before the deadline under test starts. */
+  async function readyChild(t: { after(fn: () => void): void }, body: string) {
+    const child = cp.spawn(process.execPath, ["-e", body], { stdio: ["ignore", "pipe", "ignore"] });
+    t.after(() => {
+      try {
+        process.kill(child.pid as number, "SIGKILL");
+      } catch {}
+    });
+    // Bounded by the test's own timeout (READY_BOUND): the deadline under test starts only after "ready".
+    await new Promise<void>((resolve, reject) => {
+      child.once("exit", (code) => reject(new Error("child exited (" + code + ") before it said ready")));
+      child.stdout.on("data", (d) => {
+        if (String(d).includes("ready")) resolve();
+      });
+    });
+    return child;
+  }
+
+  const READY_BOUND = { timeout: 15_000 };
+
+  it("stops a child that exits on SIGTERM without escalating", READY_BOUND, async (t) => {
+    const child = await readyChild(t, "process.on('SIGTERM',()=>process.exit(0));console.log('ready');setInterval(()=>{},1000)");
+    assert.equal(await stopProcess(child, 5_000), "SIGTERM");
+  });
+
+  it("kills a child that ignores SIGTERM once the grace ends", READY_BOUND, async (t) => {
+    const child = await readyChild(t, "process.on('SIGTERM',()=>{});console.log('ready');setInterval(()=>{},1000)");
+    assert.equal(await stopProcess(child, 300), "SIGKILL");
+  });
+});
+
+describe("Replay (dev) agent", () => {
+  it("answers initialize, session/new and a seeded prompt with streamed updates and end_turn", { timeout: 10_000 }, async () => {
+    const input = new PassThrough();
+    const out: Array<Record<string, any>> = [];
+    let answered: () => void = () => {};
+    const prompted = new Promise<void>((resolve) => (answered = resolve));
+    const done = runAgent(replayScript(), input, (m) => {
+      out.push(m as Record<string, any>);
+      if ((m as { id?: unknown }).id === 3) answered();
+    }, 0);
+    const send = (m: unknown) => input.write(JSON.stringify(m) + "\n");
+    send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } });
+    send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: "/tmp", mcpServers: [] } });
+    send({ jsonrpc: "2.0", id: 3, method: "session/prompt", params: { sessionId: "s1", prompt: [{ type: "text", text: SEED_THREADS[1]!.prompt }] } });
+    send({ jsonrpc: "2.0", id: 4, method: "nope" });
+    await prompted;
+    input.end();
+    await done;
+    assert.equal(out.find((m) => m.id === 1)?.result.protocolVersion, 1);
+    assert.equal(out.find((m) => m.id === 2)?.result.models.currentModelId, "replay-dev");
+    const kinds = out.filter((m) => m.method === "session/update").map((m) => m.params.update.sessionUpdate);
+    assert.ok(kinds.includes("agent_thought_chunk") && kinds.includes("tool_call") && kinds.includes("agent_message_chunk"));
+    const image = out.find((m) => m.params?.update?.content?.some?.((c: any) => c.content?.type === "image"));
+    assert.ok(image, "the simulator turn carries a screenshot");
+    assert.deepEqual(out.find((m) => m.id === 3)?.result, { stopReason: "end_turn" });
+    assert.equal(out.find((m) => m.id === 4)?.error.code, -32601);
+  });
+
+  it("gives every seed prompt, the bot prompt and the live prompt its own turn", () => {
+    const script = replayScript();
+    const fallback = script.turns.at(-1);
+    for (const prompt of [...SEED_THREADS.map((s) => s.prompt), SEED_BOT_PROMPT, LIVE_TURN_PROMPT]) {
+      assert.notEqual(pickTurn(script, prompt), fallback, prompt);
+    }
+    assert.equal(pickTurn(script, LIVE_TURN_PROMPT).slow, true);
+  });
+
+  it("makes a valid PNG for the screenshot tool call", () => {
+    const png = mockScreenshotPng(40, 60);
+    assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert.equal(png.readUInt32BE(16), 40);
+    assert.equal(png.readUInt32BE(20), 60);
+  });
+});
