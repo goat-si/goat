@@ -86,4 +86,20 @@ fleet_updater `stage_own_server`, the Update dialog), so the policy lives in tha
   `src/updates/*.test.ts` 204 passed.
 - macOS: red-first in applyVerifiedUpdate.test.ts (version, missing team, ad-hoc staged app, designated requirement).
 - install-goat2-server.ps1: 5 tests, all failed against the old script, all pass now.
-- NOT RUN (local): Windows PowerShell 5.1, cfg(windows) Rust tests (updater_windows_tests.rs, the download folder DACL test).
+- Windows: see below.
+
+## C-Gate review (gpt-6.1-terra xhigh)
+- Round 1 at `7ab76a5c87`: one P1. The new downloader sent no User-Agent, and api.github.com refuses such requests,
+  so explicit `-Version` installs would fail. Fixed in `0a5619b1fb`; the test mirror now refuses requests without one.
+- Round 2 at `96f131c309`: P1 closed, no new P0/P1.
+
+## Windows evidence (DESKTOP-7ITA50E, Windows PowerShell 5.1.26100, MSVC Rust)
+- `7ab76a5c87`: Ed25519 RFC 8032 vectors and the redirect-policy table pass under 5.1. The keyring test fixture was wrong
+  (SPKI instead of raw key), and the download-folder test never ran because update/tests is unix-only. Both fixed in
+  `96f131c309`.
+- `96f131c309`: under 5.1 the real published nightly SHA256SUMS verifies with the pinned key in 1.37 s through
+  GitHub's redirects, a tampered copy is refused, and the API lookup works. A full
+  `install-goat2-server.ps1 -Version goat2-v0.1.0-nightly.20261209.2 -NoService` installed into a scratch prefix (exit 0).
+  `cargo test`: service::updater::windows_tests 2/0, update::windows_tests 1/0, update:: 53/0, no warnings.
+- NOT RUN: a packaged, notarized macOS update against real codesign (covered by fakes plus a manual
+  `codesign -R=<designated requirement>` check on an installed GOAT 2 (Nightly)).
