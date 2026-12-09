@@ -181,6 +181,10 @@ const VERBS: Readonly<Record<ScreenMethod, Verb>> = {
   tab_fill_card: "fill secret",
   tab_fill_one_time_code: "fill secret",
   tab_logs: "observe",
+  tab_emulate: "emulate",
+  tab_network: "observe",
+  tab_ws_frames: "observe",
+  tab_analyze: "observe",
 };
 
 const CATEGORIES: ReadonlyArray<readonly [ScreenEffectReceipt["category"], string]> = [

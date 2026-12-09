@@ -1093,6 +1093,11 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn account_profile(&self) -> PathBuf {
         PathBuf::new()
     }
+    /// Look up a native subagent's child session id from disk metadata by parent session id and
+    /// subagent role when ACP updates did not carry `child_session_id`.
+    fn find_subagent_session(&self, _parent_session: &str, _role: &str) -> Option<String> {
+        None
+    }
     /// The transcript the agent wrote for its native subagent's child session `child` (G25 2C),
     /// when this agent keeps one where GOAT can read it, with `scrub` (the session's own secrets)
     /// applied to every text before it is cut. None: no transcript.

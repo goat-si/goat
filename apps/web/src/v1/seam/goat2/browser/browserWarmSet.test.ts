@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_BROWSER_IDLE_TTL_MS, DEFAULT_BROWSER_WARM_SOFT_CAP, selectWarmBrowserTabIds } from "./browserWarmSet";
+import { browserWarmLimits, DEFAULT_BROWSER_IDLE_TTL_MS, DEFAULT_BROWSER_WARM_SOFT_CAP, localMemoryTone, selectWarmBrowserTabIds } from "./browserWarmSet";
 
 const idle = { requestVersion: 1, requestedAt: 0, readiness: "knownIdle" as const, agentOwned: false, protected: false };
 
@@ -71,5 +71,41 @@ describe("browser warm set", () => {
       ...[1, 2, 3].map((i) => ({ ...idle, runtimeTabId: `idle${i}`, lastActivityAt: 990_000 + i })),
     ];
     expect([...selectWarmBrowserTabIds({ now: 1_000_000, candidates })].sort()).toEqual(["idle2", "idle3", "p1"]);
+  });
+
+  it("keeps fewer warm guests for a shorter time while this machine's memory is pressed", () => {
+    expect(browserWarmLimits(null)).toEqual({ softCap: 3, idleTtlMs: 90_000 });
+    expect(browserWarmLimits("elevated")).toEqual({ softCap: 1, idleTtlMs: 45_000 });
+    expect(browserWarmLimits("critical")).toEqual({ softCap: 0, idleTtlMs: 20_000 });
+  });
+
+  it("under critical memory hibernates every idle background tab but never a visible, busy, agent, unknown or new one", () => {
+    const now = 1_000_000;
+    const kept = [
+      { ...idle, runtimeTabId: "visible", lastActivityAt: now - 1, protected: true },
+      { ...idle, runtimeTabId: "agent", lastActivityAt: 0, agentOwned: true },
+      { ...idle, runtimeTabId: "unknown", lastActivityAt: 0, readiness: "unknown" as const },
+      { ...idle, runtimeTabId: "new", lastActivityAt: now, requestedAt: now },
+    ];
+    const background = [1, 2].map((i) => ({ ...idle, runtimeTabId: `idle${i}`, lastActivityAt: now - i }));
+    const limits = browserWarmLimits("critical");
+    expect([...selectWarmBrowserTabIds({ now, candidates: [...kept, ...background], ...limits })].sort()).toEqual(
+      ["agent", "new", "unknown", "visible"],
+    );
+    // Elevated keeps the one most recent idle tab, and only within its shorter idle time.
+    const elevated = browserWarmLimits("elevated");
+    expect([...selectWarmBrowserTabIds({ now, candidates: background, ...elevated })]).toEqual(["idle1"]);
+    const stale = { ...idle, runtimeTabId: "stale", lastActivityAt: now - 50_000 };
+    expect(selectWarmBrowserTabIds({ now, candidates: [stale], ...elevated }).size).toBe(0);
+    expect(selectWarmBrowserTabIds({ now, candidates: [stale] }).size).toBe(1);
+  });
+
+  it("reads this machine's memory tone from its host status pressure reasons", () => {
+    const reason = (signal: string, level: string) => ({ signal, level, message: "" });
+    expect(localMemoryTone(null)).toBe(null);
+    expect(localMemoryTone({ pressure: { reasons: [reason("cpu", "critical")] } })).toBe(null);
+    expect(localMemoryTone({ pressure: { reasons: [reason("memory", "elevated")] } })).toBe("elevated");
+    expect(localMemoryTone({ pressure: { reasons: [reason("memory", "elevated"), reason("memory", "critical")] } })).toBe("critical");
+    expect(localMemoryTone({ pressure: { reasons: [reason("memory", "ok")] } })).toBe(null);
   });
 });

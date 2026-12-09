@@ -13,6 +13,7 @@ export interface HostEndpoint {
   readonly wsUrl: string | null;
   readonly token: string | null;
   readonly status: HostEndpointStatus;
+  readonly serviceVersion?: string;
 }
 
 export const NO_HOST_ENDPOINT: HostEndpoint = Object.freeze({ wsUrl: null, token: null, status: "pending" });
@@ -24,7 +25,7 @@ const PENDING_PHASES = new Set(["stopped", "starting", "restarting"]);
 /** The host state fields the endpoint depends on (HostSupervisor's HostState). */
 export interface HostEndpointState {
   readonly phase: string;
-  readonly announce: { readonly wsUrl?: string | null } | null;
+  readonly announce: { readonly wsUrl?: string | null; readonly serviceVersion?: string } | null;
   readonly token: string | null;
 }
 
@@ -33,11 +34,11 @@ export function hostEndpointOf(state: HostEndpointState): HostEndpoint {
   const wsUrl = state.announce?.wsUrl;
   const ready =
     state.phase === "ready" && typeof wsUrl === "string" && wsUrl.length > 0 && typeof state.token === "string" && state.token.length > 0;
-  if (ready) return Object.freeze({ wsUrl, token: state.token, status: "ready" });
+  if (ready) return Object.freeze({ wsUrl, token: state.token, status: "ready", ...(state.announce?.serviceVersion !== undefined ? { serviceVersion: state.announce.serviceVersion } : {}) });
   // A ready host without an address or token cannot be reached yet: still pending.
   return PENDING_PHASES.has(state.phase) || state.phase === "ready" ? NO_HOST_ENDPOINT : HOST_DOWN;
 }
 
 export function sameHostEndpoint(a: HostEndpoint, b: HostEndpoint): boolean {
-  return a.wsUrl === b.wsUrl && a.token === b.token && a.status === b.status;
+  return a.wsUrl === b.wsUrl && a.token === b.token && a.status === b.status && a.serviceVersion === b.serviceVersion;
 }

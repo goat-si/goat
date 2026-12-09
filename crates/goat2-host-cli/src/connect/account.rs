@@ -336,30 +336,64 @@ pub(super) fn merge_account_status(
         .and_then(|v| serde_json::from_value::<EntitlementSnapshot>(v.clone()).ok())
         .or_else(|| base.entitlement.clone());
 
+    let signed_in = acct_status.get("signedIn").and_then(Value::as_bool);
     let has_live_identities = explicit_identities
         .as_ref()
         .is_some_and(|list| !list.is_empty());
 
-    if deleting || bound == Some(true) || live_account_id.is_some() || has_live_identities {
+    let explicitly_signed_out = signed_in == Some(false) && !deleting;
+    if !explicitly_signed_out
+        && (deleting || bound == Some(true) || live_account_id.is_some() || has_live_identities)
+    {
         let account_id = live_account_id.or_else(|| base.account_id.clone());
-        let merged_email = email.or_else(|| base.profile.as_ref().and_then(|p| p.email.clone()));
+        let same_account = account_id.is_some() && account_id == base.account_id;
+        let first_ident = explicit_identities.as_ref().and_then(|list| list.first());
+        let merged_email = email
+            .or_else(|| first_ident.and_then(|id| id.email.clone()))
+            .or_else(|| {
+                same_account
+                    .then(|| base.profile.as_ref().and_then(|p| p.email.clone()))
+                    .flatten()
+            });
         let merged_display_name = explicit_display_name
-            .or_else(|| base.profile.as_ref().map(|p| p.display_name.clone()))
+            .or_else(|| first_ident.and_then(|id| id.display_name.clone()))
+            .or_else(|| {
+                same_account
+                    .then(|| base.profile.as_ref().map(|p| p.display_name.clone()))
+                    .flatten()
+            })
             .or_else(|| merged_email.clone())
             .or_else(|| account_id.clone())
             .unwrap_or_else(|| "Account Owner".to_owned());
         let merged_identities = explicit_identities
-            .or_else(|| base.profile.as_ref().map(|p| p.identities.clone()))
+            .or_else(|| {
+                same_account
+                    .then(|| base.profile.as_ref().map(|p| p.identities.clone()))
+                    .flatten()
+            })
             .unwrap_or_default();
         let profile = account_id.as_ref().map(|aid| OwnerProfile {
             account_id: aid.clone(),
             display_name: merged_display_name,
             email: merged_email,
-            avatar_url: base.profile.as_ref().and_then(|p| p.avatar_url.clone()),
+            avatar_url: same_account
+                .then(|| base.profile.as_ref().and_then(|p| p.avatar_url.clone()))
+                .flatten(),
             identities: merged_identities,
-            created_at: base.profile.as_ref().and_then(|p| p.created_at.clone()),
-            updated_at: base.profile.as_ref().and_then(|p| p.updated_at.clone()),
+            created_at: same_account
+                .then(|| base.profile.as_ref().and_then(|p| p.created_at.clone()))
+                .flatten(),
+            updated_at: same_account
+                .then(|| base.profile.as_ref().and_then(|p| p.updated_at.clone()))
+                .flatten(),
         });
+        let merged_entitlement = if same_account {
+            entitlement
+        } else {
+            acct_status
+                .get("entitlement")
+                .and_then(|v| serde_json::from_value::<EntitlementSnapshot>(v.clone()).ok())
+        };
         return AccountState {
             status: if deleting {
                 AccountAuthStatus::Deleting
@@ -369,19 +403,21 @@ pub(super) fn merge_account_status(
             account_id,
             profile,
             mesh_id: live_mesh_id,
-            login_url: login_url.or_else(|| base.login_url.clone()),
-            bound_at,
-            entitlement,
+            login_url: login_url.or_else(|| same_account.then(|| base.login_url.clone()).flatten()),
+            bound_at: if same_account { bound_at } else { None },
+            entitlement: merged_entitlement,
             anonymous_mode: false,
         };
     }
 
-    if acct_status.get("anonymousMode").and_then(Value::as_bool) == Some(true)
+    if explicitly_signed_out
+        || acct_status.get("anonymousMode").and_then(Value::as_bool) == Some(true)
         || acct_status.get("status").and_then(Value::as_str) == Some("anonymous")
+        || (bound == Some(false) && live_account_id.is_none() && !deleting && !has_live_identities)
     {
         return AccountState {
             mesh_id: live_mesh_id,
-            entitlement,
+            entitlement: None,
             ..AccountState::anonymous()
         };
     }

@@ -707,6 +707,8 @@ pub struct CuaAppEngine {
     overlay_hub_wired: std::sync::atomic::AtomicBool,
     /// Lock-free mirror of active bound desktop windows per thread for live preview frames.
     live_targets: Arc<std::sync::Mutex<HashMap<ThreadId, Vec<super::live_frames::LiveTargetInfo>>>>,
+    /// The live frames hub this engine built for the host (`build_live_frames_hub`), stopped with it.
+    live_frames_hub: std::sync::Mutex<std::sync::Weak<crate::cua::live_frames::LiveFramesHub>>,
     /// Lock-free mirror of logical window bounds per `(thread, pid, window_id)` for frame viewport
     /// scaling and pointer coordinate mapping.
     live_target_bounds: Arc<std::sync::Mutex<LiveTargetBoundsMap>>,

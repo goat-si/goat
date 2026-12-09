@@ -82,6 +82,8 @@ pub(crate) fn project_fleet_summary(
                 cached,
                 last_seen_at: m.status.last_seen_at.clone(),
                 version: m.status.version.clone(),
+                enabled: m.status.enabled,
+                hidden: m.status.hidden,
                 counters: m.work.as_ref().and_then(|w| w.counters.clone()),
                 live_heads: m.live_heads.clone(),
             }
@@ -107,6 +109,8 @@ pub(super) fn summary_eq_for_delta(
         && a.agents == b.agents
         && a.cached == b.cached
         && a.version == b.version
+        && a.enabled == b.enabled
+        && a.hidden == b.hidden
         && a.counters == b.counters
         && a.live_heads == b.live_heads
 }

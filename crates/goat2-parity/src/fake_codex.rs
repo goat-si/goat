@@ -395,12 +395,16 @@ impl Replay {
             return self.reply(frame);
         }
         // The GOAT 2 Codex driver's open-time account/rateLimits/read, skills/extraRoots/set and
-        // thread/goal/get calls, which no v1 recording has: answered synthetically and not counted
+        // thread/goal/get calls, and the thread/backgroundTerminals/list it sends each time it
+        // becomes quiet (SB-04), which no v1 recording has: answered synthetically and not counted
         // against the recording's outbound frames. A recording that has the call replays it as
         // usual.
         if matches!(
             m,
-            "account/rateLimits/read" | "skills/extraRoots/set" | "thread/goal/get"
+            "account/rateLimits/read"
+                | "skills/extraRoots/set"
+                | "thread/goal/get"
+                | "thread/backgroundTerminals/list"
         ) && !self.exchanges.iter().any(|e| method(&e.outbound) == m)
         {
             return self.synthesize(frame);
@@ -562,6 +566,8 @@ impl Replay {
                 // The driver reconciles the thread goal as a session opens (goat2-engine-codex);
                 // v1 recordings predate it: a thread without a goal.
                 "thread/goal/get" => json!({"goal":null}),
+                // A recording without background terminals.
+                "thread/backgroundTerminals/list" => json!({"data":[],"nextCursor":null}),
                 _ => json!({}),
             });
         self.write_report()?;

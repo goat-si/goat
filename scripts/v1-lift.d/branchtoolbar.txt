@@ -7,7 +7,7 @@ apps/web/src/components/BranchToolbarEnvModeSelector.tsx
 apps/web/src/components/WorkspaceMenuItems.tsx
 apps/web/src/components/ComposerContextLabel.tsx
 apps/web/src/components/ProjectScriptsControl.tsx
-apps/web/src/components/chat/ThreadDetailsControl.tsx
+adapted:apps/web/src/components/chat/ThreadDetailsControl.tsx bb630d9ac33ed34fac340b1172557a876434f6e7b285f38121206b1246fb9f4d  # SB-09: no permanent will-change layer on the details buttons (the press scale still animates)
 apps/web/src/components/chat/ThreadDetailsPanel.tsx
 apps/web/src/components/chat/ThreadDetailsCard.tsx
 apps/web/src/components/chat/ThreadDetailsSection.tsx

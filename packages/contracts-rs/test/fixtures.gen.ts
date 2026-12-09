@@ -7828,6 +7828,11 @@ export const host_frame__settings = {
       "conflicts": "react",
       "humanRemarks": "react"
     },
+    "remoteLiveAccess": {
+      "browser": "control",
+      "desktop": "control",
+      "devices": "control"
+    },
     "showAgentCursor": true,
     "sidebarAutoSettleKeepPullRequests": false,
     "sidebarAutoSettleOnMerge": true,
@@ -8491,6 +8496,11 @@ export const host_settings_file__example = {
       "conflicts": "react",
       "humanRemarks": "react"
     },
+    "remoteLiveAccess": {
+      "browser": "control",
+      "desktop": "control",
+      "devices": "control"
+    },
     "showAgentCursor": true,
     "sidebarAutoSettleKeepPullRequests": false,
     "sidebarAutoSettleOnMerge": true,
@@ -8599,6 +8609,11 @@ export const host_settings_file__future_values = {
       "conflictMaxIdleDays": 3,
       "conflicts": "react",
       "humanRemarks": "react"
+    },
+    "remoteLiveAccess": {
+      "browser": "control",
+      "desktop": "control",
+      "devices": "control"
     },
     "showAgentCursor": true,
     "sidebarAutoSettleKeepPullRequests": false,

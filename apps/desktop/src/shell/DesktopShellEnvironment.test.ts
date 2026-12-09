@@ -445,4 +445,18 @@ describe("Windows spells it Path (corpus env-path-vs-PATH-casing)", () => {
     assert.deepEqual(pathKeys(next), ["Path"]);
     assert.equal(next.Path, "C:\\shims;C:\\Windows\\system32");
   });
+
+  it("strips ephemeral fnm_multishells entries from cached PATH across launches", async () => {
+    const inherited = { PATH: "/usr/bin", SHELL: "/bin/zsh", HOME };
+    const opts = options(
+      answering({ PATH: "/var/folders/xx/T/fnm_multishells/12345_170000/bin:/opt/homebrew/bin:/usr/bin" }),
+    );
+    const target: NodeJS.ProcessEnv = { ...inherited };
+    const env1 = new DesktopShellEnvironment(inherited, opts);
+    assert.equal(await env1.refresh(target), true);
+    const next: NodeJS.ProcessEnv = { ...inherited };
+    assert.equal(new DesktopShellEnvironment(inherited, { ...opts, run: answering({}) }).installCached(next), true);
+    assert.ok(next.PATH?.includes("/opt/homebrew/bin"));
+    assert.equal(next.PATH?.includes("fnm_multishells"), false);
+  });
 });

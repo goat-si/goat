@@ -4,6 +4,9 @@ import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import type { HostClient } from "./client.ts";
 import { webT, type WebLocale } from "../i18n/index.ts";
 
+// The record check is shared with the host client core (@goat2/client composerContext.ts).
+export { hasRemoteThreadContextRecord } from "@goat2/client";
+
 type Watchable = Pick<HostClient, "watchRemoteThreadContextCapability">;
 
 const watch = createClientWatch<"remoteThreadContext", boolean | null>();
@@ -26,14 +29,6 @@ export function useRemoteThreadContextSupported(client: Watchable | null | undef
     () => (watchable(client) ? watch.read(client, "remoteThreadContext") : null),
     () => null,
   );
-}
-
-/** True when `records` includes at least one remote `@thread` mention (`machine` present). */
-export function hasRemoteThreadContextRecord(
-  records: ReadonlyArray<ComposerContextRecord> | null | undefined,
-): boolean {
-  if (!records || records.length === 0) return false;
-  return records.some((record) => record.kind === "thread" && Boolean(record.machine));
 }
 
 /**

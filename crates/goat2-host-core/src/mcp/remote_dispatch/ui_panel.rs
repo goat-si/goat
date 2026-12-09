@@ -375,7 +375,9 @@ pub(crate) async fn ui_remote_settings(
         return Box::pin(ui_remote_provider_flow(host, machine, frame)).await;
     }
     let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
-    let surface = if goat2_host_peer::remote_settings::is_watch_policy_frame(&frame) {
+    let surface = if goat2_host_peer::remote_settings::is_live_access_frame(&frame) {
+        RemoteMachineSurface::LiveAccess
+    } else if goat2_host_peer::remote_settings::is_watch_policy_frame(&frame) {
         RemoteMachineSurface::WatchPolicy
     } else if goat2_host_peer::remote_settings::is_storage_frame(&frame) {
         RemoteMachineSurface::Storage
@@ -649,6 +651,8 @@ pub(super) enum RemoteMachineSurface {
     /// Add or change an MCP server (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT]).
     McpEdit,
     WatchPolicy,
+    /// Remote live access in Settings (`update_settings.remoteLiveAccess`, [goat2_contracts::LIVE_ACCESS_CAPABILITY]).
+    LiveAccess,
     /// Settings > Source Control (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SOURCE_CONTROL]).
     SourceControl,
     /// Settings > Computer use (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_COMPUTER_USE]).
@@ -681,6 +685,9 @@ impl RemoteMachineSurface {
             | Self::WatchPolicy => {
                 format!("{label} runs an older GOAT 2; update it to change its settings")
             }
+            Self::LiveAccess => format!(
+                "{label} runs an older GOAT 2; update it to choose what other devices may watch and control there"
+            ),
             Self::SourceControl => format!(
                 "{label} runs an older GOAT 2; update it to check its git tools or sign in to GitHub there from this machine"
             ),
@@ -755,6 +762,7 @@ impl RemoteMachineSurface {
             Self::WatchPolicy => {
                 client.supports_ui_remote_settings && client.supports_ui_watch_policy
             }
+            Self::LiveAccess => client.supports_ui_remote_settings && client.supports_live_access,
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
             Self::Storage => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_storage

@@ -155,7 +155,12 @@ impl Inner {
         // while another host thread is inside a libSystem once-initializer aborts the child before
         // exec (same fix as goat2-engine-acp/src/process.rs). The priority is lowered just below.
         // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
-        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+        // The whole tree is owned (Windows job): gh, git and credential helpers the helper starts
+        // end with it, on a stop and when the host dies (#4771). Unix uses the process group.
+        let (mut child, tree) =
+            goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut command, |command| {
+                goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            })
             .map_err(|_| ForgeError::Unavailable)?;
         #[cfg(unix)]
         if let Some(pid) = child.id()
@@ -199,7 +204,7 @@ impl Inner {
             refusal_sequences: Mutex::new(HashMap::new()),
             snapshot_revisions: Mutex::new(HashMap::new()),
         });
-        Ok((generation, child, stdin, stdout, receiver))
+        Ok((generation, (child, tree), stdin, stdout, receiver))
     }
     pub(super) fn notify(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
@@ -243,7 +248,7 @@ pub(super) fn lower_helper_priority(pid: u32) -> io::Result<()> {
 
 fn launch_tasks(
     generation: Arc<Generation>,
-    child: Child,
+    child: (Child, goat2_engine_api::spawn_guard::ProcessTree),
     stdin: ChildStdin,
     stdout: ChildStdout,
     receiver: mpsc::Receiver<Frame>,
@@ -258,7 +263,8 @@ fn launch_tasks(
             generation.reader_done.send_replace(true);
         }
     });
-    tokio::spawn(child_task(generation.clone(), child));
+    let (child, tree) = child;
+    tokio::spawn(child_task(generation.clone(), child, tree));
     tokio::spawn(late_cleanup(generation.clone()));
     tokio::spawn(initialize_generation(generation, initialize, deadline));
 }
@@ -339,7 +345,11 @@ where
     let _ = child.wait().await;
 }
 
-async fn child_task(generation: Arc<Generation>, mut child: Child) {
+async fn child_task(
+    generation: Arc<Generation>,
+    mut child: Child,
+    tree: goat2_engine_api::spawn_guard::ProcessTree,
+) {
     let pid = child.id();
     let mut stop = generation.stop.subscribe();
     #[cfg(unix)]
@@ -390,9 +400,12 @@ async fn child_task(generation: Arc<Generation>, mut child: Child) {
     #[cfg(not(unix))]
     {
         let _ = pid;
-        let _ = child.start_kill();
+        // The whole tree, not only the helper: what it started is in the same job.
+        tree.kill(&mut child);
         let _ = child.wait().await;
     }
+    // Unix ended the group above; closing the tree (a no-op there) keeps one ending for both.
+    tree.close();
     let mut reader_done = generation.reader_done.subscribe();
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
         while !*reader_done.borrow_and_update() {

@@ -95,7 +95,33 @@ impl LiveControlProvider for FakeE2eControlProvider {
     }
 }
 
+/// What [`FakeE2eFrameSource::from_env`] hands the host: the fake preview's hub, and the emergency
+/// stop flag and state signal the host wires to it.
+pub type FakePreviewWiring = (
+    Arc<super::LiveFramesHub>,
+    (Arc<AtomicBool>, Arc<LiveStateSignal>),
+);
+
 impl FakeE2eFrameSource {
+    /// The fake preview of a test host (`GOAT2_TEST_FAKE_PREVIEW_FRAMES=1`, unpackaged builds only):
+    /// its hub, and the emergency stop flag and state signal the host wires to it.
+    pub fn from_env() -> Option<FakePreviewWiring> {
+        let enabled = std::env::var("GOAT2_TEST_FAKE_PREVIEW_FRAMES").as_deref() == Ok("1")
+            && std::env::current_exe()
+                .ok()
+                .is_some_and(|exe| !crate::cua::driver::is_packaged_executable(&exe));
+        if !enabled {
+            return None;
+        }
+        let emergency_stopped = Arc::new(AtomicBool::new(false));
+        let private_mode = Arc::new(AtomicBool::new(
+            std::env::var("GOAT2_TEST_FAKE_PREVIEW_PRIVATE").as_deref() == Ok("1"),
+        ));
+        let signal = LiveStateSignal::new();
+        let hub = Self::build_hub(emergency_stopped.clone(), private_mode, signal.clone());
+        Some((hub, (emergency_stopped, signal)))
+    }
+
     pub fn build_hub(
         emergency_stopped: Arc<AtomicBool>,
         private_mode: Arc<AtomicBool>,

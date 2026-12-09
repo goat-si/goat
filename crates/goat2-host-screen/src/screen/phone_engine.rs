@@ -5,7 +5,7 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use goat2_contracts::ThreadId;
 use goat2_phone::{
-    ActionEffect, CommandReceipt, CommandTarget, CommandVerdict, ControlLockDenied,
+    ActionEffect, CommandReceipt, CommandTarget, CommandVerdict, ControlLockDenied, CoverRecheck,
     DeviceDescriptor, DigitizerEdge, FillSecretMode, Goat2PhoneAdapter, LiveInputEvent,
     PhoneCommand, PhoneError as AdapterError, SecretHandle, SnapshotId, SwipeMotion, SwipeRequest,
     select_preferred_device_id,
@@ -476,95 +476,138 @@ impl Goat2PhoneEngine {
             args.get("x").and_then(Value::as_f64),
             args.get("y").and_then(Value::as_f64),
         ) {
-            if !x.is_finite() || !y.is_finite() {
-                return Err(invalid_arg("Tap coordinates must be finite numbers."));
+            return self.tap_point(binding, x, y).await;
+        }
+        let (ref_id, snapshot_id) = parse_phone_ref_and_snapshot(args)?;
+        // The snapshot the ref resolves against: the one named, else the one the adapter fills in.
+        let resolved_snapshot = snapshot_id
+            .clone()
+            .or_else(|| self.adapter.cached_snapshot_id(&binding.device_id));
+        let receipt = self
+            .adapter
+            .act(
+                Self::command_target(binding),
+                PhoneCommand::Tap {
+                    ref_id: ref_id.clone(),
+                    snapshot_id,
+                },
+            )
+            .await;
+        // The sidecar counts a container of the same window enclosing the target as covering it
+        // (#4777); GOAT rechecks the same snapshot and taps the element's center only if nothing
+        // real covers it.
+        if receipt.verdict == CommandVerdict::Refused
+            && receipt.effect == ActionEffect::NotSent
+            && receipt.error_code.as_deref() == Some("target_covered")
+            && let CoverRecheck::Clear {
+                x,
+                y,
+                ignored_containers,
+            } = self.adapter.recheck_covered_ref_tap(
+                &binding.device_id,
+                &ref_id,
+                resolved_snapshot.as_ref(),
+                &receipt.detail,
+            )
+        {
+            let mut reply = self.tap_point(binding, x, y).await?;
+            if let Some(obj) = reply.value.as_object_mut() {
+                obj.insert("refId".into(), json!(ref_id));
+                obj.insert(
+                    "coverRecheck".into(),
+                    json!({
+                        "sidecarRefusal": "target_covered",
+                        "ignoredContainers": ignored_containers,
+                    }),
+                );
             }
-            let Some(epoch) = binding.control_epoch else {
+            return Ok(reply);
+        }
+        map_receipt(receipt, true)
+    }
+
+    /// Taps the point `(x, y)` with a touch begin, a short dwell and a touch end.
+    async fn tap_point(
+        &self,
+        binding: &PhoneBinding,
+        x: f64,
+        y: f64,
+    ) -> Result<PhoneReply, PhoneError> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(invalid_arg("Tap coordinates must be finite numbers."));
+        }
+        let Some(epoch) = binding.control_epoch else {
+            return Err(PhoneError::new(
+                "control_locked",
+                "Phone is read-only; claim control before tapping coordinates.",
+                Effect::NotSent,
+            )
+            .with_next_step("Call phone.claimControl() before mutating.")
+            .with_raw_code(SafeRefusalCode::parse_or_unknown("control_locked")));
+        };
+        let begin = self
+            .adapter
+            .send_live_input(
+                &binding.device_id,
+                epoch,
+                LiveInputEvent::TouchBegin {
+                    contact_id: 1,
+                    x,
+                    y,
+                    edge: DigitizerEdge::None,
+                },
+            )
+            .await
+            .map_err(|err| map_adapter_error(&err, Effect::NotSent))?;
+        match begin {
+            ActionEffect::Done => {}
+            ActionEffect::NotSent => {
                 return Err(PhoneError::new(
-                    "control_locked",
-                    "Phone is read-only; claim control before tapping coordinates.",
+                    "phone_refused",
+                    "Phone touch begin was not sent.",
                     Effect::NotSent,
-                )
-                .with_next_step("Call phone.claimControl() before mutating.")
-                .with_raw_code(SafeRefusalCode::parse_or_unknown("control_locked")));
-            };
-            let begin = self
-                .adapter
+                ));
+            }
+            ActionEffect::Unknown => return Err(unknown_phone_error("touch_begin_unknown")),
+        }
+        // TouchBegin already landed on the wire; any TouchEnd fault is conservatively Unknown.
+        // Hold, then lift, in a task of its own: if this call is cancelled during the dwell
+        // the touch is still lifted instead of being left down on the phone.
+        let adapter = Arc::clone(&self.adapter);
+        let device_id = binding.device_id.clone();
+        let end = tokio::spawn(async move {
+            tokio::time::sleep(PHONE_TAP_DWELL).await;
+            adapter
                 .send_live_input(
-                    &binding.device_id,
+                    &device_id,
                     epoch,
-                    LiveInputEvent::TouchBegin {
+                    LiveInputEvent::TouchEnd {
                         contact_id: 1,
                         x,
                         y,
-                        edge: DigitizerEdge::None,
                     },
                 )
                 .await
-                .map_err(|err| map_adapter_error(&err, Effect::NotSent))?;
-            match begin {
-                ActionEffect::Done => {}
-                ActionEffect::NotSent => {
-                    return Err(PhoneError::new(
-                        "phone_refused",
-                        "Phone touch begin was not sent.",
-                        Effect::NotSent,
-                    ));
-                }
-                ActionEffect::Unknown => return Err(unknown_phone_error("touch_begin_unknown")),
-            }
-            // TouchBegin already landed on the wire; any TouchEnd fault is conservatively Unknown.
-            // Hold, then lift, in a task of its own: if this call is cancelled during the dwell
-            // the touch is still lifted instead of being left down on the phone.
-            let adapter = Arc::clone(&self.adapter);
-            let device_id = binding.device_id.clone();
-            let end = tokio::spawn(async move {
-                tokio::time::sleep(PHONE_TAP_DWELL).await;
-                adapter
-                    .send_live_input(
-                        &device_id,
-                        epoch,
-                        LiveInputEvent::TouchEnd {
-                            contact_id: 1,
-                            x,
-                            y,
-                        },
-                    )
-                    .await
-            })
-            .await
-            .map_err(|_| unknown_phone_error("touch_end_unknown"))?
-            .map_err(|err| map_adapter_error(&err, Effect::Unknown))?;
-            match end {
-                // Both touch events were delivered; nothing here checked that the screen changed.
-                ActionEffect::Done => Ok(PhoneReply {
-                    value: json!({
-                        "method": "phone.tap",
-                        "verdict": "delivered",
-                        "screenVerified": false,
-                        "x": x,
-                        "y": y,
-                    }),
-                    effect: Effect::Started,
-                    image: None,
+        })
+        .await
+        .map_err(|_| unknown_phone_error("touch_end_unknown"))?
+        .map_err(|err| map_adapter_error(&err, Effect::Unknown))?;
+        match end {
+            // Both touch events were delivered; nothing here checked that the screen changed.
+            ActionEffect::Done => Ok(PhoneReply {
+                value: json!({
+                    "method": "phone.tap",
+                    "verdict": "delivered",
+                    "screenVerified": false,
+                    "x": x,
+                    "y": y,
                 }),
-                ActionEffect::NotSent | ActionEffect::Unknown => {
-                    Err(unknown_phone_error("touch_end_unknown"))
-                }
+                effect: Effect::Started,
+                image: None,
+            }),
+            ActionEffect::NotSent | ActionEffect::Unknown => {
+                Err(unknown_phone_error("touch_end_unknown"))
             }
-        } else {
-            let (ref_id, snapshot_id) = parse_phone_ref_and_snapshot(args)?;
-            let receipt = self
-                .adapter
-                .act(
-                    Self::command_target(binding),
-                    PhoneCommand::Tap {
-                        ref_id,
-                        snapshot_id,
-                    },
-                )
-                .await;
-            map_receipt(receipt, true)
         }
     }
 

@@ -58,6 +58,7 @@
       "tailscaleProxyRouting": false,
       "cliProxyEnabled": false,
       "providerOrder": [],
+      "remoteLiveAccess": { "devices": "control", "desktop": "control", "browser": "control" },
       "keepAwakeWhileAgentsWork": true,
       "automaticRuntimeUpdates": true,
       "automaticServerUpdates": true,

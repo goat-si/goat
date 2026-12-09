@@ -198,11 +198,11 @@ pub struct EarlyAccessPayload {
     pub relay_allowed: bool,
     pub tier: String,
     pub hosts_used: u32,
-    pub max_hosts: u32,
+    pub max_hosts: Option<u32>,
     pub phones_used: u32,
-    pub max_phones: u32,
+    pub max_phones: Option<u32>,
     pub allow_proxy: bool,
-    pub monthly_cap_bytes: u64,
+    pub monthly_cap_bytes: Option<u64>,
 }
 
 impl Default for EarlyAccessPayload {
@@ -212,11 +212,11 @@ impl Default for EarlyAccessPayload {
             relay_allowed: false,
             tier: "waitlist".to_owned(),
             hosts_used: 0,
-            max_hosts: 0,
+            max_hosts: Some(0),
             phones_used: 0,
-            max_phones: 0,
+            max_phones: Some(0),
             allow_proxy: false,
-            monthly_cap_bytes: 0,
+            monthly_cap_bytes: Some(0),
         }
     }
 }
@@ -291,7 +291,9 @@ struct AccountHttpState {
     env: AccountHttpEnv,
     ui_token: String,
     http_guard: HttpGuard,
-    redeemed_cache: Arc<Mutex<Option<(String, EarlyAccessPayload)>>>,
+    redeemed_cache: Arc<Mutex<Option<(String, EarlyAccessPayload, std::time::Instant)>>>,
+    last_seen_account_id: Arc<Mutex<Option<String>>>,
+    login_prior_accounts: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
     pending_handoffs: oauth_handoff::PendingHandoffStore,
     http_client: reqwest::Client,
 }
@@ -331,6 +333,8 @@ fn router_with_client_and_data_dir(
         ui_token,
         http_guard,
         redeemed_cache: Arc::new(Mutex::new(None)),
+        last_seen_account_id: Arc::new(Mutex::new(None)),
+        login_prior_accounts: Arc::new(Mutex::new(std::collections::HashMap::new())),
         pending_handoffs: oauth_handoff::PendingHandoffStore::default(),
         http_client: oauth_handoff::build_auth_http_client(),
     };
@@ -566,17 +570,20 @@ fn authenticated_non_waitlist_early_access() -> EarlyAccessPayload {
         relay_allowed: true,
         tier: "free".to_owned(),
         hosts_used: 0,
-        max_hosts: 3,
+        max_hosts: Some(3),
         phones_used: 0,
-        max_phones: 2,
+        max_phones: Some(2),
         allow_proxy: false,
-        monthly_cap_bytes: 214_748_364_800,
+        monthly_cap_bytes: Some(214_748_364_800),
     }
 }
 
 /// Safely decode non-secret tier/quota claims from `<data_dir>/pen/entitlement.token`.
-/// Never returns or logs raw JWT bytes.
-fn read_entitlement_early_access(data_dir: Option<&std::path::Path>) -> Option<EarlyAccessPayload> {
+/// Never returns or logs raw JWT bytes. Verifies accountId (when both present) and exp.
+fn read_entitlement_early_access(
+    data_dir: Option<&std::path::Path>,
+    expected_account_id: &str,
+) -> Option<EarlyAccessPayload> {
     let path = data_dir?.join("pen").join("entitlement.token");
     let raw = std::fs::read_to_string(path).ok()?;
     let trimmed = raw.trim();
@@ -594,6 +601,21 @@ fn read_entitlement_early_access(data_dir: Option<&std::path::Path>) -> Option<E
         .decode(payload_b64)
         .ok()?;
     let claims: Value = serde_json::from_slice(&decoded).ok()?;
+    if !expected_account_id.is_empty()
+        && let Some(tok_acct) = clean_str(claims.get("accountId"), 128)
+        && tok_acct != expected_account_id
+    {
+        return None;
+    }
+    if let Some(exp) = claims.get("exp").and_then(Value::as_i64) {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if exp > 0 && now_secs > exp {
+            return None;
+        }
+    }
     extract_early_access(&claims)
 }
 
@@ -644,44 +666,54 @@ fn extract_early_access(val: &Value) -> Option<EarlyAccessPayload> {
             .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(0)
     };
+    let to_opt_u32 = |v: Option<&Value>| {
+        v.and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > 0)
+    };
     let hosts_used = to_u32(src.get("hostsUsed").or_else(|| src.get("activeHosts")));
-    let mut max_hosts = to_u32(src.get("maxHosts"));
+    let mut max_hosts = to_opt_u32(src.get("maxHosts"));
     let phones_used = to_u32(src.get("phonesUsed").or_else(|| src.get("activePhones")));
-    let mut max_phones = to_u32(src.get("maxPhones"));
+    let mut max_phones = to_opt_u32(src.get("maxPhones"));
     let mut monthly_cap_bytes = src
         .get("monthlyCapBytes")
         .or_else(|| src.get("capBytes"))
         .and_then(Value::as_u64)
-        .unwrap_or(0);
+        .filter(|&n| n > 0);
     if relay_allowed {
         match raw_tier.as_str() {
-            "ultra" if max_hosts == 0 => {
-                max_hosts = 100;
+            "ultra" => {
+                max_hosts.get_or_insert(100);
+                // Ultra tier omits maxPhones and monthlyCapBytes (unlimited -> None / JSON null).
             }
             "pro" => {
-                if max_hosts == 0 {
-                    max_hosts = 15;
+                if max_hosts.is_none() {
+                    max_hosts = Some(15);
                 }
-                if max_phones == 0 {
-                    max_phones = 5;
+                if max_phones.is_none() {
+                    max_phones = Some(5);
                 }
-                if monthly_cap_bytes == 0 {
-                    monthly_cap_bytes = 1_073_741_824_000;
+                if monthly_cap_bytes.is_none() {
+                    monthly_cap_bytes = Some(1_073_741_824_000);
                 }
             }
             "free" => {
-                if max_hosts == 0 {
-                    max_hosts = 3;
+                if max_hosts.is_none() {
+                    max_hosts = Some(3);
                 }
-                if max_phones == 0 {
-                    max_phones = 2;
+                if max_phones.is_none() {
+                    max_phones = Some(2);
                 }
-                if monthly_cap_bytes == 0 {
-                    monthly_cap_bytes = 214_748_364_800;
+                if monthly_cap_bytes.is_none() {
+                    monthly_cap_bytes = Some(214_748_364_800);
                 }
             }
             _ => {}
         }
+    } else {
+        max_hosts = Some(max_hosts.unwrap_or(0));
+        max_phones = Some(max_phones.unwrap_or(0));
+        monthly_cap_bytes = Some(monthly_cap_bytes.unwrap_or(0));
     }
 
     Some(EarlyAccessPayload {
@@ -735,11 +767,20 @@ fn build_status_payload(
         .get("bound")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let signed_in = acct_src.get("signedIn").and_then(Value::as_bool);
     let deleting = acct_src
         .get("deleting")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let authenticated = account_id.is_some() || bound;
+    // Respect explicit signedIn=false (after local logout while mesh.json remains bound) and
+    // never report a deleting account as authenticated.
+    let authenticated = if deleting {
+        false
+    } else if let Some(explicit) = signed_in {
+        explicit
+    } else {
+        account_id.is_some() || bound
+    };
 
     if !authenticated {
         if let Ok(mut cache) = state.redeemed_cache.lock() {
@@ -787,27 +828,39 @@ fn build_status_payload(
     );
     let canonical_id = account_id.unwrap_or_default();
 
-    let early_access = extract_early_access(v)
-        .or_else(|| extract_early_access(acct_src))
-        .or_else(|| {
-            state.redeemed_cache.lock().ok().and_then(|guard| {
-                guard
-                    .as_ref()
-                    .filter(|(cached_id, _)| cached_id.is_empty() || *cached_id == canonical_id)
-                    .map(|(_, ea)| ea.clone())
-            })
+    let cached_redeem = if !canonical_id.is_empty() {
+        state.redeemed_cache.lock().ok().and_then(|mut guard| {
+            let valid = guard.as_ref().is_some_and(|(cached_id, _, saved_at)| {
+                !cached_id.is_empty()
+                    && *cached_id == canonical_id
+                    && saved_at.elapsed() < Duration::from_secs(60)
+            });
+            if !valid {
+                *guard = None;
+                return None;
+            }
+            guard.as_ref().map(|(_, ea, _)| ea.clone())
         })
-        .or_else(|| read_entitlement_early_access(state.data_dir.as_deref()))
-        .unwrap_or_else(authenticated_non_waitlist_early_access);
+    } else {
+        None
+    };
+    let live_ea = extract_early_access(v)
+        .or_else(|| extract_early_access(acct_src))
+        .or_else(|| read_entitlement_early_access(state.data_dir.as_deref(), &canonical_id));
+    let early_access = match (live_ea, cached_redeem) {
+        // Keep a freshly redeemed relayAllowed=true result while Pen's stale waitlist JWT refreshes.
+        (Some(live), Some(cached)) if !live.relay_allowed && cached.relay_allowed => cached,
+        (Some(live), _) => live,
+        (None, Some(cached)) => cached,
+        // Preserve older-Pen compatibility (no earlyAccess field -> free tier).
+        (None, None) => authenticated_non_waitlist_early_access(),
+    };
+    let is_waitlist = !early_access.relay_allowed || early_access.tier == "waitlist";
 
     AccountStatusPayload {
         authenticated: true,
-        auth_gate_required: false,
-        status: if deleting {
-            "deleting".to_owned()
-        } else {
-            "signed_in".to_owned()
-        },
+        auth_gate_required: !state.env.is_auth_gate_disabled() && is_waitlist,
+        status: "signed_in".to_owned(),
         login_url,
         providers,
         account: Some(AccountIdentityPayload {
@@ -839,12 +892,19 @@ fn pen_error_response(err: PenAccountError) -> Response {
                 )
             } else if lower.contains("deleting") {
                 (StatusCode::CONFLICT, "account_deleting")
-            } else if lower.contains("invalid")
-                || lower.contains("expired")
-                || lower.contains("exhausted")
-                || lower.contains("revoked")
-                || lower.contains("already")
-            {
+            } else if lower.contains("too many requests") || lower.contains("rate limit") {
+                (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+            } else if lower.contains("sign in to redeem") || lower.contains("unauthorized") {
+                (StatusCode::UNAUTHORIZED, "sign_in_required")
+            } else if lower.contains("revoked") {
+                (StatusCode::GONE, "code_revoked")
+            } else if lower.contains("expired") {
+                (StatusCode::GONE, "code_expired")
+            } else if lower.contains("usage limit") || lower.contains("exhausted") {
+                (StatusCode::CONFLICT, "code_exhausted")
+            } else if lower.contains("already redeemed") || lower.contains("already") {
+                (StatusCode::CONFLICT, "already_redeemed")
+            } else if lower.contains("invalid") {
                 (StatusCode::BAD_REQUEST, "account_request_rejected")
             } else {
                 (StatusCode::BAD_GATEWAY, "pen_request_refused")
@@ -864,11 +924,23 @@ async fn get_status(State(state): State<AccountHttpState>, headers: HeaderMap) -
             .client
             .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
             .await;
-        let payload = match pen_res {
-            Ok(val) => build_status_payload(&state, Some(&val), None),
-            Err(_) => build_status_payload(&state, None, None),
-        };
-        json_response(StatusCode::OK, payload)
+        match pen_res {
+            Ok(val) => {
+                let payload = build_status_payload(&state, Some(&val), None);
+                if let Ok(mut last) = state.last_seen_account_id.lock() {
+                    *last = payload
+                        .authenticated
+                        .then(|| payload.account.as_ref().map(|a| a.account_id.clone()))
+                        .flatten();
+                }
+                json_response(StatusCode::OK, payload)
+            }
+            Err(PenAccountError::Unavailable(msg)) if !state.env.is_auth_gate_disabled() => {
+                // Do not falsely report Pen-down/warming as signed-out HTTP 200 anonymous.
+                pen_error_response(PenAccountError::Unavailable(msg))
+            }
+            Err(_) => json_response(StatusCode::OK, build_status_payload(&state, None, None)),
+        }
     };
     attach_origin_cors(&state.http_guard, &headers, &mut resp);
     resp
@@ -1012,6 +1084,17 @@ async fn post_login(
                                                     &handoff_nonce,
                                                 )
                                             });
+                                        let prior_account = state
+                                            .last_seen_account_id
+                                            .lock()
+                                            .ok()
+                                            .and_then(|g| g.clone());
+                                        if let Ok(mut priors) = state.login_prior_accounts.lock() {
+                                            if priors.len() >= 16 {
+                                                priors.clear();
+                                            }
+                                            priors.insert(device_code.clone(), prior_account);
+                                        }
                                         state.pending_handoffs.insert(
                                             oauth_handoff::PendingHandoff {
                                                 nonce: handoff_nonce,
@@ -1119,22 +1202,56 @@ async fn post_login_complete(
                             "expiresIn": expires_in,
                             "interval": interval,
                         });
+                        let prior_account_id = state
+                            .login_prior_accounts
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.get(device_code).cloned())
+                            .flatten();
                         match state.client.call(pen_req, PEN_LOGIN_COMPLETE_TIMEOUT).await {
                             Err(err) => {
-                                // If another poll/attempt already bound the account (e.g. code
-                                // already consumed or completion timed out after binding), recover
-                                // immediately by checking account.status before surfacing an error.
-                                if let Ok(status_val) = state
-                                    .client
-                                    .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
-                                    .await
+                                // Only recover via account.status on transient timeout/already-consumed
+                                // races — never swallow explicit denial/conflict/other-mesh errors or
+                                // return a pre-existing signed-in Account A when Account B failed.
+                                let recoverable = match &err {
+                                    PenAccountError::Unavailable(_) => true,
+                                    PenAccountError::Refused(msg) => {
+                                        let lower = msg.to_ascii_lowercase();
+                                        !lower.contains("denied")
+                                            && !lower.contains("other mesh")
+                                            && !lower.contains("deleting")
+                                            && !lower.contains("conflict")
+                                    }
+                                    PenAccountError::Protocol(_) => false,
+                                };
+                                if recoverable
+                                    && let Ok(status_val) = state
+                                        .client
+                                        .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+                                        .await
                                 {
                                     let recovered = build_status_payload(
                                         &state,
                                         Some(&status_val),
                                         Some(&login_url),
                                     );
-                                    if recovered.authenticated {
+                                    let recovered_id =
+                                        recovered.account.as_ref().map(|a| a.account_id.as_str());
+                                    let same_as_prior = prior_account_id.is_some()
+                                        && recovered_id == prior_account_id.as_deref();
+                                    if recovered.authenticated && !same_as_prior {
+                                        if let Ok(mut cache) = state.redeemed_cache.lock() {
+                                            *cache = None;
+                                        }
+                                        if let Ok(mut last) = state.last_seen_account_id.lock() {
+                                            *last = recovered
+                                                .account
+                                                .as_ref()
+                                                .map(|a| a.account_id.clone());
+                                        }
+                                        if let Ok(mut priors) = state.login_prior_accounts.lock() {
+                                            priors.remove(device_code);
+                                        }
                                         let mut ok_resp = json_response(StatusCode::OK, recovered);
                                         attach_origin_cors(
                                             &state.http_guard,
@@ -1147,8 +1264,22 @@ async fn post_login_complete(
                                 pen_error_response(err)
                             }
                             Ok(val) => {
+                                if let Ok(mut cache) = state.redeemed_cache.lock() {
+                                    *cache = None;
+                                }
                                 let payload =
                                     build_status_payload(&state, Some(&val), Some(&login_url));
+                                if let Ok(mut last) = state.last_seen_account_id.lock() {
+                                    *last = payload
+                                        .authenticated
+                                        .then(|| {
+                                            payload.account.as_ref().map(|a| a.account_id.clone())
+                                        })
+                                        .flatten();
+                                }
+                                if let Ok(mut priors) = state.login_prior_accounts.lock() {
+                                    priors.remove(device_code);
+                                }
                                 json_response(StatusCode::OK, payload)
                             }
                         }
@@ -1211,10 +1342,19 @@ async fn post_redeem(
                             Err(err) => pen_error_response(err),
                             Ok(val) => {
                                 let ea = extract_early_access(&val).unwrap_or_default();
-                                let acct_id =
-                                    clean_str(val.get("accountId"), 128).unwrap_or_default();
-                                if let Ok(mut cache) = state.redeemed_cache.lock() {
-                                    *cache = Some((acct_id, ea.clone()));
+                                let acct_id = clean_str(val.get("accountId"), 128)
+                                    .or_else(|| {
+                                        state
+                                            .last_seen_account_id
+                                            .lock()
+                                            .ok()
+                                            .and_then(|g| g.clone())
+                                    })
+                                    .unwrap_or_default();
+                                if !acct_id.is_empty()
+                                    && let Ok(mut cache) = state.redeemed_cache.lock()
+                                {
+                                    *cache = Some((acct_id, ea.clone(), std::time::Instant::now()));
                                 }
                                 let message = if ea.relay_allowed {
                                     format!("Early access unlocked ({} tier).", ea.tier)
@@ -1255,6 +1395,12 @@ async fn post_logout(
                 if let Ok(mut cache) = state.redeemed_cache.lock() {
                     *cache = None;
                 }
+                if let Ok(mut last) = state.last_seen_account_id.lock() {
+                    *last = None;
+                }
+                if let Ok(mut priors) = state.login_prior_accounts.lock() {
+                    priors.clear();
+                }
                 state.pending_handoffs.clear();
                 match state
                     .client
@@ -1263,6 +1409,9 @@ async fn post_logout(
                 {
                     Err(err) => pen_error_response(err),
                     Ok(_) => {
+                        if let Some(dir) = &state.data_dir {
+                            let _ = std::fs::remove_file(dir.join("account").join("state.json"));
+                        }
                         let payload = build_status_payload(&state, None, None);
                         json_response(StatusCode::OK, payload)
                     }
@@ -1822,8 +1971,199 @@ mod tests {
         assert_eq!(ultra["earlyAccess"]["status"], "earlyAccess");
         assert_eq!(ultra["earlyAccess"]["relayAllowed"], true);
         assert_eq!(ultra["earlyAccess"]["maxHosts"], 100);
-        assert_eq!(ultra["earlyAccess"]["monthlyCapBytes"], 0);
+        assert!(ultra["earlyAccess"]["maxPhones"].is_null());
+        assert!(ultra["earlyAccess"]["monthlyCapBytes"].is_null());
         assert_eq!(ultra["earlyAccess"]["allowProxy"], false);
         handle_u.abort();
+    }
+
+    #[tokio::test]
+    async fn status_handles_signed_out_deleting_waitlist_and_pen_unavailable() {
+        let http = http_client();
+
+        // 1. Explicit signedIn=false while mesh remains bound -> anonymous, authGateRequired=true.
+        let client_signed_out = Arc::new(MockPenClient {
+            handler: Box::new(|_| {
+                Ok(json!({
+                    "bound": true,
+                    "signedIn": false,
+                    "accountId": "acct_old",
+                    "deleting": false
+                }))
+            }),
+        });
+        let (base, handle) = spawn_guarded_app(
+            client_signed_out,
+            AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let body: Value = http
+            .get(format!("{base}/api/account/status"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["authenticated"], false);
+        assert_eq!(body["authGateRequired"], true);
+        assert_eq!(body["status"], "anonymous");
+        handle.abort();
+
+        // 2. deleting=true -> NOT authenticated even if accountId is present.
+        let client_deleting = Arc::new(MockPenClient {
+            handler: Box::new(|_| {
+                Ok(json!({
+                    "bound": true,
+                    "signedIn": false,
+                    "accountId": "acct_del",
+                    "deleting": true
+                }))
+            }),
+        });
+        let (base, handle) = spawn_guarded_app(
+            client_deleting,
+            AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let body: Value = http
+            .get(format!("{base}/api/account/status"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["authenticated"], false);
+        assert_eq!(body["status"], "deleting");
+        handle.abort();
+
+        // 3. Authenticated waitlist user -> authGateRequired=true (unless GOAT2_DISABLE_AUTH_GATE=1).
+        let client_waitlist = Arc::new(MockPenClient {
+            handler: Box::new(|_| {
+                Ok(json!({
+                    "bound": true,
+                    "signedIn": true,
+                    "accountId": "acct_wl",
+                    "earlyAccess": { "status": "waitlist", "tier": "waitlist", "relayAllowed": false }
+                }))
+            }),
+        });
+        let (base, handle) = spawn_guarded_app(
+            client_waitlist.clone(),
+            AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let body: Value = http
+            .get(format!("{base}/api/account/status"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["authenticated"], true);
+        assert_eq!(body["authGateRequired"], true);
+        handle.abort();
+
+        let (base_bypass, handle_bypass) = spawn_guarded_app(
+            client_waitlist,
+            AccountHttpEnv::for_test(true, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let body: Value = http
+            .get(format!("{base_bypass}/api/account/status"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["authenticated"], true);
+        assert_eq!(body["authGateRequired"], false);
+        handle_bypass.abort();
+
+        // 4. Pen Unavailable -> HTTP 503 pen_unavailable when gate enabled, HTTP 200 authGateRequired=false when disabled.
+        let client_down = Arc::new(MockPenClient {
+            handler: Box::new(|_| {
+                Err(PenAccountError::Unavailable(
+                    "Pen daemon is not running.".into(),
+                ))
+            }),
+        });
+        let (base_down, handle_down) = spawn_guarded_app(
+            client_down.clone(),
+            AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let resp = http
+            .get(format!("{base_down}/api/account/status"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        let err_body: Value = resp.json().await.unwrap();
+        assert_eq!(err_body["error"], "pen_unavailable");
+        handle_down.abort();
+
+        let (base_down_dis, handle_down_dis) = spawn_guarded_app(
+            client_down,
+            AccountHttpEnv::for_test(true, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let resp = http
+            .get(format!("{base_down_dis}/api/account/status"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let ok_body: Value = resp.json().await.unwrap();
+        assert_eq!(ok_body["authGateRequired"], false);
+        handle_down_dis.abort();
+    }
+
+    #[tokio::test]
+    async fn login_complete_error_does_not_recover_preexisting_account() {
+        let client = Arc::new(MockPenClient {
+            handler: Box::new(|req| match req.get("op").and_then(Value::as_str) {
+                Some("account.status") => Ok(json!({
+                    "bound": true,
+                    "signedIn": true,
+                    "accountId": "acct_A"
+                })),
+                Some("account.login.complete") => {
+                    Err(PenAccountError::Refused("the sign-in was denied".into()))
+                }
+                _ => Ok(json!({})),
+            }),
+        });
+        let (base, handle) = spawn_guarded_app(
+            client,
+            AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+            "tok",
+        )
+        .await;
+        let resp = http_client()
+            .post(format!("{base}/api/account/login/complete"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body(r#"{"provider":"google","deviceCode":"dev_B"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_ne!(resp.status(), reqwest::StatusCode::OK);
+        handle.abort();
     }
 }

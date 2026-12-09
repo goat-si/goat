@@ -49,6 +49,7 @@ export type ReplaceOutcome = ReplaceProof | { readonly kind: "replaced"; readonl
 
 /** First JSON line the host prints on stdout (owner contract 2026-11-28). */
 export interface HostAnnounce {
+  readonly serviceVersion?: string;
   readonly wsUrl: string;
   readonly mcpUrl: string | null;
   readonly port: number | null;

@@ -98,6 +98,7 @@ pub(super) async fn execute_logout(
             "deleteAccount": {
                 "confirm": true,
                 "confirmPhrase": "DELETE ACCOUNT",
+                "disconnectRelay": true,
             }
         });
 
@@ -143,6 +144,14 @@ pub(super) async fn execute_logout(
 
                 if let Err(err) = clear_local_account_state(data_dir) {
                     return CliOutcome::error("storage_error", scrub_text(&err, &[]));
+                }
+                // Clear persisted paired-phone records so a host restart never re-admits
+                // the deleted account's phones with Owner scopes.
+                let phones_file = data_dir.join("mesh").join("phones.json");
+                if let Err(err) = std::fs::remove_file(&phones_file)
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(%err, "failed to remove mesh/phones.json on account delete");
                 }
                 let result = ConnectActionResult {
                     action: "delete-account".to_owned(),

@@ -1,0 +1,160 @@
+// HostClient layer 9: access refusal, connection state changes (reconnect and resubscribe), full sync and deferred remote
+// panel watches. The pure transitions and resets live in @goat2/client connectionLifecycle.ts.
+import { LOST_BEFORE_ANSWER, connectionTransition, detachWatches, failPendingCommands, foldFullSyncFrame, freshThreadSubscriptions, resumeViewsAwaitingMachine, reviseThreadViews, settlePendingWaiters, startCardsSubscription, syncDeferredPanelWatches } from "../connectionLifecycle.ts";
+import { emptyState, emptyThread } from "../hostStore.ts";
+import type { HostFrame, MachineRef } from "@goat2/contracts-rs";
+import type { HostAccessRefusal, HostConnectionState } from "../connectionLifecycle.ts";
+import { type HostSnapshot, NO_STORAGE_CLEANUP, REMOTE_MACHINE_UNAVAILABLE } from "../clientSharedTypes.ts";
+import { HostClientForge } from "./forge.ts";
+
+const lost = () => new Error(LOST_BEFORE_ANSWER);
+
+export abstract class HostClientConnection extends HostClientForge {
+  protected onRefusal(reason: HostAccessRefusal) {
+    if (this.cardPublishTimer !== null) { this.platform.timers.clearTimeout(this.cardPublishTimer); this.cardPublishTimer = null; }
+    if (this.cardPublishFrame !== null) this.platform.cancelAnimationFrame(this.cardPublishFrame);
+    this.cardPublishFrame = null;
+    this.cardDraft = null;
+    this.fullSync = null;
+    this.closedThreads = [];
+    this.cache?.setRefusal?.(reason);
+    this.cache?.clear?.();
+    this.set({ state: emptyState(), fromCache: false, accessRefused: reason });
+  }
+
+  /** The feeds that follow the connection themselves: onOpen subscribes again, onClosed forgets the subscription. */
+  private connectionFeeds(): ReadonlyArray<{ onOpen(): void; onClosed(): void }> {
+    return [this.phonesFeed, this.pullRequestRefreshesFeed, this.artifactsFeed, this.memoryFeed, this.fleetUsageFeed, this.attentionFeed, this.remoteProjectsFeed, this.hostStatusFeed, this.remoteSettingsFeeds];
+  }
+
+  protected onState(s: HostConnectionState) {
+    if (this.cardDraft) this.publishCards();
+    const change = connectionTransition(this.snapshot, s, this.intentionallyClosed);
+    this.intentionallyClosed = change.intentionallyClosed;
+    if (change.acceptsDevice) {
+      this.cache?.setRefusal?.(null);
+      this.set({ accessRefused: null });
+    }
+    const prev = this.snapshot;
+    if (change.leftOpen) this.clearBrowserOwners(null);
+    this.set({ connection: s, everConnected: change.everConnected, disconnectCount: change.disconnectCount, intentionallyClosed: change.intentionallyClosed });
+    if (change.changed) for (const cb of this.connectionListeners) cb();
+    if (s === "open") this.resubscribeAfterOpen(prev);
+    else if (s === "closed") this.resetAfterClose();
+  }
+
+  private resubscribeAfterOpen(prev: HostSnapshot) {
+    this.resubscribingThreads = true;
+    if (prev.state.cardsCaughtUp && !prev.fromCache) this.rememberUnfencedWatched(prev.state.cards);
+    const cardsSubId = `cards-${++this.subCounter}`;
+    // Resubscribe every watched thread from its cursor with a fresh subId (older frames become stale).
+    this.resumedSubs.clear();
+    const threads = freshThreadSubscriptions(this.snapshot.state.threads, this.watched.keys(), (id) => emptyThread(id, null), () => `thread-${++this.subCounter}`);
+    const state = { ...this.snapshot.state, cardsSubId, cardsCaughtUp: false, threads };
+    this.setState(state);
+    const { after, fullSync } = startCardsSubscription(cardsSubId, this.snapshot.fromCache, state.cardCursor);
+    this.fullSync = fullSync;
+    // includeRemote (R-D): remote machines' cards too; a machine-scoped cards_reset then resets that machine only
+    // (store.ts). A host without remote cards ignores it and serves local cards.
+    this.send({ type: "subscribe_cards", subId: cardsSubId, after, includeRemote: true });
+    const resubscribed = reviseThreadViews(threads, (t) => (this.watched.has(t.threadId) && t.subId ? this.subscribeThreadView(t) : t));
+    if (resubscribed) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, ...resubscribed } });
+    this.resubscribingThreads = false;
+    this.flushOutbox();
+    if (this.providerSubscribers() > 0) this.subscribeProviders();
+    if (this.projectWatchers.size > 0) this.subscribeProjects();
+    if (this.projectCloneWatchers.size > 0) this.subscribeProjectClones();
+    if (this.fleetWatchers.size > 0) this.subscribeFleet();
+    if (this.inboxWatchers.size > 0) {
+      this.inboxResyncAttempts = 0;
+      this.subscribeInbox();
+    }
+    if (this.usageWatchers > 0) this.subscribeUsage();
+    for (const feed of this.connectionFeeds()) feed.onOpen();
+    this.remoteStorage.onOpen();
+    this.machineInterest.onOpen();
+    if (this.settingsWatchers.size > 0) this.subscribeSettings();
+    if (this.cleanupWatchers.size > 0) this.subscribeStorageCleanup();
+    for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
+    for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
+    for (const watch of this.pullRequestWatches) this.subscribePullRequestWatch(watch);
+    for (const watch of this.vcsStatusWatches) this.subscribeVcsStatusWatch(watch);
+    for (const watch of this.vcsBranchWatches) this.subscribeVcsBranchWatch(watch);
+    for (const watch of this.previewFrameWatches) this.subscribePreviewFrameWatch(watch);
+  }
+
+  private resetAfterClose() {
+    this.cleanupSubId = null;
+    this.resetCleanupRuns();
+    this.setCleanupFeed(NO_STORAGE_CLEANUP);
+    this.remoteStorage.onClosed();
+    this.inboxSubId = null;
+    this.clearInboxPartial();
+    this.inboxResyncAttempts = 0;
+    this.clearInboxResyncTimer();
+    this.usageSubId = null;
+    settlePendingWaiters(this.usagePending, this.timers.clearTimeout, (waiter) => waiter.resolve(null));
+    for (const feed of this.connectionFeeds()) feed.onClosed();
+    this.machineInterest.onClosed();
+    this.resetMachineOpenStates();
+    // The providers subscription ends with the connection: its list stays as history, a refusal does not carry over.
+    if (this.providerSubscribers() > 0) {
+      this.providersSubId = null;
+      this.publishProviderFeed({ generation: this.providerFeed.generation + 1, status: "disconnected", refusal: null });
+    }
+    detachWatches(this.terminalSubs, this.terminalWatches);
+    detachWatches(this.workspaceSubs, this.workspaceWatches);
+    detachWatches(this.pullRequestSubs, this.pullRequestWatches);
+    detachWatches(this.vcsStatusSubs, this.vcsStatusWatches);
+    detachWatches(this.vcsBranchSubs, this.vcsBranchWatches);
+    this.previewDisconnectEpoch += 1;
+    detachWatches(this.previewFrameSubs, this.previewFrameWatches, (watch) => watch.onDisconnect?.());
+    this.terminalInput.clear();
+    this.outbox.onDisconnect();
+    failPendingCommands(this.pending, this.pendingReadOnly);
+    this.gitActionProgressListeners.clear();
+    this.forwardReadReqIds.clear();
+    this.appearanceReqIds.clear();
+    this.clientSettingsReqIds.clear();
+    this.fleetUpdateReqIds.clear();
+    settlePendingWaiters(this.vcsPending, this.timers.clearTimeout, (waiter) => waiter.reject(lost()));
+    settlePendingWaiters(this.agentPages, this.timers.clearTimeout, (waiter) => waiter.reject?.(lost()));
+    this.clearAllAgentCursorsInternal();
+    this.clearBrowserOwners(null);
+  }
+
+  protected subscribeViewsWaitingForTheirMachine() {
+    if (this.cardDraft) this.publishCards();
+    const s = this.snapshot.state;
+    const threads = resumeViewsAwaitingMachine(s.threads, s.cards, (id) => this.watched.has(id), REMOTE_MACHINE_UNAVAILABLE, (view) => this.subscribeThreadView(view));
+    if (threads) this.setState({ ...this.snapshot.state, threads });
+  }
+
+  /** The no-cursor subscription's answer (see fullSync; card_changed is recorded in it by onFrame's card draft). Always
+   * false: the frame still goes on to the store. */
+  protected applyFullSync(frame: HostFrame): boolean {
+    if (!this.fullSync) return false;
+    const s = this.snapshot.state;
+    const caughtUp = foldFullSyncFrame(this.fullSync, frame, s.cards, s.bots);
+    if (!caughtUp) return false;
+    this.fullSync = null;
+    // The host's answer is complete: the cached view is replaced (the real host sends no cards_reset here, which
+    // is what cleared fromCache before, so the "Updating" line would never go away).
+    this.set({ state: caughtUp.cards === s.cards && caughtUp.bots === s.bots ? s : { ...s, ...caughtUp }, fromCache: false });
+    return false;
+  }
+
+  protected syncDeferredRemotePanelWatches() {
+    const support = { remotePanels: this.hostFlags.remotePanels, remotePanelsSupported: this.hostFlags.remotePanelsSupported };
+    const outdated = (machine: MachineRef) => {
+      const err = this.remotePanelsOutdatedError(machine);
+      return { code: err.reason, message: err.message };
+    };
+    const threadMachine = (watch: { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined }) => this.panelThreadFields(watch.threadId, watch.machine).machine;
+    syncDeferredPanelWatches(this.workspaceWatches, support, (w) => this.workspaceScope(w.scope).machine, (w) => this.subscribeWorkspace(w), (w, m) => w.receive({ type: "error", ...outdated(m) }));
+    syncDeferredPanelWatches(this.terminalWatches, support, (w) => this.resolveTerminalScope(w.terminalId, w.scope).machine, (w) => this.subscribeTerminal(w), (w, m) => w.receive({ type: "error", ...outdated(m) }));
+    syncDeferredPanelWatches(this.pullRequestWatches, support, threadMachine, (w) => this.subscribePullRequestWatch(w), (w, m) => w.onError?.(outdated(m)));
+    syncDeferredPanelWatches(this.vcsStatusWatches, support, threadMachine, (w) => this.subscribeVcsStatusWatch(w), (w, m) => w.onError?.(outdated(m)));
+    syncDeferredPanelWatches(this.vcsBranchWatches, support, threadMachine, (w) => this.subscribeVcsBranchWatch(w), (w, m) => w.onError?.(outdated(m)));
+  }
+}

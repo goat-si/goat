@@ -1,0 +1,388 @@
+use super::*;
+
+#[test]
+fn execution_mode_parsing_accepts_known_values_and_fails_closed_on_unknown() {
+    for raw in ["", "off", "OFF", "disabled", "0", "false"] {
+        assert_eq!(
+            SandboxExecutionMode::parse(raw).unwrap(),
+            SandboxExecutionMode::Off
+        );
+    }
+    for raw in ["enforce", "STRICT", "on", "1", "true"] {
+        assert_eq!(
+            SandboxExecutionMode::parse(raw).unwrap(),
+            SandboxExecutionMode::Enforce
+        );
+    }
+    for raw in ["loopback", "loopback_only", " LOOPBACK "] {
+        assert_eq!(
+            SandboxExecutionMode::parse(raw).unwrap(),
+            SandboxExecutionMode::EnforceLoopback
+        );
+    }
+    assert!(matches!(
+        SandboxExecutionMode::parse("permissive"),
+        Err(HostSandboxError::InvalidMode(val)) if val == "permissive"
+    ));
+}
+
+#[test]
+fn build_workspace_policy_constructs_valid_policies_and_rejects_invalid_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    let extra_read = dir.path().join("shared-read");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&extra_read).unwrap();
+
+    let cfg = HostSandboxConfig {
+        mode: SandboxExecutionMode::Enforce,
+        allow_fork: true,
+        max_cpu_seconds: Some(60),
+        max_open_files: Some(256),
+        ..Default::default()
+    };
+
+    #[cfg(windows)]
+    {
+        assert!(matches!(
+            build_workspace_policy(&workspace, std::slice::from_ref(&extra_read), &[], &cfg),
+            Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
+                _
+            )))
+        ));
+        let lb_cfg = HostSandboxConfig {
+            mode: SandboxExecutionMode::EnforceLoopback,
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_workspace_policy(&workspace, &[], &[], &lb_cfg),
+            Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
+                _
+            )))
+        ));
+    }
+
+    #[cfg(not(windows))]
+    {
+        let policy =
+            build_workspace_policy(&workspace, std::slice::from_ref(&extra_read), &[], &cfg)
+                .unwrap();
+        assert_eq!(policy.network, NetworkPolicy::Deny);
+        assert_eq!(policy.working_dir.as_deref(), Some(workspace.as_path()));
+        assert!(policy.write_paths.contains(&workspace));
+        assert!(policy.read_paths.contains(&extra_read));
+        assert!(policy.allow_exec);
+        assert!(policy.allow_fork);
+        assert!(policy.limits.disable_core_dumps);
+        assert_eq!(policy.limits.max_cpu_seconds, Some(60));
+        assert!(policy.env.scrub_all);
+
+        // Loopback mode succeeds on macOS and fails closed on Linux (where Landlock/seccomp
+        // cannot enforce loopback-only egress without a dedicated loopback netns).
+        let lb_cfg = HostSandboxConfig {
+            mode: SandboxExecutionMode::EnforceLoopback,
+            ..Default::default()
+        };
+        #[cfg(target_os = "linux")]
+        assert!(matches!(
+            build_workspace_policy(&workspace, &[], &[], &lb_cfg),
+            Err(HostSandboxError::Policy(SandboxError::EnforcementFailed {
+                stage: "linux_network",
+                ..
+            }))
+        ));
+        #[cfg(target_os = "macos")]
+        {
+            let lb_policy = build_workspace_policy(&workspace, &[], &[], &lb_cfg).unwrap();
+            assert_eq!(lb_policy.network, NetworkPolicy::LoopbackOnly);
+        }
+
+        // Relative workspace path rejected fail-closed.
+        assert!(matches!(
+            build_workspace_policy(Path::new("relative/ws"), &[], &[], &cfg),
+            Err(HostSandboxError::InvalidWorkspacePath { .. })
+        ));
+
+        // Zero resource limit rejected fail-closed by SandboxPolicy::validate.
+        let bad_limit = HostSandboxConfig {
+            mode: SandboxExecutionMode::Enforce,
+            max_cpu_seconds: Some(0),
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_workspace_policy(&workspace, &[], &[], &bad_limit),
+            Err(HostSandboxError::Policy(
+                SandboxError::InvalidResourceLimit { .. }
+            ))
+        ));
+
+        // Root write path rejected fail-closed.
+        #[cfg(unix)]
+        assert!(matches!(
+            build_workspace_policy(Path::new("/"), &[], &[], &cfg),
+            Err(HostSandboxError::Policy(SandboxError::InvalidPath { .. }))
+        ));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn build_workspace_policy_scrubs_host_secrets_and_preserves_safe_baseline_and_tmpdir() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+
+    let temp_dir = SandboxTempDir::create().unwrap();
+    let temp_path = temp_dir.path().to_path_buf();
+    assert!(temp_path.is_dir());
+
+    let cfg = HostSandboxConfig {
+        mode: SandboxExecutionMode::Enforce,
+        extra_env_allow_keys: vec!["CUSTOM_SAFE_FLAG".to_owned()],
+        sandbox_temp_dir: Some(temp_path.clone()),
+        ..Default::default()
+    };
+    let policy = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
+    assert!(policy.env.scrub_all);
+    assert!(policy.write_paths.contains(&temp_path));
+    assert_eq!(
+        policy.env.set.get("TMPDIR").map(String::as_str),
+        Some(temp_path.to_str().unwrap())
+    );
+
+    let inherited = vec![
+        ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+        ("HOME".to_owned(), "/home/alice".to_owned()),
+        (
+            "GOAT_WORKTREE_PATH".to_owned(),
+            workspace.to_string_lossy().into_owned(),
+        ),
+        ("CUSTOM_SAFE_FLAG".to_owned(), "enabled".to_owned()),
+        ("OPENAI_API_KEY".to_owned(), "sk-secret-value".to_owned()),
+        ("GOAT2_HOST_TOKEN".to_owned(), "tok-secret-value".to_owned()),
+        (
+            "ANTHROPIC_API_KEY".to_owned(),
+            "sk-ant-secret-value".to_owned(),
+        ),
+        ("LD_PRELOAD".to_owned(), "/tmp/evil.so".to_owned()),
+    ];
+
+    let scrubbed = policy.scrub_environment(&inherited).unwrap();
+    assert_eq!(
+        scrubbed.get("PATH").map(String::as_str),
+        Some("/usr/bin:/bin")
+    );
+    assert_eq!(
+        scrubbed.get("HOME").map(String::as_str),
+        Some("/home/alice")
+    );
+    assert_eq!(
+        scrubbed.get("CUSTOM_SAFE_FLAG").map(String::as_str),
+        Some("enabled")
+    );
+    assert_eq!(
+        scrubbed.get("TMPDIR").map(String::as_str),
+        Some(temp_path.to_str().unwrap())
+    );
+    assert_eq!(
+        scrubbed.get("TEMP").map(String::as_str),
+        Some(temp_path.to_str().unwrap())
+    );
+    assert_eq!(
+        scrubbed.get("TMP").map(String::as_str),
+        Some(temp_path.to_str().unwrap())
+    );
+    assert!(!scrubbed.contains_key("OPENAI_API_KEY"));
+    assert!(!scrubbed.contains_key("GOAT2_HOST_TOKEN"));
+    assert!(!scrubbed.contains_key("ANTHROPIC_API_KEY"));
+    assert!(!scrubbed.contains_key("LD_PRELOAD"));
+
+    drop(temp_dir);
+    assert!(!temp_path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn build_workspace_policy_includes_verified_worktree_gitdir_and_keeps_commondir_readonly() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_git = dir.path().join("repo/.git");
+    let worktree_git = repo_git.join("worktrees/wt1");
+    let workspace = dir.path().join("wt1");
+    std::fs::create_dir_all(&worktree_git).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace_dot_git = workspace.join(".git");
+    std::fs::write(
+        &workspace_dot_git,
+        format!("gitdir: {}\n", worktree_git.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        worktree_git.join("gitdir"),
+        format!("{}\n", workspace_dot_git.display()),
+    )
+    .unwrap();
+    std::fs::write(worktree_git.join("commondir"), "../..\n").unwrap();
+
+    let expected_git_dir = std::fs::canonicalize(&worktree_git).unwrap();
+    let expected_common_dir = std::fs::canonicalize(&repo_git).unwrap();
+    assert_eq!(
+        resolve_worktree_git_dir(&workspace),
+        Some(expected_git_dir.clone())
+    );
+
+    let cfg = HostSandboxConfig {
+        mode: SandboxExecutionMode::Enforce,
+        ..Default::default()
+    };
+    let policy = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
+    assert!(policy.write_paths.contains(&expected_git_dir));
+    assert!(
+        !policy.write_paths.contains(&expected_common_dir),
+        "shared repo .git commondir must NOT be writable (protects hooks/ and config)"
+    );
+    assert!(
+        policy.read_paths.contains(&expected_common_dir),
+        "shared repo .git commondir should remain readable for git objects/refs"
+    );
+
+    // Standard `.git` directory (non-worktree checkout) returns None.
+    let normal_repo = dir.path().join("normal");
+    std::fs::create_dir_all(normal_repo.join(".git")).unwrap();
+    assert_eq!(resolve_worktree_git_dir(&normal_repo), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn planted_worktree_gitdir_pointing_at_home_or_without_backpointer_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+
+    // Attack 1: sandboxed script writes `gitdir: $HOME` (or arbitrary target folder) into `.git`.
+    let fake_home = dir.path().join("fake-home");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let target_home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| fake_home.clone());
+    std::fs::write(
+        workspace.join(".git"),
+        format!("gitdir: {}\n", target_home.display()),
+    )
+    .unwrap();
+
+    assert_eq!(resolve_worktree_git_dir(&workspace), None);
+    let cfg = HostSandboxConfig {
+        mode: SandboxExecutionMode::Enforce,
+        ..Default::default()
+    };
+    let policy = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
+    let canon_home = std::fs::canonicalize(&target_home).unwrap();
+    assert!(
+        !policy.write_paths.contains(&canon_home),
+        "planted gitdir pointing at HOME must never be added to write_paths"
+    );
+
+    // Attack 2: valid-looking `<common>/worktrees/evil` layout but missing back-pointer
+    // `<gitdir>/gitdir` pointing back to `<workspace>/.git`.
+    let spoof_common = dir.path().join("spoof");
+    let spoof_wt = spoof_common.join("worktrees/evil");
+    std::fs::create_dir_all(&spoof_wt).unwrap();
+    std::fs::write(spoof_wt.join("commondir"), "../..\n").unwrap();
+    std::fs::write(
+        workspace.join(".git"),
+        format!("gitdir: {}\n", spoof_wt.display()),
+    )
+    .unwrap();
+    assert_eq!(resolve_worktree_git_dir(&workspace), None);
+
+    // Attack 3: back-pointer points to a DIFFERENT workspace's `.git`.
+    let other_ws = dir.path().join("other-ws");
+    std::fs::create_dir_all(&other_ws).unwrap();
+    let other_dot_git = other_ws.join(".git");
+    std::fs::write(&other_dot_git, "gitdir: /nonexistent\n").unwrap();
+    std::fs::write(
+        spoof_wt.join("gitdir"),
+        format!("{}\n", other_dot_git.display()),
+    )
+    .unwrap();
+    assert_eq!(resolve_worktree_git_dir(&workspace), None);
+
+    // Attack 4 (TOCTOU race): sandboxed script plants `ws/evil/worktrees/a` INSIDE its own
+    // writable workspace with a valid back-pointer & commondir, intending to RENAME_EXCHANGE
+    // it with a symlink to `$HOME` before launcher exec. Must be rejected!
+    let in_ws_common = workspace.join("evil");
+    let in_ws_wt = in_ws_common.join("worktrees/a");
+    std::fs::create_dir_all(&in_ws_wt).unwrap();
+    let ws_dot_git = workspace.join(".git");
+    std::fs::write(&ws_dot_git, format!("gitdir: {}\n", in_ws_wt.display())).unwrap();
+    std::fs::write(
+        in_ws_wt.join("gitdir"),
+        format!("{}\n", ws_dot_git.display()),
+    )
+    .unwrap();
+    std::fs::write(in_ws_wt.join("commondir"), "../..\n").unwrap();
+    assert_eq!(
+        resolve_worktree_git_dir(&workspace),
+        None,
+        "gitdir planted inside workspace_root must be rejected to prevent symlink-swap TOCTOU"
+    );
+    let policy = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
+    let canon_in_ws_wt = std::fs::canonicalize(&in_ws_wt).unwrap();
+    assert!(!policy.write_paths.contains(&canon_in_ws_wt));
+}
+
+#[cfg(unix)]
+#[test]
+fn trusted_repo_root_pins_worktree_commondir_to_project_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_repo = dir.path().join("real-repo");
+    let real_git = real_repo.join(".git");
+    let real_wt_git = real_git.join("worktrees/wt1");
+    let other_repo = dir.path().join("other-repo");
+    let other_git = other_repo.join(".git");
+    let other_wt_git = other_git.join("worktrees/wt1");
+    let workspace = dir.path().join("wt1");
+    std::fs::create_dir_all(&real_wt_git).unwrap();
+    std::fs::create_dir_all(&other_wt_git).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+
+    let ws_dot_git = workspace.join(".git");
+
+    // Pointing at `other-repo/.git/worktrees/wt1` is rejected when pinned to `real-repo`.
+    std::fs::write(&ws_dot_git, format!("gitdir: {}\n", other_wt_git.display())).unwrap();
+    std::fs::write(
+        other_wt_git.join("gitdir"),
+        format!("{}\n", ws_dot_git.display()),
+    )
+    .unwrap();
+    std::fs::write(other_wt_git.join("commondir"), "../..\n").unwrap();
+
+    let cfg = HostSandboxConfig {
+        mode: SandboxExecutionMode::Enforce,
+        trusted_repo_root: Some(real_repo.clone()),
+        ..Default::default()
+    };
+    let policy_other = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
+    let canon_other_wt = std::fs::canonicalize(&other_wt_git).unwrap();
+    let canon_other_git = std::fs::canonicalize(&other_git).unwrap();
+    assert!(!policy_other.write_paths.contains(&canon_other_wt));
+    assert!(!policy_other.read_paths.contains(&canon_other_git));
+
+    // Pointing at `real-repo/.git/worktrees/wt1` succeeds with isolated wt gitdir writable
+    // and `real-repo/.git` read-only.
+    std::fs::write(&ws_dot_git, format!("gitdir: {}\n", real_wt_git.display())).unwrap();
+    std::fs::write(
+        real_wt_git.join("gitdir"),
+        format!("{}\n", ws_dot_git.display()),
+    )
+    .unwrap();
+    std::fs::write(real_wt_git.join("commondir"), "../..\n").unwrap();
+
+    let policy_real = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
+    let canon_real_wt = std::fs::canonicalize(&real_wt_git).unwrap();
+    let canon_real_git = std::fs::canonicalize(&real_git).unwrap();
+    assert!(policy_real.write_paths.contains(&canon_real_wt));
+    assert!(!policy_real.write_paths.contains(&canon_real_git));
+    assert!(policy_real.read_paths.contains(&canon_real_git));
+}

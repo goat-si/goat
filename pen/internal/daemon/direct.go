@@ -506,6 +506,11 @@ func (d *Daemon) tailnetStep(ctx context.Context, w *tailnetWatch) {
 	if settle <= 0 {
 		settle = defaultDirectSettle
 	}
+	// Withdraw dead Tailscale addresses quickly when the interface disappears (e.g. Tailscale
+	// disconnected), while keeping the full settle window for interface additions/flaps.
+	if len(want) == 0 && len(d.tailnetBound()) > 0 && settle > 2*time.Second {
+		settle = 2 * time.Second
+	}
 	if now.Sub(w.since) < settle {
 		return
 	}

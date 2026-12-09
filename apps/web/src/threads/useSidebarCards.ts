@@ -1,4 +1,5 @@
 import { createContext, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useRenderPhase } from "../lib/renderPhase.ts";
 import type { HostClient } from "../host/client.ts";
 import { createListCardsProjector } from "./listCards.ts";
 import { changedCardKeys } from "../host/cardRevisions.ts";
@@ -101,9 +102,11 @@ function sidebarCardsStore(client: Pick<HostClient, "subscribe" | "getSnapshot">
 export function useSidebarCards(client: Pick<HostClient, "subscribe" | "getSnapshot">, inputs: ReadonlyArray<unknown>) {
   const store = useMemo(() => sidebarCardsStore(client), [client]);
   const previous = useRef<{ store: typeof store; inputs: ReadonlyArray<unknown> }>({ store, inputs });
-  const changed = previous.current.store !== store || inputs.length !== previous.current.inputs.length || inputs.some((value, index) => !Object.is(value, previous.current.inputs[index]));
+  // The previous inputs and the store's held cards change outside React: compare and read them on every render, as
+  // before this hook compiled.
+  const changed = useRenderPhase(() => previous.current.store !== store || inputs.length !== previous.current.inputs.length || inputs.some((value, index) => !Object.is(value, previous.current.inputs[index])));
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const cards = changed ? store.forProps() : snapshot;
+  const cards = useRenderPhase(() => changed ? store.forProps() : snapshot);
   useLayoutEffect(() => {
     previous.current = { store, inputs };
     if (changed) store.commitProps();

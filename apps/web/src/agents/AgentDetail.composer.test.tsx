@@ -358,4 +358,79 @@ describe("AgentTranscript nativeLines projection", () => {
     );
     expect(assistantItems).toHaveLength(1);
   });
+
+  it("folds parallel tool calls with GENERIC outputs in FIFO order and strips timestamp/raw dumps", () => {
+    const data: Extract<AgentDetailData, { kind: "available" }> = {
+      kind: "available",
+      activity: null,
+      finalResponse: "Audit complete.",
+      model: "gemini-4-neon",
+      durationMs: 4_000,
+      subagentActivity: {
+        truncated: false,
+        steps: [
+          { kind: "model", model: "gemini-4-neon", tools: ["read_file", "goat-direct.goat_call"] },
+          {
+            kind: "tool_output",
+            text: "Created At: 2026-12-09T11:48:00Z\nCompleted At: 2026-12-09T11:48:01Z\nShowing lines 1-40 of 200\nconst x = 1;",
+          },
+          {
+            kind: "tool_output",
+            text: "Created At: 2026-12-09T11:48:01Z\n{\"ok\":true}",
+          },
+          { kind: "model", model: "gemini-4-neon", text: "Audit complete." },
+        ],
+      },
+    };
+    const lines = nativeLines(makeNativeEntry({ driver: "antigravity" }), data);
+    const toolItems = lines.filter(
+      (l) => l.type === "item.completed" && l.item.type === "dynamic_tool",
+    );
+    expect(toolItems).toHaveLength(2);
+    if (toolItems[0]?.type === "item.completed" && isKnownTurnItem(toolItems[0].item) && toolItems[0].item.type === "dynamic_tool") {
+      expect(toolItems[0].item.toolName).toBe("read_file");
+      expect(toolItems[0].item.title).toBe("Read file");
+      expect(toolItems[0].item.output).not.toContain("Created At:");
+      expect(toolItems[0].item.toolSummary).toBeUndefined();
+    }
+    if (toolItems[1]?.type === "item.completed" && isKnownTurnItem(toolItems[1].item) && toolItems[1].item.type === "dynamic_tool") {
+      expect(toolItems[1].item.toolName).toBe("goat-direct.goat_call");
+      expect(toolItems[1].item.title).not.toContain("goat-direct");
+      expect(toolItems[1].item.output).toBe('{"ok":true}');
+      expect(toolItems[1].item.toolSummary).toBeUndefined();
+    }
+  });
+
+  it("preserves FIFO tool folding when a model step carries both commentary text and tools, and omits timestamp-only output", () => {
+    const data: Extract<AgentDetailData, { kind: "available" }> = {
+      kind: "available",
+      activity: null,
+      finalResponse: "All good.",
+      model: "gemini-4-neon",
+      durationMs: 3_000,
+      subagentActivity: {
+        truncated: false,
+        steps: [
+          { kind: "model", model: "gemini-4-neon", text: "Checking both files.", tools: ["read_file", "run_command"] },
+          { kind: "tool_output", text: "Created At: 2026-12-09T11:48:00Z\nCompleted At: 2026-12-09T11:48:01Z\n" },
+          { kind: "tool_output", text: "Created At: 2026-12-09T11:48:01Z\nAll tests passed." },
+          { kind: "model", model: "gemini-4-neon", text: "All good." },
+        ],
+      },
+    };
+    const lines = nativeLines(makeNativeEntry({ driver: "antigravity" }), data);
+    const toolItems = lines.filter(
+      (l) => l.type === "item.completed" && l.item.type === "dynamic_tool",
+    );
+    // Exactly 2 folded tool items — zero orphan Tool output rows!
+    expect(toolItems).toHaveLength(2);
+    if (toolItems[0]?.type === "item.completed" && isKnownTurnItem(toolItems[0].item) && toolItems[0].item.type === "dynamic_tool") {
+      expect(toolItems[0].item.toolName).toBe("read_file");
+      expect(toolItems[0].item.output).toBeUndefined();
+    }
+    if (toolItems[1]?.type === "item.completed" && isKnownTurnItem(toolItems[1].item) && toolItems[1].item.type === "dynamic_tool") {
+      expect(toolItems[1].item.toolName).toBe("run_command");
+      expect(toolItems[1].item.output).toBe("All tests passed.");
+    }
+  });
 });

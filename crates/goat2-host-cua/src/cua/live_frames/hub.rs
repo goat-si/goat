@@ -931,6 +931,13 @@ impl LiveFramesHub {
 
 impl Drop for LiveFramesHub {
     fn drop(&mut self) {
+        self.stop_tasks();
+    }
+}
+
+impl LiveFramesHub {
+    /// Ends the hub's tasks and closes every viewer (shared by [Self::shutdown] and drop).
+    fn stop_tasks(&self) {
         self.shutdown.store(true, Ordering::Release);
         self.source.cancel_pending();
         self.wake.notify_one();
@@ -951,4 +958,20 @@ impl Drop for LiveFramesHub {
             st.viewers.clear();
         }
     }
+
+    /// Host shutdown: ends the hub's tasks and viewers, then stops the capture source (the
+    /// helper or driver process that streams frames) within [HUB_SOURCE_STOP_BUDGET]. The host
+    /// keeps the hub alive until it exits, so drop alone would never stop that process.
+    pub async fn shutdown(&self) {
+        self.stop_tasks();
+        if tokio::time::timeout(HUB_SOURCE_STOP_BUDGET, self.source.stop())
+            .await
+            .is_err()
+        {
+            tracing::warn!("live frames source did not stop within its shutdown budget");
+        }
+    }
 }
+
+/// How long host shutdown waits for the live frames capture source to stop.
+pub const HUB_SOURCE_STOP_BUDGET: Duration = Duration::from_secs(3);

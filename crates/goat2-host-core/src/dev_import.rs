@@ -163,13 +163,15 @@ fn path_inside(root: &Path, candidate: &Path) -> bool {
     candidate == root || candidate.starts_with(root)
 }
 
-/// Whether `target_data_dir` is the default Nightly/Release home (`~/.goat2`).
+/// Whether `target_data_dir` is a default Nightly (`~/.goat2`) or Stable (`~/.goat2-release`) home.
 fn is_default_release_data_dir(target_data_dir: &Path) -> bool {
     let Some(home) = user_home_dir() else {
         return false;
     };
-    let default_dir = canonical_nearest_ancestor(&home.join(".goat2"));
-    canonical_nearest_ancestor(target_data_dir) == default_dir
+    let target = canonical_nearest_ancestor(target_data_dir);
+    [".goat2", ".goat2-release"]
+        .into_iter()
+        .any(|dir| target == canonical_nearest_ancestor(&home.join(dir)))
 }
 
 /// Whether `target_data_dir` is the default Dev home (`~/.goat2-dev`).
@@ -206,11 +208,13 @@ fn sibling_snapshot_homes(
         && is_default_dev_data_dir(target_data_dir)
         && let Some(home) = user_home_dir()
     {
-        let release_dir = home.join(".goat2");
-        if let Ok(real) = std::fs::canonicalize(&release_dir) {
-            let real = strip_verbatim(real);
-            if real.is_dir() {
-                push_distinct(real);
+        for dir_name in [".goat2", ".goat2-release"] {
+            let release_dir = home.join(dir_name);
+            if let Ok(real) = std::fs::canonicalize(&release_dir) {
+                let real = strip_verbatim(real);
+                if real.is_dir() {
+                    push_distinct(real);
+                }
             }
         }
     }

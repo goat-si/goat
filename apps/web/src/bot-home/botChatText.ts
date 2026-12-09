@@ -10,6 +10,7 @@ export interface BotAnswer {
   readonly key: string;
   readonly ids: readonly string[];
   readonly text: string;
+  readonly at: string;
 }
 
 /** The host's own notice on a bot thread (goat2_p7_host_events S2 watchdog stall, S3 missed routine firing): a quiet
@@ -30,7 +31,7 @@ export function botAnswers(lines: readonly LogLine[] | undefined, resultSeed?: B
       if (isHostNotice(line)) continue;
       if (!deduper.acceptUserNotified(line.runId, line.kind, line.text)) continue;
       const key = `notify:${line.seq}`;
-      byKey.set(key, { key, ids: [key], text: line.text });
+      byKey.set(key, { key, ids: [key], text: line.text, at: line.at });
       continue;
     }
     if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
@@ -41,7 +42,7 @@ export function botAnswers(lines: readonly LogLine[] | undefined, resultSeed?: B
     if (!deduper.acceptAssistantMessage(line.runId, item.text)) continue;
     const key = item.messageId;
     const ids = item.id === key ? [key] : [key, item.id];
-    byKey.set(key, { key, ids, text: item.text });
+    byKey.set(key, { key, ids, text: item.text, at: line.at });
   }
   return [...byKey.values()].filter((answer) => answer.text.trim().length > 0);
 }
