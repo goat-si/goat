@@ -47,10 +47,7 @@ function matchesRefEnvironment(ref: ScopedThreadRef, card: ThreadCard): boolean 
 
 export function useThreadRefs(): ReadonlyArray<ScopedThreadRef> {
   const cards = useHostSelector((snapshot) => snapshot.state.cards, Object.is);
-  return useMemo(
-    () => Object.values(cards).map((card) => scopeThreadRef(cardEnvironmentId(card), ThreadId.make(card.id))),
-    [cards],
-  );
+  return Object.values(cards).map((card) => scopeThreadRef(cardEnvironmentId(card), ThreadId.make(card.id)));
 }
 
 /** Checks only the given scoped thread keys against HostState.cards (`O(candidateKeys.length)` instead of scanning

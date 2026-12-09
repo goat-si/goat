@@ -63,7 +63,8 @@ function placeMachine(
     if (exactNode) return classify(exactNode);
     // A launch names its peer by Pen 2 node id; cards may hold that machine under another id. The host label then
     // names it, if exactly one machine has that name (field P0, 2026-12-06).
-    if (named.length === 1) return classify(named[0]!);
+    const namedByNode = named[0];
+    if (named.length === 1 && namedByNode !== undefined) return classify(namedByNode);
     if (named.length > 1) return "ambiguous";
     return { nodeId: place.nodeId, name: place.host?.trim() || place.nodeId };
   }
@@ -71,7 +72,8 @@ function placeMachine(
   if (known?.localNodeId != null && place.host === known.localNodeId) return "local";
   const exact = byNode.get(place.host);
   if (exact) return classify(exact);
-  return named.length === 1 ? classify(named[0]!) : named.length > 1 ? "ambiguous" : null;
+  const namedByHost = named[0];
+  return named.length === 1 && namedByHost !== undefined ? classify(namedByHost) : named.length > 1 ? "ambiguous" : null;
 }
 
 export function lookupTurnThreadCard(

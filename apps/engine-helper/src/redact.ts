@@ -224,7 +224,8 @@ export function createSafeHost(host: EngineHost, options: CreateSafeHostOptions 
 
     if (!final) {
       const openBearer = BEARER_OPEN_TOKEN_PATTERN.exec(entry.text);
-      if (openBearer && openBearer[1]!.length >= openBearerThreshold) {
+      const openToken = openBearer?.[1];
+      if (openBearer && openToken !== undefined && openToken.length >= openBearerThreshold) {
         const prefixWithRedactedBearer = `${entry.text.slice(0, openBearer.index)}Bearer [redacted]`;
         entry.text = "";
         entry.inBearerToken = true;

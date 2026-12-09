@@ -1,4 +1,3 @@
-import { useMemo } from 'react'
 import { isKnownTurnItem } from '@goat2/contracts-rs'
 import { V1Boundary, V1ThreadTimeline } from '@v1/surfaces'
 import { humanizeToolName, stripAgentOutputBoilerplate } from '../bot-home/workerStepPresentation.ts'
@@ -232,7 +231,7 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
 }
 
 export function AgentTranscript({ agent, data, onOpenThread, scrollToEndDock = null }: { agent: AgentEntry; data: Extract<AgentDetailData, { kind: 'available' }>; onOpenThread: (threadId: string) => void; scrollToEndDock?: HTMLElement | null }) {
-  const native = useMemo(() => nativeLines(agent, data), [agent, data])
+  const native = nativeLines(agent, data)
   const thread = data.thread
   // Provider-native subagents have no GOAT child thread card; using a non-colliding synthetic
   // timeline id prevents V1ThreadTimeline from reading the parent thread's live running card

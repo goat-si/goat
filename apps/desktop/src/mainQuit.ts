@@ -1,0 +1,179 @@
+import { app, dialog, type BrowserWindow } from "electron";
+import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
+import { desktopText } from "./i18n/desktopText.ts";
+import type { HostSupervisor } from "./hostSupervisor.ts";
+import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
+
+const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
+
+export interface MainQuitContext {
+  readonly log: (line: string) => void;
+  readonly isInstalled: () => boolean;
+  readonly abandonSubsystems: () => void;
+  readonly supervisor: HostSupervisor;
+  readonly mainWindow: () => BrowserWindow | undefined;
+  readonly powerGuard: DesktopPowerGuard;
+  readonly backgroundThrottling: { releaseAll(): void };
+  readonly updater: () => {
+    clearQuittingForUpdate(): void;
+    cancelHandOff(): Promise<void>;
+    isQuittingForUpdate(): boolean;
+    dispose(): void;
+    installOnQuit(): Promise<boolean>;
+  };
+  readonly passkey: () => { dispose(): Promise<void> | void };
+  readonly cua: () => { dispose(): void };
+  readonly shell: () => { stop(): Promise<void> | void };
+  readonly screenRelay: () => { stop(): void };
+  readonly permissionDock: () => { destroy(): void };
+  readonly browserDownloads: () => { dispose(): void };
+  readonly macSnapShot: () => { dispose(): void };
+  readonly localPreview: () => { revokeAll(): void };
+  readonly previewManager: () => { destroy(): Promise<void> };
+}
+
+export function createMainQuit(ctx: MainQuitContext): {
+  finishWillQuit(event: Electron.Event): void;
+  registerBeforeQuit(): void;
+} {
+  let previewClosedForQuit = false;
+  let previewClosingForQuit = false;
+  let hostStopped = false;
+  let quitting = false;
+  let quitFromSignal = false;
+
+  async function confirmQuit(ask: boolean): Promise<"stop" | "keep" | "cancel"> {
+    for (;;) {
+      const asked = { pid: ctx.supervisor.state.pid, mode: ctx.supervisor.state.mode };
+      const answer = await confirmQuitOnce(ask);
+      if (ctx.supervisor.state.pid === asked.pid && ctx.supervisor.state.mode === asked.mode) return answer;
+      if (answer === "cancel") return "cancel";
+      ctx.log("quit: the host changed while asking; asking again");
+    }
+  }
+
+  async function confirmQuitOnce(ask: boolean): Promise<"stop" | "keep" | "cancel"> {
+    const ownedLive = ctx.supervisor.state.mode === "owned" && ctx.supervisor.state.pid !== null;
+    const prompt = quitPrompt({
+      ask,
+      ownedLive,
+      work: ask && ownedLive ? await ctx.supervisor.workStatus() : null,
+    });
+    if (prompt.kind === "none") return "stop";
+    const options = {
+      type: "question" as const,
+      ...quitDialogText(prompt),
+      buttons: quitButtons(),
+      defaultId: 0,
+      cancelId: 2,
+    };
+    const win = ctx.mainWindow();
+    const { response } = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+    return response === 0 ? "keep" : response === 1 ? "stop" : "cancel";
+  }
+
+  function finishWillQuit(event: Electron.Event): void {
+    if (!ctx.isInstalled()) {
+      ctx.abandonSubsystems();
+      ctx.backgroundThrottling.releaseAll();
+      ctx.powerGuard.releaseAll();
+      return;
+    }
+    const updater = ctx.updater();
+    updater.clearQuittingForUpdate();
+    ctx.backgroundThrottling.releaseAll();
+    ctx.cua().dispose();
+    ctx.powerGuard.releaseAll();
+    ctx.permissionDock().destroy();
+    ctx.browserDownloads().dispose();
+    ctx.macSnapShot().dispose();
+    ctx.localPreview().revokeAll();
+    if (previewClosedForQuit) {
+      updater.dispose();
+      return;
+    }
+    event.preventDefault();
+    if (previewClosingForQuit) return;
+    previewClosingForQuit = true;
+    void (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<"timeout">((resolveTimeout) => {
+        timer = setTimeout(() => resolveTimeout("timeout"), PREVIEW_CLOSE_ON_QUIT_MS);
+      });
+      ctx.screenRelay().stop();
+      const outcome = await Promise.race([
+        Promise.allSettled([ctx.previewManager().destroy(), ctx.passkey().dispose()]).then((results) => {
+          for (const result of results) {
+            if (result.status === "rejected") ctx.log(`browser or passkey close on quit failed: ${String(result.reason)}`);
+          }
+          return "closed" as const;
+        }),
+        timedOut,
+      ]);
+      clearTimeout(timer);
+      if (outcome === "timeout") ctx.log(`browser or passkey close on quit took over ${PREVIEW_CLOSE_ON_QUIT_MS} ms; quitting anyway`);
+      try {
+        await updater.installOnQuit();
+      } catch (error) {
+        ctx.log(`update install on quit failed: ${String(error)}`);
+      }
+      updater.dispose();
+      previewClosedForQuit = true;
+      app.exit(0);
+    })();
+  }
+
+  function registerBeforeQuit(): void {
+    app.on("before-quit", (event) => {
+      if (hostStopped) return;
+      event.preventDefault();
+      if (!ctx.isInstalled()) ctx.abandonSubsystems();
+      if (quitting || ctx.supervisor.state.phase === "stopping") return;
+      quitting = true;
+      const ask = !quitFromSignal && !(ctx.isInstalled() && ctx.updater().isQuittingForUpdate());
+      quitFromSignal = false;
+      void (async () => {
+        const answer = await confirmQuit(ask);
+        if (answer === "cancel") {
+          ctx.log("quit: cancelled, work keeps running");
+          quitting = false;
+          // A swap helper may already wait for this app to exit: it must not swap under the app that keeps running.
+          if (ctx.isInstalled()) await ctx.updater().cancelHandOff();
+          quitFromSignal = false;
+          return;
+        }
+        if (answer === "keep" && !(await ctx.supervisor.detachAndRelease())) {
+          ctx.log("quit: the host did not detach; nothing stopped");
+          const win = ctx.mainWindow();
+          const failed = {
+            type: "warning" as const,
+            message: desktopText("backgroundFailure"),
+            detail: desktopText("backgroundFailureDetail"),
+            buttons: [desktopText("ok")],
+          };
+          await (win ? dialog.showMessageBox(win, failed) : dialog.showMessageBox(failed));
+          quitting = false;
+          if (ctx.isInstalled()) await ctx.updater().cancelHandOff();
+          quitFromSignal = false;
+          return;
+        }
+        ctx.log(ctx.supervisor.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");
+        if (ctx.isInstalled()) ctx.cua().dispose();
+        ctx.powerGuard.releaseAll();
+        await Promise.allSettled([ctx.supervisor.stop(), ...(ctx.isInstalled() ? [ctx.shell().stop()] : [])]);
+        hostStopped = true;
+        ctx.log("quit: host stopped or disconnected");
+        app.quit();
+      })();
+    });
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+      process.on(signal, () => {
+        quitFromSignal = true;
+        app.quit();
+      });
+    }
+  }
+
+  return { finishWillQuit, registerBeforeQuit };
+}
+

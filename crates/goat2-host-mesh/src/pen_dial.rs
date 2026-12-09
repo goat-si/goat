@@ -9,10 +9,15 @@
 //!
 //! Every case where the node did not open a stream falls back to the exact pipe ([open_service]): no socket, a node that
 //! does not know the op (older than v1.13), a node whose stream slots are full, a node that hung up before answering,
-//! Windows, GOAT2_PEN_UDS_DIAL=0 (the kill switch), and `GOAT2_PEN_RELAYS` (the pipe's relay override, which the node does not read). The pipe keeps its checks,
+//! GOAT2_PEN_UDS_DIAL=0 (the kill switch), and `GOAT2_PEN_RELAYS` (the pipe's relay override, which the node does not read). The pipe keeps its checks,
 //! so a target the node would refuse as malformed gets the pipe's own error. A dial the node made and that failed, a
 //! refusal of the member, an answer for another identity, a malformed answer and the 25 s deadline end the open
 //! without a pipe: the pipe would make the same dial again.
+//!
+//! Windows takes the same path: the node listens on an AF_UNIX control socket there too, reached through goat2-mesh's
+//! owner-checked bridge ([goat2_mesh::pen::connect]). Before, every host stream on Windows ran a `goat2-pen pipe`
+//! process, two per bound peer for as long as the link lived (/mesh/cards and /mesh/live-heads), which looked like a
+//! leak of 20+ pipe children on a ten-machine mesh.
 
 use std::path::Path;
 use std::pin::Pin;
@@ -23,7 +28,7 @@ use goat2_mesh::pen::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) use uds::UdsStream;
 
 /// Why no service stream opened.
@@ -48,7 +53,7 @@ pub enum PenOpenError {
 
 /// An open service stream: through the node's control socket, or through a pipe.
 pub enum PenServiceStream {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     Uds(UdsStream),
     Pipe(Box<ServiceStream>),
 }
@@ -57,7 +62,7 @@ impl PenServiceStream {
     /// The path the stream's session won (see goat2-mesh [ServiceStream::path]).
     pub fn path(&self) -> PathWatch {
         match self {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             PenServiceStream::Uds(s) => s.path(),
             PenServiceStream::Pipe(s) => s.path(),
         }
@@ -76,7 +81,7 @@ impl AsyncRead for PenServiceStream {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             PenServiceStream::Uds(s) => Pin::new(s).poll_read(cx, buf),
             PenServiceStream::Pipe(s) => Pin::new(s).poll_read(cx, buf),
         }
@@ -90,21 +95,21 @@ impl AsyncWrite for PenServiceStream {
         data: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         match self.get_mut() {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             PenServiceStream::Uds(s) => Pin::new(s).poll_write(cx, data),
             PenServiceStream::Pipe(s) => Pin::new(s).poll_write(cx, data),
         }
     }
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             PenServiceStream::Uds(s) => Pin::new(s).poll_flush(cx),
             PenServiceStream::Pipe(s) => Pin::new(s).poll_flush(cx),
         }
     }
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             PenServiceStream::Uds(s) => Pin::new(s).poll_shutdown(cx),
             PenServiceStream::Pipe(s) => Pin::new(s).poll_shutdown(cx),
         }
@@ -142,7 +147,7 @@ pub async fn open_pen_service(
     target: &ServiceTarget,
     service: &str,
 ) -> Result<PenServiceStream, PenOpenError> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let var = |k: &str| std::env::var(k).ok();
         if !uds_dial_off(var) && !relays_pinned(node.channel, var) {
@@ -158,7 +163,7 @@ pub async fn open_pen_service(
     )))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) mod uds {
     use std::pin::Pin;
     use std::task::{Context, Poll};
@@ -171,11 +176,47 @@ pub(crate) mod uds {
     use std::sync::{Arc, Mutex};
 
     use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader, ReadBuf};
-    use tokio::net::UnixStream;
-    use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
     use tokio::sync::{Notify, oneshot};
 
     use super::PenOpenError;
+
+    /// The node's control connection: a Unix socket, or on Windows goat2-mesh's bridge to the node's AF_UNIX socket
+    /// (tokio has no AF_UNIX stream there).
+    #[cfg(unix)]
+    type Sock = tokio::net::UnixStream;
+    #[cfg(windows)]
+    type Sock = goat2_mesh::pen::ControlStream;
+    #[cfg(unix)]
+    type ReadPart = tokio::net::unix::OwnedReadHalf;
+    #[cfg(windows)]
+    type ReadPart = tokio::io::ReadHalf<Sock>;
+    #[cfg(unix)]
+    type WritePart = tokio::net::unix::OwnedWriteHalf;
+    #[cfg(windows)]
+    type WritePart = tokio::io::WriteHalf<Sock>;
+
+    #[cfg(unix)]
+    async fn connect(node: &PenNode) -> std::io::Result<Sock> {
+        tokio::net::UnixStream::connect(node.socket_path()).await
+    }
+
+    /// Connects only to a socket file that admits this user alone (goat2-mesh refuses any other as PermissionDenied).
+    #[cfg(windows)]
+    async fn connect(node: &PenNode) -> std::io::Result<Sock> {
+        goat2_mesh::pen::connect(node)
+            .await
+            .map_err(std::io::Error::other)
+    }
+
+    #[cfg(unix)]
+    fn split(sock: Sock) -> (ReadPart, WritePart) {
+        sock.into_split()
+    }
+
+    #[cfg(windows)]
+    fn split(sock: Sock) -> (ReadPart, WritePart) {
+        tokio::io::split(sock)
+    }
 
     /// The answer line is read up to its LF with this cap.
     pub(crate) const ANSWER_CAP: usize = 4096;
@@ -235,9 +276,8 @@ pub(crate) mod uds {
         });
         let mut line = line.to_string().into_bytes();
         line.push(b'\n');
-        let socket = node.socket_path();
         let connected = tokio::time::timeout(limits.connect, async {
-            let mut s = UnixStream::connect(&socket).await?;
+            let mut s = connect(node).await?;
             s.write_all(&line).await?;
             Ok::<_, std::io::Error>(s)
         })
@@ -274,7 +314,7 @@ pub(crate) mod uds {
     }
 
     /// Reads the answer line without reading past its LF: what follows is the stream.
-    async fn read_answer(io: &mut BufReader<UnixStream>) -> Result<Vec<u8>, AnswerError> {
+    async fn read_answer(io: &mut BufReader<Sock>) -> Result<Vec<u8>, AnswerError> {
         let mut line = Vec::new();
         loop {
             let buf = std::future::poll_fn(|cx| {
@@ -303,7 +343,7 @@ pub(crate) mod uds {
         }
     }
 
-    fn decide(answer: Vec<u8>, target: &ServiceTarget, io: BufReader<UnixStream>) -> Outcome {
+    fn decide(answer: Vec<u8>, target: &ServiceTarget, io: BufReader<Sock>) -> Outcome {
         let Ok(serde_json::Value::Object(a)) = serde_json::from_slice::<serde_json::Value>(&answer)
         else {
             return Outcome::Failed(PenOpenError::Answer);
@@ -383,17 +423,17 @@ pub(crate) mod uds {
     /// which the node takes for a dropped stream.
     pub struct UdsStream {
         prefix: Vec<u8>,
-        read: OwnedReadHalf,
+        read: ReadPart,
         shared: Arc<Shared>,
         _gone: oneshot::Sender<()>,
         path: PathWatch,
     }
 
     impl UdsStream {
-        fn new(io: BufReader<UnixStream>, path: PathWatch) -> UdsStream {
+        fn new(io: BufReader<Sock>, path: PathWatch) -> UdsStream {
             // Bytes the answer read buffered past its line are the stream's first bytes.
             let prefix = io.buffer().to_vec();
-            let (read, write) = io.into_inner().into_split();
+            let (read, write) = split(io.into_inner());
             let shared = Arc::new(Shared {
                 queue: Mutex::new(Queue::default()),
                 work: Notify::new(),
@@ -410,8 +450,8 @@ pub(crate) mod uds {
         }
 
         /// A stream on a socket that already carried its answer (tests).
-        #[cfg(test)]
-        pub(crate) fn from_socket(sock: UnixStream) -> UdsStream {
+        #[cfg(all(test, unix))]
+        pub(crate) fn from_socket(sock: Sock) -> UdsStream {
             let (_, path) = tokio::sync::watch::channel(None);
             UdsStream::new(BufReader::new(sock), path)
         }
@@ -435,11 +475,7 @@ pub(crate) mod uds {
     }
 
     /// The writer task: takes whatever is queued and writes it, until the stream is dropped or the socket fails.
-    async fn drain(
-        mut write: OwnedWriteHalf,
-        shared: Arc<Shared>,
-        mut gone: oneshot::Receiver<()>,
-    ) {
+    async fn drain(mut write: WritePart, shared: Arc<Shared>, mut gone: oneshot::Receiver<()>) {
         loop {
             let chunk = {
                 let mut q = shared.lock();
@@ -541,6 +577,10 @@ pub(crate) mod uds {
 #[path = "pen_dial_tests.rs"]
 mod tests;
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 #[path = "pen_dial_e2e_tests.rs"]
 mod e2e_tests;
+
+#[cfg(all(test, windows))]
+#[path = "pen_dial_windows_tests.rs"]
+mod windows_tests;

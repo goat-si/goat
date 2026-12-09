@@ -46,11 +46,11 @@ import {
 } from "./composerSkillSlashSources.ts";
 
 export interface UnifiedCapabilityItem {
-  readonly id: "capability_browser" | "capability_computer-use";
+  readonly id: "capability_browser" | "capability_computer-use" | "capability_phone";
   readonly kind: "capability";
   readonly category: "Capabilities" | "Recent";
-  readonly capability: "browser" | "computer-use";
-  readonly label: "Browser" | "Computer";
+  readonly capability: "browser" | "computer-use" | "phone";
+  readonly label: "Browser" | "Computer" | "Phone";
   readonly description: string;
 }
 
@@ -205,6 +205,17 @@ const UNIFIED_CAPABILITY_CANDIDATES: ReadonlyArray<{
       description: "Use computer use to see and operate apps for this turn",
     },
     aliases: ["computer", "computer-use", "desktop", "cua", "screen"],
+  },
+  {
+    item: {
+      id: "capability_phone",
+      kind: "capability",
+      category: "Capabilities",
+      capability: "phone",
+      label: "Phone",
+      description: "See and operate a connected phone or simulator for this turn",
+    },
+    aliases: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile"],
   },
 ];
 

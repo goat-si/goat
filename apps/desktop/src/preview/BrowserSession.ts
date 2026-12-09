@@ -129,6 +129,8 @@ export interface BrowserSessionManager<TSession extends BrowserSessionLike = Bro
   readonly getSessionByPartition: (partition: string) => TSession | undefined;
   readonly releaseEphemeralSession: (partition: string) => Promise<boolean>;
   readonly listPartitions: () => ReadonlyArray<string>;
+  /** The registered partition a session belongs to (agent profile readback); no side effects. */
+  readonly partitionOfSession: (session: unknown) => string | undefined;
   readonly clearCookies: (partitions?: ReadonlyArray<string>) => Promise<void>;
   readonly cookiesCleared: (session: TSession) => Promise<void>;
   readonly clearCache: (partitions?: ReadonlyArray<string>) => Promise<void>;
@@ -715,6 +717,7 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     },
     releaseEphemeralSession,
     listPartitions: () => [...sessions.keys()],
+    partitionOfSession: (session) => [...sessions.entries()].find(([, entry]) => entry.session === session)?.[0],
     clearCookies,
     cookiesCleared,
     clearCache,

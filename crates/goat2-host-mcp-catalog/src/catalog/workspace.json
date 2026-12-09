@@ -107,13 +107,15 @@
       "openWorldHint": false
     },
     "path": "workspace.list",
+    "hostRoutable": true,
     "name": "goat_workspace_list",
     "summary": "List live workspace entries within a registered project or thread.",
     "description": "List one workspace directory. GOAT threads may target their own workspace, a direct child, or their own project. Paths stay inside that workspace. Pass nextCursor with the same target to continue. Connect directly to the destination MCP; host forwarding is unsupported.",
-    "guide": "List one workspace directory. GOAT threads may target their own workspace, a direct child, or their own project. Paths stay inside that workspace. Pass nextCursor with the same target to continue. Connect directly to the destination MCP; host forwarding is unsupported.",
+    "guide": "List one workspace directory. GOAT threads may target their own workspace, a direct child, or their own project. Paths stay inside that workspace. Pass nextCursor with the same target to continue. Connect directly to the destination MCP; host forwarding is unsupported. With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated. projectId is not taken with host: name a thread there.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "projectId": {
           "type": "string"
         },
@@ -202,13 +204,15 @@
       "openWorldHint": false
     },
     "path": "workspace.read",
+    "hostRoutable": true,
     "name": "goat_workspace_read",
     "summary": "Read bounded UTF-8 text from a live workspace file.",
     "description": "Read live UTF-8 workspace text from your own thread, direct child, or own project. Pass a relative path and optional byte offset/maxBytes (default 8192, max 32768). Continue at nextOffset until eof. A version is returned only for a complete file read from offset zero. Paths cannot escape the workspace or enter .git.",
-    "guide": "Read live UTF-8 workspace text from your own thread, direct child, or own project. Pass a relative path and optional byte offset/maxBytes (default 8192, max 32768). Continue at nextOffset until eof. A version is returned only for a complete file read from offset zero. Paths cannot escape the workspace or enter .git.",
+    "guide": "Read live UTF-8 workspace text from your own thread, direct child, or own project. Pass a relative path and optional byte offset/maxBytes (default 8192, max 32768). Continue at nextOffset until eof. A version is returned only for a complete file read from offset zero. Paths cannot escape the workspace or enter .git. With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated. projectId is not taken with host: name a thread there.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "projectId": {
           "type": "string"
         },
@@ -314,13 +318,15 @@
       "openWorldHint": false
     },
     "path": "workspace.search",
+    "hostRoutable": true,
     "name": "goat_workspace_search",
     "summary": "Search live workspace file names, paths or contents.",
     "description": "Search live workspace file names and paths, or file contents. GOAT threads may target their own workspace, a direct child, or their own project. Results are bounded; truncated means more may exist. Connect directly to the destination MCP; host forwarding is unsupported.",
-    "guide": "Search live workspace file names and paths, or file contents. GOAT threads may target their own workspace, a direct child, or their own project. Results are bounded; truncated means more may exist. Connect directly to the destination MCP; host forwarding is unsupported.",
+    "guide": "Search live workspace file names and paths, or file contents. GOAT threads may target their own workspace, a direct child, or their own project. Results are bounded; truncated means more may exist. Connect directly to the destination MCP; host forwarding is unsupported. With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated. projectId is not taken with host: name a thread there.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "projectId": {
           "type": "string"
         },

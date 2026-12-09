@@ -106,6 +106,7 @@ async fn a_thread_reads_an_unrelated_local_thread_but_cannot_write_to_it() {
         .thread_turn_diff(
             &me,
             ThreadTurnDiffArgs {
+                host: None,
                 thread_id: b.clone(),
                 from_turn_count: 0,
                 to_turn_count: 0,

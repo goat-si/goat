@@ -3,6 +3,39 @@
 use super::*;
 
 impl CuaAppEngine {
+    /// Host shutdown, each step bounded: the live frames hub this engine built stops its capture
+    /// process, the active driver and human-input monitor stop as when Computer Use is disabled
+    /// (nothing is persisted), then every shared helper service of this process and the drivers
+    /// it started end (#4771: they outlived an app replacement before).
+    pub async fn shutdown(&self) {
+        let hub = self
+            .live_frames_hub
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade();
+        if let Some(hub) = hub {
+            hub.shutdown().await;
+        }
+        let stop = async {
+            self.stop_for_disabled().await;
+            crate::cua::helper::HelperServiceManager::global()
+                .shutdown_all()
+                .await;
+        };
+        if tokio::time::timeout(ENGINE_SHUTDOWN_BUDGET, stop)
+            .await
+            .is_err()
+        {
+            tracing::warn!("computer use engine did not stop within its shutdown budget");
+        }
+    }
+}
+
+/// How long [CuaAppEngine::shutdown] waits for the driver stop (5 s) and the shared helper
+/// services (about 0.5 s each, all at once).
+const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(8);
+
+impl CuaAppEngine {
     /// Stops any active driver and human-input monitor when Computer Use is disabled.
     pub(super) async fn stop_for_disabled(&self) {
         self.live_control_state.revoke_all();
@@ -391,8 +424,8 @@ impl CuaAppEngine {
     pub(super) fn disabled_error() -> AppError {
         not_sent(
             "computer_use_disabled",
-            "Computer use is turned off in Settings > Permissions; no app was touched.",
-            "Turn on Computer Use in Settings > Permissions, then make a new request.",
+            "Computer use is turned off in Settings > Computer use; no app was touched.",
+            super::COMPUTER_USE_DISABLED_NEXT_STEP,
         )
     }
 

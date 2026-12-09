@@ -1417,6 +1417,7 @@ async fn thread_turn_diff_reads_checkpoints_and_enforces_access_and_budget() {
     std::fs::create_dir_all(&scratch).unwrap();
     let (dir, host, id, caller) = make_host_in(tempfile::tempdir_in(&scratch).unwrap());
     let empty = crate::api::ThreadTurnDiffArgs {
+        host: None,
         thread_id: id.clone(),
         from_turn_count: 0,
         to_turn_count: 0,
@@ -1457,6 +1458,7 @@ async fn thread_turn_diff_reads_checkpoints_and_enforces_access_and_budget() {
         &format!("after\n{}", "quote \" and café\n".repeat(30000)),
     );
     let args = |thread: &ThreadId, from: u32, to: u32| crate::api::ThreadTurnDiffArgs {
+        host: None,
         thread_id: thread.clone(),
         from_turn_count: from,
         to_turn_count: to,
@@ -1497,12 +1499,13 @@ async fn thread_turn_diff_reads_checkpoints_and_enforces_access_and_budget() {
             .await
             .is_error()
     );
-    assert!(
-        serde_json::from_value::<crate::api::ThreadTurnDiffArgs>(json!({
-            "threadId": id, "fromTurnCount": 0, "toTurnCount": 1, "host": "remote"
-        }))
-        .is_err()
-    );
+    // `host` names the machine that owns the thread (remote host MCP parity Slice 2); the MCP
+    // router sends a peer's to it before this handler runs.
+    let routed = serde_json::from_value::<crate::api::ThreadTurnDiffArgs>(json!({
+        "threadId": id, "fromTurnCount": 0, "toTurnCount": 1, "host": "remote"
+    }))
+    .unwrap();
+    assert_eq!(routed.host.as_deref(), Some("remote"));
 }
 
 fn make_child(

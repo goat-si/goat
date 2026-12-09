@@ -57,7 +57,9 @@ export function lastOwnerGeneration(dataDir: string): OwnerGeneration | null {
   const lines = text.split("\n");
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     try {
-      const value = JSON.parse(lines[i]!) as Record<string, unknown>;
+      const line = lines[i];
+      if (line === undefined) continue;
+      const value = JSON.parse(line) as Record<string, unknown>;
       if (
         typeof value.generation === "number" &&
         typeof value.owner === "string" &&

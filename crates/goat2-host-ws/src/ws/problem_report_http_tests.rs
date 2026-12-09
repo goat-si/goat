@@ -1,0 +1,193 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use goat2_contracts::{ThreadCard, ThreadId, TurnItem};
+use serde_json::json;
+use tokio::sync::broadcast;
+
+use crate::api::{
+    BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost,
+};
+use crate::ws::router;
+
+struct ProblemReportTestHost;
+
+#[async_trait::async_trait]
+impl WsHost for ProblemReportTestHost {
+    fn ui_token(&self) -> String {
+        "test-ui-secret-token".into()
+    }
+
+    fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
+        unreachable!("not called in problem report http tests")
+    }
+
+    fn bots(&self) -> Vec<BotProfile> {
+        Vec::new()
+    }
+
+    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+        broadcast::channel(1).1
+    }
+
+    fn watch_thread(
+        &self,
+        _thread_id: &ThreadId,
+    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+        (broadcast::channel(1).1, Vec::new())
+    }
+
+    fn live_streams(&self, _thread_id: &ThreadId, _streams: &[u64]) -> HashSet<u64> {
+        HashSet::new()
+    }
+
+    fn running_items(&self, _thread_id: &ThreadId) -> Vec<Arc<TurnItem>> {
+        Vec::new()
+    }
+
+    fn item_is_running(&self, _thread_id: &ThreadId, _item: &Arc<TurnItem>) -> bool {
+        false
+    }
+
+    async fn command(&self, _command: Command) -> CommandReply {
+        unreachable!("not used")
+    }
+
+    fn serve_card(&self, card: ThreadCard) -> ThreadCard {
+        card
+    }
+
+    async fn build_problem_report(
+        &self,
+        request: crate::diagnostics::ProblemReportRequest,
+    ) -> Option<crate::diagnostics::ProblemReportBundle> {
+        Some(crate::diagnostics::build_problem_report(
+            crate::diagnostics::ProblemReportInput {
+                request,
+                diagnostics: Some(json!({
+                    "serverVersion": "0.1.0-test",
+                    "api_token": "should-never-leak-123"
+                })),
+                thread_outline: None,
+                transcript_turns: Vec::new(),
+                private_literals: crate::diagnostics::PrivateLiterals {
+                    paths: vec!["/Users/alice".into()],
+                    identifiers: vec!["alices-macbook.local".into()],
+                },
+            },
+        ))
+    }
+}
+
+#[tokio::test]
+async fn problem_report_and_help_docs_enforce_bearer_auth_validation_and_redaction() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(Arc::new(ProblemReportTestHost));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let client = reqwest::Client::new();
+
+    // 1. Missing Authorization header -> 401.
+    let res = client
+        .post(format!("{base}/diagnostics/problem-report"))
+        .json(&json!({ "category": "broken", "summary": "help" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. ?token= query param without Bearer header -> 401.
+    let res = client
+        .post(format!(
+            "{base}/diagnostics/problem-report?token=test-ui-secret-token"
+        ))
+        .json(&json!({ "category": "broken", "summary": "help" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 3. Unknown client-supplied transcript field -> rejected (422).
+    let res = client
+        .post(format!("{base}/diagnostics/problem-report"))
+        .bearer_auth("test-ui-secret-token")
+        .json(&json!({
+            "category": "broken",
+            "summary": "help",
+            "clientTranscript": "injected"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 4. Oversized summary (> 8 KiB) -> rejected (400).
+    let res = client
+        .post(format!("{base}/diagnostics/problem-report"))
+        .bearer_auth("test-ui-secret-token")
+        .json(&json!({
+            "category": "broken",
+            "summary": "x".repeat(crate::diagnostics::MAX_SUMMARY_BYTES + 1),
+            "includeDiagnostics": false,
+            "includeThreadOutline": false,
+            "includeRedactedTranscript": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // 5. Valid authorized POST returns 200 with scrubbed bundle.
+    let res = client
+        .post(format!("{base}/diagnostics/problem-report"))
+        .bearer_auth("test-ui-secret-token")
+        .json(&json!({
+            "category": "broken",
+            "summary": "Failed at /Users/alice on alices-macbook.local",
+            "includeDiagnostics": true,
+            "includeThreadOutline": false,
+            "includeRedactedTranscript": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = res.text().await.unwrap();
+    assert!(!text.contains("should-never-leak-123"));
+    assert!(!text.contains("/Users/alice"));
+    assert!(!text.contains("alices-macbook.local"));
+    assert!(text.contains("\"schemaVersion\":1"));
+
+    // 6. GET /help/docs rejects unauthenticated requests and serves all 4 bundled guides.
+    let unauth = client
+        .get(format!("{base}/help/docs"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let ok_docs = client
+        .get(format!("{base}/help/docs"))
+        .bearer_auth("test-ui-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_docs.status(), StatusCode::OK);
+    let docs_json: serde_json::Value = ok_docs.json().await.unwrap();
+    let paths: Vec<&str> = docs_json["docs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|d| d["path"].as_str())
+        .collect();
+    assert!(paths.contains(&"bundled/connecting-computers.md"));
+    assert!(paths.contains(&"bundled/bots-and-threads.md"));
+    assert!(paths.contains(&"bundled/global-instructions.md"));
+    assert!(paths.contains(&"bundled/reporting-problems.md"));
+
+    server.abort();
+}

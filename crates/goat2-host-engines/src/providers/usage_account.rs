@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use goat2_contracts::ProviderUsageRoute;
 use goat2_contracts::{ProviderProbeResult, ServerProviderAuthStatus, UsageAccountIdentity};
 
 /// Drivers whose limits carry the provider's account id (Codex `account/rateLimits/read`, its
@@ -27,6 +28,17 @@ fn normalized_email(probe: &ProviderProbeResult) -> Option<String> {
 
 fn non_blank(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
+}
+
+/// How the instance reaches its provider, for `ProviderWireUsage.route` (Track C-2): custom when
+/// the probe names an endpoint, else native. Only the kind goes out, never the endpoint, the auth
+/// label (an organization or key name for some drivers) or anything else that names the account.
+pub(super) fn route(probe: &ProviderProbeResult) -> ProviderUsageRoute {
+    if non_blank(probe.auth.endpoint.as_deref()).is_some() {
+        ProviderUsageRoute::Custom
+    } else {
+        ProviderUsageRoute::Native
+    }
 }
 
 /// Record the workspace scope of a probe that was just applied: the first probe naming an email

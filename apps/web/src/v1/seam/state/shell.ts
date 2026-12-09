@@ -1,7 +1,7 @@
 // Seam (lane F, wp7 / neon desktop open): replaces v1 apps/web/src/state/shell.ts @916b5cc.
 // Bridges shell.openInEditor and editor discovery onto GOAT 2's Electron preload (window.goat2Desktop).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { EDITORS, type EditorId, type EnvironmentId, type FileManagerRevealKind, type LaunchEditorInput } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
@@ -104,22 +104,17 @@ export async function loadDesktopAvailableEditors(): Promise<DesktopAvailableEdi
 }
 
 export function useDesktopAvailableEditors(): DesktopAvailableEditorsSnapshot {
-  const [snapshot, setSnapshot] = useState<DesktopAvailableEditorsSnapshot>(() =>
-    readDesktopAvailableEditorsSnapshot(),
+  return useSyncExternalStore(
+    (onChange) => {
+      listeners.add(onChange);
+      void loadDesktopAvailableEditors();
+      return () => {
+        listeners.delete(onChange);
+      };
+    },
+    () => cachedSnapshot ?? EMPTY_SNAPSHOT,
+    () => EMPTY_SNAPSHOT,
   );
-
-  useEffect(() => {
-    const sync = () => setSnapshot(readDesktopAvailableEditorsSnapshot());
-    listeners.add(sync);
-    void loadDesktopAvailableEditors().then((loaded) => {
-      setSnapshot(loaded);
-    });
-    return () => {
-      listeners.delete(sync);
-    };
-  }, []);
-
-  return snapshot;
 }
 
 export interface ShellOpenInEditorRequest {

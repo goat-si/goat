@@ -21,6 +21,8 @@ use super::{
 /// begin and end arrive back to back as a no-op; this matches a short human tap.
 pub(super) const PHONE_TAP_DWELL: std::time::Duration = std::time::Duration::from_millis(80);
 
+#[path = "phone_engine_collab.rs"]
+mod collab;
 #[path = "phone_engine_wait_auth.rs"]
 mod wait_auth;
 #[path = "phone_engine_waits.rs"]
@@ -35,6 +37,8 @@ pub struct Goat2PhoneEngine {
     /// delivery, and a ref can be bound to the app it is for (devlog
     /// `2026-12-08-r3-phone-fill-secret.md`). Off, host refs refuse `secret_fill_unsupported` unsent.
     host_secret_fill: bool,
+    /// Yield clocks per device: a person's touch or typing pauses agent mutations on that phone.
+    collab: crate::screen::collab::LiveCollabBoard,
 }
 
 impl std::fmt::Debug for Goat2PhoneEngine {
@@ -84,6 +88,7 @@ impl Goat2PhoneEngine {
             adapter,
             access_policy: RwLock::new(policy),
             host_secret_fill: false,
+            collab: crate::screen::collab::LiveCollabBoard::default(),
         }
     }
 
@@ -194,14 +199,19 @@ impl Goat2PhoneEngine {
     }
 
     fn require_binding<'a>(&self, ctx: &'a PhoneCallCtx) -> Result<&'a PhoneBinding, PhoneError> {
-        ctx.binding.as_ref().ok_or_else(|| {
+        let binding = ctx.binding.as_ref().ok_or_else(|| {
             PhoneError::new(
                 "stale_reference",
                 "Phone target is not bound in this cell.",
                 Effect::NotSent,
             )
             .with_next_step("Call screen.phone() to bind a phone device first.")
-        })
+        })?;
+        // A phone of another machine never runs here, even under a same-named local device id.
+        if binding.host.is_some() {
+            return Err(remote_binding_refused());
+        }
+        Ok(binding)
     }
 
     fn check_privacy_curtain(&self, device_id: &str) -> Result<(), PhoneError> {
@@ -231,6 +241,9 @@ impl Goat2PhoneEngine {
         ctx: &PhoneCallCtx,
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
+        if args.get("host").is_some() {
+            return Err(remote_binding_refused());
+        }
         let requested = args
             .get("deviceId")
             .or_else(|| args.get("device_id"))
@@ -354,6 +367,7 @@ impl Goat2PhoneEngine {
         let binding = PhoneBinding {
             device_id: device_id.clone(),
             control_epoch: rehydrated_epoch,
+            host: None,
         };
         let mut value = json!({
             "deviceId": device_id,
@@ -861,6 +875,7 @@ impl Goat2PhoneEngine {
                 "binding": PhoneBinding {
                     device_id: binding.device_id.clone(),
                     control_epoch: Some(lease.control_epoch),
+                    host: None,
                 },
             }),
             effect: Effect::Started,
@@ -891,6 +906,7 @@ impl Goat2PhoneEngine {
                 "binding": PhoneBinding {
                     device_id: binding.device_id.clone(),
                     control_epoch: None,
+                    host: None,
                 },
             }),
             effect: Effect::Started,
@@ -934,6 +950,13 @@ impl PhoneEngine for Goat2PhoneEngine {
                     self.is_emergency_stopped(),
                     self.is_device_stopped(&binding.device_id),
                 );
+                let collab = self.collab_state(
+                    &binding.device_id,
+                    matches!(decision, PhoneAccessDecision::Denied { .. }),
+                );
+                if let Some(obj) = summary.as_object_mut() {
+                    obj.insert("collabState".into(), json!(collab.as_str()));
+                }
                 Ok(PhoneReply {
                     value: summary,
                     effect: Effect::NotSent,
@@ -943,42 +966,50 @@ impl PhoneEngine for Goat2PhoneEngine {
             PhoneMethod::PhoneObserve => {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
-                self.handle_observe(&ctx, binding, &args).await
+                let reply = self.handle_observe(&ctx, binding, &args).await?;
+                self.collab_observed(&binding.device_id);
+                Ok(reply)
             }
             PhoneMethod::PhoneTap => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_tap(binding, &args).await
             }
             PhoneMethod::PhoneType => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_type(binding, &args).await
             }
             PhoneMethod::PhoneSwipe => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_swipe(binding, &args).await
             }
             PhoneMethod::PhonePress => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_press(binding, &args).await
             }
             PhoneMethod::PhoneOpenApp => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_open_app(binding, &args).await
             }
             PhoneMethod::PhoneFillSecret => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_fill_secret(&ctx, binding, &args).await
             }
             PhoneMethod::PhoneClaimControl => {
@@ -995,6 +1026,7 @@ impl PhoneEngine for Goat2PhoneEngine {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
+                self.require_collab(&binding.device_id)?;
                 self.handle_press_key(binding, &args).await
             }
             PhoneMethod::PhoneWaitFor | PhoneMethod::PhoneWaitGone => {
@@ -1090,13 +1122,40 @@ impl PhoneEngine for Goat2PhoneEngine {
         Goat2PhoneEngine::is_device_stopped(self, device_id)
     }
 
+    fn note_human_input(
+        &self,
+        device_id: &str,
+        kind: crate::screen::collab::HumanInputKind,
+    ) -> bool {
+        self.collab_note_human_input(device_id, kind)
+    }
+
     async fn revoke_device_control(&self, device_id: &str) {
         self.sync_device_control_disabled(device_id).await;
+    }
+
+    async fn control_lease(&self, device_id: &str) -> Option<super::PhoneControlLease> {
+        self.adapter
+            .lock_state(device_id)
+            .await
+            .map(|lock| super::PhoneControlLease {
+                owner: lock.owner,
+                control_epoch: lock.control_epoch,
+            })
     }
 }
 
 fn invalid_arg(message: &'static str) -> PhoneError {
     PhoneError::new("invalid_argument", message, Effect::NotSent)
+}
+
+/// This engine drives only this host's phones; `screen.phone({ host })` goes through the host's
+/// [super::RoutingPhoneEngine].
+fn remote_binding_refused() -> PhoneError {
+    PhoneError::not_sent(
+        "remote_phone_unavailable",
+        "This host cannot reach phones on other machines here; nothing was sent.",
+    )
 }
 
 fn privacy_curtain_error() -> PhoneError {

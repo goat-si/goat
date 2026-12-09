@@ -1,0 +1,235 @@
+//! tab.annotatedScreenshot(): numbered boxes over the elements of one observation (Set-of-Mark).
+//!
+//! The image is the desktop's ordinary redacted capture (the same CaptureRedaction path as every
+//! tab screenshot, never the raw debugger); the boxes are drawn here on the host after capture, so
+//! nothing reaches the page and the numbers are exactly that observation's `[N]` numbers.
+
+use base64::Engine as _;
+use image::{Rgba, RgbaImage};
+use serde_json::{Value, json};
+
+/// Most boxes drawn on one image.
+const MAX_MARKS: usize = 300;
+/// 3x5 digit glyphs, one row per u8 (low three bits, left to right = bit 2..0).
+const DIGITS: [[u8; 5]; 10] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111],
+    [0b010, 0b110, 0b010, 0b010, 0b111],
+    [0b111, 0b001, 0b111, 0b100, 0b111],
+    [0b111, 0b001, 0b111, 0b001, 0b111],
+    [0b101, 0b101, 0b111, 0b001, 0b001],
+    [0b111, 0b100, 0b111, 0b001, 0b111],
+    [0b111, 0b100, 0b111, 0b101, 0b111],
+    [0b111, 0b001, 0b010, 0b010, 0b010],
+    [0b111, 0b101, 0b111, 0b101, 0b111],
+    [0b111, 0b101, 0b111, 0b001, 0b111],
+];
+const PALETTE: [[u8; 3]; 6] = [
+    [230, 25, 75],
+    [0, 130, 200],
+    [245, 130, 48],
+    [145, 30, 180],
+    [60, 180, 75],
+    [240, 50, 230],
+];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct CssBox {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// The on-screen element boxes of a raw desktop observation, numbered as a full observation
+/// numbers them (element i is [i + 1]); omitted, unbounded and off-screen elements get no box.
+pub(super) fn marks_of(raw: &Value, css_width: f64, css_height: f64) -> Vec<(usize, CssBox)> {
+    let mut marks = Vec::new();
+    for (i, element) in raw["elements"].as_array().into_iter().flatten().enumerate() {
+        if element.get("omitted").is_some() {
+            continue;
+        }
+        let Some(b) = element.get("bounds") else {
+            continue;
+        };
+        let num = |k: &str| b.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+        let (Some(x), Some(y), Some(width), Some(height)) =
+            (num("x"), num("y"), num("width"), num("height"))
+        else {
+            continue;
+        };
+        if width < 2.0
+            || height < 2.0
+            || x + width <= 0.0
+            || y + height <= 0.0
+            || x >= css_width
+            || y >= css_height
+        {
+            continue;
+        }
+        marks.push((
+            i + 1,
+            CssBox {
+                x,
+                y,
+                width,
+                height,
+            },
+        ));
+        if marks.len() == MAX_MARKS {
+            break;
+        }
+    }
+    marks
+}
+
+fn fill(img: &mut RgbaImage, x0: i64, y0: i64, x1: i64, y1: i64, color: Rgba<u8>) {
+    let (w, h) = (i64::from(img.width()), i64::from(img.height()));
+    for y in y0.max(0)..y1.min(h) {
+        for x in x0.max(0)..x1.min(w) {
+            img.put_pixel(x as u32, y as u32, color);
+        }
+    }
+}
+
+fn draw_number(img: &mut RgbaImage, n: usize, x: i64, y: i64, cell: i64, ink: Rgba<u8>) {
+    for (pos, ch) in n.to_string().bytes().enumerate() {
+        let glyph = DIGITS[usize::from(ch - b'0')];
+        let left = x + pos as i64 * 4 * cell;
+        for (row, bits) in glyph.iter().enumerate() {
+            for col in 0..3 {
+                if bits & (0b100 >> col) != 0 {
+                    let px = left + col * cell;
+                    let py = y + row as i64 * cell;
+                    fill(img, px, py, px + cell, py + cell, ink);
+                }
+            }
+        }
+    }
+}
+
+/// Draws the marks on a decoded image whose CSS-to-pixel factor is `scale`.
+pub(super) fn draw_marks(img: &mut RgbaImage, marks: &[(usize, CssBox)], scale: f64) {
+    let line = (2.0 * scale).round().max(2.0) as i64;
+    let cell = (2.0 * scale).round().max(2.0) as i64;
+    for &(n, b) in marks {
+        let [r, g, bl] = PALETTE[n % PALETTE.len()];
+        let color = Rgba([r, g, bl, 255]);
+        let x0 = (b.x * scale).floor() as i64;
+        let y0 = (b.y * scale).floor() as i64;
+        let x1 = ((b.x + b.width) * scale).ceil() as i64;
+        let y1 = ((b.y + b.height) * scale).ceil() as i64;
+        fill(img, x0, y0, x1, y0 + line, color);
+        fill(img, x0, y1 - line, x1, y1, color);
+        fill(img, x0, y0, x0 + line, y1, color);
+        fill(img, x1 - line, y0, x1, y1, color);
+        let digits = n.to_string().len() as i64;
+        let label_w = digits * 4 * cell + cell;
+        let label_h = 7 * cell;
+        let lx = x0.max(0);
+        let ly = if y0 - label_h >= 0 {
+            y0 - label_h
+        } else {
+            y0.max(0)
+        };
+        fill(img, lx, ly, lx + label_w, ly + label_h, color);
+        draw_number(
+            img,
+            n,
+            lx + cell,
+            ly + cell,
+            cell,
+            Rgba([255, 255, 255, 255]),
+        );
+    }
+}
+
+/// The screenshot reply with the marks drawn (always PNG) and the marks list for the cell, or None
+/// when the image cannot be read (the caller refuses; nothing un-annotated is passed off as marked).
+pub(super) fn annotate_shot(shot: &Value, raw_observation: &Value) -> Option<(Value, Value)> {
+    let encoded = shot.get("base64").and_then(Value::as_str)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
+    let mut img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let pixel_width = f64::from(img.width());
+    let css_width = shot
+        .get("cssWidth")
+        .and_then(Value::as_f64)
+        .filter(|w| *w > 0.0)
+        .unwrap_or(pixel_width);
+    let scale = pixel_width / css_width;
+    let css_height = f64::from(img.height()) / scale;
+    let marks = marks_of(raw_observation, css_width, css_height);
+    draw_marks(&mut img, &marks, scale);
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    let mut out = shot.clone();
+    out["base64"] = json!(base64::engine::general_purpose::STANDARD.encode(&png));
+    out["mimeType"] = json!("image/png");
+    let list: Vec<Value> = marks
+        .iter()
+        .map(|(n, b)| json!({"n": n, "box": {"x": b.x.round(), "y": b.y.round(), "width": b.width.round(), "height": b.height.round()}}))
+        .collect();
+    Some((out, Value::Array(list)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(width: u32, height: u32) -> String {
+        let img = RgbaImage::from_pixel(width, height, Rgba([255, 255, 255, 255]));
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        base64::engine::general_purpose::STANDARD.encode(out)
+    }
+
+    #[test]
+    fn marks_follow_observation_numbers_and_skip_hidden_elements() {
+        let raw = json!({"elements": [
+            {"role": "button", "bounds": {"x": 10, "y": 20, "width": 80, "height": 30}},
+            {"role": "text"},
+            {"role": "link", "omitted": "cross_origin", "bounds": {"x": 0, "y": 0, "width": 50, "height": 50}},
+            {"role": "textbox", "bounds": {"x": 100, "y": 900, "width": 80, "height": 30}},
+            {"role": "link", "bounds": {"x": 200, "y": 100, "width": 60, "height": 20}},
+        ]});
+        let marks = marks_of(&raw, 400.0, 300.0);
+        let numbers: Vec<usize> = marks.iter().map(|(n, _)| *n).collect();
+        assert_eq!(
+            numbers,
+            vec![1, 5],
+            "[N] of the observation; omitted, unbounded and off-screen skipped"
+        );
+    }
+
+    #[test]
+    fn annotate_draws_on_the_capture_at_device_scale_and_keeps_its_size() {
+        let shot = json!({"base64": png(800, 600), "mimeType": "image/png", "cssWidth": 400, "cssHeight": 300});
+        let raw = json!({"elements": [{"role": "button", "bounds": {"x": 10, "y": 20, "width": 80, "height": 30}}]});
+        let (out, marks) = annotate_shot(&shot, &raw).expect("annotated");
+        assert_eq!(
+            marks,
+            json!([{"n": 1, "box": {"x": 10.0, "y": 20.0, "width": 80.0, "height": 30.0}}])
+        );
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(out["base64"].as_str().unwrap())
+            .unwrap();
+        let img = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!((img.width(), img.height()), (800, 600));
+        // The box edge at 2x: x = 20 px, y = 40..100 px, painted in the palette color of [1].
+        let [r, g, b] = PALETTE[1];
+        assert_eq!(img.get_pixel(20, 70), &Rgba([r, g, b, 255]));
+        // Inside the box the capture is untouched.
+        assert_eq!(img.get_pixel(100, 70), &Rgba([255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn annotate_refuses_an_unreadable_image() {
+        let shot = json!({"base64": "bm90IGFuIGltYWdl", "cssWidth": 400});
+        assert!(annotate_shot(&shot, &json!({"elements": []})).is_none());
+    }
+}

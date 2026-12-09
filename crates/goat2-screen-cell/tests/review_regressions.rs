@@ -628,7 +628,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator').split(' '));
+            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -2368,4 +2368,44 @@ fn cua_n1_prelude_guards_mutations_forwards_candidates_and_updates_window_id() {
         res["value"]["refused"]["candidateWindows"],
         json!([{"windowId": 101, "title": "Notes"}])
     );
+}
+
+#[test]
+fn screen_app_host_sends_every_lookup_call_to_that_machine() {
+    let mut p = ChildProcess::new();
+    let reference = json!({"kind":"app","environmentId":"e","runId":"r","turnId":"t","id":"a-remote","generation":1});
+    p.cell(
+        "remote-bind",
+        r#"
+          let bad = null;
+          try { await screen.app({ host: 5, name: 'TextEdit' }); } catch (e) { bad = e.code; }
+          const app = await screen.app({ host: ' Mac B ', bundleId: 'com.apple.TextEdit' });
+          await app.press("Enter");
+          return { bad, windowId: app.windowId };
+        "#,
+    );
+    let la = p.next_work();
+    assert_eq!(la["method"], "list_apps");
+    assert_eq!(la["args"][0], json!({"host": "Mac B"}), "{la}");
+    p.send(json!({"t":"reply","cellId":"remote-bind","callId":la["callId"],"result":{"v":{"apps":[{"bundle_id":"com.apple.TextEdit","name":"TextEdit","pid":42,"running":true}]}}}));
+    let lw = p.next_work();
+    assert_eq!(lw["method"], "list_windows");
+    assert_eq!(lw["args"][0], json!({"pid": 42, "host": "Mac B"}), "{lw}");
+    p.send(json!({"t":"reply","cellId":"remote-bind","callId":lw["callId"],"result":{"v":{"windows":[{"window_id":10,"pid":42,"title":"A"}]}}}));
+    let bind = p.next_work();
+    assert_eq!(bind["method"], "bind_app");
+    assert_eq!(bind["args"][0]["host"], "Mac B", "{bind}");
+    assert_eq!(bind["args"][0]["window_id"], 10);
+    p.send(json!({"t":"reply","cellId":"remote-bind","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":10,"pid":-1,"host":"Mac B"}}}));
+    let click = p.next_work();
+    assert_eq!(click["method"], "press_key", "{click}");
+    assert!(
+        click["args"][0].get("host").is_none(),
+        "the bound target routes later calls: {click}"
+    );
+    p.send(json!({"t":"reply","cellId":"remote-bind","callId":click["callId"],"result":{"v":{}}}));
+    let res = p.next_work();
+    assert_eq!(res["status"], "completed", "{res}");
+    assert_eq!(res["value"]["bad"], "invalid_argument", "{res}");
+    assert_eq!(res["value"]["windowId"], 10);
 }

@@ -79,6 +79,10 @@ pub struct PullRequestListArgs {
     /// Search only: page size, default 20, at most 50.
     #[serde(default)]
     pub limit: Option<u8>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine. Named
+    /// `machine` here because `host` is the forge host of `scope: "search"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 /// `pull_request.read` arguments.
@@ -93,6 +97,9 @@ pub struct PullRequestReadArgs {
     pub number: Option<u64>,
     #[serde(default)]
     pub repository: Option<String>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `pull_request.checks` arguments.
@@ -107,6 +114,9 @@ pub struct PullRequestChecksArgs {
     pub number: Option<u64>,
     #[serde(default)]
     pub repository: Option<String>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `pull_request.activity` arguments.
@@ -121,6 +131,9 @@ pub struct PullRequestActivityArgs {
     pub number: Option<u64>,
     #[serde(default)]
     pub repository: Option<String>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `review_findings.export` arguments.

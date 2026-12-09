@@ -145,8 +145,8 @@
   {
     "path": "thread.search",
     "name": "goat_thread_search",
-    "summary": "Search GOAT threads by keyword across titles and message content",
-    "description": "Search threads on this host by keyword across titles and message bodies, with budget-aware pagination. Bot and unbound threads search all projects by default; repo-bound threads default to their own project unless allProjects: true or projectId is passed. Use thread.list to browse by scope or status.",
+    "summary": "Search chat history by keyword in one thread, a subtree, a project or every thread",
+    "description": "Exact chat history search (recall layer 2; memory.search holds curated facts) over titles and indexed messages. scope: thread, subtree (children, launches, forks), project or all; since/until/role filters; several hits per thread with neighbouring messages; budget-aware pages. Without scope, bot and unbound threads search all projects and repo-bound threads their own project.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
@@ -155,6 +155,15 @@
         "query": {
           "type": "string",
           "description": "Non-empty keyword query matched against thread titles and indexed message text."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["thread", "subtree", "project", "all"],
+          "description": "Which threads to search: thread (threadId, default this thread), subtree (threadId and every child, launched thread and fork under it, at most 500 threads), project (projectId, default this thread's project) or all. thread and subtree read this machine only and default to hitsPerThread 5 and context 1."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "The thread a thread or subtree scope starts at (default: the calling thread)."
         },
         "projectId": {
           "type": "string",
@@ -182,6 +191,31 @@
         "host": {
           "type": "string",
           "description": "Optional remote host target (local host when omitted)."
+        },
+        "since": {
+          "type": "string",
+          "description": "Only messages written at or after this time: RFC 3339 or YYYY-MM-DD (UTC). Titles are then not matched."
+        },
+        "until": {
+          "type": "string",
+          "description": "Only messages written before this time: RFC 3339 or YYYY-MM-DD (UTC, the whole day included)."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "description": "Only a person's messages (user) or finished answers (assistant). Tool output is not indexed. Titles are then not matched."
+        },
+        "hitsPerThread": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "description": "Hits kept per thread, newest message first (default 1; 5 for scope thread or subtree)."
+        },
+        "context": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "description": "Neighbouring messages returned on each side of a message hit (default 0; 1 for scope thread or subtree)."
         }
       },
       "required": ["query"],
@@ -195,9 +229,27 @@
           "detail": "summary",
           "limit": 10
         }
+      },
+      {
+        "title": "Find an exact SHA or log line in this thread and its subagents",
+        "args": {
+          "query": "ae6a3d3",
+          "scope": "subtree",
+          "context": 1
+        }
+      },
+      {
+        "title": "What a person asked about deploys in one week, across every project",
+        "args": {
+          "query": "deploy",
+          "scope": "all",
+          "role": "user",
+          "since": "2026-12-01",
+          "until": "2026-12-07"
+        }
       }
     ],
-    "guide": "Use thread.search for keyword search across thread titles and indexed messages (use thread.list instead to list/browse threads by scope, status, or recency). Defaults to detail:\"summary\" and packs pages strictly under the 8 KB MCP reply budget with nextCursor, hasMore, returned, total, and truncatedByBudget.",
+    "guide": "Two layers of recall: memory.search returns curated rules and facts; thread.search returns what was actually said, so use it for exact strings (SHAs, error lines, file names, commands, Korean/Chinese/Japanese words of two characters or more) and for what was decided in a thread. Pick the narrowest scope: thread (this conversation), subtree (this thread with its subagents, launched threads and forks), project, or all. thread and subtree return up to 5 hits per thread, newest message first, each with the message before and after in context; since/until/role narrow to messages. Those options search this machine only (localOnly: true says connected machines were not asked); host takes scope project or all. Without scope the old defaults apply (use thread.list to browse by status or recency). Defaults to detail:\"summary\" and packs pages strictly under the 8 KB MCP reply budget with nextCursor, hasMore, returned, total and truncatedByBudget; with several hits per thread, threads lists each thread once.",
     "annotations": {
       "title": "Search GOAT threads",
       "idempotentHint": true,

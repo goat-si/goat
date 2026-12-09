@@ -1,0 +1,547 @@
+//! Slack's agent surface state, moved out of goat2-host-core (`channels::slack_runtime::agent`,
+//! host-core Wave C): what a conversation's bot shows in Slack, streams and request cards in
+//! flight, the auth-notice cooldown, and the stream coverage plan the outbox scan uses. The host
+//! makes the Slack calls; this module holds the state and the pure decisions.
+//!
+//! Lifted from GOAT v1 (goat origin/dev 916b5ccc1b2, `apps/server/src/channels/slack/`):
+//! - `slackMessageFormatting.ts:114-184` slackChoiceBlocks ([cards]).
+//! - `SlackChannelAdapter.ts:295-300,410-411`: a bound bot's reply carries its name as `username`
+//!   with the GOAT icon, or `<name>: ` before the text without `chat:write.customize`.
+
+pub mod cards;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use goat2_contracts::UserInputQuestion;
+use serde_json::Value;
+
+use crate::slack::conversations::SlackStreamedText;
+
+/// How long streamed text gathers before one append (Slack's chat.appendStream is Tier 4).
+pub const COALESCE: Duration = Duration::from_millis(400);
+/// A watcher with nothing to stream ends after this once the bot is idle; the next run starts one.
+pub const WATCH_IDLE: Duration = Duration::from_secs(120);
+/// How long a finished stream waits for the line of its run that repeats it.
+pub const STREAMED_KEEP_MS: u64 = 24 * 60 * 60 * 1000;
+/// The Assistant thread status line and its rotating loading messages.
+pub const LOADING_MESSAGES: [&str; 3] = ["Thinking…", "Working on it…", "Wrapping up…"];
+/// v1 SlackChannelAdapter.ts:295 SLACK_GOAT_ICON (verbatim).
+pub const GOAT_ICON: &str = "https://raw.githubusercontent.com/goat-si/goat/3afb4afcc06deb0e7702ac843187f6e6cafec975/apps/web/public/icon-192x192.png";
+/// Button action ids of a request card. Option buttons are numbered (`goat_request_option_1`,
+/// ...) because Slack wants the action ids of one block to be unique.
+pub const ACTION_OPTION: &str = "goat_request_option";
+pub const ACTION_APPROVE: &str = "goat_request_approve";
+pub const ACTION_APPROVE_SESSION: &str = "goat_request_approve_session";
+pub const ACTION_DENY: &str = "goat_request_deny";
+/// v1 slackMessageFormatting.ts:115-118.
+pub const BUTTON_TEXT_LIMIT: usize = 75;
+pub const SECTION_TEXT_LIMIT: usize = 3000;
+pub const BUTTON_VALUE_LIMIT: usize = 2000;
+/// Slack's limit of elements in one actions block.
+pub const MAX_BUTTONS: usize = 25;
+/// Per-`(connection_id, user_id)` cooldown before enqueuing another unlinked/link-rejected notice.
+pub const AUTH_NOTICE_COOLDOWN: Duration = Duration::from_secs(60);
+/// Hard cap on tracked cooldown entries so unlinked-user floods cannot exhaust memory.
+pub const AUTH_NOTICE_COOLDOWN_MAX_ENTRIES: usize = 4_096;
+/// Starter prompts for the agent's Messages tab and a new Assistant thread.
+pub const SUGGESTED_PROMPTS: [(&str, &str); 4] = [
+    ("What can you do?", "What can you help me with?"),
+    (
+        "What's in progress?",
+        "Summarize what my GOAT threads are working on right now.",
+    ),
+    (
+        "Review a pull request",
+        "Review my latest pull request and tell me what needs attention.",
+    ),
+    (
+        "Plan my day",
+        "Help me plan the most important work for today.",
+    ),
+];
+
+/// Where the bot's live status and stream go: the latest Slack message a conversation's bot works
+/// on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub connection_id: String,
+    pub team_id: String,
+    pub channel_id: String,
+    pub user_id: String,
+    pub message_ts: String,
+    /// The Slack thread the message was in, if any.
+    pub inbound_thread_ts: Option<String>,
+    pub is_dm: bool,
+    /// The conversation's reply thread (the root in a channel; none in a DM).
+    pub conversation_thread_ts: Option<String>,
+}
+
+impl Target {
+    /// The thread a status, stream or card goes to: the conversation's root in a channel, the
+    /// message's own thread in a DM (an agent or Assistant thread). None = a plain DM message,
+    /// which Slack cannot stream into.
+    pub fn thread_ts(&self) -> Option<&str> {
+        if self.is_dm {
+            self.inbound_thread_ts.as_deref()
+        } else {
+            self.conversation_thread_ts.as_deref()
+        }
+    }
+}
+
+/// What the bot's status shows in Slack now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Shown {
+    #[default]
+    Idle,
+    Agent {
+        channel_id: String,
+        thread_ts: Option<String>,
+    },
+    Assistant {
+        channel_id: String,
+        thread_ts: String,
+    },
+    Eyes {
+        channel_id: String,
+        ts: String,
+    },
+}
+
+#[derive(Default)]
+pub struct ThreadState {
+    pub target: Option<Target>,
+    /// A bound bot's name (none for the main bot): the replies' `username`.
+    pub bot_name: Option<String>,
+    /// The bot works on the conversation (a run started and has not finished).
+    pub want_busy: bool,
+    pub shown: Shown,
+    /// One status change at a time per conversation.
+    pub ops: Arc<tokio::sync::Mutex<()>>,
+    /// A Slack stream of this conversation is open or being stopped: the outbox scan waits.
+    pub stream_active: bool,
+    pub watching: bool,
+}
+
+/// A request card this host posted (until it is settled).
+#[derive(Debug, Clone)]
+pub struct Card {
+    pub channel_id: String,
+    pub ts: String,
+    pub text: String,
+    /// A question card's question (its buttons are this question's options).
+    pub question: Option<UserInputQuestion>,
+}
+
+#[derive(Default)]
+pub struct AgentInner {
+    pub threads: HashMap<String, ThreadState>,
+    /// Connections whose workspace cannot stream (not_allowed, missing_scope, ...).
+    pub no_stream: HashSet<String>,
+    /// Connections without chat:write.customize: a bound bot's name goes before the text.
+    pub no_customize: HashSet<String>,
+    pub cards: HashMap<String, Card>,
+    /// Requests a card was posted (or is being posted) for, with their thread. A post that surely
+    /// did not reach Slack leaves the map, so the next scan's reconcile posts it again; a scan
+    /// drops the requests it read as closed.
+    pub carded: HashMap<String, String>,
+    /// Requests a click is resolving now: a second click meanwhile does nothing.
+    pub resolving: HashSet<String>,
+    /// Posts of a request's card that surely never left (with its thread), for the backoff.
+    pub card_attempts: HashMap<String, (String, u32)>,
+    /// Bounded per-`(connection_id, user_id)` cooldown timestamps for `AccountNotLinked` /
+    /// `LinkCodeRejected` notices so unlinked users cannot flood `slack_outbox`.
+    pub auth_notice_cooldown: HashMap<(String, String), Instant>,
+}
+
+/// The agent-surface state of one host's Slack runtime. In memory: a restart starts clean, and
+/// the durable outbox still has every reply.
+#[derive(Default)]
+pub struct AgentState {
+    inner: Mutex<AgentInner>,
+}
+
+impl AgentState {
+    /// Returns `true` when an auth/link notice may be enqueued for `(connection_id, user_id)` and
+    /// records the cooldown timestamp; returns `false` when still within cooldown or when the
+    /// bounded table is saturated by active cooldowns (fail-closed against OOM/flooding).
+    pub fn allow_auth_notice(&self, connection_id: &str, user_id: &str) -> bool {
+        self.allow_auth_notice_at(
+            connection_id,
+            user_id,
+            Instant::now(),
+            AUTH_NOTICE_COOLDOWN,
+            AUTH_NOTICE_COOLDOWN_MAX_ENTRIES,
+        )
+    }
+
+    pub fn allow_auth_notice_at(
+        &self,
+        connection_id: &str,
+        user_id: &str,
+        now: Instant,
+        cooldown: Duration,
+        max_entries: usize,
+    ) -> bool {
+        let mut inner = self.lock();
+        let key = (connection_id.to_owned(), user_id.to_owned());
+        if let Some(last) = inner.auth_notice_cooldown.get(&key)
+            && now.saturating_duration_since(*last) < cooldown
+        {
+            return false;
+        }
+        if !inner.auth_notice_cooldown.contains_key(&key)
+            && inner.auth_notice_cooldown.len() >= max_entries
+        {
+            inner
+                .auth_notice_cooldown
+                .retain(|_, ts| now.saturating_duration_since(*ts) < cooldown);
+            if inner.auth_notice_cooldown.len() >= max_entries {
+                return false;
+            }
+        }
+        inner.auth_notice_cooldown.insert(key, now);
+        true
+    }
+
+    pub fn clear_auth_notice_cooldown(&self, connection_id: &str, user_id: &str) {
+        let mut inner = self.lock();
+        inner
+            .auth_notice_cooldown
+            .remove(&(connection_id.to_owned(), user_id.to_owned()));
+    }
+}
+
+/// A reply line of a conversation thread, as the outbox scan sees it.
+#[derive(Debug, Clone)]
+pub struct ReplyLine {
+    pub text: String,
+    /// A run's result (`NotifyKind::Result`): may be the streamed answer without its repeated ack.
+    pub is_result: bool,
+    /// The run that wrote it: only a stream of the same run can have shown it.
+    pub run_id: Option<String>,
+}
+
+/// True when the streamed text already showed this notified line. guards::final_text drops an ack
+/// the final answer repeats, so a result may be the streamed text's tail after a whitespace.
+pub fn already_shown(streamed: &str, line: &ReplyLine) -> bool {
+    let shown = streamed.trim();
+    let text = line.text.trim();
+    if text.is_empty() {
+        return false;
+    }
+    shown == text
+        || (line.is_result
+            && shown.len() > text.len()
+            && shown.ends_with(text)
+            && shown[..shown.len() - text.len()].ends_with(char::is_whitespace))
+}
+
+/// What a stream of the line's run already put in Slack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Covered {
+    /// Slack confirmed all of it: the outbox posts nothing.
+    All,
+    /// The stream was cut short (a refused part, or a crash before its progress was saved):
+    /// the outbox posts the line past what Slack confirmed. It may repeat the last uncertain
+    /// chunk; it never repeats what Slack confirmed and never drops what it did not.
+    Rest(String),
+}
+
+pub fn covered(record: &SlackStreamedText, line: &ReplyLine) -> Option<Covered> {
+    let shown = record.shown();
+    if already_shown(shown, line) {
+        return Some(Covered::All);
+    }
+    let (shown, text, attempted) = (shown.trim(), line.text.trim(), record.text.trim());
+    if text.is_empty()
+        || !text.starts_with(shown)
+        || !(attempted.starts_with(text) || text.starts_with(attempted))
+    {
+        return None;
+    }
+    let rest = text[shown.len()..].trim_start();
+    Some(if rest.is_empty() {
+        Covered::All
+    } else {
+        Covered::Rest(rest.to_owned())
+    })
+}
+
+/// For each reply line, the stream record of its own run that covers it, and how (each record
+/// covers one line at most; a full match wins over a partial one). A line of another run, or of
+/// no run, is never covered.
+pub fn plan(records: &[SlackStreamedText], lines: &[ReplyLine]) -> Vec<Option<(i64, Covered)>> {
+    let mut pool: Vec<&SlackStreamedText> = records.iter().collect();
+    lines
+        .iter()
+        .map(|line| {
+            let run = line.run_id.as_deref()?;
+            let candidates: Vec<(usize, Covered)> = pool
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.run_id == run)
+                .filter_map(|(i, r)| covered(r, line).map(|c| (i, c)))
+                .collect();
+            let (index, how) = candidates
+                .iter()
+                .find(|(_, c)| *c == Covered::All)
+                .or_else(|| candidates.first())
+                .cloned()?;
+            Some((pool.remove(index).id, how))
+        })
+        .collect()
+}
+
+impl AgentState {
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, AgentInner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The message a conversation's bot is about to work on.
+    pub fn note_inbound(&self, thread_id: &str, target: Target) {
+        self.lock()
+            .threads
+            .entry(thread_id.to_owned())
+            .or_default()
+            .target = Some(target);
+    }
+
+    pub fn set_bot_name(&self, thread_id: &str, name: Option<String>) {
+        self.lock()
+            .threads
+            .entry(thread_id.to_owned())
+            .or_default()
+            .bot_name = name;
+    }
+
+    /// The bound bot's name for an outbox row (`notify:<threadId>:<seq>`); none for notices and the
+    /// main bot.
+    pub fn bot_name_for_key(&self, idempotency_key: &str) -> Option<String> {
+        let thread_id = idempotency_key.strip_prefix("notify:")?.rsplit_once(':')?.0;
+        self.lock()
+            .threads
+            .get(thread_id)
+            .and_then(|t| t.bot_name.clone())
+    }
+
+    pub fn customize_ok(&self, connection_id: &str) -> bool {
+        !self.lock().no_customize.contains(connection_id)
+    }
+
+    pub fn mark_no_customize(&self, connection_id: &str) {
+        self.lock().no_customize.insert(connection_id.to_owned());
+    }
+
+    pub fn stream_ok(&self, connection_id: &str) -> bool {
+        !self.lock().no_stream.contains(connection_id)
+    }
+
+    /// A stream of the conversation is being written: the outbox scan leaves its reply lines for
+    /// later (the watcher scans again when the stream ends), so a line never goes out beside the
+    /// stream that shows it. A finished stream is recorded durably before this turns false.
+    pub fn stream_open(&self, thread_id: &str) -> bool {
+        self.lock()
+            .threads
+            .get(thread_id)
+            .is_some_and(|t| t.stream_active)
+    }
+
+    pub fn set_stream_active(&self, thread_id: &str, active: bool) {
+        self.lock()
+            .threads
+            .entry(thread_id.to_owned())
+            .or_default()
+            .stream_active = active;
+    }
+
+    pub fn target(&self, thread_id: &str) -> Option<Target> {
+        self.lock()
+            .threads
+            .get(thread_id)
+            .and_then(|t| t.target.clone())
+    }
+
+    pub fn shown(&self, thread_id: &str) -> Shown {
+        self.lock()
+            .threads
+            .get(thread_id)
+            .map(|t| t.shown.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn card(&self, request_id: &str) -> Option<Card> {
+        self.lock().cards.get(request_id).cloned()
+    }
+}
+
+/// One assistant message streaming into Slack.
+pub struct LiveText {
+    pub item_id: goat2_contracts::ItemId,
+    pub stream: u64,
+    /// The run the item belongs to (the thread's active run when its stream started).
+    pub run_id: Option<String>,
+    /// The stream's durable record ([SlackStreamedText]).
+    pub record: Option<i64>,
+    /// UTF-16 units of the item received: the next delta's offset.
+    pub units: u64,
+    pub text: String,
+    /// Bytes of `text` already in the Slack stream.
+    pub sent: usize,
+    /// The Slack stream's message ts once started.
+    pub ts: Option<String>,
+    pub channel_id: String,
+    /// Text was missed (a lagged receiver, a gap): the stream (if any) is stopped as it is and the
+    /// outbox posts the whole answer.
+    pub broken: bool,
+    /// No stream for this item (unsupported, or it ended before the first flush): the outbox has it.
+    pub skip: bool,
+    pub due: Option<tokio::time::Instant>,
+}
+
+impl LiveText {
+    pub fn new(item_id: goat2_contracts::ItemId, stream: u64, offset: u64) -> Self {
+        Self {
+            item_id,
+            stream,
+            run_id: None,
+            record: None,
+            units: offset,
+            text: String::new(),
+            sent: 0,
+            ts: None,
+            channel_id: String::new(),
+            // Joined mid-item without its start (offset > 0): never streamed.
+            broken: offset != 0,
+            skip: false,
+            due: None,
+        }
+    }
+
+    pub fn push(&mut self, offset: u64, text: &str) {
+        if self.broken {
+            return;
+        }
+        if offset != self.units {
+            self.broken = true;
+            return;
+        }
+        self.text.push_str(text);
+        self.units += text.encode_utf16().count() as u64;
+        if self.due.is_none() && !self.skip {
+            self.due = Some(tokio::time::Instant::now() + COALESCE);
+        }
+    }
+}
+
+pub fn text_of<'a>(event: &'a Value, key: &str) -> Option<&'a str> {
+    event
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// The conversation a Slack event is about: one per DM channel, else the thread's root.
+pub fn event_conversation_key(
+    team: &str,
+    channel: &str,
+    thread_ts: Option<&str>,
+) -> Option<String> {
+    if channel.starts_with('D') {
+        Some(format!("{team}:{channel}:dm"))
+    } else {
+        thread_ts.map(|ts| format!("{team}:{channel}:{ts}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_that_drops_a_repeated_ack_is_the_streamed_texts_tail() {
+        let result = |t: &str| ReplyLine {
+            text: t.into(),
+            is_result: true,
+            run_id: None,
+        };
+        let ack = |t: &str| ReplyLine {
+            text: t.into(),
+            is_result: false,
+            run_id: None,
+        };
+        assert!(already_shown(
+            "Checking the tests. All pass.",
+            &result("All pass.")
+        ));
+        assert!(already_shown("  All pass. ", &ack("All pass.")));
+        assert!(!already_shown(
+            "Checking the tests. All pass.",
+            &ack("All pass.")
+        ));
+        assert!(!already_shown("Checking-in done", &result("in done")));
+        assert!(!already_shown("Done.", &result("")));
+    }
+    #[test]
+    fn a_stream_only_covers_lines_of_its_own_run_once() {
+        let record = |id: i64, run: &str, text: &str, shown_len: usize| SlackStreamedText {
+            id,
+            thread_id: "thr".into(),
+            run_id: run.into(),
+            text: text.into(),
+            shown_len,
+            created_at_ms: 0,
+        };
+        let line = |run: Option<&str>, text: &str, is_result: bool| ReplyLine {
+            text: text.into(),
+            is_result,
+            run_id: run.map(str::to_owned),
+        };
+        let records = [
+            record(1, "run_1", "Checking now. All pass.", 23),
+            record(2, "run_1", "Checking now.", 13),
+            // Cut short: Slack confirmed "Deploying" only.
+            record(3, "run_3", "Deploying now. Done", 9),
+            // Nothing confirmed.
+            record(4, "run_4", "Hi", 0),
+        ];
+        let lines = [
+            // Another run says the same: posted.
+            line(Some("run_2"), "Checking now.", false),
+            // No run: posted.
+            line(None, "Checking now.", false),
+            line(Some("run_1"), "Checking now.", false),
+            line(Some("run_1"), "All pass.", true),
+            // Each record covers one line only.
+            line(Some("run_1"), "Checking now.", false),
+            line(Some("run_3"), "Deploying now. Done.", true),
+            line(Some("run_4"), "Hi there.", true),
+        ];
+        assert_eq!(
+            plan(&records, &lines),
+            [
+                None,
+                None,
+                Some((2, Covered::All)),
+                Some((1, Covered::All)),
+                None,
+                Some((3, Covered::Rest("now. Done.".into()))),
+                Some((4, Covered::Rest("Hi there.".into()))),
+            ]
+        );
+    }
+    #[test]
+    fn events_map_to_their_conversation() {
+        assert_eq!(
+            event_conversation_key("T1", "D1", Some("1.2")).as_deref(),
+            Some("T1:D1:dm")
+        );
+        assert_eq!(
+            event_conversation_key("T1", "C1", Some("1.2")).as_deref(),
+            Some("T1:C1:1.2")
+        );
+        assert_eq!(event_conversation_key("T1", "C1", None), None);
+    }
+}

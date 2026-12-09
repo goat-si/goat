@@ -450,7 +450,7 @@
     "name": "goat_mcp_server_status",
     "summary": "Read MCP server secret presence and engine compatibility.",
     "description": "Inspect status, secret presence, and per-engine compatibility for one or all configured MCP servers. Checks secret presence without ever reading or returning raw secret values.",
-    "guide": "Check configured MCP server health, secret presence metadata, and per-engine compatibility on this machine. Omit name to inspect all servers or pass name for one server. Secret presence is verified without reading or returning raw secret values.",
+    "guide": "Check configured MCP server health, secret presence metadata, and per-engine compatibility on this machine. Omit name to inspect all servers or pass name for one server. Secret presence is verified without reading or returning raw secret values. HTTP servers also report their OAuth sign-in (oauth.state); status needs_sign_in means the person must sign in again in Settings > Skills & MCP.",
     "effect": "read",
     "requires": "either",
     "hostRoutable": false,

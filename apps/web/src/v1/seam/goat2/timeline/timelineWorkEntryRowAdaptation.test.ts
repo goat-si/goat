@@ -9,6 +9,7 @@ const V1 = "369891e01ddff3e839e1a470a68ceb86ebcb527d13780e2cfa21a2a8d964d35a";
 const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
   ['import { ToolRowDecorationsContext } from "../../goat2/timeline/toolRowDecorations";\n', ""],
   ['import { screenRunPresentation } from "../../goat2/timeline/screenCellRow";\n', ""],
+  ['import { ScreenRunInlineSummary, ScreenRunRowIcon } from "../../seam/components/chat/ScreenRunInline";\n', ""],
   ['import { ScreenCellThumbnails } from "./ScreenCellThumbnails";\n', ""],
   ['import { ViewedToolImages } from "./ViewedToolImages";\n', ""],
   ['import { SetupRefusalContext, SetupRefusalPrompt } from "../../seam/goat2/worktree/setupRefusalContext";\n', ""],
@@ -20,13 +21,40 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
   ["  const screenPresentation = screenMeta ? screenRunPresentation(screenMeta) : undefined;\n", ""],
   ["(screenPresentation?.title ?? computerUse?.summary ??", "(computerUse?.summary ??"],
   ["  const toolSummary = screenPresentation?.summary || workEntryToolSummary(workEntry.structuredPayload) || null;", "  const toolSummary = workEntryToolSummary(workEntry.structuredPayload) ?? null;"],
-  ["    Boolean(screenMeta?.calls?.length) || hasHistory ||", "    hasHistory ||"],
+  ["    Boolean(screenMeta?.calls?.length || screenMeta?.steps?.length || screenMeta?.errorCode) || hasHistory ||", "    hasHistory ||"],
   [
-    `            {screenPresentation?.outcome ? (
-              <span className="shrink-0 rounded-sm bg-muted px-1.5 text-2xs text-muted-foreground" data-screen-outcome={screenPresentation.outcome}>
-                {screenPresentation.outcome}
-              </span>
-            ) : null}
+    `          {screenMeta && !showWarningIndicator && !showDestructiveRowStyle ? (
+            <ScreenRunRowIcon screenRun={screenMeta} />
+          ) : (
+            <ToolActivityIconView
+              icon={entryToolIcon}
+              fallbackName={entryIconName}
+              className="block size-[0.71875rem] shrink-0 stroke-2"
+              muted
+            />
+          )}`,
+    `          <ToolActivityIconView
+            icon={entryToolIcon}
+            fallbackName={entryIconName}
+            className="block size-[0.71875rem] shrink-0 stroke-2"
+            muted
+          />`,
+  ],
+  [
+    `            {screenMeta ? (
+              <ScreenRunInlineSummary
+                screenRun={screenMeta}
+                outcome={screenPresentation?.outcome}
+                fallbackTitle={previewText}
+              />
+            ) : (
+              <>
+`,
+    "",
+  ],
+  [
+    `              </>
+            )}
 `,
     "",
   ],

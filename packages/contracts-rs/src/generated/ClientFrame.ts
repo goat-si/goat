@@ -133,6 +133,8 @@ import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadEnvModeKnown } from "./ThreadEnvModeKnown.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKindKnown } from "./ThreadKindKnown.ts";
+import type { ThreadSearchRole } from "./ThreadSearchRole.ts";
+import type { ThreadSearchScope } from "./ThreadSearchScope.ts";
 import type { VcsRefKind } from "./VcsRefKind.ts";
 import type { WorkspaceFileRange } from "./WorkspaceFileRange.ts";
 import type { WorkspaceRestoreMode } from "./WorkspaceRestoreMode.ts";
@@ -844,7 +846,38 @@ offset?: number,
 /**
  * Retry only these remote peer host ids (skipping local and other peers); absent searches local + all connected peers.
  */
-hosts?: Array<string>, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef,
+hosts?: Array<string>,
+/**
+ * Which threads to read (W4-1): `thread` and `subtree` need `threadId` and read this
+ * machine only; `project` needs `projectIds`; `all` takes none. Absent: `projectIds`
+ * decides, as before.
+ */
+scope?: ThreadSearchScope,
+/**
+ * The thread a `thread` or `subtree` scope starts at.
+ */
+threadId?: ThreadId,
+/**
+ * Only messages written at or after this time (RFC 3339 or `YYYY-MM-DD` UTC); titles
+ * are then not matched.
+ */
+since?: string,
+/**
+ * Only messages written before this time (a bare date covers that whole day).
+ */
+until?: string,
+/**
+ * Only messages by these roles; titles are then not matched.
+ */
+roles?: Array<ThreadSearchRole>,
+/**
+ * Up to this many hits of each thread, newest message first (1..=20; absent: one).
+ */
+hitsPerThread?: number,
+/**
+ * Neighbouring messages returned on each side of a message hit (0..=3; absent: 0).
+ */
+contextMessages?: number, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef,
 /**
  * Ask for `terminal_resized` frames: the terminal's grid now, then each time it changes
  * (another viewer or another client of the core resized it). A host that predates this
@@ -1224,7 +1257,15 @@ address: string,
 /**
  * This machine's name in the joined fleet; absent keeps its Pen name.
  */
-name?: string, } | { "type": "code_join_finish", reqId: string, clientRequestId: string, joinId: string, confirm: boolean, } | { "type": "lan_lease", reqId: string, clientRequestId: string, leaseId: string, release: boolean, } | { "type": "code_join_answer", reqId: string, clientRequestId: string, id: string, accept: boolean, } | { "type": "identity_read", reqId: string, clientRequestId: string, } | { "type": "identity_set", reqId: string, clientRequestId: string, ownerName?: string, machineName?: string, } | { "type": "fleet_update_check", reqId: string, clientRequestId: string, includeRuntimes?: boolean, force?: boolean, hosts?: Array<string>, } | { "type": "fleet_update_apply", reqId: string, clientRequestId: string, serverIds: Array<string>, runtimeIds: Array<string>,
+name?: string, } | { "type": "code_join_finish", reqId: string, clientRequestId: string, joinId: string, confirm: boolean, } | { "type": "lan_lease", reqId: string, clientRequestId: string, leaseId: string, release: boolean, } | { "type": "code_join_answer", reqId: string, clientRequestId: string, id: string, accept: boolean, } | { "type": "machine_invite_create", reqId: string, clientRequestId: string, } | { "type": "machine_join_invite", reqId: string, clientRequestId: string,
+/**
+ * Single-use Pen 2 invite token minted by the target machine.
+ */
+token: string,
+/**
+ * Optional Pen name for this machine in the joined fleet.
+ */
+name?: string, } | { "type": "identity_read", reqId: string, clientRequestId: string, } | { "type": "identity_set", reqId: string, clientRequestId: string, ownerName?: string, machineName?: string, } | { "type": "fleet_update_check", reqId: string, clientRequestId: string, includeRuntimes?: boolean, force?: boolean, hosts?: Array<string>, } | { "type": "fleet_update_apply", reqId: string, clientRequestId: string, serverIds: Array<string>, runtimeIds: Array<string>,
 /**
  * A person's "Force update now" (#4750): run even while threads are working on the
  * target machines (they may be interrupted). Absent or false: those items wait.

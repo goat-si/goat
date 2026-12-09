@@ -319,6 +319,8 @@ export class GhosttyTerminalSurface {
   readonly canvas: HTMLCanvasElement;
   readonly input: HTMLTextAreaElement;
   readonly scrollbar: HTMLDivElement;
+  /** The in-progress IME composition, shown over the cursor cell; hidden when nothing is composing. */
+  readonly preedit: HTMLDivElement;
   /** The drawn grid: the shared PTY grid, clamped per axis to the measured one. */
   cols = 1;
   rows = 1;
@@ -433,6 +435,7 @@ export class GhosttyTerminalSurface {
     input: HTMLTextAreaElement,
     scrollbar: HTMLDivElement,
     scrollbarThumb: HTMLDivElement,
+    preedit: HTMLDivElement,
     context: CanvasRenderingContext2D,
     core: GhosttyTerminalCore,
     metrics: GhosttyCellMetrics,
@@ -445,6 +448,7 @@ export class GhosttyTerminalSurface {
     this.input = input;
     this.scrollbar = scrollbar;
     this.scrollbarThumb = scrollbarThumb;
+    this.preedit = preedit;
     this.context = context;
     this.core = core;
     this.mouseAnyEventTracking = core.isMouseAnyEventTracking();
@@ -490,6 +494,14 @@ export class GhosttyTerminalSurface {
     scrollbarThumb.className =
       "absolute inset-x-px top-0 rounded-[3px] bg-[var(--app-scrollbar-thumb)] transition-[background-color] duration-adjust ease-[ease-out] group-hover:bg-[var(--app-scrollbar-thumb-hover)] group-focus-visible:bg-[var(--app-scrollbar-thumb-hover)]";
     scrollbar.append(scrollbarThumb);
+    // IME composition text (Korean syllables, kana, pinyin) is drawn over the cursor cell until it commits;
+    // the textarea that receives it stays invisible.
+    const preedit = document.createElement("div");
+    preedit.className = "goat-ghostty-preedit";
+    preedit.setAttribute("aria-hidden", "true");
+    preedit.hidden = true;
+    preedit.style.cssText =
+      "position:absolute;z-index:1;pointer-events:none;white-space:pre;text-decoration:underline;";
     const updateAccessibleNames = () => {
       const english = getI18nSnapshot().locale === DEFAULT_LOCALE;
       input.setAttribute("aria-label", english ? "Terminal input" : t("Terminal input"));
@@ -499,7 +511,7 @@ export class GhosttyTerminalSurface {
       );
     };
     updateAccessibleNames();
-    mount.replaceChildren(canvas, input, scrollbar);
+    mount.replaceChildren(canvas, input, scrollbar, preedit);
     const context = canvas.getContext("2d", { alpha: options.transparentBackground === true });
     if (!context) throw new Error("Canvas 2D is unavailable");
     context.fillStyle = `rgb(${options.theme.background.r}, ${options.theme.background.g}, ${options.theme.background.b})`;
@@ -534,6 +546,7 @@ export class GhosttyTerminalSurface {
         input,
         scrollbar,
         scrollbarThumb,
+        preedit,
         context,
         core,
         metrics,
@@ -597,6 +610,7 @@ export class GhosttyTerminalSurface {
     if (this.disposed) return;
     this.theme = theme;
     this.core.setTheme(theme);
+    this.stylePreedit();
     this.forceFullRender = true;
     this.requestRender();
   }
@@ -972,6 +986,7 @@ export class GhosttyTerminalSurface {
     }
     this.removeEvents();
     this.core.dispose();
+    this.preedit.remove();
     if (
       this.canvas.parentElement === this.mount ||
       this.input.parentElement === this.mount ||
@@ -1153,6 +1168,7 @@ export class GhosttyTerminalSurface {
   private readonly onBlur = () => {
     this.setFocused(false);
     this.pasteShortcutGesture = null;
+    this.hidePreedit();
     this.refreshHoveredLink();
     this.cursorOn = true;
     this.requestRender();
@@ -1226,8 +1242,20 @@ export class GhosttyTerminalSurface {
     this.composing = true;
   };
 
+  private readonly onCompositionUpdate = (event: CompositionEvent) => {
+    const text = event.data ?? "";
+    if (text.length === 0) {
+      this.hidePreedit();
+      return;
+    }
+    this.preedit.textContent = text;
+    this.stylePreedit();
+    this.preedit.hidden = false;
+  };
+
   private readonly onCompositionEnd = (event: CompositionEvent) => {
     this.composing = false;
+    this.hidePreedit();
     const data = this.input.value || event.data;
     if (data.length > 0) this.sendInput(data);
     this.input.value = "";
@@ -1258,6 +1286,25 @@ export class GhosttyTerminalSurface {
       this.compositionSuppressionTimer = null;
     }
     this.compositionInputToSuppress = null;
+  }
+
+  private hidePreedit(): void {
+    if (this.preedit.hidden && !this.preedit.textContent) return;
+    this.preedit.hidden = true;
+    this.preedit.textContent = "";
+  }
+
+  /** Places the composition on the cursor cell, in the terminal's font and colors. */
+  private stylePreedit(): void {
+    if (this.preedit.hidden && !this.preedit.textContent) return;
+    const style = this.preedit.style;
+    const { foreground, background } = this.theme;
+    style.left = this.input.style.left;
+    style.top = this.input.style.top;
+    style.font = `${this.fontSize}px ${this.fontFamily}`;
+    style.lineHeight = `${this.metrics.height}px`;
+    style.color = `rgb(${foreground.r}, ${foreground.g}, ${foreground.b})`;
+    style.backgroundColor = `rgb(${background.r}, ${background.g}, ${background.b})`;
   }
 
   private readonly onPointerDown = (event: PointerEvent) => {
@@ -1781,6 +1828,7 @@ export class GhosttyTerminalSurface {
     this.input.addEventListener("paste", this.onPaste);
     this.input.addEventListener("copy", this.onCopyEvent);
     this.input.addEventListener("compositionstart", this.onCompositionStart);
+    this.input.addEventListener("compositionupdate", this.onCompositionUpdate);
     this.input.addEventListener("compositionend", this.onCompositionEnd);
     this.canvas.addEventListener("pointerdown", this.onPointerDown);
     this.canvas.addEventListener("pointermove", this.onPointerMove);
@@ -1811,6 +1859,7 @@ export class GhosttyTerminalSurface {
     this.input.removeEventListener("paste", this.onPaste);
     this.input.removeEventListener("copy", this.onCopyEvent);
     this.input.removeEventListener("compositionstart", this.onCompositionStart);
+    this.input.removeEventListener("compositionupdate", this.onCompositionUpdate);
     this.input.removeEventListener("compositionend", this.onCompositionEnd);
     this.canvas.removeEventListener("pointerdown", this.onPointerDown);
     this.canvas.removeEventListener("pointermove", this.onPointerMove);
@@ -2043,6 +2092,8 @@ export class GhosttyTerminalSurface {
     this.input.style.left = `${left}px`;
     this.input.style.top = `${top}px`;
     this.input.style.height = `${this.metrics.height}px`;
+    // A composition follows the cursor while output moves it.
+    this.stylePreedit();
   }
 
   private cellAt(clientX: number, clientY: number): { x: number; y: number } {

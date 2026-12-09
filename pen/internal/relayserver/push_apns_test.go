@@ -612,6 +612,37 @@ func TestLoadAPNsKeyFileIsBounded(t *testing.T) {
 	}
 }
 
+func TestAPNsIncludesOpaqueRoutingAndThreadID(t *testing.T) {
+	fx := newAPNsFixture(t, nil)
+	badge := 2
+	outcome, err := fx.provider.Send(context.Background(), PushTarget{
+		Platform:    PushPlatformIOS,
+		Environment: PushEnvProduction,
+		Token:       apnsTestToken,
+	}, PushMessage{
+		Kind:          PushKindNeedsYou,
+		EventID:       "ev-route-1",
+		Title:         pushTitle,
+		Body:          pushBodyNeedsYou,
+		Badge:         &badge,
+		TTL:           time.Minute,
+		ThreadID:      "thr_123",
+		BotID:         "main",
+		EnvironmentID: "node_abc",
+	})
+	if err != nil || outcome != PushDelivered {
+		t.Fatalf("Send = (%v, %v)", outcome, err)
+	}
+	payload := pushDecodeJSON(t, fx.seen[0].body)
+	aps := payload["aps"].(map[string]any)
+	if got := aps["thread-id"]; got != "node_abc:thr_123" {
+		t.Fatalf("aps.thread-id = %v, want node_abc:thr_123", got)
+	}
+	if payload["threadId"] != "thr_123" || payload["botId"] != "main" || payload["environmentId"] != "node_abc" {
+		t.Fatalf("unexpected routing payload: %v", payload)
+	}
+}
+
 var pushTestRSAKeyOnce = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
 // pushTestRSAKey returns one ephemeral RSA-2048 key per test binary run.

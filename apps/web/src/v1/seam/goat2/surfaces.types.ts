@@ -9,6 +9,8 @@ import type { ProviderPortShape } from "../../../providers/providerPortTypes.ts"
 import type { CuaLocale } from "./surfaces.screens.types.ts";
 export * from "./surfaces.composer.types.ts";
 export * from "./surfaces.screens.types.ts";
+export declare const V1Alert: import("react").ComponentType<import("react").PropsWithChildren>;
+export declare const V1AlertDescription: import("react").ComponentType<import("react").PropsWithChildren>;
 
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
@@ -73,6 +75,10 @@ export declare const RailAccountMenu: ComponentType<{
   readonly onOpen: (path: string) => void;
   /** Opens the machine list (rail Machines / Fleet); the menu shows "Machines" only when set. */
   readonly onOpenMachines?: (() => void) | undefined;
+  /** Opens the built-in Help & Capabilities dialog; shown only when set. */
+  readonly onOpenHelp?: (() => void) | undefined;
+  /** Opens the in-app Report a Problem modal; shown only when set. */
+  readonly onOpenReportProblem?: (() => void) | undefined;
 }>;
 export declare const RailDestinationTooltip: ComponentType<{
   readonly label: ReactNode;

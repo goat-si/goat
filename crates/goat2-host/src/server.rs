@@ -265,6 +265,7 @@ pub struct Running {
     pub lifecycle: Arc<crate::lifecycle::Lifecycle>,
     /// Voice PCM16 WebSocket relay & speech sidecar lifecycle handle (`/ws/speech/{session_id}`).
     pub speech: Arc<crate::speech::SpeechService>,
+    cua: Option<Arc<crate::cua::engine::CuaAppEngine>>, // stopped after the engines (#4771)
 }
 
 impl Running {
@@ -276,6 +277,7 @@ impl Running {
         let _ = self.keep_awake.await;
         self.speech.shutdown().await;
         self.host.shutdown().await;
+        futures_util::future::OptionFuture::from(self.cua.as_ref().map(|e| e.shutdown())).await;
         self.server.abort();
         self.ticker.abort();
         // The listener lives in the server task: wait until it is dropped, so the port is free
@@ -477,27 +479,10 @@ async fn start_inner(
     // computer_use_unavailable as before.
     let cua_desk = std::sync::Arc::new(crate::cua::desk::HostDesk::default());
     let mut cua_engine = None;
-    let mut fake_preview_cua_stop: Option<(
-        std::sync::Arc<std::sync::atomic::AtomicBool>,
-        std::sync::Arc<crate::cua::live_frames::LiveStateSignal>,
-    )> = None;
-    let fake_preview_enabled = std::env::var("GOAT2_TEST_FAKE_PREVIEW_FRAMES").as_deref()
-        == Ok("1")
-        && std::env::current_exe()
-            .ok()
-            .is_some_and(|exe| !crate::cua::driver::is_packaged_executable(&exe));
-    if fake_preview_enabled {
-        let emergency_stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let private_mode = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-            std::env::var("GOAT2_TEST_FAKE_PREVIEW_PRIVATE").as_deref() == Ok("1"),
-        ));
-        let signal = crate::cua::live_frames::LiveStateSignal::new();
-        opts.preview_frames = Some(crate::cua::live_frames::FakeE2eFrameSource::build_hub(
-            emergency_stopped.clone(),
-            private_mode.clone(),
-            signal.clone(),
-        ));
-        fake_preview_cua_stop = Some((emergency_stopped, signal));
+    let mut fake_preview_cua_stop = None;
+    if let Some((hub, stop)) = crate::cua::live_frames::FakeE2eFrameSource::from_env() {
+        opts.preview_frames = Some(hub);
+        fake_preview_cua_stop = Some(stop);
     }
     if real_engine && crate::cua::status::serves() {
         let engine = std::sync::Arc::new(crate::cua::engine::CuaAppEngine::for_host_deferred(
@@ -536,8 +521,17 @@ async fn start_inner(
             None => crate::screen::phone_port::Goat2PhoneEngine::for_host(&data_dir),
         }));
     }
+    let phone_engine = opts.phone_engine.clone();
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
+    if let Some(engine) = phone_engine {
+        // A person's taps and typing on a device preview make agent phone mutations yield.
+        use crate::screen::collab::HumanInputKind::{Tap, Typing};
+        let sink = move |id: &str, typing: bool| {
+            engine.note_human_input(id, if typing { Typing } else { Tap })
+        };
+        host.devices().attach_human_input_sink(Arc::new(sink));
+    }
     // P4-B: new runs and commands wait for restart recovery, which runs once the listener answers.
     let sched = host.scheduler();
     sched.startup.begin(Box::new(sched.hold_new_runs()));
@@ -854,7 +848,8 @@ async fn start_inner(
         .merge(crate::control::repl::router(
             host.clone(),
             http_guard.clone(),
-        ));
+        ))
+        .merge(host.mcp_oauth_gateway_router());
     let app = match (host.remote_links(), overflow) {
         (Some(links), Some(overflow)) => app.merge(crate::remote_links::debug_router(
             links.clone(),
@@ -937,6 +932,7 @@ async fn start_inner(
         _drain_listener: drain_listener,
         lifecycle,
         speech,
+        cua: cua_engine,
     })
 }
 

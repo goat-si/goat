@@ -3134,12 +3134,17 @@ fn core_command(
                     command.env("DBUS_SESSION_BUS_ADDRESS", bus);
                 }
             }
+            // systemd refuses a second scope under a loaded unit name, so two calls in the same
+            // millisecond (a start and a restart, or parallel services in one process) need the
+            // per-process sequence number to stay apart.
+            static SCOPE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let unit = format!(
-                "goat2-hc-{}-{}",
+                "goat2-hc-{}-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis())
+                    .map_or(0, |d| d.as_millis()),
+                SCOPE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             );
             command
                 .args(["--user", "--scope", "--collect", "--quiet", "--unit"])
@@ -3487,6 +3492,10 @@ mod core_placement_tests {
         );
         assert!(args[5].starts_with("goat2-hc-"), "{args:?}");
         assert_eq!(&args[6..], ["--", "/data/bin/hc", "server", "restart"]);
+        // Two calls in the same millisecond still name different scopes (systemd refuses a loaded name).
+        let again = core_command(Path::new("/data/bin/hc"), "start", &scope);
+        let again_unit = again.as_std().get_args().nth(5).unwrap().to_owned();
+        assert_ne!(again_unit.to_string_lossy(), args[5], "{args:?}");
         assert!(
             std.get_envs().any(|(k, v)| k == "XDG_RUNTIME_DIR"
                 && v == Some(std::ffi::OsStr::new("/run/user/1000")))

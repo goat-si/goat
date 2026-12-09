@@ -1,0 +1,184 @@
+//! [SlackChannelManager]: replies into the durable outbox and its flush under the lease.
+
+// discipline-allow: suppression-reason split out of slack/mod.rs, it shares that module's imports and private items
+#[allow(clippy::wildcard_imports)]
+use super::*;
+
+impl SlackChannelManager {
+    /// Fence-checked idempotent enqueue of an outbound Slack reply into the durable outbox ledger,
+    /// one row per chunk of at most [SLACK_CHUNK_UTF16_UNITS] (keys `<key>`, `<key>#1`, ...).
+    #[allow(clippy::too_many_arguments)] // reason: one call's fields, as its callers hold them (moved unchanged)
+    pub fn enqueue_reply(
+        &self,
+        connection_id: &str,
+        holder_machine_id: &str,
+        lease_seq: u64,
+        idempotency_key: impl Into<String>,
+        reply_address: ReplyAddress,
+        text: impl Into<String>,
+        now_ms: u64,
+    ) -> Result<Vec<OutboxEnqueueOutcome>, SlackManagerError> {
+        self.ensure_exists(connection_id)?;
+        self.leases
+            .verify_fence(connection_id, holder_machine_id, lease_seq, now_ms)?;
+        let key = idempotency_key.into();
+        let text = text.into();
+        let mut outcomes = Vec::new();
+        for (index, chunk) in chunk_slack_text(&text).into_iter().enumerate() {
+            let idempotency_key = if index == 0 {
+                key.clone()
+            } else {
+                format!("{key}#{index}")
+            };
+            outcomes.push(self.outbox.enqueue(
+                OutboxEnqueueRequest {
+                    connection_id: connection_id.to_owned(),
+                    idempotency_key,
+                    lease_seq,
+                    reply_address: reply_address.clone(),
+                    text: chunk,
+                    max_attempts: None,
+                },
+                now_ms,
+            )?);
+        }
+        Ok(outcomes)
+    }
+
+    /// Claims and flushes up to `limit` due outbox entries using `deliver`, enforcing lease fencing
+    /// before claiming and before each delivery call and redacting any recorded failure.
+    pub fn flush_outbox<F>(
+        &self,
+        connection_id: &str,
+        holder_machine_id: &str,
+        lease_seq: u64,
+        now_ms: u64,
+        limit: usize,
+        deliver: F,
+    ) -> Result<Vec<SlackOutboxEntry>, SlackManagerError>
+    where
+        F: FnMut(&SlackOutboxEntry) -> SlackDeliveryResult,
+    {
+        self.flush_outbox_with_clock(
+            connection_id,
+            holder_machine_id,
+            lease_seq,
+            limit,
+            || now_ms,
+            deliver,
+        )
+    }
+
+    /// Claims and flushes up to `limit` due outbox entries using `deliver`, querying `clock` for
+    /// fresh timestamps before claiming, before each delivery call, and when persisting outcomes so
+    /// lease expiry mid-batch is detected immediately.
+    pub fn flush_outbox_with_clock<C, F>(
+        &self,
+        connection_id: &str,
+        holder_machine_id: &str,
+        lease_seq: u64,
+        limit: usize,
+        mut clock: C,
+        mut deliver: F,
+    ) -> Result<Vec<SlackOutboxEntry>, SlackManagerError>
+    where
+        C: FnMut() -> u64,
+        F: FnMut(&SlackOutboxEntry) -> SlackDeliveryResult,
+    {
+        self.ensure_exists(connection_id)?;
+        let secrets = self.connection_secret_values(connection_id);
+        let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+        let mut results = Vec::new();
+        let mut last_now: Option<u64> = None;
+
+        // One row is claimed right before it is sent: a stop (lease loss, error, crash) between
+        // sends leaves the rows not yet sent pending, and only the row in the sender's hands can
+        // become ambiguous.
+        for _ in 0..limit {
+            let claim_now = clock();
+            last_now = Some(claim_now);
+            self.leases
+                .verify_fence(connection_id, holder_machine_id, lease_seq, claim_now)?;
+            let Some(entry) = self
+                .outbox
+                .claim_due(connection_id, lease_seq, claim_now, 1)?
+                .pop()
+            else {
+                break;
+            };
+            // The fence was checked with a fresh timestamp just before this claim, so a lease
+            // that expired during an earlier send stops the batch before this row is taken.
+            let delivery = deliver(&entry);
+            let outcome_now = clock();
+            last_now = Some(outcome_now);
+            let updated = match delivery {
+                SlackDeliveryResult::Delivered { slack_message_ts } => self.outbox.mark_delivered(
+                    &entry.outbox_id,
+                    lease_seq,
+                    &slack_message_ts,
+                    outcome_now,
+                )?,
+                SlackDeliveryResult::RetryableError {
+                    message,
+                    retry_after_ms,
+                } => {
+                    let updated = self.outbox.mark_retryable_failure(
+                        &entry.outbox_id,
+                        lease_seq,
+                        &message,
+                        retry_after_ms,
+                        &secret_refs,
+                        outcome_now,
+                    )?;
+                    self.record_delivery_error(
+                        connection_id,
+                        "retryable_delivery_error",
+                        &secret_refs,
+                        Some(entry.reply_address.channel_id.clone()),
+                        outcome_now,
+                    );
+                    updated
+                }
+                SlackDeliveryResult::Ambiguous { message } => {
+                    let updated = self.outbox.mark_ambiguous(
+                        &entry.outbox_id,
+                        lease_seq,
+                        &message,
+                        &secret_refs,
+                        outcome_now,
+                    )?;
+                    self.record_delivery_error(
+                        connection_id,
+                        "ambiguous",
+                        &secret_refs,
+                        Some(entry.reply_address.channel_id.clone()),
+                        outcome_now,
+                    );
+                    updated
+                }
+                SlackDeliveryResult::PermanentError { code, message } => {
+                    let updated = self.outbox.mark_permanent_failure(
+                        &entry.outbox_id,
+                        lease_seq,
+                        &message,
+                        &secret_refs,
+                        outcome_now,
+                    )?;
+                    self.record_delivery_error(
+                        connection_id,
+                        &code,
+                        &secret_refs,
+                        Some(entry.reply_address.channel_id.clone()),
+                        outcome_now,
+                    );
+                    updated
+                }
+            };
+            results.push(updated);
+        }
+        if let Some(now_ms) = last_now {
+            self.maybe_prune_periodic(now_ms);
+        }
+        Ok(results)
+    }
+}

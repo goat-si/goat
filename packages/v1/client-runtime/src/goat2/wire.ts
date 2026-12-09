@@ -39,7 +39,7 @@ export {
   exceedsHostFrameLimit,
 };
 export class Goat2WireClosedError extends Data.TaggedError("Goat2WireClosedError")<{ code: number; reason: string }> {}
-export class Goat2WireError extends Data.TaggedError("Goat2WireError")<{ message: string; kind?: "protocol" | "unsupported_version" }> {}
+export class Goat2WireError extends Data.TaggedError("Goat2WireError")<{ message: string; kind?: "protocol" | "server_too_old" | "server_too_new" }> {}
 export class Goat2CommandError extends Data.TaggedError("Goat2CommandError")<{ code: string; reason: string; message: string }> {}
 export class Goat2ResultUnknownError extends Data.TaggedError("Goat2ResultUnknownError")<{ code: number; reason: string }> {}
 export class Goat2SubscriptionError extends Data.TaggedError("Goat2SubscriptionError")<{ code: string; message: string }> {}
@@ -66,7 +66,8 @@ const INBOUND_REJECTION: Record<InboundFrameRejection, string> = {
 };
 const HANDSHAKE_REFUSAL: Record<Extract<PhoneHandshakeStep, { kind: "refused" }>["reason"], string> = {
   not_phone_hello: "Expected phone_hello as first frame",
-  unsupported_version: "Unsupported host protocol version",
+  server_too_old: "This host is too old. Update GOAT on the host.",
+  server_too_new: "This host requires a newer app. Update this app.",
   duplicate_hello: "Duplicate phone_hello",
 };
 // Hermes has no global crypto; the mobile session passes expo-crypto's randomUUID as newId.
@@ -133,7 +134,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     for (const w of liveViewControlWatchers) w.close(error);
     requests.clear(); subscriptions.clear(); pendingSubscriptions.clear(); computerUseStateWatchers.clear(); liveViewControlWatchers.clear(); helloWaiters.clear(); closeWaiters.clear();
   };
-  const fail = (message: string, kind: "protocol" | "unsupported_version" = "protocol") => {
+  const fail = (message: string, kind: "protocol" | "server_too_old" | "server_too_new" = "protocol") => {
     firstError = new Goat2WireError({ message, kind });
     finish(new Goat2WireClosedError({ code: 4002, reason: message }));
     socket.close(4002, message.slice(0, 120));
@@ -153,7 +154,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (!parsed.ok) return fail(INBOUND_REJECTION[parsed.reason]);
     count++;
     const step = handshake.receive(parsed.frame);
-    if (step.kind === "refused") return fail(HANDSHAKE_REFUSAL[step.reason], step.reason === "unsupported_version" ? "unsupported_version" : "protocol");
+    if (step.kind === "refused") return fail(HANDSHAKE_REFUSAL[step.reason], step.reason === "server_too_old" || step.reason === "server_too_new" ? step.reason : "protocol");
     if (step.kind === "hello") {
       for (const cb of helloWaiters) cb(step.hello);
       helloWaiters.clear(); return;

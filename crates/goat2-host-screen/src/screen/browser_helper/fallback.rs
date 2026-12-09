@@ -38,10 +38,17 @@ pub(crate) fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::Network { tab_ref, .. }
         | ScreenTabRequest::WsFrames { tab_ref, .. }
         | ScreenTabRequest::Analyze { tab_ref }
+        | ScreenTabRequest::WaitForFunction { tab_ref, .. }
+        | ScreenTabRequest::WaitForDownload { tab_ref, .. }
+        | ScreenTabRequest::Pdf { tab_ref, .. }
+        | ScreenTabRequest::ExportHar { tab_ref, .. }
+        | ScreenTabRequest::Route { tab_ref, .. }
+        | ScreenTabRequest::Unroute { tab_ref, .. }
         | ScreenTabRequest::FillSecret { tab_ref, .. }
         | ScreenTabRequest::FillLogin { tab_ref, .. }
         | ScreenTabRequest::FillCard { tab_ref, .. } => Some(tab_ref),
         ScreenTabRequest::Open { .. }
+        | ScreenTabRequest::OpenWithProfile { .. }
         | ScreenTabRequest::ListTabs {}
         | ScreenTabRequest::SelectTab { .. }
         | ScreenTabRequest::Receipt { .. }
@@ -328,7 +335,9 @@ impl TabPort for FallbackTabPort {
         let is_close = matches!(request, ScreenTabRequest::Close { .. });
         let tracks_tab = matches!(
             request,
-            ScreenTabRequest::Open { .. } | ScreenTabRequest::SelectTab { .. }
+            ScreenTabRequest::Open { .. }
+                | ScreenTabRequest::OpenWithProfile { .. }
+                | ScreenTabRequest::SelectTab { .. }
         );
 
         let backend = if let Some(ref key) = target_tab {
@@ -376,13 +385,15 @@ impl TabPort for FallbackTabPort {
             return TabSend::Unavailable;
         };
 
-        // The headless helper has no credential fill ops; refuse before a secret value leaves the host.
+        // The headless helper has no credential fill ops and no browser profiles; refuse before a secret value or a
+        // profile tab leaves the host (a profile tab never falls back to the helper's default profile).
         if matches!(backend, TabBackend::Helper)
             && matches!(
                 request,
                 ScreenTabRequest::FillSecret { .. }
                     | ScreenTabRequest::FillLogin { .. }
                     | ScreenTabRequest::FillCard { .. }
+                    | ScreenTabRequest::OpenWithProfile { .. }
             )
         {
             return TabSend::Answered(ScreenTabOutcome::Refused {

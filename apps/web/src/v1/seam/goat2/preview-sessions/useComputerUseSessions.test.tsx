@@ -6,7 +6,7 @@ import { HostProvider, type HostContextValue } from "../../../../host/HostProvid
 import { emptyState, emptyThread } from "../../../../host/store.ts";
 import { item, line } from "../../../../host/fakeHost.ts";
 import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
-import { collectComputerUseSessions, createActiveProjection, displayBrowserTarget, hasActiveDesktopControl, normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
+import { CELL_END_LINGER_MS, collectComputerUseSessions, createActiveProjection, displayBrowserTarget, hasActiveBrowserControl, hasActiveDesktopControl, normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
@@ -464,12 +464,16 @@ it("suppresses completed ghost prior-domain browser cards without tabId and bind
     running: {},
   };
 
-  // Pure collector: neither the tabId-less completed browser card nor the completed :popup: card gets keepLive: true.
+  // Pure collector: the tabId-less completed browser card never keeps watching (unscoped); the completed
+  // :popup: card lingers on its scoped live picture for CELL_END_LINGER_MS after its cell ends, then lets go.
   const collected = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
   const ghostCard = collected.find((card) => card.target === "kakao.com");
   const popupCard = collected.find((card) => card.tabId === "tab-1:popup:1");
   expect(ghostCard?.keepLive).toBe(false);
-  expect(popupCard).toMatchObject({ kind: "browser", status: "stopped", tabId: "tab-1:popup:1", keepLive: false });
+  expect(popupCard).toMatchObject({ kind: "browser", status: "stopped", tabId: "tab-1:popup:1", keepLive: true });
+  const afterLinger = collectComputerUseSessions(state, [], Date.parse(at) + CELL_END_LINGER_MS + 1);
+  expect(afterLinger.find((card) => card.target === "kakao.com")?.keepLive).toBe(false);
+  expect(afterLinger.find((card) => card.tabId === "tab-1:popup:1")).toMatchObject({ status: "stopped", keepLive: false });
 
   // Hook with a live hosted v.daum.net session: ghost tabId-less kakao.com card is suppressed completely,
   // and the open popup card keeps its scoped live binding until closed.
@@ -863,4 +867,20 @@ it("useComputerUseSessions shows the remote desktop card and never subscribes th
     expect(result?.cards).toEqual([expect.objectContaining({ kind: "desktop", threadId: key, machine: REMOTE })]);
     expect(watchThread).not.toHaveBeenCalled();
   } finally { await act(async () => root.unmount()); }
+});
+
+it("reports active browser control only while a browser screen cell runs or a browser cursor acts", () => {
+  const at = "2026-12-09T00:00:00.000Z";
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "T", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const tabCall = item("t", "r", "call", at, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "tab", label: "example.test" }] } } });
+  state.threads.t = { ...emptyThread("t", null), lines: [], running: { call: tabCall } };
+  expect(hasActiveBrowserControl(state, [])).toBe(true);
+  expect(hasActiveDesktopControl(state, [])).toBe(false);
+  state.threads.t = { ...emptyThread("t", null), lines: [line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: tabCall })], running: {} };
+  expect(hasActiveBrowserControl(state, [])).toBe(false);
+  const runtimeTabId = JSON.stringify([GOAT2_ENVIRONMENT_ID, "t", null, "tab-1"]);
+  expect(hasActiveBrowserControl(state, [{ threadId: "t", targetId: runtimeTabId, phase: "acting", runId: "r" }])).toBe(true);
+  expect(hasActiveBrowserControl(state, [{ threadId: "t", targetId: runtimeTabId, phase: "acting", runId: "old" }])).toBe(false);
+  expect(CELL_END_LINGER_MS).toBe(5_000);
 });

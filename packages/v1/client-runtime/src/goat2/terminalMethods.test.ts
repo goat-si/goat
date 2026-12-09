@@ -15,6 +15,12 @@ import {
   writeGoat2Terminal,
 } from "./terminalMethods.ts";
 import { makeGoat2Wire } from "./wire.ts";
+import {
+  applyTerminalAttachStreamEvent,
+  EMPTY_TERMINAL_BUFFER_STATE,
+  INITIAL_TERMINAL_OUTPUT_CURSOR,
+  readTerminalOutputUpdate,
+} from "../state/terminalSession.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
@@ -136,7 +142,7 @@ describe("GOAT 2 terminal methods", () => {
     ]);
   });
 
-  it("attaches and streams snapshot, cleared, output, and exited events", async () => {
+  it("attaches and streams snapshot, replay, and exited events", async () => {
     const host = makeHostDouble({
       command: (frame) => {
         if (frame.type === "terminal_list") {
@@ -178,14 +184,141 @@ describe("GOAT 2 terminal methods", () => {
             cwd: "/repo",
             cols: 80,
             rows: 24,
-          }).pipe(Stream.take(4), Stream.runCollect),
+          }).pipe(Stream.take(3), Stream.runCollect),
         host,
       ),
     );
     expect(events[0]).toMatchObject({ type: "snapshot", snapshot: { terminalId: "term-1", status: "running" } });
-    expect(events[1]).toEqual({ type: "cleared", threadId: "thread-1", terminalId: "term-1", sequence: 6 });
-    expect(events[2]).toEqual({ type: "output", threadId: "thread-1", terminalId: "term-1", data: "hello\n", sequence: 6 });
-    expect(events[3]).toEqual({ type: "exited", threadId: "thread-1", terminalId: "term-1", exitCode: 0, exitSignal: null });
+    // A reset frame replays the terminal from the start: a new attachment, never an append.
+    expect(events[1]).toMatchObject({
+      type: "snapshot",
+      snapshot: { threadId: "thread-1", terminalId: "term-1", status: "running", history: "hello\n" },
+    });
+    expect(events[2]).toEqual({ type: "exited", threadId: "thread-1", terminalId: "term-1", exitCode: 0, exitSignal: null });
+  });
+
+  it("makes native renderers reset on a host reset or gap instead of appending the replay", async () => {
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "terminal_list") {
+          return { type: "command_result", ok: true, value: { terminals: [] } };
+        }
+        if (frame.type === "terminal_open") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              terminal: { terminalId: "host-t1", threadId: frame.threadId, cwd: "/repo", argv: ["/bin/sh"], title: "sh", cols: 80, rows: 24, live: true },
+            },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+      subscriptions: {
+        subscribe_terminal: [
+          { type: "terminal_output", terminalId: "host-t1", cursor: { epoch: 1, position: 14 }, data: "\u001b[?1049hvim", reset: true },
+          { type: "terminal_output", terminalId: "host-t1", cursor: { epoch: 1, position: 18 }, data: " ok\n", reset: false },
+          // Another viewer shrank the shared grid; the replay below must keep it.
+          { type: "terminal_resized", terminalId: "host-t1", cols: 60, rows: 20 },
+          // The core reconnected: the host replays from the start of the new attach.
+          { type: "terminal_output", terminalId: "host-t1", cursor: { epoch: 2, position: 6 }, data: "$ ls\r\n", reset: true },
+          // This reader fell behind the retained history: its next bytes follow a hole.
+          { type: "terminal_output", terminalId: "host-t1", cursor: { epoch: 2, position: 90 }, data: "tail", reset: false, gap: true },
+          { type: "terminal_output", terminalId: "host-t1", cursor: { epoch: 2, position: 94 }, data: "!", reset: false },
+        ],
+      },
+    });
+    const events = await run(
+      scoped(
+        (_h, wire) =>
+          attachGoat2Terminal(wire, { threadId: "thread-1", terminalId: "term-1", cols: 80, rows: 24 }).pipe(
+            Stream.take(7),
+            Stream.runCollect,
+          ),
+        host,
+      ),
+    );
+    // What the mobile output writer hands the native view: writeOutput(data, reset).
+    let state = EMPTY_TERMINAL_BUFFER_STATE;
+    let cursor = INITIAL_TERMINAL_OUTPUT_CURSOR;
+    const writes: Array<[string, string]> = [];
+    for (const event of events) {
+      state = applyTerminalAttachStreamEvent(state, event);
+      const update = readTerminalOutputUpdate(state.output, cursor);
+      if (update.type === "none") continue;
+      cursor = update.cursor;
+      if (update.data.length > 0 || update.type === "reset") writes.push([update.type, update.data]);
+    }
+    expect(writes).toEqual([
+      ["reset", ""],
+      ["reset", "\u001b[?1049hvim"],
+      ["append", " ok\n"],
+      ["reset", "$ ls\r\n"],
+      ["reset", "tail"],
+      ["append", "!"],
+    ]);
+    expect(state.status).toBe("running");
+    expect(state.grid).toMatchObject({ cols: 60, rows: 20 });
+  });
+
+  async function rendererWrites(live: boolean, frames: ReadonlyArray<Record<string, unknown>>, take: number) {
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "terminal_list") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              terminals: [{ terminalId: "host-t1", threadId: "thread-1", cwd: "/repo", argv: ["/bin/sh"], title: "sh", cols: 80, rows: 24, live }],
+            },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+      subscriptions: { subscribe_terminal: frames as never },
+    });
+    const events = await run(
+      scoped(
+        (_h, wire) =>
+          attachGoat2Terminal(wire, { threadId: "thread-1", terminalId: "host-t1", cols: 80, rows: 24 }).pipe(
+            Stream.take(take),
+            Stream.runCollect,
+          ),
+        host,
+      ),
+    );
+    let state = EMPTY_TERMINAL_BUFFER_STATE;
+    let cursor = INITIAL_TERMINAL_OUTPUT_CURSOR;
+    const writes: Array<[string, string]> = [];
+    for (const event of events) {
+      state = applyTerminalAttachStreamEvent(state, event);
+      const update = readTerminalOutputUpdate(state.output, cursor);
+      if (update.type === "none") continue;
+      cursor = update.cursor;
+      if (update.data.length > 0) writes.push([update.type, update.data]);
+    }
+    return { writes, state, events };
+  }
+
+  it("keeps a clear (an empty reset) an in-place erase that starts no new attachment", async () => {
+    const { writes, state } = await rendererWrites(true, [
+      { type: "terminal_output", terminalId: "host-t1", cursor: { epoch: 1, position: 3 }, data: "$ x", reset: true },
+      { type: "terminal_output", terminalId: "host-t1", cursor: { epoch: 1, position: 3 }, data: "", reset: true },
+    ], 3);
+    // The erase keeps the modes the running program negotiated, and no new generation resizes it.
+    expect(writes).toEqual([["reset", "$ x"], ["append", "\u001b[H\u001b[2J\u001b[3J"]]);
+    expect(state.lifecycleVersion).toBe(1);
+  });
+
+  it("replays an ended terminal's trimmed history without reporting it running", async () => {
+    const { writes, state, events } = await rendererWrites(false, [
+      { type: "terminal_output", terminalId: "host-t1", cursor: { epoch: 1, position: 4000 }, data: "last lines", reset: false, gap: true },
+      { type: "terminal_exited", terminalId: "host-t1", reason: "exited", exitCode: 0 },
+    ], 3);
+    expect(writes).toEqual([["reset", "last lines"]]);
+    // A snapshot that says running would make the session driver treat the exit after it as a shell that just ended.
+    expect(events.filter((event) => event.type === "snapshot").map((event) => event.snapshot.status)).toEqual(["exited", "exited"]);
+    expect(state.status).toBe("exited");
   });
 
   it("maps cwd_not_found and missing observed terminal to typed TerminalError", async () => {

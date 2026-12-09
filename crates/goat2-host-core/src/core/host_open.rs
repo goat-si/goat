@@ -157,6 +157,14 @@ impl Host {
                 );
                 e.to_string()
             });
+        let mcp_oauth =
+            match goat2_host_mcp::oauth::McpOAuthBroker::open(&opts.data_dir, settings.clone()) {
+                Ok(broker) => Some(Arc::new(broker)),
+                Err(e) => {
+                    tracing::warn!(kind = e.kind(), "MCP OAuth token store is not available");
+                    None
+                }
+            };
         let terminals = Arc::new(crate::terminal::TerminalService::new(
             opts.terminal_config.clone().unwrap_or_else(|| {
                 crate::terminal::TerminalConfig::from_env(opts.data_dir.clone())
@@ -454,6 +462,7 @@ impl Host {
                     )),
                     external_mailboxes,
                     mcp_servers,
+                    mcp_oauth,
                 ),
                 screen: host_screen::ScreenState::new(
                     Arc::new(
@@ -478,7 +487,10 @@ impl Host {
                             },
                             app_engine,
                         )
-                        .with_phone_engine(phone_engine)
+                        // Always a router: a host without phones can still drive another machine's.
+                        .with_phone_engine(Some(
+                            crate::screen::phone_port::RoutingPhoneEngine::wrap(phone_engine),
+                        ))
                         .with_tab_port(Some(
                             engine_router.clone() as Arc<dyn crate::screen::relay::TabPort>
                         ))
@@ -559,6 +571,7 @@ impl Host {
             }),
         };
         host_screen::attach_app_engine_observer(&host);
+        mcp_oauth_scope::install(&host);
         if let Some(desk) = &host.inner.opts.cua_desk {
             desk.attach(&host);
         }
@@ -577,6 +590,12 @@ impl Host {
             phone_policy::spawn_device_event_watcher(host.inner.screen.devices(), phone_engine);
         }
         card_forward::spawn(&host.inner);
+        // `screen.phone({ host })` reaches other machines' phones over Pen 2 (S6 / 6C-3).
+        if let Some(router) = host.inner.screen.supervisor().phone_engine() {
+            router.attach_remote_transport(Arc::new(
+                crate::mcp::remote_dispatch::PeerPhoneTransport(Arc::downgrade(&host.inner)),
+            ));
+        }
         host.start_worktree_adoption();
         // Files of a thread on another machine are read from it over the peer link (H3).
         host.inner.files.assets().set_remote_reader(Arc::new(

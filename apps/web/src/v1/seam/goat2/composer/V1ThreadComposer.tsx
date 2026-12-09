@@ -8,7 +8,6 @@ import { useWebT } from "../../../../i18n/index";
 // controls (:3747-3790) in v1's exact order: +, runtime mode (variant="thread"), flexible spacer, ModelChip +
 // ContextUsageRing, and Send / Stop. No single-row pill mode; no visible stash/bookmark button (42a33f90694).
 import {
-  useCallback,
   useRef,
   useState,
   useSyncExternalStore,
@@ -259,7 +258,7 @@ export function V1ThreadComposer(props: {
   };
 
   // Clicking empty padding on the composer surface focuses the inline TipTap editor without disturbing controls.
-  const handleSurfaceMouseDown = useCallback((event: MouseEvent<HTMLDivElement>) => {
+  const handleSurfaceMouseDown = (event: MouseEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const target = event.target;
     if (!(target instanceof Element)) return;
@@ -269,7 +268,7 @@ export function V1ThreadComposer(props: {
     if (!editor || editor.getAttribute("aria-disabled") === "true") return;
     event.preventDefault();
     editor.focus();
-  }, []);
+  };
 
   const uploads = props.attachments ?? null;
   const canAttach = uploads !== null && uploads.available;

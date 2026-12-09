@@ -66,6 +66,8 @@
   "composer.noWorkspace": "Aucun espace de travail",
   "composer.pastedTextOne": "Texte collé ({size} · ligne {count})",
   "composer.pastedTextOther": "Texte collé (lignes {size} · {count})",
+  "composer.phone": "Phone",
+  "composer.phoneDescription": "Voir et piloter un appareil connecté ou un simulateur pour ce tour",
   "composer.pr.ariaLabel": "Mentionner une pull request",
   "composer.pr.empty": "Aucune pull request trouvée.",
   "composer.pr.emptyQuery": "Aucune pull request correspondant à « #{query} ».",

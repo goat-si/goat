@@ -1,10 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import * as Effect from "effect/Effect";
-import {
-  settleAsyncResult,
-  settlePromise,
-  squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId } from "@goat/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useEffect, useRef, useState } from "react";
@@ -20,7 +15,7 @@ import {
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsSection } from "./components/SettingsSection";
-import { checkEnvironmentUpdate } from "./environmentUpdateCheck";
+import { SERVER_UPDATE_UNKNOWN_MESSAGE } from "./environmentUpdateCheck";
 
 export function OutdatedServerUpdateSection({
   environmentId,
@@ -51,12 +46,9 @@ export function OutdatedServerUpdateSection({
     const result = await settlePromise(async () => {
       const description = await describe(environmentId);
       if (AsyncResult.isFailure(description)) throw squashAtomCommandFailure(description);
-      const fromVersion = description.value.serverVersion;
-      const lookup = await settleAsyncResult(() =>
-        Effect.runPromiseExit(checkEnvironmentUpdate(fromVersion), { signal: request.signal }),
-      );
-      if (AsyncResult.isFailure(lookup)) throw squashAtomCommandFailure(lookup);
-      if (!request.signal.aborted) setRelease({ fromVersion, targetVersion: lookup.value });
+      // A host this app cannot connect to has no authenticated way to say which release it needs, and public
+      // release pages are not a trusted source (#4771): it is updated on the machine itself.
+      throw new Error(SERVER_UPDATE_UNKNOWN_MESSAGE);
     });
     controller.current = null;
     if (request.signal.aborted) return;

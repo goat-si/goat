@@ -3,6 +3,7 @@ import { useLatestRef } from "../../../../lib/useLatest";
 // with explicit-only resume (never auto-resumes).
 import { useEffect } from "react";
 import { useCuaCopy, type CuaLocale } from "./cuaCopy.ts";
+import { registerEscapeLayer } from "./escapeCoordinator.ts";
 import { StopSquareGlyph } from "./cuaIcons.tsx";
 
 export const CUA_EMERGENCY_STOP_EVENT = "goat2:cua-emergency-stop";
@@ -16,7 +17,10 @@ export interface UseEscEmergencyStopOptions {
   readonly onEmergencyStop: (source: EmergencyStopSource) => void;
   /** Optional custom event target for tests; defaults to window. */
   readonly target?: EventTarget | null;
-  /** Listen during capture phase so host-wide emergency stop runs before bubble shortcuts (e.g. stop_turn). */
+  /**
+   * Kept for callers: the Escape coordinator (escapeCoordinator.ts) always listens in the capture
+   * phase, so the emergency stop runs before bubble shortcuts (e.g. stop_turn).
+   */
   readonly capture?: boolean;
 }
 
@@ -47,33 +51,23 @@ export function useEscEmergencyStop({
   active,
   onEmergencyStop,
   target,
-  capture = false,
 }: UseEscEmergencyStopOptions): void {
   const onStopRef = useLatestRef(onEmergencyStop);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to external window keydown events only while computer use is active.
+  // oxlint-disable-next-line goat/react-effect-budget -- Registers the emergency-stop tier with the Escape coordinator only while computer use is active.
   useEffect(() => {
     if (!active) return;
     const eventTarget: EventTarget | null =
       target !== undefined ? target : typeof window !== "undefined" ? window : null;
-    if (!eventTarget) return;
-
-    const handleKeyDown = (event: Event) => {
-      if (!(event instanceof KeyboardEvent)) return;
-      if (event.repeat) return;
-      if (event.isComposing || event.key === "Process" || event.keyCode === 229) return;
-      if (isPeriodPanicChord(event) || isShiftEscapePanicChord(event)) {
-        event.preventDefault();
-        event.stopPropagation();
-        onStopRef.current("keyboard");
-      }
-    };
-
-    eventTarget.addEventListener("keydown", handleKeyDown, capture);
-    return () => {
-      eventTarget.removeEventListener("keydown", handleKeyDown, capture);
-    };
-  }, [active, target, capture]);
+    return registerEscapeLayer(
+      {
+        tier: "emergencyStop",
+        claims: (event) => isPeriodPanicChord(event) || isShiftEscapePanicChord(event),
+        onEscape: () => onStopRef.current("keyboard"),
+      },
+      eventTarget,
+    );
+  }, [active, target]);
 }
 
 export interface ComputerUseEscStopHistoryLineProps {

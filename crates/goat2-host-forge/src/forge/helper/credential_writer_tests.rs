@@ -953,7 +953,8 @@ async fn spawn_propagates_electron_run_as_node_only_when_configured() {
             initialization_timeout: None,
             run_as_node,
         });
-        let (_generation, mut child, stdin, mut stdout, _rx) = backend.inner.spawn().unwrap();
+        let (_generation, (mut child, _tree), stdin, mut stdout, _rx) =
+            backend.inner.spawn().unwrap();
         drop(stdin);
         let mut output = String::new();
         tokio::time::timeout(Duration::from_secs(10), stdout.read_to_string(&mut output))
@@ -1013,7 +1014,7 @@ fn waiting_helper() -> Arc<HelperBackend> {
 /// runs, then stops it by closing stdin and returns the nice value.
 #[cfg(unix)]
 async fn running_helper_nice(backend: &HelperBackend) -> i32 {
-    let (_generation, mut child, stdin, _stdout, _rx) = backend.inner.spawn().unwrap();
+    let (_generation, (mut child, _tree), stdin, _stdout, _rx) = backend.inner.spawn().unwrap();
     let pid = child.id().unwrap();
     // SAFETY: plain syscalls reading our own running, unreaped child.
     let (group, nice) = unsafe {

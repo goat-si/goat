@@ -62,6 +62,9 @@ import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx"
 import { hostedAuthGateSnapshot, hostedFullScreenOverlayFor } from "./hostedGate.tsx";
 import { WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected } from "./workspaceParts.tsx";
 import { BotChat } from "./BotChat.tsx";
+import { HelpDocsDialog } from "../help/HelpDocsDialog.tsx";
+import { ReportProblemDialog } from "../help/ReportProblemDialog.tsx";
+import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/helpDialogsStore.ts";
 
 const SettingsRouteContent = lazy(() => import("../settings/SettingsRouteContent.tsx").then((m) => ({ default: m.SettingsRouteContent })));
 
@@ -402,6 +405,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}
           onOpen={(path) => setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) }))}
           onOpenMachines={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+          onOpenHelp={() => openHelpDocs()}
+          onOpenReportProblem={() => openReportProblem()}
         />
         </div>
       }
@@ -766,6 +771,14 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       (scene !== "hosted-workspace" && runtimeProfile === "web-mobile-lite" && hostedSnap.mobileView === "lite"));
   const hostedFullScreenOverlay: ReactNode = hostedFullScreenOverlayFor({ hostedTierGated, hostedAuthSnap, hostedSnap, isHostedLive, setAuthGateDismissed, showHostedMobileHandoff, showHostedMobileLite });
   const workspaceBlocked = authGateBlocking || hostedFullScreenOverlay !== null;
+  const helpDialogs = useHelpDialogsState();
+  const activeReportThreadId =
+    ui.mode === "threads" ? ui.threadId : ui.mode === "bots" ? (bot?.threadId ?? null) : null;
+  const reportBuildStamp = build
+    ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}`
+    : demo
+      ? "Demo"
+      : null;
 
   return (
     <div
@@ -808,6 +821,23 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         {!scene && !isHostedLive && !workspaceBlocked ? <CodeJoinGate /> : null}
         {!scene && !isHostedLive ? <CodeJoinDock /> : null}
         {commandPalette}
+        <HelpDocsDialog
+          open={helpDialogs.helpOpen}
+          topic={helpDialogs.helpTopic}
+          onOpenSettings={(path, hash) => {
+            setSettingsHash(hash ?? "");
+            setUi((s) => ({
+              mode: "settings",
+              settingsPath: path,
+              settingsSearch: withPreservedScope(s.settingsSearch),
+            }));
+          }}
+        />
+        <ReportProblemDialog
+          open={helpDialogs.reportOpen}
+          activeThreadId={activeReportThreadId}
+          build={reportBuildStamp}
+        />
       </div>
       {!authGateBlocking && hostedFullScreenOverlay ? (
         <div data-hosted-overlay-scroll="" style={{ height: "100%", overflowY: "auto" }}>

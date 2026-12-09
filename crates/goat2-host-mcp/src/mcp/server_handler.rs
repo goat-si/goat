@@ -336,12 +336,16 @@ impl ServerHandler for CircuitGuardedService {
                                 Ok(caller) => {
                                     let code_mode_exposed =
                                         self.inner.host.resolve_code_mode_exposed(&grant).await;
-                                    describe_with_proposals(
+                                    describe::refuse_screen_topic_over_cap(
                                         &args,
-                                        &caller,
-                                        grant.screen_capable,
-                                        code_mode_exposed,
-                                        describe::Switches::of(self.inner.host.as_ref()),
+                                        describe_with_proposals(
+                                            &args,
+                                            &caller,
+                                            grant.screen_capable,
+                                            code_mode_exposed,
+                                            describe::Switches::of(self.inner.host.as_ref()),
+                                        ),
+                                        max_bytes,
                                     )
                                 }
                                 Err(e) => e.into(),

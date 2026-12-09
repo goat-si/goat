@@ -340,6 +340,8 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::CodeJoinFinish { .. } => "CodeJoinFinish",
         crate::api::Command::LanLease { .. } => "LanLease",
         crate::api::Command::CodeJoinAnswer { .. } => "CodeJoinAnswer",
+        crate::api::Command::MachineInviteCreate { .. } => "MachineInviteCreate",
+        crate::api::Command::MachineJoinInvite { .. } => "MachineJoinInvite",
         crate::api::Command::IdentitySet { .. } => "IdentitySet",
         crate::api::Command::FleetUpdateCheck { .. } => "FleetUpdateCheck",
         crate::api::Command::FleetUpdateApply { .. } => "FleetUpdateApply",
