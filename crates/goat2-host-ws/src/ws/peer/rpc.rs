@@ -276,6 +276,9 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         | PeerRpcBody::InterruptThread { .. }
         | PeerRpcBody::OrganizeThread { .. }
         | PeerRpcBody::ResendThread { .. }
+        | PeerRpcBody::QueueRead { .. }
+        | PeerRpcBody::QueueWrite { .. }
+        | PeerRpcBody::ProjectRead { .. }
         | PeerRpcBody::DecisionList { .. }
         | PeerRpcBody::DecisionRead { .. }
         | PeerRpcBody::DecisionAnswer { .. }

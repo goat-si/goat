@@ -90,6 +90,9 @@ pub struct ThreadDiffArgs {
 pub struct QueuePromoteToSteerArgs {
     #[serde(default)]
     pub thread_id: Option<ThreadId>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     pub queued_run_id: InputId,
     pub client_request_id: String,
 }

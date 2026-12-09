@@ -7,9 +7,12 @@
 //! verified, the old one restored on failure), installs only where no service is registered, and
 //! refuses anything it cannot prove before changing it (#4765).
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 /// What activation does for one data folder, decided from `service status` before any change.
+#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Plan {
     /// No service is registered for the data folder: register this launcher's version.

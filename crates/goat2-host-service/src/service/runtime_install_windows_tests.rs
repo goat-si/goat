@@ -414,17 +414,30 @@ fn a_cmd_shim_with_node_flags_still_names_its_target() {
     );
 }
 
-/// PATHEXT listing .PS1 before .CMD makes PATH find npm's .ps1, which GOAT's launcher cannot start
-/// either: it is refused naming PATHEXT. A PATH entry with spaces around it is still that folder.
+/// PATHEXT listing .PS1 before .CMD makes PATH find npm's .ps1; the npm cmd-shim .cmd beside it is
+/// what GOAT's launcher starts (windows_shim::resolve), so that is the hit. A .ps1 alone, or beside
+/// a .cmd that is not npm's or whose target is missing, is refused naming PATHEXT. A PATH entry with
+/// spaces around it is still that folder.
 #[test]
 fn powershell_first_pathext_is_refused_and_padded_path_entries_are_folders() {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a");
     std::fs::create_dir_all(&a).unwrap();
     std::fs::write(a.join("codex.ps1"), "").unwrap();
-    std::fs::write(a.join("codex.cmd"), "").unwrap();
+    let shim = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.exe\"   %*\r\n";
+    std::fs::write(a.join("codex.cmd"), shim).unwrap();
     let ps1_first = path_extensions(Some(OsStr::new(".PS1;.CMD")));
     let path = std::env::join_paths([&a]).unwrap();
+    // The shim's target is missing: not what the launcher starts.
+    assert_eq!(path_hits("codex", &path, &ps1_first), [a.join("codex.ps1")]);
+    let target = a.join(r"node_modules\@openai\codex\bin");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("codex.exe"), "").unwrap();
+    assert_eq!(path_hits("codex", &path, &ps1_first), [a.join("codex.cmd")]);
+    // A .cmd that is not npm's cmd-shim is not taken either.
+    std::fs::write(a.join("codex.cmd"), "@echo off\r\nnode %~dp0\\x.js %*\r\n").unwrap();
+    assert_eq!(path_hits("codex", &path, &ps1_first), [a.join("codex.ps1")]);
+    std::fs::remove_file(a.join("codex.cmd")).unwrap();
     let hits = path_hits("codex", &path, &ps1_first);
     assert_eq!(hits, [a.join("codex.ps1")]);
     let ps1 = hits[0].to_string_lossy().into_owned();
@@ -432,6 +445,7 @@ fn powershell_first_pathext_is_refused_and_padded_path_entries_are_folders() {
         classify("codex", &cand("codex", &ps1, &ps1, None)),
         "PATHEXT lists .PS1 before .CMD",
     );
+    std::fs::write(a.join("codex.cmd"), "").unwrap();
     let exts = path_extensions(None);
     let padded = format!("  {}  ", a.display());
     assert_eq!(
@@ -607,4 +621,21 @@ async fn an_npm_install_whose_shim_is_gone_has_no_version() {
     std::fs::remove_file(&shim).unwrap();
     let err = current_version(&install, "").await.unwrap_err();
     assert!(err.contains("is gone"), "{err}");
+}
+
+/// A native `--version` that prints its version under a banner line still has a version: the first
+/// 5 stdout lines, blank ones counted, are kept on one line, as the POSIX probe keeps them (#4796).
+#[test]
+fn a_version_under_a_banner_line_is_kept() {
+    // As the POSIX probe: `head -n 5 | tr '\t\r\n' '   '`, then trimmed.
+    assert_eq!(
+        version_lines("Tool CLI\r\n\r\n\tv1.2.3\r\n"),
+        "Tool CLI     v1.2.3"
+    );
+    assert_eq!(version_lines("0.170.0\r\n"), "0.170.0");
+    assert_eq!(version_lines("1\n2\n3\n4\n5\n6.0.0\n"), "1 2 3 4 5");
+    assert_eq!(version_lines("codex\t0.170.0\n"), "codex 0.170.0");
+    assert_eq!(version_lines("\n \r\n"), "");
+    // Blank lines count toward the five, as `head -n 5` counts them.
+    assert_eq!(version_lines("\n\n\n\nTool\n1.2.3\n"), "Tool");
 }

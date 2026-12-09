@@ -231,6 +231,8 @@ async fn peer_stop_answers_while_the_named_threads_engine_start_is_held() {
             &peer(),
             ThreadId::from(ORIGIN_THREAD),
             fx.child.clone(),
+            None,
+            None,
         ),
     )
     .await

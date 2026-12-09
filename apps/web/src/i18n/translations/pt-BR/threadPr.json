@@ -36,6 +36,7 @@
   "threadPr.state.merged": "Mesclado",
   "threadPr.state.open": "Abrir",
   "threadPr.switcherAria": "Pull requests vinculados",
+  "threadPr.systemBrowserClickHint": "{modifier}+clique para abrir no navegador",
   "threadPr.tab.code": "Código",
   "threadPr.tab.summary": "Resumo",
   "threadPr.tab.timeline": "Linha do tempo",

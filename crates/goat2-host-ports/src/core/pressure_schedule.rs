@@ -1,7 +1,7 @@
 use std::time::Duration;
 use tokio::time::Instant;
 
-pub(super) struct Schedule {
+pub struct Schedule {
     deadline: Instant,
     grid: Instant,
     interval: Duration,
@@ -9,7 +9,7 @@ pub(super) struct Schedule {
 }
 
 impl Schedule {
-    pub(super) fn new(now: Instant, fixed: Option<Duration>) -> Self {
+    pub fn new(now: Instant, fixed: Option<Duration>) -> Self {
         Self {
             deadline: now,
             grid: now,
@@ -17,19 +17,13 @@ impl Schedule {
             fixed,
         }
     }
-    pub(super) fn deadline(&self) -> Instant {
+    pub fn deadline(&self) -> Instant {
         self.deadline
     }
-    pub(super) fn interval(&self) -> Duration {
+    pub fn interval(&self) -> Duration {
         self.interval
     }
-    pub(super) fn sampled(
-        &mut self,
-        now: Instant,
-        active: bool,
-        pressure: bool,
-        battery: Option<bool>,
-    ) {
+    pub fn sampled(&mut self, now: Instant, active: bool, pressure: bool, battery: Option<bool>) {
         self.interval = self.fixed.unwrap_or_else(|| {
             Duration::from_secs(if active || pressure {
                 30
@@ -65,19 +59,19 @@ impl Schedule {
             nominal
         };
     }
-    pub(super) fn hint(&mut self, now: Instant, active: bool) {
+    pub fn hint(&mut self, now: Instant, active: bool) {
         if self.fixed.is_none() && active {
             self.deadline = self.deadline.min(now);
         }
     }
-    pub(super) fn event(&mut self, deadline: Instant) {
+    pub fn event(&mut self, deadline: Instant) {
         self.deadline = self.deadline.min(deadline);
     }
-    pub(super) fn cap_hard_hold(&mut self, now: Instant) {
+    pub fn cap_hard_hold(&mut self, now: Instant) {
         self.interval = self.interval.min(Duration::from_secs(30));
         self.deadline = self.deadline.min(now + self.interval);
     }
-    pub(super) fn defer(&mut self, now: Instant, hard_hold: bool) {
+    pub fn defer(&mut self, now: Instant, hard_hold: bool) {
         self.deadline = now
             + if hard_hold {
                 self.interval.min(Duration::from_secs(30))
@@ -87,7 +81,7 @@ impl Schedule {
     }
 }
 
-pub(super) async fn read_once<T: Send + 'static>(
+pub async fn read_once<T: Send + 'static>(
     stuck: &mut Option<tokio::task::JoinHandle<T>>,
     timeout: Duration,
     read: impl FnOnce() -> T + Send + 'static,
@@ -114,7 +108,7 @@ pub(super) async fn read_once<T: Send + 'static>(
 
 /// Wait for a periodic deadline, activity, or an event. Event permits coalesce while a
 /// previous timed-out blocking read finishes, before the caller starts a fresh read.
-pub(super) async fn wait_for_sample<T>(
+pub async fn wait_for_sample<T>(
     schedule: &mut Schedule,
     active: &mut tokio::sync::watch::Receiver<usize>,
     was_active: &mut bool,

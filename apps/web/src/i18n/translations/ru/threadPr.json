@@ -36,6 +36,7 @@
   "threadPr.state.merged": "Слит",
   "threadPr.state.open": "Открыть",
   "threadPr.switcherAria": "Связанные пул-реквесты",
+  "threadPr.systemBrowserClickHint": "{modifier}+щелчок — открыть в браузере",
   "threadPr.tab.code": "Код",
   "threadPr.tab.summary": "Сводка",
   "threadPr.tab.timeline": "Хронология",

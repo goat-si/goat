@@ -137,8 +137,20 @@ fn a_junction_points_repoints_in_place_and_is_removed_alone() {
     );
     drop(held);
 
+    // An empty plain folder is an older build's leftover: it reads as nothing and point replaces it
+    // with the junction (#4763).
+    let leftover = root_path.join(CURRENT_DIR).join("leftover");
+    std::fs::create_dir(&leftover).unwrap();
+    assert_eq!(read(&leftover).unwrap(), None);
+    point(&leftover, &one).unwrap();
+    assert_eq!(read(&leftover).unwrap(), Some(one.clone()));
+    remove(&leftover).unwrap();
+    assert_eq!(read(&leftover).unwrap(), None);
+
+    // A plain folder with anything in it is refused.
     let folder = root_path.join(CURRENT_DIR).join("real");
     std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("keep"), "").unwrap();
     assert!(read(&folder).is_err());
     assert!(point(&folder, &one).is_err());
     assert!(remove(&folder).is_err());

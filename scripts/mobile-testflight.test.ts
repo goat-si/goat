@@ -201,7 +201,7 @@ describe("apiKeyArgs", () => {
       ),
       [
         "-authenticationKeyPath",
-        "/Users/tester/keys/AuthKey_ABC123.p8",
+        NodePath.join("/Users/tester", "keys/AuthKey_ABC123.p8"),
         "-authenticationKeyID",
         "ABC123",
         "-authenticationKeyIssuerID",
@@ -334,16 +334,25 @@ describe("resolveExternalDistributionPlan and formatting", () => {
       const cleanEnv: NodeJS.ProcessEnv = {
         PATH: process.env.PATH,
         HOME: isolatedHome,
+        // os.homedir() reads USERPROFILE on Windows, so isolate it too.
+        USERPROFILE: isolatedHome,
       };
 
+      // The upload flow stops on anything but macOS ("iOS builds need macOS with Xcode"), even
+      // with --dry-run; --distribute-only returns before that check, so it runs on every OS.
       const uploadDryRun = NodeChildProcess.spawnSync(
         process.execPath,
         [SCRIPT_PATH, "--dry-run", "--build-number", "777"],
         { env: cleanEnv, encoding: "utf8" },
       );
-      assert.equal(uploadDryRun.status, 0, uploadDryRun.stderr);
-      assert.match(uploadDryRun.stdout, /Planned external TestFlight distribution: SKIPPED \(missing ASC API key\)/);
-      assert.match(uploadDryRun.stdout, /targetGroup: GOAT 2 Beta/);
+      if (process.platform === "darwin") {
+        assert.equal(uploadDryRun.status, 0, uploadDryRun.stderr);
+        assert.match(uploadDryRun.stdout, /Planned external TestFlight distribution: SKIPPED \(missing ASC API key\)/);
+        assert.match(uploadDryRun.stdout, /targetGroup: GOAT 2 Beta/);
+      } else {
+        assert.equal(uploadDryRun.status, 1);
+        assert.match(uploadDryRun.stderr, /iOS builds need macOS with Xcode/);
+      }
 
       const distDryRun = NodeChildProcess.spawnSync(
         process.execPath,
@@ -548,15 +557,17 @@ describe("resolvePenChannel", () => {
 });
 
 describe("assertGoatPenXcframework", () => {
+  // assertGoatPenXcframework joins with the platform separator (backslashes on Windows).
+  const vendorPath = (name: string) => NodePath.join("modules/goat-pen/ios/Vendor", name);
+
   it("returns the GoatPen.xcframework path when present with a release channel marker", () => {
     const resolved = assertGoatPenXcframework(
       "/repo/apps/mobile",
       (filePath) =>
-        filePath.endsWith("modules/goat-pen/ios/Vendor/GoatPen.xcframework") ||
-        filePath.endsWith("modules/goat-pen/ios/Vendor/GoatPen.channel"),
+        filePath.endsWith(vendorPath("GoatPen.xcframework")) || filePath.endsWith(vendorPath("GoatPen.channel")),
       () => "release\n",
     );
-    assert.equal(resolved, "/repo/apps/mobile/modules/goat-pen/ios/Vendor/GoatPen.xcframework");
+    assert.equal(resolved, NodePath.join("/repo/apps/mobile", vendorPath("GoatPen.xcframework")));
   });
 
   it("fails fast with the exact build command when GoatPen.xcframework is missing", () => {
@@ -570,7 +581,7 @@ describe("assertGoatPenXcframework", () => {
     assert.throws(
       () =>
         assertGoatPenXcframework("/repo/apps/mobile", (filePath) =>
-          filePath.endsWith("modules/goat-pen/ios/Vendor/GoatPen.xcframework"),
+          filePath.endsWith(vendorPath("GoatPen.xcframework")),
         ),
       /Missing GoatPen\.channel.*PEN_CHANNEL=release apps\/mobile\/modules\/goat-pen\/scripts\/build-pen-mobile\.sh ios/,
     );
@@ -582,8 +593,7 @@ describe("assertGoatPenXcframework", () => {
         assertGoatPenXcframework(
           "/repo/apps/mobile",
           (filePath) =>
-            filePath.endsWith("modules/goat-pen/ios/Vendor/GoatPen.xcframework") ||
-            filePath.endsWith("modules/goat-pen/ios/Vendor/GoatPen.channel"),
+            filePath.endsWith(vendorPath("GoatPen.xcframework")) || filePath.endsWith(vendorPath("GoatPen.channel")),
           () => "dev\n",
         ),
       /built for channel "dev".*PEN_CHANNEL=release apps\/mobile\/modules\/goat-pen\/scripts\/build-pen-mobile\.sh ios/,

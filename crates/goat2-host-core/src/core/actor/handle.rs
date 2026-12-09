@@ -65,7 +65,7 @@ impl Actor {
                 // The mailbox loop unwraps the one wrapper `ask` adds; a nested one is never sent. It
                 // is dropped unanswered (fail closed) rather than handled here: a recursive
                 // `self.handle(..)` would keep a whole handle future on the stack in debug builds.
-                Msg::Fenced(_, inner) => drop(inner),
+                Msg::Fenced(_, inner) | Msg::Ceiling(_, inner) => drop(inner),
                 Msg::Delete(reply) => {
                     // v1 cancels queued, starting and active runs (ThreadDeletion.ts:70-88). A run
                     // going ends as interrupted, so a waiting parent hears the child ended

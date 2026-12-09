@@ -122,7 +122,7 @@ func RunLogin(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	cfg, err := startConfig(st, relayURLs, *name)
+	cfg, err := startConfig(st, relayURLs, *name, false)
 	if err != nil {
 		return fail(stderr, err)
 	}
