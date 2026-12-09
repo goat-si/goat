@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use goat2_contracts::{
     ForkedFrom, ItemId, LaunchLineage, LaunchLineageKind, ParentRef, ProjectId, ProjectText,
@@ -237,10 +236,18 @@ fn since_and_until_bound_the_message_time_and_leave_titles_out() {
     let mut w = World::new();
     let id = w.thread("dated", "albatross log", None);
     w.say(&id, "albatross early", None);
-    std::thread::sleep(Duration::from_millis(20));
-    let mid = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-    std::thread::sleep(Duration::from_millis(20));
     w.say(&id, "albatross late", None);
+    // The bound is the later message's own time (no sleep: the store stamps each line).
+    let both = w.search(SearchRequest {
+        thread_ids: Some(vec![id.clone()]),
+        hits_per_thread: 5,
+        ..req("albatross")
+    });
+    let mid = both
+        .iter()
+        .find(|m| m.snippet == "albatross late")
+        .and_then(|m| m.message_created_at.clone())
+        .expect("the later message's time");
     let titled = w.thread("titled", "albatross only in the title", None);
     let _ = titled;
 

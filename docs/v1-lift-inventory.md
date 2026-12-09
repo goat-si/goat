@@ -8283,6 +8283,9 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/ui/toast | LIFT | apps/web/src/components/ui/toast.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/pullRequest/pullRequestIcons | LIFT | apps/web/src/components/pullRequest/pullRequestIcons.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/pullRequest/pullRequestListPreferences | BRIDGE | apps/web/src/components/pullRequest/pullRequestListPreferences.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../../i18n/index.ts | GOAT2 | apps/web/src/i18n/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../environment.ts | SEAM | apps/web/src/v1/seam/goat2/environment.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../historySearch/historySearch.ts | SEAM | apps/web/src/v1/seam/goat2/historySearch/historySearch.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteBrowse | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteBrowse.tsx |

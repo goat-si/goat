@@ -112,7 +112,9 @@ async fn index_all(host: &Host, ids: &[&ThreadId]) {
         if !busy {
             break;
         }
+        // discipline-allow: test-wall-clock bounded poll for the fake engine's runs to end; no deadline is under test
         assert!(Instant::now() < deadline, "runs did not finish");
+        // discipline-allow: test-fixed-sleep polling interval of the bounded wait above, never a read-back after a sleep
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     // This test's store is not wrapped for live indexing: fill the index from the folders.
