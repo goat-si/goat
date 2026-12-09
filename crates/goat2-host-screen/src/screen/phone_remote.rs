@@ -310,6 +310,13 @@ impl PhoneEngine for RoutingPhoneEngine {
             local.revoke_device_control(device_id).await;
         }
     }
+
+    async fn control_lease(&self, device_id: &str) -> Option<super::PhoneControlLease> {
+        match self.local.as_ref() {
+            Some(local) => local.control_lease(device_id).await,
+            None => None,
+        }
+    }
 }
 
 /// The wire method of a cell method, or the refusal of one that never crosses machines. Exhaustive:
@@ -380,6 +387,12 @@ fn transport_error(failure: RemotePhoneTransportError, method: RemotePhoneMethod
         }
         "brain_fenced" => {
             "This bot no longer holds the Pool's brain; nothing was sent to the other machine."
+        }
+        "computer_use_emergency_stopped" => {
+            "Computer use emergency stop is active on this machine; resume it before sending input to another machine's phone. Nothing was sent."
+        }
+        "remote_phone_refused" if !failure.sent => {
+            "The phone's machine does not let this machine use its phones (a full peer with thread control is needed); nothing was sent."
         }
         "peer_unreachable" if !failure.sent => {
             "The phone's machine did not answer (asleep, offline or its Pen link is down); nothing was sent."
@@ -692,6 +705,14 @@ pub async fn serve_remote_phone_call(
         );
     }
     let method = request.method;
+    // An early answer with the accurate reason; the call is admitted again right before the engine.
+    if let Some(need) = method.need()
+        && let Err(denied) = fence.admit(LiveAccessSurface::Devices, need)
+    {
+        return live_refusal(denied.reason(), RemotePhoneEffect::NotSent);
+    }
+    let thread = caller.owner_thread();
+    let own_lease_owner = format!("screen-cell:{}", thread.as_str());
     // The phone this call acts on, decided before the engine runs: a bind's own choice (`auto` is a
     // simulator or emulator only), else the bound device.
     let target = if method == RemotePhoneMethod::Bind {
@@ -724,6 +745,31 @@ pub async fn serve_remote_phone_call(
     {
         return refusal;
     }
+    // Input runs only under this caller's own control lease (phone.claimControl() on that phone),
+    // with that lease's epoch: never another holder's lease, a replayed or guessed epoch, or the
+    // current epoch adopted for a caller that holds none.
+    let mut control_epoch = request.control_epoch;
+    if needs_own_lease(method) {
+        let lease = match target.as_deref() {
+            Some(device_id) => engine.control_lease(device_id).await,
+            None => None,
+        };
+        match lease {
+            Some(lease)
+                if lease.control_epoch > 0
+                    && lease.owner.as_deref() == Some(own_lease_owner.as_str()) =>
+            {
+                control_epoch = Some(lease.control_epoch);
+            }
+            _ => {
+                return refused(
+                    "control_not_held",
+                    "Take control of this phone first: call phone.claimControl() on it.",
+                    RemotePhoneEffect::NotSent,
+                );
+            }
+        }
+    }
     // Admitted right before the engine runs (no await in between), so a lowering that happened
     // during the checks above refuses the call with nothing sent.
     let ticket = match method.need() {
@@ -733,7 +779,6 @@ pub async fn serve_remote_phone_call(
         },
         None => None,
     };
-    let thread = caller.owner_thread();
     let timeout = std::time::Duration::from_millis(u64::from(request.timeout_ms));
     let ctx = PhoneCallCtx {
         thread,
@@ -743,7 +788,7 @@ pub async fn serve_remote_phone_call(
         call_id: 0,
         binding: request.device_id.clone().map(|device_id| PhoneBinding {
             device_id,
-            control_epoch: request.control_epoch,
+            control_epoch,
             host: None,
         }),
         target_ref: None,
@@ -773,6 +818,7 @@ pub async fn serve_remote_phone_call(
             return refusal;
         }
     }
+    strip_foreign_leases(&mut reply.value, &own_lease_owner);
     // A picture or reading taken while access was lowered is dropped. Input the engine already
     // started is reported as it is (it may have landed); the next call is refused.
     if let Some(ticket) = ticket.as_ref()
@@ -790,6 +836,41 @@ pub async fn serve_remote_phone_call(
         value: reply.value,
         effect: effect_to_wire(reply.effect),
         image,
+    }
+}
+
+/// Input that the phone engine guards by an epoch alone: a remote caller must hold the lease.
+fn needs_own_lease(method: RemotePhoneMethod) -> bool {
+    matches!(
+        method,
+        RemotePhoneMethod::Tap
+            | RemotePhoneMethod::Type
+            | RemotePhoneMethod::Swipe
+            | RemotePhoneMethod::Press
+            | RemotePhoneMethod::PressKey
+            | RemotePhoneMethod::OpenApp
+    )
+}
+
+/// Drops another holder's lease owner and epoch from an answer (`bind`'s `control`, `describe`'s
+/// `locks`), so a remote caller never learns an epoch it could replay.
+fn strip_foreign_leases(value: &mut Value, own_owner: &str) {
+    let strip = |entry: &mut Value| {
+        if let Some(obj) = entry.as_object_mut()
+            && obj.get("owner").and_then(Value::as_str) != Some(own_owner)
+        {
+            obj.remove("owner");
+            obj.remove("controlEpoch");
+            obj.remove("control_epoch");
+        }
+    };
+    if let Some(control) = value.get_mut("control") {
+        strip(control);
+    }
+    match value.get_mut("locks") {
+        Some(Value::Array(items)) => items.iter_mut().for_each(strip),
+        Some(Value::Object(map)) => map.values_mut().for_each(strip),
+        _ => {}
     }
 }
 

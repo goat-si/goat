@@ -133,6 +133,13 @@ impl PhoneMethod {
     }
 }
 
+/// Who holds a phone's control lease, and under which epoch (read by the owner of a remote call).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneControlLease {
+    pub owner: Option<String>,
+    pub control_epoch: u64,
+}
+
 /// Host-owned binding identity for a bound `screen.phone()` target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -355,6 +362,11 @@ pub trait PhoneEngine: Send + Sync {
     /// Attaches the host's route to other machines' phones (`screen.phone({ host })`). Only the
     /// [`RoutingPhoneEngine`] uses it; other engines drive this host's phones only.
     fn attach_remote_transport(&self, _transport: Arc<dyn RemotePhoneTransport>) {}
+
+    /// The control lease of `device_id` (None when this engine keeps none or cannot read it).
+    async fn control_lease(&self, _device_id: &str) -> Option<PhoneControlLease> {
+        None
+    }
 
     /// Propagates a host-side device pause (revoking control and fencing in-flight writers).
     async fn pause_device(&self, _device_id: &str) {}

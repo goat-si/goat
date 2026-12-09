@@ -1104,6 +1104,16 @@ impl PhoneEngine for Goat2PhoneEngine {
     async fn revoke_device_control(&self, device_id: &str) {
         self.sync_device_control_disabled(device_id).await;
     }
+
+    async fn control_lease(&self, device_id: &str) -> Option<super::PhoneControlLease> {
+        self.adapter
+            .lock_state(device_id)
+            .await
+            .map(|lock| super::PhoneControlLease {
+                owner: lock.owner,
+                control_epoch: lock.control_epoch,
+            })
+    }
 }
 
 fn invalid_arg(message: &'static str) -> PhoneError {

@@ -13,7 +13,9 @@ use goat2_host_kit::live_access::LiveAccessFence;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::screen::phone_port::{AppImage, AppLimits, Effect, PhoneReadiness, PhoneReply};
+use crate::screen::phone_port::{
+    AppImage, AppLimits, Effect, PhoneControlLease, PhoneReadiness, PhoneReply,
+};
 
 // ------------------------------------------------------------------ fakes
 
@@ -32,6 +34,8 @@ struct FakeEngine {
     calls: Mutex<Vec<SeenCall>>,
     during: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     not_ready: bool,
+    /// The device's control lease: set by a claim (owner `screen-cell:<thread>`, epoch 7).
+    lease: Mutex<Option<PhoneControlLease>>,
 }
 
 #[async_trait]
@@ -63,6 +67,13 @@ impl PhoneEngine for FakeEngine {
         if let Some(hook) = self.during.lock().unwrap().as_ref() {
             hook();
         }
+        if method == PhoneMethod::PhoneClaimControl {
+            *self.lease.lock().unwrap() = Some(PhoneControlLease {
+                owner: Some(format!("screen-cell:{}", ctx.thread.as_str())),
+                control_epoch: 7,
+            });
+        }
+        let lease = self.lease.lock().unwrap().clone();
         let input = method.is_effecting();
         let value = match method {
             PhoneMethod::PhoneBind => {
@@ -70,7 +81,8 @@ impl PhoneEngine for FakeEngine {
                     .as_str()
                     .filter(|d| *d != "auto")
                     .unwrap_or("sim-1");
-                json!({"deviceId": id, "binding": {"deviceId": id, "controlEpoch": null}})
+                json!({"deviceId": id, "binding": {"deviceId": id, "controlEpoch": null},
+                    "control": lease.map(|l| json!({"owner": l.owner, "controlEpoch": l.control_epoch, "allowControl": true}))})
             }
             _ => json!({"ok": true, "imageRef": "img-1"}),
         };
@@ -93,6 +105,10 @@ impl PhoneEngine for FakeEngine {
 
     async fn emergency_stop_all(&self) -> Value {
         json!({})
+    }
+
+    async fn control_lease(&self, _device_id: &str) -> Option<PhoneControlLease> {
+        self.lease.lock().unwrap().clone()
     }
 }
 
@@ -647,6 +663,8 @@ async fn view_reads_and_refuses_input_control_does_both() {
     );
 
     let control = Some(LiveAccessMode::Control);
+    let claim = req(RemotePhoneMethod::ClaimControl, Some("sim-1"), json!({}));
+    assert_eq!(code(&serve(&engine, control, claim).await), "ok");
     let tapped = serve(
         &engine,
         control,
@@ -748,6 +766,8 @@ async fn physical_phones_fail_closed_unless_the_owner_allows_them() {
     .await;
     assert_eq!(code(&bound), "device_not_found");
     // The owner's switch lets a physical phone through.
+    let claim = req(RemotePhoneMethod::ClaimControl, Some("pixel"), json!({}));
+    assert_eq!(code(&serve(&engine, control, claim).await), "ok");
     assert_eq!(
         code(
             &serve(
@@ -848,6 +868,11 @@ async fn a_lowering_during_the_checks_refuses_input_before_the_engine() {
         ..owner()
     };
     let engine = FakeEngine::default();
+    // The caller holds its lease, so only the lowering can refuse the tap.
+    *engine.lease.lock().unwrap() = Some(PhoneControlLease {
+        owner: Some("screen-cell:peer:node-a:thr_caller".into()),
+        control_epoch: 3,
+    });
     let tap = serve_remote_phone_call(
         &engine,
         &owner,
@@ -963,5 +988,78 @@ async fn a_screen_cell_drives_another_machines_phone_through_the_guest() {
     assert_eq!(
         sent[3].2.args,
         json!({"x": 5, "y": 6}).as_object().cloned().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn input_needs_the_callers_own_lease_and_answers_never_leak_anothers() {
+    let engine = FakeEngine::default();
+    // A thread on the owner holds the phone under epoch 5.
+    *engine.lease.lock().unwrap() = Some(PhoneControlLease {
+        owner: Some("screen-cell:thr_local".into()),
+        control_epoch: 5,
+    });
+    let control = Some(LiveAccessMode::Control);
+    for (epoch, method, args) in [
+        (Some(5), RemotePhoneMethod::Tap, json!({"ref": "@e1"})),
+        (
+            Some(9),
+            RemotePhoneMethod::Type,
+            json!({"ref": "@e1", "text": "x"}),
+        ),
+        (None, RemotePhoneMethod::Tap, json!({"x": 1, "y": 1})),
+        (
+            Some(5),
+            RemotePhoneMethod::OpenApp,
+            json!({"bundleId": "com.apple.Preferences"}),
+        ),
+    ] {
+        let mut r = req(method, Some("sim-1"), args);
+        r.control_epoch = epoch;
+        let out = serve(&engine, control, r).await;
+        assert_eq!(code(&out), "control_not_held", "{method:?} {epoch:?}");
+        assert!(matches!(
+            out,
+            RemotePhoneOutcome::Refused {
+                effect: RemotePhoneEffect::NotSent,
+                ..
+            }
+        ));
+    }
+    assert!(
+        engine.calls.lock().unwrap().is_empty(),
+        "nothing reached the driver"
+    );
+
+    // A bind (view level) does not disclose the other holder's owner or epoch.
+    let bound = serve(
+        &engine,
+        control,
+        req(RemotePhoneMethod::Bind, None, json!({"deviceId": "sim-1"})),
+    )
+    .await;
+    match &bound {
+        RemotePhoneOutcome::Ok { value, .. } => {
+            assert!(value["control"].get("owner").is_none(), "{value}");
+            assert!(value["control"].get("controlEpoch").is_none(), "{value}");
+            assert_eq!(value["control"]["allowControl"], true);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Once this caller claims, its input runs under its own lease's epoch, not the one it sent.
+    let claim = req(RemotePhoneMethod::ClaimControl, Some("sim-1"), json!({}));
+    assert_eq!(code(&serve(&engine, control, claim).await), "ok");
+    let mut tap = req(
+        RemotePhoneMethod::Tap,
+        Some("sim-1"),
+        json!({"x": 1, "y": 1}),
+    );
+    tap.control_epoch = Some(5);
+    assert_eq!(code(&serve(&engine, control, tap).await), "ok");
+    let calls = engine.calls.lock().unwrap();
+    assert_eq!(
+        calls.last().unwrap().2.as_ref().unwrap().control_epoch,
+        Some(7)
     );
 }

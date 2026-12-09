@@ -41,6 +41,18 @@ impl RemotePhoneTransport for PeerPhoneTransport {
         let host = Host {
             inner: self.0.upgrade().ok_or(unsent("peer_unreachable"))?,
         };
+        let input = request.method.need() == Some(goat2_contracts::LiveAccessMode::Control);
+        // This machine's computer use emergency stop halts its agents' input everywhere.
+        if input
+            && host
+                .inner
+                .screen
+                .computer_use_state()
+                .borrow()
+                .emergency_stopped
+        {
+            return Err(unsent("computer_use_emergency_stopped"));
+        }
         let mut client = open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer)
             .await
             .map_err(|_| unsent("peer_unreachable"))?;
@@ -52,7 +64,6 @@ impl RemotePhoneTransport for PeerPhoneTransport {
                 tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
             return Err(unsent("remote_outdated"));
         }
-        let input = request.method.need() == Some(goat2_contracts::LiveAccessMode::Control);
         let stamp = match input.then(|| crate::bot::pool_brain::dispatch_fence(&host, caller)) {
             None | Some(Ok(None)) => BrainStamp::NotGated,
             Some(Ok(Some(fence))) => BrainStamp::Fenced(fence),
@@ -73,8 +84,25 @@ impl RemotePhoneTransport for PeerPhoneTransport {
             .await
             .map_err(|_| sent("peer_unreachable"))?;
         if !resp.ok {
-            // The owner refuses a request before running it (peer trust, brain fence, bad frame).
-            return Err(unsent("remote_phone_refused"));
+            // Only the owner's refusals before its handler runs are "nothing sent"; any other error
+            // frame (an answer too large to send, say) may follow a call that already ran.
+            let reason = resp.error.as_ref().map(|e| e.reason.as_str());
+            let before_run = matches!(
+                reason,
+                Some(
+                    "not_allowed"
+                        | "bad_frame"
+                        | "invalid_request"
+                        | "brain_fence_mismatch"
+                        | "brain_unverified"
+                        | "brain_fenced"
+                )
+            );
+            return Err(if before_run {
+                unsent("remote_phone_refused")
+            } else {
+                sent("remote_phone_failed")
+            });
         }
         serde_json::from_value(resp.value.unwrap_or_default())
             .map_err(|_| sent("remote_phone_failed"))

@@ -11,8 +11,8 @@ use async_trait::async_trait;
 use goat2_contracts::{LiveAccessMode, RunId, ThreadId};
 use goat2_host::api::McpHost;
 use goat2_host::screen::phone_port::{
-    AppLimits, Effect, PhoneBinding, PhoneCallCtx, PhoneEngine, PhoneError, PhoneMethod,
-    PhoneReadiness, PhoneReply,
+    AppLimits, Effect, PhoneBinding, PhoneCallCtx, PhoneControlLease, PhoneEngine, PhoneError,
+    PhoneMethod, PhoneReadiness, PhoneReply,
 };
 use goat2_host::ws::peer::PeerRole;
 use serde_json::{Value, json};
@@ -31,6 +31,8 @@ type SeenCall = (PhoneMethod, String, Option<String>, Value);
 #[derive(Default)]
 struct RecordingEngine {
     calls: Mutex<Vec<SeenCall>>,
+    /// The phone's control lease (a claim gives it to the claiming thread, epoch 7).
+    lease: Mutex<Option<PhoneControlLease>>,
 }
 
 impl RecordingEngine {
@@ -57,6 +59,12 @@ impl PhoneEngine for RecordingEngine {
             ctx.binding.as_ref().map(|b| b.device_id.clone()),
             args.clone(),
         ));
+        if method == PhoneMethod::PhoneClaimControl {
+            *self.lease.lock().unwrap() = Some(PhoneControlLease {
+                owner: Some(format!("screen-cell:{}", ctx.thread.as_str())),
+                control_epoch: 7,
+            });
+        }
         let value = if method == PhoneMethod::PhoneBind {
             let id = args["deviceId"].as_str().unwrap_or_default();
             json!({"deviceId": id, "binding": {"deviceId": id, "controlEpoch": null}})
@@ -76,6 +84,10 @@ impl PhoneEngine for RecordingEngine {
 
     async fn emergency_stop_all(&self) -> Value {
         json!({})
+    }
+
+    async fn control_lease(&self, _device_id: &str) -> Option<PhoneControlLease> {
+        self.lease.lock().unwrap().clone()
     }
 }
 
@@ -178,6 +190,14 @@ async fn control_drives_a_remote_simulator_as_the_owners_own_caller() {
         .call(ctx(Some(&binding)), PhoneMethod::PhoneObserve, json!({}))
         .await
         .unwrap();
+    phone
+        .call(
+            ctx(Some(&binding)),
+            PhoneMethod::PhoneClaimControl,
+            json!({}),
+        )
+        .await
+        .unwrap();
     let tap = phone
         .call(
             ctx(Some(&binding)),
@@ -195,6 +215,7 @@ async fn control_drives_a_remote_simulator_as_the_owners_own_caller() {
         vec![
             PhoneMethod::PhoneBind,
             PhoneMethod::PhoneObserve,
+            PhoneMethod::PhoneClaimControl,
             PhoneMethod::PhoneTap
         ]
     );
@@ -204,8 +225,8 @@ async fn control_drives_a_remote_simulator_as_the_owners_own_caller() {
             "Mac B runs it as this remote caller"
         );
     }
-    assert_eq!(calls[2].2.as_deref(), Some(binding.device_id.as_str()));
-    assert_eq!(calls[2].3, json!({"x": 10, "y": 20}));
+    assert_eq!(calls[3].2.as_deref(), Some(binding.device_id.as_str()));
+    assert_eq!(calls[3].3, json!({"x": 10, "y": 20}));
     mesh.close().await;
 }
 
@@ -376,4 +397,41 @@ async fn an_owner_without_remote_phone_is_remote_outdated() {
     assert_eq!(err.code(), "remote_outdated");
     assert!(err.nothing_sent());
     a.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn input_under_another_holders_lease_never_reaches_the_phone() {
+    let (mesh, engine, _dir) = phone_mesh().await;
+    let phone = router_of(&mesh.a.host);
+    let binding = bind(&phone, json!({"deviceId": SIM, "host": "device-b"}))
+        .await
+        .unwrap();
+    // A thread on Mac B holds the simulator under epoch 3; the remote caller replays that epoch.
+    *engine.lease.lock().unwrap() = Some(PhoneControlLease {
+        owner: Some("screen-cell:thr_local_on_b".into()),
+        control_epoch: 3,
+    });
+    let replayed = PhoneBinding {
+        control_epoch: Some(3),
+        ..binding.clone()
+    };
+    for (b, method, args) in [
+        (&replayed, PhoneMethod::PhoneTap, json!({"ref": "@e1"})),
+        (
+            &binding,
+            PhoneMethod::PhoneType,
+            json!({"ref": "@e1", "text": "x"}),
+        ),
+        (&replayed, PhoneMethod::PhoneTap, json!({"x": 1, "y": 1})),
+    ] {
+        let err = phone.call(ctx(Some(b)), method, args).await.unwrap_err();
+        assert_eq!(err.code(), "control_not_held", "{method:?}");
+        assert!(err.nothing_sent(), "{method:?}");
+    }
+    assert_eq!(
+        engine.methods(),
+        vec![PhoneMethod::PhoneBind],
+        "only the bind ran on Mac B"
+    );
+    mesh.close().await;
 }
