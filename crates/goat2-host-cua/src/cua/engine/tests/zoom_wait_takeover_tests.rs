@@ -313,6 +313,7 @@ async fn wait_for_preserves_category_evidence_releases_inner_and_rebinds_after_a
             if verify_calls() > seen {
                 return;
             }
+            // discipline-allow: test-fixed-sleep poll interval of a bounded readiness loop (5 s cap)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("waitFor never polled");

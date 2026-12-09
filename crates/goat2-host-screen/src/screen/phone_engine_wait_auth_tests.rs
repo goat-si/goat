@@ -88,6 +88,7 @@ async fn resumes_only_after_the_phone_goes_from_locked_to_unlocked() {
                 .await
         })
     };
+    // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(!call.is_finished(), "still locked: the handoff stays open");
     let pending = adapter.pending_wait_auth(DEVICE).await.unwrap();
@@ -164,6 +165,7 @@ async fn a_cancelled_call_withdraws_its_handoff() {
                 .await
         })
     };
+    // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(adapter.pending_wait_auth(DEVICE).await.unwrap().is_some());
     call.abort();
