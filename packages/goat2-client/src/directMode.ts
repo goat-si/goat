@@ -2,6 +2,8 @@
 // the notes Settings shows beside it. Shared by the web's Settings › Machines row and the phone's machine settings.
 import type { DirectMode, LanConnectionsStatus } from "@goat2/contracts-rs";
 
+export type { DirectMode, LanConnectionsStatus };
+
 export const DIRECT_MODES: ReadonlyArray<DirectMode> = ["off", "tailnet", "lan"];
 
 export type DirectModeNote =

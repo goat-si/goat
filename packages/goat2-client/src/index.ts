@@ -937,7 +937,9 @@ export {
   directModeOf,
   listenerAddress,
   readLanConnections,
+  type DirectMode,
   type DirectModeNote,
+  type LanConnectionsStatus,
 } from "./directMode.ts";
 export {
   diagnoseDirect,
