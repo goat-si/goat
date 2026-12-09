@@ -3670,4 +3670,25 @@ async fn thread_pull_request_lists_linked_prs_newest_first() {
         .collect();
     assert_eq!(numbers, vec![4365, 4300, 4242]);
     assert_eq!(status.pull_request.map(|pr| pr.number.get()), Some(4300));
+
+    // Re-linking an unlinked pull request makes it the newest link.
+    let reference = goat2_contracts::PullRequestRef {
+        host: "github.com".into(),
+        repository: "owner/repo".into(),
+        number: NonZeroU32::new(4242).unwrap(),
+    };
+    assert!(forge.unlink_thread_pr(&tid, &reference).unwrap());
+    forge.link_thread_pr(
+        tid.clone(),
+        cwd.clone(),
+        make_pr_summary(4242, "feat/4242", PullRequestState::Merged, "PR 4242"),
+    );
+    let status = forge.thread_pull_request(&tid, None, false).await.unwrap();
+    let numbers: Vec<u32> = status
+        .pull_requests
+        .expect("pull_requests present")
+        .iter()
+        .map(|pr| pr.number.get())
+        .collect();
+    assert_eq!(numbers, vec![4242, 4365, 4300]);
 }

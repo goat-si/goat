@@ -19,7 +19,8 @@ export function summaryToRef(summary: PullRequestSummary): PullRequestRef {
 /**
  * A thread card's linked pull requests as a thread status, newest link first, with the newest open one as primary
  * (the host's primary rule). Current hosts already send the card newest first; an older host sends link order, so the
- * list is sorted by `linkedAt` when every entry has one and kept as sent otherwise.
+ * list is sorted by `linkedAt` when every entry has one and kept as sent otherwise. Links made in the same second tie
+ * (`linkedAt` has whole seconds) and keep the host's order: the sort is stable.
  */
 export function threadCardPullRequestStatus(
   cardPullRequests: ReadonlyArray<ThreadCardPullRequest> | undefined,
@@ -32,8 +33,8 @@ export function threadCardPullRequestStatus(
   const linkedAt = (cardPullRequests ?? []).map((pr) => (pr.linkedAt ? Date.parse(pr.linkedAt) : Number.NaN));
   const ordered = linkedAt.every((time) => Number.isFinite(time))
     ? summaries
-        .map((summary, index) => ({ summary, time: linkedAt[index] ?? 0, index }))
-        .sort((left, right) => right.time - left.time || right.index - left.index)
+        .map((summary, index) => ({ summary, time: linkedAt[index] ?? 0 }))
+        .sort((left, right) => right.time - left.time)
         .map((entry) => entry.summary)
     : summaries;
   return {

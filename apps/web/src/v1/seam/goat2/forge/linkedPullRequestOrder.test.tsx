@@ -110,6 +110,17 @@ describe("threadCardPullRequestStatus", () => {
     const status = threadCardPullRequestStatus([cardPr(4365, "merged"), cardPr(4300, "merged", "2026-12-02T08:00:00Z"), cardPr(4242, "merged")]);
     expect(status.pullRequests?.map((pr) => pr.number)).toEqual([4365, 4300, 4242]);
   });
+
+  it("keeps a newest-first card's order when links share one linkedAt second", () => {
+    const second = "2026-12-03T08:00:00Z";
+    const status = threadCardPullRequestStatus([
+      cardPr(4365, "open", second),
+      cardPr(4300, "open", second),
+      cardPr(4242, "open", second),
+    ]);
+    expect(status.pullRequests?.map((pr) => pr.number)).toEqual([4365, 4300, 4242]);
+    expect(status.pullRequest?.number).toBe(4365);
+  });
 });
 
 describe("thread PR surfaces list linked pull requests newest first", () => {

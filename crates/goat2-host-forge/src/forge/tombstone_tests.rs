@@ -264,7 +264,8 @@ async fn unlink_tombstone_persists_blocks_discovery_and_clears_on_explicit_relin
         .into_iter()
         .map(|l| l.summary.number.get())
         .collect();
-    assert_eq!(after_relink, vec![10, 11]);
+    // The re-link is the newest link, so it moves to the end of the link-order list.
+    assert_eq!(after_relink, vec![11, 10]);
 
     // 6. forget_thread_prs removes both links and tombstones.
     assert!(reloaded.unlink_thread_pr(&tid, &pr10_ref).unwrap());

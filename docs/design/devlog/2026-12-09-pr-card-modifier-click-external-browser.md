@@ -100,3 +100,19 @@ Proof (red first):
 - `apps/web` `linkedPullRequestOrder.test.tsx`: on the old chip the rows and chip showed #4242 first (2 failed); after, 6
   passed. `linkedPullRequestOrder.browser.test.tsx` captures before and after.
 
+C-gate round 2 (codex `xai/grok-4.7` xhigh on `c9b69ce345`): one P1, fixed.
+
+- P1: `linkedAt` has whole seconds, and discovery stamps a whole stack in one second. The web sort broke ties by
+  reversing the input, which turned a newest-first card oldest first and picked the oldest open PR as primary. Ties
+  now keep the host's order (stable sort); a same-second test failed on the old comparator and passes now.
+- P2 fixed: re-linking an unlinked PR moves it to the end of the link-order list with a fresh `linked_at`
+  (`thread_links.rs` `try_link_thread_pr`), so position order and `linkedAt` agree; the forge test failed before
+  (`[4365, 4300, 4242]`).
+- P2 fixed: `auto_settle_honors_open_sibling_and_watch_beyond_wire_cap_32` now links the open PR first so it is the one
+  the cap drops, asserts it is absent from the card, and settlement still refuses (open, then watched).
+- P3 left as is: `pull_request.list` (MCP) sorts by thread and URL, and the contract doc comment does not state the
+  order. An older web reads card `[0]` as current, which with this host is the newest link.
+- GOAT 1 orders the mini list by chain `max(updatedAt ?? linkedAt)`
+  (`packages/v1/source-control-core/src/shared/threadPullRequests.ts:369`); this slice follows the host's "newest link,
+  newest open is primary" rule.
+
