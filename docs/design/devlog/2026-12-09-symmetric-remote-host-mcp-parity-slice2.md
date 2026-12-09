@@ -7,7 +7,7 @@ wire capability). Base: `goat2` @ `4e1fe424ac`.
 
 ## Status
 
-- P: this file. A: A-Gate (xai/grok-4.7 xhigh) r1 CHANGES (2 P1), folded below. B: done. C: gates green, C-Gate r1 CHANGES (1 P1) folded.
+- P: this file. A: A-Gate (xai/grok-4.7 xhigh) r1 CHANGES (2 P1), folded below. B: done. C: gates green, C-Gate r1 CHANGES (1 P1) folded, r2 APPROVE.
 
 ## Plan audit r1 (A-Gate, xai/grok-4.7 xhigh, CHANGES) and what changed
 
@@ -67,6 +67,11 @@ answer the same shape from the same code.
   carries the secret); the pipeline runs the schedule gate inside `with_schedule_machine` and the card reads
   "Allow this agent to manage scheduled tasks on <machine>?" (test); the owner answers `scheduler.status` with
   `local: true` forced.
+- r2 on `76a8e38318`: APPROVE, no new P0/P1. Fix-forward (P2): the card names the raw `host` before it is
+  resolved and Always allow stays thread-wide `schedule.write`; the owner's own refusal checks a webhook kind but
+  not a signature on another trigger (unreachable while `decode_surface_call` runs first on both machines);
+  `resolve_target_host` treats a peer whose display name equals this machine's as local (Slice 1 behavior).
+  P3: the shared `remote_outdated` text for `project.list`; one wire assertion covers one create shape.
 
 ## Plan
 
