@@ -11,6 +11,10 @@
 // removed from that file (the check says so); a name the catalog drops is never moved there automatically.
 // Two hand-kept lists are checked, not generated: catalog.rs SOURCES (its order feeds the catalog fingerprint) and
 // instructions_catalog.rs MCP_CATALOG_GROUPS (an editorial grouping).
+// MCP-D21: an entry's inputSchema has a host property exactly when it is hostRoutable (host sends the call to that
+// machine), apart from the entries in HOST_ARGUMENTS, whose host names something else (an SSH alias, a forge, a
+// machine the call acts on); GOAT 1 kept the same rule (agentSurface/hosts.ts). A hostRoutable entry reconciles on a
+// hostRoutable path. The router side (a path without host refuses one) is goat2-host-mcp tests/host_parity.rs.
 // Run by scripts/mcp-catalog-codegen.ts (--check, --write), the Repo Hygiene CI job and pnpm check:ratchets.
 
 export const CATALOG_SRC = "crates/goat2-host-mcp-catalog/src";
@@ -18,6 +22,7 @@ export const REGISTRY_JSON = CATALOG_SRC + "/registry.json";
 export const CATALOG_DIR = CATALOG_SRC + "/catalog";
 export const CATALOG_RS = CATALOG_SRC + "/catalog.rs";
 export const V1_LEGACY_SPELLINGS = "crates/goat2-host-mcp-catalog/codegen/v1-legacy-spellings.json";
+export const HOST_ARGUMENTS = "crates/goat2-host-mcp-catalog/codegen/host-arguments.json";
 export const INSTRUCTIONS_RS = "crates/goat2-host-core/src/core/instructions_catalog.rs";
 export const WRITE_COMMAND = "node scripts/mcp-catalog-codegen.ts --write";
 
@@ -59,6 +64,11 @@ interface Entry {
   readonly name: string;
   readonly effect: string;
   readonly aliases: readonly string[];
+  /** hostRoutable: true (host sends the call to that machine). */
+  readonly hostRoutable: boolean;
+  /** The inputSchema has a host property. */
+  readonly takesHost: boolean;
+  readonly reconcile: string | undefined;
 }
 
 const goatPath = (path: string): string => "goat_" + path.replaceAll(".", "_");
@@ -70,6 +80,7 @@ export function inputPaths(catalogFileNames: readonly string[]): string[] {
     ...catalogFileNames.filter((f) => f.endsWith(".json")).map((f) => CATALOG_DIR + "/" + f),
     CATALOG_RS,
     V1_LEGACY_SPELLINGS,
+    HOST_ARGUMENTS,
     INSTRUCTIONS_RS,
     ...GENERATED_TARGETS.map((t) => t.file),
   ];
@@ -129,10 +140,60 @@ function loadEntries(tree: Tree, problems: string[]): Entry[] {
       for (const spelling of [strings.path, strings.name, ...aliases]) {
         if (!SPELLING.test(spelling)) problems.push(label + ": spelling " + JSON.stringify(spelling) + " must match " + SPELLING.source);
       }
-      entries.push({ source: file, path: strings.path, name: strings.name, effect: strings.effect, aliases });
+      if (record.hostRoutable !== undefined && typeof record.hostRoutable !== "boolean") {
+        problems.push(label + ": hostRoutable must be true or false");
+      }
+      const schema = record.inputSchema as { properties?: Record<string, unknown> } | undefined;
+      const takesHost = typeof schema?.properties === "object" && schema.properties !== null && Object.hasOwn(schema.properties, "host");
+      const reconcile = typeof record.reconcile === "string" ? record.reconcile : undefined;
+      entries.push({ source: file, path: strings.path, name: strings.name, effect: strings.effect, aliases, hostRoutable: record.hostRoutable === true, takesHost, reconcile });
     });
   }
   return entries;
+}
+
+/** MCP-D21: host in an entry's inputSchema matches hostRoutable, or HOST_ARGUMENTS says what host names there. */
+export function checkHostRouting(tree: Tree, entries: readonly Entry[], problems: string[]): void {
+  const text = tree.get(HOST_ARGUMENTS);
+  if (text === undefined) {
+    problems.push(HOST_ARGUMENTS + ": missing");
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    problems.push(HOST_ARGUMENTS + ": invalid JSON (" + (error as Error).message + ")");
+    return;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    problems.push(HOST_ARGUMENTS + ": must be an object of catalog path to what its host argument names");
+    return;
+  }
+  const listed = parsed as Record<string, unknown>;
+  const byPath = new Map(entries.map((e) => [e.path, e]));
+  for (const [path, meaning] of Object.entries(listed)) {
+    if (typeof meaning !== "string" || meaning.trim() === "") problems.push(HOST_ARGUMENTS + ": " + path + " must say what its host names (a nonempty string)");
+    const entry = byPath.get(path);
+    if (entry === undefined) problems.push(HOST_ARGUMENTS + ": " + path + " is not a catalog path; remove it");
+    else if (!entry.takesHost) problems.push(HOST_ARGUMENTS + ": " + path + " has no host in its inputSchema; remove it");
+    else if (entry.hostRoutable) problems.push(HOST_ARGUMENTS + ": " + path + " is hostRoutable, so its host routes the call; remove it from the list or set hostRoutable false");
+  }
+  for (const e of entries) {
+    if (e.hostRoutable && !e.takesHost) {
+      problems.push(e.path + " (" + e.source + "): hostRoutable but its inputSchema has no host property; add host or set hostRoutable false");
+    }
+    if (e.takesHost && !e.hostRoutable && !Object.hasOwn(listed, e.path)) {
+      problems.push(
+        e.path + " (" + e.source + "): takes host but is not hostRoutable; set hostRoutable true when host sends the call to that machine, or list it in " + HOST_ARGUMENTS + " with what host names there",
+      );
+    }
+    if (e.reconcile !== undefined) {
+      const target = byPath.get(e.reconcile);
+      if (target === undefined) problems.push(e.path + " (" + e.source + "): reconcile " + e.reconcile + " is not a catalog path");
+      else if (e.hostRoutable && !target.hostRoutable) problems.push(e.path + " (" + e.source + "): hostRoutable, but its reconcile " + e.reconcile + " is not");
+    }
+  }
 }
 
 /** Every spelling an entry answers to: the loader's keys plus the Antigravity form of dotted aliases. */
@@ -340,6 +401,7 @@ export function runCodegen(tree: Tree, mode: "check" | "write"): CodegenResult {
   for (const n of NEVER_READ) if (lists.readTargets.includes(n)) problems.push("read targets would include " + n + ", which must never be auto-approved as a read");
   checkSources(tree, problems);
   checkGroups(tree, paths, problems);
+  checkHostRouting(tree, entries, problems);
   const inputProblems = problems.length;
 
   const drift: string[] = [];

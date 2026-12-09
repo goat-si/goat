@@ -107,6 +107,7 @@
     },
     "effect": "read",
     "path": "host.diagnostics",
+    "hostRoutable": true,
     "name": "goat_host_diagnostics",
     "summary": "Read local host diagnostics: pressure, stalls, strays, storage usage, MCP servers, and redacted host.jsonl tail.",
     "description": "Read a bounded diagnostics snapshot for this host: pressure, disk, admission, 5-minute stalls, stray processes, data-dir storage usage, recent redacted host.jsonl log entries, and per-MCP-server telemetry (mcpServers: live sessions, processes, RSS, calls per thread, last call; no command lines).",
