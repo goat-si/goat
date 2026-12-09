@@ -90,11 +90,14 @@ export function sameDirectory(a: string, b: string, platform: NodeJS.Platform = 
   return key(a) === key(b);
 }
 
+/** A host record whose process group was proven to be its own leader's (pgid === pid). */
+export type ProvenHostRecord = HostRecord & { readonly pgid: number };
+
 export type ReplaceProof =
   /** This app started it, it answers as that start, and no run is in flight. */
-  | { readonly kind: "proven"; readonly record: HostRecord }
+  | { readonly kind: "proven"; readonly record: ProvenHostRecord }
   /** Proven ours, but work is running: replace only after it finishes. */
-  | { readonly kind: "busy"; readonly record: HostRecord; readonly busyThreads: number }
+  | { readonly kind: "busy"; readonly record: ProvenHostRecord; readonly busyThreads: number }
   /** Not provably ours: never signalled. `reason` says why, for the person. */
   | { readonly kind: "refused"; readonly reason: string };
 
@@ -121,6 +124,7 @@ export async function proveReplaceable(options: {
   if (platform === "win32" || record.pgid === null || record.pgid !== record.pid) {
     return refused("its process group cannot be proven on this platform.");
   }
+  const proven: ProvenHostRecord = { ...record, pgid: record.pgid };
   // The recorded process itself, by pid and identity (start time + executable), so a reused pid or a
   // listener replaying a dead host's /health is never taken for it.
   if (!processAlive(record.pid) || record.identity === null || (await processIdentity(record.pid)) !== record.identity) {
@@ -165,6 +169,6 @@ export async function proveReplaceable(options: {
     // Unknown below.
   }
   if (busyThreads === null) return refused("it did not say whether work is running.");
-  if (busyThreads > 0) return { kind: "busy", record, busyThreads };
-  return { kind: "proven", record };
+  if (busyThreads > 0) return { kind: "busy", record: proven, busyThreads };
+  return { kind: "proven", record: proven };
 }

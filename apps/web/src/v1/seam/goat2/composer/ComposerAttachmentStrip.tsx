@@ -4,7 +4,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 import { useState } from "react";
 import { classifyVideoDelivery, type VideoInputCapabilitiesLike } from "@goat2/client";
 import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
-import { videoMimeType } from "@goat/shared/video";
+import { videoMimeType } from "./videoMime";
 import { CircleAlertIcon, PlayIcon, TextIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../../components/ui/popover";

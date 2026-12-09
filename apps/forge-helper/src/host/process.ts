@@ -143,8 +143,9 @@ async function waitGroupGone(pgid: number): Promise<void> {
     if (snapshot.error || snapshot.status !== 0) throw new Error("Cannot inspect process groups");
     const live = snapshot.stdout.trim().split("\n").filter(Boolean).some((line) => {
       const match = /^\s*(\d+)\s+(\S+)\s*$/.exec(line);
-      if (!match) throw new Error("Invalid process snapshot");
-      return Number(match[1]) === pgid && !match[2]!.startsWith("Z");
+      const group = match?.[1], stat = match?.[2];
+      if (group === undefined || stat === undefined) throw new Error("Invalid process snapshot");
+      return Number(group) === pgid && !stat.startsWith("Z");
     });
     if (!live) return;
     if (performance.now() >= deadline) throw new Error("Process group did not stop");
@@ -156,6 +157,21 @@ type KeyedGate = {
   semaphore: ReturnType<typeof Semaphore.makeUnsafe>;
   active: number;
 };
+
+/** The unix wrapper's extra pipes: fd 3 lifeline, fd 4 control ("ready"), fd 5 launch request, fd 6 launch failure. */
+type WrapperPipes = { lifeline: Writable; control: Readable; launch: Writable; failure: Readable };
+type ChildPipes = { stdin: Writable; stdout: Readable; stderr: Readable; wrapper: WrapperPipes | undefined };
+
+/** Every pipe the child was spawned with, or undefined when the runtime handed one back missing. */
+function childPipes(child: ChildProcess, wrapped: boolean): ChildPipes | undefined {
+  const { stdin, stdout, stderr } = child;
+  if (!stdin || !stdout || !stderr) return undefined;
+  if (!wrapped) return { stdin, stdout, stderr, wrapper: undefined };
+  const extra = child.stdio as Array<Readable | Writable | null | undefined>;
+  const [lifeline, control, launch, failure] = [extra[3], extra[4], extra[5], extra[6]];
+  if (!lifeline || !control || !launch || !failure) return undefined;
+  return { stdin, stdout, stderr, wrapper: { lifeline: lifeline as Writable, control: control as Readable, launch: launch as Writable, failure: failure as Readable } };
+}
 
 const keyedStores = new WeakMap<object, Map<string, KeyedGate>>();
 
@@ -177,6 +193,7 @@ export function makeProcess(hooks?: { beforeHandoff?: (pid: number) => Promise<v
       const timeoutMs = input.timeoutMs ?? 30_000;
       const max = input.maxOutputBytes ?? 1_000_000;
       let child: ChildProcess;
+      let pipes: ChildPipes | undefined;
       let done = false;
       let windowsKill: Promise<void> | undefined;
       let unixKillStarted = false;
@@ -205,8 +222,8 @@ export function makeProcess(hooks?: { beforeHandoff?: (pid: number) => Promise<v
         }
         if (unixKillStarted) return;
         unixKillStarted = true;
-        (child.stdio[3] as Writable | null)?.destroy();
-        ((child.stdio as Array<Readable | Writable | null>)[5] as Writable | null)?.destroy();
+        pipes?.wrapper?.lifeline.destroy();
+        pipes?.wrapper?.launch.destroy();
         // A process that escaped into a new group can still hold inherited pipes.
         // Stop waiting for those pipes after the bounded drain; it is outside our group.
         drainTimer = setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); }, 5_000);
@@ -223,6 +240,7 @@ export function makeProcess(hooks?: { beforeHandoff?: (pid: number) => Promise<v
         resume(Effect.fail(new VcsProcessSpawnError({ ...context, cause: safeCause })));
         return;
       }
+      pipes = childPipes(child, process.platform !== "win32");
       const timer = setTimeout(() => { reason ??= "timeout"; kill(); }, timeoutMs);
       const collect = (stream: "stdout" | "stderr", chunk: Buffer) => {
         if (stream === "stdout" && input.onStdoutChunk) {
@@ -237,35 +255,49 @@ export function makeProcess(hooks?: { beforeHandoff?: (pid: number) => Promise<v
           if ((input.outputMode ?? "truncate") === "error" && !reason) { reason = stream; observed = sizes[stream]; kill(); }
         }
       };
-      child.stdout!.on("data", (chunk: Buffer) => collect("stdout", chunk));
-      child.stderr!.on("data", (chunk: Buffer) => collect("stderr", chunk));
-      for (const stream of ["stdout", "stderr"] as const) child[stream]!.on("error", () => { reason ??= "read"; readStream = stream; kill(); });
-      child.stdin!.on("error", () => { if (input.stdin !== undefined) { reason ??= "stdin"; kill(); } });
       child.on("error", () => { reason ??= "spawn"; });
-      if (process.platform !== "win32") {
-        const lifeline = child.stdio[3] as Writable;
-        const extra = child.stdio as Array<Readable | Writable | null>;
-        const launchPipe = extra[5] as Writable;
-        lifeline.on("error", () => { reason ??= "spawn"; kill(); });
-        launchPipe.on("error", () => { reason ??= "spawn"; kill(); });
-        extra[6]!.on("data", () => { reason ??= "spawn"; });
-        let control = "";
-        let ready = false;
-        child.stdio[4]!.on("data", (chunk: Buffer) => {
-          control += chunk.toString();
-          if (control === "ready\n" && !ready) {
-            ready = true;
-            void Promise.resolve().then(() => hooks?.beforeHandoff?.(child.pid!)).then(() => {
-              if (!unixKillStarted) launchPipe.end(JSON.stringify({ command: input.command, args: input.args, env: processEnvironment(input) }));
-            }).catch(() => { reason ??= "spawn"; kill(); });
-          } else if (!"ready\n".startsWith(control)) { reason ??= "spawn"; kill(); }
-        });
-        child.stdio[4]!.on("end", () => { if (!ready) { reason ??= "spawn"; kill(); } });
-        child.stdio[4]!.on("error", () => { reason ??= "spawn"; kill(); });
-        // The leader may exit while a reparented descendant still owns stdout/stderr.
-        child.on("exit", kill);
+      if (pipes === undefined) {
+        // Node opens every "pipe" entry it was asked for; a missing one means the child cannot be driven. Nothing was
+        // launched yet (the unix wrapper waits for its launch request): end the whole tree and let the close handler
+        // below confirm it is gone before the run fails and its permits are released.
+        reason = "spawn";
+        for (const stream of child.stdio) stream?.destroy();
+        if (process.platform !== "win32" && child.pid !== undefined) { try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ } }
+        kill();
+      } else {
+        const { stdin, stdout, stderr, wrapper } = pipes;
+        stdout.on("data", (chunk: Buffer) => collect("stdout", chunk));
+        stderr.on("data", (chunk: Buffer) => collect("stderr", chunk));
+        stdout.on("error", () => { reason ??= "read"; readStream = "stdout"; kill(); });
+        stderr.on("error", () => { reason ??= "read"; readStream = "stderr"; kill(); });
+        stdin.on("error", () => { if (input.stdin !== undefined) { reason ??= "stdin"; kill(); } });
+        if (wrapper !== undefined) {
+          const { lifeline, control: controlPipe, launch: launchPipe, failure } = wrapper;
+          lifeline.on("error", () => { reason ??= "spawn"; kill(); });
+          launchPipe.on("error", () => { reason ??= "spawn"; kill(); });
+          failure.on("data", () => { reason ??= "spawn"; });
+          let control = "";
+          let ready = false;
+          controlPipe.on("data", (chunk: Buffer) => {
+            control += chunk.toString();
+            if (control === "ready\n" && !ready) {
+              ready = true;
+              void Promise.resolve().then(() => {
+                const pid = child.pid;
+                if (pid === undefined) throw new Error("the wrapper reported ready without a pid");
+                return hooks?.beforeHandoff?.(pid);
+              }).then(() => {
+                if (!unixKillStarted) launchPipe.end(JSON.stringify({ command: input.command, args: input.args, env: processEnvironment(input) }));
+              }).catch(() => { reason ??= "spawn"; kill(); });
+            } else if (!"ready\n".startsWith(control)) { reason ??= "spawn"; kill(); }
+          });
+          controlPipe.on("end", () => { if (!ready) { reason ??= "spawn"; kill(); } });
+          controlPipe.on("error", () => { reason ??= "spawn"; kill(); });
+          // The leader may exit while a reparented descendant still owns stdout/stderr.
+          child.on("exit", kill);
+        }
+        stdin.end(input.stdin);
       }
-      child.stdin!.end(input.stdin);
       child.on("close", (code) => { void (async () => {
         if (windowsKill) await windowsKill;
         if (process.platform !== "win32" && child.pid !== undefined) {
@@ -292,7 +324,8 @@ export function makeProcess(hooks?: { beforeHandoff?: (pid: number) => Promise<v
           const retryable = input.command === "git" && failureKind === "command-failed" && /unable to create [^\n]*\.lock['"]?: file exists|(?:unable to stat|lstat\(|error: open\()[^\n]+: no such file or directory/i.test(stderr.text);
           // notFoundDetail is a static diagnostic supplied by the caller, never command output.
           const sensitive = [...input.args, ...Object.values(input.env ?? {}), input.stdin, input.command, input.cwd].filter((v): v is string => typeof v === "string" && v.length > 3);
-          const detail = failureKind === "not-found" && input.notFoundDetail && !sensitive.some((v) => input.notFoundDetail!.includes(v)) ? input.notFoundDetail : undefined;
+          const notFoundDetail = input.notFoundDetail;
+          const detail = failureKind === "not-found" && notFoundDetail && !sensitive.some((v) => notFoundDetail.includes(v)) ? notFoundDetail : undefined;
           return resume(Effect.fail(VcsProcessExitError.fromProcessExit(context, { exitCode: code, stderr: stderr.text, stderrTruncated: truncated.stderr }, failureKind, { retryable, ...(detail ? { notFoundDetail: detail } : {}) })));
         }
         resume(Effect.succeed({ exitCode: code as ChildProcessSpawner.ExitCode, stdout: stdout.text, stderr: stderr.text, stdoutTruncated: truncated.stdout, stderrTruncated: truncated.stderr, stdoutInvalidUtf8: stdout.invalid, stderrInvalidUtf8: stderr.invalid }));

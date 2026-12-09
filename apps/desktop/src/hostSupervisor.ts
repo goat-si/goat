@@ -325,7 +325,7 @@ export class HostSupervisor {
       // A restart in progress is ending the old group; it sees #stopping and starts nothing new.
       if (this.#restartInProgress !== null) await this.#restartInProgress;
       const child = this.#child;
-      const decision = child?.pid === undefined ? "signal" : await this.#decideEnd(child, this.#childExited);
+      const decision = child?.pid === undefined ? "signal" : await this.#decideEnd(child, child.pid, this.#childExited);
       if (child?.pid !== undefined && decision !== "signal") {
         // Refused (detached by its own route), or neither answered nor stopped: not ours to end.
         this.#log(
@@ -501,8 +501,7 @@ export class HostSupervisor {
    * after the host agreed or exited: a host that did neither is left running ("leave"), since
    * nothing outside the host's own lock can tell a hung owned host from a detached one.
    */
-  async #decideEnd(child: ChildProcess, exited: Promise<void>): Promise<"detached" | "signal" | "leave"> {
-    const pid = child.pid!;
+  async #decideEnd(child: ChildProcess, pid: number, exited: Promise<void>): Promise<"detached" | "signal" | "leave"> {
     const grace = this.#opts.stopGraceMs ?? 5_000;
     if (this.#opts.dataDir === undefined) return "signal";
     // A detach needs this host's own token from the host.json it writes before it serves (and
@@ -605,7 +604,7 @@ export class HostSupervisor {
       // The host stops its engines (own groups) itself. Only if its leader is still running, with the
       // identity host.json recorded (never a reused pid), is its group signalled.
       if (processAlive(record.pid) && (await processIdentity(record.pid)) === record.identity) {
-        const empty = await (this.#opts.killGroup ?? killGroup)(record.pgid!, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs);
+        const empty = await (this.#opts.killGroup ?? killGroup)(record.pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs);
         if (!empty) this.#log(`replaced host group ${record.pgid} still has processes after SIGKILL`);
       }
       outcome = { kind: "replaced", previousPid: record.pid };
@@ -706,7 +705,7 @@ export class HostSupervisor {
       // A crash cleanup holding a group that survived SIGKILL keeps showing "stuck" until it is gone.
       this.#set({ phase: this.#state.phase === "stuck" ? "stuck" : "restarting", pid: null, announce: null });
       if (child?.pid !== undefined) {
-        const decision = await this.#decideEnd(child, exited);
+        const decision = await this.#decideEnd(child, child.pid, exited);
         if (decision !== "signal") {
           // Detached (use it attached) or neither answered nor stopped (look it up again: it holds
           // the data dir, and the blocked state names it). Not ours to end either way.
