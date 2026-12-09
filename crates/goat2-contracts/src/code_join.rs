@@ -156,12 +156,24 @@ pub(crate) fn code_joins<'de, D: Deserializer<'de>>(
     Ok(v)
 }
 
-/// `code_join_start.address`: an IP literal in canonical form.
+/// Longest `code_join_start.address`: a 253-byte MagicDNS name, its trailing dot and a five-digit port.
+pub const MAX_JOIN_ADDRESS: usize = 260;
+
+/// `code_join_start.address`: 1 to [MAX_JOIN_ADDRESS] bytes with no control or line separator characters. The wire
+/// refuses only what can never be an address; the host's `code_join_address` (goat2-host-api) takes a canonical IP
+/// literal in Pen's ranges or a `<node>.<tailnet>.ts.net:<port>` name and refuses anything else with a
+/// `details.refusal` code a person can act on.
 pub(crate) fn join_address<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let s = String::deserialize(d)?;
-    match s.parse::<std::net::IpAddr>() {
-        Ok(ip) if ip.to_string() == s => Ok(s),
-        _ => Err(serde::de::Error::custom("invalid address")),
+    let ok = !s.is_empty()
+        && s.len() <= MAX_JOIN_ADDRESS
+        && !s
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
+    if ok {
+        Ok(s)
+    } else {
+        Err(serde::de::Error::custom("invalid address"))
     }
 }
 

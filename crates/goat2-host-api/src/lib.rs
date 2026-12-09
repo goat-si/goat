@@ -6,6 +6,7 @@
 
 mod api;
 pub mod app_image;
+pub mod code_join_address;
 
 pub use api::*;
 

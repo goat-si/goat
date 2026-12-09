@@ -1208,7 +1208,10 @@ machine?: MachineRef, } | { "type": "list_scheduled_tasks", reqId: string, clien
  */
 trustToken?: string, } | { "type": "ssh_forget", reqId: string, clientRequestId: string, alias: string, } | { "type": "tailnet_peers_list", reqId: string, clientRequestId: string, } | { "type": "code_join_start", reqId: string, clientRequestId: string,
 /**
- * The other machine's address, as `tailnet_peers_list` gives it (an IP literal).
+ * The other machine's address: an IP literal as `tailnet_peers_list` gives it (the host adds the
+ * channel's direct port), or a Tailscale MagicDNS name and port `<node>.<tailnet>.ts.net:<port>` (Pen
+ * v1.18, sent only to a Pen listing `join.code.magicdns/1`). The host refuses any other address with
+ * `details.refusal` (`code_join_address_*`, `code_join_pen_too_old`).
  */
 address: string,
 /**

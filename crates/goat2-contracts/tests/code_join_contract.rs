@@ -19,6 +19,9 @@ fn code_join_frames_are_closed_and_roundtrip() {
     for mut frame in [
         json!({"type": "code_join_start", "reqId": "r1", "clientRequestId": "c1", "address": "100.64.0.20"}),
         json!({"type": "code_join_start", "reqId": "r1", "clientRequestId": "c1", "address": "fd7a:115c:a1e0::20", "name": "office-mac"}),
+        // Pen v1.18: a MagicDNS name and port; the host, not the wire, judges the address (code_join_address).
+        json!({"type": "code_join_start", "reqId": "r1", "clientRequestId": "c1", "address": "studio.tail1234.ts.net:47021"}),
+        json!({"type": "code_join_start", "reqId": "r1", "clientRequestId": "c1", "address": "user@evil.com:80/x y"}),
         json!({"type": "code_join_finish", "reqId": "r2", "clientRequestId": "c2", "joinId": "JJJJJJJJJJJJJJJJ", "confirm": false}),
         json!({"type": "code_join_answer", "reqId": "r3", "clientRequestId": "c3", "id": "A-_AAAAAAAAAAAAA", "accept": true}),
     ] {
@@ -39,9 +42,31 @@ fn code_join_frames_are_closed_and_roundtrip() {
 
 #[test]
 fn bad_code_join_frames_are_refused() {
+    // The longest address the host can take: a 253-byte name, its trailing dot and a five-digit port (260 bytes).
+    let longest = format!("{}.ts.net.:47021", "a".repeat(246));
+    assert_eq!(longest.len(), 260);
+    let validator = validator_for::<ClientFrame>();
+    let start = |address: &str| json!({"type": "code_join_start", "reqId": "r", "clientRequestId": "c", "address": address});
+    assert!(serde_json::from_value::<ClientFrame>(start(&longest)).is_ok());
+    assert!(validator.is_valid(&start(&longest)));
+    for address in [
+        format!("a{longest}"),
+        String::new(),
+        "studio.tail1234.ts.net:1\n".into(),
+        "a\u{0}b:1".into(),
+        "a\u{85}:1".into(),
+        "a\u{2028}:1".into(),
+    ] {
+        assert!(
+            serde_json::from_value::<ClientFrame>(start(&address)).is_err(),
+            "took {address:?}"
+        );
+        assert!(
+            !validator.is_valid(&start(&address)),
+            "schema took {address:?}"
+        );
+    }
     for bad in [
-        json!({"type": "code_join_start", "reqId": "r", "clientRequestId": "c", "address": "studio.tailnet.ts.net"}),
-        json!({"type": "code_join_start", "reqId": "r", "clientRequestId": "c", "address": "100.064.0.20"}),
         json!({"type": "code_join_start", "reqId": "r", "clientRequestId": "c", "address": "100.64.0.20", "name": "Office Mac"}),
         json!({"type": "code_join_start", "reqId": "r", "clientRequestId": "c", "address": "100.64.0.20", "name": "-x"}),
         json!({"type": "code_join_start", "reqId": "r", "clientRequestId": "c"}),

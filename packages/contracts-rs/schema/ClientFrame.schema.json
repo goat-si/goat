@@ -15625,10 +15625,10 @@
       "description": "Join the fleet of the GOAT machine at a tailnet or LAN address with a six-digit code (first run J2 -> J3, Pen\nv1.10 Code join): this machine's Pen reaches that machine's directly, both show the same code, and the answer\ncarries it. The join waits until `code_join_finish`. Refused when this machine is in a fleet with others.\nNever replayed. Local UI socket only.",
       "properties": {
         "address": {
-          "description": "The other machine's address, as `tailnet_peers_list` gives it (an IP literal).",
-          "maxLength": 45,
-          "minLength": 2,
-          "pattern": "^[0-9A-Fa-f:.]+$",
+          "description": "The other machine's address: an IP literal as `tailnet_peers_list` gives it (the host adds the\nchannel's direct port), or a Tailscale MagicDNS name and port `<node>.<tailnet>.ts.net:<port>` (Pen\nv1.18, sent only to a Pen listing `join.code.magicdns/1`). The host refuses any other address with\n`details.refusal` (`code_join_address_*`, `code_join_pen_too_old`).",
+          "maxLength": 260,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
           "type": "string"
         },
         "clientRequestId": {

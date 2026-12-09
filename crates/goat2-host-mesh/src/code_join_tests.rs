@@ -16,6 +16,8 @@ use serde_json::json;
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
+use goat2_host_api::code_join_address::{CodeJoinRefusal, CodeJoinTarget};
+
 use super::*;
 
 /// A release Pen node whose control socket answers with `script`: for each connection, the request line and every
@@ -139,7 +141,7 @@ async fn the_new_machine_starts_confirms_and_joins_on_the_channels_port() {
     let started = joins
         .start(
             dir.path(),
-            ip("100.64.0.20"),
+            at("100.64.0.20"),
             Some("office-mac".into()),
             Some("tail1234.ts.net/100.64.0.20".into()),
         )
@@ -184,14 +186,14 @@ async fn a_mismatch_cancels_and_pen_refusals_come_back_as_errors() {
     let (dir, seen) = scripted_pen(script);
     let joins = Arc::new(CodeJoins::default());
     let started = joins
-        .start(dir.path(), ip("100.64.0.20"), None, None)
+        .start(dir.path(), at("100.64.0.20"), None, None)
         .await
         .unwrap();
     let r = joins.finish(&started.join_id, false).await.unwrap();
     assert_eq!(r.outcome, CodeJoinOutcome::Cancelled);
     assert!(seen.lock().unwrap().contains(&json!({"op": "cancel"})));
     let refused = joins
-        .start(dir.path(), ip("100.64.0.99"), None, None)
+        .start(dir.path(), at("100.64.0.99"), None, None)
         .await
         .unwrap_err();
     assert!(matches!(refused, CodeJoinError::Invalid(t) if t.contains("already in a mesh")));
@@ -202,7 +204,7 @@ async fn without_pen_nothing_starts() {
     let dir = tempfile::tempdir().unwrap();
     let joins = Arc::new(CodeJoins::default());
     assert!(matches!(
-        joins.start(dir.path(), ip("100.64.0.20"), None, None).await,
+        joins.start(dir.path(), at("100.64.0.20"), None, None).await,
         Err(CodeJoinError::Unavailable(_))
     ));
 }
@@ -275,7 +277,7 @@ async fn a_confirmed_join_can_be_cancelled_while_it_waits() {
     let (dir, _seen) = scripted_pen(script);
     let joins = Arc::new(CodeJoins::default());
     let started = joins
-        .start(dir.path(), ip("100.64.0.20"), None, None)
+        .start(dir.path(), at("100.64.0.20"), None, None)
         .await
         .unwrap();
     let waiting = {
@@ -365,4 +367,125 @@ fn both_machines_derive_the_same_rendezvous_label() {
         rendezvous_label(Some("tail1234.ts.net"), "100.64.0.1".parse().unwrap()),
         None
     );
+}
+
+fn at(s: &str) -> CodeJoinTarget {
+    CodeJoinTarget::Ip(ip(s))
+}
+
+fn named(raw: &str) -> CodeJoinTarget {
+    goat2_host_api::code_join_address::parse_code_join_address(raw).unwrap()
+}
+
+/// Pen v1.18: a MagicDNS name goes to Pen as `name:port` only after Pen's status lists join.code.magicdns/1, and
+/// with no rendezvous (the label needs the peer's Tailscale IPv4).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_magicdns_name_is_sent_to_a_pen_that_lists_the_feature() {
+    let script: Script = Arc::new(|v, _| match v["op"].as_str() {
+        Some("status") => {
+            vec![json!({"name": "n2", "features": ["join.code.relay/1", "join.code.magicdns/1"]})]
+        }
+        Some("join.code") => {
+            vec![json!({"t": "code", "code": "042917", "node": "aaaaaaaaaaaaaaaaaaaaaaaaaa"})]
+        }
+        _ => vec![json!({"error": "unexpected"})],
+    });
+    let (dir, seen) = scripted_pen(script);
+    let joins = Arc::new(CodeJoins::default());
+    let started = joins
+        .start(
+            dir.path(),
+            named("Studio.Tail1234.ts.net.:47022"),
+            Some("office-mac".into()),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(started.code, "042917");
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![
+            json!({"op": "status"}),
+            json!({"op": "join.code", "address": "studio.tail1234.ts.net:47022", "name": "office-mac"}),
+        ]
+    );
+}
+
+/// An older Pen (no feature, no or a malformed features list) never gets the name; a Pen that cannot answer status
+/// is unavailable; a Pen replaced by an older one after status refuses the name itself and nothing joins.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_magicdns_name_is_refused_without_the_feature() {
+    for status in [
+        json!({"name": "n2", "features": ["join.code.relay/1"]}),
+        json!({"name": "n2"}),
+        json!({"name": "n2", "features": "join.code.magicdns/1"}),
+    ] {
+        let answer = status.clone();
+        let script: Script = Arc::new(move |v, _| match v["op"].as_str() {
+            Some("status") => vec![answer.clone()],
+            _ => vec![json!({"t": "code", "code": "042917", "node": "aaaaaaaaaaaaaaaaaaaaaaaaaa"})],
+        });
+        let (dir, seen) = scripted_pen(script);
+        let joins = Arc::new(CodeJoins::default());
+        let err = joins
+            .start(
+                dir.path(),
+                named("studio.tail1234.ts.net:47021"),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            CodeJoinError::Refused(CodeJoinRefusal::PenTooOld),
+            "{status}"
+        );
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec![json!({"op": "status"})],
+            "{status}"
+        );
+    }
+    let script: Script = Arc::new(|v, _| match v["op"].as_str() {
+        Some("status") => vec![json!({"error": "busy"})],
+        _ => vec![json!({"t": "code", "code": "042917", "node": "aaaaaaaaaaaaaaaaaaaaaaaaaa"})],
+    });
+    let (dir, seen) = scripted_pen(script);
+    let joins = Arc::new(CodeJoins::default());
+    assert!(matches!(
+        joins
+            .start(
+                dir.path(),
+                named("studio.tail1234.ts.net:47021"),
+                None,
+                None
+            )
+            .await,
+        Err(CodeJoinError::Unavailable(_))
+    ));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let script: Script = Arc::new(|v, _| match v["op"].as_str() {
+        Some("status") => vec![json!({"features": ["join.code.magicdns/1"]})],
+        _ => vec![json!({"error": "address must be an IP address and port"})],
+    });
+    let (dir, _seen) = scripted_pen(script);
+    let joins = Arc::new(CodeJoins::default());
+    assert!(matches!(
+        joins.start(dir.path(), named("studio.tail1234.ts.net:47021"), None, None).await,
+        Err(CodeJoinError::Invalid(t)) if t.starts_with("address must be")
+    ));
+    // An IP target never asks for status.
+    let script: Script = Arc::new(|_, _| {
+        vec![json!({"t": "code", "code": "042917", "node": "aaaaaaaaaaaaaaaaaaaaaaaaaa"})]
+    });
+    let (dir, seen) = scripted_pen(script);
+    let joins = Arc::new(CodeJoins::default());
+    joins
+        .start(dir.path(), at("100.64.0.20"), None, None)
+        .await
+        .unwrap();
+    assert_eq!(seen.lock().unwrap()[0]["op"], "join.code");
 }

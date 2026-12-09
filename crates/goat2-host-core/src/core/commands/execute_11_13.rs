@@ -475,15 +475,14 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
             })
         }
         Command::CodeJoinStart { address, name, .. } => {
-            let address = address
-                .parse::<std::net::IpAddr>()
-                .map_err(|_| command_error(Reason::InvalidRequest, "invalid address"))?;
-            // Option C: the peer's rendezvous on the relays, for when its address does not answer (TS-3).
+            let target = crate::api::code_join_address::parse_code_join_address(&address)
+                .map_err(|r| r.command_error())?;
+            // Option C: the peer's rendezvous on the relays, for when its address does not answer (TS-3); IPs only.
             let rendezvous =
-                crate::code_join::rendezvous_for(host.identity_probes(), address).await;
+                crate::code_join::rendezvous_for(host.identity_probes(), &target).await;
             let started = host
                 .code_join_state()
-                .start(&host.inner.opts.data_dir, address, name, rendezvous)
+                .start(&host.inner.opts.data_dir, target, name, rendezvous)
                 .await
                 .map_err(code_join_error)?;
             Ok(CommandValue {
