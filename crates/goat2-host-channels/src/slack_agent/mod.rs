@@ -160,7 +160,7 @@ pub struct AgentInner {
 /// the durable outbox still has every reply.
 #[derive(Default)]
 pub struct AgentState {
-    pub inner: Mutex<AgentInner>,
+    inner: Mutex<AgentInner>,
 }
 
 impl AgentState {
