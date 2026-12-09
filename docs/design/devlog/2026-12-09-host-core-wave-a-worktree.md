@@ -54,6 +54,9 @@ On the branch head before this entry (observed):
   1571 lifted, 0 problems.
 - After merging `origin/goat2` (with Wave B, #4826): host-core-src-lines 161003 (Wave B's 165331 minus this
   change's 4328), rust-file-lines-over-1000 223 (227 minus 4), host-core-internal-deps 35 / 35; locked at those.
+- After merging `origin/goat2` again (Wave C #4829 and the `.4` batch): host-core-src-lines 159283,
+  rust-file-lines-over-1000 220, locked; every other upstream ceiling kept. `file-lines-over-1000` (TS/JS)
+  reads 6 / 4 on the merged tree from upstream files only (`apps/desktop`, `apps/web`; this branch changes none).
 NOT RUN: Windows build of `managed_record.rs` (`windows_file_id` copy); no Windows target on this machine.
 
 ## Open Gaps
