@@ -1,13 +1,17 @@
-// HostClient layer 10: the host frame dispatcher (onFrame / applyFrame).
-import { threadKey } from "../threadIdentity.ts";
+// HostClient layer 10: the host frame dispatcher (onFrame / applyFrame). The folds it runs on its maps live in
+// @goat2/client (frameRouter.ts, Part 3 Wave 6A); this layer owns the maps, the listeners and the effects.
 import { goat2PerfHook } from "../perfHook.ts";
-import { apply, presentFenced, isToolOutputFrame } from "../store.ts";
+import { apply, isToolOutputFrame } from "../store.ts";
 import { recordCardsReset } from "../sendTrace.ts";
-import { TERMINAL_INPUT_OVERFLOW } from "../wire.ts";
 import type { HostFrame, LogLine } from "../wire.ts";
 import { sanitizeProviderEntries } from "../../providers/sanitize.ts";
-import { attributeAnonymousRejection, collectAcceptedClientRequestIds, foldComputerUseState, foldInboxSnapshot, isStaleCardUpdate, orderFleetMachines, parseUsageLedgerCommandValue, parseUsageLedgerSnapshot, unsupportedCommandResult } from "@goat2/client";
-import { NO_STORAGE_CLEANUP, type AgentCursorFrameEvent, THREAD_STREAM_FRAMES, INITIAL_COMPUTER_USE_STATE } from "./shared.ts";
+import {
+  agentCursorEvent, attributeAnonymousRejection, cardFrameStep, collectAcceptedClientRequestIds, foldBrowserOwnerFrame, previewUnsupported,
+  foldComputerUseState, foldInboxSnapshot, foldThreadAgentCursor, isPreviewSubscribeRefusal, isThreadInputStreamFrame, orderFleetMachines,
+  parseUsageLedgerCommandValue, parseUsageLedgerSnapshot, recordCleanupRun, scopeFrameThread, takeRefusedWatch, terminalErrorNotice,
+  unsupportedCommandResult, vcsBranchEvent, vcsStatusEvent, watchRefusal,
+} from "@goat2/client";
+import { NO_STORAGE_CLEANUP, THREAD_STREAM_FRAMES, INITIAL_COMPUTER_USE_STATE } from "./shared.ts";
 import { HostClientConnection } from "./connection.ts";
 
 export abstract class HostClientFrames extends HostClientConnection {
@@ -15,23 +19,9 @@ export abstract class HostClientFrames extends HostClientConnection {
     // A refused device takes nothing from that host until it is accepted again (a late frame of the old socket).
     if (this.snapshot.accessRefused) return;
     if (frame.type === "browser_tab_owner" || frame.type === "browser_tab_owners_caught_up") {
-      if (this.snapshot.state.threads[frame.threadId]?.subId !== frame.subId) return;
-      if (frame.type === "browser_tab_owner") {
-        if (frame.machine !== undefined) return;
-        if (typeof frame.tabId !== "string" || !Number.isSafeInteger(frame.sequence) || frame.sequence < 1 || !Number.isSafeInteger(frame.generation) || frame.generation < 1 || typeof frame.owner !== "string") {
-          this.clearBrowserOwners(frame.threadId);
-          return;
-        }
-        const owners = this.browserOwners.get(frame.threadId) ?? new Map();
-        const previous = owners.get(frame.tabId);
-        if (previous && frame.sequence <= previous.sequence) return;
-        owners.set(frame.tabId, frame); // Keep closed records as sequence watermarks until the next replay.
-        this.browserOwners.set(frame.threadId, owners);
-      } else {
-        if (!this.browserOwners.has(frame.threadId)) this.browserOwners.set(frame.threadId, new Map());
-        this.browserOwnersReady.set(frame.threadId, frame.ownerEpoch);
-      }
-      for (const listener of [...this.browserOwnerWatchers]) listener(frame);
+      const step = foldBrowserOwnerFrame(this.browserOwners, this.browserOwnersReady, frame, this.snapshot.state.threads[frame.threadId]?.subId);
+      if (step === "clear") this.clearBrowserOwners(frame.threadId);
+      if (step === "notify") for (const listener of [...this.browserOwnerWatchers]) listener(frame);
       return;
     }
     if ((frame.type === "thread_caught_up" || frame.type === "thread_reset") && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) this.clearBrowserOwners(frame.threadId);
@@ -48,15 +38,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (frame.type === "storage_cleanup_run") {
       if (frame.subId !== this.cleanupSubId) return;
-      this.cleanupRunHighest = Math.max(this.cleanupRunHighest, frame.run.number);
-      if (frame.run.state !== "running") {
-        this.cleanupRunEnds.delete(frame.run.runId);
-        this.cleanupRunEnds.set(frame.run.runId, frame.run);
-        for (const id of this.cleanupRunEnds.keys()) {
-          if (this.cleanupRunEnds.size <= 32) break;
-          this.cleanupRunEnds.delete(id);
-        }
-      }
+      this.cleanupRunHighest = recordCleanupRun(this.cleanupRunEnds, this.cleanupRunHighest, frame.run);
       this.setCleanupFeed({ ready: true, report: this.cleanupFeed.report, run: frame.run });
       return;
     }
@@ -78,34 +60,22 @@ export abstract class HostClientFrames extends HostClientConnection {
       }
     }
     if ((frame.type === "card_changed" || frame.type === "card_removed") && frame.subId === this.snapshot.state.cardsSubId) {
-      const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync : null;
-      if (frame.type === "card_removed") {
-        const removed = threadKey(frame.threadId, frame.machine);
-        this.replayKnownUnfenced.delete(removed);
-        this.writeCard(removed, null);
-        return;
-      }
-      const key = threadKey(frame.card.id, frame.card.machine);
-      const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[key];
-      if (full) full.cards.add(key);
-      // A no-cursor catch-up replaces cached cards whatever their cardSeq (see fullSync); otherwise an older seq loses.
-      else if (isStaleCardUpdate(prev, frame.card)) return;
-      if (frame.card.fenced) this.replayKnownUnfenced.delete(key);
-      // A fenced card (lane C C5-3) is stored as stopped, so the inbox, rail, badge, notifications, bot home and faces
-      // all read it as stopped.
-      this.writeCard(key, presentFenced(frame.card));
+      // A no-cursor catch-up (fullSync) takes every card whatever its cardSeq; a fenced card is stored as stopped.
+      const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync.cards : null;
+      const step = cardFrameStep(frame, this.cardDraft?.cards ?? this.snapshot.state.cards, full);
+      if (!step) return;
+      if (step.forgetUnfenced) this.replayKnownUnfenced.delete(step.key);
+      this.writeCard(step.key, step.card);
       return;
     }
-    if ("threadId" in frame && "machine" in frame && frame.machine && typeof frame.threadId === "string") {
-      frame = { ...frame, threadId: threadKey(frame.threadId, frame.machine) } as HostFrame;
-    }
+    frame = scopeFrameThread(frame);
     // Every other frame sees the cards before it, except a thread's own stream (its lines, live text, token usage): those
     // never read unrelated cards, and publishing for them would undo the hidden cadence while a thread streams (review P1
     // on c35b7fb). If THIS thread has a pending ended-run clear in cardDraft (an earlier card_changed(idle/queued/failed)
     // before a new run's run.started / text_append), apply that thread's transient clear now without flushing cardDraft
     // so the delayed card publish cannot retroactively wipe the new run's live streaming text.
-    const pendingEnd = this.cardDraft !== null && (frame.type === "thread_event" || frame.type === "thread_event_batch" || frame.type === "text_append") ? this.cardDraft.clearEnded.get(frame.threadId) : undefined;
-    if (pendingEnd !== undefined && (frame.type === "thread_event" || frame.type === "thread_event_batch" || frame.type === "text_append")) {
+    const pendingEnd = this.cardDraft !== null && isThreadInputStreamFrame(frame) ? this.cardDraft.clearEnded.get(frame.threadId) : undefined;
+    if (pendingEnd !== undefined && isThreadInputStreamFrame(frame)) {
       this.cardDraft!.clearEnded.delete(frame.threadId);
       this.clearThreadTransientNow(frame.threadId, pendingEnd);
     }
@@ -194,14 +164,13 @@ export abstract class HostClientFrames extends HostClientConnection {
       }
       return;
     }
-    if (frame.type === "error" && frame.code === "terminal_error" && frame.subId === undefined && frame.reqId === undefined) {
-      const separator = frame.message.indexOf(":");
-      if (separator <= 0) return;
-      const terminalId = frame.message.slice(0, separator);
-      const detail = frame.message.slice(separator);
+    const notice = terminalErrorNotice(frame);
+    if (notice !== undefined && frame.type === "error") {
+      if (notice === null) return;
+      const { terminalId } = notice;
       const affected = [...this.terminalSubs.values()].filter((watch) => watch.terminalId === terminalId);
       for (const watch of affected) watch.receive(frame);
-      if (detail === TERMINAL_INPUT_OVERFLOW) {
+      if (notice.overflowed) {
         // The notice above is the one message: a paste it cut short ends without a second one.
         const queued = this.terminalInput.get(terminalId);
         if (queued) queued.overflowed = true;
@@ -361,40 +330,9 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (frame.type === "agent_cursor") {
       // Dedicated fast path: notify overlay & per-thread cursor subscribers without mutating HostSnapshot.
-      const event: AgentCursorFrameEvent = {
-        threadId: frame.threadId,
-        snapshot: frame.snapshot,
-        subId: frame.subId,
-        ...(frame.machine !== undefined ? { machine: frame.machine } : {}),
-      };
-      const targetId = frame.snapshot.identity.targetId;
-      const key = `${frame.threadId}\u0000${targetId}`;
-      if (frame.snapshot.phase === "hidden" || frame.snapshot.phase === "yielded") {
-        this.lastAgentCursors.delete(key);
-      } else {
-        this.lastAgentCursors.set(key, event);
-      }
+      const event = agentCursorEvent(frame, this.lastAgentCursors);
       for (const listener of this.agentCursorWatchers) listener(event);
-      const view = this.snapshot.state.threads[frame.threadId];
-      if (!view || view.subId !== frame.subId) return;
-      let byTarget = this.threadAgentCursors.get(frame.threadId);
-      const prev = byTarget?.get(targetId);
-      if (prev === frame.snapshot) return;
-      if (frame.snapshot.phase === "hidden") {
-        if (byTarget?.delete(targetId)) {
-          if (byTarget.size === 0) this.threadAgentCursors.delete(frame.threadId);
-          this.notifyThreadAgentCursor(frame.threadId);
-        }
-        return;
-      }
-      if (!byTarget) {
-        byTarget = new Map();
-        this.threadAgentCursors.set(frame.threadId, byTarget);
-      }
-      // Re-insert so Map iteration order tracks recency (oldest -> newest).
-      byTarget.delete(targetId);
-      byTarget.set(targetId, frame.snapshot);
-      this.notifyThreadAgentCursor(frame.threadId);
+      if (foldThreadAgentCursor(this.threadAgentCursors, frame, this.snapshot.state.threads[frame.threadId]?.subId)) this.notifyThreadAgentCursor(frame.threadId);
       return;
     }
     if (frame.type === "thread_reset" && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) {
@@ -407,12 +345,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (this.fleetUsageFeed.onFrame(frame)) return;
     if (this.attentionFeed.onFrame(frame)) return;
     if (frame.type === "error" && frame.subId !== undefined && this.pullRequestSubs.has(frame.subId)) {
-      const watch = this.pullRequestSubs.get(frame.subId);
-      this.pullRequestSubs.delete(frame.subId);
-      if (watch) {
-        if (watch.subId === frame.subId) watch.subId = null;
-        watch.onError?.({ code: frame.code, message: frame.message || frame.code });
-      }
+      takeRefusedWatch(this.pullRequestSubs, frame.subId)?.onError?.(watchRefusal(frame));
       return;
     }
     if (frame.type === "pull_request_changed") {
@@ -420,66 +353,37 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (frame.type === "error" && frame.subId !== undefined && this.vcsStatusSubs.has(frame.subId)) {
-      const watch = this.vcsStatusSubs.get(frame.subId);
-      this.vcsStatusSubs.delete(frame.subId);
-      if (watch) {
-        if (watch.subId === frame.subId) watch.subId = null;
-        watch.onError?.({ code: frame.code, message: frame.message || frame.code });
-      }
+      takeRefusedWatch(this.vcsStatusSubs, frame.subId)?.onError?.(watchRefusal(frame));
       return;
     }
     if (frame.type === "vcs_status_changed") {
-      this.vcsStatusSubs.get(frame.subId)?.cb({
-        cwd: frame.cwd,
-        revision: frame.revision,
-        ...(frame.updateKind !== undefined ? { updateKind: frame.updateKind } : {}),
-        status: frame.status,
-        ...(frame.machine !== undefined ? { machine: frame.machine } : {}),
-      });
+      this.vcsStatusSubs.get(frame.subId)?.cb(vcsStatusEvent(frame));
       return;
     }
     if (frame.type === "error" && frame.subId !== undefined && this.vcsBranchSubs.has(frame.subId)) {
-      const watch = this.vcsBranchSubs.get(frame.subId);
-      this.vcsBranchSubs.delete(frame.subId);
-      if (watch) {
-        if (watch.subId === frame.subId) watch.subId = null;
-        watch.onError?.({ code: frame.code, message: frame.message || frame.code });
-      }
+      takeRefusedWatch(this.vcsBranchSubs, frame.subId)?.onError?.(watchRefusal(frame));
       return;
     }
     if (frame.type === "vcs_branch_changed") {
-      this.vcsBranchSubs.get(frame.subId)?.cb({
-        cwd: frame.cwd,
-        refName: frame.refName,
-        isRepo: frame.isRepo,
-        ...(frame.machine !== undefined ? { machine: frame.machine } : {}),
-      });
+      this.vcsBranchSubs.get(frame.subId)?.cb(vcsBranchEvent(frame));
       return;
     }
     if (frame.type === "error" && frame.subId !== undefined && this.previewFrameSubs.has(frame.subId)) {
-      const watch = this.previewFrameSubs.get(frame.subId);
-      this.previewFrameSubs.delete(frame.subId);
+      const watch = takeRefusedWatch(this.previewFrameSubs, frame.subId);
       if (watch) {
-        if (watch.subId === frame.subId) watch.subId = null;
-        // A preview whose stream failed (for a remote thread: its link to that machine) keeps no
-        // picture from before it (fail closed), until a fresh frame.
+        // A preview whose stream failed (for a remote thread: its link to that machine) keeps no picture from before
+        // it (fail closed), until a fresh frame.
         watch.onDisconnect?.();
-        watch.cb({ type: "unavailable", reason: "unsupported" });
+        watch.cb(previewUnsupported());
       }
       return;
     }
-    if (
-      frame.type === "error" &&
-      frame.subId === undefined &&
-      frame.code === "bad_frame" &&
-      this.previewFrameSubs.size > 0 &&
-      /subscribe_preview_frames/i.test(frame.message)
-    ) {
+    if (this.previewFrameSubs.size > 0 && isPreviewSubscribeRefusal(frame)) {
       const active = [...this.previewFrameSubs.entries()];
       this.previewFrameSubs.clear();
       for (const [subId, watch] of active) {
         if (watch.subId === subId) watch.subId = null;
-        watch.cb({ type: "unavailable", reason: "unsupported" });
+        watch.cb(previewUnsupported());
       }
       return;
     }
