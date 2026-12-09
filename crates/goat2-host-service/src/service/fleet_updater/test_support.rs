@@ -27,6 +27,8 @@ pub struct MockFleetBackend {
     pub home_links: Mutex<Option<String>>,
     /// This machine's bound `ocx sync` as a Child: the receiver it hands out once.
     pub bound_sync: Mutex<Option<tokio::sync::oneshot::Receiver<Result<BoundSyncEnd, String>>>>,
+    /// Set: [FleetBackend::local_updates_settled] resolves only after it is notified (an update still running here).
+    pub settle_gate: Mutex<Option<Arc<Notify>>>,
 }
 
 impl MockFleetBackend {
@@ -46,6 +48,7 @@ impl MockFleetBackend {
             sync_delays: Mutex::new(HashMap::new()),
             home_links: Mutex::new(None),
             bound_sync: Mutex::new(None),
+            settle_gate: Mutex::new(None),
         }
     }
 
@@ -244,6 +247,13 @@ impl FleetBackend for MockFleetBackend {
             .unwrap()
             .clone()
             .ok_or_else(|| "no links".to_owned())
+    }
+
+    async fn local_updates_settled(&self) {
+        let gate = self.settle_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
     }
 
     async fn sync_opencodex(

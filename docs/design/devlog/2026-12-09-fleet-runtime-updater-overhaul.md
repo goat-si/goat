@@ -121,3 +121,12 @@ arm64e.x1`); builds here set `SDKROOT=.../MacOSX26.5.sdk` per command.
 Not covered (GOAT 1 parity gap, pre-existing): pnpm, Yarn and Volta global updates (GOAT 1
 maintenanceResolver.ts:476-560) stay manual in GOAT 2.
 
+C-gate review r2 (final round) P1s and their fixes:
+
+- A cancelled apply: the holds now live in `SettlingHolds`, whose drop (return or cancellation) hands them to the
+  watcher; `a_cancelled_apply_keeps_admission_closed_until_its_updates_end` covers it.
+- Automatic rounds: their admission hold goes through `FleetUpdater::settling_hold` too, so it outlives an
+  installer GOAT stopped waiting for.
+- Deadlines: the server updater claim keeps its own `UPDATER_DEADLINE`; an installer still running holds
+  admission up to `INSTALLER_HOLD_MAX` (2 h, then a warning). Unbounded would let one hung update command keep
+  the machine from starting any run until GOAT restarts; that tradeoff is deliberate.

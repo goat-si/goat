@@ -466,6 +466,9 @@ impl AutoUpdateRunner {
                 Some(now + policy::ACTIVATION_INTERVAL_MS),
             ));
         };
+        // Released only once this machine's own updates have ended, also when an installer outlives its wait
+        // or this round is cancelled (fleet_updater::SettlingHolds).
+        let hold = self.updater.settling_hold(hold);
 
         if !runtimes.is_empty() {
             let ids: Vec<String> = runtimes.iter().map(|c| c.id.clone()).collect();

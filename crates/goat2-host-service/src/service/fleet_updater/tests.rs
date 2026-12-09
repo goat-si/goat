@@ -2660,3 +2660,58 @@ async fn this_machines_rows_run_under_the_admission_hold() {
         "the hold was never released"
     );
 }
+
+/// #4750 review: the admission hold outlives an apply that is cancelled after its update started (or an update GOAT
+/// stopped waiting for), and is released only once the backend says this machine's own updates ended.
+#[tokio::test]
+async fn a_cancelled_apply_keeps_admission_closed_until_its_updates_end() {
+    let holds_alive = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fake = Arc::new(ActivityFake {
+        local_idle: true,
+        local_busy: Some(0),
+        remote: HashMap::new(),
+        holds_alive: Arc::clone(&holds_alive),
+        reads: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let backend = Arc::new(MockFleetBackend::new(four_machines()));
+    backend.set_runtime_delay("local:codex", Duration::from_secs(30));
+    let settled = Arc::new(Notify::new());
+    *backend.settle_gate.lock().unwrap() = Some(Arc::clone(&settled));
+    let updater = Arc::new(FleetUpdater::new(
+        Arc::clone(&backend) as Arc<dyn FleetBackend>
+    ));
+    updater.set_activity_reader(Arc::clone(&fake) as Arc<dyn ActivityReader>);
+    let running = {
+        let updater = Arc::clone(&updater);
+        tokio::spawn(async move { updater.apply(vec![], vec!["local:codex".to_owned()]).await })
+    };
+    let wait_for = |want: usize| {
+        let holds_alive = Arc::clone(&holds_alive);
+        async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while holds_alive.load(Ordering::SeqCst) != want
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            holds_alive.load(Ordering::SeqCst)
+        }
+    };
+    assert_eq!(wait_for(1).await, 1, "the row never ran under the hold");
+    running.abort();
+    let _ = running.await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        holds_alive.load(Ordering::SeqCst),
+        1,
+        "the hold was dropped with the apply"
+    );
+    settled.notify_one();
+    assert_eq!(
+        wait_for(0).await,
+        0,
+        "the hold outlived this machine's updates"
+    );
+}

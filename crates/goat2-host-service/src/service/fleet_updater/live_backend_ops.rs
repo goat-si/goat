@@ -621,7 +621,7 @@ impl FleetBackend for LiveFleetBackend {
 
     async fn local_updates_settled(&self) {
         let step = Duration::from_secs(1);
-        let deadline = tokio::time::Instant::now() + crate::service::auto_update::UPDATER_DEADLINE;
+        let started = tokio::time::Instant::now();
         loop {
             let installing = self
                 .running_updates
@@ -629,9 +629,23 @@ impl FleetBackend for LiveFleetBackend {
                 .unwrap_or_else(|p| p.into_inner())
                 .iter()
                 .any(|(target, _)| target == "local");
-            if (!installing && !crate::service::auto_update::server_updater_running())
-                || tokio::time::Instant::now() >= deadline
-            {
+            let server = crate::service::auto_update::server_updater_running();
+            let waited = started.elapsed();
+            if !installing && !server {
+                return;
+            }
+            // The server updater's claim has its own deadline (its watcher releases it); one that cannot be
+            // confirmed must not keep runs out forever.
+            if !installing && waited >= crate::service::auto_update::UPDATER_DEADLINE {
+                return;
+            }
+            // An installer is never killed (run_update_child); one that hangs this long would otherwise keep
+            // this machine from starting any run until GOAT restarts.
+            if installing && waited >= INSTALLER_HOLD_MAX {
+                tracing::warn!(
+                    "an update command still runs after {} min; new runs are admitted again",
+                    INSTALLER_HOLD_MAX.as_secs() / 60
+                );
                 return;
             }
             tokio::time::sleep(step).await;

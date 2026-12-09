@@ -769,6 +769,10 @@ impl ScriptOutput {
 /// while that answer may still be going out.
 pub(super) const REPLY_HANDOFF: Duration = Duration::from_secs(15);
 
+/// The longest an update command GOAT stopped waiting for keeps this machine's admission closed
+/// ([FleetBackend::local_updates_settled]).
+pub(super) const INSTALLER_HOLD_MAX: Duration = Duration::from_secs(2 * 60 * 60);
+
 /// A step only a POSIX shell runs (OpenCodex's role, sync and plan) asked of this Windows machine.
 pub(super) const WINDOWS_SH: &str =
     "This step runs through sh, which Windows does not have; run it on that machine.";

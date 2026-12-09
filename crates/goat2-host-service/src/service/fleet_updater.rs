@@ -1051,6 +1051,9 @@ impl FleetUpdater {
                 &self_applying,
             )
             .await;
+        // This machine's admission stays closed until what this apply started here has ended (an installer
+        // GOAT stopped waiting for, this machine's own server updater), also when this apply is cancelled.
+        let _settling = self.settling(holds);
         let waiting_on = |target: &FleetTarget| waiting.get(&target.id).cloned();
 
         let mut resolved_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> = Vec::new();
@@ -1444,17 +1447,6 @@ impl FleetUpdater {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|_, probe| probe.outcome.is_none());
-
-        // This machine's admission stays closed until what this apply started here has ended: an installer
-        // GOAT stopped waiting for, and this machine's own server updater, whose restart must not interrupt a
-        // run admitted after this answer (#4750 review).
-        if !holds.is_empty() {
-            let backend = Arc::clone(&self.backend);
-            tokio::spawn(async move {
-                backend.local_updates_settled().await;
-                drop(holds);
-            });
-        }
 
         FleetUpdateApplyResult {
             // Policy invariant: the coordinator always enforces Home-before-Children ordering.
@@ -2037,6 +2029,50 @@ struct ScriptOutput {
 /// host (goat2-host, service/host_tests.rs) uses it too (PART_HOT section 6).
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+
+/// Admission holds released only once this machine's own updates have ended
+/// ([FleetBackend::local_updates_settled]): dropping them, also when the apply holding them is
+/// cancelled, hands them to a watcher that releases them then (#4750 review).
+pub struct SettlingHolds {
+    holds: Vec<Box<dyn Send + Sync>>,
+    backend: Arc<dyn FleetBackend>,
+}
+
+impl Drop for SettlingHolds {
+    fn drop(&mut self) {
+        let holds = std::mem::take(&mut self.holds);
+        if holds.is_empty() {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    backend.local_updates_settled().await;
+                    drop(holds);
+                });
+            }
+            // No runtime left (the host is shutting down): nothing runs on this machine anymore.
+            Err(_) => drop(holds),
+        }
+    }
+}
+
+impl FleetUpdater {
+    pub(crate) fn settling(&self, holds: Vec<Box<dyn Send + Sync>>) -> SettlingHolds {
+        SettlingHolds {
+            holds,
+            backend: Arc::clone(&self.backend),
+        }
+    }
+
+    /// Automatic updates hand their round's admission hold here: dropping the result releases it only
+    /// once this machine's own updates have ended.
+    #[must_use]
+    pub fn settling_hold(&self, hold: Box<dyn Send + Sync>) -> Box<dyn Send + Sync> {
+        Box::new(self.settling(vec![hold]))
+    }
+}
 
 #[cfg(test)]
 mod tests;
