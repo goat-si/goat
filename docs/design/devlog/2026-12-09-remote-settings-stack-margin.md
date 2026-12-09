@@ -63,3 +63,28 @@ Baseline `f218e68581` (goat2, 2026-12-09).
   <= 16 KiB; they were not the cause: the poll frames were).
 - `RUST_MIN_STACK=1572864`: 18 of 18 `remote_*` binaries pass (baseline 6 of 18).
 - `RUST_MIN_STACK=1048576`: 14 of 18 pass after the admission splits (before them 7 of 18).
+- `cargo fmt --all --check` -> exit 0; `cargo clippy -p goat2-host-core -p goat2-host --all-targets --locked -- -D warnings` -> exit 0.
+- `pnpm check:ratchets` -> exit 0 (`host-core-src-lines` 170278 / 170313).
+- `node scripts/check-discipline.ts <merge-base> HEAD` -> 0 findings (against the moved `origin/goat2` tip it reports one
+  finding in an untouched web test that landed on goat2 after the base).
+- `cargo test --locked -p goat2-host-core --lib` -> 1454 passed, 1 failed:
+  `scheduled_tasks::cadence_tests::ticker_loop_backs_off_on_claim_error_and_empty_due_claim_and_wakes_on_notify_or_shutdown`
+  (shutdown within 500 ms) while the remote suites ran beside it; 5/5 green alone. Known load flake
+  (2026-12-08-split-cua-desk.md).
+- All 18 `remote_*` suites at the default stack and at `RUST_MIN_STACK=1572864`: 0 overflows; 17 green, `remote_panels`
+  1 of 33 failed (`remote_subscribe_vcs_status_branch_and_refresh_upstream_stream_live`, a 10 s watcher wait). Same suite,
+  4 runs each, same machine: baseline sources 1 failing run (that test plus
+  `remote_files_list_read_write_search_watch_and_offline_refusal`), this branch 1 failing run (that test): an existing
+  watcher timing flake, green alone.
+- Review (Codex gpt-6.1-terra xhigh, read-only): APPROVE, no P0/P1; its P2 (the stack test checked only the outer RPC
+  error) is fixed: the test now decodes the settings result and requires `Ok`.
+
+NOT RUN: Linux and Windows stack measurements (the 1.25 MiB budget is measured on macOS arm64 only; Linux frame sizes
+from #4714's gdb run match the macOS prologue sizes for the frames named above); full CI (merge freeze).
+
+## Open Gaps
+
+- P2: the remaining deep frames on these paths are the `execute_N` parts (up to 368 KiB), `handle_read_command`
+  (224 KiB), `refresh_command` (148 KiB), `execute_forge_panel` (212 KiB) and `locked_admission` itself for
+  shallow paths; 4 of 18 suites still overflow at 1 MiB. Next step if a path tightens again: the same hand-on split in
+  the largest `execute_N`, or boxing large `CommandValue` fields in `goat2-contracts` once no open PR owns them.
