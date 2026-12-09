@@ -62,6 +62,10 @@ at `origin/goat2` `7cc3109adb` and fix what fails only there, plus two Windows f
   (`"Tool CLI v1.2.3"`), `powershell_first_pathext_...` (took a non-npm/targetless `.cmd`) and
   `a_ps1_first_pathext_...` in acp (`.CMD` only: None) FAILED; the empty-leftover `point` step is a
   guard of unchanged #4763 code (passes on both).
+- `rust-file-lines-over-1000` ratchet: `runtime_install_windows.rs` reached 1019 lines, so the
+  `--version` helpers moved to `runtime_install_windows_version.rs` (995 lines left; ratchet 230/230).
+- C-Gate round 2 on 0a7f387232 (and 234dcf33ec): APPROVE; P3 an absolute `.ps1` path now also
+  reads a `.CMD` sibling (red first: None), P3 test comment. Folded.
 
 ## Verification (observed on DESKTOP-7ITA50E, Windows 11 26100, 2026-12-09)
 - Red first: with the new tests and `version_lines` reduced to the old first-line rule, and the

@@ -127,7 +127,12 @@ pub fn resolve(
         }
         let shim = match extension(program).as_deref() {
             Some(".CMD" | ".BAT") => program.to_owned(),
-            Some(".PS1") => format!("{}.cmd", &program[..program.len() - 4]),
+            Some(".PS1") => {
+                let stem = &program[..program.len() - 4];
+                [format!("{stem}.cmd"), format!("{stem}.CMD")]
+                    .into_iter()
+                    .find(|shim| (files.is_file)(Path::new(shim)))?
+            }
             None => format!("{program}.cmd"),
             _ => return None,
         };
@@ -544,6 +549,11 @@ mod tests {
         upper.insert(join(NPM, "gemini.CMD"), NODE_SHIM.to_owned());
         assert_eq!(
             resolve_with(&upper, ps1_first),
+            node_launch(r"C:\Program Files\nodejs\node.exe")
+        );
+        // Its full path reads the same `.CMD`.
+        assert_eq!(
+            run(&upper, &join(NPM, "gemini.ps1"), PATH),
             node_launch(r"C:\Program Files\nodejs\node.exe")
         );
         let mut other = files;

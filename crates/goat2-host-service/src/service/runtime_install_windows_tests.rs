@@ -623,8 +623,8 @@ async fn an_npm_install_whose_shim_is_gone_has_no_version() {
     assert!(err.contains("is gone"), "{err}");
 }
 
-/// A native `--version` that prints its version under a banner line still has a version: up to 5
-/// non-empty stdout lines are kept on one line, as the POSIX probe keeps them (#4769).
+/// A native `--version` that prints its version under a banner line still has a version: the first
+/// 5 stdout lines, blank ones counted, are kept on one line, as the POSIX probe keeps them (#4796).
 #[test]
 fn a_version_under_a_banner_line_is_kept() {
     // As the POSIX probe: `head -n 5 | tr '\t\r\n' '   '`, then trimmed.
