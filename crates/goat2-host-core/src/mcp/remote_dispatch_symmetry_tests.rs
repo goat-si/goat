@@ -323,7 +323,11 @@ async fn the_actor_refuses_a_write_above_the_call_ceiling() {
         },
     );
     let refused = with_call_ceiling(RuntimeMode::AutoAcceptEdits, cancel).await;
-    assert!(refused.is_err(), "{refused:?}");
+    let refused = format!("{refused:?}");
+    assert!(
+        refused.contains("above the caller's auto-accept-edits mode"),
+        "refused by the actor's ceiling check: {refused}"
+    );
     let stop =
         with_call_ceiling(RuntimeMode::AutoAcceptEdits, host.stop_thread(&high, false)).await;
     assert_eq!(
