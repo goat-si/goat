@@ -35,15 +35,23 @@ no new public API, unchanged public paths, unchanged log targets and unchanged t
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_w3-2-host-terminal-split` | PART_HOT W3-2 lane | the two splits | `91895ec4cc5` code (2026-12-10) |
+| `goat2_w3-2-host-terminal-split` | PART_HOT W3-2 lane | the two splits | `2fddb56aa26` code (2026-12-10) |
 
 ## Verification Proofs
 
-On `91895ec4cc5` (Linux), observed:
+On the PR head (code `2fddb56aa26`; the last commit only updates this entry), Linux, observed:
 
 - `cargo test -p goat2-host-terminal --locked`: 78 passed, 0 failed, 3 ignored. The `--list --include-ignored`
   output is identical to the baseline (81 test names).
-- `cargo clippy -p goat2-host-terminal --tests --locked -- -D warnings`: clean.
+- `cargo clippy -p goat2-host-terminal --tests --locked -- -D warnings`, `cargo check --workspace --all-targets
+  --locked`, `cargo fmt --all --check`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check` (0 problems) and
+  `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings): all pass. The moved fixed sleeps in
+  `client/writer_guard_tests.rs` and the moved `clippy::too_many_arguments` allow carry `discipline-allow` comments
+  saying they moved unchanged.
+- C-Gate review (Codex `gpt-6.1-terra`, xhigh) on `91895ec4cc5`: PASS, no P0/P1/P2. Its P3, three intra-doc links
+  broken by the move, is fixed; `cargo doc -p goat2-host-terminal --no-deps --document-private-items` now shows only
+  the two older `paths.rs` warnings. It also noted that `tracing` metadata `module_path` now names the child module
+  (the `target` is unchanged, and `GOAT2_LOG` filters on the target).
 
 NOT RUN: macOS and Windows builds (no new cfg gates; every import in the new files is used outside the gated blocks;
 fast CI covers Linux).
