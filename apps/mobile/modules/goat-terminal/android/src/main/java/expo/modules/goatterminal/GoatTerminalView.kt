@@ -22,7 +22,8 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   // Newer Android can request autofill even with importantForAutofill=no.
   // Reporting no autofill type keeps terminal input out of credential autofill.
-  private val inputView = object : EditText(context) {
+  // Explicit types: the field and its watcher refer to each other, which Kotlin cannot infer.
+  private val inputView: EditText = object : EditText(context) {
     override fun getAutofillType(): Int = View.AUTOFILL_TYPE_NONE
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
@@ -61,7 +62,7 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private var rows = 0
   private var measuredCols = 0
   private var measuredRows = 0
-  private val textInput = TerminalTextInputWatcher(inputView, { readOnly }) { data ->
+  private val textInput: TerminalTextInputWatcher = TerminalTextInputWatcher(inputView, { readOnly }) { data ->
     onInput(mapOf("data" to data))
   }
   private var isCleanedUp = false
