@@ -576,12 +576,13 @@ export class OpenCode2Session implements EngineSession {
           }
         }
       }
-      if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed" || event.type === "session.execution.interrupted") {
+      // A terminal event without a session names no child, so it never completes a subagent still waiting for its id.
+      if (sessionID !== undefined && (event.type === "session.execution.succeeded" || event.type === "session.execution.failed" || event.type === "session.execution.interrupted")) {
         const entries = [...turn.tools.entries()].filter(([, tool]) => tool.name === "subagent" && tool.childId === sessionID);
         for (const [id, tool] of entries) {
           const status = event.type === "session.execution.succeeded" ? "completed" : event.type === "session.execution.failed" ? "failed" : "interrupted";
           if (tool.background) {
-            const child: Detached = { childId: sessionID!, turnId: turn.id, id, tool, texts: tool.texts ?? new Map(), ...(tool.ambiguous ? { ambiguous: true } : {}) }; this.detached.set(id, child);
+            const child: Detached = { childId: sessionID, turnId: turn.id, id, tool, texts: tool.texts ?? new Map(), ...(tool.ambiguous ? { ambiguous: true } : {}) }; this.detached.set(id, child);
             if (status === "failed" && !child.ambiguous) this.finishDetached(id, status); else this.waitForReport(child, status === "failed" ? "interrupted" : status);
             turn.tools.delete(id); turn.completedTools.add(id);
           } else if (!tool.ambiguous) this.host.emit({ type: "subagent_update", turnId: turn.id, subagentId: id, status, title: typeof tool.input.description === "string" ? tool.input.description : null, progress: null });
