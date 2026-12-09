@@ -7,6 +7,12 @@
 type HeldButton = { readonly button: string; readonly x: number; readonly y: number };
 type HeldKey = { readonly key: string; readonly code?: string; readonly vk?: number };
 
+/**
+ * How long a new lease on the tab waits for a release still on its way (its injection window wakes a frozen page and
+ * keys probe focus first), so the release cannot land after, and let go of, the next lease's press.
+ */
+export const HELD_RELEASE_WAIT_MS = 1_000;
+
 export interface HeldInputSnapshot {
   readonly buttons: ReadonlyArray<HeldButton>;
   readonly keys: ReadonlyArray<HeldKey>;
@@ -17,6 +23,10 @@ export interface HeldAgentInput {
   note(method: string, params: Record<string, unknown>, receipt: "dispatched" | "unknown"): void;
   /** An intercepted HTML5 drop ended Chromium's drag, which consumed the press: nothing to release. */
   consumeButtons(): void;
+  /** Puts back buttons a drop refused before sending took (the drag is still on). */
+  restoreButtons(buttons: ReadonlyArray<HeldButton>): void;
+  /** Buttons held now. */
+  heldButtons(): ReadonlyArray<HeldButton>;
   /** Snapshot of what is held, cleared so it is released at most once; null when nothing is held. */
   take(): HeldInputSnapshot | null;
 }
@@ -51,6 +61,12 @@ export function createHeldAgentInput(): HeldAgentInput {
     },
     consumeButtons() {
       buttons.clear();
+    },
+    restoreButtons(restored) {
+      for (const b of restored) if (!buttons.has(b.button)) buttons.set(b.button, b);
+    },
+    heldButtons() {
+      return [...buttons.values()];
     },
     take() {
       if (buttons.size === 0 && keys.size === 0) return null;

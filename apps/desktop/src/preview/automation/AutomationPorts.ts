@@ -12,7 +12,7 @@ import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
-import { createHeldAgentInput, releaseHeldAgentInput, type HeldInputSnapshot } from "./AutomationHeldInput.ts";
+import { createHeldAgentInput, HELD_RELEASE_WAIT_MS, releaseHeldAgentInput, type HeldInputSnapshot } from "./AutomationHeldInput.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { attachAdoptedPopupLifecycle, createAutomationPopupActions, scrubPopupObservationDraft, syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
@@ -173,6 +173,18 @@ export function createAutomationPorts(deps: {
   };
   /** Every live lease of every port, so destroy() can end them (review P3 on 6f21f94). */
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
+  /** P3-09: per tab, a held-input release still on its way to the page; a new lease waits for it (bounded). */
+  const pendingReleases = new Map<string, Promise<void>>();
+  const awaitPendingRelease = async (tabId: string): Promise<void> => {
+    const pending = pendingReleases.get(tabId);
+    if (!pending) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([pending, new Promise<void>((resolve) => (timer = setTimeout(resolve, HELD_RELEASE_WAIT_MS)))]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
   /** Per-popup navigation listener cleanups keyed by popup runtime tabId. */
   const popupCleanups = new Map<string, () => void>();
 
@@ -557,6 +569,7 @@ export function createAutomationPorts(deps: {
         );
       },
       async cdp(ref) {
+        await awaitPendingRelease(ref.tabId);
         const checked = live(ref);
         if ("kind" in checked) return checked;
         const session = await deps.tabs.cdp(ref.tabId);
@@ -567,6 +580,13 @@ export function createAutomationPorts(deps: {
         if ("kind" in recheck) return recheck;
         // One live lease per tab and port: a new one ends the previous (its listeners come off the shared debugger).
         for (const lease of [...leases.values()]) if (lease.tabId === ref.tabId) lease.end("lease_lost");
+        if (pendingReleases.has(ref.tabId)) {
+          // The superseded lease held input: let go of it before this lease's first input.
+          await awaitPendingRelease(ref.tabId);
+          const afterRelease = live(ref);
+          if ("kind" in afterRelease) return afterRelease;
+          for (const lease of [...leases.values()]) if (lease.tabId === ref.tabId) lease.end("lease_lost");
+        }
         const leaseId = `lease-${++leaseSeq}`;
         let leaseLive = true;
         let focusEmulated = false;
@@ -585,7 +605,13 @@ export function createAutomationPorts(deps: {
             releaseHeldAgentInput(snapshot, async (method, params) =>
               method === "Input.dispatchKeyEvent" && direct && (await direct(ref.tabId, method, params)) ? {} : session.send(method, params));
           const inject = deps.tabs.withAgentInputInjection;
-          void (inject ? inject(ref.tabId, run, { kind: "any" }) : run()).catch(() => undefined);
+          const sent = (inject ? inject(ref.tabId, run, { kind: "any" }) : run()).catch(() => undefined);
+          // The next lease on this tab waits for it (awaitPendingRelease), so it lands before that lease's input.
+          const chained = Promise.all([pendingReleases.get(ref.tabId), sent]).then(() => undefined);
+          pendingReleases.set(ref.tabId, chained);
+          void chained.then(() => {
+            if (pendingReleases.get(ref.tabId) === chained) pendingReleases.delete(ref.tabId);
+          });
         };
         /** Notes an input step; one that landed after the lease ended (the person took over mid-send) is let go at once. */
         const noteHeld = (method: string, params: Record<string, unknown>, receipt: "dispatched" | "unknown") => {
@@ -702,8 +728,13 @@ export function createAutomationPorts(deps: {
               session, ref, now, reserve: (id, fp) => threadLedger().reserve(id, fp), settle: (id, rc) => threadLedger().settle(id, rc),
               // An intercepted drop ends Chromium's drag, which consumed the press (Playwright sends no mouseReleased then).
               run: (state) => run({ ...state, dispatchIntercepted: async (type, x, y, id, text) => {
+                // Taken before the drop goes out: a takeover while it is in flight must not reset a drag it ended.
+                const pressed = type === "drop" ? held.heldButtons() : [];
+                if (type === "drop") held.consumeButtons();
                 const answer = await state.dispatchIntercepted(type, x, y, id, text);
-                if (type === "drop" && !("kind" in answer) && answer.receipt?.kind === "dispatched") held.consumeButtons();
+                // Refused before sending: the drag is still on, so its press is still ours to release.
+                if (type === "drop" && "kind" in answer && leaseLive) held.restoreButtons(pressed);
+                else if (type === "drop" && "kind" in answer) releaseHeld(pressed.length > 0 ? { buttons: pressed, keys: [] } : null);
                 return answer;
               } }),
               checkMutationAllowed: () => collabGuards.checkMutationAllowed(ref.tabId), latchUnknown: (id) => collabGuards.latchUnknownEffect(ref.tabId, id, "Input.dispatchDragEvent", now()),
