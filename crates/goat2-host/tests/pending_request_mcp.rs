@@ -39,6 +39,7 @@ async fn session(host: &Host, codex: &FakeEngine, id: &ThreadId) -> (McpGrant, C
             start.elapsed() < Duration::from_secs(30),
             "engine never started"
         );
+        // discipline-allow: test-fixed-sleep bounded poll (30 s) for the fake engine's start record, no deadline armed
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     let grant = host.grant(&token).expect("token valid");
@@ -47,6 +48,7 @@ async fn session(host: &Host, codex: &FakeEngine, id: &ThreadId) -> (McpGrant, C
         match host.caller(&grant).await {
             Ok(caller) => return (grant, caller),
             Err(_) if start.elapsed() < Duration::from_secs(30) => {
+                // discipline-allow: test-fixed-sleep bounded poll (30 s) until the session's caller is active
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             Err(e) => panic!("caller never became active: {e:?}"),
