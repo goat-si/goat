@@ -68,4 +68,11 @@ wait promoted by a person's follow-up closes its stream, so the peer stops watch
 when a completion wake already covers that thread (`wakesOnCompletion` says so in the answer); a local promoted wait
 keeps watching (backlog P2 entry). P3s: the launcher-allowed and already-finished `runId` cases were added to the tests.
 
-Gate results are in the PR description for the pushed head.
+Gates on the branch after merging `origin/goat2` `493ce23c32` (Linux, lidge): `cargo fmt --check` ok; `cargo clippy -p
+goat2-host-core -p goat2-host-peer -p goat2-host --all-targets --locked -- -D warnings` ok; `remote_dispatch_pen2` 116/116;
+`goat2-host-peer` lib 57/57; `goat2-host-ws` lib 268/268; `goat2-host-core` lib 1446 passed, 1 failed:
+`prompt_budget_snapshot_matches_rendered_prompts` (`computerUseCoreMax` 768 vs the recorded 764), from the computer-use
+prompt changed on `origin/goat2` (this branch changes no prompt or instruction file); `pnpm check:ratchets` ok
+(`host-core-src-lines` 170288 / 170313); `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+
+NOT RUN: `cargo test --workspace`; macOS and Windows runs; a live two-machine Pen 2 run (the tests use the in-process peer router).
