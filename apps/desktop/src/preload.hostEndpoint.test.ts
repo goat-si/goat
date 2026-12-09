@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { describe, it } from "node:test";
+import { runInNewContext } from "node:vm";
+import { IPC_CHANNELS } from "./ipcChannels.ts";
+
+interface Endpoint {
+  readonly wsUrl: string | null;
+  readonly token: string | null;
+  readonly status: string;
+}
+interface ExposedHost {
+  readonly wsUrl: string | null;
+  readonly token: string | null;
+  readonly build: unknown;
+  readonly getHostEndpoint: () => Endpoint;
+  readonly onHostEndpointChanged: (listener: (endpoint: Endpoint) => void) => () => void;
+}
+
+// The preload runs in its own vm realm: compare plain copies (deepStrictEqual checks prototypes).
+const plain = (value: Endpoint): Endpoint => ({ wsUrl: value.wsUrl, token: value.token, status: value.status });
+
+const BUILD = { commit: "abc123", branch: "goat2", builtAt: null, dirty: false };
+
+function loadPreload(answer: { wsUrl: string | null; token: string | null; build: typeof BUILD | null }) {
+  const listeners = new Map<string, (event: unknown, payload: unknown) => void>();
+  const sendSyncs: string[] = [];
+  const exposed: Record<string, unknown> = {};
+  const ipcRenderer = {
+    sendSync: (channel: string) => {
+      sendSyncs.push(channel);
+      return channel === IPC_CHANNELS.HOST_INFO ? answer : undefined;
+    },
+    send: () => undefined,
+    invoke: () => Promise.resolve(undefined),
+    on: (name: string, fn: (event: unknown, payload: unknown) => void) => {
+      listeners.set(name, fn);
+    },
+    removeListener: () => undefined,
+  };
+  const source = readFileSync(new URL("./preload.cts", import.meta.url), "utf8");
+  runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
+    require: () => ({
+      ipcRenderer,
+      contextBridge: { exposeInMainWorld: (name: string, value: unknown) => (exposed[name] = value) },
+      webFrame: { getZoomFactor: () => 1 },
+      webUtils: {},
+    }),
+    process,
+    Date,
+  });
+  const push = (payload: unknown) => listeners.get(IPC_CHANNELS.HOST_ENDPOINT_CHANGED)?.({}, payload);
+  return { host: exposed["goat2Host"] as ExposedHost, listeners, push, sendSyncs };
+}
+
+describe("preload host endpoint (P4-A)", () => {
+  it("starts empty before the host is ready and delivers the endpoint live when it comes online", () => {
+    const { host, push } = loadPreload({ wsUrl: null, token: null, build: BUILD });
+    assert.deepEqual(plain(host.getHostEndpoint()), { wsUrl: null, token: null, status: "pending" });
+    const seen: Endpoint[] = [];
+    const stop = host.onHostEndpointChanged((endpoint) => seen.push(plain(endpoint)));
+    push({ wsUrl: "ws://127.0.0.1:47321/ws", token: "t1" });
+    assert.deepEqual(plain(host.getHostEndpoint()), { wsUrl: "ws://127.0.0.1:47321/ws", token: "t1", status: "ready" });
+    push({ wsUrl: "ws://127.0.0.1:47321/ws", token: "t1" });
+    push({ wsUrl: "ws://127.0.0.1:47321/ws", token: "t2" });
+    stop();
+    push({ wsUrl: "ws://127.0.0.1:47321/ws", token: "t3" });
+    assert.deepEqual(seen, [
+      { wsUrl: "ws://127.0.0.1:47321/ws", token: "t1", status: "ready" },
+      { wsUrl: "ws://127.0.0.1:47321/ws", token: "t2", status: "ready" },
+    ]);
+    assert.deepEqual(plain(host.getHostEndpoint()), { wsUrl: "ws://127.0.0.1:47321/ws", token: "t3", status: "ready" });
+  });
+
+  it("clears the cached endpoint at once when main pushes the empty one or an unauthenticated one", () => {
+    const { host, push } = loadPreload({ wsUrl: "ws://127.0.0.1:47321/ws", token: "t1", build: BUILD });
+    assert.equal(host.token, "t1");
+    const seen: Endpoint[] = [];
+    host.onHostEndpointChanged((endpoint) => seen.push(plain(endpoint)));
+    push({ wsUrl: null, token: null });
+    assert.deepEqual(plain(host.getHostEndpoint()), { wsUrl: null, token: null, status: "pending" });
+    push({ wsUrl: "ws://127.0.0.1:47321/ws", token: "t2" });
+    push({ wsUrl: "ws://127.0.0.1:47321/ws", token: null });
+    assert.deepEqual(plain(host.getHostEndpoint()), { wsUrl: null, token: null, status: "pending" }, "an address without a token is no endpoint");
+    push("garbage");
+    assert.deepEqual(seen, [
+      { wsUrl: null, token: null, status: "pending" },
+      { wsUrl: "ws://127.0.0.1:47321/ws", token: "t2", status: "ready" },
+      { wsUrl: null, token: null, status: "pending" },
+    ]);
+  });
+
+  it("tells a host that is down from one that is starting", () => {
+    const { host, push } = loadPreload({ wsUrl: null, token: null, build: BUILD });
+    push({ wsUrl: null, token: null, status: "down" });
+    assert.deepEqual(plain(host.getHostEndpoint()), { wsUrl: null, token: null, status: "down" });
+    push({ wsUrl: null, token: null, status: "pending" });
+    assert.deepEqual(plain(host.getHostEndpoint()), { wsUrl: null, token: null, status: "pending" });
+  });
+
+  it("a page main refused never holds an endpoint or listens for one", () => {
+    const { host, listeners, push } = loadPreload({ wsUrl: "ws://leak", token: "leak", build: null });
+    assert.equal(host.wsUrl, null);
+    assert.equal(host.token, null);
+    assert.deepEqual(plain(host.getHostEndpoint()), { wsUrl: null, token: null, status: "pending" });
+    assert.equal(listeners.has(IPC_CHANNELS.HOST_ENDPOINT_CHANGED), false);
+    let called = false;
+    host.onHostEndpointChanged(() => (called = true));
+    push({ wsUrl: "ws://127.0.0.1:47321/ws", token: "t1" });
+    assert.equal(called, false);
+  });
+
+  it("keeps the other listeners when one throws", () => {
+    const { host, push } = loadPreload({ wsUrl: null, token: null, build: BUILD });
+    const seen: string[] = [];
+    host.onHostEndpointChanged(() => {
+      throw new Error("boom");
+    });
+    host.onHostEndpointChanged((endpoint) => seen.push(endpoint.token ?? "none"));
+    push({ wsUrl: "ws://127.0.0.1:47321/ws", token: "t1" });
+    assert.deepEqual(seen, ["t1"]);
+  });
+});
