@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import { ProviderUpdatesAction, V1Boundary } from "@v1/surfaces";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
+import { fleetMachineState, machineOnline } from "../fleet/machineState.ts";
 import { readHostRelayMetadata, shouldShowDeviceRelayWarning, formatRelayBytes } from "../fleet/fleetControlMeta.ts";
 import {
   commandMessage,
@@ -66,21 +67,23 @@ function formatOnlineCounts(machine: FleetMachine, webT: WebTranslate): string |
 
 function machineStateText(machine: FleetMachine, current: boolean, live: boolean, webT: WebTranslate): string {
   if (!live) return webT("settings.machines.status.reconnecting");
-  if (machine.status.state === "online") {
+  // A machine switched Off here still arrives as online while Pen sees it (#4778): it reads as switched off.
+  const state = fleetMachineState(machine.status);
+  if (state === "online") {
     if (!current) {
       const counts = formatOnlineCounts(machine, webT);
       if (counts !== null) return counts;
     }
     return webT("settings.machines.status.online");
   }
-  if (machine.status.state === "goat_off") {
+  if (state === "goat_off" || state === "switched_off") {
     return webT("settings.machines.status.switchedOff");
   }
-  if (machine.status.state === "offline") {
+  if (state === "offline") {
     return webT("settings.machines.status.offline");
   }
-  if (machine.status.state === "update_needed") return webT("settings.machines.status.updateAvailable");
-  if (machine.status.state === "blocked") return webT("settings.machines.status.needsAttention");
+  if (state === "update_needed") return webT("settings.machines.status.updateAvailable");
+  if (state === "blocked") return webT("settings.machines.status.needsAttention");
   return webT("settings.machines.status.offline");
 }
 
@@ -97,8 +100,9 @@ function statusLine(machine: FleetMachine, current: boolean, live: boolean, webT
 
 function dotOf(machine: FleetMachine, live: boolean): string | null {
   if (!live) return "var(--goat2-disabled-icon, #BDBDBD)";
-  if (machine.status.state === "online") return null;
-  if (machine.status.state === "update_needed" || machine.status.state === "blocked") return NEEDS_YOU;
+  const state = fleetMachineState(machine.status);
+  if (state === "online") return null;
+  if (state === "update_needed" || state === "blocked") return NEEDS_YOU;
   return "var(--goat2-disabled-icon, #BDBDBD)";
 }
 
@@ -285,7 +289,7 @@ function Detail({
   const totalGiB = sample === null ? null : Math.round(sample.memoryTotalBytes / GIB);
   const waitingOnYou = machine.work === undefined ? "—" : String(machine.work.attention);
   const showPeerConnect =
-    !current && live && machine.status.enabled !== false && machine.status.state === "online" && (machine.sample == null || machine.cached === true);
+    !current && live && machineOnline(machine.status) && (machine.sample == null || machine.cached === true);
   const openState = useMachineOpenState(current ? null : machine.status.machine.nodeId);
   const openError =
     !current && openState.status === "error"
@@ -520,7 +524,7 @@ function MachineList(props: {
   };
   const remoteSubtitle = (m: FleetMachine) => {
     if (!props.live) return webT("settings.machines.status.reconnecting");
-    if (m.status.state !== "online") return machineStateText(m, false, true, webT);
+    if (!machineOnline(m.status)) return machineStateText(m, false, true, webT);
     const counts = formatOnlineCounts(m, webT);
     if (counts !== null) return counts;
     // A remote machine whose route Pen has not named yet has no path; its live sample still counts.
@@ -532,7 +536,7 @@ function MachineList(props: {
 
   const localSubtitle = (m: FleetMachine) => {
     if (!props.live) return webT("settings.machines.status.reconnecting");
-    if (m.status.state !== "online") return machineStateText(m, true, true, webT);
+    if (!machineOnline(m.status)) return machineStateText(m, true, true, webT);
     const tail =
       m.sample == null
         ? webT("settings.machines.reading")

@@ -32,11 +32,12 @@ import { useProviderEntries } from "../providers/context.tsx";
 import { openProviders } from "../providers/navigation.ts";
 import { Button, FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
+import { fleetMachineState } from "../fleet/machineState.ts";
 import { useFleetLoad } from "@v1/surfaces";
 import { modelDockActionLabel, replyCaptionAriaPrefix, modelDockText, replyFallbackLabel, replyOverrideModelLabel, type ModelDockLocale } from "@goat2/contracts-rs";
 import { FallbackChipGlyph, MachineChipGlyph, ModelChipGlyph, StatusAlertGlyph, StatusCheckingGlyph } from "./BotSvgChips.tsx";
 
-const OFFLINE_STATES = new Set(["offline", "goat_off"]);
+const OFFLINE_STATES = new Set(["offline", "goat_off", "switched_off"]);
 const NO_CAPTIONS: ReadonlyMap<string, ReactNode> = new Map();
 
 export const modelDockLocale = (locale: WebLocale): ModelDockLocale => (locale === "ko" ? "ko" : "en");
@@ -121,7 +122,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
   let cause: ModelDockCause | null = null;
   if (machine && connected && opening.status === "opening") {
     cause = { kind: "checking" };
-  } else if (machine && connected && fleetMachine && OFFLINE_STATES.has(fleetMachine.status.state)) {
+  } else if (machine && connected && fleetMachine && OFFLINE_STATES.has(fleetMachineState(fleetMachine.status))) {
     cause = { kind: "machine_offline", machineName: machine.name || null, lastCheckedAt: fleetMachine.status.lastSeenAt ?? null };
   } else if (refusal) {
     cause = { kind: "refusal", unavailable: refusal.unavailable };

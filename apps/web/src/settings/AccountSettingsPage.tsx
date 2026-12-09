@@ -16,6 +16,7 @@ import {
   useCloudAccountStore,
 } from "../auth/cloudAccountClient.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
+import { machineOnline } from "../fleet/machineState.ts";
 import type { FleetFeed } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { PhonesFeed } from "../host/phones.ts";
@@ -416,7 +417,7 @@ export function AccountSettingsMain({
     onlineMachinesCount !== undefined
       ? onlineMachinesCount
       : fleetFeed.snapshot !== null
-        ? fleetFeed.snapshot.machines.filter((machine) => machine.status.state === "online").length
+        ? fleetFeed.snapshot.machines.filter((machine) => machineOnline(machine.status)).length
         : null;
   const resolvedDevicesCount: number | null =
     linkedDevicesCount !== undefined ? linkedDevicesCount : phonesFeed.phones !== null ? phonesFeed.phones.length : null;

@@ -7,6 +7,7 @@ import { useHostSelector } from "../host/HostProvider.tsx";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { readHostHomeMetadata } from "../fleet/fleetControlMeta.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
+import { fleetMachineState } from "../fleet/machineState.ts";
 import { ChevronRightIcon, ComputerChromeIcon, ServerChromeIcon } from "./BotChromeChips.tsx";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { overviewConnection, type OverviewConnection } from "./taskListState.ts";
@@ -21,12 +22,14 @@ const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const GREY_DOT = "var(--goat2-disabled-icon, #BDBDBD)";
 
-type StateKind = "online" | "offline" | "goat_off" | "update_needed" | "blocked";
+type StateKind = "online" | "offline" | "goat_off" | "switched_off" | "update_needed" | "blocked";
 
 function stateKind(machine: FleetMachine): StateKind {
-  switch (machine.status.state) {
+  switch (fleetMachineState(machine.status)) {
     case "online":
       return "online";
+    case "switched_off":
+      return "switched_off";
     case "goat_off":
       return "goat_off";
     case "update_needed":
@@ -45,6 +48,8 @@ function stateText(kind: StateKind, live: boolean, copy: BotHomeCopy): string {
       return copy.computerOnline;
     case "goat_off":
       return copy.computerGoatOff;
+    case "switched_off":
+      return copy.computerSwitchedOff;
     case "update_needed":
       return copy.computerUpdateNeeded;
     case "blocked":
@@ -61,7 +66,7 @@ function dotColor(kind: StateKind, live: boolean): string {
   return GREY_DOT;
 }
 
-const STATE_ORDER: Readonly<Record<StateKind, number>> = { online: 0, blocked: 1, update_needed: 1, goat_off: 2, offline: 3 };
+const STATE_ORDER: Readonly<Record<StateKind, number>> = { online: 0, blocked: 1, update_needed: 1, goat_off: 2, switched_off: 2, offline: 3 };
 
 interface ComputerRow {
   readonly machine: FleetMachine;

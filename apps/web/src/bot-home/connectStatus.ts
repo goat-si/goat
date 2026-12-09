@@ -4,6 +4,7 @@
 // unknown (checking, host offline, not on this host): none of them reads as "not set up" (UX-STATE-01).
 import { useSyncExternalStore } from "react";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
+import { machineOnline } from "../fleet/machineState.ts";
 import type { FleetFeed, HostClient } from "../host/client.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { createSlackHostPort, type SlackHostState } from "../settings/slackHostAdapter.ts";
@@ -127,5 +128,5 @@ export function computersHubState(feed: FleetFeed & { readonly live: boolean }, 
 }
 
 function countMachines(snapshot: FleetSnapshot): { online: number; total: number } {
-  return { online: snapshot.machines.filter((m) => m.status.state === "online").length, total: snapshot.machines.length };
+  return { online: snapshot.machines.filter((m) => machineOnline(m.status)).length, total: snapshot.machines.length };
 }
