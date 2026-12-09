@@ -10,11 +10,11 @@
 use std::cmp::Reverse;
 
 use goat2_contracts::{
-    ClientFrame, CommandError, GoatBotAlerts, HostSettings, McpSecretInput, McpSecretSlot,
-    McpServerConfig, McpServerInput, ProviderAuthInteraction, ProviderCodeMode, ProviderInstanceId,
-    ProviderOptionDescriptor, ProviderOptionSelectionValue, ServerProviderEntry,
-    ServerProviderSkill, ServerProviderSlashCommand, SnoozePreset, SnoozePresetDay,
-    WorktreeCleanup, WorktreeKeepWhen,
+    ClientFrame, CommandError, CommandValue, GoatBotAlerts, HostSettings, McpSecretInput,
+    McpSecretSlot, McpServerConfig, McpServerInput, ProviderAuthInteraction, ProviderCodeMode,
+    ProviderInstanceId, ProviderOptionDescriptor, ProviderOptionSelectionValue,
+    ServerProviderEntry, ServerProviderSkill, ServerProviderSlashCommand, SnoozePreset,
+    SnoozePresetDay, WorktreeCleanup, WorktreeKeepWhen,
 };
 use serde_json::{Value, json};
 
@@ -632,7 +632,7 @@ pub(crate) async fn execute_peer_settings_frame(
                 }))
             }
             ClientFrame::RefreshProviders { .. } => {
-                let value = Box::pin(WsHost::command(host, *frame)).await?;
+                let value = boxed_command(host, *frame).await?;
                 let mut providers = host.inner.providers.current().unwrap_or_default();
                 filter.sanitize_providers(&mut providers);
                 let addable_drivers: Vec<String> = host
@@ -655,7 +655,7 @@ pub(crate) async fn execute_peer_settings_frame(
             ClientFrame::UpdateSettings { .. }
             | ClientFrame::SetProviderInstance { .. }
             | ClientFrame::DeleteProviderInstance { .. } => {
-                let value = Box::pin(WsHost::command(host, *frame)).await?;
+                let value = boxed_command(host, *frame).await?;
                 let mut value_json = serde_json::to_value(value)
                     .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
                 crate::control::redact_host_value(host, &mut value_json);
@@ -667,7 +667,7 @@ pub(crate) async fn execute_peer_settings_frame(
             ClientFrame::ProviderInstallStart { .. }
             | ClientFrame::ProviderInstallCancel { .. }
             | ClientFrame::ProviderAuthLogout { .. } => {
-                let value = Box::pin(WsHost::command(host, *frame)).await?;
+                let value = boxed_command(host, *frame).await?;
                 let mut value_json = serde_json::to_value(value)
                     .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
                 crate::control::redact_host_value(host, &mut value_json);
@@ -757,7 +757,7 @@ pub(crate) async fn execute_peer_settings_frame(
                 if !picture {
                     return run_filtered(host, &filter, own).await;
                 }
-                let value = Box::pin(WsHost::command(host, own)).await?;
+                let value = boxed_command(host, own).await?;
                 let mut value_json = serde_json::to_value(value)
                     .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
                 let pixels = value_json
@@ -821,7 +821,7 @@ pub(crate) async fn execute_peer_settings_frame(
             | ClientFrame::DeleteBot { .. }
             | ClientFrame::SlackChannel { .. }) => run_filtered(host, &filter, own).await,
             own @ ClientFrame::UpsertMcpServer { .. } => {
-                let mut value = Box::pin(WsHost::command(host, own)).await?;
+                let mut value = boxed_command(host, own).await?;
                 value.mcp_server = value
                     .mcp_server
                     .take()
@@ -987,7 +987,7 @@ pub(crate) async fn execute_peer_provider_flow_frame(
     }
     let filter = PeerSecretFilter::new(host);
     let result: Result<Value, CommandError> = async {
-        let mut value = Box::pin(WsHost::command(host, *frame)).await?;
+        let mut value = boxed_command(host, *frame).await?;
         if let Some(state) = value.auth_state.as_mut() {
             filter.sanitize_auth_state(state);
         }
@@ -1386,12 +1386,25 @@ async fn peer_fleet_routing(
 
 /// Runs a frame as this host's own command and passes every string of the reply through the
 /// host-wide redaction and the peer short-secret filter.
+/// [WsHost::command] built and polled in its own boxed frame, its answer boxed. A debug build keeps
+/// every temporary of an async fn in its stack frame: a 7.3 KB \`CommandValue\` held inline at each
+/// call in the settings match made that frame (and every command run below it) about 300 KiB.
+#[inline(never)]
+pub(crate) fn boxed_command(
+    host: &Host,
+    frame: ClientFrame,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Box<CommandValue>, CommandError>> + Send + '_>,
+> {
+    Box::pin(async move { WsHost::command(host, frame).await.map(Box::new) })
+}
+
 async fn run_filtered(
     host: &Host,
     filter: &PeerSecretFilter<'_>,
     frame: ClientFrame,
 ) -> Result<Value, CommandError> {
-    let value = Box::pin(WsHost::command(host, frame)).await?;
+    let value = boxed_command(host, frame).await?;
     let mut value_json =
         serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))?;
     crate::control::redact_host_value(host, &mut value_json);

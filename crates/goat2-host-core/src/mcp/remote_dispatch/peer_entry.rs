@@ -320,6 +320,115 @@ pub(super) fn boxed_ui_thread_control<'a>(
     })
 }
 
+/// Requests that run a command on this machine, each built and polled in its own boxed frame. A
+/// debug build keeps every temporary of an async fn in its stack frame, so [handle_peer_rpc_body]
+/// (one match over every request, about 280 KiB) would sit under the whole command below it. Same
+/// task: task-locals (caller authority, send trace, brain deadline) still apply.
+#[inline(never)]
+pub(super) fn route_peer_rpc_body<'a>(
+    host: &'a Host,
+    peer: &'a Peer,
+    req_id: String,
+    body: PeerRpcBody,
+    access: Option<&'a Arc<PeerAccess>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
+    match body {
+        PeerRpcBody::UiThreadControl { frame, from_phone } => {
+            boxed_ui_thread_control(host, peer, access, req_id, frame, from_phone)
+        }
+        PeerRpcBody::UiThreadPanel {
+            frame,
+            include_review_hunks,
+        } => Box::pin(handle_peer_rpc_ui_panel(
+            host,
+            peer,
+            access,
+            req_id,
+            frame,
+            include_review_hunks,
+        )),
+        PeerRpcBody::UiSettings { frame } => Box::pin(handle_peer_rpc_ui_settings(
+            host, peer, access, req_id, frame,
+        )),
+        PeerRpcBody::UiProjects { frame } => Box::pin(handle_peer_rpc_ui_projects(
+            host, peer, access, req_id, frame,
+        )),
+        PeerRpcBody::UiProviderFlow { frame } => Box::pin(handle_peer_rpc_ui_provider_flow(
+            host, peer, access, req_id, frame,
+        )),
+        PeerRpcBody::UiAssetOpen { frame } => Box::pin(async move {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to read threads on this machine",
+                    false,
+                );
+            }
+            match ui_asset_open(host, frame).await {
+                Ok(url) => {
+                    PeerRpcResponse::ok(req_id, serde_json::to_value(url).unwrap_or_default())
+                }
+                Err(error) => PeerRpcResponse::err(
+                    req_id,
+                    error.code,
+                    &error.reason,
+                    &error.message,
+                    error.retryable,
+                ),
+            }
+        }),
+        body => Box::pin(handle_peer_rpc_body(host, peer, req_id, body, access)),
+    }
+}
+
+/// A thread panel (diff, files, terminal, forge) of this machine for another machine's UI.
+async fn handle_peer_rpc_ui_panel(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    frame: Box<goat2_contracts::ClientFrame>,
+    include_review_hunks: bool,
+) -> PeerRpcResponse {
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to access thread panels on this machine",
+            false,
+        );
+    }
+    let allow_guard: Option<crate::terminal::client::FrameGuard> = access.map(|a| {
+        let a = a.clone();
+        let node_id = peer.node_id.clone();
+        Arc::new(move || a.peer_may(&node_id, PeerCapability::ControlThreads))
+            as crate::terminal::client::FrameGuard
+    });
+    let mut reply = Box::pin(crate::ws::remote_panel::execute_peer_panel_frame(
+        host,
+        frame,
+        allow_guard,
+        &peer.node_id,
+    ))
+    .await;
+    if !include_review_hunks && let Ok(value) = &mut reply {
+        strip_peer_review_hunks(value);
+    }
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The panel result could not be encoded",
+            true,
+        ),
+    }
+}
+
 pub async fn handle_peer_rpc_with_access(
     host: &Host,
     peer: &Peer,
@@ -368,7 +477,7 @@ pub async fn handle_peer_rpc_with_access(
             return PeerRpcResponse::err(req_id, code, reason, refusal.to_string(), retryable);
         }
     }
-    let handled = Box::pin(handle_peer_rpc_body(host, peer, req_id, body, access));
+    let handled = route_peer_rpc_body(host, peer, req_id, body, access);
     match deadline {
         Some(deadline) => {
             goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE

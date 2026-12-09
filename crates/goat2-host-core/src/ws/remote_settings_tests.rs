@@ -1059,3 +1059,78 @@ async fn peer_cleanup_run_key_is_durable_across_a_restart_and_never_runs_twice()
     assert_eq!(host.inner.forge.storage_cleanup().runs_started(), 1);
     host.shutdown().await;
 }
+
+/// A peer's settings command (a provider change: peer RPC entry, settings match, serialized command
+/// path, its execute part) runs on a 1.25 MiB thread stack. A debug build keeps every temporary of
+/// an async fn in its stack frame, and this chain once took over 1.9 MB of a 2 MB test thread
+/// (#4714); each stage now runs in its own boxed frame, on the same task. An overflow aborts the
+/// test binary.
+#[test]
+fn a_peer_settings_command_fits_a_small_thread_stack() {
+    // Measured in a debug build (macOS arm64): 1621 KiB before the split, 826 KiB after.
+    const STACK: usize = 1280 * 1024;
+    let run = std::thread::Builder::new().stack_size(STACK).spawn(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (host, _codex, _dir) = open_test_host().await;
+            let access = goat2_host_peer::access::PeerAccess::new("self-host");
+            access.set_members(["self-host", "node-a"].map(str::to_owned).into());
+            let peer = goat2_host_peer::peer::Peer {
+                node_id: "node-a".into(),
+                name: "node-a".into(),
+            };
+            let frame = ClientFrame::SetProviderInstance {
+                req_id: "p1".into(),
+                client_request_id: "p1".into(),
+                machine: None,
+                instance_id: ProviderInstanceId::new("codex-peer"),
+                driver: "codex".into(),
+                acp_agent_id: None,
+                enabled: true,
+                display_name: Some("Peer".into()),
+                config: Default::default(),
+                environment: Vec::new(),
+            };
+            let request = goat2_host_peer::rpc::PeerRpcRequest {
+                req_id: "r1".into(),
+                body: goat2_host_peer::rpc::PeerRpcBody::UiSettings {
+                    frame: Box::new(frame),
+                },
+                brain_fence: None,
+            };
+            let handled = crate::mcp::remote_dispatch::handle_peer_rpc_with_access(
+                &host,
+                &peer,
+                request,
+                Some(&access),
+            );
+            let size = std::mem::size_of_val(&handled);
+            eprintln!("peer RPC future: {size} bytes");
+            assert!(size <= 16 * 1024, "peer RPC future is {size} bytes");
+            let reply = handled.await;
+            assert!(reply.error.is_none(), "{reply:?}");
+            // The settings handler answers its own Result inside a successful RPC response.
+            let answer = reply.value.expect("a settings answer");
+            serde_json::from_value::<Result<Value, goat2_contracts::CommandError>>(answer)
+                .expect("a settings result")
+                .expect("the provider change ran");
+            let settings = execute_peer_settings_frame(
+                &host,
+                Box::new(ClientFrame::SubscribeSettings {
+                    sub_id: "s1".into(),
+                    machine: None,
+                }),
+                "node-a",
+            );
+            let size = std::mem::size_of_val(&settings);
+            eprintln!("peer settings future: {size} bytes");
+            assert!(size <= 16 * 1024, "peer settings future is {size} bytes");
+            settings.await.unwrap();
+            host.shutdown().await;
+        });
+    });
+    run.unwrap().join().expect("the peer settings command ran");
+}
