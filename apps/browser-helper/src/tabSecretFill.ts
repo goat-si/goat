@@ -271,11 +271,14 @@ function planFill(op: "fill_secret" | "fill_login" | "fill_card", request: Reado
 
 type SendCdp = NonNullable<PageLike["sendCdp"]>;
 
-/** The object the in-page function runs on: the target element for a ref, else the main-frame document. */
+/**
+ * The object the in-page function runs on: the target element for a ref, else the main-frame document. A ref that no
+ * longer resolves refuses stale_generation: nothing was typed, so the host keeps a one-use secret ref.
+ */
 async function resolveAnchor(
   sendCdp: SendCdp,
   target: Target,
-): Promise<{ readonly kind: "ok"; readonly objectId: string } | { readonly kind: "error"; readonly status: "field_mismatch" | "unavailable" }> {
+): Promise<{ readonly kind: "ok"; readonly objectId: string } | { readonly kind: "error"; readonly status: "stale_generation" | "unavailable" }> {
   try {
     const resolved = (
       target.kind === "ref"
@@ -285,13 +288,13 @@ async function resolveAnchor(
     const holder = (target.kind === "ref" ? resolved?.["object"] : resolved?.["result"]) as { objectId?: unknown } | undefined;
     const objectId = holder?.objectId;
     if (typeof objectId !== "string" || objectId.length === 0) {
-      return { kind: "error", status: target.kind === "ref" ? "field_mismatch" : "unavailable" };
+      return { kind: "error", status: target.kind === "ref" ? "stale_generation" : "unavailable" };
     }
     return { kind: "ok", objectId };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (target.kind === "ref" && /no node|could not find node|node with given id/i.test(msg)) {
-      return { kind: "error", status: "field_mismatch" };
+      return { kind: "error", status: "stale_generation" };
     }
     return { kind: "error", status: "unavailable" };
   }

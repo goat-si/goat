@@ -799,7 +799,8 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
         credentials: { username: synthUser, password: synthPass },
       },
     );
-    assert.deepEqual(missingRefRes, { kind: "refused", reason: "field_mismatch" });
+    // Nothing was typed, so the refusal is one the host treats as nothing sent (it keeps a one-use ref).
+    assert.deepEqual(missingRefRes, { kind: "refused", reason: "stale_generation" });
     assert.equal(evalCalled, false);
   });
 

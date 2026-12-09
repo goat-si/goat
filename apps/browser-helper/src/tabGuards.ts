@@ -98,6 +98,28 @@ export async function readDocIdentity(page: Pick<PageLike, "sendCdp">): Promise<
   return { loaderId, historyEntryId };
 }
 
+/** The tab's navigation history entry ids in order and the current index (CDP Page.getNavigationHistory). */
+export interface NavigationHistory {
+  readonly currentIndex: number;
+  readonly ids: ReadonlyArray<number | null>;
+}
+
+export async function readNavigationHistory(page: Pick<PageLike, "sendCdp">): Promise<NavigationHistory | null> {
+  if (typeof page.sendCdp !== "function") return null;
+  try {
+    const res = (await page.sendCdp("Page.getNavigationHistory", {})) as
+      | { currentIndex?: unknown; entries?: ReadonlyArray<{ id?: unknown }> }
+      | undefined;
+    if (typeof res?.currentIndex !== "number" || !Array.isArray(res.entries)) return null;
+    return {
+      currentIndex: res.currentIndex,
+      ids: res.entries.map((entry) => (typeof entry?.id === "number" && Number.isSafeInteger(entry.id) ? entry.id : null)),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export class TabGuardStore {
   private readonly tabs = new Map<string, TabGuardEntry>();
   private readonly secretsByThread = new Map<string, Set<string>>();
@@ -403,6 +425,9 @@ export class TabGuardStore {
       if (historyId !== null) entry.fencedHistoryEntryIds.add(historyId);
       return true;
     }
+    // A tab with filled history entries whose current entry cannot be read is treated as on one of them
+    // (the desktop's isRecordCurrentlyActive does the same).
+    if (entry.fencedHistoryEntryIds.size > 0 && historyId === null) return true;
     // A back/forward return to a filled entry may restore the filled form under a new loaderId.
     if (historyId !== null && entry.fencedHistoryEntryIds.has(historyId)) {
       if (currentLoaderId) entry.fencedLoaderIds.add(currentLoaderId);
@@ -420,5 +445,39 @@ export class TabGuardStore {
       }
     }
     return false;
+  }
+
+  /** Whether this tab holds a history-bound fill fence (so leaving its document must record the entries it added). */
+  hasHistoryFence(tabId: string): boolean {
+    const entry = this.tabs.get(tabId);
+    return entry !== undefined && (entry.fencedHistoryEntryIds.size > 0 || entry.fenceFailClosed);
+  }
+
+  /** A navigation of a fenced document (`#hash`, pushState) adds its history entry to the fence. */
+  learnFilledEntry(tabId: string, doc: DocIdentity): void {
+    const entry = this.tabs.get(tabId);
+    if (!entry || !doc.loaderId || doc.historyEntryId === null) return;
+    if (entry.fencedLoaderIds.has(doc.loaderId)) entry.fencedHistoryEntryIds.add(doc.historyEntryId);
+  }
+
+  /**
+   * Called after a fenced tab committed another document, with the history as it stands now. The filled document may
+   * have added entries no check saw (a pushState right before leaving); returning to one could restore the filled
+   * form. Going forward, the entries between the last known filled entry and the new one are fenced; going back, every
+   * entry after the last known filled one is (they may be the filled document's or later ones: this fails closed).
+   */
+  fenceEntriesLeftBehind(tabId: string, history: NavigationHistory): void {
+    const entry = this.tabs.get(tabId);
+    if (!entry) return;
+    let last = -1;
+    history.ids.forEach((id, index) => {
+      if (id !== null && entry.fencedHistoryEntryIds.has(id)) last = index;
+    });
+    if (last < 0) return;
+    const end = history.currentIndex > last ? history.currentIndex : history.ids.length;
+    for (let index = last + 1; index < end; index += 1) {
+      const id = history.ids[index];
+      if (typeof id === "number") entry.fencedHistoryEntryIds.add(id);
+    }
   }
 }

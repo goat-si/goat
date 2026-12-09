@@ -854,8 +854,11 @@ async function dispatchTabOpCore(
       if (expired()) return refused("expired");
       // Same (thread, origin) gate as a secret fill: the fence check, the taint record and the script never
       // interleave with a fill on another tab of this origin.
+      const gateOrigin = originOfUrl(tab.page.url());
       const runEvaluate = async (): Promise<ScreenTabOutcome> => {
         if (expired()) return refused("expired");
+        // The page moved to another origin while this waited for the gate: that origin's fills were not held off.
+        if (originOfUrl(tab.page.url()) !== gateOrigin) return refused("stale_generation");
         const doc = await readDocIdentity(tab.page);
         const loaderId = doc.loaderId;
         if (expired()) return refused("expired");
@@ -887,7 +890,7 @@ async function dispatchTabOpCore(
         }
         return dispatchedOk(requestId, value);
       };
-      return tab.guards ? tab.guards.withOriginGate(tab.ref.threadId, originOfUrl(tab.page.url()), runEvaluate) : runEvaluate();
+      return tab.guards ? tab.guards.withOriginGate(tab.ref.threadId, gateOrigin, runEvaluate) : runEvaluate();
     }
 
     case "dialog": {

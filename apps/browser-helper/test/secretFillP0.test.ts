@@ -270,6 +270,109 @@ describe("Browser 4.1 secret fill P0 invariants", () => {
     }
   });
 
+  it("(b) a filled tab whose history entry cannot be read later stays fenced", async () => {
+    const guards = new TabGuardStore();
+    guards.registerTab("tab-a", "env:p0h");
+    guards.recordFillFence("tab-a", "https://vault.example", { loaderId: "L1", historyEntryId: 1 }, { loaderId: "L1", historyEntryId: 1 }, false);
+    // The filled document comes back under a new loaderId (back/forward, bfcache) and history reads fail.
+    guards.onDocumentReplaced("tab-a", { beforeLoaderId: "L1", afterLoaderId: "L2", forceCrossDoc: true });
+    assert.equal(guards.isSecretFenced("tab-a", "L2", "https://vault.example", null), true);
+    assert.equal(guards.isSecretFenced("tab-a", "L2", "https://vault.example"), true);
+    // A readable new history entry is not the filled one.
+    assert.equal(guards.isSecretFenced("tab-a", "L3", "https://vault.example", 2), false);
+  });
+
+  it("(b) entries a filled document added without a check are fenced when it is left", () => {
+    const guards = new TabGuardStore();
+    guards.registerTab("tab-a", "env:p0e");
+    guards.recordFillFence("tab-a", "https://vault.example", { loaderId: "L1", historyEntryId: 11 }, { loaderId: "L1", historyEntryId: 11 }, false);
+    // A same-document navigation the helper saw.
+    guards.learnFilledEntry("tab-a", { loaderId: "L1", historyEntryId: 12 });
+    guards.learnFilledEntry("tab-a", { loaderId: "L9", historyEntryId: 99 });
+    // The page pushed entry 13 unseen, then navigated forward to a new document (entry 14).
+    guards.onDocumentReplaced("tab-a", { beforeLoaderId: "L1", afterLoaderId: "L2", forceCrossDoc: true });
+    guards.fenceEntriesLeftBehind("tab-a", { currentIndex: 3, ids: [10, 11, 12, 13] });
+    assert.equal(guards.isSecretFenced("tab-a", "L3", "https://vault.example", 12), true, "seen same-document entry");
+    assert.equal(guards.isSecretFenced("tab-a", "L3", "https://vault.example", 13), true, "unseen pushState entry");
+    assert.equal(guards.isSecretFenced("tab-a", "L2", "https://vault.example", 14), false, "the new document's entry");
+    assert.equal(guards.isSecretFenced("tab-a", "L4", "https://vault.example", 99), false, "another document's entry");
+    assert.equal(guards.isSecretFenced("tab-a", "L4", "https://vault.example", 10), false, "the entry before the fill");
+
+    // Going back from a filled document fences every later entry: they may hold its pushState entries.
+    const back = new TabGuardStore();
+    back.registerTab("tab-b", "env:p0e");
+    back.recordFillFence("tab-b", "https://vault.example", { loaderId: "M1", historyEntryId: 21 }, { loaderId: "M1", historyEntryId: 21 }, false);
+    back.onDocumentReplaced("tab-b", { beforeLoaderId: "M1", afterLoaderId: "M0", forceCrossDoc: true });
+    back.fenceEntriesLeftBehind("tab-b", { currentIndex: 0, ids: [20, 21, 22] });
+    assert.equal(back.isSecretFenced("tab-b", "M0", "https://vault.example", 20), false);
+    assert.equal(back.isSecretFenced("tab-b", "M5", "https://vault.example", 22), true);
+  });
+
+  it("(d) a ref that no longer resolves refuses before typing, so the host keeps the one-use ref", async () => {
+    const { page, guards } = await freshPage("https://vault.example/login");
+    const base = page.sendCdp.bind(page);
+    page.sendCdp = async (method, params) => (method === "DOM.resolveNode" ? {} : base(method, params));
+    const outcome = await executeTabSecretFill(ctxFor(page, guards, "d-stale"), "fill_secret", {
+      origin: "https://vault.example",
+      value: SECRET,
+      target: { kind: "ref", elementRef: { backendNodeId: 41 } },
+    });
+    assert.deepEqual(outcome, { kind: "refused", reason: "stale_generation" });
+    assert.ok(HOST_REFUSED_BEFORE_TYPING.has("stale_generation"));
+    assert.equal(page.fillCalls.length, 0);
+  });
+
+  it("(b) an evaluate whose page changed origin while it waited at the gate does not run", async () => {
+    const { manager, harness } = createManager();
+    try {
+      const openA = await manager.handleTabRequest({ id: "go-open-a", threadKey: "env:p0go", request: { op: "open", url: "https://app.example/login" } });
+      const openB = await manager.handleTabRequest({ id: "go-open-b", threadKey: "env:p0go", request: { op: "open", url: "https://app.example/home" } });
+      const pageA = harness.pages[0]!;
+      const pageB = harness.pages[1]!;
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let anchorReached: () => void = () => undefined;
+      const reachedAnchor = new Promise<void>((resolve) => {
+        anchorReached = resolve;
+      });
+      const base = pageA.sendCdp.bind(pageA);
+      pageA.sendCdp = async (method, params) => {
+        if (method === "Runtime.evaluate") {
+          anchorReached();
+          await held;
+        }
+        return base(method, params);
+      };
+      const guards = (manager as unknown as { readonly guards: TabGuardStore }).guards;
+      const gate = guards.withOriginGate.bind(guards);
+      let gateCalls = 0;
+      let evaluateAtGate: () => void = () => undefined;
+      const atGate = new Promise<void>((resolve) => {
+        evaluateAtGate = resolve;
+      });
+      guards.withOriginGate = (threadKey, origin, work) => {
+        gateCalls += 1;
+        if (gateCalls === 2) evaluateAtGate();
+        return gate(threadKey, origin, work);
+      };
+      pageB.evaluateHook = async () => ({ ok: true, value: "ran" });
+      const fill = manager.handleTabRequest({ id: "go-fill", threadKey: "env:p0go", request: { op: "fill_secret", tabRef: tabRefOf(openA), origin: "https://app.example", value: SECRET } });
+      await reachedAnchor;
+      const evaluate = manager.handleTabRequest({ id: "go-eval", threadKey: "env:p0go", request: { op: "evaluate", tabRef: tabRefOf(openB), expression: "watch()" } });
+      await atGate;
+      // A page script moves tab B to another origin while its evaluate waits.
+      pageB.currentUrl = "https://other.example/";
+      release();
+      assert.equal((await fill).outcome.kind, "ok");
+      assert.deepEqual((await evaluate).outcome, { kind: "refused", reason: "stale_generation" });
+      assert.deepEqual(pageB.actions.filter((a) => a.startsWith("eval:")), []);
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
   it("(d) a refusal before the page is touched is one the host treats as nothing typed; a throw after it is uncertain", async () => {
     const scenarios: ReadonlyArray<{ readonly name: string; readonly run: () => Promise<{ outcome: unknown; page: FakePage }> }> = [
       {
