@@ -11,11 +11,17 @@ import {
   type TurnItem,
 } from "@goat2/contracts-rs";
 import type { LogLine } from "../../../../host/wire.ts";
+import {
+  resolveGoatMcpItemCall,
+  resolveGoatMcpShippedToolId,
+} from "../../packages/shared/src/goatMcpToolPresentation.ts";
 import { ItemIdOwners } from "./itemKeys.ts";
 
 export interface ToolRowDecoration {
   readonly innerCalls?: ReadonlyArray<CodeRunInnerCall>;
   readonly innerCallsTotal?: number;
+  /** The JavaScript of a Code Mode (`goat_run`) cell, from the row's own input; shown on request. */
+  readonly cellSource?: string;
   readonly screenRun?: ScreenRunMeta;
 }
 
@@ -66,6 +72,14 @@ function isScreenRunDynamicTool(
   if (path === undefined) return false;
   const lower = path.toLowerCase();
   return lower === "screen.run" || lower === "goat_screen_run" || lower === "surface.screen_run";
+}
+
+/** The cell's code when the row is a Code Mode run, called directly or through `goat_call` `code.run`. */
+function codeRunCellSource(item: Extract<TurnItem, { readonly type: "dynamic_tool" }>): string | undefined {
+  const call = resolveGoatMcpItemCall({ toolName: item.toolName, input: item.input });
+  if (resolveGoatMcpShippedToolId(call.toolName) !== "goat_run" || !isRecord(call.input)) return undefined;
+  const code = call.input.code;
+  return typeof code === "string" && code.trim().length > 0 ? code : undefined;
 }
 
 function parseInnerCalls(raw: unknown): ReadonlyArray<CodeRunInnerCall> | undefined {
@@ -188,9 +202,11 @@ function extractToolRowDecoration(
   }
 
   if (innerCalls === undefined && screenRun === undefined) return null;
+  const cellSource = innerCalls !== undefined ? codeRunCellSource(item) : undefined;
   return {
     ...(innerCalls !== undefined ? { innerCalls } : {}),
     ...(innerCalls !== undefined && innerCallsTotal !== undefined ? { innerCallsTotal } : {}),
+    ...(cellSource !== undefined ? { cellSource } : {}),
     ...(screenRun !== undefined ? { screenRun } : {}),
   };
 }
@@ -227,12 +243,14 @@ export function toolRowDecorationsByItem(
         const previous = out.get(key);
         const innerCalls = decoration.innerCalls ?? previous?.innerCalls;
         const innerCallsTotal = decoration.innerCallsTotal ?? previous?.innerCallsTotal;
+        const cellSource = decoration.cellSource ?? previous?.cellSource;
         const screenRun = decoration.screenRun !== undefined
           ? mergeScreenRun(previous?.screenRun, decoration.screenRun)
           : previous?.screenRun;
         out.set(key, {
           ...(innerCalls !== undefined ? { innerCalls } : {}),
           ...(innerCallsTotal !== undefined ? { innerCallsTotal } : {}),
+          ...(cellSource !== undefined ? { cellSource } : {}),
           ...(screenRun !== undefined ? { screenRun } : {}),
         });
       }

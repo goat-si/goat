@@ -31,6 +31,30 @@ function completedLine(seq: number, runId: string, turnItem: TurnItem, seconds =
 }
 
 describe("toolRowDecorationsByItem", () => {
+  it("carries the Code Mode cell source for goat_run and goat_call code.run rows only", () => {
+    const direct = dynamicToolItem("r1", "cell-direct", {
+      outputMeta: { innerCalls: [{ path: "project.list", status: "completed" }] },
+    });
+    const wrapped = dynamicToolItem("r1", "cell-wrapped", {
+      toolName: "mcp__goat__goat_call",
+      input: { path: "code.run", args: { code: "return 2;" } },
+      outputMeta: { innerCalls: [{ path: "thread.list", status: "completed" }] },
+    });
+    const other = dynamicToolItem("r1", "not-code", {
+      toolName: "mcp__goat__goat_call",
+      input: { path: "thread.list", args: { code: "not a cell" } },
+      outputMeta: { innerCalls: [{ path: "thread.list", status: "completed" }] },
+    });
+    const map = toolRowDecorationsByItem([
+      completedLine(1, "r1", direct),
+      completedLine(2, "r1", wrapped),
+      completedLine(3, "r1", other),
+    ]);
+    expect(map.get("cell-direct")?.cellSource).toBe("return await goat.project.list();");
+    expect(map.get("cell-wrapped")?.cellSource).toBe("return 2;");
+    expect(map.get("not-code")?.cellSource).toBeUndefined();
+  });
+
   it("extracts innerCalls and innerCallsTotal from outputMeta on completed lines", () => {
     const toolItem = dynamicToolItem("r1", "call-1", {
       outputMeta: {
@@ -71,6 +95,7 @@ describe("toolRowDecorationsByItem", () => {
         },
       ],
       innerCallsTotal: 5,
+      cellSource: "return await goat.project.list();",
     });
   });
 
