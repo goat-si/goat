@@ -296,8 +296,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       });
     }
     stopRefreshes = watchPullRequestRefreshRevision(client, () => {
-      refreshEpoch++; owedRefreshes.oweAll(); timelineEpoch++;
+      refreshEpoch++; owedRefreshes.oweAll(); timelineEpoch++; diffEpoch++;
       threadCache.clear(); prCache.clear(); timelineCache.clear(); labelCache.clear();
+      diffCache.clear(); contentsCache.clear();
       notify();
     });
     stopCapability = client.watchForgeCapability((flag) => {
@@ -618,7 +619,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const cursor = wireInput.cursor;
       const key = JSON.stringify([machineNodeId ?? null, wireInput.threadId ?? null, wireInput.cwd, wireInput.host ?? null, wireInput.repository ?? null, wireInput.query ?? null,
         wireInput.author ?? null, wireInput.draft ?? null, wireInput.review ?? null, wireInput.checks ?? null, wireInput.labels ?? null, wireInput.state, wireInput.involvement, wireInput.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
-      return coalesced(`pull_request_list:${key}`, async () => {
+      return coalesced(`pull_request_list:${key}:e${refreshEpoch}`, async () => {
         const result = await client.pullRequestList(wireInput);
         if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
         if (!result.value?.pullRequestList) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_list" }));
@@ -819,11 +820,13 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         const ttl =
           summary.state === "merged" ? PR_MERGED_DETAIL_CACHE_TTL_MS : PR_DETAIL_CACHE_TTL_MS;
         if ((timelineGeneration.get(key) ?? 0) !== generation) throw new Error("Pull request changed while loading. Refresh and try again.");
-        if (epoch === refreshEpoch) prCache.set(key, { value: answer, expiresAt: Date.now() + ttl });
+        if (epoch !== refreshEpoch) return answer;
+        prCache.set(key, { value: answer, expiresAt: Date.now() + ttl });
         updateCachedThreadsForSummary(summary, detail, undefined, machineNodeId);
         return answer;
       }).catch((error: unknown) => {
-        if (owed) owedRefreshes.restore(key);
+        // A later move already owes every key again: giving this one back would spend that read twice.
+        if (owed && epoch === refreshEpoch) owedRefreshes.restore(key);
         throw error;
       });
     },

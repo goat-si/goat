@@ -124,4 +124,36 @@ describe("ForgePort follows pull request refresh epochs", () => {
     expect(port.isEnabled()).toBe(true);
     stop();
   });
+  it("never answers a list read after a moved epoch with a list flight started before it (A-gate P1)", async () => {
+    const { h, port, epoch, stop } = setup();
+    epoch(1);
+    const input = { cwd: "/repo", state: "open" as const, involvement: "all" as const, limit: 20 };
+    const before = port.listPullRequests?.(input);
+    epoch(2);
+    const after = port.listPullRequests?.(input);
+    const lists = h.sent.filter((f) => f.type === "pull_request_list");
+    expect(lists).toHaveLength(2);
+    for (const [i, frame] of lists.entries()) {
+      if (frame.type === "pull_request_list") h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestList: { pullRequests: [{ ...PR, title: `list ${i}` }], continues: false } } } as HostFrame);
+    }
+    await expect(before).resolves.toMatchObject({ pullRequests: [{ title: "list 0" }] });
+    await expect(after).resolves.toMatchObject({ pullRequests: [{ title: "list 1" }] });
+    stop();
+  });
+
+  it("keeps a pull request read started before a moved epoch out of the thread cache (A-gate P1)", async () => {
+    const { h, port, epoch, answer, stop } = setup();
+    epoch(1);
+    const stale = port.getPullRequest({ cwd: "/repo", pullRequest: REF, includeDetail: true });
+    const staleFrame = h.sent.filter((f) => f.type === "pull_request_get").at(-1);
+    epoch(2);
+    const fresh = port.getThreadPullRequest({ threadId: "t1" });
+    answer("thread_pull_request", { threadPullRequest: { pullRequest: { ...PR, title: "New" } } });
+    await fresh;
+    if (staleFrame?.type !== "pull_request_get") throw new Error("no read");
+    h.emit({ type: "command_result", reqId: staleFrame.reqId, ok: true, value: { pullRequest: { ...PR, title: "Old", updatedAt: "2026-12-10T09:00:00Z" }, pullRequestDetail: DETAIL } } as HostFrame);
+    await stale;
+    await expect(port.getThreadPullRequest({ threadId: "t1" })).resolves.toMatchObject({ pullRequest: { title: "New" } });
+    stop();
+  });
 });
