@@ -15,6 +15,8 @@ pub mod control;
 pub mod core;
 pub mod forge;
 pub mod mcp;
+pub mod phone_policy;
+pub mod remote_phone;
 pub mod remote_symmetry;
 pub mod scheduled_tasks;
 pub mod terminal;

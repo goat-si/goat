@@ -359,14 +359,33 @@ pub(super) fn route_peer_rpc_body<'a>(
         PeerRpcBody::PhoneCall {
             caller_thread_id,
             request,
-        } => Box::pin(remote_phone::handle_remote_phone(
-            host,
-            peer,
-            access,
-            req_id,
-            caller_thread_id,
-            request,
-        )),
+        } => Box::pin(async move {
+            use goat2_host_ports::remote_phone::{DeviceRemotePhoneOwner, PeerPhoneCall};
+            let skills_off = host.inner.settings.get().disabled_built_in_skills;
+            let owner = DeviceRemotePhoneOwner {
+                devices: host.inner.screen.devices().clone(),
+                phone_use_disabled: skills_off.iter().any(|s| s == "phone-use"),
+            };
+            let call = PeerPhoneCall {
+                req_id,
+                caller_thread_id,
+                request,
+            };
+            let (engine, fence) = (
+                host.inner.opts.phone_engine.as_ref(),
+                WsHost::live_access(host),
+            );
+            let access = access.map(Arc::as_ref);
+            goat2_host_ports::remote_phone::answer_peer_phone_call(
+                engine,
+                &owner,
+                fence.as_ref(),
+                access,
+                peer,
+                call,
+            )
+            .await
+        }),
         PeerRpcBody::UiAssetOpen { frame } => Box::pin(async move {
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
