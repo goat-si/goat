@@ -98,6 +98,31 @@ fn service_target_keeps_a_link_that_reaches_the_bundled_file() {
     );
 }
 
+/// #4766: a macOS host runs from its stable install copy, another file with the bytes of the version
+/// ~/.local/bin/goat2-pen names; the unit keeps the link (it follows later updates) instead of the copy.
+/// A definition naming a versioned file with the same bytes still moves (the version folder goes later).
+#[cfg(unix)]
+#[test]
+fn service_target_keeps_a_link_to_a_file_with_the_bundled_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let stable = home.join("stable").join("goat2-pen");
+    let versioned = home.join("versions").join("2").join("goat2-pen");
+    for file in [&stable, &versioned] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "build 2").unwrap();
+    }
+    let bin = home.join(".local").join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(&versioned, bin.join("goat2-pen")).unwrap();
+    assert_eq!(
+        service_target(&versioned, &stable, home),
+        bin.join("goat2-pen")
+    );
+    std::fs::write(&versioned, "build 1").unwrap();
+    assert_eq!(service_target(&versioned, &stable, home), stable);
+}
+
 /// Records each command and answers from a script (program and first argument).
 struct Fake {
     calls: Mutex<Vec<String>>,

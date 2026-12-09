@@ -2253,3 +2253,76 @@ async fn a_cancelled_recovery_leaves_the_restart_window_open() {
         vec!["server restart", "server restart"]
     );
 }
+
+/// #4766: a core kept because a terminal ran in it is moved to this host's `hc` once none runs
+/// (it was never looked at again for the host's lifetime), and not before.
+#[tokio::test]
+async fn a_core_kept_for_a_running_terminal_moves_once_none_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let theirs = fake_core::record("t1", json!({}), "live");
+    let core = FakeCore::start_with_version(vec![theirs], Some("0.1.21".to_owned())).await;
+    core.set_version_file(dir.path().join("version"));
+    let hc = fake_restarting_hc(dir.path(), Some(HC_PINNED_VERSION));
+    let mut terminals = TerminalService::new(config_with_hc(&core, hc));
+    terminals.set_adoption_recheck(Duration::ZERO);
+
+    terminals.list("thr_1").await.unwrap();
+    terminals.list("thr_1").await.unwrap();
+    assert_eq!(hc_calls(dir.path()), Vec::<String>::new());
+
+    core.finish("t1", "exited", Some(0));
+    terminals.list("thr_1").await.unwrap();
+    assert_eq!(hc_calls(dir.path()), vec!["server restart"]);
+    assert_eq!(
+        core.hellos().last().cloned().flatten().as_deref(),
+        Some(HC_PINNED_VERSION)
+    );
+    // Moved once: later callers do not restart again.
+    terminals.list("thr_1").await.unwrap();
+    assert_eq!(hc_calls(dir.path()), vec!["server restart"]);
+}
+
+/// #4766: the host refreshes `<data>/bin/hc` right before `hc server restart`; when the restart
+/// fails and the old core still answers, the old file comes back (same inode), so that core keeps
+/// starting holders of its own build. A restart that works keeps the new file and drops the old.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_restart_puts_the_running_cores_hc_back() {
+    use std::os::unix::fs::MetadataExt;
+    // A status without `uptime_ms` cannot say the core is new: the old file comes back too.
+    for (works, uptime) in [
+        (false, Some(3_600_000u64)),
+        (false, None),
+        (true, Some(3_600_000)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(data.join("bin")).unwrap();
+        let stable = std::fs::canonicalize(&data).unwrap().join("bin").join("hc");
+        std::fs::write(&stable, b"the running core's hc").unwrap();
+        let inode = std::fs::metadata(&stable).unwrap().ino();
+        let core = FakeCore::start_with_version(vec![], Some("0.1.21".to_owned())).await;
+        core.set_version_file(dir.path().join("version"));
+        let mut status = json!({"live": 0, "holders": [], "holder": null});
+        if let Some(uptime) = uptime {
+            status["uptime_ms"] = json!(uptime);
+        }
+        core.status_result(status);
+        let hc = fake_restarting_hc(dir.path(), works.then_some(HC_PINNED_VERSION));
+        let mut terminals = TerminalService::new(TerminalConfig {
+            data_dir: data.clone(),
+            ..config_with_hc(&core, hc.clone())
+        });
+        terminals.set_stable_hc(true);
+
+        terminals.list("thr_1").await.unwrap();
+        assert_eq!(hc_calls(dir.path()), vec!["server restart"], "{works}");
+        if works {
+            assert_eq!(std::fs::read(&stable).unwrap(), std::fs::read(&hc).unwrap());
+        } else {
+            assert_eq!(std::fs::read(&stable).unwrap(), b"the running core's hc");
+            assert_eq!(std::fs::metadata(&stable).unwrap().ino(), inode);
+        }
+        assert!(!stable.with_file_name(".hc.prev").exists(), "{works}");
+    }
+}

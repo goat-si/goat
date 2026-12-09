@@ -114,23 +114,46 @@ impl ManagedPen {
 /// fresh install where no node exists yet (after connections on this network were stored off, so
 /// the first Pen never listens on the LAN), and never when the node left its mesh, was marked down
 /// or belongs to another channel ([should_supervise]). It checks periodically so a node that leaves
-/// or is marked down stops cleanly, and tears down both the supervisor and the service task when
-/// the returned [`tokio::task::JoinHandle`] is aborted on host shutdown.
+/// or is marked down stops cleanly. Host shutdown signals the returned task
+/// ([goat2_host_core::core::PenServiceTask]): it stops the supervisor (SIGTERM, its grace, reaped)
+/// and the service, then ends; an abort still tears both down, without waiting for goat2-pen.
 pub fn spawn_managed(
     host: Arc<dyn WsHost>,
     data_dir: PathBuf,
     options: WsOptions,
     mesh: MeshParts,
-) -> tokio::task::JoinHandle<()> {
-    spawn_managed_with(host, data_dir, options, mesh, ManagedPen::production())
+) -> goat2_host_core::core::PenServiceTask {
+    let (stop, stopping) = watch::channel(false);
+    let task = spawn_managed_until(
+        host,
+        data_dir,
+        options,
+        mesh,
+        ManagedPen::production(),
+        stopping,
+    );
+    goat2_host_core::core::PenServiceTask::new(task, stop)
 }
 
+#[cfg(test)]
 fn spawn_managed_with(
     host: Arc<dyn WsHost>,
     data_dir: PathBuf,
     options: WsOptions,
     mesh: MeshParts,
     pen: ManagedPen,
+) -> tokio::task::JoinHandle<()> {
+    // Never signalled: the task runs until it is aborted.
+    spawn_managed_until(host, data_dir, options, mesh, pen, watch::channel(false).1)
+}
+
+fn spawn_managed_until(
+    host: Arc<dyn WsHost>,
+    data_dir: PathBuf,
+    options: WsOptions,
+    mesh: MeshParts,
+    pen: ManagedPen,
+    mut stopping: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let lan = mesh.lan.clone();
@@ -178,9 +201,25 @@ fn spawn_managed_with(
                 ))));
                 supervisor = Some(sup);
             }
-            tokio::time::sleep(RETRY).await;
+            tokio::select! {
+                () = tokio::time::sleep(RETRY) => {}
+                () = stop_requested(&mut stopping) => {
+                    if let Some(sup) = supervisor.take() {
+                        tracing::info!(dir = %node.dir.display(), "stopping managed goat2-pen: host shutdown");
+                        sup.stop().await;
+                    }
+                    return;
+                }
+            }
         }
     })
+}
+
+/// Resolves once `stopping` turns true; never when its sender is gone without that.
+async fn stop_requested(stopping: &mut watch::Receiver<bool>) {
+    if stopping.wait_for(|stop| *stop).await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }
 
 /// Wakes the service loop each time the managed Pen turns healthy (its control socket answers), so a node it just
@@ -1982,6 +2021,72 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
+    }
+
+    // #4766: host shutdown signals the managed-Pen task, which stops goat2-pen with SIGTERM and its grace and reaps it
+    // before the task ends (an abort dropped the supervisor and returned while goat2-pen still ran, so the process
+    // exited before the grace). The fake child takes its time on TERM and records that it got it; it writes its pid
+    // only once its TERM trap is in place.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_stop_signal_ends_the_managed_pen_with_sigterm_before_the_task_ends() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir_all(data.join("pen")).unwrap();
+        std::fs::write(data.join("pen/channel"), "release\n").unwrap();
+        let proof = root.path().join("started");
+        let termed = root.path().join("termed");
+        let script = format!(
+            "trap 'sleep 1; : > \"{t}\"; exit 0' TERM; \
+             printf '%s\\n' \"$$\" > '{p}.tmp' && mv '{p}.tmp' '{p}'; while true; do sleep 1; done",
+            p = proof.display(),
+            t = termed.display()
+        );
+        let pen = ManagedPen {
+            config: Box::new(move |dir: &Path| {
+                let mut cfg = crate::pen_supervisor::SupervisorConfig::for_data_dir(
+                    dir,
+                    PathBuf::from("/bin/sh"),
+                );
+                cfg.extra_args = vec!["-c".into(), script.clone()];
+                cfg.graceful_stop_timeout = Duration::from_secs(5);
+                Some(cfg)
+            }),
+            spawner: Some(Arc::new(crate::pen_supervisor::RealProcessSpawner::raw())),
+        };
+        let (stop, stopping) = watch::channel(false);
+        let handle = spawn_managed_until(
+            scratch_host(&data),
+            data.clone(),
+            WsOptions::default(),
+            scratch_mesh(&data, None),
+            pen,
+            stopping,
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !proof.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the managed goat2-pen never started"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let pid: u32 = std::fs::read_to_string(&proof)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        stop.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(15), handle)
+            .await
+            .expect("the managed Pen task did not end")
+            .unwrap();
+        assert!(
+            termed.exists(),
+            "goat2-pen did not get its SIGTERM grace before the task ended"
+        );
+        assert_eq!(crate::server::process_gone(pid), Some(true));
     }
 
     #[tokio::test]
