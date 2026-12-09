@@ -1,7 +1,7 @@
 // ART-UX (owner 2026-12-08): an artifact's tab in a thread's right panel, or in the Artifacts page's own panel (its
 // page key), opened from a sidebar row, a timeline chip or the Artifacts list, and which artifact that panel shows.
 import { useRightPanelStore, selectThreadRightPanelState } from "../../../rightPanelStore.ts";
-import { rightPanelThreadRef } from "./V1ThreadRightPanel.tsx";
+import { rightPanelThreadRef } from "./rightPanelControls.ts";
 
 /** ART-UX: opens an artifact's tab (that version, else the latest) in this thread's right panel, or in the Artifacts
  * page's own panel (its page key), and shows the panel. */

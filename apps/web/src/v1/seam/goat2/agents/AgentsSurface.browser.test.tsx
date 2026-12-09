@@ -1,4 +1,4 @@
-import { HostProvider, createHostFromLocation } from '../../../../host/HostProvider'
+import { HostProvider, loadHostFromLocation } from '../../../../host/HostProvider'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
@@ -9,7 +9,7 @@ import type { AgentDetailData } from '../../../../agents/AgentDetail'
 import type { StopResult } from '../../../../agents/stopAgents'
 import { V1Boundary } from '../../V1Boundary'
 
-const hostContext = createHostFromLocation()
+const hostContext = await loadHostFromLocation()
 
 function fixture(total: number): AgentProjection {
   const entries: AgentEntry[] = Array.from({ length: total }, (_, i) => ({ key: `agent-${String(i).padStart(3, '0')}`, origin: i % 2 ? 'provider_native' : 'app_owned', parentThreadId: 'parent', childThreadId: i % 2 ? null : `child-${i}`, itemId: i % 2 ? `item-${i}` : null, runId: `run-${i}`, driver: i % 2 ? 'engine' : null, subagentId: i % 2 ? `native-${i}` : null, title: `Agent ${String(i).padStart(3, '0')}`, task: `Inspect task ${i}`, providerInstanceId: null, model: 'Model', effort: null, lifecycle: i === 1 ? 'failed' : 'running', needsYou: i === 2, createdAt: i, updatedAt: i, summary: 'summary must not be copied', canOpen: i % 2 === 0, canStop: true, canOpenDetail: true }))

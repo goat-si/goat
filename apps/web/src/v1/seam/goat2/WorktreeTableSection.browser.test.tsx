@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { createHostFromLocation, HostProvider } from "../../../host/HostProvider";
+import { HostProvider, loadHostFromLocation } from "../../../host/HostProvider";
 import { loadWebLocale, setWebLocaleForTest, webT } from "../../../i18n/index";
 import type { FakeHost } from "../../../host/fakeHost";
 import { WorktreeTableSection } from "../../../settings/storage/WorktreeTableSection";
@@ -15,7 +15,7 @@ for (const theme of ["light", "dark"] as const) {
     document.documentElement.style.colorScheme = theme;
     const previous = location.href;
     history.replaceState(null, "", "?fake=worktree-inventory");
-    const value = createHostFromLocation();
+    const value = await loadHostFromLocation();
     const host = document.createElement("div");
     host.style.cssText = `width:900px;padding:24px;background:${theme === "dark" ? "#1a1a1a" : "#fff"}`;
     document.body.append(host);
@@ -69,7 +69,7 @@ for (const theme of ["light", "dark"] as const) {
 }
 it("renders no section when inventory is unavailable", async () => {
   const previous = location.href; history.replaceState(null, "", "?fake=demo");
-  const value = createHostFromLocation(); const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const value = await loadHostFromLocation(); const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   try {
     await act(async () => root.render(<HostProvider value={value}><WorktreeTableSection /></HostProvider>));
     const fake = (window as Window & { __goat2Fake?: FakeHost }).__goat2Fake;
@@ -80,7 +80,7 @@ it("renders no section when inventory is unavailable", async () => {
 });
 it("hides all removal controls when the host does not serve removal", async () => {
   const previous = location.href; history.replaceState(null, "", "?fake=worktree-inventory-no-remove");
-  const value = createHostFromLocation(); const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const value = await loadHostFromLocation(); const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   try {
     await act(async () => root.render(<HostProvider value={value}><WorktreeTableSection /></HostProvider>));
     await expect.poll(() => host.querySelector('[data-worktree-path="/demo/project/clean"] button')).not.toBeNull();
@@ -96,7 +96,7 @@ it("hides all removal controls when the host does not serve removal", async () =
 it("shows the inventory in Korean", async () => {
   const previous = location.href; history.replaceState(null, "", "?fake=worktree-inventory");
   setWebLocaleForTest("ko"); await loadWebLocale("ko");
-  const value = createHostFromLocation(); const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const value = await loadHostFromLocation(); const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   try {
     await act(async () => root.render(<HostProvider value={value}><WorktreeTableSection /></HostProvider>));
     await expect.poll(() => host.textContent).toContain(webT("settings.storage.worktrees.title"));

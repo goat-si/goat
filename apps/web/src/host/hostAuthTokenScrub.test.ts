@@ -50,7 +50,7 @@ describe("Web URL token capture and history scrub", () => {
     );
     const replaceSpy = vi.spyOn(window.history, "replaceState");
 
-    const first = createHostFromLocation();
+    const first = createHostFromLocation()!;
     expect(replaceSpy).toHaveBeenCalledTimes(1);
     expect(window.history.state).toEqual({ route: "chat-tab" });
 
@@ -68,7 +68,7 @@ describe("Web URL token capture and history scrub", () => {
     expect(hostAuthToken()).toBe("secret-tok");
     expect(hostAuthToken()).toBe("secret-tok");
 
-    const second = createHostFromLocation();
+    const second = createHostFromLocation()!;
     expect(replaceSpy).toHaveBeenCalledTimes(1);
     expect(hostAuthToken()).toBe("secret-tok");
 
@@ -123,8 +123,8 @@ describe("Web URL token capture and history scrub", () => {
       "/?host=ws%3A%2F%2F127.0.0.1%3A4000%2Fws&token=ws-boot-tok&view=chat",
     );
 
-    const h1 = createHostFromLocation();
-    const h2 = createHostFromLocation();
+    const h1 = createHostFromLocation()!;
+    const h2 = createHostFromLocation()!;
 
     expect(window.location.href).not.toContain("ws-boot-tok");
     expect(fetchMock).toHaveBeenCalledTimes(2);

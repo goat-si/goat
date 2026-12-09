@@ -50,7 +50,7 @@ import type { GitStatusSnapshot } from "../forge/V1GitActionsControl";
 import { V1ThreadPrChip } from "../forge/V1ThreadPrChip";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
 import { tryToServerProvider } from "../providerPort";
-import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
+import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
 import { RemoteRunContextRow } from "./RemoteRunContextRow";

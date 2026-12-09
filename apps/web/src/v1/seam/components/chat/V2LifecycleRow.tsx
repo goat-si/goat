@@ -64,7 +64,7 @@ import { formatShortTimestamp } from "../../../timestampFormat";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
-import { rightPanelThreadRef } from "../../goat2/rightPanel/V1ThreadRightPanel.tsx";
+import { rightPanelThreadRef } from "../../goat2/rightPanel/rightPanelControls.ts";
 import { useTimelineConversationLink } from "../../goat2/timeline/threadContext.ts";
 import { HintTooltip } from "../../goat2/HintTooltip.tsx";
 

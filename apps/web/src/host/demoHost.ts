@@ -1,0 +1,83 @@
+// The fake host for verification scenes (`?fake=<scene>`) and the browser prototype's demo mode. HostProvider loads this
+// module with a dynamic import only when one of those is asked for, so a production page that talks to a real host never
+// downloads or evaluates the fake host and its demo world (P4-C entry split; entryIsolation.test.ts keeps it that way).
+import { HostClient } from "./client.ts";
+import { localStorageOutbox, memoryStorage } from "./outbox.ts";
+import { FakeHost } from "./fakeHost.ts";
+import { seedDemoArtifactFleet, seedDemoArtifacts } from "./fakeArtifacts.ts";
+import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachineProviderEntries } from "./fakeProviders.ts";
+import { demoArtifactFleetSnapshot, demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
+import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage.ts";
+import { demoForgePullRequests } from "./demoPullRequests.ts";
+import { withManyThreads } from "./demoManyThreads.ts";
+import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withRemoteProjectScripts, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
+import type { HostContextValue } from "./HostProvider.tsx";
+
+/** The fake host for `fakeScene` (a `?fake=` value), or the prototype demo when it is null. */
+export function createDemoHost(params: URLSearchParams, fakeScene: string | null): HostContextValue {
+  const scene = fakeScene ?? "demo";
+  const world = scene === "worktree-restore" ? withWorktreeRestore(demoWorld()) : scene === "worktree-cleanup" || scene === "worktree-cleanup-confirm" ? withWorktreeCleanup(demoWorld(), scene === "worktree-cleanup-confirm") : scene === "many-threads" ? withManyThreads(demoWorld()) : scene === "1OXX-1" ? withQueue(demoWorld()) : scene === "v1-rows" ? withPlanAndCompaction(demoWorld()) : scene === "v1-interrupted" ? withInterruptedRun(demoWorld())
+    : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld())
+    : scene === "v1-rich-blocks" || scene === "v1-rich-blocks-bot" ? withRichBlocks(demoWorld())
+    : scene === "artifacts" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
+    : scene === "agents-native" ? withNativeSubagents(demoWorld())
+    : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())
+    : scene === "remote-project-scripts" ? withRemoteProjectScripts(demoWorld())
+    : scene === "remote-project-scripts-outdated" ? withRemoteProjectScripts(demoWorld(), "outdated")
+    : scene === "agents-running" ? withRunningSubagents(demoWorld()) : demoWorld();
+  // Scenes freeze the boards' clock so times read as on the boards; the prototype demo keeps real time.
+  const frozen = fakeScene !== null;
+  // Providers of Paper board 1PBB-2 (fakeProviders.ts); demo flows only, never a real provider.
+  const nowIso = () => (frozen ? DEMO_NOW : new Date()).toISOString();
+  world.providers = new FakeProviders(scene === "2LEV-2" ? firstRunProviderEntries(nowIso()) : scene === "new-machine" ? newMachineProviderEntries(nowIso()) : demoProviderEntries(nowIso()), undefined, { now: nowIso });
+  if (!world.projects && !world.projectsRefused && scene !== "12P-1" && scene !== "1N65-1") {
+    world.projects = demoLocalProjects();
+  }
+  if (!world.forgePullRequests && scene !== "12P-1" && scene !== "1N65-1") {
+    world.forgePullRequests = demoForgePullRequests(nowIso());
+  }
+  if (frozen && typeof window !== "undefined") (window as unknown as { __goat2FakeProviders?: FakeProviders }).__goat2FakeProviders = world.providers; // tests finish demo sign-ins
+  const latency = Number(params.get("latency") ?? 0) || 0; // verification only: slow host replies
+  const fake = new FakeHost(world, { connect: scene === "12P-1" || scene === "1N65-1" ? "never" : "open", latency, now: () => (frozen && scene !== "composer-attachments" ? DEMO_NOW : new Date()).toISOString() });
+  if (scene === "composer-attachments") fake.enableComposerAttachments();
+  if (scene === "disk-usage") fake.enableDiskUsageScene();
+  if (scene === "usage-fleet-offline") {
+    // P3-2: the host's fleet usage feed keeps an offline machine's last readings on the Usage page. Usage ages its
+    // readings by the real clock, so they are stamped from it too.
+    const readAt = new Date();
+    fake.showFleetSnapshot(demoFleetUsageSnapshot(readAt));
+    fake.serveFleetUsage(demoFleetUsageMachines(readAt));
+  }
+  if (scene === "artifacts-fleet") {
+    // ART-UX (e2e/artifacts.spec.ts): eight machines whose artifact lists arrive at different times, one never.
+    seedDemoArtifactFleet(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
+    fake.showFleetSnapshot(demoArtifactFleetSnapshot());
+  }
+  if (scene === "artifacts") {
+    // GOAT Artifacts P1-D (e2e/artifacts.spec.ts): the store on, a few artifacts here and one on Mac Studio.
+    seedDemoArtifacts(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
+    fake.showFleetSnapshot(demoFleetSnapshot());
+  }
+  if (scene === "worktree-inventory" || scene === "worktree-inventory-no-remove") fake.enableWorktreeInventoryScene(scene === "worktree-inventory");
+  // Checkpoint Restore/Undo and Fork in a new worktree on Mac Studio's thread (PR #4611 evidence): the host forwards them.
+  if (scene === "remote-checkpoints") {
+    fake.serveRemoteCheckpoints();
+    fake.showFleetSnapshot(demoFleetSnapshot());
+  }
+  if (scene === "memory" || scene === "memory-conflict" || scene === "memory-full" || scene === "memory-sync-degraded") fake.enableMemoryScene(scene);
+  if (scene === "machine-picker") {
+    // A fleet of several machines for the new thread's Run on picker (dev web build screenshots, e2e).
+    fake.showFleetSnapshot(demoFleetSnapshot());
+    world.machineOptions = demoMachineOptions(demoProviderEntries(nowIso()).filter((entry) => entry.enabled));
+    world.machineBrowse = demoMachineBrowse();
+    world.projects = demoLocalProjects();
+  }
+  if (frozen && typeof window !== "undefined") (window as unknown as { __goat2Fake?: FakeHost }).__goat2Fake = fake; // tests count frames
+  // 12P-1 is a cold start: the host is not up yet, the UI draws the last session's cache.
+  const cache = scene === "12P-1" || scene === "1N65-1" ? {
+    load: () => ({ cards: Object.fromEntries(Object.values(world.threads).map((t) => [t.card.id, t.card])), bots: Object.fromEntries(world.bots.map((b) => [b.botId, b])), lines: scene === "12P-1" ? { "t-reviewer": world.threads["t-reviewer"]!.lines } : {} }),
+    save: () => {},
+  } : null;
+  const client = new HostClient(fake, { outbox: frozen ? memoryStorage() : localStorageOutbox("goat2.demo.outbox.v1"), cache, demo: scene });
+  return { client, rawTransport: fake, now: frozen ? () => DEMO_NOW : () => new Date(), desktop: false, build: null };
+}

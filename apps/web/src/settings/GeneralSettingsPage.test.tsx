@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadDeferredSurfaces } from "@v1/surfaces";
 import {
   connectSnoozeSettings,
   DEFAULT_GENERAL_CLIENT_SETTINGS,
@@ -258,6 +259,9 @@ async function mountGeneralPage(initialProps: GeneralSettingsMainProps = {}) {
     },
   };
 }
+
+// The surfaces these tests render are deferred chunks (P4-C); production preloads them after the first frame.
+beforeAll(loadDeferredSurfaces);
 
 describe("GeneralSettingsPage integration", () => {
   it("renders data-settings-page='general' plus every section anchor and search targetId in the DOM", async () => {

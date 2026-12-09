@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
+import { loadDeferredSurfaces } from "@v1/surfaces";
 import type { FleetSnapshot, HostSample, MachineInterest, MachineRef } from "@goat2/contracts-rs";
 import { HostClient } from "./client.ts";
 import { blankCard } from "./fakeHost.ts";
@@ -170,6 +171,9 @@ function createClientWithFleet(remoteCount: number) {
   cleanups.push(() => client.close());
   return { transport, client, snapshot, emitFleet };
 }
+
+// The surfaces these tests render are deferred chunks (P4-C); production preloads them after the first frame.
+beforeAll(loadDeferredSurfaces);
 
 describe("MachineInterestCoordinator unit behavior", () => {
   it("folds overlapping holds, deduplicates frames, and handles double-release safely", () => {

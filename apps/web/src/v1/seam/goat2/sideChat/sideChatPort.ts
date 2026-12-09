@@ -41,7 +41,7 @@ import {
   useRightPanelStore,
 } from "../../../rightPanelStore";
 import { toastManager } from "../../../components/ui/toast";
-import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { getResolvedKeybindings, hasBlockingShortcutOverlay, useResolvedKeybindings } from "../keybindingsStore";
 import { cardShell } from "../sidebar/cardShell";
 import {

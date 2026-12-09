@@ -67,7 +67,4 @@ export function InboxScreen({
 }
 
 /** v1's inbox summary: count = waiting on the person, total = everything listed. */
-export function useInboxSummary(): { readonly count: number; readonly total: number } {
-  const { count, total } = useAtomValue(decisionInbox.summaryAtom);
-  return { count, total };
-}
+export { useInboxSummary } from "./inboxSummary.ts";

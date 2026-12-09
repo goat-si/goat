@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 import { chunkCycleGuardPlugin } from "./vite-plugin-chunk-cycle-guard.ts";
+import { entryIsolationPlugin } from "./vite-plugin-entry-isolation.ts";
 import { v1Aliases } from "./vite-plugin-v1.ts";
 
 const webRoot = fileURLToPath(new URL(".", import.meta.url));
@@ -162,6 +163,7 @@ export default defineConfig({
   plugins: [
     v1Aliases(webRoot),
     chunkCycleGuardPlugin(),
+    entryIsolationPlugin(),
     react({ compiler: true }),
     devCspInlineScriptHashesPlugin(),
     liveVisualShellHeadersPlugin(),

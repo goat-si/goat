@@ -5,7 +5,7 @@ import { page, userEvent } from 'vitest/browser'
 import { AgentDetail, agentName, type AgentDetailData } from '../../../../agents/AgentDetail'
 import type { AgentEntry } from '../../../../agents/model'
 import { line, item } from '../../../../host/fakeHost'
-import { HostProvider, createHostFromLocation } from '../../../../host/HostProvider'
+import { HostProvider, loadHostFromLocation } from '../../../../host/HostProvider'
 import { V1Boundary } from '../../V1Boundary'
 import '../../../../app.css'
 import '../../../index.css'
@@ -19,7 +19,7 @@ const lines = [
   line(3, at, { type: 'item.completed', runId: 'run', engineLocator: null, item: item('child', 'run', 'a', at, { type: 'assistant_message', messageId: 'a', text: 'Review complete', streaming: false }) }),
   line(4, at, { type: 'run.finished', runId: 'run', outcome: 'completed' }),
 ]
-const hostContext = createHostFromLocation()
+const hostContext = await loadHostFromLocation()
 
 // The details card opens inline beside a wide thread (37d850fe) and is a role=dialog popover only when narrow. With no
 // finished agents the Lineage section has no Previous agents row (30de067e, as GOAT 1 ThreadRelationshipsControl.tsx:221);
