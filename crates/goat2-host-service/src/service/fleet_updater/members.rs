@@ -513,7 +513,8 @@ pub(super) fn waiting_runtime_result(
 impl FleetUpdater {
     /// The machines whose selected rows wait (#4750), by target id, and the admission hold on this
     /// machine while its own rows run. Nothing waits for a forced or automatic apply, or without an
-    /// [ActivityReader] (tests). A Pen member that applies its own rows (`self_applying`) is left to
+    /// [ActivityReader] (tests); a forced apply still closes this machine's admission while its rows
+    /// run (#4768), and an automatic round holds its own. A Pen member that applies its own rows (`self_applying`) is left to
     /// fence itself: it holds its own admission, and one too old to do that is never sent an unforced
     /// apply (MESH_CAP_FLEET_UPDATE_IDLE_GATE), so reading its status here would only add a race.
     pub(super) async fn activity_gate(
@@ -530,7 +531,12 @@ impl FleetUpdater {
     ) {
         let mut waiting = HashMap::new();
         let mut holds: Vec<Box<dyn Send + Sync>> = Vec::new();
-        let Some(activity) = self.activity.get().cloned().filter(|_| gate == Gate::Idle) else {
+        let Some(activity) = self
+            .activity
+            .get()
+            .cloned()
+            .filter(|_| gate != Gate::Automatic)
+        else {
             return (waiting, holds);
         };
         let mut targets: Vec<FleetTarget> = Vec::new();
@@ -547,6 +553,16 @@ impl FleetUpdater {
             {
                 targets.push(target.clone());
             }
+        }
+        if gate == Gate::Forced {
+            // A person's forced apply waits for nobody, but no new run may start here under it: its
+            // restart would cut that run (#4768). Held through settling like the idle hold.
+            if targets.iter().any(|t| t.is_local)
+                && let Some(hold) = activity.hold_local_now()
+            {
+                holds.push(hold);
+            }
+            return (waiting, holds);
         }
         for target in targets {
             let wait = if target.is_local {

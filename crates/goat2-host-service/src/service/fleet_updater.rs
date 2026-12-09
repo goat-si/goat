@@ -327,6 +327,11 @@ pub trait ActivityReader: Send + Sync {
     /// Closes admission of new runs on this machine and answers the hold while no thread works under
     /// it (dropping it reopens admission); None while threads are working.
     fn hold_local(&self) -> Option<Box<dyn Send + Sync>>;
+    /// Closes admission of new runs on this machine whatever runs now (a person's forced apply);
+    /// dropping it reopens admission. None when this machine cannot be held (no host).
+    fn hold_local_now(&self) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
     /// Threads working on this machine now; None when it cannot tell.
     fn local_busy(&self) -> Option<u32>;
     /// Threads working on another fleet machine, read live; None when that cannot be read (no Pen

@@ -2503,6 +2503,10 @@ impl ActivityReader for ActivityFake {
             Box::new(HoldToken(Arc::clone(&self.holds_alive))) as Box<dyn Send + Sync>
         })
     }
+    fn hold_local_now(&self) -> Option<Box<dyn Send + Sync>> {
+        self.holds_alive.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(HoldToken(Arc::clone(&self.holds_alive))))
+    }
     fn local_busy(&self) -> Option<u32> {
         self.local_busy
     }
@@ -2650,6 +2654,59 @@ async fn this_machines_rows_run_under_the_admission_hold() {
     let result = running.await.unwrap();
     assert_eq!(result.runtimes[0].status, FleetApplyItemStatus::Updated);
     // Released once the backend says nothing this apply started here still runs (the mock: at once).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while holds_alive.load(Ordering::SeqCst) != 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        holds_alive.load(Ordering::SeqCst),
+        0,
+        "the hold was never released"
+    );
+}
+
+/// #4768: a person's forced apply waits for no thread, but no new run starts on this machine while
+/// its rows run and settle (a forced server restart would cut it); the hold needs no idle machine.
+#[tokio::test]
+async fn a_forced_apply_still_closes_admission_while_this_machines_rows_run() {
+    let holds_alive = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fake = Arc::new(ActivityFake {
+        local_idle: false,
+        local_busy: Some(4),
+        remote: HashMap::new(),
+        holds_alive: Arc::clone(&holds_alive),
+        reads: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let backend = Arc::new(MockFleetBackend::new(four_machines()));
+    backend.set_runtime_delay("local:codex", Duration::from_millis(300));
+    let updater = Arc::new(FleetUpdater::new(
+        Arc::clone(&backend) as Arc<dyn FleetBackend>
+    ));
+    updater.set_activity_reader(Arc::clone(&fake) as Arc<dyn ActivityReader>);
+    let running = {
+        let updater = Arc::clone(&updater);
+        tokio::spawn(async move {
+            updater
+                .apply_with(vec![], vec!["local:codex".to_owned()], true)
+                .await
+        })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while holds_alive.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        holds_alive.load(Ordering::SeqCst),
+        1,
+        "no hold under the forced apply"
+    );
+    let result = running.await.unwrap();
+    assert_eq!(result.runtimes[0].status, FleetApplyItemStatus::Updated);
+    assert_eq!(
+        fake.reads.load(Ordering::SeqCst),
+        0,
+        "a forced apply reads no activity"
+    );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while holds_alive.load(Ordering::SeqCst) != 0 && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(5)).await;
