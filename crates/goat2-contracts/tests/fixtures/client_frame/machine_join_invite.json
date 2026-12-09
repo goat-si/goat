@@ -1,0 +1,7 @@
+{
+  "type": "machine_join_invite",
+  "reqId": "req-machine-join-1",
+  "clientRequestId": "cli-machine-join-1",
+  "token": "goat2pen1_exampleInviteToken",
+  "name": "office-mac"
+}

@@ -35,7 +35,11 @@ import {
 import { AuthOrchestrationOperateScope, type EnvironmentMachineKind } from "@goat/contracts";
 import { canSnooze } from "@goat/client-runtime/state/thread-settled";
 import type { MenuAction } from "@react-native-menu/menu";
-import { memo, useCallback, useMemo, useState, type ComponentProps } from "react";
+import { memo, useCallback, useMemo, useState, useSyncExternalStore, type ComponentProps } from "react";
+import {
+  remoteThreadCommandsCapability,
+  subscribeRemoteThreadCommandsCapability,
+} from "@goat/client-runtime/goat2/machine-identity";
 import { Pressable, useWindowDimensions, View } from "react-native";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 import type { ThreadListProvider } from "../../state/thread-list-environments";
@@ -544,6 +548,14 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const canStopRemote = remoteThread && canOperateThread && threadRuntimeIsActive(thread.runtime);
   const canMarkRemoteRead = remoteThread && canOperateThread && (isUnread || showsWoke);
+  // A thread on another machine: the paired host forwards pin, settle and rename to that machine when its status says
+  // so (host_status.remoteThreadCommands), over Pen 2 or a hub alike; until then they stay off the menu.
+  const remoteThreadCommands = useSyncExternalStore(
+    subscribeRemoteThreadCommandsCapability,
+    () => remoteThreadCommandsCapability(thread.environmentId),
+    () => false,
+  );
+  const canForwardRemote = remoteThread && canOperateThread && remoteThreadCommands;
   // Until the host answers, only settle, snooze and their undo are offered: they can queue.
   const triageOnly =
     !useEnvironmentScopeDenied(thread.environmentId, AuthOrchestrationOperateScope) &&
@@ -1352,6 +1364,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const rowMenuActions: MenuAction[] = remoteThread
     ? [
+        // Copy thread is first-class on every row (owner 2026-12-10); pasting it makes a thread chip.
+        { id: "copy-thread", title: gt("Copy thread"), image: "doc.on.doc" },
         ...(canStopRemote
           ? [
               {
@@ -1365,10 +1379,28 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         ...(canMarkRemoteRead
           ? [{ id: "mark-read", title: "Mark as read", image: "envelope.open" }]
           : []),
-        { id: "copy-thread", title: "Copy thread", image: "doc.on.doc" },
-        { id: "copy-thread-id", title: "Copy thread ID", image: "doc.on.doc" },
+        ...(canForwardRemote
+          ? [
+              thread.pinnedAt != null
+                ? { id: "unpin", title: gt("Unpin"), image: "pin.slash" }
+                : { id: "pin", title: gt("Pin"), image: "pin" },
+              canUnsettle
+                ? { id: "unsettle", title: gt("Un-settle"), image: "arrow.uturn.backward" }
+                : { id: "settle", title: gt("Settle"), image: "checkmark" },
+              // Snooze only where the host accepts it (canSnooze: no open request or queued run), as on local rows.
+              ...(snoozedRow
+                ? [{ id: "unsnooze", title: gt("Wake thread"), image: "clock" }]
+                : swipeActions.secondary === "snooze"
+                  ? [{ id: "snooze", title: gt("Snooze"), image: "clock", subactions: snoozePresetActions }]
+                  : []),
+              { id: "rename", title: gt("Rename"), image: "square.and.pencil" },
+              ...autoSettleMenuItems,
+            ]
+          : []),
+        { id: "copy-thread-id", title: gt("Copy thread ID"), image: "doc.on.doc" },
       ]
     : [
+        { id: "copy-thread", title: gt("Copy thread"), image: "doc.on.doc" },
         ...(thread.branch
           ? [
               {
@@ -1379,8 +1411,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             ]
           : []),
         ...forkMenuActions,
-        { id: "copy-thread", title: "Copy thread", image: "doc.on.doc" },
-        { id: "copy-thread-id", title: "Copy thread ID", image: "doc.on.doc" },
+        { id: "copy-thread-id", title: gt("Copy thread ID"), image: "doc.on.doc" },
         ...(snoozedRow
           ? snoozedMenuActions
           : !props.settlementSupported

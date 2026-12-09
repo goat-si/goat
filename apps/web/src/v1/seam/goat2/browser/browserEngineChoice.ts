@@ -1,9 +1,10 @@
 // Part 6A (Track 6A-3): which browser engine drew an agent's tab, from what the host recorded.
 //
-// Each finished goat_screen_run cell has a screen_cell item naming its engine (`ScreenCell.engine`), and the tool's
-// host-authored result envelope carries the full choice (`ScreenRunResult.engine`: machine, engine, reason and every
-// attempt). Only that envelope is read, as `screenCellThumbnails.tsx` explicitCellId does; the cell's own value is
-// user-controlled and never inspected. A malformed choice is dropped and the cell's engine alone is used.
+// Each finished goat_screen_run cell has a screen_cell item naming its engine and the host's choice
+// (`ScreenCell.engine` / `engineChoice`, Browser 4.1 P3-11: machine, engine, reason and every attempt); the tool's
+// host-authored result envelope may carry the same choice (`ScreenRunResult.engine`). Only that envelope is read, as
+// `screenCellThumbnails.tsx` explicitCellId does; the cell's own value is user-controlled and never inspected. A
+// malformed choice is dropped and the cell's engine alone is used.
 import { isKnownTurnItem, type BrowserEngine, type EngineAttempt, type EngineChoice } from "@goat2/contracts-rs";
 
 import { extractRuntimeTabId } from "../../../../host/agentCursor.ts";
@@ -74,8 +75,9 @@ export function browserEnginesByToolItem(lines: ReadonlyArray<LogLine>): Readonl
   for (const line of latestComputerUseItems(lines)) {
     const item = line.item;
     if (!isKnownTurnItem(item) || item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
-    const choice = screenRunEngineChoice(item);
-    const engine = choice?.engine ?? cells.get(item.id)?.engine;
+    const cell = cells.get(item.id);
+    const choice = screenRunEngineChoice(item) ?? parseEngineChoice(cell?.engineChoice);
+    const engine = choice?.engine ?? cell?.engine;
     if (nonEmpty(engine)) out.set(item.id, { engine, choice });
   }
   byCallCache.set(lines, out);

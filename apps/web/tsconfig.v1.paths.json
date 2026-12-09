@@ -152,6 +152,9 @@
       "@goat/client-runtime/pull-request-reviewers": [
         "./../../packages/v1/client-runtime/src/pullRequestReviewers.ts"
       ],
+      "@goat/client-runtime/remote-reports": [
+        "./../../packages/v1/client-runtime/src/remoteReports.ts"
+      ],
       "@goat/client-runtime/source-control-clients": [
         "./../../packages/v1/client-runtime/src/sourceControlClients.ts"
       ],
@@ -286,6 +289,9 @@
       ],
       "@goat/client-runtime/storage-migration": [
         "./../../packages/v1/client-runtime/src/storageMigration.ts"
+      ],
+      "@goat/client-runtime/thread-link-paste": [
+        "./../../packages/v1/client-runtime/src/threadLinkPaste.ts"
       ],
       "@goat/client-runtime/thread-pull-request-compatibility": [
         "./../../packages/v1/client-runtime/src/threadPullRequestCompatibility.ts"

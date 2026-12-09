@@ -27,6 +27,7 @@ import { MachinePill } from "../fleet/MachinePill";
 import { useFleetMachines } from "../fleet/useFleetMachines";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { OnboardingDiagnosticsBanner } from "../../components/ui/OnboardingDiagnosticsBanner";
 import { selectHubEnvironmentId } from "../connection/hubEnvironment";
 import { useStoredHubEnvironment } from "../connection/useStoredHubEnvironment";
 import { HubAccessNotice } from "./HubAccessNotice";
@@ -171,8 +172,20 @@ export function SettingsEnvironmentsRouteScreen() {
           />
         </Pressable>
         {savedHub.error ? (
-          <Text className="px-4 text-sm text-danger-foreground">{savedHub.error}</Text>
+          <OnboardingDiagnosticsBanner error={savedHub.error} stage="pairing" />
         ) : null}
+        {localEnvironments
+          .filter((env) => env.connectionState === "error" && env.connectionError)
+          .slice(0, 1)
+          .map((env) => (
+            <OnboardingDiagnosticsBanner
+              key={`diag-${env.environmentId}`}
+              error={env.connectionError}
+              stage="connection"
+              onRetry={() => onReconnectEnvironment(env.environmentId)}
+              context={{ machine: env.environmentLabel }}
+            />
+          ))}
         {hub ? (
           <HubAccessNotice
             environmentId={hub.environmentId}

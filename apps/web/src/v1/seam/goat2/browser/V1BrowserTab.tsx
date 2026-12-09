@@ -56,7 +56,7 @@ import {
 } from "../../previewStateStore";
 import { BrowserAgentCursorOverlay } from "./BrowserAgentCursorOverlay";
 import { BrowserDownloadPill } from "./BrowserDownloadPill";
-import { BrowserEnginePill } from "./BrowserEnginePill";
+import { ThreadBrowserEnginePill } from "./ThreadBrowserEnginePill";
 import { BrowserFindBar } from "./BrowserFindBar";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
@@ -74,6 +74,7 @@ import {
   useExplicitTakeoverTabs,
 } from "./personHold";
 import { useLocalMachineName } from "./localMachineName";
+import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { RemoteBrowserLiveView, useHostBrowserThread, useRemoteBrowserThread } from "./RemoteBrowserLiveView";
 
 /** The page Ask hands to the thread's composer. */
@@ -571,7 +572,12 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         onCapture={previewBridge && tabId ? handleCapture : undefined}
         captureDisabled={!desktopOverlay || isUnreachable}
         recording={recordingRuntimeTabId !== null}
-        leadingActions={<BrowserEnginePill engine="builtin" device={localMachineName} />}
+        leadingActions={
+          <ThreadBrowserEnginePill
+            threadId={threadRef.environmentId === GOAT2_ENVIRONMENT_ID ? threadRef.threadId : null}
+            device={localMachineName}
+          />
+        }
         trailingActions={trailingActions}
       />
       {runtimeTabId && explicitTakeovers[runtimeTabId] ? (

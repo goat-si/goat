@@ -96,6 +96,7 @@ export { cardSnoozed, type SnoozeFields } from "./cardSnooze.ts";
 export { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
 export * from "./hostClientCore.ts";
 export * from "./hostClient/index.ts";
+export * from "./onboarding/index.ts";
 export {
   DEFAULT_FAKE_COMPOSER_SKILLS,
   DEFAULT_FAKE_COMPUTER_USE_TARGETS,
@@ -987,14 +988,5 @@ export {
   type ManualRouteRefusal,
   type ManualRouteResult,
 } from "./directRoutes.ts";
-export {
-  freshPrWatchEvents,
-  parsePrWatchWake,
-  summarizePrWatchWake,
-  type PrWatchDetail,
-  type PrWatchEvent,
-  type PrWatchItem,
-  type PrWatchStatus,
-  type PrWatchSummary,
-  type PrWatchWake,
-} from "./prWatchWake.ts";
+export * from "./videoInput.ts";
+export * from "./prWatchWake.ts";

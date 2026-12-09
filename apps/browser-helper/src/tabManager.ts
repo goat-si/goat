@@ -263,10 +263,7 @@ export class TabManager {
       clearInterval(this.sweepTimer);
       this.sweepTimer = null;
     }
-    const allTabs = [...this.tabs.values()];
-    for (const tab of allTabs) {
-      await this.closeTabInternal(tab);
-    }
+    await this.closeTabsWhere(() => true);
     for (const ctx of this.contexts.values()) {
       await ctx.close().catch(() => undefined);
     }
@@ -275,17 +272,19 @@ export class TabManager {
     cleanupAllUploadStaging();
     await this.shutdownBrowser();
   }
+  /** Closes the tabs whose page URL matches (shutdown; Track 6A-2 browser policy changes); returns how many. */
+  async closeTabsWhere(match: (url: string) => boolean): Promise<number> {
+    const doomed = [...this.tabs.values()].filter((tab) => match(tab.page.url() || tab.lastUrl));
+    for (const tab of doomed) await this.closeTabInternal(tab);
+    return doomed.length;
+  }
   /** Cancels active in-flight tab requests by requestId, optionally scoped to one threadKey. */
   cancelRequest(requestId: string, threadKey?: string): boolean {
     const entries = this.activeRequests.get(requestId);
-    if (!entries || entries.size === 0) {
-      return false;
-    }
+    if (!entries || entries.size === 0) return false;
     let cancelled = false;
     for (const entry of entries) {
-      if (threadKey !== undefined && entry.threadKey !== threadKey) {
-        continue;
-      }
+      if (threadKey !== undefined && entry.threadKey !== threadKey) continue;
       if (!entry.controller.signal.aborted) {
         entry.controller.abort();
         cancelled = true;

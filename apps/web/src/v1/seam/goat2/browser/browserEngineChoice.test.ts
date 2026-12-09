@@ -29,7 +29,7 @@ function call(id: string, targets: ReadonlyArray<Record<string, unknown>>, outpu
   } as never) as LogLine;
 }
 
-function cell(id: string, engine: string | undefined, at = AT): LogLine {
+function cell(id: string, engine: string | undefined, at = AT, engineChoice?: unknown): LogLine {
   return line(1, at, {
     type: "item.completed",
     runId: "r1",
@@ -39,6 +39,7 @@ function cell(id: string, engine: string | undefined, at = AT): LogLine {
       cellStatus: "completed",
       action: "navigate",
       ...(engine ? { engine } : {}),
+      ...(engineChoice ? { engineChoice } : {}),
       durationMs: 10,
       images: [],
       startedAt: at,
@@ -64,6 +65,15 @@ describe("browser engine data from screen_run cells", () => {
     ];
     expect(browserEnginesByToolItem(lines).get("c1")).toEqual({ engine: "ego", choice: null });
     expect(parseEngineChoice({ ...ASIDE_CHOICE, attempts: [{ engine: "aside" }] })).toBeNull();
+  });
+
+  it("reads the choice the host recorded on the screen_cell row (Browser 4.1 P3-11) when the envelope has none", () => {
+    const lines = [
+      call("c1", [{ kind: "tab", label: "example.com", tabId: "tab-1" }], { structuredContent: { status: "ok", value: { cellId: "cell-1" } } }),
+      cell("cell-1", "aside", AT, ASIDE_CHOICE),
+    ];
+    expect(browserEnginesByToolItem(lines).get("c1")).toEqual({ engine: "aside", choice: ASIDE_CHOICE });
+    expect(latestBrowserEngineForTab(lines, "tab-1")?.choice).toEqual(ASIDE_CHOICE);
   });
 
   it("names the latest engine per tab, runtime ids compared bare", () => {

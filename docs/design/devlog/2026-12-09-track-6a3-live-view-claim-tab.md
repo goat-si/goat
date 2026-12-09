@@ -103,3 +103,16 @@ NOT RUN: a packaged hosted-web session against a live host. Seam baseline unchan
 Pushed for review, not merged. Follow-ups: 6A-1 to fill `ScreenCell.engine` / `ScreenRunResult.engine` in
 `screen_run.rs`; a host API for claiming the person's own browser window (GOAT 1 parity).
 
+
+## Merge of origin/goat2 after #4845 (Browser 4.1 P3-11)
+
+#4845 makes the host record the engine and `engineChoice` on each `screen_cell` row and adds `ThreadBrowserEnginePill`
+(the thread's latest engine). Conflicts in `RemoteBrowserLiveView.tsx`, `V1BrowserTab.tsx` and
+`PreviewSessionStack.tsx` were resolved by keeping both sides. `browserEngineChoice.ts` now also reads the cell's
+`engineChoice`, so the per-tab engine is live data, not fixture-only. Cards with a per-tab engine use
+`BrowserEnginePill` with it; other cards use `ThreadBrowserEnginePill`, both with `isRemote` and the card machine.
+The live view uses the tab's engine, falling back to `latestThreadBrowserEngine` on the panel thread's lines. The
+desktop toolbar keeps #4845's `ThreadBrowserEnginePill`. `scripts/ratchets.json` is identical to origin/goat2.
+Verified after the merge: targeted web unit 38 files / 256 tests (new case: choice read from the screen_cell row),
+`pnpm -r typecheck`, `check:i18n`, `check:ratchets`, `v1-lift --check` pass; check-discipline in the push step.
+

@@ -1,6 +1,7 @@
 //! Command parts 11 to 13 of `execute_part`, with the schedule command helpers.
 
 use super::*;
+use goat2_host_ports::unshipped::Unshipped;
 
 pub(super) fn schedule_command_error(
     error: crate::scheduled_tasks::ScheduleError,
@@ -93,7 +94,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             if fresh_session == Some(true) {
                 return Err(command_error(
                     Reason::NotAvailable,
-                    "freshSession is not available yet; omit boundThreadId for a fresh thread per run",
+                    Unshipped::FreshSessionWsCreate.message(),
                 )
                 .into());
             }
@@ -122,7 +123,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             if stored_schedule.is_webhook() {
                 return Err(command_error(
                     Reason::NotAvailable,
-                    "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
+                    Unshipped::WebhookSchedule.message(),
                 )
                 .into());
             }
@@ -228,7 +229,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             if fresh_session == Some(true) {
                 return Err(command_error(
                     Reason::NotAvailable,
-                    "freshSession is not available yet; unbind boundThreadId for a fresh thread per run",
+                    Unshipped::FreshSessionWsUpdate.message(),
                 )
                 .into());
             }
@@ -254,7 +255,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             {
                 return Err(command_error(
                     Reason::NotAvailable,
-                    "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
+                    Unshipped::WebhookSchedule.message(),
                 )
                 .into());
             }

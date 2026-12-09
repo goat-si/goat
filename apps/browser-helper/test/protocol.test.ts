@@ -10,7 +10,7 @@ import {
   type ProtocolHandlers,
   type ProtocolResponse,
 } from "../src/protocol.ts";
-import { createManager } from "./fakeBrowserFixture.ts";
+import { createManager, OPEN_POLICY } from "./fakeBrowserFixture.ts";
 
 function createTestServer(overrides?: Partial<ProtocolHandlers>, opts?: { maxFrameBytes?: number; maxInFlight?: number }) {
   const frames: ProtocolResponse[] = [];
@@ -21,6 +21,7 @@ function createTestServer(overrides?: Partial<ProtocolHandlers>, opts?: { maxFra
     initialize: (params) => ({ protocol: PROTOCOL_VERSION, params }),
     probe: () => ({ protocol: PROTOCOL_VERSION, available: true }),
     tab_request: (params) => ({ outcome: { kind: "ok", value: params } }),
+    set_policy: () => ({ installed: true, closedTabs: 0 }),
     shutdown: () => ({ ok: true }),
     ...overrides,
   };
@@ -333,6 +334,7 @@ describe("StdioProtocolServer + TabManager protocol security", () => {
         id: 1,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-valid-roots",
           threadKey: "env:t1",
           allowedUploadRoots: ["/tmp/uploads"],
@@ -343,6 +345,7 @@ describe("StdioProtocolServer + TabManager protocol security", () => {
         id: 2,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-bad-string",
           threadKey: "env:t1",
           allowedUploadRoots: "/tmp/uploads",
@@ -353,6 +356,7 @@ describe("StdioProtocolServer + TabManager protocol security", () => {
         id: 3,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-bad-mixed",
           threadKey: "env:t1",
           allowedUploadRoots: ["/tmp/uploads", 123],
@@ -363,6 +367,7 @@ describe("StdioProtocolServer + TabManager protocol security", () => {
         id: 4,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-bad-obj",
           threadKey: "env:t1",
           allowedUploadRoots: {},
@@ -404,6 +409,7 @@ describe("StdioProtocolServer + TabManager protocol security", () => {
         id: 1,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-open",
           threadKey: "env:t1",
           request: { op: "open", url: "https://example.test/" },
@@ -424,6 +430,7 @@ describe("StdioProtocolServer + TabManager protocol security", () => {
         id: 2,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-upload-omitted",
           threadKey: "env:t1",
           request: {
@@ -449,6 +456,7 @@ describe("StdioProtocolServer + TabManager protocol security", () => {
         id: 3,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-upload-allowed",
           threadKey: "env:t1",
           allowedUploadRoots: [tmpRoot],
@@ -489,6 +497,7 @@ describe("StdioProtocolServer + TabManager protocol security", () => {
         id: 5,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-upload-via-init",
           threadKey: "env:t1",
           request: {
@@ -516,6 +525,7 @@ describe("StdioProtocolServer + TabManager protocol security", () => {
         id: 6,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-upload-override-empty",
           threadKey: "env:t1",
           allowedUploadRoots: [],
@@ -549,6 +559,7 @@ describe("StdioProtocolServer + TabManager protocol security", () => {
         id: 1,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-imds-open",
           threadKey: "env:t1",
           request: { op: "open", url: "http://169.254.169.254/latest/meta-data/" },

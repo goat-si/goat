@@ -42,6 +42,7 @@ import {
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
 import { useDocumentVisible } from "./livePictureSource.ts";
 import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
+import { ThreadBrowserEnginePill } from "../browser/ThreadBrowserEnginePill.tsx";
 import { useLocalMachineName } from "../browser/localMachineName.ts";
 import {
   deviceAndroidResume,
@@ -527,16 +528,29 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
               className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/35 to-transparent"
             />
             {card.kind === "browser" ? (
-              <BrowserEnginePill
-                engine={card.engine ?? "builtin"}
-                device={card.machine ? card.machine.name.trim() || card.machine.nodeId : machineName}
-                isRemote={Boolean(card.machine)}
-                choice={card.engineChoice ?? null}
-                variant="card"
-                thread={card.thread}
-                onOpenChange={(open) => setOpenInfoCardId((prev) => (open ? card.id : prev === card.id ? null : prev))}
-                className="absolute top-2 left-2"
-              />
+              // The engine this tab's latest cell recorded; without one, the thread's latest (host-reported).
+              card.engine ? (
+                <BrowserEnginePill
+                  engine={card.engine}
+                  choice={card.engineChoice ?? null}
+                  device={card.machine ? card.machine.name.trim() || card.machine.nodeId : machineName}
+                  isRemote={Boolean(card.machine)}
+                  variant="card"
+                  thread={card.thread}
+                  onOpenChange={(open) => setOpenInfoCardId((prev) => (open ? card.id : prev === card.id ? null : prev))}
+                  className="absolute top-2 left-2"
+                />
+              ) : (
+                <ThreadBrowserEnginePill
+                  threadId={card.threadId}
+                  device={card.machine ? card.machine.name.trim() || card.machine.nodeId : machineName}
+                  isRemote={Boolean(card.machine)}
+                  variant="card"
+                  thread={card.thread}
+                  onOpenChange={(open) => setOpenInfoCardId((prev) => (open ? card.id : prev === card.id ? null : prev))}
+                  className="absolute top-2 left-2"
+                />
+              )
             ) : card.kind === "desktop" ? (
               <DesktopSessionInfoButton
                 device={card.machine ? card.machine.name.trim() || card.machine.nodeId : machineName}

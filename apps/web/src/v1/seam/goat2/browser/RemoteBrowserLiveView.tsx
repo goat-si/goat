@@ -23,6 +23,7 @@ import { useDocumentVisible, useHostConnectionEpoch, useLiveDesktopFrame } from 
 import { BrowserEnginePill } from "./BrowserEnginePill";
 import { latestBrowserEngineForTab } from "./browserEngineChoice";
 import { useLocalMachineName } from "./localMachineName";
+import { latestThreadBrowserEngine } from "./ThreadBrowserEnginePill";
 import { remoteBrowserTabLabelKey, useRemoteBrowserTabLabels } from "./remoteBrowserTabs";
 
 /** A thread on another machine: its id there and the machine. */
@@ -186,7 +187,8 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
   );
   const lines = usePanelThreadLines(client, threadRef.threadId);
   // Cheap: the per-call engine map is cached per log lines array (browserEngineChoice.ts).
-  const engineInfo = latestBrowserEngineForTab(lines, tabId);
+  // This tab's latest recorded engine; without one, the thread's latest (host-reported on its screen_cell rows).
+  const engineInfo = latestBrowserEngineForTab(lines, tabId) ?? latestThreadBrowserEngine(lines);
   // The client sends a remote preview only once the host said it relays one (watches.ts subscribePreviewFrameWatch).
   const watching = visible && documentVisible && connected && relays === true;
   const event = useLiveDesktopFrame(
