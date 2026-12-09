@@ -165,3 +165,15 @@ full CI (`scripts/ci-full.sh`); `pnpm -r typecheck` (no TypeScript changed; `pre
 - Remote `device.open` / `device.close` (boot or attach a simulator on the peer, GOAT 1 `device.ts:48-90`).
 - Revoking a remote caller's held lease at the moment `devices` is lowered (each later input is refused instead).
 - Threads launched on the owner with `LaunchThread` drive its phones as local threads, outside `remoteLiveAccess` (pre-existing).
+
+## C-gate round 2 and the W4-3 merge
+
+Round 2 (same reviewer, continued) **PASS**: the round 1 P1 (caller's own lease, foreign lease stripped) and both P2s are
+in code, and the move to `goat2-host-ports` changed neither the trust check nor the phone policy. P3 fixed: an owner's
+`too_many_requests` (refused before its handler runs) is "nothing sent".
+Merged origin/goat2 `3fa5fbeaa6` (W4-3 #4847 co-driving yield, MCP parity 2 #4846): one conflict (`goat2-host-ports/src/lib.rs`
+module list). W4-3 added `PhoneEngine::note_human_input` (called on the local engine in `server.rs`; the router forwards it
+too) and `PhoneError::retry_after_ms`: a remote refusal now carries `retryAfterMs` both ways (unit test).
+After the merge: `cargo clippy --workspace --all-targets --locked -- -D warnings` clean; `cargo test -p goat2-host-screen --lib`
+379, `-p goat2-contracts --lib remote_phone` 5, `-p goat2-host-ports -p goat2-host-device` 452, `goat2-host` `remote_phone` 8,
+`remote_devices` 15, `remote_settings` 14, `seam_contracts` 4, `phone_live_view` 3, `phone_ws` 22: 0 failed.
