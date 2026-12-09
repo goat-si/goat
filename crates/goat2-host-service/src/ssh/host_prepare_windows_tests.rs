@@ -653,7 +653,8 @@ fn the_installer_uses_literal_paths_the_raw_user_path_and_lock_retries() {
             assert!(!code.contains(wildcard), "{wildcard} in: {line}");
         }
         assert!(
-            !code.contains("SetEnvironmentVariable('Path'") && !code.contains("GetEnvironmentVariable('Path'"),
+            !code.contains("SetEnvironmentVariable('Path'")
+                && !code.contains("GetEnvironmentVariable('Path'"),
             "the user Path goes through the registry: {line}"
         );
     }
@@ -668,13 +669,15 @@ fn the_installer_uses_literal_paths_the_raw_user_path_and_lock_retries() {
         assert!(PS1.contains(needle), "installer lacks {needle}");
     }
     // Every shim swap (goat2-host, goat2, goat2-pen) runs under the retry.
-    let swaps: Vec<&str> = PS1.lines().filter(|l| l.contains("[IO.File]::Replace(")).collect();
+    let swaps: Vec<&str> = PS1
+        .lines()
+        .filter(|l| l.contains("[IO.File]::Replace("))
+        .collect();
     assert_eq!(swaps.len(), 2, "{swaps:?}");
     for swap in swaps {
         assert!(swap.contains("Invoke-LockRetry"), "{swap}");
     }
 }
-
 
 /// A wrapper on the Windows host that echoes the command it ran puts the whole EncodedCommand in the error; the
 /// payload decodes to the join code, so no part of it may reach the result (review of the Windows slice, P1).
