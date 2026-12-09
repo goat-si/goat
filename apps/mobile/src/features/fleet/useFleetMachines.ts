@@ -7,6 +7,8 @@ import {
 import { useSyncExternalStore } from "react";
 import {
   createMachineCounterStore,
+  fleetMachineOnline,
+  fleetMachineState,
   machineCountsOfWork,
   type MachineCounterStore,
   type MachineThreadCounts,
@@ -357,7 +359,7 @@ export function fleetSnapshotEnvironments(
         nodeId: status.machine.nodeId,
         counts: machineCountsOfWork(work),
         receivedAtMs: nowMs,
-        offline: status.state !== "online",
+        offline: !fleetMachineOnline(status),
       });
     counters.applied.add(work);
     return hostCountsOf(entry.counts);
@@ -381,11 +383,14 @@ export function fleetSnapshotEnvironments(
         hiddenKeys.add(String(environmentId));
         continue;
       }
-      const hostCounts = hostCountsFor(String(environmentId), machine);
+      // Switched Off on its hub (#4778): its work is from before the switch, so the phone shows none of it.
+      const switchedOff = fleetMachineState(status) === "switched_off";
+      const counted = hostCountsFor(String(environmentId), machine);
+      const hostCounts = switchedOff ? undefined : counted;
       remoteEnvironments.push({
         environmentId,
         label: status.machine.name,
-        connectionState: status.state === "online" ? "connected" : "disconnected",
+        connectionState: switchedOff ? "switched_off" : status.state === "online" ? "connected" : "disconnected",
         isEnabled: transport.isEnabled,
         ...(hostCounts ? { hostCounts } : {}),
       });

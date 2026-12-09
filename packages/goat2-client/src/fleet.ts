@@ -3,6 +3,7 @@
 import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
 import { sameThreadCounters, threadCountersOf } from "./fleetCounters.ts";
 import { fleetLiveHeadsOf } from "./fleetLiveHeads.ts";
+import { fleetMachineState } from "./fleetMachineState.ts";
 
 /** A host with the summary feed answers at once; past this a client falls back to the whole-fleet feed. */
 export const FLEET_SUMMARY_FIRST_FRAME_MS = 5_000;
@@ -143,7 +144,8 @@ export function visibleFleetMachines(
 }
 
 /**
- * Compares the visible fleet membership, online state, work/busy counts, `ThreadCounters` and live heads (by their
+ * Compares the visible fleet membership, online state (switched off here included, `fleetMachineState`), work/busy
+ * counts, `ThreadCounters` and live heads (by their
  * `contentHash`) of two machine lists so reading-only updates (CPU, `lastSeenAt`) do not trigger unnecessary
  * republishes. A counter-order change with the same counts still compares changed: dropping it would let a later stale
  * frame look newer; a head's status flip with unchanged totals compares changed too.
@@ -161,7 +163,7 @@ export function sameFleetMembers(
     if (
       left?.machine.nodeId !== right?.machine.nodeId ||
       left?.machine.name !== right?.machine.name ||
-      left?.state !== right?.state ||
+      fleetMachineState(left) !== fleetMachineState(right) ||
       leftMachine?.work?.running !== rightMachine?.work?.running ||
       leftMachine?.work?.attention !== rightMachine?.work?.attention ||
       !sameThreadCounters(leftMachine?.work?.counters, rightMachine?.work?.counters) ||

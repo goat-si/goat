@@ -40,6 +40,14 @@ describe("fleet live heads (FLEET-WIRE-3)", () => {
     }
   });
 
+  it("lists no heads of a peer switched Off here (#4778), and lists them again once it is On", () => {
+    const head = { threadId: "t", titleShort: "T", status: "running", providerInstanceId: "codex", activityBucket30s: 1 };
+    const online = peer(digest([head as never]));
+    const switched = (enabled: boolean): FleetMachine => ({ ...online, status: { ...online.status, enabled } });
+    expect(rowsOf([switched(false)], [])).toEqual([]);
+    expect(rowsOf([switched(true)], []).map((row) => row.threadId)).toEqual(["t"]);
+  });
+
   it("takes a digest whole or not at all", () => {
     const good = { threadId: "t", titleShort: "T", status: "running", providerInstanceId: "codex", activityBucket30s: 1 };
     expect(fleetLiveHeadsOf({ liveHeads: digest([good as never]) })).toBeDefined();

@@ -23,7 +23,9 @@ export const MAX_RECENT_MACHINES = 5;
 
 export type FleetHealthFilter = "all" | "needs_you" | "online" | "offline";
 
-export type FleetMachineStatus = "online" | "connecting" | "sleeping" | "offline" | "error";
+/** `switched_off`: a fleet member switched Off on the computer that reports it (#4778); that computer keeps no link
+ * to it, so it is neither online nor reachable, whatever presence Pen reports. */
+export type FleetMachineStatus = "online" | "connecting" | "sleeping" | "offline" | "switched_off" | "error";
 
 export interface FleetMachineSummary {
   readonly environmentId: EnvironmentId;
@@ -74,6 +76,7 @@ export function mapConnectionStateToFleetStatus(
   connectionState: string,
   isEnabled = true,
 ): FleetMachineStatus {
+  if (connectionState === "switched_off") return "switched_off";
   if (!isEnabled) return "sleeping";
   switch (connectionState) {
     case "connected":
@@ -101,13 +104,16 @@ export function fleetMachineIsOnline(machine: FleetMachineSummary): boolean {
 
 export function fleetMachineIsOffline(machine: FleetMachineSummary): boolean {
   return (
-    machine.status === "offline" || machine.status === "sleeping" || machine.status === "error"
+    machine.status === "offline" ||
+    machine.status === "sleeping" ||
+    machine.status === "switched_off" ||
+    machine.status === "error"
   );
 }
 
 /**
  * Sort order for 30-machine fleet switching:
- * 0: Needs you -> 1: Online -> 2: Connecting / Sleeping / Offline -> 3: Error
+ * 0: Needs you -> 1: Online -> 2: Connecting / Sleeping / Offline / Switched off -> 3: Error
  */
 export function fleetMachineSortRank(machine: FleetMachineSummary): number {
   if (machine.waitingCount > 0) return 0;

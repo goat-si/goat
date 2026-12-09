@@ -138,7 +138,7 @@ import {
   togglePinFleetMachine,
   type FleetMachineSummary,
 } from "./fleetModel";
-import { FleetSwitcherSheet } from "./FleetSwitcherSheet";
+import { FleetSwitcherSheet, statusDotClassName, statusLabel } from "./FleetSwitcherSheet";
 import { MachinePill } from "./MachinePill";
 import { createMemoryKvBackend, defaultHotShellKvStore } from "../../persistence/hot-shell-store";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -184,6 +184,18 @@ describe("fleetModel 30-machine sorting and caps", () => {
     // Error comes last
     expect(sorted.at(-1)?.label).toBe("Host 30");
     expect(sorted.at(-1)?.status).toBe("error");
+  });
+
+  it("says a machine switched Off here is switched off, with a muted dot (#4778)", () => {
+    const machine: FleetMachineSummary = {
+      environmentId: EnvironmentId.make("laptop"),
+      label: "Laptop",
+      status: "switched_off",
+      waitingCount: 0,
+      runningCount: 0,
+    };
+    expect(statusLabel(machine.status, (source: string) => source)).toBe("Switched off");
+    expect(statusDotClassName(machine)).toBe("bg-icon-muted");
   });
 
   it("caps pinned and recent sections to <= 5 entries each", () => {

@@ -40,6 +40,16 @@ describe("mobileLiveHeadRows", () => {
     machines: applyFleetSummaryFrame(createFleetSummaryState(), LIVE_SCENARIO[0]!.frame)!.machines,
   });
 
+  it("lists no heads of a peer switched Off here (#4778)", () => {
+    const snapshot = peerSnapshot(HUB, LIVE_SCENARIO_LOCAL.nodeId);
+    const switched = (enabled: boolean): MobileFleetSnapshot => ({
+      ...snapshot,
+      machines: snapshot.machines.map((m) => (m.status.machine.nodeId === LIVE_SCENARIO_PEER.nodeId ? { ...m, status: { ...m.status, enabled } } : m)),
+    });
+    expect(mobileLiveHeadRows([switched(false)], [], null)).toEqual([]);
+    expect(mobileLiveHeadRows([switched(true)], [], null).map((row) => row.threadId)).toEqual(["t-ask", "t-build"]);
+  });
+
   it("lists a peer two paired hubs both relay once, through the first hub", () => {
     const other = EnvironmentId.make("env-other");
     const rows = mobileLiveHeadRows([peerSnapshot(HUB, LIVE_SCENARIO_LOCAL.nodeId), peerSnapshot(other, "other-node")], [], null);
