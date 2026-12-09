@@ -202,6 +202,60 @@ fn watches_file(host: &Host) -> std::path::PathBuf {
 }
 
 #[tokio::test]
+async fn a_watch_update_the_engine_refuses_to_steer_waits_for_the_next_turn() {
+    use goat2_engine_api::SteerResult;
+    let prs = Prs::default();
+    prs.add(7);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let cwd = dir.path().display().to_string();
+    let (tid, caller) = start_thread_with_mode(
+        &host,
+        &codex,
+        "watch-refused",
+        &cwd,
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    watch(&host, &caller, 7).await;
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    codex.push_steer_result(
+        &tid,
+        SteerResult::RefusedUnowned {
+            reason: "not owned".into(),
+        },
+    );
+    prs.edit(7, |detail, _| {
+        detail.summary.state = PullRequestState::Merged
+    });
+    let start = Instant::now();
+    while watch_inputs(&host, &tid).is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the update was never sent"
+        );
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll until the update is sent
+    }
+    // Refused by the engine, the terminal update is not dropped: it waits as a follow-up row.
+    assert_eq!(queued_system_rows(&host, &tid), 1);
+    assert!(codex.finish_turn(&tid, "done"));
+    let start = Instant::now();
+    while !codex.calls().into_iter().any(|call| {
+        matches!(call, crate::engine::fake::FakeCall::Turn { thread_id, texts, .. }
+            if thread_id == tid && texts.iter().any(|t| t.contains("was merged")))
+    }) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the update never ran"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll for the next turn
+    }
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    assert_eq!(watch_inputs(&host, &tid).len(), 1, "sent exactly once");
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn watch_updates_steer_into_a_running_turn_as_one_block_exactly_once() {
     use goat2_contracts::{DeliveredAs, DeliveryOutcome};
     let prs = Prs::default();
@@ -228,7 +282,7 @@ async fn watch_updates_steer_into_a_running_turn_as_one_block_exactly_once() {
             "no update was steered"
         );
         crate::core::pr_watch::sweep(&host).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll until the steer lands
     }
     crate::core::pr_watch::sweep(&host).await.unwrap();
     let inputs = watch_inputs(&host, &tid);

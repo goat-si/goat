@@ -1665,6 +1665,9 @@ struct Actor {
     /// Set when this actor held a pull request watch update because a turn ran: once the thread
     /// is idle it asks the watch to send its updates (`pr_watch::flush_soon`).
     watch_updates_held: bool,
+    /// Set while a pull request watch update is admitted as a steer: an engine refusal of it
+    /// requeues it for the next turn (as a decline does) instead of dropping the update.
+    steering_watch_wake: bool,
     /// Set when a write to this thread's log fails. A failed write can leave the store refusing
     /// writes until restart, and an engine request nobody can see must not wait: the fenced
     /// thread stops its engine session and starts no run until the host restarts.
@@ -1879,6 +1882,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         continuations: Vec::new(),
         progress_wake_inputs: std::collections::HashSet::new(),
         watch_updates_held: false,
+        steering_watch_wake: false,
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch,

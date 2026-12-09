@@ -327,7 +327,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 )
                 .into());
             };
-            crate::scheduled_tasks::runner::purge_wakes(host, wakes).await;
+            svc.purge_wakes(host, &scheduled_task_id, wakes).await;
             Ok(CommandValue {
                 scheduled_task_deleted: Some(true),
                 ..CommandValue::default()

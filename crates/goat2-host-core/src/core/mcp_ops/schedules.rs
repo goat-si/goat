@@ -573,7 +573,9 @@ impl Host {
         drop(fenced);
         match deleted {
             Ok(Some(wakes)) => {
-                crate::scheduled_tasks::runner::purge_wakes(self, wakes).await;
+                (self.inner.bot.scheduled_tasks())
+                    .purge_wakes(self, &args.scheduled_task_id, wakes)
+                    .await;
                 SurfaceResult::ok(json!({
                     "scheduledTaskId": args.scheduled_task_id,
                     "deleted": true,

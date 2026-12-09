@@ -104,7 +104,13 @@ impl Actor {
                 });
             }
         }
-        match session.steer(&turn_id, inputs).await {
+        let result = match session.steer(&turn_id, inputs).await {
+            SteerResult::RefusedUnowned { reason } if self.steering_watch_wake => {
+                SteerResult::Declined { reason }
+            }
+            result => result,
+        };
+        match result {
             SteerResult::Accepted => {
                 // If an early `SteerUpdated(Completed)` already recorded this input as read while
                 // the steer call was in flight, append `input.steer_read` in the same validated

@@ -48,15 +48,14 @@ fn next_tick_backoff(current: Option<Duration>) -> Duration {
     }
 }
 
-/// Cancels a deleted task's firings still waiting in each thread's queue (see
-/// [ScheduledTaskService::delete_task_with_wakes]): a deleted schedule leaves no ghost wake.
-pub(crate) async fn purge_wakes(host: &Host, wakes: Vec<(ThreadId, Vec<String>)>) {
-    for (thread, ids) in wakes {
-        if let Err(error) =
-            crate::core::commands::ask(host, &thread, |tx| Msg::CancelWatchWakes(ids, tx)).await
-        {
-            tracing::debug!(thread = %thread, error = %error.message, "deleted schedule wake purge failed");
-        }
+/// A deleted task's firings that may still wait in a thread's queue: (thread, firing ids).
+pub(crate) type ScheduleWakes = Vec<(ThreadId, Vec<String>)>;
+
+fn add_wake(wakes: &mut ScheduleWakes, thread: ThreadId, firing: &str) {
+    match wakes.iter_mut().find(|(t, _)| *t == thread) {
+        Some((_, ids)) if ids.iter().any(|id| id == firing) => {}
+        Some((_, ids)) => ids.push(firing.to_owned()),
+        None => wakes.push((thread, vec![firing.to_owned()])),
     }
 }
 
@@ -815,45 +814,68 @@ impl ScheduledTaskService {
         Ok(deleted)
     }
 
-    /// [Self::delete_task] that also returns the deleted task's unfinished firings per thread, so
-    /// the caller hands them to [purge_wakes] (after letting go of any thread fence it holds).
-    pub fn delete_task_with_wakes(
+    /// [Self::delete_task] that also returns the stored, unfinished firings of the deleted task
+    /// (its records go with it); the caller hands them to [Self::purge_wakes] after letting go of
+    /// any thread fence it holds.
+    pub(crate) fn delete_task_with_wakes(
         &self,
         id: &str,
         caller_project_id: Option<&str>,
-    ) -> Result<Option<Vec<(ThreadId, Vec<String>)>>, ScheduleError> {
-        let mut firings: Vec<(ThreadId, String)> = (self.active_runs.lock())
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .filter(|(_, run)| run.task_id == id)
-            .map(|(firing, run)| (run.thread_id.clone(), firing.clone()))
-            .collect();
-        if let Some(task) = self
+    ) -> Result<Option<ScheduleWakes>, ScheduleError> {
+        let task = self
             .store
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .get_task(id)?
-        {
-            let open = task.recent_runs.iter().chain(&task.last_run);
-            firings.extend(
-                open.filter(|run| run.completed_at.is_none())
-                    .filter_map(|run| {
-                        Some((ThreadId::new(run.thread_id.clone()?), run.firing_id.clone()))
-                    }),
-            );
-        }
+            .get_task(id)?;
         if !self.delete_task(id, caller_project_id)? {
             return Ok(None);
         }
-        let mut wakes: Vec<(ThreadId, Vec<String>)> = Vec::new();
-        for (thread, firing) in firings {
-            match wakes.iter_mut().find(|(t, _)| *t == thread) {
-                Some((_, ids)) if !ids.contains(&firing) => ids.push(firing),
-                Some(_) => {}
-                None => wakes.push((thread, vec![firing])),
+        let open = task
+            .iter()
+            .flat_map(|t| t.recent_runs.iter().chain(&t.last_run));
+        let mut wakes = ScheduleWakes::new();
+        for run in open.filter(|run| run.completed_at.is_none()) {
+            if let Some(thread) = &run.thread_id {
+                add_wake(&mut wakes, ThreadId::new(thread.clone()), &run.firing_id);
             }
         }
         Ok(Some(wakes))
+    }
+
+    /// Cancels the deleted task's firings still waiting in a thread's queue, so a deleted schedule
+    /// leaves no ghost wake. A dispatch that claimed the task before the delete finishes first, so
+    /// its firing is among the live ones read here; no new dispatch starts for a deleted task.
+    pub(crate) async fn purge_wakes(&self, host: &Host, task_id: &str, mut wakes: ScheduleWakes) {
+        loop {
+            let notified = self.dispatch_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, task_id).is_some()
+                || host.is_shutting_down()
+            {
+                break;
+            }
+            notified.await;
+        }
+        for (firing, run) in self
+            .active_runs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+        {
+            if run.task_id == task_id {
+                add_wake(&mut wakes, run.thread_id.clone(), firing);
+            }
+        }
+        for (thread, ids) in wakes {
+            let cancelled =
+                crate::core::commands::ask(host, &thread, |tx| Msg::CancelWatchWakes(ids, tx));
+            if let Err(error) = cancelled.await
+                && error.code != crate::api::Reason::ThreadNotFound
+            {
+                tracing::warn!(thread = %thread, task = task_id, reason = %error.message, "a deleted schedule's queued wake was not cancelled");
+            }
+        }
     }
 
     /// Pause all currently enabled scheduled tasks bound to `thread_id`.
@@ -1055,9 +1077,7 @@ impl ScheduledTaskService {
     }
 
     /// Return the existing firing if `task` already has a dispatched, unstarted firing for the
-    /// same bound thread and prompt sitting in the thread's input queue, or one steered into the
-    /// thread's running turn (a burst of manual runs never steers the same prompt twice). A
-    /// firing that started its own run is not joined: a new run queues behind it.
+    /// same bound thread and prompt sitting in the thread's input queue.
     fn find_pending_bound_firing(&self, host: &Host, task: &TaskRecord) -> Option<RunNowOutcome> {
         let bound_id = task.bound_thread_id.as_deref()?;
         let bound_tid = ThreadId::new(bound_id.to_owned());
@@ -1069,9 +1089,9 @@ impl ScheduledTaskService {
         }
         let fold = host.inner.store.fold(&bound_tid)?;
 
-        let (existing_firing_id, run_id) = {
+        let existing_firing_id = {
             let active = self.active_runs.lock().unwrap_or_else(|p| p.into_inner());
-            let queued = fold.queued_inputs.iter().find_map(|queued| {
+            fold.queued_inputs.iter().find_map(|queued| {
                 if queued.text != task.prompt
                     || fold.active_run_input_ids.contains(&queued.input_id)
                 {
@@ -1084,17 +1104,6 @@ impl ScheduledTaskService {
                         && entry.input_id.as_ref() == Some(&queued.input_id))
                     .then(|| firing_id.clone())
                 })
-            });
-            queued.map(|firing| (firing, None)).or_else(|| {
-                active.iter().find_map(|(firing_id, entry)| {
-                    (entry.task_id == task.id
-                        && entry.thread_id == bound_tid
-                        && entry.run_id.is_some()
-                        && entry.run_id == fold.active_run_id
-                        && (entry.input_id.as_ref())
-                            .is_some_and(|input| !fold.active_run_input_ids.contains(input)))
-                    .then(|| (firing_id.clone(), entry.run_id.clone()))
-                })
             })
         }?;
 
@@ -1104,7 +1113,7 @@ impl ScheduledTaskService {
             firing_id: existing_firing_id,
             thread_id: bound_id.to_owned(),
             link,
-            run_id: run_id.map(|run| run.as_str().to_owned()),
+            run_id: None,
             dispatch_status: "accepted".to_owned(),
             task: task.to_view(),
         })
@@ -1667,18 +1676,7 @@ nothing_to_do: None,
             creation_source: None,
             text: task.prompt.clone(),
             attachments: Vec::new(),
-            // A bound thread's wake steers into its running turn (admission falls back to a
-            // follow-up when the engine cannot steer); a bot keeps its person-first queue order.
-            mode: Some(
-                if !is_fresh_thread
-                    && (host.inner.store.card(&target_tid))
-                        .is_some_and(|card| card.kind != goat2_contracts::ThreadKind::Bot)
-                {
-                    InputMode::Steer
-                } else {
-                    InputMode::Followup
-                },
-            ),
+            mode: Some(InputMode::Followup),
             client_request_id: firing_id.clone(),
             kind: None,
             source: None,
