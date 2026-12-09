@@ -110,7 +110,7 @@
       "description": "React Compiler bailouts missing from scripts/react-compiler-bailouts.json, and entries there that compile now"
     },
     "use-render-phase-calls": {
-      "max": 50,
+      "max": 49,
       "description": "useRenderPhase(...) calls in apps/web production code: render-time reads and writes kept out of React Compiler's caching (apps/web/src/lib/renderPhase.ts); each is an escape hatch, so the count only goes down"
     },
     "host-core-inner-fields": {

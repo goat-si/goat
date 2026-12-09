@@ -336,6 +336,19 @@ const INITIAL_PR_STATE: PrSearchState = {
   retrying: false,
 };
 
+/** The composer's pull request port over the forge port. The forge port keeps one identity while its issue
+ * capabilities change and useForgePort's version moves with them, so callers pass the version as a cache key. */
+function composerPrPortOf(forgePort: ReturnType<typeof useForgePort>["port"], _version: number): ComposerPullRequestPort | null {
+  const { listPullRequests, searchIssues, getIssue } = forgePort;
+  if (!listPullRequests) return null;
+  return {
+    listPullRequests: (input) => listPullRequests(input),
+    getPullRequest: (input) => forgePort.getPullRequest({ ...input, refresh: true }),
+    ...(forgePort.supportsIssueSearch?.() && searchIssues ? { searchIssues: ({ signal: _signal, ...input }) => searchIssues(input) } : {}),
+    ...(forgePort.supportsIssueGet?.() && getIssue ? { getIssue: ({ signal: _signal, ...input }) => getIssue(input) } : {}),
+  };
+}
+
 export function useComposerPullRequestSource({
   trigger,
   pullRequestScope,
@@ -365,27 +378,11 @@ export function useComposerPullRequestSource({
       ? client
       : null;
   const { port: forgePort, enabled: forgeEnabled, version: forgeVersion } = useForgePort(prClient);
-  const portCache = useRef<{ source: typeof forgePort; version: number; value: ComposerPullRequestPort } | null>(null);
   const listPullRequests = forgePort.listPullRequests;
-  const searchIssues = forgePort.searchIssues;
-  const getIssue = forgePort.getIssue;
-  // Render-time caches and epochs below live in refs on purpose; useRenderPhase keeps each read and write per render.
-  const cachedPrPort = useRenderPhase(() => {
-    if (listPullRequests && (portCache.current?.source !== forgePort || portCache.current?.version !== forgeVersion)) {
-      portCache.current = {
-        source: forgePort,
-        version: forgeVersion,
-        value: {
-          listPullRequests: (input) => listPullRequests(input),
-          getPullRequest: (input) => forgePort.getPullRequest({ ...input, refresh: true }),
-          ...(forgePort.supportsIssueSearch?.() && searchIssues ? { searchIssues: ({ signal: _signal, ...input }) => searchIssues(input) } : {}),
-          ...(forgePort.supportsIssueGet?.() && getIssue ? { getIssue: ({ signal: _signal, ...input }) => getIssue(input) } : {}),
-        },
-      };
-    }
-    return portCache.current?.value ?? null;
-  });
+  // Keyed on (port, version) like the ref cache it replaces: React Compiler caches this call on its arguments.
+  const cachedPrPort = composerPrPortOf(forgePort, forgeVersion);
   const defaultPrPort = prClient && forgeEnabled && listPullRequests ? cachedPrPort : null;
+  // The query epoch and the reopen flag below are read and written during render on purpose.
   const activePrPort = pullRequestPort ?? defaultPrPort;
   const prQuery = trigger?.kind === "pull-request" ? trigger.query.trim() : null;
   const [prResult, setPrResult] = useState<PrSearchState>(INITIAL_PR_STATE);
