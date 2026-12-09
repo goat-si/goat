@@ -20,6 +20,7 @@ const COMPILED_UNIT_TESTS = [
   "src/host/machineInterest.test.tsx",
   "src/lib/renderPhase.test.tsx",
   "src/settings/StorageSettingsPage.test.tsx",
+  "src/threads/useSidebarCards.test.tsx",
   "src/ui-state/shellPolish.test.tsx",
   "src/v1/components/chat/__tests__/visualizeSecurity.test.ts",
   "src/v1/seam/assets/assetUrls.test.tsx",

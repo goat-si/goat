@@ -98,7 +98,9 @@ export function useSteerHandoff(params: {
 }): SteerHandoff {
   const seen = useRef<Seen>(newSteerHandoffSeen());
   const [, rerender] = useReducer((n: number) => n + 1, 0);
-  // The seen-steer bookkeeping and the clock are read and updated on every render, as before this hook compiled.
+  // Kept render-time on purpose: a steer's first-seen time is the clock at the render that first draws it, so it can go
+  // straight to the timeline. Recording it in an effect would draw it in the queue banner for one commit first, and a
+  // bare Date.now() in the body would be cached by the compiler. The bookkeeping and the clock run on every render.
   const split = useRenderPhase(() => splitSteerHandoff(seen.current, params.threadKey, params.queued, params.steering, params.caughtUp, Date.now()));
   const { nextExpiry } = split;
   useEffect(() => {

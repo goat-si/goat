@@ -1,5 +1,4 @@
-import { createContext, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { useRenderPhase } from "../lib/renderPhase.ts";
+import { createContext, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import { createListCardsProjector } from "./listCards.ts";
 import { changedCardKeys } from "../host/cardRevisions.ts";
@@ -26,6 +25,8 @@ function sidebarCardsStore(client: Pick<HostClient, "subscribe" | "getSnapshot">
   let shownAt = -Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let listener: (() => void) | undefined;
+  // The visual inputs of the last committed render; null until the first commit, so the first render takes `shown`.
+  let committedInputs: ReadonlyArray<unknown> | null = null;
   const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
   const cancel = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
   const take = (notify: boolean) => {
@@ -82,6 +83,11 @@ function sidebarCardsStore(client: Pick<HostClient, "subscribe" | "getSnapshot">
     const revision = displayed.get(next);
     return revision?.previous.deref() === previous ? revision.keys : null;
   };
+  const inputsChanged = (inputs: ReadonlyArray<unknown>) => {
+    const committed = committedInputs;
+    return committed !== null && (inputs.length !== committed.length || inputs.some((value, index) => !Object.is(value, committed[index])));
+  };
+  const forProps = () => hidden() ? shown : (latestSelection()?.cards ?? selected);
   return {
     getSnapshot: (): Cards => shown,
     subscribe: (cb: () => void) => {
@@ -93,23 +99,24 @@ function sidebarCardsStore(client: Pick<HostClient, "subscribe" | "getSnapshot">
     },
     flush,
     setFolded,
-    forProps: () => hidden() ? shown : (latestSelection()?.cards ?? selected),
-    commitProps: () => { if (!hidden()) flush(); },
+    /** The cards a render with these inputs draws: the latest selection when they differ from the committed ones. */
+    snapshotFor: (inputs: ReadonlyArray<unknown>): Cards => inputsChanged(inputs) ? forProps() : shown,
+    /** After a commit: remembers its inputs and, when they changed, shows the cards that render drew. */
+    commitInputs: (inputs: ReadonlyArray<unknown>) => {
+      const changed = inputsChanged(inputs);
+      committedInputs = inputs;
+      if (changed && !hidden()) flush();
+    },
     project: createListCardsProjector(changedKeys),
   };
 }
 
 export function useSidebarCards(client: Pick<HostClient, "subscribe" | "getSnapshot">, inputs: ReadonlyArray<unknown>) {
   const store = useMemo(() => sidebarCardsStore(client), [client]);
-  const previous = useRef<{ store: typeof store; inputs: ReadonlyArray<unknown> }>({ store, inputs });
-  // The previous inputs and the store's held cards change outside React: compare and read them on every render, as
-  // before this hook compiled.
-  const changed = useRenderPhase(() => previous.current.store !== store || inputs.length !== previous.current.inputs.length || inputs.some((value, index) => !Object.is(value, previous.current.inputs[index])));
-  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const cards = useRenderPhase(() => changed ? store.forProps() : snapshot);
-  useLayoutEffect(() => {
-    previous.current = { store, inputs };
-    if (changed) store.commitProps();
-  });
+  // The committed inputs and the held cards live in the store, outside React. useSyncExternalStore calls the snapshot
+  // function on every render, so a render whose inputs changed reads the latest cards at once without a render-time ref.
+  const snapshot = () => store.snapshotFor(inputs);
+  const cards = useSyncExternalStore(store.subscribe, snapshot, snapshot);
+  useLayoutEffect(() => { store.commitInputs(inputs); });
   return { cards, flush: store.flush, setFolded: store.setFolded, project: store.project };
 }
