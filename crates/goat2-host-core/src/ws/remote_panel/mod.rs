@@ -205,7 +205,7 @@ pub(crate) async fn execute_peer_panel_frame(
                 cwd: None,
                 include_built_in: *include_built_in,
             };
-            let value = Box::pin(WsHost::command(host, frame)).await?;
+            let value = super::remote_settings::boxed_command(host, frame).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         _ => Err(command_error(
@@ -355,7 +355,7 @@ async fn execute_workspace_panel(
                 command_error(Reason::NotAvailable, "Thread has no workspace folder.")
             })?;
             *cwd = canonical_project_text(&ws.canonical_cwd)?;
-            let value = Box::pin(WsHost::command(host, frame)).await?;
+            let value = super::remote_settings::boxed_command(host, frame).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         ClientFrame::WorkspaceGitStatus {
@@ -503,7 +503,7 @@ async fn execute_terminal_panel(
         }
         frame @ ClientFrame::TerminalOpenTui { .. } => {
             validate_peer_thread_cwd(host, thread_id, None, WorkspaceAccess::Terminal).await?;
-            let value = Box::pin(WsHost::command(host, frame)).await?;
+            let value = super::remote_settings::boxed_command(host, frame).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         ClientFrame::TerminalList { thread_id, .. } => {
@@ -1060,14 +1060,14 @@ async fn execute_forge_panel(
                 | ClientFrame::GitDeleteBranch { cwd, .. } => *cwd = canonical,
                 _ => unreachable!(),
             }
-            let value = Box::pin(WsHost::command(host, frame)).await?;
+            let value = super::remote_settings::boxed_command(host, frame).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         frame @ (ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. }
         | ClientFrame::WatchThreadPullRequest { .. }) => {
             validate_peer_thread_cwd(host, thread_id, None, WorkspaceAccess::Write).await?;
-            let value = Box::pin(WsHost::command(host, frame)).await?;
+            let value = super::remote_settings::boxed_command(host, frame).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
         _ => Err(command_error(

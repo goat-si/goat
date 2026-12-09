@@ -105,17 +105,23 @@ pub(super) async fn handle_merge_back_inner(
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     restrict_workspace: bool,
 ) -> CommandReply {
-    match box_handle_merge_back_pre_lock(
+    // Like the locked stage, a command the pre-lock stage hands on runs after its frame is gone.
+    let mut rest = None;
+    let pre_lock = box_handle_merge_back_pre_lock(
         host,
         frame,
         caller_run,
         conn_id,
         conn_alive,
         restrict_workspace,
+        &mut rest,
     )
-    .await
-    {
-        Ok(reply) => *reply,
+    .await;
+    match pre_lock {
+        Ok(reply) => match rest {
+            Some(rest) => rest.await,
+            None => *reply,
+        },
         Err(passed) => box_handle_merge_back_locked(host, passed).await,
     }
 }
@@ -123,13 +129,14 @@ pub(super) async fn handle_merge_back_inner(
 /// Pre-lock fast paths and guards split out from [`handle_merge_back_locked`] so commands that
 /// never enter the serialized lock path (e.g. `RefreshProviders`, `MergeBack`, reads, secrets)
 /// do not pay the locked path's debug stack frame.
-pub(super) async fn handle_merge_back_pre_lock(
-    host: &Host,
+pub(super) async fn handle_merge_back_pre_lock<'a>(
+    host: &'a Host,
     mut frame: Command,
     caller_run: Option<CallerRun>,
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     restrict_workspace: bool,
+    rest: &mut Option<LockedRest<'a>>,
 ) -> PreLockOutcome {
     let command_label = crate::core::command_lock::command_label(&frame);
     if caller_run.is_none()
@@ -228,8 +235,9 @@ pub(super) async fn handle_merge_back_pre_lock(
     // I-3): values are never serialized into dedupe args, logged, written to goat.jsonl, or echoed
     // in replies. Per-request serialization happens inside SecretRequests::answer.
     if matches!(frame, Command::AnswerSecretRequest { .. }) && is_remote_control(host, &frame) {
-        return Ok(Box::new(
-            box_remote_secret_answer(host, frame, caller_run.is_some()).await,
+        return Ok(hand_on(
+            rest,
+            box_remote_secret_answer(host, frame, caller_run.is_some()),
         ));
     }
     frame = match box_remote_side_chat_fork(host, frame, caller_run.is_some()).await {
@@ -271,8 +279,9 @@ pub(super) async fn handle_merge_back_pre_lock(
                 "clientRequestId is empty",
             ))));
         }
-        return Ok(Box::new(
-            box_answer_secret_request(host, thread_id, request_id, answer).await,
+        return Ok(hand_on(
+            rest,
+            box_answer_secret_request(host, thread_id, request_id, answer),
         ));
     }
     let Some(key) = frame.client_request_id().map(str::to_owned) else {
@@ -288,7 +297,7 @@ pub(super) async fn handle_merge_back_pre_lock(
         ))));
     }
     if is_reserved_read_command(&frame) {
-        return Ok(Box::new(box_handle_read_command(host, key, frame).await));
+        return Ok(hand_on(rest, box_handle_read_command(host, key, frame)));
     }
     // P3-G forge & Git status reads: key reserved with arguments, every identical repeat reads afresh.
     let frame = match crate::forge::ws::take_read_frame(frame) {
@@ -296,19 +305,21 @@ pub(super) async fn handle_merge_back_pre_lock(
             if let Err(err) = crate::api::WsHost::reserve_read(host, &key, taken.args()).await {
                 return Ok(Box::new(Err(err)));
             }
-            return Ok(Box::new(box_forge_execute_read(host, taken.request).await));
+            return Ok(hand_on(rest, box_forge_execute_read(host, taken.request)));
         }
         Err(frame) => frame,
     };
     if matches!(frame, Command::MergeBack { .. }) {
-        return Ok(Box::new(
-            box_merge_back_admission(host, frame, caller_run, key, command_label).await,
+        return Ok(hand_on(
+            rest,
+            box_merge_back_admission(host, frame, caller_run, key, command_label),
         ));
     }
     // refresh_providers has its own path: never the command lock (see refresh_command).
     if matches!(frame, Command::RefreshProviders { .. }) {
-        return Ok(Box::new(
-            box_refresh_command(host, frame, key, arrived).await,
+        return Ok(hand_on(
+            rest,
+            box_refresh_command(host, frame, key, arrived),
         ));
     }
     Err(Box::new(PreLockCommand {

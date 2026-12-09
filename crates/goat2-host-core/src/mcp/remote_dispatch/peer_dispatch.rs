@@ -198,29 +198,6 @@ pub(super) async fn handle_peer_rpc_body(
             }
             handle_ui_start(host, peer, request).await
         }
-        PeerRpcBody::UiAssetOpen { frame } => {
-            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
-                return PeerRpcResponse::err(
-                    req_id,
-                    ErrorCode::PermissionDenied,
-                    "not_allowed",
-                    "Peer is not permitted to read threads on this machine",
-                    false,
-                );
-            }
-            return match ui_asset_open(host, frame).await {
-                Ok(url) => {
-                    PeerRpcResponse::ok(req_id, serde_json::to_value(url).unwrap_or_default())
-                }
-                Err(error) => PeerRpcResponse::err(
-                    req_id,
-                    error.code,
-                    &error.reason,
-                    &error.message,
-                    error.retryable,
-                ),
-            };
-        }
         PeerRpcBody::UiAssetRead { token, offset, len } => {
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
@@ -426,66 +403,14 @@ pub(super) async fn handle_peer_rpc_body(
             )
             .await
         }
-        PeerRpcBody::UiThreadControl { frame, from_phone } => {
-            return boxed_ui_thread_control(host, peer, access, req_id, frame, from_phone).await;
-        }
-        PeerRpcBody::UiThreadPanel {
-            frame,
-            include_review_hunks,
-        } => {
-            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
-                return PeerRpcResponse::err(
-                    req_id,
-                    ErrorCode::PermissionDenied,
-                    "not_allowed",
-                    "Peer is not permitted to access thread panels on this machine",
-                    false,
-                );
-            }
-            let allow_guard: Option<crate::terminal::client::FrameGuard> = access.map(|a| {
-                let a = a.clone();
-                let node_id = peer.node_id.clone();
-                Arc::new(move || a.peer_may(&node_id, PeerCapability::ControlThreads))
-                    as crate::terminal::client::FrameGuard
-            });
-            let mut reply = Box::pin(crate::ws::remote_panel::execute_peer_panel_frame(
-                host,
-                frame,
-                allow_guard,
-                &peer.node_id,
-            ))
-            .await;
-            if !include_review_hunks && let Ok(value) = &mut reply {
-                strip_peer_review_hunks(value);
-            }
-            return match serde_json::to_value(reply) {
-                Ok(value) => PeerRpcResponse::ok(req_id, value),
-                Err(_) => PeerRpcResponse::err(
-                    req_id,
-                    ErrorCode::UnknownOutcome,
-                    "unknown_outcome",
-                    "The panel result could not be encoded",
-                    true,
-                ),
-            };
-        }
-        PeerRpcBody::UiSettings { frame } => {
-            return Box::pin(handle_peer_rpc_ui_settings(
-                host, peer, access, req_id, frame,
-            ))
-            .await;
-        }
-        PeerRpcBody::UiProjects { frame } => {
-            return Box::pin(handle_peer_rpc_ui_projects(
-                host, peer, access, req_id, frame,
-            ))
-            .await;
-        }
-        PeerRpcBody::UiProviderFlow { frame } => {
-            return Box::pin(handle_peer_rpc_ui_provider_flow(
-                host, peer, access, req_id, frame,
-            ))
-            .await;
+        // Requests that run a command here take their own boxed frame ([route_peer_rpc_body]).
+        routed @ (PeerRpcBody::UiThreadControl { .. }
+        | PeerRpcBody::UiAssetOpen { .. }
+        | PeerRpcBody::UiThreadPanel { .. }
+        | PeerRpcBody::UiSettings { .. }
+        | PeerRpcBody::UiProjects { .. }
+        | PeerRpcBody::UiProviderFlow { .. }) => {
+            return route_peer_rpc_body(host, peer, req_id, routed, access).await;
         }
         PeerRpcBody::UiPatchProviderInstance {
             client_request_id,

@@ -535,14 +535,18 @@ type PreLockFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = PreLockOutcome> + Send + 'a>>;
 
 #[inline(never)]
-fn box_handle_merge_back_pre_lock<'a>(
+fn box_handle_merge_back_pre_lock<'a, 'b>(
     host: &'a Host,
     frame: Command,
     caller_run: Option<CallerRun>,
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     restrict_workspace: bool,
-) -> PreLockFuture<'a> {
+    rest: &'b mut Option<LockedRest<'a>>,
+) -> PreLockFuture<'b>
+where
+    'a: 'b,
+{
     Box::pin(handle_merge_back_pre_lock(
         host,
         frame,
@@ -550,10 +554,50 @@ fn box_handle_merge_back_pre_lock<'a>(
         conn_id,
         conn_alive,
         restrict_workspace,
+        rest,
     ))
 }
 
+/// The rest of a command that [locked_admission] admitted, run after its frame is gone.
+type LockedRest<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>>;
+
+/// The serialized command path in two frames. A debug build keeps every temporary of an async fn
+/// in its stack frame: [locked_admission] (guards, dedupe, receipts, about 500 KiB from its many
+/// 7.3 KB replies) returns before the command it admitted runs, so that frame never sits under the
+/// command's own. One task, so task-locals (caller authority, send trace) still apply.
 async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> CommandReply {
+    let mut rest = None;
+    let reply = box_locked_admission(host, passed, &mut rest).await;
+    match rest {
+        Some(rest) => rest.await,
+        None => reply,
+    }
+}
+
+#[inline(never)]
+fn box_locked_admission<'a, 'b>(
+    host: &'a Host,
+    passed: Box<PreLockCommand>,
+    rest: &'b mut Option<LockedRest<'a>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'b>>
+where
+    'a: 'b,
+{
+    Box::pin(locked_admission(host, passed, rest))
+}
+
+/// Hands the rest of an admitted command to [handle_merge_back_locked]; its reply replaces this one.
+fn hand_on<'a>(slot: &mut Option<LockedRest<'a>>, rest: LockedRest<'a>) -> Box<CommandReply> {
+    *slot = Some(rest);
+    Box::new(Ok(CommandValue::default()))
+}
+
+async fn locked_admission<'a>(
+    host: &'a Host,
+    passed: Box<PreLockCommand>,
+    rest: &mut Option<LockedRest<'a>>,
+) -> CommandReply {
     let PreLockCommand {
         frame,
         caller_run,
@@ -882,51 +926,56 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             }
             RefreshAdmission::Run(answered) => answered,
         };
-        let mut finish = FinishInFlight {
-            host,
-            key: &key,
-            answered: Some(answered),
-            issue_write: false,
-            persist_unknown_on_drop: false,
-            unknown_on_drop: false,
-        };
-        let executed = box_execute(
-            host,
-            frame,
-            arrived,
-            conn_id,
-            conn_alive.as_ref(),
-            restrict_workspace,
-        )
-        .await;
-        let rerun = passing_refusal(&executed)
-            || matches!(&executed, Err(refused) if refused.reconcile_fork);
-        let mut reply = executed.map_err(|refused| refused.error);
-        let _guard = host.inner.command_lock.lock(command_label).await;
-        if !rerun
-            && box_record_command_receipt(host, &key, &args, reply.as_ref(), false)
-                .await
-                .is_err()
-        {
-            reply = Err(command_error(
-                Reason::UnknownOutcome,
-                "command completed but its receipt could not be stored",
-            ));
-        }
-        {
-            let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-            dedupe.insert(
-                key.clone(),
-                DedupeEntry {
-                    args: Some(args),
-                    rebuilt: None,
-                    reply: reply.clone(),
-                    rerun,
-                },
-            );
-        }
-        finish.answer(reply.clone());
-        return reply;
+        return *hand_on(
+            rest,
+            Box::pin(async move {
+                let mut finish = FinishInFlight {
+                    host,
+                    key: &key,
+                    answered: Some(answered),
+                    issue_write: false,
+                    persist_unknown_on_drop: false,
+                    unknown_on_drop: false,
+                };
+                let executed = box_execute(
+                    host,
+                    frame,
+                    arrived,
+                    conn_id,
+                    conn_alive.as_ref(),
+                    restrict_workspace,
+                )
+                .await;
+                let rerun = passing_refusal(&executed)
+                    || matches!(&executed, Err(refused) if refused.reconcile_fork);
+                let mut reply = executed.map_err(|refused| refused.error);
+                let _guard = host.inner.command_lock.lock(command_label).await;
+                if !rerun
+                    && box_record_command_receipt(host, &key, &args, reply.as_ref(), false)
+                        .await
+                        .is_err()
+                {
+                    reply = Err(command_error(
+                        Reason::UnknownOutcome,
+                        "command completed but its receipt could not be stored",
+                    ));
+                }
+                {
+                    let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+                    dedupe.insert(
+                        key.clone(),
+                        DedupeEntry {
+                            args: Some(args),
+                            rebuilt: None,
+                            reply: reply.clone(),
+                            rerun,
+                        },
+                    );
+                }
+                finish.answer(reply.clone());
+                reply
+            }),
+        );
     }
     let cached = host.inner.dedupe.lock().expect("dedupe").get(&key);
     if let Some(entry) = cached {
@@ -989,78 +1038,83 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
         Command::ChangeThread { .. } | Command::SendInput { .. }
     ) && !is_remote_control(host, &frame)
     {
-        let (answered, mut receiver) = tokio::sync::watch::channel(None);
-        host.inner.in_flight.lock().expect("in flight").insert(
-            key.clone(),
-            InFlight {
-                args: args.clone(),
-                reply: receiver.clone(),
-            },
+        return *hand_on(
+            rest,
+            Box::pin(async move {
+                let (answered, mut receiver) = tokio::sync::watch::channel(None);
+                host.inner.in_flight.lock().expect("in flight").insert(
+                    key.clone(),
+                    InFlight {
+                        args: args.clone(),
+                        reply: receiver.clone(),
+                    },
+                );
+                let mut task = build_change_or_send_task(
+                    host.clone(),
+                    frame,
+                    caller_run,
+                    arrived,
+                    conn_id,
+                    conn_alive.clone(),
+                    restrict_workspace,
+                );
+                let first = futures_util::poll!(task.as_mut());
+                if let std::task::Poll::Ready(executed) = first {
+                    let reply = remember(host, key.clone(), args, executed, false, false);
+                    let mut finish = FinishInFlight {
+                        host,
+                        key: &key,
+                        answered: Some(answered),
+                        issue_write: false,
+                        persist_unknown_on_drop: false,
+                        unknown_on_drop: true,
+                    };
+                    finish.answer(reply.clone());
+                    return reply;
+                }
+                let owned_host = host.clone();
+                let task_key = key.clone();
+                {
+                    let _sessions = host.inner.sessions.lock().expect("sessions");
+                    if host.is_shutting_down() {
+                        let mut finish = FinishInFlight {
+                            host,
+                            key: &key,
+                            answered: Some(answered),
+                            issue_write: false,
+                            persist_unknown_on_drop: false,
+                            unknown_on_drop: true,
+                        };
+                        let reply = Err(command_error(
+                            Reason::UnknownOutcome,
+                            "host is shutting down",
+                        ));
+                        finish.answer(reply.clone());
+                        return reply;
+                    }
+                    let task = spawn_change_or_send_task(
+                        owned_host,
+                        task_key,
+                        args,
+                        command_label,
+                        change_fence,
+                        answered,
+                        task,
+                    );
+                    let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
+                    tasks.retain(|task| !task.is_finished());
+                    tasks.push(task);
+                }
+                drop(guard);
+                match receiver.wait_for(Option::is_some).await {
+                    Ok(reply) => reply.clone().expect("checked"),
+                    Err(_) => Err(command_error(
+                        Reason::UnknownOutcome,
+                        "thread command stopped",
+                    )),
+                }
+            }),
         );
-        let mut task = build_change_or_send_task(
-            host.clone(),
-            frame,
-            caller_run,
-            arrived,
-            conn_id,
-            conn_alive.clone(),
-            restrict_workspace,
-        );
-        let first = futures_util::poll!(task.as_mut());
-        if let std::task::Poll::Ready(executed) = first {
-            let reply = remember(host, key.clone(), args, executed, false, false);
-            let mut finish = FinishInFlight {
-                host,
-                key: &key,
-                answered: Some(answered),
-                issue_write: false,
-                persist_unknown_on_drop: false,
-                unknown_on_drop: true,
-            };
-            finish.answer(reply.clone());
-            return reply;
-        }
-        let owned_host = host.clone();
-        let task_key = key.clone();
-        {
-            let _sessions = host.inner.sessions.lock().expect("sessions");
-            if host.is_shutting_down() {
-                let mut finish = FinishInFlight {
-                    host,
-                    key: &key,
-                    answered: Some(answered),
-                    issue_write: false,
-                    persist_unknown_on_drop: false,
-                    unknown_on_drop: true,
-                };
-                let reply = Err(command_error(
-                    Reason::UnknownOutcome,
-                    "host is shutting down",
-                ));
-                finish.answer(reply.clone());
-                return reply;
-            }
-            let task = spawn_change_or_send_task(
-                owned_host,
-                task_key,
-                args,
-                command_label,
-                change_fence,
-                answered,
-                task,
-            );
-            let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
-            tasks.retain(|task| !task.is_finished());
-            tasks.push(task);
-        }
-        drop(guard);
-        return match receiver.wait_for(Option::is_some).await {
-            Ok(reply) => reply.clone().expect("checked"),
-            Err(_) => Err(command_error(
-                Reason::UnknownOutcome,
-                "thread command stopped",
-            )),
-        };
     }
     // A take over is state-free and repeatable (lane P3-V stage 0): the key is reserved with its
     // arguments for conflict checks, but the reply is never replayed, so each call checks the
@@ -1289,72 +1343,77 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
     } else {
         (Some(guard), None)
     };
-    // Answered even when this caller goes away mid-run, so a waiting repeat never hangs.
-    let issue_mutation = matches!(&frame, Command::IssueWrite { input, .. } if input.is_mutation());
-    let mut finish = FinishInFlight {
-        host,
-        key: &key,
-        answered,
-        issue_write: issue_mutation,
-        persist_unknown_on_drop: issue_mutation
-            || matches!(
-                &frame,
-                Command::PullRequestRunAction { .. }
-                    | Command::PullRequestUpdate { .. }
-                    | Command::PullRequestComment { .. }
-                    | Command::PullRequestUpdateComment { .. }
-                    | Command::PullRequestSubmitReview { .. }
-                    | Command::PullRequestReplyThread { .. }
-                    | Command::PullRequestSetThreadResolution { .. }
-                    | Command::PullRequestSetReaction { .. }
-                    | Command::PullRequestSetFileViewed { .. }
-                    | Command::PullRequestRequestReviewers { .. }
-                    | Command::PullRequestSetLabels { .. }
-                    | Command::PullRequestSetMilestone { .. }
-                    | Command::PullRequestSetAssignees { .. }
-            ),
-        unknown_on_drop: remote_control
-            || issue_mutation
-            || matches!(
+    *hand_on(
+        rest,
+        Box::pin(async move {
+            let _change_fence = change_fence;
+            // Answered even when this caller goes away mid-run, so a waiting repeat never hangs.
+            let issue_mutation =
+                matches!(&frame, Command::IssueWrite { input, .. } if input.is_mutation());
+            let mut finish = FinishInFlight {
+                host,
+                key: &key,
+                answered,
+                issue_write: issue_mutation,
+                persist_unknown_on_drop: issue_mutation
+                    || matches!(
+                        &frame,
+                        Command::PullRequestRunAction { .. }
+                            | Command::PullRequestUpdate { .. }
+                            | Command::PullRequestComment { .. }
+                            | Command::PullRequestUpdateComment { .. }
+                            | Command::PullRequestSubmitReview { .. }
+                            | Command::PullRequestReplyThread { .. }
+                            | Command::PullRequestSetThreadResolution { .. }
+                            | Command::PullRequestSetReaction { .. }
+                            | Command::PullRequestSetFileViewed { .. }
+                            | Command::PullRequestRequestReviewers { .. }
+                            | Command::PullRequestSetLabels { .. }
+                            | Command::PullRequestSetMilestone { .. }
+                            | Command::PullRequestSetAssignees { .. }
+                    ),
+                unknown_on_drop: remote_control
+                    || issue_mutation
+                    || matches!(
+                        frame,
+                        Command::GitRunAction { .. }
+                            | Command::PullRequestRunAction { .. }
+                            | Command::PullRequestUpdate { .. }
+                            | Command::PullRequestComment { .. }
+                            | Command::PullRequestUpdateComment { .. }
+                            | Command::PullRequestSubmitReview { .. }
+                            | Command::PullRequestReplyThread { .. }
+                            | Command::PullRequestSetThreadResolution { .. }
+                            | Command::PullRequestSetReaction { .. }
+                            | Command::PullRequestSetFileViewed { .. }
+                            | Command::PullRequestRequestReviewers { .. }
+                            | Command::PullRequestSetLabels { .. }
+                            | Command::PullRequestSetMilestone { .. }
+                            | Command::PullRequestSetAssignees { .. }
+                            | Command::GitPull { .. }
+                            | Command::GitCreateBranch { .. }
+                            | Command::GitCheckoutBranch { .. }
+                            | Command::GitPreparePullRequestThread { .. }
+                            | Command::GitInit { .. }
+                            | Command::PublishRepository { .. }
+                            | Command::GitDeleteBranch { .. }
+                            | Command::StartThread {
+                                machine: Some(_),
+                                ..
+                            }
+                    ),
+            };
+            // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
+            // (lane C review on be147f7).
+            let pathless_cache = matches!(frame, Command::WorkspaceWriteFile { .. });
+            // A detail read (get_turn_item) keeps only its key and arguments: its reply can be 256 KiB or
+            // more and a later repeat must read again (a session may have started), as handoff_take_over
+            // (lane E review on 92d40ef).
+            // stop_agents is never replayed either (C5-12): a repeat re-reads the state, and its run
+            // fence means it never stops a later run.
+            let read_only = matches!(
                 frame,
-                Command::GitRunAction { .. }
-                    | Command::PullRequestRunAction { .. }
-                    | Command::PullRequestUpdate { .. }
-                    | Command::PullRequestComment { .. }
-                    | Command::PullRequestUpdateComment { .. }
-                    | Command::PullRequestSubmitReview { .. }
-                    | Command::PullRequestReplyThread { .. }
-                    | Command::PullRequestSetThreadResolution { .. }
-                    | Command::PullRequestSetReaction { .. }
-                    | Command::PullRequestSetFileViewed { .. }
-                    | Command::PullRequestRequestReviewers { .. }
-                    | Command::PullRequestSetLabels { .. }
-                    | Command::PullRequestSetMilestone { .. }
-                    | Command::PullRequestSetAssignees { .. }
-                    | Command::GitPull { .. }
-                    | Command::GitCreateBranch { .. }
-                    | Command::GitCheckoutBranch { .. }
-                    | Command::GitPreparePullRequestThread { .. }
-                    | Command::GitInit { .. }
-                    | Command::PublishRepository { .. }
-                    | Command::GitDeleteBranch { .. }
-                    | Command::StartThread {
-                        machine: Some(_),
-                        ..
-                    }
-            ),
-    };
-    // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
-    // (lane C review on be147f7).
-    let pathless_cache = matches!(frame, Command::WorkspaceWriteFile { .. });
-    // A detail read (get_turn_item) keeps only its key and arguments: its reply can be 256 KiB or
-    // more and a later repeat must read again (a session may have started), as handoff_take_over
-    // (lane E review on 92d40ef).
-    // stop_agents is never replayed either (C5-12): a repeat re-reads the state, and its run
-    // fence means it never stops a later run.
-    let read_only = matches!(
-        frame,
-        Command::GetTurnItem { .. }
+                Command::GetTurnItem { .. }
             | Command::CreateAssetUrl { .. }
             | Command::StopAgents { .. }
             | Command::BrowseDirectory { .. }
@@ -1374,84 +1433,90 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             | Command::CodeJoinFinish { .. }
             // A lease renewal is a fresh lease each time (rule 4 B), never a replay.
             | Command::LanLease { .. }
-    );
-    // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
-    // thread's actor when it admits the input (see [send_with_attachments]).
-    #[cfg(test)]
-    if matches!(frame, Command::FleetUpdateCheck { .. }) {
-        pause_test_memory(&key).await;
-    }
-    let executed = if remote_control && caller_run.is_none() {
-        box_remote_control_command(host, frame, false).await
-    } else {
-        match caller_run {
-            Some(caller) if matches!(frame, Command::SendInput { .. }) => {
-                box_execute_send_for(host, frame, caller).await
+            );
+            // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
+            // thread's actor when it admits the input (see [send_with_attachments]).
+            #[cfg(test)]
+            if matches!(frame, Command::FleetUpdateCheck { .. }) {
+                pause_test_memory(&key).await;
             }
-            _ => {
-                box_execute(
-                    host,
-                    frame,
-                    arrived,
-                    conn_id,
-                    conn_alive.as_ref(),
-                    restrict_workspace,
-                )
-                .await
-            }
-        }
-    };
-    let _guard = match guard {
-        Some(guard) => guard,
-        None => host.inner.command_lock.lock(command_label).await,
-    };
-    let executed = if git_receipt || client_settings_receipt {
-        let reply_ref = match &executed {
-            Ok(v) => Ok(v),
-            Err(r) => Err(&r.error),
-        };
-        let key_host = host.clone();
-        let keys = tokio::task::spawn_blocking(move || key_host.keys()).await;
-        let stored = match keys {
-            Ok(keys) => {
-                if client_settings_receipt {
-                    super::command_receipts::finish_client_settings(&keys, &key, &args, reply_ref)
+            let executed = if remote_control && caller_run.is_none() {
+                box_remote_control_command(host, frame, false).await
+            } else {
+                match caller_run {
+                    Some(caller) if matches!(frame, Command::SendInput { .. }) => {
+                        box_execute_send_for(host, frame, caller).await
+                    }
+                    _ => {
+                        box_execute(
+                            host,
+                            frame,
+                            arrived,
+                            conn_id,
+                            conn_alive.as_ref(),
+                            restrict_workspace,
+                        )
                         .await
-                } else if pull_receipt {
-                    super::command_receipts::finish_git_pull(&keys, &key, &args, reply_ref).await
-                } else {
-                    super::command_receipts::finish_checkout(&keys, &key, &args, reply_ref).await
+                    }
                 }
-            }
-            Err(_) => Err(()),
-        };
-        if stored.is_err() {
-            Err(command_error(Reason::UnknownOutcome, if client_settings_receipt {
+            };
+            let _guard = match guard {
+                Some(guard) => guard,
+                None => host.inner.command_lock.lock(command_label).await,
+            };
+            let executed = if git_receipt || client_settings_receipt {
+                let reply_ref = match &executed {
+                    Ok(v) => Ok(v),
+                    Err(r) => Err(&r.error),
+                };
+                let key_host = host.clone();
+                let keys = tokio::task::spawn_blocking(move || key_host.keys()).await;
+                let stored = match keys {
+                    Ok(keys) => {
+                        if client_settings_receipt {
+                            super::command_receipts::finish_client_settings(
+                                &keys, &key, &args, reply_ref,
+                            )
+                            .await
+                        } else if pull_receipt {
+                            super::command_receipts::finish_git_pull(&keys, &key, &args, reply_ref)
+                                .await
+                        } else {
+                            super::command_receipts::finish_checkout(&keys, &key, &args, reply_ref)
+                                .await
+                        }
+                    }
+                    Err(_) => Err(()),
+                };
+                if stored.is_err() {
+                    Err(command_error(Reason::UnknownOutcome, if client_settings_receipt {
                 "Client settings may have changed; the outcome could not be recorded. Check settings before using a new request."
             } else {
                 "The Git operation may have changed the repository; its outcome could not be recorded. Check the repository before using a new request."
             }).into())
-        } else {
-            executed.map_err(Refused::cached)
-        }
-    } else if durable && !passing_refusal(&executed) {
-        let reply_ref = match &executed {
-            Ok(v) => Ok(v),
-            Err(r) => Err(&r.error),
-        };
-        let recorded = if pr_write {
-            let key_host = host.clone();
-            match tokio::task::spawn_blocking(move || key_host.keys()).await {
-                Ok(keys) => {
-                    super::command_receipts::finish_pr_write(&keys, &key, &args, reply_ref).await
+                } else {
+                    executed.map_err(Refused::cached)
                 }
-                Err(_) => Err(()),
-            }
-        } else {
-            box_record_command_receipt(host, &key, &args, reply_ref, receipt_best_effort).await
-        };
-        if recorded.is_err() {
-            Err(command_error(
+            } else if durable && !passing_refusal(&executed) {
+                let reply_ref = match &executed {
+                    Ok(v) => Ok(v),
+                    Err(r) => Err(&r.error),
+                };
+                let recorded = if pr_write {
+                    let key_host = host.clone();
+                    match tokio::task::spawn_blocking(move || key_host.keys()).await {
+                        Ok(keys) => {
+                            super::command_receipts::finish_pr_write(&keys, &key, &args, reply_ref)
+                                .await
+                        }
+                        Err(_) => Err(()),
+                    }
+                } else {
+                    box_record_command_receipt(host, &key, &args, reply_ref, receipt_best_effort)
+                        .await
+                };
+                if recorded.is_err() {
+                    Err(command_error(
                 Reason::UnknownOutcome,
                 if args.get("type").and_then(Value::as_str) == Some("issue_write") {
                     "The change may have been applied. Check the issue before trying again."
@@ -1462,15 +1527,17 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                 },
             )
             .into())
-        } else {
-            executed
-        }
-    } else {
-        executed
-    };
-    let reply = remember(host, key.clone(), args, executed, pathless_cache, read_only);
-    finish.answer(reply.clone());
-    reply
+                } else {
+                    executed
+                }
+            } else {
+                executed
+            };
+            let reply = remember(host, key.clone(), args, executed, pathless_cache, read_only);
+            finish.answer(reply.clone());
+            reply
+        }),
+    )
 }
 
 struct DetachedStart {
