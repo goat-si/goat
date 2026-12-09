@@ -1589,9 +1589,11 @@ impl McpHost for Host {
         args: &QueuedRunStartArgs,
     ) -> Result<(), SurfaceError> {
         // A thread on another machine is authorized there (queue_with_host).
-        let on = crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref());
-        if on.is_ok_and(|peer| peer.is_some()) {
-            return Ok(());
+        match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {}
+            Err(SurfaceResult::Error { error }) => return Err(error),
+            Err(_) => {}
         }
         self.own_child(caller, &args.thread_id)
             .map(|_| ())

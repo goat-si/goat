@@ -344,13 +344,22 @@ pub(crate) async fn authorize_host(
                 })?;
             require_not_approval_required(host, caller, "Promoting a queued run to steer")
                 .map_err(|e| *e)?;
-            // A thread on another machine is checked there (queue_with_host).
+            // A thread on another machine (threadId required) is checked there (queue_with_host).
             let on =
                 crate::mcp::remote_dispatch::resolve_target_host(host, decoded.host.as_deref());
-            if on.is_ok_and(|peer| peer.is_none()) {
-                resolve_thread_target(host, caller, decoded.thread_id.as_ref()).map_err(|e| *e)?;
+            match on {
+                Ok(Some(_)) if decoded.thread_id.is_some() => Ok(()),
+                Ok(None) => resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+                    .map(|_| ())
+                    .map_err(|e| *e),
+                Err(SurfaceResult::Error { error }) => Err(error),
+                _ => Err(SurfaceError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "threadId is required for a queue on another machine",
+                    false,
+                )),
             }
-            Ok(())
         }
         "worktree.restore" => {
             let decoded: WorktreeRestoreArgs =

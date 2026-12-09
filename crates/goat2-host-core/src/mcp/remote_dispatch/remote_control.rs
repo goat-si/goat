@@ -595,6 +595,10 @@ pub(super) async fn stop_remote(
             caller_runtime_mode,
             ..
         } if any => {
+            // The mode widens what the peer lets this caller stop: it must still hold right now.
+            if let Err(e) = super::remote_queue::recheck_caller(host, caller, &mode).await {
+                return e;
+            }
             *caller_runtime_mode = Some(mode);
         }
         PeerRpcBody::InterruptThread { run_id: None, .. } => {

@@ -164,8 +164,8 @@ pub(super) async fn handle_remote_stop(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
-    // Never queued behind a start in flight (Host::stop_thread), except under a full peer's
-    // ceiling, which only the thread's actor can check.
+    // Never queued behind a start in flight (Host::stop_thread), except under a caller's ceiling,
+    // which only the thread's actor can check.
     let stopped = match ceiling {
         Some(ceiling) => {
             goat2_host_ports::remote_symmetry::with_call_ceiling(
@@ -199,8 +199,8 @@ pub(super) async fn handle_remote_stop(
 
 /// The thread a peer's stop or interrupt reaches here. Without a caller mode (an older sender):
 /// only a thread it launched here, no ceiling (as before). With one: the thread a remote send
-/// reaches ([remote_write_target]); its launcher keeps no ceiling, a full peer's other threads get
-/// the caller's mode as their ceiling.
+/// reaches ([remote_write_target]) and its ceiling (the launch binding's and the caller's, or the
+/// caller's for a full peer), checked again in the thread's actor.
 #[allow(clippy::type_complexity)] // reason: one target and its optional ceiling, as the two handlers use them
 fn peer_control_target(
     host: &Host,
@@ -214,9 +214,9 @@ fn peer_control_target(
     let Some(mode) = caller_runtime_mode else {
         return authorize_peer_thread(host, peer, caller_thread_id, thread_id).map(|c| (c, None));
     };
-    let (card, ceiling, launcher) =
+    let (card, ceiling, _) =
         remote_write_target(host, peer, caller_thread_id, Some(mode), thread_id, access)?;
-    Ok((card, (!launcher).then_some(ceiling)))
+    Ok((card, Some(ceiling)))
 }
 
 /// Peer side of [cancel_dispatched]: the launcher cancels a thread it launched here as

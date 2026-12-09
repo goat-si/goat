@@ -567,3 +567,26 @@ async fn queue_and_stop_with_host_reach_a_thread_another_machine_did_not_launch(
     caller_host.shutdown().await;
     owner.shutdown().await;
 }
+
+/// C-Gate r1 P1: the mode a stop or queue write carries is checked again right before it leaves
+/// (after the handshake): a caller whose mode changed, or whose run ended, sends nothing.
+#[tokio::test]
+async fn a_write_that_carries_a_stale_mode_or_an_ended_run_is_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path(), "m-here").await;
+    let me = thread(&host, ORIGIN_THREAD, RuntimeMode::FullAccess);
+    let caller = active(&host, &me);
+    let recheck = |mode: RuntimeMode| {
+        let (host, caller) = (host.clone(), caller.clone());
+        async move { remote_queue::recheck_caller(&host, &caller, &mode).await }
+    };
+    assert!(recheck(RuntimeMode::FullAccess).await.is_ok());
+    let stale = recheck(RuntimeMode::AutoAcceptEdits).await.unwrap_err();
+    assert_eq!(reason(&stale), "caller_changed");
+    host.inner.runtime.lock().unwrap().remove(&me);
+    assert_ne!(
+        reason(&recheck(RuntimeMode::FullAccess).await.unwrap_err()),
+        "ok"
+    );
+    host.shutdown().await;
+}

@@ -59,18 +59,10 @@ pub(crate) async fn queue_remote(
             false,
         );
     }
-    let stamp = match mode {
-        // After the handshake: still live, in the same mode, and the brain permit still good.
-        Some(ref mode) => match verify_caller_active(host, caller).await {
+    let stamp = match &mode {
+        // After the handshake: still live, in the same mode, out of Plan, the brain permit good.
+        Some(mode) => match recheck_caller(host, caller, mode).await {
             Err(e) => return e,
-            Ok(()) if remote_send_ceiling(host, caller).ok().as_ref() != Some(mode) => {
-                return SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
-                    "caller_changed",
-                    "This thread's runtime mode changed during the call; nothing was sent.",
-                    false,
-                );
-            }
             Ok(()) => match caller_brain_stamp(host, caller) {
                 Ok(stamp) => stamp,
                 Err(e) => return e,
@@ -105,7 +97,8 @@ pub(crate) async fn queue_remote(
             SurfaceResult::ok(value)
         }
         Ok((resp, _, _)) => resp.into_surface(),
-        Err(SurfaceResult::Error { error }) if write => SurfaceResult::err(
+        // A retryable failure may have happened after the frame left; others are refused before it.
+        Err(SurfaceResult::Error { error }) if write && error.retryable => SurfaceResult::err(
             ErrorCode::UnknownOutcome,
             "unknown_outcome",
             format!(
@@ -116,6 +109,34 @@ pub(crate) async fn queue_remote(
         ),
         Err(err) => err,
     }
+}
+
+/// Right before a write that carries `mode` leaves for another machine (after the handshake, as
+/// `thread_send_remote` checks it): the caller is still live, still in `mode` and not in Plan mode.
+/// Nothing was sent when this refuses.
+pub(super) async fn recheck_caller(
+    host: &Host,
+    caller: &Caller,
+    mode: &RuntimeMode,
+) -> Result<(), SurfaceResult> {
+    verify_caller_active(host, caller).await?;
+    if &remote_send_ceiling(host, caller)? != mode {
+        return Err(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "caller_changed",
+            "This thread's runtime mode changed during the call; nothing was sent.",
+            false,
+        ));
+    }
+    if host.is_plan_mode(caller).await || host.caller_in_plan_mode(caller).await {
+        return Err(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "caller_changed",
+            "This thread switched to Plan mode during the call; nothing was sent.",
+            false,
+        ));
+    }
+    Ok(())
 }
 
 /// Peer side of [queue_remote]: a read for the thread's launcher or any thread for a full peer; a

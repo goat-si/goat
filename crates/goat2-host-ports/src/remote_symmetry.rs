@@ -129,7 +129,7 @@ pub fn without_host(mut args: Value) -> Value {
 }
 
 /// The fields of a project another machine reads (`project.list`/`project.read` with `host`): its
-/// id, title, folder, model and dates, and how many scripts it has. Script commands and the other
+/// id, title, folder, model label and dates, and how many scripts it has. Script commands and the other
 /// project settings stay on the machine that owns the project: they can hold credentials no secret
 /// store knows, so redaction alone cannot keep them there.
 pub fn remote_project_summary(project: &goat2_contracts::Project) -> Value {
@@ -138,7 +138,15 @@ pub fn remote_project_summary(project: &goat2_contracts::Project) -> Value {
         "title": project.title,
         "workspaceRoot": project.workspace_root,
         "scriptCount": project.scripts.len(),
-        "defaultModelSelection": project.default_model_selection,
+        // A label only: free-text model options stay on that machine with the script commands.
+        "defaultModel": project.default_model_selection.as_ref().map(|m| {
+            let label = if m.instance_id.as_str().is_empty() {
+                m.model.clone()
+            } else {
+                format!("{}/{}", m.instance_id, m.model)
+            };
+            goat2_contracts::text::clamp_chars(&label, 120)
+        }),
         "updatedAt": project.updated_at,
         "pinnedAt": project.pinned_at,
         "archivedAt": project.archived_at,
