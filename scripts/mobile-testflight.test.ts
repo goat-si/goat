@@ -359,6 +359,25 @@ describe("simulator Release signing (#4772)", () => {
     fat.set(thin, 64);
     assert.deepEqual(readMachOSection(fat, "__TEXT", "__entitlements"), plist);
     assert.equal(readMachOSection(new Uint8Array([0, 1, 2, 3]), "__TEXT", "__entitlements"), null);
+    // Truncated input answers null, never a RangeError.
+    assert.equal(readMachOSection(fat.subarray(0, 8), "__TEXT", "__entitlements"), null);
+    assert.equal(readMachOSection(thin.subarray(0, 40), "__TEXT", "__entitlements"), null);
+    assert.equal(readMachOSection(thin.subarray(0, 120), "__TEXT", "__entitlements"), null);
+  });
+
+  it("refuses an app whose signature carries keychain-access-groups: the simulator will not launch it", () => {
+    assert.deepEqual(
+      simulatorAppProblems(
+        {
+          signature: xcodeSigned,
+          verified: true,
+          signedEntitlements: "<plist><dict><key>keychain-access-groups</key><array/></dict></plist>",
+          simulatedEntitlements: { "keychain-access-groups": [bundleId] },
+        },
+        bundleId,
+      ),
+      ["the signature carries keychain-access-groups, so the simulator refuses to launch the app"],
+    );
   });
 
   const xcodeSigned = "Executable=/x/GOAT2.app/GOAT2\nCodeDirectory v=20400 size=1 flags=0x2(adhoc) hashes=1+7\nSignature=adhoc\n";
@@ -367,14 +386,14 @@ describe("simulator Release signing (#4772)", () => {
   it("accepts an Xcode ad hoc signed app whose executable carries its keychain group", () => {
     assert.deepEqual(
       simulatorAppProblems(
-        { signature: xcodeSigned, verified: true, simulatedEntitlements: { "keychain-access-groups": [bundleId] } },
+        { signature: xcodeSigned, verified: true, signedEntitlements: "", simulatedEntitlements: { "keychain-access-groups": [bundleId] } },
         bundleId,
       ),
       [],
     );
     assert.deepEqual(
       simulatorAppProblems(
-        { signature: xcodeSigned, verified: true, simulatedEntitlements: { "keychain-access-groups": [`ABCDE12345.${bundleId}`] } },
+        { signature: xcodeSigned, verified: true, signedEntitlements: "", simulatedEntitlements: { "keychain-access-groups": [`ABCDE12345.${bundleId}`] } },
         bundleId,
       ),
       [],
@@ -383,27 +402,27 @@ describe("simulator Release signing (#4772)", () => {
 
   it("refuses the linker-signed app CODE_SIGNING_ALLOWED=NO produced, and unresolved or foreign groups", () => {
     const linkerSigned = "CodeDirectory v=20400 size=1 flags=0x20002(adhoc,linker-signed) hashes=1+0\nSignature=adhoc\n";
-    assert.deepEqual(simulatorAppProblems({ signature: linkerSigned, verified: true, simulatedEntitlements: null }, bundleId), [
+    assert.deepEqual(simulatorAppProblems({ signature: linkerSigned, verified: true, signedEntitlements: "", simulatedEntitlements: null }, bundleId), [
       "the app is only linker-signed: Xcode did not sign it with its entitlements",
       "the executable has no simulated entitlements section",
     ]);
     assert.equal(
       simulatorAppProblems(
-        { signature: xcodeSigned, verified: true, simulatedEntitlements: { "keychain-access-groups": ["$(AppIdentifierPrefix)si.goat.goat2.mobile"] } },
+        { signature: xcodeSigned, verified: true, signedEntitlements: "", simulatedEntitlements: { "keychain-access-groups": ["$(AppIdentifierPrefix)si.goat.goat2.mobile"] } },
         bundleId,
       ).length,
       1,
     );
     assert.equal(
       simulatorAppProblems(
-        { signature: xcodeSigned, verified: true, simulatedEntitlements: { "keychain-access-groups": ["si.goat.goat2.mobile.preview"] } },
+        { signature: xcodeSigned, verified: true, signedEntitlements: "", simulatedEntitlements: { "keychain-access-groups": ["si.goat.goat2.mobile.preview"] } },
         bundleId,
       ).length,
       1,
     );
     assert.deepEqual(
       simulatorAppProblems(
-        { signature: "Signature=Apple Development\n", verified: false, simulatedEntitlements: { "keychain-access-groups": [bundleId] } },
+        { signature: "Signature=Apple Development\n", verified: false, signedEntitlements: "", simulatedEntitlements: { "keychain-access-groups": [bundleId] } },
         bundleId,
       ),
       ["codesign --verify rejects the app or a bundle nested in it", "the app is not signed ad hoc"],

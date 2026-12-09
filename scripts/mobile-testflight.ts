@@ -348,6 +348,7 @@ export function readMachOSection(
     base = -1;
     for (let index = 0; index < count; index += 1) {
       const entry = 8 + index * 20;
+      if (entry + 20 > file.byteLength) return null;
       if (view.getUint32(entry, false) === CPU_TYPE_ARM64) {
         base = view.getUint32(entry + 8, false);
         break;
@@ -359,13 +360,15 @@ export function readMachOSection(
   const commands = view.getUint32(base + 16, true);
   let command = base + 32;
   for (let index = 0; index < commands; index += 1) {
+    if (command + 8 > file.byteLength) return null;
     const kind = view.getUint32(command, true);
     const size = view.getUint32(command + 4, true);
     if (size < 8 || command + size > file.byteLength) return null;
-    if (kind === LC_SEGMENT_64 && fixedName(file, command + 8) === segmentName) {
+    if (kind === LC_SEGMENT_64 && size >= 72 && fixedName(file, command + 8) === segmentName) {
       const sections = view.getUint32(command + 64, true);
       for (let section = 0; section < sections; section += 1) {
         const header = command + 72 + section * 80;
+        if (header + 80 > command + size) return null;
         if (fixedName(file, header) !== sectionName) continue;
         const length = Number(view.getBigUint64(header + 40, true));
         const offset = base + view.getUint32(header + 48, true);
@@ -383,6 +386,8 @@ export interface SimulatorAppFacts {
   readonly signature: string;
   /** Whether `codesign --verify --deep --strict` accepted the app and everything nested in it. */
   readonly verified: boolean;
+  /** The entitlements in the code signature (`codesign -d --entitlements - --xml`), empty when it has none. */
+  readonly signedEntitlements: string;
   /** The executable's simulated entitlements (`__TEXT,__entitlements`) as JSON, or null when it has none. */
   readonly simulatedEntitlements: Readonly<Record<string, unknown>> | null;
 }
@@ -397,6 +402,9 @@ export function simulatorAppProblems(
   if (!/^Signature=adhoc$/m.test(facts.signature)) problems.push("the app is not signed ad hoc");
   if (/linker-signed/.test(facts.signature)) {
     problems.push("the app is only linker-signed: Xcode did not sign it with its entitlements");
+  }
+  if (facts.signedEntitlements.includes("keychain-access-groups")) {
+    problems.push("the signature carries keychain-access-groups, so the simulator refuses to launch the app");
   }
   const groups = facts.simulatedEntitlements?.["keychain-access-groups"];
   if (facts.simulatedEntitlements === null) {
@@ -419,6 +427,11 @@ function readSimulatorAppFacts(appPath: string, executable: string): SimulatorAp
     { encoding: "utf8" },
   );
   const display = NodeChildProcess.spawnSync("codesign", ["-dvv", appPath], { encoding: "utf8" });
+  const signed = NodeChildProcess.spawnSync(
+    "codesign",
+    ["-d", "--entitlements", "-", "--xml", appPath],
+    { encoding: "utf8" },
+  );
   const section = readMachOSection(
     NodeFS.readFileSync(NodePath.join(appPath, executable)),
     "__TEXT",
@@ -435,6 +448,7 @@ function readSimulatorAppFacts(appPath: string, executable: string): SimulatorAp
   return {
     signature: `${display.stdout}${display.stderr}`,
     verified: verify.status === 0,
+    signedEntitlements: signed.status === 0 ? signed.stdout : "",
     simulatedEntitlements,
   };
 }

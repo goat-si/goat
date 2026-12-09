@@ -1019,4 +1019,3 @@ it("does not dial the same Pen link twice while its pairing runs, and still retr
   expect(retryPair).toHaveBeenCalledWith(link);
   expect(screen.container.textContent).toContain("Machine paired");
 });
-
