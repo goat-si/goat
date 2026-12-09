@@ -39,3 +39,27 @@ Baseline `cbc1142527` (goat2), 2026-12-09.
 - `node --test` / vitest for the new tray asset test, the icns geometry test.
 - `pnpm -r typecheck`, `pnpm check:ratchets`, `scripts/check-discipline.ts` on the diff.
 - Before/after captures in the PR body.
+
+## Build & Check (2026-12-09)
+Branch `goat2_icon-size-4759`; implementation commit `09ba472595`.
+
+- Plan audit (Terra xhigh): PASS, P2 only. Taken: tray PNGs and embedding documented in `assets/goat2/README.md` and
+  `docs/PROVENANCE.md`; renderer checked in as `scripts/render-macos-icons.sh`; glyph thresholds set below the rendered
+  values (tray glyph >= 17 x 15 pt at 1x and 2x, rendered 18 x 16 pt; Dock glyph >= 75% x 66% of the tile, rendered
+  656 x 581 px = 79.6% x 70.5%). The 18 pt size is a design choice that matches neighbouring menu bar extras; the probe
+  captures are its evidence.
+- Observed: the renderer run twice gives byte-identical `goat2.icns`, `goat2-macos-1024.png` and `trayTemplate@2x.png`;
+  run on the old SVGs it reproduces the old 1024 PNG up to edge anti-aliasing (802 pixels differ by > 16).
+- Red-first: `node --test src/tray/macIconAssets.test.ts` (apps/desktop) fails 2 of 3 with the baseline assets (template
+  size; "Dock glyph is 538 px wide") and passes 3 of 3 with the new ones.
+- `node --test 'src/tray/*.test.ts'`: 32 pass, 0 fail, 2 cancelled; the 2 cancelled are in `stopComputerUse.test.ts` and
+  cancel the same way on the baseline (unrelated).
+- `pnpm run typecheck` (apps/desktop) exit 0; `pnpm check:ratchets` exit 0; `node scripts/check-discipline.ts cbc1142527 HEAD`
+  0 findings.
+- Visual: an AppKit probe put the old (16 pt) and new (18 pt) template in the real menu bar of a macOS 27 Mac on a 1x
+  display; the new glyph matches the neighbouring extras. The old and new icns drawn by AppKit at 64 pt next to the
+  system icons of Notes, ChatGPT, Mail and Calendar: the tile already matched, the new glyph matches the neighbours'.
+
+NOT RUN: packaged-app check of the Dock and menu bar (no `build-dev-app.sh` run; the bundle copies the same
+`assets/goat2/goat2.icns` and embeds `trayAssets.ts` unchanged in code), Retina (2x) menu bar capture (this Mac's display
+is 1x; the 2x PNG is covered by the geometry test), light menu bar appearance capture.
