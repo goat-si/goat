@@ -1358,16 +1358,16 @@ func (d *Daemon) nodeName() string {
 
 // AccountLoginResult is the reply for control ops "account.login" and "account.login.complete".
 type AccountLoginResult struct {
-	Provider        string              `json:"provider"`
-	LoginURL        string              `json:"loginUrl"`
-	VerificationURI string              `json:"verificationUri,omitempty"`
-	UserCode        string              `json:"userCode,omitempty"`
-	DeviceCode      string              `json:"deviceCode,omitempty"`
-	Interval        int                 `json:"interval,omitempty"`
-	ExpiresIn       int                 `json:"expiresIn,omitempty"`
-	ExpiresAt       int64               `json:"expiresAt,omitempty"`
-	NativeRequired  bool                `json:"nativeRequired,omitempty"`
-	Message         string              `json:"message,omitempty"`
+	Provider        string                 `json:"provider"`
+	LoginURL        string                 `json:"loginUrl"`
+	VerificationURI string                 `json:"verificationUri,omitempty"`
+	UserCode        string                 `json:"userCode,omitempty"`
+	DeviceCode      string                 `json:"deviceCode,omitempty"`
+	Interval        int                    `json:"interval,omitempty"`
+	ExpiresIn       int                    `json:"expiresIn,omitempty"`
+	ExpiresAt       int64                  `json:"expiresAt,omitempty"`
+	NativeRequired  bool                   `json:"nativeRequired,omitempty"`
+	Message         string                 `json:"message,omitempty"`
 	Account         AccountStatus          `json:"account"`
 	EarlyAccess     *AccountEarlyAccess    `json:"earlyAccess,omitempty"`
 	MeshJoin        *AccountMeshJoinStatus `json:"meshJoin,omitempty"`
