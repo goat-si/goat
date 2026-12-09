@@ -12,6 +12,7 @@ pub mod brain_deadline;
 #[cfg(windows)]
 pub mod conpty;
 pub mod fs_gate;
+pub mod install_lock;
 pub mod node_inspector;
 #[cfg(windows)]
 pub mod owner_acl;

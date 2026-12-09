@@ -10,6 +10,7 @@ import { demoArtifactFleetSnapshot, demoFleetSnapshot, demoLocalProjects, demoMa
 import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage.ts";
 import { demoForgePullRequests } from "./demoPullRequests.ts";
 import { withManyThreads } from "./demoManyThreads.ts";
+import { applyDemoPresets } from "./demoPresets.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withRemoteProjectScripts, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
 
@@ -73,6 +74,8 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     world.projects = demoLocalProjects();
   }
   if (frozen && typeof window !== "undefined") (window as unknown as { __goat2Fake?: FakeHost }).__goat2Fake = fake; // tests count frames
+  // #4675: `demo=` presets put the host into hook states by navigation alone (GOAT's built-in tab); a bad list throws.
+  applyDemoPresets(fake, params.get("demo"), fakeScene);
   // 12P-1 is a cold start: the host is not up yet, the UI draws the last session's cache.
   const cache = scene === "12P-1" || scene === "1N65-1" ? {
     load: () => ({ cards: Object.fromEntries(Object.values(world.threads).map((t) => [t.card.id, t.card])), bots: Object.fromEntries(world.bots.map((b) => [b.botId, b])), lines: scene === "12P-1" ? { "t-reviewer": world.threads["t-reviewer"]!.lines } : {} }),

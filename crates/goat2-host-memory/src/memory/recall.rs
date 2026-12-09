@@ -22,7 +22,7 @@
 //!   relevance gate) for shared and bot-scoped memory, degrading to a single-shot Exact + FTS5
 //!   probe when the primary slice of the deadline elapses.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -1001,6 +1001,27 @@ pub async fn recall_for_turn_with_backend(
     let mut seen_this_turn: HashSet<(String, String)> = HashSet::new();
     candidates.retain(|c| seen_this_turn.insert(c.chunk_key.clone()));
 
+    // The same fact copied onto several pages is recalled once (best-ranked copy); the other
+    // copies count as injected with it so a later turn does not bring them back.
+    let mut kept_by_text: HashMap<String, (String, String)> = HashMap::new();
+    let mut text_copies: Vec<((String, String), (String, String))> = Vec::new();
+    candidates.retain(|c| {
+        let key = recall_text_key(&c.snippet);
+        if key.is_empty() {
+            return true;
+        }
+        match kept_by_text.get(&key) {
+            Some(kept) => {
+                text_copies.push((kept.clone(), c.chunk_key.clone()));
+                false
+            }
+            None => {
+                kept_by_text.insert(key, c.chunk_key.clone());
+                true
+            }
+        }
+    });
+
     let today = now_utc.date_naive();
     // All nonces have the same width, so selection and its character budget are stable.
     let (provisional_block, selected_chunks) =
@@ -1023,6 +1044,13 @@ pub async fn recall_for_turn_with_backend(
 
     for chunk in &selected_chunks {
         already_injected.insert(chunk.chunk_key.clone());
+    }
+    let selected_keys: HashSet<&(String, String)> =
+        selected_chunks.iter().map(|c| &c.chunk_key).collect();
+    for (kept, copy) in text_copies {
+        if selected_keys.contains(&kept) {
+            already_injected.insert(copy);
+        }
     }
 
     Some(TurnRecallOutput {
@@ -1839,6 +1867,17 @@ pub fn format_observed_date(observed_date: Option<&str>, today: NaiveDate) -> Op
         format!("{days}d ago")
     };
     Some(format!("{date_part} ({rel})"))
+}
+
+/// Whitespace-insensitive text of a recalled snippet, without a leading bullet marker. Case stays
+/// significant so case-distinct paths and identifiers never merge.
+fn recall_text_key(snippet: &str) -> String {
+    let trimmed = snippet.trim();
+    let content = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .unwrap_or(trimmed);
+    content.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn render_recalled_memories_block(
@@ -2979,5 +3018,70 @@ mod tests {
         assert_eq!(out.chunks.len(), 1);
         assert_eq!(out.chunks[0].path, "concepts/deploy.md");
         assert!(!out.rendered_block.contains("Routine deployment check"));
+    }
+
+    #[tokio::test]
+    async fn same_fact_on_two_pages_is_recalled_once_and_not_reinjected_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("memory");
+        fs::create_dir_all(root.join("concepts")).unwrap();
+        let page = |id: &str| {
+            format!(
+                "---\nid: {id}\nkind: concept\n---\n\n## Current\n\
+                 <!-- fact:ops.rollout observed:2026-12-01 src:user -->\n\
+                 - Production releases use blue-green canary stages in Tokyo.\n"
+            )
+        };
+        fs::write(
+            root.join("concepts/rollout.md"),
+            page("01JE9DUP0000000000000000A1"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("concepts/deploys.md"),
+            page("01JE9DUP0000000000000000B2"),
+        )
+        .unwrap();
+        let hit = |path: &str, score: i64, cos: f32| RecallSearchHit {
+            hit: MemorySearchHit {
+                path: path.to_owned(),
+                kind: MemoryFileKind::Concept,
+                line: 7,
+                end_line: 7,
+                excerpt: "Production releases use blue-green canary stages in Tokyo.".to_owned(),
+                match_kind: MemoryMatchKind::Semantic,
+                score,
+                revision: format!("sha256:{path}"),
+                updated_at: "2026-12-02T00:00:00Z".to_owned(),
+            },
+            semantic_cosine_bps: cosine_to_bps(cos),
+        };
+        let backend = SemanticTestBackend {
+            root,
+            hits: vec![
+                hit("concepts/rollout.md", 19_672, 0.74),
+                hit("concepts/deploys.md", 19_000, 0.72),
+            ],
+        };
+        let now = DateTime::parse_from_rfc3339("2026-12-02T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut dedup = HashSet::new();
+        let req = base_request("How do production releases roll out in Tokyo?");
+        let out =
+            recall_for_turn_with_backend(&backend, &req, &mut dedup, now, NON_DEADLINE_TEST_BUDGET)
+                .await
+                .expect("the fact is relevant");
+        assert_eq!(out.chunks.len(), 1, "{:#?}", out.chunks);
+        assert_eq!(out.chunks[0].path, "concepts/rollout.md");
+        assert_eq!(out.rendered_block.matches("blue-green canary").count(), 1);
+
+        let again =
+            recall_for_turn_with_backend(&backend, &req, &mut dedup, now, NON_DEADLINE_TEST_BUDGET)
+                .await;
+        assert!(
+            again.is_none(),
+            "the copy on the second page must not be injected on a later turn"
+        );
     }
 }

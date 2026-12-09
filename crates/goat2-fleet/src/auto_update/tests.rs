@@ -83,6 +83,7 @@ fn a_child_moves_opencodex_only_after_home_reaches_target_and_its_server_never_w
     let memory = Memory::default();
     let home_behind = HomeView {
         opencodex_version: Some("2.100.12".into()),
+        ..HomeView::default()
     };
     let plan = plan_round(
         ON,
@@ -120,6 +121,7 @@ fn a_child_moves_opencodex_only_after_home_reaches_target_and_its_server_never_w
     for version in ["v2.100.14", "2.100.15"] {
         let home = HomeView {
             opencodex_version: Some(version.into()),
+            ..HomeView::default()
         };
         let plan = plan_round(
             ON,
@@ -360,4 +362,74 @@ fn a_backing_off_target_never_holds_back_the_others() {
     record_round(&mut memory, &[(server, true)], 2);
     assert_eq!(memory.not_before_ms, until);
     assert_eq!(memory.failures.len(), 1);
+}
+
+/// #4768: a Child's GOAT 2 server waits while its Home is known to run an older server and updates
+/// it itself; an unknown Home, a Home that does not update its server, or a wait past
+/// MAX_HOME_SERVER_WAIT_MS never holds it (the 2026-12-07 wedge).
+#[test]
+fn a_childs_server_waits_for_a_home_that_is_behind_but_never_for_good() {
+    let rows = [candidate(
+        "local:server",
+        ItemKind::Server,
+        "goat2-v0.1.0-nightly.20261205.3",
+        "goat2-v0.1.0-nightly.20261205.6",
+    )];
+    let memory = Memory::default();
+    let child = |home: &HomeView| {
+        plan_round(
+            ON,
+            Some(0),
+            Some(Role::Child),
+            Some(home),
+            &rows,
+            &memory,
+            0,
+        )
+    };
+    let behind = HomeView {
+        server_version: Some("goat2-v0.1.0-nightly.20261205.3".into()),
+        ..HomeView::default()
+    };
+    let plan = child(&behind);
+    assert!(plan.apply.is_empty(), "{plan:?}");
+    assert_eq!(plan.held[0].1, Held::WaitingForHome);
+    for home in [
+        HomeView {
+            server_version: Some("goat2-v0.1.0-nightly.20261205.6".into()),
+            ..HomeView::default()
+        },
+        HomeView::default(),
+        HomeView {
+            server_wait_over: true,
+            ..behind.clone()
+        },
+    ] {
+        assert_eq!(ids(&child(&home)), ["local:server"], "{home:?}");
+    }
+    // No Home at all, and the Home itself: never held.
+    assert_eq!(
+        ids(&plan_round(
+            ON,
+            Some(0),
+            Some(Role::Child),
+            None,
+            &rows,
+            &memory,
+            0
+        )),
+        ["local:server"]
+    );
+    assert_eq!(
+        ids(&plan_round(
+            ON,
+            Some(0),
+            Some(Role::Home),
+            Some(&behind),
+            &rows,
+            &memory,
+            0
+        )),
+        ["local:server"]
+    );
 }

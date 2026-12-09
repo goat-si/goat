@@ -47,9 +47,9 @@ impl Host {
     /// Install the task running this host's Pen service once (`OnceLock::set`).
     pub fn set_pen_service(
         &self,
-        task: tokio::task::JoinHandle<()>,
-    ) -> Result<(), tokio::task::JoinHandle<()>> {
-        self.inner.mesh.pen_service().set(task)
+        service: super::PenServiceTask,
+    ) -> Result<(), super::PenServiceTask> {
+        self.inner.mesh.pen_service().set(service)
     }
 
     /// The scheduler background work is touched through.

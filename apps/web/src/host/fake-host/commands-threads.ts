@@ -13,6 +13,9 @@ import { TUI_HOLDS,type FakeThread,type RunFrame } from "./types.ts";
 import { fakeHostCounters,cascadeStamp,demoWorkspace } from "./helpers.ts";
 import { FakeHostStartCommands,type StartCommandType } from "./commands-start.ts";
 
+/** Demo preset phone-scan: how long the pairing QR shows before the demo phone scans it. */
+const PHONE_AUTO_SCAN_MS = 1_500;
+
 /** The frame types runThreadCommands answers before handing the rest to runStartCommands. */
 export type ThreadCommandType =
   | "respond_worktree_cleanup_preview" | "workspace_search_entries" | "workspace_search_contents" | "list_worktrees"
@@ -108,6 +111,12 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
           return this.fail("not_available", "this machine has no relay a phone may dial and no private or Tailscale address");
         }
         this.phoneInvite = { inviteId: `demo-invite-${String(++this.phoneSeq).padStart(4, "0")}`, qr: "goat-pair-demo", expiresAt: new Date(Date.now() + 600_000).toISOString() };
+        if (this.phoneAutoScan !== null) {
+          const { inviteId } = this.phoneInvite;
+          const phone = this.phoneAutoScan;
+          // The QR stays on screen for a moment first; a cancelled or replaced invite is not scanned.
+          setTimeout(() => { if (this.phoneInvite?.inviteId === inviteId) this.scanPhoneInvite(phone.name, phone.platform, phone.code); }, PHONE_AUTO_SCAN_MS);
+        }
         return this.ok({ phoneInvite: this.phoneInvite });
       case "answer_phone_pairing":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");

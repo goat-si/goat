@@ -423,3 +423,119 @@ fn remember_routing_replace_and_l1_context_block_caps() {
     assert!(trunc.chars().count() <= MEMORY_INJECT_L1_MAX_CHARS);
     assert!(trunc.contains("[truncated:"));
 }
+
+/// Remembering the same fact again (no explicit memory_id) must reuse the stored block instead of
+/// appending a second copy that inflates the L1 `MEMORY.md` prompt slot.
+#[test]
+fn remember_same_text_twice_without_id_keeps_one_l1_block() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    let req = |text: &str, src: &str| RememberRequest {
+        scope: MemoryScope::User,
+        text: text.to_owned(),
+        memory_id: None,
+        project_key: None,
+        thread_id: None,
+        source_id: Some(src.to_owned()),
+        actor: "agent".to_owned(),
+        provenance: None,
+    };
+
+    let first = store
+        .remember(req("Prefers concise Korean answers.", "thread-1:msg-1"))
+        .unwrap();
+    assert!(!first.replaced);
+    let second = store
+        .remember(req(
+            "  Prefers   concise Korean answers.  ",
+            "thread-2:msg-7",
+        ))
+        .unwrap();
+    assert!(
+        second.replaced,
+        "an identical fact is an update, not a new block"
+    );
+    assert_eq!(second.memory_id, first.memory_id);
+
+    let other = store
+        .remember(req("Prefers concise English answers.", "thread-3:msg-1"))
+        .unwrap();
+    assert!(!other.replaced);
+    assert_ne!(other.memory_id, first.memory_id);
+
+    let mem = store.read_file("MEMORY.md", false).unwrap();
+    assert_eq!(
+        mem.content
+            .matches("Prefers concise Korean answers.")
+            .count(),
+        1
+    );
+    assert_eq!(mem.content.matches("<!-- mem:").count(), 2);
+    assert!(
+        mem.content.contains("src:thread-1:msg-1"),
+        "a repeat keeps the stored block as is"
+    );
+    assert_eq!(second.revision, first.revision, "a repeat writes nothing");
+}
+
+/// A repeat must not rewrite a pinned block (dropping its comment tokens) nor reuse a block that
+/// dream maintenance moved under `## History`: re-asserting such a fact makes it current again.
+#[test]
+fn remember_repeat_keeps_pins_and_revives_history_facts_as_current() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    store
+        .write_file(edit(
+            "MEMORY.md",
+            "# Rules\n\n<!-- mem:pinned-1 src:user provenance:dream_verified_pinned@2026-12-01 -->\n\
+             - Always run canary before deploy.\n\n## History\n\n\
+             <!-- mem:old-1 src:user -->\n- Ships from the Tokyo region.\n",
+        ))
+        .unwrap();
+    let req = |text: &str| RememberRequest {
+        scope: MemoryScope::User,
+        text: text.to_owned(),
+        memory_id: None,
+        project_key: None,
+        thread_id: None,
+        source_id: Some("thread-5:msg-2".to_owned()),
+        actor: "agent".to_owned(),
+        provenance: None,
+    };
+
+    let pinned = store
+        .remember(req("Always run canary before deploy."))
+        .unwrap();
+    assert!(pinned.replaced);
+    assert_eq!(pinned.memory_id, "pinned-1");
+    let revived = store.remember(req("Ships from the Tokyo region.")).unwrap();
+    assert!(!revived.replaced);
+    assert_ne!(revived.memory_id, "old-1");
+    let again = store.remember(req("Ships from the Tokyo region.")).unwrap();
+    assert!(
+        again.replaced,
+        "the revived fact is current, so a repeat finds it"
+    );
+    assert_eq!(again.memory_id, revived.memory_id);
+
+    let mem = store.read_file("MEMORY.md", false).unwrap();
+    let (current, history) = mem.content.split_once("## History").unwrap();
+    assert!(current.contains(&format!("<!-- mem:{}", revived.memory_id)));
+    assert!(current.contains("- Ships from the Tokyo region."));
+    assert!(history.contains("<!-- mem:old-1 src:user -->"));
+    assert!(
+        mem.content
+            .contains("provenance:dream_verified_pinned@2026-12-01")
+    );
+    assert_eq!(
+        mem.content
+            .matches("Always run canary before deploy.")
+            .count(),
+        1
+    );
+    assert_eq!(
+        mem.content.matches("Ships from the Tokyo region.").count(),
+        2
+    );
+    assert!(mem.content.contains("<!-- mem:old-1 src:user -->"));
+}

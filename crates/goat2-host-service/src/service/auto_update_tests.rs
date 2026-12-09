@@ -307,7 +307,10 @@ impl AutoUpdateHost for FakeHost {
         self.replacements.lock().unwrap().push(version.to_owned());
         let (sender, done) = tokio::sync::oneshot::channel();
         *self.updater_done.lock().unwrap() = Some(sender);
-        Ok(UpdaterWatch { done })
+        Ok(UpdaterWatch {
+            done,
+            release_after_ms: self.now_ms() + UPDATER_BOUND_MS,
+        })
     }
     fn stopping(&self) -> bool {
         *self.stopping.lock().unwrap()
@@ -576,6 +579,40 @@ async fn the_server_is_replaced_last_only_when_idle_and_confirmed_when_it_comes_
         confirmed.detail.as_deref(),
         Some("GOAT 2 server 0.4.0 → 0.5.0")
     );
+}
+
+/// #4768: a server that comes back past the version it was replaced with (or spelled `v0.5.0`) is
+/// confirmed; an exact string comparison failed it and backed off.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_comes_back_newer_than_its_target_is_confirmed() {
+    for came_back in ["0.5.1", "v0.5.0"] {
+        let fleet = Arc::new(FakeFleet {
+            targets: vec![target("local", true)],
+            ..FakeFleet::default()
+        });
+        fleet
+            .servers
+            .lock()
+            .unwrap()
+            .insert("local".into(), server("0.4.0", "0.5.0"));
+        let host = Arc::new(FakeHost::new(true));
+        let runner = runner(&fleet, &host, None);
+        assert_eq!(
+            runner.run_round().await.outcome,
+            FleetAutoUpdateOutcome::Updating
+        );
+        fleet
+            .servers
+            .lock()
+            .unwrap()
+            .insert("local".into(), server(came_back, came_back));
+        next_round(&host).await;
+        assert_eq!(
+            runner.run_round().await.outcome,
+            FleetAutoUpdateOutcome::Updated,
+            "{came_back}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -932,13 +969,15 @@ async fn a_failing_runtime_update_never_holds_back_the_server() {
     assert!(detail.contains("GOAT 2 server 0.4.0 → 0.5.0"), "{detail}");
 }
 
-/// The server follows only this machine's own switch (GOAT 1 runs the server update per server,
-/// apps/server/src/cloud/autoUpdate.ts:104-150): a Child whose Home cannot be found, read, or is
-/// still behind replaces its server anyway; only OpenCodex waits for the Home. lidge, mac-studio,
+/// The server follows this machine's own switch (GOAT 1 runs the server update per server,
+/// apps/server/src/cloud/autoUpdate.ts:104-150): a Child whose Home cannot be found or read replaces
+/// its server anyway; a Home known to be behind holds it back only while that Home updates its own
+/// server, and at most MAX_HOME_SERVER_WAIT_MS (#4768). lidge, mac-studio,
 /// macbookair, macbookpro2 and macmini sat on "Waiting to read its OpenCodex Home's automatic-update
 /// settings" with an idle machine and a published server release (2026-12-07).
 #[tokio::test(start_paused = true)]
-async fn a_child_replaces_its_server_without_waiting_for_its_home() {
+async fn a_child_replaces_its_server_without_waiting_for_an_unknown_home_and_waits_bounded_for_one_behind()
+ {
     let fleet = Arc::new(FakeFleet {
         targets: vec![target("local", true), target("studio", false)],
         ..FakeFleet::default()
@@ -967,8 +1006,8 @@ async fn a_child_replaces_its_server_without_waiting_for_its_home() {
         "OpenCodex never runs ahead of its Home"
     );
 
-    // Home found, its switches read, still on the old OpenCodex and server: the server goes,
-    // OpenCodex waits.
+    // Home found, its switches read, still on the old OpenCodex and server, updating its own server
+    // automatically: the Child's server waits for it (#4768), and so does OpenCodex.
     fleet.set_runtimes(
         "studio",
         vec![runtime(
@@ -988,10 +1027,42 @@ async fn a_child_replaces_its_server_without_waiting_for_its_home() {
         runtimes: true,
         servers: true,
     });
+    let waiting = runner(&fleet, &host, None);
+    let state = waiting.run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Waiting, "{state:?}");
+    assert!(host.replacements.lock().unwrap().is_empty());
+    assert!(fleet.applied().is_empty());
+    // Never for good: past the longest wait the server goes.
+    next_round(&host).await;
+    host.later(goat2_fleet::auto_update::MAX_HOME_SERVER_WAIT_MS);
+    let state = waiting.run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
+
+    // A Home that does not update its own server holds nothing back.
+    let host = Arc::new(FakeHost::new(true));
+    *host.home.lock().unwrap() = Some(Switches {
+        runtimes: true,
+        servers: false,
+    });
     let state = runner(&fleet, &host, None).run_round().await;
     assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
     assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
-    assert!(fleet.applied().is_empty());
+
+    // The Home already took the release: the Child's server follows at once.
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("studio".into(), server("0.5.0", "0.5.0"));
+    let host = Arc::new(FakeHost::new(true));
+    *host.home.lock().unwrap() = Some(Switches {
+        runtimes: true,
+        servers: true,
+    });
+    let state = runner(&fleet, &host, None).run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
 }
 
 /// DESKTOP-7ITA50E (2026-12-07): the runtime probe cannot run on Windows, and that error ended
@@ -1210,10 +1281,14 @@ fn the_automatic_replacement_carries_the_ml_dsa_policy_on_its_command_line() {
     );
     assert!(!unset.iter().any(|a| a == "--mldsa65-policy"), "{unset:?}");
 }
-/// Review (2026-12-05): admission must never reopen while the detached updater may still stop this
-/// server. It reopens only once the updater's end is confirmed and this host is not stopping; no
-/// timer reopens it and the updater is never ended by force (GOAT 1 kills its replacement script
-/// only before its drain, sshRuntimeAutoUpdate.ts:286-288,322-325).
+/// How long after starting it the fake updater's bound (deadline plus grace) ends.
+const UPDATER_BOUND_MS: u64 = 2 * 3600 * 1000;
+
+/// Review (2026-12-05) and #4768: admission never reopens while the detached updater may still stop
+/// this server, and never stays closed past the updater's bound. It reopens once the watcher says the
+/// updater can no longer stop this server (it ended, or its fence was revoked); a stopping host keeps
+/// it closed; a lost watcher keeps it closed until the bound, then it reopens (it used to stay closed
+/// until the host restarted). The updater is never ended by force.
 #[tokio::test(start_paused = true)]
 async fn admission_stays_closed_until_the_detached_updater_ends() {
     let fleet = Arc::new(FakeFleet {
@@ -1235,31 +1310,52 @@ async fn admission_stays_closed_until_the_detached_updater_ends() {
         FleetAutoUpdateOutcome::Updating
     );
     assert_eq!(host.open_holds.load(Ordering::SeqCst), 1);
-    settle(Duration::from_secs(24 * 3600)).await;
+    settle(Duration::from_secs(90 * 60)).await;
     assert_eq!(
         host.open_holds.load(Ordering::SeqCst),
         1,
-        "no timer reopens it"
+        "no timer reopens it before the bound"
     );
     end_updater(&host);
     settle(Duration::ZERO).await;
     assert_eq!(host.open_holds.load(Ordering::SeqCst), 0);
 
     // The updater got a stop accepted, then ended (say its stop answer was lost): this host is
-    // stopping, so admission stays closed until it exits.
+    // stopping, so admission stays closed until it exits, even past the bound.
     let host = Arc::new(FakeHost::new(true));
     runner_for(&fleet, &host).run_round().await;
     *host.stopping.lock().unwrap() = true;
     end_updater(&host);
-    settle(Duration::from_secs(3600)).await;
+    settle(Duration::from_secs(24 * 3600)).await;
     assert_eq!(host.open_holds.load(Ordering::SeqCst), 1, "stopping host");
 
-    // A lost watcher (its sender dropped) is never read as an end.
+    // A lost watcher (its sender dropped) is never read as an end: admission stays closed until the
+    // updater's bound, then reopens (#4768: no permanent wedge).
     let host = Arc::new(FakeHost::new(true));
     runner_for(&fleet, &host).run_round().await;
     drop(host.updater_done.lock().unwrap().take());
-    settle(Duration::from_secs(24 * 3600)).await;
-    assert_eq!(host.open_holds.load(Ordering::SeqCst), 1, "lost watcher");
+    settle(Duration::from_secs(90 * 60)).await;
+    assert_eq!(
+        host.open_holds.load(Ordering::SeqCst),
+        1,
+        "lost watcher, within bound"
+    );
+    settle(Duration::from_secs(31 * 60)).await;
+    assert_eq!(
+        host.open_holds.load(Ordering::SeqCst),
+        0,
+        "lost watcher, past bound"
+    );
+
+    // A watcher that never answers at all is bounded the same way.
+    let host = Arc::new(FakeHost::new(true));
+    runner_for(&fleet, &host).run_round().await;
+    settle(Duration::from_secs(2 * 3600 + 1)).await;
+    assert_eq!(
+        host.open_holds.load(Ordering::SeqCst),
+        0,
+        "silent watcher, past bound"
+    );
 }
 
 fn runner_for(fleet: &Arc<FakeFleet>, host: &Arc<FakeHost>) -> AutoUpdateRunner {
@@ -1288,54 +1384,37 @@ async fn settle(by: Duration) {
 }
 
 /// R-FP-7a: an updater left in the service's cgroup dies by the restart it triggers
-/// (`KillMode=mixed` SIGKILLs what is left in the cgroup), so it never runs there.
+/// (`KillMode=mixed` SIGKILLs what is left in the cgroup), so it never runs there (#4768: decided by
+/// whether this host is that unit's main process, never by the unit's name alone).
 #[test]
 fn the_updater_never_stays_in_the_service_cgroup_it_restarts() {
-    use super::{UpdaterPlacement, in_service_cgroup, updater_placement};
-    let service = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/goat2-host.service\n";
-    let system = "0::/system.slice/goat2-host.service\n";
-    let session = "0::/user.slice/user-1000.slice/session-3.scope\n";
-    let container = "0::/\n";
-    let manager_child = "0::/user.slice/user-1000.slice/user@1000.service/init.scope\n";
-    assert!(in_service_cgroup(service));
-    assert!(in_service_cgroup(system));
-    assert!(in_service_cgroup(
-        "12:pids:/system.slice/goat2.service\n1:name=systemd:/\n"
-    ));
-    assert!(!in_service_cgroup(session));
-    assert!(!in_service_cgroup(container));
-    assert!(!in_service_cgroup(manager_child));
-    // A reachable user manager and systemd-run: a transient unit of its own.
+    use super::{UpdaterPlacement, updater_placement};
+    use crate::service::updater_fence::Containment;
+    let at = |c: Containment| move || c;
+    // A reachable user manager and systemd-run: a transient unit of its own, whatever the cgroup.
     assert_eq!(
-        updater_placement(true, false, true, true, Some(service)),
+        updater_placement(true, false, true, true, || unreachable!()),
         UpdaterPlacement::TransientUnit
     );
-    // Inside the service without a way out: refused (it used to stay in the process group).
+    // Inside its own service (or unknown) without a way out: refused.
+    for (manager, run) in [(false, true), (true, false), (false, false)] {
+        assert_eq!(
+            updater_placement(true, false, manager, run, at(Containment::Bound)),
+            UpdaterPlacement::Refuse
+        );
+    }
+    // A login session, a container keepalive, or an SSH session inside sshd.service: it may stay.
     assert_eq!(
-        updater_placement(true, false, false, true, Some(service)),
-        UpdaterPlacement::Refuse
-    );
-    assert_eq!(
-        updater_placement(true, false, true, false, Some(system)),
-        UpdaterPlacement::Refuse
-    );
-    // Membership unknown: refused.
-    assert_eq!(
-        updater_placement(true, false, false, false, None),
-        UpdaterPlacement::Refuse
-    );
-    // A login session or a container keepalive: nothing kills the group, it may stay.
-    assert_eq!(
-        updater_placement(true, false, false, false, Some(session)),
+        updater_placement(true, false, false, false, at(Containment::Free)),
         UpdaterPlacement::ProcessGroup
     );
     assert_eq!(
-        updater_placement(true, false, false, false, Some(container)),
+        updater_placement(true, false, false, false, at(Containment::Foreign)),
         UpdaterPlacement::ProcessGroup
     );
     // Not Linux: launchd and a Windows host outside Task Scheduler start it in its own group.
     assert_eq!(
-        updater_placement(false, false, false, false, None),
+        updater_placement(false, false, false, false, || unreachable!()),
         UpdaterPlacement::ProcessGroup
     );
 }
@@ -1346,12 +1425,12 @@ fn the_updater_never_stays_in_the_service_cgroup_it_restarts() {
 fn a_windows_service_task_starts_the_updater_as_a_task_of_its_own() {
     use super::{UpdaterPlacement, updater_placement};
     assert_eq!(
-        updater_placement(false, true, false, false, None),
+        updater_placement(false, true, false, false, || unreachable!()),
         UpdaterPlacement::TransientTask
     );
     // Linux never reports a Windows task; its placement is unchanged.
     assert_eq!(
-        updater_placement(true, false, true, true, None),
+        updater_placement(true, false, true, true, || unreachable!()),
         UpdaterPlacement::TransientUnit
     );
 }
@@ -1403,6 +1482,4 @@ fn only_an_answered_systemd_run_confirms_the_updater_unit() {
         hung.try_wait().unwrap().is_some(),
         "the hung client was killed and reaped"
     );
-    // The uncertain watch waits for the deadline: one already past returns at once.
-    super::wait_until_unix_ms(0);
 }

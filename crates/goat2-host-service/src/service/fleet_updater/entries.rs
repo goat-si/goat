@@ -9,7 +9,10 @@ pub(super) async fn execute_runtime_apply_with_timeout(
     entry: &FleetRuntimeUpdateEntry,
     apply_timeout: Duration,
 ) -> FleetApplyItemResult {
-    match tokio::time::timeout(apply_timeout, backend.apply_runtime_update(target, entry)).await {
+    // The apply's own steps share a budget inside `apply_timeout`, so it answers with what
+    // happened before this timeout fires (#4769).
+    let apply = within(apply_timeout, backend.apply_runtime_update(target, entry));
+    match tokio::time::timeout(apply_timeout, apply).await {
         Ok(Ok(outcome)) => runtime_outcome_to_result(entry, outcome),
         Ok(Err(err)) => failed_runtime_result(entry, err),
         Err(_) => failed_runtime_result(

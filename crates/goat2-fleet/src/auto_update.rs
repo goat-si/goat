@@ -7,11 +7,12 @@
 //! Linux and Windows alike, and never over another machine's running work. A machine updates
 //! only while it has no busy thread. An OpenCodex Child follows its Home for OpenCodex (never
 //! ahead of the version its Home runs, fail-closed when Home is unreachable or older) and for the
-//! runtime switch. Its GOAT 2 server follows only the machine's own server switch: GOAT 1 runs
+//! runtime switch. Its GOAT 2 server follows the machine's own server switch: GOAT 1 runs
 //! the server update as its own loop per server (apps/server/src/cloud/autoUpdate.ts:70,104-150
 //! @ origin/dev 98ff572b9c2) and applies Home-first to OpenCodex only
-//! (hub/opencodexUpdatePlan.ts:90-94). A failing runtime backs off on its own without holding
-//! back the server.
+//! (hub/opencodexUpdatePlan.ts:90-94). GOAT 2 also lets a Child's server wait, bounded by
+//! [MAX_HOME_SERVER_WAIT_MS], while its Home is known to run an older server and updates it itself
+//! (#4768). A failing runtime backs off on its own without holding back the server.
 //!
 //! Pure: no clock, no I/O. The host feeds it what it observed and executes what it returns.
 
@@ -64,7 +65,17 @@ pub enum Role {
 pub struct HomeView {
     /// The Home's OpenCodex version, when its row was read.
     pub opencodex_version: Option<String>,
+    /// The Home's GOAT 2 server version, when its row was read.
+    pub server_version: Option<String>,
+    /// The Child's server no longer waits for this Home (#4768): the Home does not update its own
+    /// server automatically, or the Child has waited [MAX_HOME_SERVER_WAIT_MS] for this release.
+    pub server_wait_over: bool,
 }
+
+/// The longest a Child's server waits for its Home's server to take a release first (#4768). A Home
+/// that is busy, offline or failing must never keep its Children off a release for good (the
+/// 2026-12-07 wedge, where five idle Children never updated).
+pub const MAX_HOME_SERVER_WAIT_MS: u64 = 6 * 60 * 60 * 1000;
 
 /// The two switches (GOAT 1 `automaticServerUpdates`, settings.ts:1219, default on).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,14 +256,23 @@ pub fn plan_round(
 }
 
 /// A Child moves OpenCodex only once its Home already runs at least that version (fail-closed
-/// when Home is unreachable or its version is unknown). Provider CLIs and the GOAT 2 server never
-/// wait for the Home.
+/// when Home is unreachable or its version is unknown). Its GOAT 2 server waits only while its Home
+/// is known to run an older server and will update it itself, at most [MAX_HOME_SERVER_WAIT_MS]
+/// (#4768; fail-open: an unknown Home never holds a server, GOAT 1 updates every server on its own
+/// loop). Provider CLIs never wait for the Home.
 fn home_runs(home: Option<&HomeView>, candidate: &Candidate) -> bool {
-    if candidate.kind != ItemKind::OpenCodex {
-        return true;
+    match candidate.kind {
+        ItemKind::ProviderCli => true,
+        ItemKind::OpenCodex => home
+            .and_then(|h| h.opencodex_version.as_deref())
+            .is_some_and(|v| version_at_least(v, &candidate.to_version)),
+        ItemKind::Server => home.is_none_or(|h| {
+            h.server_wait_over
+                || h.server_version
+                    .as_deref()
+                    .is_none_or(|v| version_at_least(v, &candidate.to_version))
+        }),
     }
-    home.and_then(|h| h.opencodex_version.as_deref())
-        .is_some_and(|v| version_at_least(v, &candidate.to_version))
 }
 
 fn normalize_version(v: &str) -> &str {
