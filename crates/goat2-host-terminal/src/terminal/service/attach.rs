@@ -1,0 +1,303 @@
+//! One core attach: the attach task, its output pump and the label watcher.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc};
+
+use super::super::client::{HcClient, HcError, StreamEvent};
+use super::super::frame;
+use super::super::history::BoundedHistory;
+use super::{
+    ATTACH_HISTORY_LINES, Attached, AttachedState, CREDIT_BATCH, LIVE_EVENTS, Owner, Registry,
+    TerminalError, TerminalEvent,
+};
+
+pub(super) struct AttachTask {
+    pub(super) client: HcClient,
+    pub(super) address: String,
+    pub(super) thread_id: String,
+    pub(super) cwd: String,
+    pub(super) cols: u16,
+    pub(super) rows: u16,
+    pub(super) owner: Owner,
+    pub(super) registry: Arc<Mutex<Registry>>,
+    pub(super) attaching: Arc<tokio::sync::Mutex<()>>,
+    pub(super) epoch: u64,
+    pub(super) history_lines: usize,
+    pub(super) history_bytes: usize,
+}
+
+pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
+    let _one_at_a_time = t.attaching.lock().await;
+    if let Some(found) = t
+        .registry
+        .lock()
+        .expect("registry")
+        .attached
+        .get(&t.address)
+        && found.exited().is_none()
+    {
+        return Ok(found.clone());
+    }
+    // resize_notifications: the core tells this viewer the grid others set, so `resize` knows the real size.
+    let reply = match t
+        .client
+        .call(
+            "terminal.attach",
+            json!({"terminal": t.address, "cols": t.cols, "rows": t.rows, "history": ATTACH_HISTORY_LINES,
+                "resize_notifications": true}),
+        )
+        .await
+    {
+        Ok(reply) => reply,
+        // A kept terminal between its lost program and the new shell ("retry after the restarted
+        // event"): the ended attach and its last output stand until the core says `restarted`.
+        Err(HcError::Rpc { kind, .. })
+            if kind == "unavailable"
+                && let Some(ended) = t.registry.lock().expect("registry").attached.get(&t.address).cloned() =>
+        {
+            return Ok(ended);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let channel = reply
+        .get("channel")
+        .and_then(Value::as_u64)
+        .and_then(|c| u32::try_from(c).ok())
+        .ok_or_else(|| HcError::Protocol(format!("attach reply without a channel: {reply}")))?;
+    let stream = t.client.open_stream(channel);
+    let attached = Arc::new(Attached {
+        id: t.epoch,
+        thread_id: t.thread_id,
+        cwd: t.cwd,
+        channel,
+        client: t.client.clone(),
+        revoked: AtomicBool::new(false),
+        ready: AtomicBool::new(false),
+        restart_seen: AtomicBool::new(false),
+        state: Mutex::new(AttachedState {
+            history: BoundedHistory::new(t.history_lines, t.history_bytes),
+            epoch: t.epoch,
+            exited: None,
+            size: (t.cols, t.rows),
+            size_seq: 0,
+            queued: Default::default(),
+            next_queued: 0,
+        }),
+        events: broadcast::channel(LIVE_EVENTS).0,
+        resize_order: tokio::sync::Mutex::new(()),
+    });
+    {
+        let mut registry = t.registry.lock().expect("registry");
+        registry.ended.retain(|a| a != &t.address);
+        registry
+            .attached
+            .insert(t.address.clone(), attached.clone());
+    }
+    tokio::spawn(pump(
+        t.address.clone(),
+        Arc::downgrade(&attached),
+        stream,
+        Arc::downgrade(&t.registry),
+    ));
+    // Labels may have changed between the check and the attach; events cover changes from here on.
+    let still_owned = match t
+        .client
+        .call("terminal.get", json!({"terminal": t.address}))
+        .await
+    {
+        Ok(record) => t.owner.info(&record).is_some(),
+        Err(_) => false,
+    };
+    if !still_owned {
+        t.registry.lock().expect("registry").revoke(&t.address);
+        return Err(TerminalError::NotOwned(t.address));
+    }
+    // A revoke that ran meanwhile set `revoked`; `live()` checks it too.
+    attached.ready.store(true, Ordering::Release);
+    Ok(attached)
+}
+
+async fn pump(
+    address: String,
+    attached: Weak<Attached>,
+    mut stream: mpsc::UnboundedReceiver<StreamEvent>,
+    registry: Weak<Mutex<Registry>>,
+) {
+    let mut credit = 0usize;
+    while let Some(event) = stream.recv().await {
+        let Some(attached) = attached.upgrade() else {
+            return;
+        };
+        match event {
+            StreamEvent::Data(bytes) => {
+                let n = bytes.len();
+                {
+                    let mut state = attached.state.lock().expect("terminal state");
+                    // Checked under the lock `revoke` takes, so no output follows its `Exited`.
+                    if state.exited.is_some() {
+                        continue;
+                    }
+                    let start = state.history.position();
+                    state.history.append(&bytes);
+                    let end = state.history.position();
+                    let _ = attached.events.send(TerminalEvent::Output {
+                        epoch: state.epoch,
+                        start,
+                        end,
+                        data: Arc::new(bytes),
+                    });
+                }
+                credit += n;
+                if credit >= CREDIT_BATCH {
+                    let _ = attached
+                        .client
+                        .send_frame(
+                            attached.channel,
+                            frame::CREDIT,
+                            &u32::try_from(credit).unwrap_or(u32::MAX).to_le_bytes(),
+                        )
+                        .await;
+                    credit = 0;
+                }
+            }
+            StreamEvent::Resize { cols, rows } => {
+                // Another client of the core set this grid; a repeat of the one we have says nothing.
+                // A resize of ours still queued is written after this one and ends the grid.
+                let mut state = attached.state.lock().expect("terminal state");
+                state.applied(&attached.events, (cols, rows));
+            }
+            StreamEvent::Closed(reason) => {
+                {
+                    let mut state = attached.state.lock().expect("terminal state");
+                    if state.exited.is_none() {
+                        state.exited = Some(reason.clone());
+                        let _ = attached.events.send(TerminalEvent::Exited { reason });
+                    }
+                }
+                if let Some(registry) = registry.upgrade() {
+                    registry
+                        .lock()
+                        .expect("registry")
+                        .ended(&address, &attached);
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// Detaches any terminal that stops carrying this host's labels (herdr-core `labels` events; a
+/// `missed` snapshot is checked the same way).
+pub(super) async fn watch_labels(
+    mut stream: mpsc::UnboundedReceiver<StreamEvent>,
+    channel: u32,
+    client: super::super::client::WeakHcClient,
+    owner: Owner,
+    registry: Weak<Mutex<Registry>>,
+    finished: Arc<tokio::sync::watch::Sender<u64>>,
+) {
+    let bump = || finished.send_modify(|n| *n = n.wrapping_add(1));
+    let mut pending = Vec::new();
+    let mut credit = 0usize;
+    while let Some(event) = stream.recv().await {
+        let StreamEvent::Data(bytes) = event else {
+            if matches!(event, StreamEvent::Closed(_)) {
+                bump();
+                return;
+            }
+            continue;
+        };
+        // The event stream is credit-limited like an attach: return what was read.
+        credit += bytes.len();
+        if credit >= CREDIT_BATCH {
+            let Some(client) = client.upgrade() else {
+                return;
+            };
+            let _ = client
+                .send_frame(
+                    channel,
+                    frame::CREDIT,
+                    &u32::try_from(credit).unwrap_or(u32::MAX).to_le_bytes(),
+                )
+                .await;
+            credit = 0;
+        }
+        pending.extend_from_slice(&bytes);
+        while let Some(newline) = pending.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = pending.drain(..=newline).collect();
+            let Ok(message) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            let Some(registry) = registry.upgrade() else {
+                return;
+            };
+            let params = &message["params"];
+            match message["method"].as_str() {
+                Some("event") if params["type"] == "labels" => {
+                    if let Some(address) = params["terminal"].as_str()
+                        && owner
+                            .thread_of_labels(params["data"].get("labels"))
+                            .is_none()
+                    {
+                        registry.lock().expect("registry").revoke(address);
+                    }
+                }
+                Some("event") if params["type"] == "restarted" => {
+                    let ended = params["terminal"].as_str().and_then(|address| {
+                        registry
+                            .lock()
+                            .expect("registry")
+                            .attached
+                            .get(address)
+                            .cloned()
+                    });
+                    // Remembered on the attach: the stream may see it before or after the close.
+                    if let Some(ended) = ended {
+                        ended.restart_seen.store(true, Ordering::Release);
+                        let _ = ended.events.send(TerminalEvent::Restarted);
+                    }
+                }
+                Some("event") if params["type"] == "finished" => {
+                    bump();
+                    let attached = params["terminal"].as_str().and_then(|address| {
+                        registry
+                            .lock()
+                            .expect("registry")
+                            .attached
+                            .get(address)
+                            .cloned()
+                    });
+                    if let Some(attached) = attached {
+                        let _ = attached.events.send(TerminalEvent::Finished {
+                            reason: params["data"].clone(),
+                        });
+                    }
+                }
+                Some("missed") => {
+                    bump();
+                    let owned: Vec<&str> = params["terminals"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|r| owner.info(r).is_some())
+                        .filter_map(|r| r["address"].as_str())
+                        .collect();
+                    let mut registry = registry.lock().expect("registry");
+                    let gone: Vec<String> = registry
+                        .attached
+                        .iter()
+                        .filter(|(a, att)| att.exited().is_none() && !owned.contains(&a.as_str()))
+                        .map(|(a, _)| a.clone())
+                        .collect();
+                    for address in gone {
+                        registry.revoke(&address);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
