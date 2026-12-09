@@ -6,7 +6,7 @@ import type { CommandResult } from "./wire.ts";
 import {
   TERMINAL_INPUT_CHUNK_UNITS,
   TERMINAL_INPUT_MAX_QUEUED_UNITS,
-  commandValueAnswer,
+  workspaceValueAnswer,
   createWorkspaceCommands,
   legacyWorktreeWriteBlocked,
   searchThreadsBody,
@@ -103,10 +103,10 @@ describe("workspace file commands", () => {
 describe("answers", () => {
   it("reads the named command value or the host's error, else a clear internal error", () => {
     const refs = { isRepo: true } as never;
-    expect(commandValueAnswer(ok({ listRefs: refs } as never), "listRefs", "list_refs without refs")).toEqual({ ok: true, value: refs });
+    expect(workspaceValueAnswer(ok({ listRefs: refs } as never), "listRefs", "list_refs without refs")).toEqual({ ok: true, value: refs });
     const error = { code: "unavailable" as const, reason: "denied", message: "no", retryable: false };
-    expect(commandValueAnswer({ type: "command_result", reqId: "r", ok: false, error }, "listRefs", "x")).toEqual({ ok: false, error });
-    expect(commandValueAnswer(ok(), "threadLocation", "locate_thread without a location")).toEqual({
+    expect(workspaceValueAnswer({ type: "command_result", reqId: "r", ok: false, error }, "listRefs", "x")).toEqual({ ok: false, error });
+    expect(workspaceValueAnswer(ok(), "threadLocation", "locate_thread without a location")).toEqual({
       ok: false,
       error: { code: "internal", reason: "internal", message: "The host answered locate_thread without a location.", retryable: false },
     });
