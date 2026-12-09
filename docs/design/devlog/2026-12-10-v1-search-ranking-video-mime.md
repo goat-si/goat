@@ -46,4 +46,24 @@ generic MIME entry removed) made 5 of the 19 tests fail; the copies were restore
 
 ## Verification
 
-Filled in on the final head below.
+Code head `19d2189916` (the final commit only fills this section; every check below was rerun on the final head with
+the same results), on macOS:
+
+- Vitest (`apps/web`, unit + unit-compiled) `src/v1/seam/goat2/searchRanking.test.ts`, `composer/videoMime.test.ts`,
+  `palette/` and `composer/`: 52 files, 350 tests passed (the two new files: 19 tests). Other suites that reach the
+  changed importers: `src/threads/remoteThreadMentionWire.test.tsx`, `src/threads/darkModeSurfaces.test.ts`,
+  `seam/components/chat/MessageMediaGrid.test.tsx` 19 tests passed; browser project
+  `seam/goat2/composerUploads.browser.test.tsx`, `composer/ComposerIssues.browser.test.tsx` 16 tests passed.
+- `pnpm -r typecheck`, `pnpm check:i18n` (0 problems), `pnpm check:ratchets` (react-compiler-bailouts 0/0): exit 0.
+  `scripts/ratchets.json` is unchanged.
+- `python3 scripts/v1-lift.py --check`: 1571 lifted, 228 bridges, 68 externals, 0 problems.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- A-Gate (Codex gpt-6.1-terra, xhigh) on `19d2189916`: PASS, no P0/P1. It confirmed both domains are pure, no
+  importer is in the lift manifest, and mixing the local `scoreQueryMatch` with the lifted `providerSkillSearch.ts`
+  (still on v1) changes no ranking because the bodies are identical. It noted the omitted ranked-insert helpers and
+  `VIDEO_FILE_EXTENSIONS` stay available in the v1 module, which no switched importer uses.
+- C-Gate (Codex gpt-6.1-terra, xhigh) on `19d2189916`: PASS, no P0/P1; reran the Vitest set, v1-lift and
+  discipline checks with the results above and confirmed the PROVENANCE line ranges.
+- Both gates raised one P3: this section was a placeholder. Fixed in the final commit.
+
+NOT RUN: full web Vitest suite, Playwright/e2e, cross-platform full CI (pure helper move; fast CI covers the PR).
