@@ -2,6 +2,8 @@
 //! `docs/structure/41_host_crates.md`). goat2-host re-exports each module at its old path.
 
 pub mod alias;
+// The appearance CSS and theme color sanitizer (Wave B, out of goat2-host-core).
+pub mod appearance_sanitizer;
 pub mod auth;
 pub mod build_info;
 pub mod chromium;
@@ -19,6 +21,7 @@ pub mod owner_log;
 #[cfg(windows)]
 pub use goat2_engine_api::owner_acl;
 pub mod power;
+pub mod presence;
 pub mod pressure;
 #[cfg(target_os = "linux")]
 pub mod pressure_events;
@@ -28,6 +31,7 @@ pub mod pressure_events;
 #[cfg(target_os = "macos")]
 #[path = "pressure_events_macos.rs"]
 pub mod pressure_events;
+pub mod push;
 pub mod settings;
 pub mod staging;
 pub mod stall;

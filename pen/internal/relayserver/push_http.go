@@ -58,6 +58,34 @@ func PushNotifyMessage(accountID, eventID, kind string, targetDeviceIDs []string
 		strconv.FormatInt(tsMs, 10))
 }
 
+// PushNotifyMessageV2 is the extended byte string a host signs when any opaque routing identifier
+// (threadId, botId, environmentId) is present: domain "pen-push/2 notify", the v1 fields, then
+// threadId, botId and environmentId (empty when absent), each preceded by a NUL byte.
+func PushNotifyMessageV2(accountID, eventID, kind string, targetDeviceIDs []string, ttlSec, badgeHint *int, tsMs int64, threadID, botID, environmentID string) []byte {
+	opt := func(v *int) string {
+		if v == nil {
+			return ""
+		}
+		return strconv.Itoa(*v)
+	}
+	return pushMessage("pen-push/2 notify", accountID, eventID, kind, strings.Join(targetDeviceIDs, ","), opt(ttlSec), opt(badgeHint),
+		strconv.FormatInt(tsMs, 10), threadID, botID, environmentID)
+}
+
+func validPushOpaqueID(s string) bool {
+	if len(s) == 0 || len(s) > 128 || s[0] == '.' || strings.Contains(s, "..") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func pushMessage(domain string, fields ...string) []byte {
 	n := len(domain)
 	for _, f := range fields {
@@ -80,6 +108,9 @@ type PushNotifyRequest struct {
 	TargetDeviceIDs []string `json:"targetDeviceIds,omitempty"`
 	TTLSec          *int     `json:"ttlSec,omitempty"`
 	BadgeHint       *int     `json:"badgeHint,omitempty"`
+	ThreadID        string   `json:"threadId,omitempty"`
+	BotID           string   `json:"botId,omitempty"`
+	EnvironmentID   string   `json:"environmentId,omitempty"`
 	TsMs            int64    `json:"tsMs"`
 	PubKey          string   `json:"pubKey"`
 	Signature       string   `json:"signature"`
@@ -389,17 +420,39 @@ func (s *Server) handlePushNotify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad badgeHint", http.StatusBadRequest)
 		return
 	}
+	if q.ThreadID != "" && !validPushOpaqueID(q.ThreadID) {
+		http.Error(w, "bad threadId", http.StatusBadRequest)
+		return
+	}
+	if q.BotID != "" && !validPushOpaqueID(q.BotID) {
+		http.Error(w, "bad botId", http.StatusBadRequest)
+		return
+	}
+	if q.EnvironmentID != "" && !validPushOpaqueID(q.EnvironmentID) {
+		http.Error(w, "bad environmentId", http.StatusBadRequest)
+		return
+	}
 	pub, ok1 := decodeKey(q.PubKey, ed25519.PublicKeySize)
 	sig, ok2 := decodeKey(q.Signature, ed25519.SignatureSize)
 	if !ok1 || !ok2 {
 		http.Error(w, "bad key or signature", http.StatusBadRequest)
 		return
 	}
+	if q.EnvironmentID != "" && q.EnvironmentID != ident.NodeID(pub) {
+		http.Error(w, "environmentId mismatch", http.StatusForbidden)
+		return
+	}
 	if !s.pushFresh(q.TsMs) || s.pushFenced(q.TsMs, true) {
 		http.Error(w, "timestamp outside allowed skew", http.StatusUnauthorized)
 		return
 	}
-	if !ed25519.Verify(pub, PushNotifyMessage(q.AccountID, q.EventID, q.Kind, q.TargetDeviceIDs, q.TTLSec, q.BadgeHint, q.TsMs), sig) {
+	var msg []byte
+	if q.ThreadID != "" || q.BotID != "" || q.EnvironmentID != "" {
+		msg = PushNotifyMessageV2(q.AccountID, q.EventID, q.Kind, q.TargetDeviceIDs, q.TTLSec, q.BadgeHint, q.TsMs, q.ThreadID, q.BotID, q.EnvironmentID)
+	} else {
+		msg = PushNotifyMessage(q.AccountID, q.EventID, q.Kind, q.TargetDeviceIDs, q.TTLSec, q.BadgeHint, q.TsMs)
+	}
+	if !ed25519.Verify(pub, msg, sig) {
 		http.Error(w, "bad signature", http.StatusUnauthorized)
 		return
 	}
@@ -407,8 +460,11 @@ func (s *Server) handlePushNotify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, status)
 		return
 	}
-	res, err := s.Push.notify(pushNotify{account: q.AccountID, eventID: q.EventID, kind: q.Kind, targets: q.TargetDeviceIDs,
-		ttl: ttl, badge: q.BadgeHint, host: string(pub)})
+	res, err := s.Push.notify(pushNotify{
+		account: q.AccountID, eventID: q.EventID, kind: q.Kind, targets: q.TargetDeviceIDs,
+		ttl: ttl, badge: q.BadgeHint, threadID: q.ThreadID, botID: q.BotID, environmentID: q.EnvironmentID,
+		host: string(pub),
+	})
 	if errors.Is(err, errPushHostLimited) {
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "too many requests", http.StatusTooManyRequests)

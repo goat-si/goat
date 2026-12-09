@@ -27,6 +27,8 @@ mod origin_wake_gate;
 mod preparation_retry;
 #[path = "remote_dispatch_pen2/remote_mcp_c3a.rs"]
 mod remote_mcp_c3a;
+#[path = "remote_dispatch_pen2/remote_surface.rs"]
+mod remote_surface;
 #[path = "remote_dispatch_pen2/reply_wait.rs"]
 mod reply_wait;
 #[path = "remote_dispatch_pen2/resend.rs"]

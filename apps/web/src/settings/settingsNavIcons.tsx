@@ -1,5 +1,6 @@
 // Unified 1.75px monochrome stroke SVG glyphs for GOAT 2 Settings navigation and drill-down chrome (ICON-SYSTEM-01).
 import type { CSSProperties } from "react";
+import { ComputerUseIcon, PhoneUseIcon } from "../components/icons/SurfaceUseIcons.tsx";
 
 interface IconProps {
   readonly size?: number;
@@ -102,10 +103,10 @@ export function SettingsMemoryStorageSvg({ size = 16, style }: IconProps) {
 
 export function SettingsComputerUseSvg({ size = 16, style }: IconProps) {
   return (
-    <svg {...SVG_BASE(size, style)}>
-      <rect x="3" y="4" width="18" height="12" rx="2" />
-      <path d="M8.5 20h7M12 16v4" />
-    </svg>
+    <ComputerUseIcon
+      size={size}
+      style={{ flexShrink: 0, display: "inline-block", ...style }}
+    />
   );
 }
 
@@ -140,10 +141,10 @@ export function SettingsMachinesSvg({ size = 16, style }: IconProps) {
 
 export function SettingsDevicesSvg({ size = 16, style }: IconProps) {
   return (
-    <svg {...SVG_BASE(size, style)}>
-      <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" />
-      <path d="M10.5 18.5h3" />
-    </svg>
+    <PhoneUseIcon
+      size={size}
+      style={{ flexShrink: 0, display: "inline-block", ...style }}
+    />
   );
 }
 

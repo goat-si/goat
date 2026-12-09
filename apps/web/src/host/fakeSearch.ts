@@ -13,8 +13,8 @@ function snippet(text: string, at: number): string {
   return text.slice(start, start + SNIPPET_CHARS).trim();
 }
 
-/** The thread's best hit: its newest matching finished message (a person's message first in the same line), else its title. */
-function bestHit(thread: FakeThread, needle: string, titlesOnly: boolean): ThreadSearchHit | null {
+/** The thread's hits: its newest matching finished messages (at most `max`, newest first), else its title. */
+function threadHits(thread: FakeThread, needle: string, titlesOnly: boolean, max: number): ThreadSearchHit[] {
   const { card } = thread;
   const base = {
     threadId: card.id,
@@ -27,12 +27,13 @@ function bestHit(thread: FakeThread, needle: string, titlesOnly: boolean): Threa
     ...(card.sideChatOf ? { sideChat: true } : {}),
     ...(card.machine ? { host: card.machine.nodeId, hostName: card.machine.name } : {}),
   };
+  const found: ThreadSearchHit[] = [];
   if (!titlesOnly) {
     for (const line of [...thread.lines].reverse()) {
+      if (found.length >= max) break;
       if (line.type !== "item.completed") continue;
-      // Demo items of kinds this build does not know have no body.
-      const body = (line.item as { body?: TurnItemBody }).body;
-      if (!body) continue;
+      // A line's item carries its kind's fields itself (TurnItem is the common fields & TurnItemBody, flattened on the wire).
+      const body = line.item as TurnItemBody;
       // TurnItemBody is an open union (unknown kinds pass through), so its `type` does not narrow it.
       let message: { text: string; messageId: string; answer: boolean } | null = null;
       if (body.type === "user_message") {
@@ -45,19 +46,36 @@ function bestHit(thread: FakeThread, needle: string, titlesOnly: boolean): Threa
       if (!message) continue;
       const at = message.text.toLowerCase().indexOf(needle);
       if (at < 0) continue;
-      return {
+      found.push({
         ...base,
         source: message.answer ? "assistant" : "user",
         snippet: snippet(message.text, at),
         messageId: message.messageId,
         messageCreatedAt: line.at,
         ...(message.answer ? { runId: line.runId } : {}),
-      };
+      });
     }
   }
+  if (found.length > 0) return found;
   const at = card.title.toLowerCase().indexOf(needle);
-  if (at < 0) return null;
-  return { ...base, source: "title", snippet: snippet(card.title, at) };
+  return at < 0 ? [] : [{ ...base, source: "title", snippet: snippet(card.title, at) }];
+}
+
+/** A `subtree` scope's threads: the root and every thread whose parent, launcher or fork source is in it. */
+function subtreeIds(threads: FakeThread[], root: string): Set<string> {
+  const ids = new Set([root]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const { card } of threads) {
+      if (ids.has(card.id)) continue;
+      const ups = [card.parent?.threadId, card.launchedBy?.threadId, card.forkedFrom?.threadId];
+      if (ups.some((up) => up !== undefined && ids.has(up))) {
+        ids.add(card.id);
+        grew = true;
+      }
+    }
+  }
+  return ids;
 }
 
 export function searchFakeThreads(threads: FakeThread[], frame: SearchFrame): ThreadSearchResults {
@@ -65,17 +83,26 @@ export function searchFakeThreads(threads: FakeThread[], frame: SearchFrame): Th
   const projects = frame.projectIds ? new Set<string>(frame.projectIds) : null;
   const kinds = frame.kinds ? new Set<string>(frame.kinds) : null;
   const hosts = frame.hosts ? new Set<string>(frame.hosts) : null;
+  const only =
+    frame.threadId === undefined
+      ? null
+      : frame.scope === "subtree"
+        ? subtreeIds(threads, frame.threadId)
+        : new Set<string>([frame.threadId]);
+  const perThread = frame.hitsPerThread ?? 1;
   const hits = threads
     .filter((t) => frame.includeArchived === true || !t.card.archivedAt)
     .filter((t) => !kinds || kinds.has(t.card.kind))
     .filter((t) => frame.excludeSideChats !== true || !t.card.sideChatOf)
     .filter((t) => !hosts || (t.card.machine != null && hosts.has(t.card.machine.nodeId)))
     .filter((t) => !projects || (typeof t.card.projectId === "string" && projects.has(t.card.projectId)))
-    .flatMap((t) => {
-      const hit = bestHit(t, needle, frame.titlesOnly === true);
-      return hit ? [hit] : [];
-    })
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.threadId.localeCompare(a.threadId));
+    .filter((t) => !only || only.has(t.card.id))
+    .flatMap((t) => threadHits(t, needle, frame.titlesOnly === true, perThread))
+    .sort((a, b) =>
+      perThread > 1
+        ? (b.messageCreatedAt ?? b.updatedAt).localeCompare(a.messageCreatedAt ?? a.updatedAt)
+        : b.updatedAt.localeCompare(a.updatedAt) || b.threadId.localeCompare(a.threadId),
+    );
   const offset = frame.offset ?? 0;
   const limit = frame.limit ?? 50;
   const next = offset + limit < hits.length ? offset + limit : null;

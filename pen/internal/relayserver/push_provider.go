@@ -38,6 +38,11 @@ type PushMessage struct {
 	TTL time.Duration
 	// CollapseID, when set, lets the OS replace an earlier notification with the same id.
 	CollapseID string
+	// Optional opaque routing identifiers (never chat text or display names) so the mobile client
+	// can suppress foreground alerts for the active thread and deep-link on tap.
+	ThreadID      string
+	BotID         string
+	EnvironmentID string
 }
 
 // PushTarget is one registered device.

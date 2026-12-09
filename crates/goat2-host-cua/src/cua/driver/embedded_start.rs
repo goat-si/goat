@@ -32,6 +32,14 @@ impl CuaDriver {
             crate::cua::test_script::tokio_command_for_test_executable(&launch.executable);
         #[cfg(not(all(test, target_os = "macos")))]
         let mut command = tokio::process::Command::new(&launch.executable);
+        // Windows: start suspended so the driver joins its kill-on-close job before it runs and
+        // nothing it starts early (cua-driver-uia.exe, cua-cursor-theme.exe) escapes the job.
+        #[cfg(windows)]
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window_with(
+            &mut command,
+            goat2_engine_api::spawn_guard::CREATE_SUSPENDED,
+        );
+        #[cfg(not(windows))]
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command
             .args([
@@ -58,36 +66,44 @@ impl CuaDriver {
                 launch.executable.display()
             ))
         })?;
-        if let Some(tracker) = phase {
-            tracker.set(DriverStartupPhase::EndpointReady);
-        }
-        let pid = child.id();
         let liveness_stdin = std::sync::Arc::new(std::sync::Mutex::new(child.stdin.take()));
-        let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
-        if let Some(stderr) = child.stderr.take() {
-            spawn_stderr_reader(stderr, hello);
-        }
-
         #[cfg(windows)]
         let win_lifecycle = {
             let raw = child.raw_handle().ok_or_else(|| {
                 let _ = child.start_kill();
                 CuaError::Start("spawned Windows driver has no process handle".into())
             })?;
-            match win_process::WinChildLifecycle::attach_raw_handle(
+            let lifecycle = match win_process::WinChildLifecycle::attach_raw_handle(
                 raw,
                 liveness_stdin.clone(),
                 Some(endpoint.clone()),
             ) {
-                Ok(lc) => Some(lc),
+                Ok(lc) => lc,
                 Err(e) => {
                     let _ = child.start_kill();
                     return Err(CuaError::Start(format!(
                         "assigning Windows driver to Job Object: {e}"
                     )));
                 }
+            };
+            // The driver joined its own job while suspended: only now may it run.
+            if let Err(e) = goat2_engine_api::windows_job::resume_suspended(&child) {
+                lifecycle.terminate_job();
+                let _ = child.start_kill();
+                return Err(CuaError::Start(format!(
+                    "resuming the Windows driver after joining its Job Object: {e}"
+                )));
             }
+            Some(lifecycle)
         };
+        if let Some(tracker) = phase {
+            tracker.set(DriverStartupPhase::EndpointReady);
+        }
+        let pid = child.id();
+        let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
+        if let Some(stderr) = child.stderr.take() {
+            spawn_stderr_reader(stderr, hello);
+        }
 
         let group = {
             #[cfg(unix)]

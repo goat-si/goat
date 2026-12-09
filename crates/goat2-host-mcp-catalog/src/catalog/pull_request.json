@@ -49,6 +49,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "machine": { "type": "string" },
         "threadId": {
           "type": "string"
         },
@@ -135,7 +136,7 @@
         }
       }
     ],
-    "guide": "Inspect pull requests linked to your thread and any child or locally launched threads. Pass threadId to scope to one thread or states to filter by open, closed, or merged. scope search asks the forge (GitHub, host defaults to github.com) with this host's signed-in account and is not limited to linked pull requests: relation involved (default), authored, review-requested or assigned; query is matched as one phrase; repositories (owner/name) and organizations widen to any of them, and relation all needs at least one. states takes one value (default open), or open, closed and merged together for every state. Pages hold limit rows (default 20, max 50); pass nextCursor back as cursor with the same arguments until it is null. unresolved names requested repositories GitHub search does not index. Answers are cached for 30 seconds.",
+    "guide": "Inspect pull requests linked to your thread and any child or locally launched threads. Pass threadId to scope to one thread or states to filter by open, closed, or merged. scope search asks the forge (GitHub, host defaults to github.com) with this host's signed-in account and is not limited to linked pull requests: relation involved (default), authored, review-requested or assigned; query is matched as one phrase; repositories (owner/name) and organizations widen to any of them, and relation all needs at least one. states takes one value (default open), or open, closed and merged together for every state. Pages hold limit rows (default 20, max 50); pass nextCursor back as cursor with the same arguments until it is null. unresolved names requested repositories GitHub search does not index. Answers are cached for 30 seconds. With machine (another machine's name or node id; host stays the forge host of scope search), threadId (required) names a thread on that machine, reached as by pull_request.read with host; scope search stays on this machine (invalid_params with machine). A machine running an older GOAT 2 answers remote_outdated.",
     "annotations": {
       "title": "List linked pull requests or search the forge",
       "idempotentHint": true,
@@ -266,6 +267,7 @@
   },
   {
     "path": "pull_request.read",
+    "hostRoutable": true,
     "name": "goat_pull_request_read",
     "summary": "Read pull request summary and full forge detail",
     "description": "Query the host forge backend for a pull request's summary, description body, head SHA, reviewers, checks, and merge capabilities.",
@@ -274,6 +276,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": { "type": "string" },
         "url": { "type": "string" },
         "number": {
@@ -293,7 +296,7 @@
         }
       }
     ],
-    "guide": "Read full pull request details from the configured forge backend. Identify the PR via url, repository + number, or omit both to read the PR linked to the target thread.",
+    "guide": "Read full pull request details from the configured forge backend. Identify the PR via url, repository + number, or omit both to read the PR linked to the target thread. With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "annotations": {
       "title": "Read pull request detail",
       "idempotentHint": true,
@@ -302,6 +305,7 @@
   },
   {
     "path": "pull_request.checks",
+    "hostRoutable": true,
     "name": "goat_pull_request_checks",
     "summary": "Read CI check statuses for a pull request",
     "description": "Query the host forge backend for a pull request's aggregate checks state and individual CI check runs.",
@@ -310,6 +314,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": { "type": "string" },
         "url": { "type": "string" },
         "number": {
@@ -330,7 +335,7 @@
         }
       }
     ],
-    "guide": "Inspect CI checks for a pull request using url, repository + number, or the target thread's linked PR.",
+    "guide": "Inspect CI checks for a pull request using url, repository + number, or the target thread's linked PR. With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "annotations": {
       "title": "Read pull request checks",
       "idempotentHint": true,
@@ -339,6 +344,7 @@
   },
   {
     "path": "pull_request.activity",
+    "hostRoutable": true,
     "name": "goat_pull_request_activity",
     "summary": "Read pull request review and comment activity",
     "description": "Read reviews, issue comments, review comments and checks from the host forge backend, including activity completeness flags.",
@@ -347,6 +353,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": { "type": "string" },
         "url": { "type": "string" },
         "number": {
@@ -366,7 +373,7 @@
         }
       }
     ],
-    "guide": "Inspect GitHub reviews, comments and checks using url, repository + number, or the target thread's linked PR. Other providers return unavailable. Truncation flags indicate that the activity is incomplete.",
+    "guide": "Inspect GitHub reviews, comments and checks using url, repository + number, or the target thread's linked PR. Other providers return unavailable. Truncation flags indicate that the activity is incomplete. With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "annotations": {
       "title": "Read pull request activity",
       "idempotentHint": true,

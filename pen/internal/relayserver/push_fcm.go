@@ -408,10 +408,20 @@ func (p *FCMProvider) Send(ctx context.Context, t PushTarget, m PushMessage) (Pu
 	if ttl > fcmMaxTTL {
 		ttl = fcmMaxTTL
 	}
+	data := map[string]string{"v": "1", "kind": m.Kind, "eventId": m.EventID}
+	if m.ThreadID != "" {
+		data["threadId"] = m.ThreadID
+	}
+	if m.BotID != "" {
+		data["botId"] = m.BotID
+	}
+	if m.EnvironmentID != "" {
+		data["environmentId"] = m.EnvironmentID
+	}
 	body, err := json.Marshal(fcmSendBody{Message: fcmMessage{
 		Token:        t.Token,
 		Notification: fcmNotification{Title: m.Title, Body: m.Body},
-		Data:         map[string]string{"v": "1", "kind": m.Kind, "eventId": m.EventID},
+		Data:         data,
 		Android: fcmAndroid{
 			Priority:    "HIGH",
 			TTL:         strconv.FormatInt(pushTTLSeconds(ttl), 10) + "s",

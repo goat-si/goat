@@ -181,81 +181,93 @@ export interface Goat2ProviderStatusUpdate {
   readonly providerHandoff: boolean;
 }
 
+const EMPTY_PROVIDER_STATUS_UPDATE: Goat2ProviderStatusUpdate = {
+  providerHandoff: false,
+  event: {
+    version: 1,
+    type: "providerStatuses",
+    payload: { providers: [] },
+  },
+};
+
 /**
  * Stream v1 `providerStatuses` config events together with the host's `providerHandoff` flag.
  */
 export function subscribeGoat2ProviderUpdates(
   wire: Wire,
 ): Stream.Stream<Goat2ProviderStatusUpdate, never> {
-  return wire.subscribe({ type: "subscribe_providers" }).pipe(
-    Stream.filter(
-      (frame): frame is Extract<HostFrame, { type: "providers" }> => frame.type === "providers",
-    ),
-    Stream.mapEffect((frame) =>
-      Effect.sync(() => {
-        const providerHandoff = frame.providerHandoff === true;
-        const providers: ServerProviderType[] = [];
-        const entriesByInstanceId = new Map<string, ServerProviderEntry>();
-        const rawProviders = Array.isArray(frame.providers) ? frame.providers : [];
-        if (!Array.isArray(frame.providers)) {
-          console.warn("[goat2] Ignoring malformed providers frame (providers)");
-        }
-        for (const entry of rawProviders) {
-          try {
-            providers.push(toV1ServerProvider(entry, { providerHandoff }));
-            entriesByInstanceId.set(entry.instanceId, entry);
-          } catch (error) {
-            const instanceId = formatProviderInstanceIdForLog(
-              isRecord(entry) ? entry.instanceId : undefined,
-            );
-            const field = providerSchemaErrorField(error);
-            console.warn(
-              `[goat2] Skipping malformed provider entry ${instanceId} (${field})`,
-            );
+  return Stream.suspend(() => {
+    let emitted = false;
+    return wire.subscribe({ type: "subscribe_providers" }).pipe(
+      Stream.filter(
+        (frame): frame is Extract<HostFrame, { type: "providers" }> => frame.type === "providers",
+      ),
+      Stream.mapEffect((frame) =>
+        Effect.sync(() => {
+          emitted = true;
+          const providerHandoff = frame.providerHandoff === true;
+          const providers: ServerProviderType[] = [];
+          const entriesByInstanceId = new Map<string, ServerProviderEntry>();
+          const rawProviders = Array.isArray(frame.providers) ? frame.providers : [];
+          if (!Array.isArray(frame.providers)) {
+            console.warn("[goat2] Ignoring malformed providers frame (providers)");
           }
-        }
-        wireProvidersState.set(wire, { providerHandoff, entriesByInstanceId });
-        const listeners = wireProvidersListeners.get(wire);
-        if (listeners !== undefined) {
-          for (const listener of [...listeners]) {
-            if (!listeners.has(listener)) continue;
+          for (const entry of rawProviders) {
             try {
-              listener();
-            } catch {
-              console.warn("[goat2] providers state listener failed");
+              providers.push(toV1ServerProvider(entry, { providerHandoff }));
+              entriesByInstanceId.set(entry.instanceId, entry);
+            } catch (error) {
+              const instanceId = formatProviderInstanceIdForLog(
+                isRecord(entry) ? entry.instanceId : undefined,
+              );
+              const field = providerSchemaErrorField(error);
+              console.warn(
+                `[goat2] Skipping malformed provider entry ${instanceId} (${field})`,
+              );
             }
           }
-        }
-        return {
-          providerHandoff,
-          event: {
-            version: 1 as const,
-            type: "providerStatuses" as const,
-            payload: { providers },
-          },
-        };
-      }),
-    ),
-    Stream.catch((error) =>
-      error instanceof Goat2SubscriptionError
-        ? Stream.fromEffect(
-            Effect.logWarning("GOAT 2 providers subscription refused", {
-              code: error.code,
-              message: error.message,
-            }).pipe(
-              Effect.as({
-                providerHandoff: false,
-                event: {
-                  version: 1 as const,
-                  type: "providerStatuses" as const,
-                  payload: { providers: [] },
-                },
-              }),
-            ),
-          )
-        : Stream.empty,
-    ),
-  );
+          wireProvidersState.set(wire, { providerHandoff, entriesByInstanceId });
+          const listeners = wireProvidersListeners.get(wire);
+          if (listeners !== undefined) {
+            for (const listener of [...listeners]) {
+              if (!listeners.has(listener)) continue;
+              try {
+                listener();
+              } catch {
+                console.warn("[goat2] providers state listener failed");
+              }
+            }
+          }
+          return {
+            providerHandoff,
+            event: {
+              version: 1 as const,
+              type: "providerStatuses" as const,
+              payload: { providers },
+            },
+          };
+        }),
+      ),
+      Stream.catch((error) =>
+        error instanceof Goat2SubscriptionError
+          ? Stream.fromEffect(
+              Effect.logWarning("GOAT 2 providers subscription refused", {
+                code: error.code,
+                message: error.message,
+              }).pipe(
+                Effect.map(() => {
+                  emitted = true;
+                  return EMPTY_PROVIDER_STATUS_UPDATE;
+                }),
+              ),
+            )
+          : Stream.empty,
+      ),
+      Stream.concat(
+        Stream.suspend(() => (emitted ? Stream.empty : Stream.succeed(EMPTY_PROVIDER_STATUS_UPDATE))),
+      ),
+    );
+  });
 }
 
 /**

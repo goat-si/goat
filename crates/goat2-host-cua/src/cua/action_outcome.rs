@@ -583,9 +583,50 @@ const REFUSAL_CODES: &[(&str, &str)] = &[
 
 /// v1 DriverToolResult.
 pub struct DriverToolResult<'a> {
+    /// The driver tool that answered, when the reader knows it. A value write (see
+    /// [VALUE_WRITE_TOOLS]) is confirmed only with read-back proof.
+    pub tool: Option<&'a str>,
     pub is_error: bool,
     pub text: &'a str,
     pub structured: &'a Value,
+}
+
+/// Driver tools whose `confirmed` says a value landed in a control. The pinned driver core
+/// publishes their `confirmed` only after it compared a fresh read of the value with the request
+/// (goat-cu `cua-driver-core` `action_record.rs`, `legacy_has_publishable_readback`), so the
+/// host asks for the same proof before it reports one as confirmed.
+pub const VALUE_WRITE_TOOLS: &[&str] = &["type_text", "type_text_chars", "set_value"];
+
+/// Evidence kinds that read the written value back (the driver contract's projected kinds).
+/// `window_change` is left out: a window that opened says nothing about the field's value.
+const VALUE_READBACK_EVIDENCE: &[&str] = &[
+    "value_readback",
+    "accessibility_readback",
+    "browser_readback",
+];
+
+pub fn is_value_write_tool(tool: Option<&str>) -> bool {
+    tool.is_some_and(|tool| VALUE_WRITE_TOOLS.contains(&tool))
+}
+
+/// Whether a driver's `confirmed` for a value write carries read-back proof: the legacy
+/// `verified: true` every pinned driver sends with a trusted read-back, or an `evidence` entry of a
+/// read-back kind. An explicit `verified: false` contradicts the claim and is never proof.
+pub fn value_write_proven(structured: &Value) -> bool {
+    match structured.get("verified") {
+        Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        _ => structured
+            .get("evidence")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| VALUE_READBACK_EVIDENCE.contains(&kind))
+                })
+            }),
+    }
 }
 
 /// value[key] as v1's field() reads it; a JSON null counts as absent for its ?? chains.
@@ -670,6 +711,18 @@ pub fn action_result_from_driver(result: &DriverToolResult<'_>) -> ActionResult 
                     }),
                 );
             }
+            // A value write the driver confirmed without reading the value back may not have
+            // landed (or landed somewhere else): it stays unverifiable, and nothing replays it.
+            if is_value_write_tool(result.tool) && !value_write_proven(result.structured) {
+                return sent(
+                    SentOutcome::Unverifiable,
+                    Dispatch::DispatchedUnknown,
+                    Some(match detail {
+                        Some(d) => format!("{d} (the driver did not read the value back)"),
+                        None => "The driver did not read the value back.".to_owned(),
+                    }),
+                );
+            }
             sent(SentOutcome::Confirmed, Dispatch::Verified, detail)
         }
         Some("partial") => sent(SentOutcome::Partial, Dispatch::DispatchedUnknown, detail),
@@ -689,236 +742,5 @@ pub fn action_result_from_driver(result: &DriverToolResult<'_>) -> ActionResult 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn input(effect: EffectKind, status: OutcomeStatus) -> ActionOutcomeInput {
-        ActionOutcomeInput::new(effect, status)
-    }
-
-    // v1 packages/shared/src/actionOutcomeSafety.ts classifyActionOutcome, every branch.
-    #[test]
-    fn classifies_every_status_like_v1() {
-        use EffectKind::*;
-        use OutcomeStatus::*;
-        let code = |i| classify_action_outcome(i).code;
-        assert_eq!(code(input(Read, Completed)), "read_completed");
-        assert_eq!(code(input(Read, Refused)), "read_failed_pre_dispatch");
-        assert_eq!(
-            classify_action_outcome(input(Read, Refused)).retry_class,
-            RetryClass::FixInput
-        );
-        assert_eq!(
-            classify_action_outcome(input(Read, Unapplied).category(RefusalCategory::Reobserve))
-                .retry_class,
-            RetryClass::NewKey
-        );
-        assert_eq!(code(input(Read, TimedOut)), "read_timed_out");
-        assert_eq!(code(input(Read, Partial)), "read_indeterminate");
-        assert_eq!(code(input(Write, Completed)), "write_committed");
-        assert_eq!(code(input(Write, Unapplied)), "write_unapplied");
-        assert_eq!(
-            code(input(Write, Unapplied).dispatched(true)),
-            "write_indeterminate"
-        );
-        assert_eq!(code(input(Write, Refused)), "write_refused_terminal");
-        assert_eq!(
-            code(input(Write, Refused).dispatched(true)),
-            "write_indeterminate"
-        );
-        assert_eq!(
-            code(input(Write, Refused).category(RefusalCategory::Transient)),
-            "write_refused_transient"
-        );
-        assert_eq!(
-            code(input(Write, Refused).category(RefusalCategory::Reobserve)),
-            "write_refused_reobserve"
-        );
-        assert_eq!(
-            code(input(Write, Refused).category(RefusalCategory::FixInput)),
-            "write_refused_fix_input"
-        );
-        assert_eq!(code(input(Write, Partial)), "write_partial");
-        assert_eq!(code(input(Write, TimedOut)), "write_timed_out");
-        assert_eq!(
-            code(input(Write, TimedOut).dispatched(false)),
-            "write_refused_transient"
-        );
-        assert_eq!(code(input(Write, Indeterminate)), "write_indeterminate");
-        assert_eq!(
-            code(input(Write, Indeterminate).dispatched(false)),
-            "write_refused_transient"
-        );
-        assert!(is_safe_to_auto_retry(&classify_action_outcome(
-            input(Write, Indeterminate).dispatched(false)
-        )));
-        assert!(!is_safe_to_auto_retry(&classify_action_outcome(input(
-            Write,
-            Indeterminate
-        ))));
-    }
-
-    #[test]
-    fn reads_driver_answers_like_v1() {
-        let read = |is_error, text: &str, structured: Value| {
-            action_result_from_driver(&DriverToolResult {
-                is_error,
-                text,
-                structured: &structured,
-            })
-        };
-        assert_eq!(
-            read(
-                false,
-                "",
-                json!({"status": "refused", "refusal": {"code": "stale_element_token"}})
-            ),
-            ActionResult::Refused {
-                reason: "staleElement",
-                message: "The driver refused: stale_element_token.".into()
-            }
-        );
-        assert_eq!(
-            read(
-                true,
-                "  first line\nsecond",
-                json!({"code": "secure_field"})
-            ),
-            ActionResult::Refused {
-                reason: "privateMode",
-                message: "first line".into()
-            }
-        );
-        // An error code that can follow input stays unverifiable.
-        assert!(matches!(
-            read(true, "", json!({"code": "delivery_failed"})),
-            ActionResult::Sent {
-                outcome: SentOutcome::Unverifiable,
-                ..
-            }
-        ));
-        assert_eq!(
-            read(
-                false,
-                "",
-                json!({"effect": "confirmed", "focus_confirmed": false})
-            ),
-            ActionResult::Sent {
-                outcome: SentOutcome::Unverifiable,
-                dispatch: Dispatch::DispatchedUnknown,
-                detail: Some("Target focus was not confirmed.".into())
-            }
-        );
-        assert!(matches!(
-            read(false, "", json!({"effect": "not_applied"})),
-            ActionResult::Sent {
-                outcome: SentOutcome::SuspectedNoop,
-                dispatch: Dispatch::Verified,
-                ..
-            }
-        ));
-        let timed_out = read(false, "Deadline passed", json!({"effect": "unverifiable"}));
-        assert_eq!(
-            classify_computer_use_action_outcome(&timed_out, None).code,
-            "write_timed_out"
-        );
-        let refused = read(
-            false,
-            "",
-            json!({"effect": "refused", "code": "lock_timeout"}),
-        );
-        assert_eq!(
-            classify_computer_use_action_outcome(&refused, None).code,
-            "write_refused_transient"
-        );
-    }
-
-    #[test]
-    fn unknown_refusal_reasons_default_to_reobserve_not_terminal() {
-        for unknown in ["futureReason", "unknownOperationalRefusal", "custom_code"] {
-            assert_eq!(
-                classify_computer_use_refusal_reason(unknown),
-                RefusalCategory::Reobserve,
-                "unknown reason {unknown} must not default to Terminal"
-            );
-        }
-        for tier1 in [
-            "userStoppedSession",
-            "userIntervened",
-            "screenLocked",
-            "permissionsNotGranted",
-            "permissionsPending",
-            "appNotAllowed",
-            "blockedURL",
-            "privateMode",
-        ] {
-            assert_eq!(
-                classify_computer_use_refusal_reason(tier1),
-                RefusalCategory::Terminal,
-                "Tier 1 reason {tier1} must remain Terminal"
-            );
-        }
-    }
-
-    #[test]
-    fn an_explicit_effect_outranks_a_refused_status() {
-        let read = |structured: Value| {
-            action_result_from_driver(&DriverToolResult {
-                is_error: true,
-                text: "Stopped (Esc).",
-                structured: &structured,
-            })
-        };
-        // A Windows stroke the person aborted after two keys went in.
-        assert!(matches!(
-            read(json!({
-                "status": "refused",
-                "code": "aborted_by_user",
-                "effect": "partial",
-                "effect_started": true,
-                "inserted": 2,
-                "refusal": {"code": "aborted_by_user"}
-            })),
-            ActionResult::Sent {
-                outcome: SentOutcome::Partial,
-                ..
-            }
-        ));
-        // Aborted before any key: refused.
-        assert!(matches!(
-            read(json!({
-                "status": "refused",
-                "code": "aborted_by_user",
-                "effect": "refused",
-                "inserted": 0
-            })),
-            ActionResult::Refused {
-                reason: "userStoppedSession",
-                ..
-            }
-        ));
-        // The pinned Windows driver's refusals read with their reasons.
-        for (code, reason) in [
-            ("target_elevated", "appNotAllowed"),
-            ("input_preflight_failed", "appNotAllowed"),
-            ("background_uipi_blocked", "appNotAllowed"),
-            ("sendinput_swallowed", "appNotAllowed"),
-            ("capture_excluded", "targetRefused"),
-            ("window_occluded", "backgroundUnavailable"),
-            ("point_outside_desktop", "invalidRequest"),
-            ("input_delivery_unavailable", "targetRefused"),
-        ] {
-            let result = read(json!({"code": code, "effect": "refused"}));
-            assert!(
-                matches!(result, ActionResult::Refused { reason: r, .. } if r == reason),
-                "{code}: {result:?}"
-            );
-        }
-        // A pre-input code without an effect still reads as refused.
-        assert!(matches!(
-            read(json!({"code": "sendinput_swallowed"})),
-            ActionResult::Refused { .. }
-        ));
-    }
-}
+#[path = "action_outcome_tests.rs"]
+mod tests;

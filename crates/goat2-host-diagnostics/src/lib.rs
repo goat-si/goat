@@ -11,12 +11,15 @@ pub(crate) use goat2_host_kit::{auth, stall, util};
 pub mod host_diagnostics;
 pub mod host_log;
 pub mod mcp_telemetry;
+pub mod problem_report;
 pub mod storage;
 pub mod storage_measure;
 pub mod strays;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
+#[cfg(test)]
+mod problem_report_tests;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +35,14 @@ pub use host_log::{
 };
 pub use mcp_telemetry::{
     LiveEngine, McpLaunch, McpServerLaunch, McpSessionConfig, McpTelemetry, McpTelemetrySnapshot,
+};
+pub use problem_report::{
+    MAX_PROBLEM_REPORT_BODY_BYTES, MAX_RAW_TRANSCRIPT_BYTES, MAX_SUMMARY_BYTES,
+    MAX_THREAD_ID_BYTES, MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_TURN_CHARS,
+    PROBLEM_REPORT_SCHEMA_VERSION, PrivateLiterals, ProblemReportBundle, ProblemReportCategory,
+    ProblemReportInput, ProblemReportRequest, ProblemReportValidationError, RawTranscriptTurn,
+    RedactedTranscript, RedactedTranscriptTurn, RedactionSummary, ThreadOutline,
+    ToolOutcomeSummary, build_problem_report, extract_thread_report_data,
 };
 pub use storage::{
     CONSENT_TICKETS_FILENAME, DEFAULT_TICKET_TTL_SECS, StorageCleanItemResult,

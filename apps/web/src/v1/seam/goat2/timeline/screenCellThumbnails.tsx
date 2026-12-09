@@ -117,8 +117,9 @@ export function screenCellAssociations(lines: ReadonlyArray<LogLine>): ReadonlyM
   const out = new Map<string, ScreenCell>();
   candidates.forEach((matches, index) => {
     const cell = matches[0];
-    if (matches.length === 1 && cell && candidates.filter((other) => other.includes(cell)).length === 1) {
-      out.set(boundedCalls[index]!.item.id, cell.item);
+    const call = boundedCalls[index];
+    if (matches.length === 1 && cell && call && candidates.filter((other) => other.includes(cell)).length === 1) {
+      out.set(call.item.id, cell.item);
     }
   });
   return out;

@@ -3,12 +3,11 @@ package expo.modules.goatterminal
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
-import android.text.Editable
 import android.text.InputType
-import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -23,8 +22,12 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   // Newer Android can request autofill even with importantForAutofill=no.
   // Reporting no autofill type keeps terminal input out of credential autofill.
-  private val inputView = object : EditText(context) {
+  // Explicit types: the field and its watcher refer to each other, which Kotlin cannot infer.
+  private val inputView: EditText = object : EditText(context) {
     override fun getAutofillType(): Int = View.AUTOFILL_TYPE_NONE
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
+      super.onCreateInputConnection(outAttrs)?.let { textInput.wrap(it) }
   }
   private val onInput by EventDispatcher()
   private val onResize by EventDispatcher()
@@ -59,7 +62,8 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private var rows = 0
   private var measuredCols = 0
   private var measuredRows = 0
-  private var clearingInput = false
+  private val textInput: TerminalTextInputWatcher =
+    TerminalTextInputWatcher(inputView, { readOnly }) { data -> onInput(mapOf("data" to data)) }
   private var isCleanedUp = false
   private var backgroundColorValue = Color.parseColor("#24292E")
   private var foregroundColorValue = Color.parseColor("#D1D5DA")
@@ -259,43 +263,25 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       EditorInfo.IME_FLAG_NO_EXTRACT_UI or
       EditorInfo.IME_FLAG_NO_FULLSCREEN or
       EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-    inputView.inputType = InputType.TYPE_CLASS_TEXT or
-      InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
-      InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    // A password variation makes Korean, Japanese and Chinese keyboards switch to Latin only;
+    // their composition is mirrored by TerminalTextInputWatcher instead.
+    inputView.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
     inputView.setPadding(0, 0, 0, 0)
     inputView.setOnEditorActionListener(
       TerminalEnterListener({ readOnly }) {
         // Enter must send CR: raw-mode TUIs treat LF as Ctrl+J (insert newline).
         onInput(mapOf("data" to "\r"))
+        textInput.reset()
       },
     )
     inputView.setOnKeyListener(
       createTerminalHardwareKeyListener({ readOnly }) { sequence ->
+        // A hardware key moves the shell's cursor or line, past the keyboard's context.
+        textInput.reset()
         onInput(mapOf("data" to sequence))
       },
     )
-    inputView.addTextChangedListener(
-      object : TextWatcher {
-        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-
-        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-          if (readOnly) return
-          if (clearingInput || s == null || count <= 0) return
-          val end = (start + count).coerceAtMost(s.length)
-          if (start < end) {
-            val insertedText = s.subSequence(start, end).toString()
-            onInput(mapOf("data" to insertedText))
-          }
-        }
-
-        override fun afterTextChanged(editable: Editable?) {
-          if (clearingInput || editable.isNullOrEmpty()) return
-          clearingInput = true
-          editable.clear()
-          clearingInput = false
-        }
-      },
-    )
+    inputView.addTextChangedListener(textInput)
   }
 
   @Suppress("ComplexCondition")
@@ -362,11 +348,14 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       paletteColors,
     )
     fedBuffer = ""
-    streamedOutput?.let { output -> feedOutput(output.data) }
+    // A replay repeats old device queries (DA, DSR, OSC colors); answering them would type the
+    // replies into the live shell, so a fresh terminal replays without replies, as on the web.
+    streamedOutput?.let { output -> feedOutput(output.data, replay = true) }
   }
 
   private fun recreateTerminal() {
     if (terminalHandle == 0L) return
+    textInput.reset()
     destroyTerminal()
     createTerminal()
     if (!hasPendingBuffer) feedPendingBuffer()
@@ -395,7 +384,9 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     }
     val suffix = initialBuffer.substring(fedBuffer.length)
     if (suffix.isNotEmpty()) {
-      emitResponse(GhosttyBridge.nativeFeed(terminalHandle, suffix.toByteArray(Charsets.UTF_8)))
+      val response = GhosttyBridge.nativeFeed(terminalHandle, suffix.toByteArray(Charsets.UTF_8))
+      // The first feed of a fresh terminal is a replay; only continuations answer queries.
+      if (fedBuffer.isNotEmpty()) emitResponse(response)
       // New output invalidates an active selection (matches the web drawer);
       // otherwise the copy toolbar drifts out of sync with the grid.
       if (terminalCanvas.hasActiveSelection()) {
@@ -421,9 +412,10 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     }
   }
 
-  private fun feedOutput(data: ByteArray) {
+  private fun feedOutput(data: ByteArray, replay: Boolean = false) {
     if (terminalHandle == 0L || data.isEmpty()) return
-    emitResponse(GhosttyBridge.nativeFeed(terminalHandle, data))
+    val response = GhosttyBridge.nativeFeed(terminalHandle, data)
+    if (!replay) emitResponse(response)
     if (terminalCanvas.hasActiveSelection()) {
       GhosttyBridge.nativeClearSelection(terminalHandle)
       terminalCanvas.resetSelectionState()

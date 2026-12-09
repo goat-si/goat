@@ -750,11 +750,13 @@ function resolvePaletteColors(
   }
   const custom = customThemes.find((item) => item.id === paletteId);
   if (custom) {
-    if (custom.variants?.[appearance]) return custom.variants[appearance]!;
+    const customVariant = custom.variants?.[appearance];
+    if (customVariant) return customVariant;
     return custom.appearance === appearance ? custom.colors : null;
   }
   if (environmentTheme && environmentTheme.id === paletteId) {
-    if (environmentTheme.variants?.[appearance]) return environmentTheme.variants[appearance]!;
+    const environmentVariant = environmentTheme.variants?.[appearance];
+    if (environmentVariant) return environmentVariant;
     return environmentTheme.appearance === appearance ? environmentTheme.colors : null;
   }
   return null;

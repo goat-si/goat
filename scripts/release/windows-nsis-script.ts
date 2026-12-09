@@ -74,6 +74,7 @@ export function buildWindowsNsisScript(params: {
   const stageDir = escapeNsisString(params.stageDir);
   const outputExePath = escapeNsisString(params.outputExePath);
   const regKey = params.channel === "nightly" ? "GOAT2Nightly" : "GOAT2";
+  const aumid = params.channel === "nightly" ? "si.goat.goat2.nightly" : "si.goat.goat2";
   const deleteFileLines = params.uninstallInventory.files.map(
     (rel) => `  Delete "$INSTDIR\\${escapeNsisString(rel)}"`,
   );
@@ -81,6 +82,7 @@ export function buildWindowsNsisScript(params: {
     (rel) => `  RMDir "$INSTDIR\\${escapeNsisString(rel)}"`,
   );
   const uninstallKey = `Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}`;
+  const aumidKey = `Software\\Classes\\AppUserModelId\\${aumid}`;
   const defaultInstallDir = `$LOCALAPPDATA\\Programs\\${appName}`;
   const registryLines = (displayVersion: string): string[] => [
     `  CreateShortcut "$SMPROGRAMS\\${appName}.lnk" "$INSTDIR\\${exeName}"`,
@@ -93,6 +95,8 @@ export function buildWindowsNsisScript(params: {
     `  WriteRegStr HKCU "${uninstallKey}" "QuietUninstallString" "$\\"$INSTDIR\\Uninstall.exe$\\" /S"`,
     `  WriteRegDWORD HKCU "${uninstallKey}" "NoModify" 1`,
     `  WriteRegDWORD HKCU "${uninstallKey}" "NoRepair" 1`,
+    `  WriteRegStr HKCU "${aumidKey}" "DisplayName" "${appName}"`,
+    `  WriteRegStr HKCU "${aumidKey}" "IconUri" "$INSTDIR\\${exeName}"`,
   ];
   const markFolder = (dir: string): string[] => [
     `  FileOpen $R8 "${dir}\\${WINDOWS_UPDATE_FOLDER_MARKER}" w`,
@@ -355,6 +359,7 @@ export function buildWindowsNsisScript(params: {
     "goat2_un_owner:",
     `  Delete "$SMPROGRAMS\\${appName}.lnk"`,
     `  DeleteRegKey HKCU "${uninstallKey}"`,
+    `  DeleteRegKey HKCU "${aumidKey}"`,
     "goat2_un_files:",
     '  Delete "$INSTDIR\\Uninstall.exe"',
     `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,

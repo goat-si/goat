@@ -8,16 +8,8 @@ pub(super) const SUMMARY_BRANCH_MAX_CHARS: usize = 120;
 /// field names), so a task that passes `thread.start`'s check also fits both lines.
 pub(super) const TASK_LOG_LINE_ROOM: usize = 1024;
 
-/// Return the first non-empty trimmed line of `text`, capped cleanly to `max_chars` characters.
-pub(super) fn compact_single_line(text: &str, max_chars: usize) -> Option<String> {
-    let first = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-    if first.chars().count() <= max_chars {
-        return Some(first.to_owned());
-    }
-    let keep = max_chars.saturating_sub(1);
-    let prefix: String = first.chars().take(keep).collect();
-    Some(format!("{}…", prefix.trim_end()))
-}
+/// The first non-empty trimmed line of a text, cut cleanly (shared with `thread.search`).
+pub(super) use goat2_host_mcp::thread_search::compact_single_line;
 
 /// v1 `OrchestratorMcpThreadFoldState` (`"attention"` | `"working"` | `"finished"`).
 pub(super) fn thread_fold_state(card: &ThreadCard, busy: bool) -> &'static str {
@@ -296,14 +288,7 @@ pub(super) fn convert_schedule_trigger(
     }
 }
 
-pub(super) fn derive_schedule_title(prompt: &str) -> String {
-    let first = prompt
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("Scheduled task");
-    clamp_chars(first, 80)
-}
+pub(super) use goat2_host_ports::scheduled_tasks::derive_schedule_title;
 
 pub(super) fn runtime_mode_rank(mode: &goat2_contracts::RuntimeMode) -> u8 {
     use goat2_contracts::RuntimeMode;

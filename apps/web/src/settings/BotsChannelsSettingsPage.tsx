@@ -249,6 +249,16 @@ function BotsChannelsInner({
         </div>
       ) : null}
 
+      <section aria-label={tr("help.globalInstructions.title")} data-bots-global-instructions="" style={CARD_STYLE}>
+        <SettingsDrilldownRow
+          first
+          dataAttr={{ "data-bots-global-instructions-row": "" }}
+          title={tr("help.globalInstructions.title")}
+          subtitle={tr("help.globalInstructions.botsLinkSubtitle")}
+          onClick={() => onOpenSettings("/settings/general")}
+        />
+      </section>
+
       <section aria-label={tr("settings.section.bots")} data-bots-section="" style={CARD_STYLE}>
         <CardHeader title={tr("settings.bot.title")} description={tr("settings.bot.subtitle")} />
         {loading ? (

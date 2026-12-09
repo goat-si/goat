@@ -43,8 +43,9 @@ describe("acceptPhoneHello", () => {
     expect(acceptPhoneHello(phoneHello(3, 1)).ok).toBe(true);
   });
 
-  it("refuses a host whose minimum protocol is newer than this phone as unsupported_version", () => {
-    expect(acceptPhoneHello(phoneHello(2, 2))).toEqual({ ok: false, reason: "unsupported_version" });
+  it("distinguishes hosts that are too old or too new", () => {
+    expect(acceptPhoneHello(phoneHello(0, 0))).toEqual({ ok: false, reason: "server_too_old" });
+    expect(acceptPhoneHello(phoneHello(2, 2))).toEqual({ ok: false, reason: "server_too_new" });
     expect(acceptPhoneHello(phoneHello(2, 2), 2).ok).toBe(true);
   });
 
@@ -76,7 +77,7 @@ describe("createPhoneHandshake", () => {
 
   it("refuses a version mismatch without recording the hello", () => {
     const handshake = createPhoneHandshake(1);
-    expect(handshake.receive(frame(phoneHello(2, 2)))).toEqual({ kind: "refused", reason: "unsupported_version" });
+    expect(handshake.receive(frame(phoneHello(2, 2)))).toEqual({ kind: "refused", reason: "server_too_new" });
     expect(handshake.hello()).toBeUndefined();
   });
 

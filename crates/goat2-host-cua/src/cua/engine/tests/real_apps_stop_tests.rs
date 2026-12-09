@@ -831,3 +831,24 @@ async fn emergency_stop_all_immediately_kills_inflight_call_before_deadline() {
     );
     assert!(engine.is_emergency_stopped());
 }
+
+/// Host shutdown ends the live frames hub this engine built, with its capture process, along
+/// with the engine: the host keeps the hub until it exits, so nothing else would stop it (#4771).
+#[tokio::test]
+async fn engine_shutdown_closes_the_live_frames_hub_it_built() {
+    let engine = Arc::new(CuaAppEngine::new(None, None, Arc::new(Desk::default())));
+    let hub = engine.build_live_frames_hub();
+    let mut viewer = hub.subscribe(crate::cua::live_frames::PreviewFrameWatch {
+        thread_id: ThreadId::new("t1"),
+        bundle_id: None,
+        target: None,
+        ask: crate::cua::live_frames::ViewerAsk::clamped(None, None),
+    });
+    engine.shutdown().await;
+    // Whatever the viewer was told before (no picture yet), its stream ends.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while viewer.next().await.is_some() {}
+    })
+    .await
+    .expect("the hub closed its viewers on engine shutdown");
+}

@@ -718,6 +718,37 @@ async fn disabled_code_mode_skill_turns_code_run_off_live() {
     host.shutdown().await;
 }
 
+/// A process that starts while the code-mode skill is off never sees goat_run in tools/list, and
+/// the decision stays frozen for that process; the next process follows the setting again.
+#[tokio::test]
+async fn disabled_code_mode_skill_keeps_goat_run_out_of_a_new_process_listing() {
+    use crate::api::McpHost;
+    let dir = TempDir::new().unwrap();
+    let (host, caller, _client) = helper_only_host(&dir).await;
+    let grant = |process_generation| crate::api::McpGrant {
+        thread_id: caller.thread_id.clone(),
+        process_generation,
+        host_generation: 1,
+        model_id: None,
+        screen_capable: true,
+        driver_kind: Some("claudeAgent".into()),
+        provider_instance_id: None,
+        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
+        client: None,
+    };
+    assert!(host.resolve_code_mode_exposed(&grant(1)).await, "baseline");
+    set_disabled_built_in(&host, &["code-mode"]);
+    assert!(!host.resolve_code_mode_exposed(&grant(2)).await);
+    set_disabled_built_in(&host, &[]);
+    assert!(
+        !host.resolve_code_mode_exposed(&grant(2)).await,
+        "frozen for the process"
+    );
+    assert!(host.resolve_code_mode_exposed(&grant(3)).await);
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn disabled_phone_use_skill_refuses_agent_device_paths_and_reenables() {
     let dir = TempDir::new().unwrap();

@@ -27,6 +27,7 @@ fn failure(result: SurfaceResult) -> Value {
 }
 fn read(path: &str) -> WorkspaceReadArgs {
     WorkspaceReadArgs {
+        host: None,
         path: path.into(),
         project_id: None,
         thread_id: None,
@@ -236,6 +237,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         "not_your_project"
     );
     let mut search = WorkspaceSearchArgs {
+        host: None,
         project_id: None,
         thread_id: None,
         query: "file".into(),
@@ -297,6 +299,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         host.workspace_list(
             &caller,
             WorkspaceListArgs {
+                host: None,
                 project_id: None,
                 thread_id: None,
                 path: None,
@@ -314,6 +317,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
             .any(|e| e["path"] == ".git" || e["path"] == "escape")
     );
     let mut listing_args = WorkspaceListArgs {
+        host: None,
         project_id: None,
         thread_id: None,
         path: None,
@@ -343,6 +347,7 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         ("dangling", "invalid_workspace_path"),
     ] {
         let args = WorkspaceListArgs {
+            host: None,
             project_id: None,
             thread_id: None,
             path: Some(path.into()),
@@ -495,6 +500,7 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
         kind: ThreadKind::Bot,
     };
     let list = |path: Option<&str>| WorkspaceListArgs {
+        host: None,
         project_id: None,
         thread_id: None,
         path: path.map(Into::into),
@@ -502,6 +508,7 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
         cursor: None,
     };
     let search = |query: &str, kind: &str| WorkspaceSearchArgs {
+        host: None,
         project_id: None,
         thread_id: None,
         query: query.into(),

@@ -1,7 +1,7 @@
 // The agents surface of the thread right panel and the native subagent main view (split from ThreadMode.tsx).
 import { localizeHostError } from "../../i18n/hostErrors";
 import { effectiveThreadCwd } from "../../host/threadCwd.ts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { V1Boundary } from "@v1/surfaces";
 import { useProviderEntries } from "../../providers/context.tsx";
@@ -22,7 +22,7 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
   selectionRevision: number | undefined; onOpenThread: (threadId: string) => void; onOpenAgent: (agent: AgentEntry) => void;
 }) {
   const projection = useAgents(client, threadId);
-  const stopAgents = useMemo(() => createStopAgentsPort(client, threadId), [client, threadId]);
+  const stopAgents = createStopAgentsPort(client, threadId);
   const providers = useProviderEntries();
   const [error, setError] = useState<string | null>(null);
   const recoveryRef = useRef<AgentHistoryRecovery | null>(null);
@@ -68,13 +68,13 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
       if (signal.aborted) abort(); else update();
     });
   }, [client, threadId]);
-  const sendAgentMessage = useCallback(async (child: string, text: string) => {
+  const sendAgentMessage = async (child: string, text: string) => {
     const card = client.getSnapshot().state.cards[child];
     if (card?.fenced) throw new Error(FENCED_TEXT);
     if (modelChangePending(child)) throw new Error("A model change is pending");
     const target = card ? { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) } : { threadId: child };
     client.sendMessage(target, text, followUpModeOf(card));
-  }, [client]);
+  };
   return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error ? localizeHostError(error) : error} onRetryHistory={() => { setError(null); recoveryRef.current?.retry(); }} />;
 }
 

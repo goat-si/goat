@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
 """Paper export (get_jsx, includeNodeIds:false) -> React parts.
 
-  scripts/paper-parts.py <exports-dir> > apps/web/src/paper/parts.tsx              generate every part
+  scripts/paper-parts.py <exports-dir>                                            write per-board files and the parts.tsx barrel
   scripts/paper-parts.py --tree <board.jsx> [maxDepth]                             print the element tree with paths
-  scripts/paper-parts.py --freeze apps/web/src/paper/parts.tsx                     (re)write the frozen thread parts file
+  scripts/paper-parts.py --freeze apps/web/src/paper/parts.tsx                     (re)write the frozen thread parts file from the joined text
   scripts/paper-parts.py --overlay-from apps/web/src/paper/parts.tsx <exports-dir> record value edits (theme tokens) in paper-parts.d/overlay.json
-  scripts/paper-parts.py --check apps/web/src/paper/parts.tsx <exports-dir>        fail unless generation reproduces parts.tsx
-  scripts/paper-parts.py --check-overlay apps/web/src/paper/parts.tsx              verify overlay entries and frozen thread parts in parts.tsx
+  scripts/paper-parts.py --check apps/web/src/paper/parts.tsx <exports-dir>        fail unless generation reproduces the joined parts text
+  scripts/paper-parts.py --check-overlay apps/web/src/paper/parts.tsx              verify overlay entries and frozen thread parts in the joined text
+  scripts/paper-parts.py --check-split apps/web/src/paper/parts.tsx                fail unless split/join of the parts text is byte-identical
+  scripts/paper-parts.py --print-join apps/web/src/paper/parts.tsx                 print the joined parts text
+  scripts/paper-parts.py --write-split apps/web/src/paper/parts.tsx                rewrite the board files from the joined or monolithic text
+
+Generation builds one parts text, the same text --check compares. Plain generation writes that text
+split by board into apps/web/src/paper/parts/<board>.tsx (each file has an import header the joiner
+strips) and rewrites apps/web/src/paper/parts.tsx as a barrel: export type El once, then export * from
+each board. Joining strips those headers and the barrel's re-export block and returns the one text
+byte for byte. --check, --check-overlay, --overlay-from and --freeze all read the joined text.
 
 Thread-mode boards (FROZEN_BOARDS) are frozen: their parts come from scripts/paper-parts.d/frozen-thread.tsx, not
 from the boards (which were redrawn from GOAT v1 code and are a visual check only).
@@ -155,6 +164,15 @@ def check_placeholders(jsx):
 FROZEN_BOARDS = {"1NEM-1", "1N65-1", "1OXX-1"}
 FROZEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "paper-parts.d", "frozen-thread.tsx")
 
+PAPER_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "apps", "web", "src", "paper"))
+DEFAULT_BARREL = os.path.join(PAPER_DIR, "parts.tsx")
+BARREL_MARK = "// @paper-parts-barrel\n"
+BODY_MARK = "// @paper-parts-body\n"
+BOARD_MARK = re.compile(r"^/\*\* (\S+) \S+ \*/\n(?=export function )", re.M)
+SEGMENT_MARK = re.compile(r"^// @paper-parts-segment (\d+)\n", re.M)
+MAX_PART_LINES = 1000
+BOARD_FILE_NAME = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.-]*$")
+
 def frozen_config(anchor, props, opts):
     return json.dumps([anchor, props, opts], sort_keys=True, ensure_ascii=False)
 
@@ -170,9 +188,9 @@ def frozen_block(name, board, path, config):
 
 def freeze(parts_tsx):
     """Writes FROZEN_FILE from a generated parts.tsx: every part of a frozen board with its PARTS config."""
-    src = open(parts_tsx).read()
+    src = read_joined(parts_tsx)
     out = ["// Frozen thread-mode parts (lane F, 2026-11-29). The thread boards (1NEM-1, 1N65-1, 1OXX-1) were redrawn from GOAT v1",
-           "// code and are a visual check only; scripts/paper-parts.py copies these into apps/web/src/paper/parts.tsx as they",
+           "// code and are a visual check only; scripts/paper-parts.py copies these into the joined paper parts text as they",
            "// were last generated, until each thread-view slice retires them. Each block follows its PARTS config line; the",
            "// generator refuses to run if a frozen part's config in paper-parts.py no longer matches.", ""]
     for name, board, path, anchor, props, opts in PARTS:
@@ -481,7 +499,7 @@ def generate_with_overlay(d):
     return apply_overlay(generate(d) + "\n", load_overlay())
 
 def check_overlay(parts_tsx):
-    cur = open(parts_tsx).read()
+    cur = read_joined(parts_tsx)
     blocks = part_blocks(cur)
     entries = load_overlay()
     by_part = {}
@@ -509,14 +527,185 @@ def check_overlay(parts_tsx):
             sys.exit(f"paper-parts: frozen part {name} in {parts_tsx} does not match {FROZEN_FILE} + overlay")
     return len(entries), len(part_frozen)
 
+def read_text(path):
+    return open(path, encoding="utf-8", newline="\n").read()
+
+def line_count(text):
+    if text == "":
+        return 0
+    lines = text.count("\n")
+    return lines if text.endswith("\n") else lines + 1
+
+def refuse_over_1000(label, text):
+    n = line_count(text)
+    if n > MAX_PART_LINES:
+        sys.exit(f"paper-parts: {label} is {n} lines (limit {MAX_PART_LINES})")
+    return n
+
+def split_monolith(text):
+    """Split one parts text into the preamble and (index, board, exact bytes) segments."""
+    if BARREL_MARK in text or BODY_MARK in text or "// @paper-parts-segment " in text:
+        sys.exit("paper-parts: the parts text already contains split markers")
+    marks = list(BOARD_MARK.finditer(text))
+    funcs = list(re.finditer(r"^export function \w+", text, re.M))
+    if not marks or len(marks) != len(funcs):
+        sys.exit(f"paper-parts: {len(funcs)} parts but {len(marks)} board comments immediately above export function")
+    for mark, func in zip(marks, funcs):
+        if func.start() != mark.end():
+            sys.exit("paper-parts: a part is not immediately preceded by its board comment")
+    preamble = text[:marks[0].start()]
+    segments = []
+    for i, mark in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        board = mark.group(1)
+        if not BOARD_FILE_NAME.match(board):
+            sys.exit(f"paper-parts: board id {board!r} cannot be a file name")
+        segments.append((i, board, text[mark.start():end]))
+    return preamble, segments
+
+def header_for(board, blobs):
+    lines = [
+        f"// @paper-parts board {board}",
+        "/* eslint-disable -- generated board slice, joined back into one parts text */",
+    ]
+    if re.search(r"\bReactNode\b", blobs):
+        lines.append('import type { ReactNode } from "react";')
+    if re.search(r"\bEl\b", blobs):
+        lines.append('import type { El } from "../parts.tsx";')
+    lines.append("")
+    return "\n".join(lines) + "\n" + BODY_MARK
+
+def board_sources(segments):
+    grouped = {}
+    order = []
+    for idx, board, blob in segments:
+        if board not in grouped:
+            order.append(board)
+            grouped[board] = []
+        grouped[board].append((idx, blob))
+    files = {}
+    for board in order:
+        segs = grouped[board]
+        blobs = "".join(blob for _, blob in segs)
+        body = "".join(f"// @paper-parts-segment {idx}\n{blob}" for idx, blob in segs)
+        files[board] = header_for(board, blobs) + body
+    return order, files
+
+def join_parts(preamble, files):
+    found = {}
+    for board, src in files.items():
+        _head, sep, body = src.partition(BODY_MARK)
+        if sep == "" or BODY_MARK in body:
+            sys.exit(f"paper-parts: {board} should contain the split body mark once")
+        bits = SEGMENT_MARK.split(body)
+        if bits[0] != "":
+            sys.exit(f"paper-parts: {board} has bytes before its first segment")
+        if len(bits) < 3:
+            sys.exit(f"paper-parts: {board} has no segments")
+        for num, blob in zip(bits[1::2], bits[2::2]):
+            idx = int(num)
+            if idx in found:
+                sys.exit(f"paper-parts: duplicate segment {idx}")
+            found[idx] = blob
+    if sorted(found) != list(range(len(found))):
+        sys.exit("paper-parts: segment indexes are not 0..n-1")
+    return preamble + "".join(found[i] for i in range(len(found)))
+
+def render_barrel(preamble, order):
+    exports = "".join(f'export * from "./parts/{board}.tsx";\n' for board in order)
+    return preamble + BARREL_MARK + exports
+
+def load_split(path):
+    text = read_text(path)
+    if text.count(BARREL_MARK) != 1:
+        sys.exit(f"paper-parts: {path} should contain the barrel mark once")
+    preamble, rest = text.split(BARREL_MARK, 1)
+    order = re.findall(r'^export \* from "\./parts/([^"/]+)\.tsx";\n', rest, re.M)
+    if "".join(f'export * from "./parts/{board}.tsx";\n' for board in order) != rest:
+        sys.exit(f"paper-parts: {path} has text other than board re-exports after the barrel mark")
+    if len(order) != len(set(order)):
+        sys.exit("paper-parts: the barrel lists a board more than once")
+    sub = os.path.join(os.path.dirname(os.path.abspath(path)), "parts")
+    if not os.path.isdir(sub):
+        sys.exit(f"paper-parts: missing board directory for {path}")
+    names = sorted(name for name in os.listdir(sub) if name.endswith(".tsx"))
+    expect = sorted(board + ".tsx" for board in order)
+    if names != expect:
+        sys.exit("paper-parts: apps/web/src/paper/parts does not match the barrel (" + ", ".join(sorted(set(names) ^ set(expect))) + ")")
+    files = {board: read_text(os.path.join(sub, board + ".tsx")) for board in order}
+    return preamble, files, order
+
+def read_joined(path):
+    """The one parts text. A barrel is joined; a file that still contains export function is already that text."""
+    text = read_text(path)
+    if BARREL_MARK not in text:
+        if re.search(r"^export function ", text, re.M):
+            return text
+        sys.exit(f"paper-parts: {path} is neither a parts barrel nor a monolithic parts file")
+    preamble, files, _order = load_split(path)
+    return join_parts(preamble, files)
+
+def write_parts(text, barrel_path):
+    preamble, segments = split_monolith(text)
+    order, files = board_sources(segments)
+    if join_parts(preamble, files) != text:
+        sys.exit("paper-parts: refusing to write; split/join is not byte-identical")
+    barrel = render_barrel(preamble, order)
+    counts = {}
+    for board in order:
+        counts[board] = refuse_over_1000(f"apps/web/src/paper/parts/{board}.tsx", files[board])
+    refuse_over_1000("apps/web/src/paper/parts.tsx", barrel)
+    sub = os.path.join(os.path.dirname(os.path.abspath(barrel_path)), "parts")
+    os.makedirs(sub, exist_ok=True)
+    keep = {board + ".tsx" for board in order}
+    for name in os.listdir(sub):
+        if name.endswith(".tsx") and name not in keep:
+            os.remove(os.path.join(sub, name))
+    for board, content in files.items():
+        open(os.path.join(sub, board + ".tsx"), "w", encoding="utf-8", newline="\n").write(content)
+    open(barrel_path, "w", encoding="utf-8", newline="\n").write(barrel)
+    return order, counts
+
+def check_split(path):
+    disk = read_text(path)
+    if BARREL_MARK in disk:
+        preamble, files, order = load_split(path)
+        joined = join_parts(preamble, files)
+        preamble2, segments = split_monolith(joined)
+        order2, files2 = board_sources(segments)
+        barrel2 = render_barrel(preamble2, order2)
+        if preamble2 != preamble or files2 != files or order2 != order or barrel2 != disk or join_parts(preamble2, files2) != joined:
+            sys.exit("paper-parts: on-disk board files are not the split of the joined parts text")
+    else:
+        preamble, segments = split_monolith(disk)
+        order, files = board_sources(segments)
+        if join_parts(preamble, files) != disk:
+            sys.exit("paper-parts: split/join is not byte-identical")
+    pieces = []
+    for board in order:
+        pieces.append(f"{board} {refuse_over_1000('apps/web/src/paper/parts/' + board + '.tsx', files[board])}")
+    barrel = disk if BARREL_MARK in disk else render_barrel(preamble, order)
+    pieces.append(f"parts.tsx {refuse_over_1000('apps/web/src/paper/parts.tsx', barrel)}")
+    print("paper-parts: split/join byte-identical (" + ", ".join(pieces) + ")")
+
 USAGE = (
     "usage:\n"
     "  scripts/paper-parts.py <exports-dir>\n"
+    "      write apps/web/src/paper/parts/<board>.tsx and the parts.tsx barrel\n"
     "  scripts/paper-parts.py --tree <board.jsx> [maxDepth]\n"
     "  scripts/paper-parts.py --freeze <parts.tsx>\n"
     "  scripts/paper-parts.py --overlay-from <parts.tsx> <exports-dir>\n"
     "  scripts/paper-parts.py --check <parts.tsx> <exports-dir>\n"
-    "  scripts/paper-parts.py --check-overlay <parts.tsx>"
+    "  scripts/paper-parts.py --check-overlay <parts.tsx>\n"
+    "  scripts/paper-parts.py --check-split <parts.tsx>\n"
+    "  scripts/paper-parts.py --print-join <parts.tsx>\n"
+    "  scripts/paper-parts.py --write-split <parts.tsx>\n"
+    "\n"
+    "Generation builds one parts text. Plain generation writes it split by board\n"
+    "(apps/web/src/paper/parts/<board>.tsx, each with an import header) and rewrites\n"
+    "apps/web/src/paper/parts.tsx as a barrel. Joining strips those headers and the\n"
+    "barrel re-exports and returns that one text byte for byte. --check,\n"
+    "--check-overlay, --overlay-from and --freeze read the joined text."
 )
 
 def require_exports_dir(argv, idx):
@@ -543,7 +732,7 @@ if __name__ == "__main__":
         if len(sys.argv) < 3:
             sys.exit(f"paper-parts: --overlay-from requires <parts.tsx> <exports-dir>\n{USAGE}")
         exports = require_exports_dir(sys.argv, 3)
-        raw = generate(exports) + "\n"; cur = open(sys.argv[2]).read(); entries = build_overlay(raw, cur)
+        raw = generate(exports) + "\n"; cur = read_joined(sys.argv[2]); entries = build_overlay(raw, cur)
         if apply_overlay(raw, entries) != cur: sys.exit("paper-parts: the overlay does not reproduce " + sys.argv[2])
         open(OVERLAY_FILE, "w").write(json.dumps(entries, indent=1, ensure_ascii=False) + "\n")
         print(f"paper-parts: {len(entries)} overlay entries in {OVERLAY_FILE}")
@@ -551,7 +740,7 @@ if __name__ == "__main__":
         if len(sys.argv) < 3:
             sys.exit(f"paper-parts: --check requires <parts.tsx> <exports-dir>\n{USAGE}")
         exports = require_exports_dir(sys.argv, 3)
-        if generate_with_overlay(exports) != open(sys.argv[2]).read():
+        if generate_with_overlay(exports) != read_joined(sys.argv[2]):
             sys.exit(f"paper-parts: {sys.argv[2]} is not what the boards + overlay generate (hand edit? run --overlay-from, or regenerate)")
         print("paper-parts: parts.tsx matches the boards + overlay")
     elif cmd == "--check-overlay":
@@ -559,8 +748,22 @@ if __name__ == "__main__":
             sys.exit(f"paper-parts: --check-overlay requires <parts.tsx>\n{USAGE}")
         n_entries, n_frozen = check_overlay(sys.argv[2])
         print(f"paper-parts: parts.tsx matches overlay ({n_entries} entries) and frozen parts ({n_frozen} parts)")
+    elif cmd == "--check-split":
+        if len(sys.argv) < 3:
+            sys.exit(f"paper-parts: --check-split requires <parts.tsx>\n{USAGE}")
+        check_split(sys.argv[2])
+    elif cmd == "--print-join":
+        if len(sys.argv) < 3:
+            sys.exit(f"paper-parts: --print-join requires <parts.tsx>\n{USAGE}")
+        sys.stdout.write(read_joined(sys.argv[2]))
+    elif cmd == "--write-split":
+        if len(sys.argv) < 3:
+            sys.exit(f"paper-parts: --write-split requires <parts.tsx>\n{USAGE}")
+        order, counts = write_parts(read_joined(sys.argv[2]), sys.argv[2])
+        print("paper-parts: wrote " + ", ".join(f"{board} {counts[board]}" for board in order))
     elif cmd.startswith("-"):
         sys.exit(f"paper-parts: unknown option {cmd}\n{USAGE}")
     else:
         exports = require_exports_dir(sys.argv, 1)
-        sys.stdout.write(generate_with_overlay(exports))
+        order, counts = write_parts(generate_with_overlay(exports), DEFAULT_BARREL)
+        print("paper-parts: wrote apps/web/src/paper/parts.tsx and apps/web/src/paper/parts/<board>.tsx (" + ", ".join(f"{board} {counts[board]}" for board in order) + ")")

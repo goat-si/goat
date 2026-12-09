@@ -506,18 +506,29 @@ class MuseSession implements EngineSession {
     const base = { id: `request:${key}`, turnId: turn?.id ?? "session", driver: "muse", nativeId: id, status: "waiting" as const, completedAt: null, now: this.host.now() };
     const subject = p.subject ?? {};
     const formatted = approval ? formatMuseApproval(p, id) : undefined;
-    if (approval && (formatted?.isScreen || formatted?.nonCacheable)) {
-      this.pending.set(key, {
-        ...p,
-        runless: !turn,
-        shownQuestions,
-        isScreen: Boolean(formatted?.isScreen),
-        nonCacheable: Boolean(formatted?.nonCacheable),
-      });
-    }
     const kind = subject.kind === "shell" ? "command" : subject.kind === "fileAccess" ? subject.access === "read" ? "file-read" : "file-change" : "permission";
-    const value = approval ? item(base, "approval_request", { requestId: key, requestKind: kind, prompt: formatted!.prompt, ...(formatted!.reason === undefined ? {} : { reason: formatted!.reason }) }) : item(base, "user_input_request", { requestId: key, questions: shownQuestions.map(({ handle, native: q, options }: Native) => ({ id: handle, header: q.header || "Question", question: q.question, options: options.map(({ handle: value, native: o }: Native) => ({ label: o.label, description: o.description || o.label, value })), multiSelect: q.selection?.mode === "multiple", allowCustomAnswer: true, required: true })) });
-    const request = { key, itemId: base.id, kind: approval ? "approval" as const : "question" as const, summary: approval ? formatted!.summary : "Muse asks a question", item: turn ? value : { ...value, providerTurnId: null } };
+    let value;
+    let summary: string;
+    let requestKind: "approval" | "question";
+    if (formatted) {
+      if (formatted.isScreen || formatted.nonCacheable) {
+        this.pending.set(key, {
+          ...p,
+          runless: !turn,
+          shownQuestions,
+          isScreen: Boolean(formatted.isScreen),
+          nonCacheable: Boolean(formatted.nonCacheable),
+        });
+      }
+      requestKind = "approval";
+      summary = formatted.summary;
+      value = item(base, "approval_request", { requestId: key, requestKind: kind, prompt: formatted.prompt, ...(formatted.reason === undefined ? {} : { reason: formatted.reason }) });
+    } else {
+      requestKind = "question";
+      summary = "Muse asks a question";
+      value = item(base, "user_input_request", { requestId: key, questions: shownQuestions.map(({ handle, native: q, options }: Native) => ({ id: handle, header: q.header || "Question", question: q.question, options: options.map(({ handle: value, native: o }: Native) => ({ label: o.label, description: o.description || o.label, value })), multiSelect: q.selection?.mode === "multiple", allowCustomAnswer: true, required: true })) });
+    }
+    const request = { key, itemId: base.id, kind: requestKind, summary, item: turn ? value : { ...value, providerTurnId: null } };
     if (turn) this.host.emit({ type: "request_opened", turnId: turn.id, ...request });
     else this.host.emit({ type: "session_request_opened", ...request });
   }
@@ -821,7 +832,7 @@ async function probe(params: ProbeParams, host: EngineHost): Promise<ProbeResult
       const name = label === m.modelId && label.startsWith("muse-") ? label.replaceAll("-", " ").replace(/\b[a-z]/g, (s: string) => s.toUpperCase()) : label;
       const efforts = (Array.isArray(m.variants) ? m.variants : ["low", "medium", "high", "xhigh", "max"]).filter((s: string) => Object.hasOwn(labels, s));
       const current = efforts.includes(m.defaultReasoningEffort) ? m.defaultReasoningEffort : Array.isArray(m.variants) ? efforts[0] : "high";
-      return [{ slug: m.modelId, name, isDefault: m.isDefault === true, isCustom: false, capabilities: { optionDescriptors: current ? [{ type: "select" as const, id: "reasoningEffort", label: "Reasoning", currentValue: current, options: efforts.map((id: string) => ({ id, label: labels[id]!, ...(id === current ? { isDefault: true } : {}), ...(m.reasoningEffortVariants?.find((v: Native) => v.tier === id)?.description ? { description: m.reasoningEffortVariants.find((v: Native) => v.tier === id).description } : {}) })) }] : [] } }];
+      return [{ slug: m.modelId, name, isDefault: m.isDefault === true, isCustom: false, capabilities: { optionDescriptors: current ? [{ type: "select" as const, id: "reasoningEffort", label: "Reasoning", currentValue: current, options: efforts.flatMap((id: string) => { const label = labels[id]; if (label === undefined) return []; return [{ id, label, ...(id === current ? { isDefault: true } : {}), ...(m.reasoningEffortVariants?.find((v: Native) => v.tier === id)?.description ? { description: m.reasoningEffortVariants.find((v: Native) => v.tier === id).description } : {}) }]; }) }] : [] } }];
     });
     return { ...base, installed: true, version, status: models.length ? "ready" : "warning", models, ...(models.length ? {} : { message: "Muse returned no models" }) };
   } catch { return { ...base, installed: true, version, status: "error", message: "Muse SDK could not read the model catalog" }; }

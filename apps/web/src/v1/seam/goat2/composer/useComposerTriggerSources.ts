@@ -321,10 +321,7 @@ export function useComposerTriggerSources(
   const showSkillsInSlashMenu = showSkillsInSlashMenuOverride ?? storedShowSkillsInSlashMenu;
 
   // Client-local open browser tabs for the active thread (or new-thread page).
-  const threadBrowserKey = useMemo(
-    () => scopedThreadKey(rightPanelThreadRef(threadId)),
-    [threadId],
-  );
+  const threadBrowserKey = scopedThreadKey(rightPanelThreadRef(threadId));
   const browserTabs = useGoat2BrowserTabsStore(
     (state) => state.byThreadKey[threadBrowserKey]?.tabs,
   );
@@ -353,7 +350,7 @@ export function useComposerTriggerSources(
   const isPathTrigger = trigger?.kind === "path";
   const parsedAtQuery = isPathTrigger ? parseMentionQuery(trigger.query) : null;
   const threadQuery = parsedAtQuery?.query.trim() ?? "";
-  const searcher = useMemo(() => resolveHostThreadSearcher(client), [client]);
+  const searcher = resolveHostThreadSearcher(client);
   const threadSearch = usePaletteRemoteThreadSearch({
     query: threadQuery,
     // The host title index requires at least two Unicode characters.

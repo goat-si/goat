@@ -218,6 +218,9 @@ pub struct ScheduleCreateArgs {
     pub fresh_session: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<String>,
+    /// The machine whose scheduled tasks these are (a peer's node id or name); omit for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `schedule.list` (`goat_schedule_list`) MCP arguments.
@@ -226,6 +229,9 @@ pub struct ScheduleCreateArgs {
 pub struct ScheduleListArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// The machine whose scheduled tasks these are (a peer's node id or name); omit for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `schedule.update` (`goat_schedule_update`) MCP arguments.
@@ -253,6 +259,9 @@ pub struct ScheduleUpdateArgs {
     pub fresh_session: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<String>,
+    /// The machine whose scheduled tasks these are (a peer's node id or name); omit for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `schedule.delete` (`goat_schedule_delete`) MCP arguments.
@@ -260,6 +269,9 @@ pub struct ScheduleUpdateArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleDeleteArgs {
     pub scheduled_task_id: String,
+    /// The machine whose scheduled tasks these are (a peer's node id or name); omit for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `schedule.run` (`goat_schedule_run`) MCP arguments.
@@ -276,6 +288,9 @@ pub struct ScheduleRunArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleDeliveryListArgs {
     pub scheduled_task_id: String,
+    /// The machine whose scheduled tasks these are (a peer's node id or name); omit for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `scheduler.status` (`goat_scheduler_status`) MCP arguments.
@@ -284,6 +299,9 @@ pub struct ScheduleDeliveryListArgs {
 pub struct SchedulerStatusArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<bool>,
+    /// The machine whose scheduled tasks these are (a peer's node id or name); omit for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 // ---------------------------------------------------------------- validation

@@ -13,6 +13,7 @@ import { QueuedMessages } from "../QueuedMessages.tsx";
 import { PressureHoldBanner } from "../PressureHoldBanner.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../../host/HostProvider.tsx";
 import { threadKey } from "../../host/threadIdentity.ts";
+import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.ts";
 import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, NewThreadHero, NewThreadToolbar, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, sideChat, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "@v1/surfaces";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
@@ -490,6 +491,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing && onSideCommand !== undefined;
   const canFork = card !== null && !card.sideChatOf && !editing;
   const [modelPickerNonce, setModelPickerNonce] = useState(0);
+  // A bot's split thread finds in itself on Cmd/Ctrl+F (ThreadMode handles a thread opened on its own).
+  useThreadFindShortcut(splitPane && !hidden && card !== null ? threadKey(card.id, card.machine) : null, splitPaneOwnsFind);
   useEffect(() => {
     if (hidden) return;
     return subscribeModelPickerToggle(({ inSideChat }) => {
@@ -545,9 +548,11 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     },
   });
   // Close Prompt Stash menu automatically whenever a composer trigger popover opens so both never compete.
-  useEffect(() => {
+  const [prevTriggersOpen, setPrevTriggersOpen] = useState(triggers.open);
+  if (prevTriggersOpen !== triggers.open) {
+    setPrevTriggersOpen(triggers.open);
     if (triggers.open) composer.setStashMenuOpen(false);
-  }, [triggers.open, composer.setStashMenuOpen]);
+  }
   const runningPrimary = running && !sideChat.composerTextIsLocal(draft, sideChatAvailable);
   const { toMain } = useMainComposerBridge({ card, sideChatOf, dock, modelPending, snap, followUp, draft, inputRef, locale, editing, composer, remoteThreadContextSupported, setError, mounted });
   const macPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);
@@ -592,7 +597,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       {card && view?.subscriptionError ? (
         <div role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, margin: 16, padding: "10px 14px", borderRadius: 10, border: "1px solid var(--goat2-danger-border)", backgroundColor: "var(--goat2-surface-subtle)", color: "var(--goat2-ink)", fontSize: 13, lineHeight: "18px" }}>
           <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{view.subscriptionError}</span>
-          <button type="button" className="goat2-btn goat2-btn--sm" onClick={() => client.retryThreadView(viewId!)}>
+          <button type="button" className="goat2-btn goat2-btn--sm" onClick={() => { if (viewId !== null) client.retryThreadView(viewId); }}>
             {webT("status.action.retry", undefined, locale)}
           </button>
         </div>
@@ -616,7 +621,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: (selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey) } : {})}
             cwd={effectiveThreadCwd(card) ?? undefined} isCompacting={compaction.compacting} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null} awaitingRequestId={dock.activeRequestId}
-            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ? localizeHostError(view.pageError, locale) : null, onLoadOlder: () => client.readOlder(viewId!) }}
+            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ? localizeHostError(view.pageError, locale) : null, onLoadOlder: () => { if (viewId !== null) client.readOlder(viewId); } }}
             pending={pending}
             firstSeen={fenced ? undefined : view.firstSeen}
             starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}

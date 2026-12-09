@@ -19,14 +19,17 @@ export function GoatBotModelPill(props: {
 }) {
   const { menu } = props;
   const provider = menu.provider ?? null;
+  const iconOnly = props.iconOnly === true;
   return <View style={SHRINK}>
     <ComposerInlineControl
       accessibilityLabel={menu.accessibilityLabel}
       accessibilityHint="Chooses the model"
       label={menu.label}
+      labelEllipsizeMode="tail"
       emphasized
       disabled={!menu.opens || !menu.canChange || !props.onOpenSettings}
-      iconOnly={props.iconOnly === true && provider !== null}
+      iconOnly={iconOnly}
+      icon={provider === null && iconOnly ? "cpu" : undefined}
       renderIcon={
         provider === null ? undefined : (size) => <ProviderIcon provider={provider} size={size} />
       }

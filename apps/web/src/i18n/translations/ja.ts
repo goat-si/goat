@@ -39,6 +39,7 @@ import ns_fleetUpdates from "./ja/fleetUpdates.json";
 import ns_forge from "./ja/forge.json";
 import ns_fork from "./ja/fork.json";
 import ns_handoff from "./ja/handoff.json";
+import ns_help from "./ja/help.json";
 import ns_hostError from "./ja/hostError.json";
 import ns_hosted from "./ja/hosted.json";
 import ns_inbox from "./ja/inbox.json";
@@ -53,6 +54,7 @@ import ns_outbox from "./ja/outbox.json";
 import ns_passkeys from "./ja/passkeys.json";
 import ns_planned from "./ja/planned.json";
 import ns_prLink from "./ja/prLink.json";
+import ns_prWatch from "./ja/prWatch.json";
 import ns_preview from "./ja/preview.json";
 import ns_previewSessions from "./ja/previewSessions.json";
 import ns_providers from "./ja/providers.json";
@@ -161,6 +163,7 @@ const catalog = {
   ...ns_forge,
   ...ns_fork,
   ...ns_handoff,
+  ...ns_help,
   ...ns_hostError,
   ...ns_hosted,
   ...ns_inbox,
@@ -175,6 +178,7 @@ const catalog = {
   ...ns_passkeys,
   ...ns_planned,
   ...ns_prLink,
+  ...ns_prWatch,
   ...ns_preview,
   ...ns_previewSessions,
   ...ns_providers,

@@ -3,7 +3,7 @@ function formatSubagentDisplayTitle(title: string): string {
   const displayTitle = title.replace(/^Subagent:\s*/i, '')
   const path = /^\/root\/(?:[^/]+\/)*([^/]+)\/?$/u.exec(displayTitle)
   if (!path) return displayTitle
-  const name = path[1]!.replace(/[_\s]+/gu, ' ').trim()
+  const name = (path[1] ?? "").replace(/[_\s]+/gu, ' ').trim()
   return name.replace(/(^|\s)\S/gu, letter => letter.toUpperCase()) || displayTitle
 }
 
@@ -15,7 +15,7 @@ export function agentName(agent: AgentEntry, _index: number): string {
   const title = agent.title?.trim() ?? ''
   if (title && title !== agent.task?.trim() && !/^\[|\n/u.test(title) && title.length <= 60) return formatSubagentDisplayTitle(title)
   const hash = [...agent.key].reduce((value, char) => (value * 31 + char.charCodeAt(0)) >>> 0, 0)
-  return nicknames[hash % nicknames.length]!
+  return nicknames[hash % nicknames.length] ?? nicknames[0] ?? "Galileo"
 }
 
 export function agentTask(task: string | null): string {

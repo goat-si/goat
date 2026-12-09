@@ -123,7 +123,8 @@ export function PersistentThreadTerminalDrawer({
         const latestLayout = currentLayout(threadRef);
         const target = latestLayout.terminalGroups.find(({ id }) => id === group.id);
         if (target && target.terminalIds.length < MAX_TERMINALS_PER_GROUP) {
-          if (latestLayout.activeTerminalGroupId !== target.id) store.setActiveTerminal(threadRef, target.terminalIds[0]!);
+          const firstPane = target.terminalIds[0];
+          if (firstPane !== undefined && latestLayout.activeTerminalGroupId !== target.id) store.setActiveTerminal(threadRef, firstPane);
           if (direction === "vertical") store.splitTerminalVertical(threadRef, terminal.terminalId);
           else store.splitTerminal(threadRef, terminal.terminalId);
         } else store.newTerminal(threadRef, terminal.terminalId);
@@ -164,8 +165,9 @@ export function PersistentThreadTerminalDrawer({
     create: () => launch(),
     close: () => {
       const id = layout.activeTerminalId;
-      if (id && labels.has(id)) {
-        void confirmTerminalClose([labels.get(id)!]).then((confirmed) => {
+      const label = id === null ? undefined : labels.get(id);
+      if (id && label !== undefined) {
+        void confirmTerminalClose([label]).then((confirmed) => {
           if (confirmed) close(id);
         });
       }

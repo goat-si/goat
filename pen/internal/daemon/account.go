@@ -739,6 +739,12 @@ func zeroSecretBytes(b []byte) {
 	runtime.KeepAlive(b)
 }
 
+// sharesBytes reports whether a and b start at the same backing byte, as a LocalAccountState and the daemon's copy of
+// it do.
+func sharesBytes(a, b []byte) bool {
+	return len(a) > 0 && len(b) > 0 && &a[0] == &b[0]
+}
+
 func (d *Daemon) loadLocalAccountState() {
 	var st LocalAccountState
 	ok, err := d.st.ReadJSON(accountStateFile, &st)
@@ -925,10 +931,10 @@ func (d *Daemon) isSignedOutMarker() bool {
 // When ZeroRelayAnonymous is true, anonymous mode (no active local account or entitlement) holds
 // zero relay uplinks at boot and after logout or account deletion, unless the node is meant to be
 // reached (reach.go: another member in its mesh, or a live join invite).
+// It answers whether the node is meant to have uplinks, not whether they may open now: an account
+// deletion's hold (deletionHolds) is checked separately under relaysMu by startUplinks, which halts
+// with "account-deleted", and redialUplinks never touches halted slots.
 func (d *Daemon) allowRelayUplinks() bool {
-	if d.deletionHolds() {
-		return false
-	}
 	if !d.opt.ZeroRelayAnonymous {
 		return true
 	}
@@ -1089,8 +1095,12 @@ func (d *Daemon) setLocalAccountState(ctx context.Context, st *LocalAccountState
 				preservedPush = slices.Clone(prev.PushDeviceIDs)
 			}
 		}
-		if prev != st {
+		// The daemon owns the buffers it was handed (account deletion zeroes them), so a re-applied state, the same
+		// LocalAccountState passed again, shares them with prev: zeroing those would wipe the bytes being applied.
+		if st == nil || !sharesBytes(prev.EntitlementRaw, st.EntitlementRaw) {
 			zeroSecretBytes(prev.EntitlementRaw)
+		}
+		if st == nil || !sharesBytes(prev.RoomKey, st.RoomKey) {
 			zeroSecretBytes(prev.RoomKey)
 		}
 	}

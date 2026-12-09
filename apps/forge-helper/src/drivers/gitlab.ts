@@ -128,7 +128,10 @@ function remoteDestination(raw: string): { host: string; repository: string } | 
     } else {
       const match = /^(?:[^@/:]+@)?([^/:]+):(.+)$/u.exec(raw);
       if (!match) return null;
-      host = match[1]!.toLowerCase(); path = match[2]!;
+      const hostPart = match[1];
+      const pathPart = match[2];
+      if (hostPart === undefined || pathPart === undefined) return null;
+      host = hostPart.toLowerCase(); path = pathPart;
     }
     path = path.replace(/\.git$/u, "").replace(/\/+$/u, "");
     return repository(path) && normalizeDestination(host) === host ? { host, repository: path } : null;
@@ -142,7 +145,7 @@ function validCommand(args: readonly string[], stdin: string | undefined, key: P
       typeof write.input.action === "string" && expected[write.input.action] === args[1] && stdin === undefined;
   }
   if (args[0] !== "api" || !args[1] || args[1].startsWith("-") || args[1].includes("://") || args[1].startsWith("/")) return false;
-  const path = args[1].split("?")[0]!;
+  const path = args[1].split("?")[0] ?? "";
   if (path === "graphql") {
     if (args.slice(2).join("\0") !== ["--method", "POST", "--input", "-", "--header", "Content-Type: application/json"].join("\0") || !stdin) return false;
     try {
@@ -183,7 +186,8 @@ function validCommand(args: readonly string[], stdin: string | undefined, key: P
   }
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--hostname" && normalizeDestination(args[++i] ?? "") !== host) return false;
-    if (args[i]?.startsWith("--hostname=") && normalizeDestination(args[i]!.slice(11)) !== host) return false;
+    const arg = args[i];
+    if (arg?.startsWith("--hostname=") && normalizeDestination(arg.slice(11)) !== host) return false;
   }
   return true;
 }
@@ -301,7 +305,8 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
           const fetches = remotes.stdout.split(/\r?\n/u).filter((line) => /\s\(fetch\)$/u.test(line));
           if (fetches.length === 0 || fetches.some((line) => {
             const match = /^([^\s]+)\s+(.+)\s+\(fetch\)$/u.exec(line);
-            const destination = match ? remoteDestination(match[2]!) : null;
+            const remote = match?.[2];
+            const destination = remote !== undefined ? remoteDestination(remote) : null;
             return !destination || destination.host !== host || destination.repository !== key.repository;
           })) return yield* refuse("bad_request");
         }

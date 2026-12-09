@@ -210,7 +210,11 @@ pub(super) async fn signal_group_and_reap(child: &mut Child, pid: u32) {
     let _ = child.wait().await;
 }
 
-pub(super) async fn child_task(generation: Arc<Generation>, mut child: Child) {
+pub(super) async fn child_task(
+    generation: Arc<Generation>,
+    mut child: Child,
+    tree: goat2_engine_api::spawn_guard::ProcessTree,
+) {
     let pid = child.id();
     let mut stop = generation.stop.subscribe();
     #[cfg(unix)]
@@ -265,9 +269,12 @@ pub(super) async fn child_task(generation: Arc<Generation>, mut child: Child) {
     #[cfg(not(unix))]
     {
         let _ = pid;
-        let _ = child.start_kill();
+        // The whole tree, not only the helper: its browsers are in the same job.
+        tree.kill(&mut child);
         let _ = child.wait().await;
     }
+    // Unix ended the group above; closing the tree (a no-op there) keeps one ending for both.
+    tree.close();
 
     let mut reader_done = generation.reader_done.subscribe();
     let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, async {

@@ -79,9 +79,10 @@ export function movePanelTerminalToDrawer(threadRef: ScopedThreadRef, surfaceId:
   const drawer = useTerminalUiStateStore.getState();
   const { terminalGroups } = selectThreadTerminalUiState(drawer.terminalUiStateByThreadKey, threadRef);
   const group = origin && terminalGroups.find(({ id }) => id === origin.groupId);
-  if (group && group.terminalIds.length > 0 && group.terminalIds.length < MAX_TERMINALS_PER_GROUP) {
+  const lastPane = group?.terminalIds.at(-1);
+  if (group && lastPane !== undefined && group.terminalIds.length < MAX_TERMINALS_PER_GROUP) {
     // v1's split inserts after the active pane of the active group and sets the group's direction.
-    const anchor = origin.after !== null && group.terminalIds.includes(origin.after) ? origin.after : group.terminalIds.at(-1)!;
+    const anchor = origin.after !== null && group.terminalIds.includes(origin.after) ? origin.after : lastPane;
     drawer.setActiveTerminal(threadRef, anchor);
     if (group.splitDirection === "vertical") drawer.splitTerminalVertical(threadRef, terminalId);
     else drawer.splitTerminal(threadRef, terminalId);

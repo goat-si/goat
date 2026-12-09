@@ -245,10 +245,12 @@ func processState(_ pid: pid_t) -> ProcessState {
   return .zombie(ProcessStart(seconds: started.tv_sec, microseconds: started.tv_usec))
 }
 
-/// An agent connection's helper ends with the proxy that started it, however that proxy ends:
-/// a driver mid-action reads stdin's end only between calls, so it must not outlive the proxy
-/// that enforces its lease. This launcher leads the connection's process group (the proxy
-/// starts it detached), so the whole group goes: service and driver too.
+/// A helper ends with the process that started it, however that process ends: an agent
+/// connection's driver mid-action reads stdin's end only between calls, so it must not outlive
+/// the proxy that enforces its lease, and the shared service (no --mcp) must not outlive the host
+/// that owns it, or it and its drivers survive an app replacement (#4771). This launcher leads
+/// its process group (the host and the proxy start it detached), so the whole group goes:
+/// service and drivers too.
 func endWithParent(_ parent: pid_t, service: pid_t) {
   // Only a group this launcher leads is safe to end whole; otherwise end what it started.
   let end = {
@@ -268,7 +270,9 @@ func runLauncher() -> Never {
   // The parent this launcher was started by, captured once: every later check compares with it,
   // so a parent that dies before the watch below starts is still noticed.
   let parent = getppid()
-  if CommandLine.arguments.contains("--mcp") && parent <= 1 {
+  // Already orphaned (or started by launchd): there is no owner whose exit the watch below could
+  // follow, in any mode.
+  if parent <= 1 {
     refuse("untrusted_parent", "The process that started this connection is gone.", 77)
   }
   if let refusal = parentRefusal(parent) { refuse("untrusted_parent", refusal, 77) }
@@ -313,7 +317,7 @@ func runLauncher() -> Never {
     source.resume()
     retained.append(source)
   }
-  if CommandLine.arguments.contains("--mcp") { endWithParent(parent, service: child) }
+  endWithParent(parent, service: child)
   DispatchQueue.global().async {
     // Wait without reaping: the service stays a zombie until this launcher exits, so its PID, and
     // every signal forwarded to it above, can never reach a recycled process.

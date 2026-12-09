@@ -1,11 +1,11 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { access, chmod, copyFile, lstat, mkdir, readdir, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, cp, lstat, mkdir, readdir, readlink, realpath, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
-import { claimStagingDir, HELPER_PID_FILENAME, STAGING_PREFIX, sweepStaleStaging } from "./updateLeftovers.ts";
+import { claimStagingDir, HELPER_PID_FILENAME, STAGING_PREFIX, sweepStaleStaging, sweepSwapSiblings } from "./updateLeftovers.ts";
 import { startIndependentWindowsHelper, startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
 
 /**
@@ -30,6 +30,11 @@ export interface InPlaceUpdateDeps {
   readonly spawnDetached: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number | undefined>;
   /** Ends a helper that never proved it started (Windows ready marker). */
   readonly killProcess?: (pid: number) => void;
+  /** Test seams for staging the update beside the installed app (default: node:fs). */
+  readonly rename?: (from: string, to: string) => Promise<void>;
+  readonly freeBytes?: (dir: string) => Promise<number>;
+  /** Test seam: whether the swap helper can exchange two folders atomically here (default: exchangeAvailable). */
+  readonly canExchange?: () => Promise<boolean>;
 }
 
 export interface InPlaceUpdateRequest {
@@ -76,6 +81,8 @@ export type InPlaceUpdateResult =
       readonly logPath: string;
       /** The helper that still reads the downloaded file after this app exits (Windows setup.exe). */
       readonly helperPid?: number;
+      /** Unix swap helper: writing this file tells the waiting helper the app keeps running (quit cancelled). */
+      readonly cancelPath?: string;
     }
   | { readonly kind: "deferred" }
   | { readonly kind: "not-applicable" };
@@ -84,19 +91,55 @@ export type InPlaceMethod = "mac-dmg" | "mac-zip" | "linux-appimage" | "linux-ta
 
 export const SWAP_HELPER_LOG_FILENAME = "install-helper.log";
 
+async function validateLinuxArchive(deps: InPlaceUpdateDeps, archive: string): Promise<void> {
+  // GNU tar's -P keeps leading slashes visible; escaped names make line-oriented parsing unambiguous.
+  const options = ["-P", "--quoting-style=escape"];
+  const names = (await deps.execFile("tar", ["-tzf", archive, ...options])).stdout.trimEnd().split("\n");
+  const kinds = (await deps.execFile("tar", ["-tvzf", archive, ...options])).stdout.trimEnd().split("\n");
+  const safe = (name: string) => name.length > 0 && !name.startsWith("/") && !name.includes("\\") &&
+    !name.split("/").includes("..");
+  if (names.length !== kinds.length || names.some((name) => !safe(name))) fail("unsafe update archive entry");
+  for (const [i, line] of kinds.entries()) {
+    if (line.startsWith("-") || line.startsWith("d")) continue;
+    // Restrict links to downward paths. This also prevents chains of links from escaping staging.
+    const marker = `${names[i]} -> `;
+    const index = line.indexOf(marker);
+    if (!line.startsWith("l") || index < 0 || line.indexOf(marker, index + 1) !== -1 ||
+        !safe(line.slice(index + marker.length))) fail("unsafe update archive entry");
+  }
+}
+
+/** The longest a swap helper waits for the app to quit before it gives up and leaves the app unchanged. */
+export const SWAP_HELPER_MAX_WAIT_S = 900;
+
 /**
- * POSIX sh helper. It is a constant: every path reaches it as a positional parameter ($1..$10), so names such as
+ * POSIX sh helper. It is a constant: every path reaches it as a positional parameter ($1..$13), so names such as
  * "GOAT 2 (Nightly).app" or paths with shell metacharacters are never parsed as code.
- *   $1 pid  $2 target  $3 staged  $4 new temp (beside target)  $5 backup (beside target)  $6 staging dir to remove
- *   $7 log file  $8 relaunch kind (open|exec)  $9 relaunch path  $10 wait seconds (0: as long as the pid lives)
+ *   $1 pid  $2 target  $3 staged: the new app, normally already moved beside the target (then equal to $4)
+ *   $4 new temp (beside target)  $5 backup (beside target)  $6 staging dir to remove
+ *   $7 log file  $8 relaunch kind (open|exec)  $9 relaunch path  $10 wait seconds (0 or less: SWAP_HELPER_MAX_WAIT_S)
  *   $11 backup policy: delete, or keep when the old app holds files the new release does not (renamed visibly)
  *   $12 relaunch activation (open only): foreground, or background (open -g, with BACKGROUND_RELAUNCH_FLAG)
+ *   $13 cancel marker: the app writes it when it keeps running after all (the quit was cancelled)
+ *
+ * The swap is one atomic exchange of the new app and the installed one where the OS has it, so no kill at any point
+ * (a logout, a shutdown) can leave the target path empty:
+ *   macOS: renameatx_np(AT_FDCWD, new, AT_FDCWD, target, RENAME_SWAP) through /usr/bin/perl's syscall: syscall 488
+ *     is renameatx_np (xnu bsd/kern/syscalls.master), AT_FDCWD is -2 (sys/fcntl.h), RENAME_SWAP is 0x2 (sys/stdio.h).
+ *   Linux: mv -T --exchange (coreutils 9.5+), else renameat2(AT_FDCWD=-100, ..., RENAME_EXCHANGE=2) through python3.
+ * A single file (an AppImage) needs none: one rename(2) replaces it. A folder without an exchange is never swapped
+ * with two renames, since a kill between them leaves no app to start: the app refuses such an update before quit
+ * (exchangeAvailable), and an exchange that fails at run time leaves the installed app as it is.
  */
 export const SWAP_HELPER_SCRIPT = [
   "set -u",
-  'PID=$1; TARGET=$2; STAGED=$3; NEWTMP=$4; BACKUP=$5; STAGING=$6; LOG=$7; KIND=$8; RELAUNCH=$9; WAIT=${10}; KEEP=${11}; ACTIVATION=${12:-foreground}',
+  'PID=$1; TARGET=$2; STAGED=$3; NEWTMP=$4; BACKUP=$5; STAGING=$6; LOG=$7; KIND=$8; RELAUNCH=$9; WAIT=${10}; KEEP=${11}; ACTIVATION=${12:-foreground}; CANCEL=${13:-}',
   "log() { printf '%s goat2-update-helper: %s\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \"$1\" >>\"$LOG\" 2>/dev/null || true; }",
   'cleanup() { rm -rf -- "$STAGING" 2>/dev/null || true; }',
+  // The new app beside the target is the helper's own once staged there; it goes with an update that does not happen.
+  'OWNED=0; if [ "$STAGED" = "$NEWTMP" ]; then OWNED=1; fi',
+  'discard() { if [ "$OWNED" = 1 ]; then rm -rf -- "$NEWTMP" 2>/dev/null || true; fi; cleanup; }',
+  'cancelled() { [ -n "$CANCEL" ] && [ -e "$CANCEL" ]; }',
   "relaunch() {",
   '  case "$KIND" in',
   '    open)',
@@ -106,29 +149,53 @@ export const SWAP_HELPER_SCRIPT = [
   '    *) log "unknown relaunch kind" ;;',
   "  esac",
   "}",
+  "exchange() {",
+  '  [ -z "${GOAT2_UPDATE_HELPER_NO_EXCHANGE:-}" ] || return 1',
+  '  case "$(uname -s 2>/dev/null)" in',
+  "    Darwin) [ -x /usr/bin/perl ] && /usr/bin/perl -e 'exit(syscall(488, -2, $ARGV[0], -2, $ARGV[1], 2) == 0 ? 0 : 1)' -- \"$1\" \"$2\" ;;",
+  "    *)",
+  '      if mv --help 2>/dev/null | grep -q -e --exchange; then mv -T --exchange -- "$1" "$2"',
+  "      elif command -v python3 >/dev/null 2>&1; then python3 -c 'import ctypes, os, sys; f = ctypes.CDLL(None, use_errno=True).renameat2; sys.exit(0 if f(-100, os.fsencode(sys.argv[1]), -100, os.fsencode(sys.argv[2]), 2) == 0 else 1)' \"$1\" \"$2\"",
+  "      else return 1; fi ;;",
+  "  esac",
+  "}",
+  // A quit that never comes (cancelled, or an app that hangs) must not keep the helper, and the update it holds, forever.
+  // GOAT2_* never reaches a production helper (helperEnvironment); tests shorten the cap with it.
+  'if [ "$WAIT" -le 0 ] 2>/dev/null; then WAIT=${GOAT2_UPDATE_HELPER_MAX_WAIT_S:-' + SWAP_HELPER_MAX_WAIT_S + '}; fi',
   'log "waiting for pid $PID to exit"',
   "i=0; limit=$((WAIT * 10))",
   'while kill -0 "$PID" 2>/dev/null; do',
+  '  if cancelled; then log "update cancelled: the app kept running; installed app left unchanged"; discard; exit 0; fi',
   "  i=$((i + 1))",
-  '  if [ "$WAIT" -gt 0 ] && [ "$i" -gt "$limit" ]; then log "pid $PID did not exit within $WAIT s; installed app left unchanged"; cleanup; exit 1; fi',
+  '  if [ "$i" -gt "$limit" ]; then log "pid $PID did not exit within $WAIT s; installed app left unchanged"; discard; exit 1; fi',
   "  sleep 0.1",
   "done",
+  'if cancelled; then log "update cancelled; installed app left unchanged"; discard; exit 0; fi',
   "sleep 1",
-  'if [ -L "$TARGET" ] || [ ! -e "$TARGET" ]; then log "installed app is missing or became a symlink; aborting"; cleanup; exit 1; fi',
-  'if [ -L "$STAGED" ] || [ ! -e "$STAGED" ]; then log "staged update is missing or a symlink; aborting"; cleanup; relaunch; exit 1; fi',
-  'if [ -e "$NEWTMP" ] || [ -L "$NEWTMP" ] || [ -e "$BACKUP" ] || [ -L "$BACKUP" ]; then log "swap path already exists; aborting"; cleanup; relaunch; exit 1; fi',
-  'if ! mv -- "$STAGED" "$NEWTMP"; then log "could not move the staged update beside the installed app"; rm -rf -- "$NEWTMP" 2>/dev/null; cleanup; relaunch; exit 1; fi',
-  'if ! mv -- "$TARGET" "$BACKUP"; then log "could not move the installed app aside"; rm -rf -- "$NEWTMP" 2>/dev/null; cleanup; relaunch; exit 1; fi',
-  'if ! mv -- "$NEWTMP" "$TARGET"; then',
-  '  log "swap failed; restoring the previous app"',
-  '  if mv -- "$BACKUP" "$TARGET"; then log "previous app restored"; else log "restore failed; previous app kept at $BACKUP"; fi',
-  '  rm -rf -- "$NEWTMP" 2>/dev/null; cleanup; relaunch; exit 1',
+  'if [ -L "$TARGET" ] || [ ! -e "$TARGET" ]; then log "installed app is missing or became a symlink; aborting"; discard; exit 1; fi',
+  'if [ "$OWNED" = 0 ]; then',
+  '  if [ -L "$STAGED" ] || [ ! -e "$STAGED" ]; then log "staged update is missing or a symlink; aborting"; cleanup; relaunch; exit 1; fi',
+  '  if [ -e "$NEWTMP" ] || [ -L "$NEWTMP" ]; then log "swap path already exists; aborting"; cleanup; relaunch; exit 1; fi',
+  '  if ! mv -- "$STAGED" "$NEWTMP"; then log "could not move the staged update beside the installed app"; rm -rf -- "$NEWTMP" 2>/dev/null; cleanup; relaunch; exit 1; fi',
+  "  OWNED=1",
+  'elif [ -L "$NEWTMP" ] || [ ! -e "$NEWTMP" ]; then log "staged update is missing or a symlink; aborting"; cleanup; relaunch; exit 1; fi',
+  'if [ -e "$BACKUP" ] || [ -L "$BACKUP" ]; then log "swap path already exists; aborting"; discard; relaunch; exit 1; fi',
+  'if exchange "$NEWTMP" "$TARGET" 2>>"$LOG"; then',
+  // The exchange left the previous app where the new one was.
+  '  log "update swapped in atomically"',
+  '  if [ "$KEEP" = keep ]; then',
+  '    if mv -- "$NEWTMP" "$BACKUP"; then log "previous app kept at $BACKUP: it held files that are not part of the new release";',
+  '    else log "previous app kept at $NEWTMP"; fi',
+  '  else rm -rf -- "$NEWTMP" 2>/dev/null || log "could not remove the previous app"; fi',
+  // A single file (an AppImage) is replaced by one rename(2), atomic on its own; -T never moves it into a folder.
+  'elif [ -f "$TARGET" ] && [ ! -L "$TARGET" ] && [ -f "$NEWTMP" ] && mv -T -f -- "$NEWTMP" "$TARGET" 2>>"$LOG"; then',
+  '  log "update renamed into place"',
+  // A folder without an exchange would need two renames, and a kill between them (a logout, a shutdown) leaves no
+  // app to start and so nothing that could put it back: the app stays as it is (the app checks this before quit).
+  "else",
+  '  log "no atomic exchange for this app folder; installed app left unchanged"; discard; relaunch; exit 1',
   "fi",
   'if command -v xattr >/dev/null 2>&1; then xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true; fi',
-  // A folder created at the target path between the renames would make mv nest the update inside it.
-  'if [ -e "$TARGET/${NEWTMP##*/}" ] || [ -L "$TARGET/${NEWTMP##*/}" ]; then log "the update landed inside an unexpected folder; previous app kept at $BACKUP"; cleanup; exit 1; fi',
-  'if [ "$KEEP" = keep ]; then log "previous app kept at $BACKUP: it held files that are not part of the new release";',
-  'else rm -rf -- "$BACKUP" 2>/dev/null || log "could not remove the previous app backup"; fi',
   "cleanup",
   'log "update installed; relaunching"',
   "relaunch",
@@ -159,12 +226,12 @@ function isInside(child: string, root: string): boolean {
   return child.startsWith(prefix);
 }
 
-async function isWritable(path: string): Promise<boolean> {
+export async function assertUpdateWritable(path: string, probe: typeof access = access): Promise<void> {
   try {
-    await access(path, constants.W_OK);
-    return true;
-  } catch {
-    return false;
+    await probe(path, constants.W_OK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "EROFS") throw new UpdateDiagnostic("updateInstallReadOnlyVolume");
+    throw new UpdateDiagnostic("updateInstallNeedsAdmin");
   }
 }
 
@@ -248,15 +315,96 @@ async function makeStagingDir(
   return { dir, release };
 }
 
-function swapSidePaths(targetPath: string, keepBackup: boolean): { readonly newTmp: string; readonly backup: string } {
+function swapSidePaths(
+  targetPath: string,
+  keepBackup: boolean,
+): { readonly tag: string; readonly newTmp: string; readonly backup: string } {
   const tag = randomBytes(6).toString("hex");
   const parent = dirname(targetPath);
   const name = basename(targetPath);
   return {
+    tag,
     newTmp: join(parent, "." + name + ".goat2-update-new-" + tag),
     // A kept backup holds the user's files, so it gets a visible name.
     backup: keepBackup ? join(parent, name + ".previous-" + tag) : join(parent, "." + name + ".goat2-update-old-" + tag),
   };
+}
+
+/** Bytes a tree takes (files and links as lstat reports them), for the free-space check before a copy. */
+async function treeBytes(root: string): Promise<number> {
+  const info = await lstat(root);
+  if (!info.isDirectory()) return info.size;
+  let total = 0;
+  for (const entry of await readdir(root)) total += await treeBytes(join(root, entry));
+  return total;
+}
+
+/** An errno while staging beside the installed app, as the diagnostic the person can act on. */
+function stagingError(error: unknown, targetPath: string): unknown {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  if (code === "EROFS") return new UpdateDiagnostic("updateInstallReadOnlyVolume");
+  if (code === "EACCES" || code === "EPERM") return new UpdateDiagnostic("updateInstallNeedsAdmin");
+  if (code === "ENOSPC" || code === "EDQUOT") {
+    return new UpdateDiagnostic("updateDiagnostic77", { v1: "not enough free space next to " + basename(targetPath) + " for the update" });
+  }
+  return error;
+}
+
+/**
+ * Moves the verified update next to the installed app while GOAT still runs, so the helper's swap after quit is a
+ * rename on one volume: a copy across volumes (EXDEV), a full disk or a read-only volume fail here, before anything
+ * quits, and leave nothing beside the app. macOS: the quarantine flag goes before the swap, too.
+ */
+async function stageBesideTarget(
+  staged: string,
+  newTmp: string,
+  targetPath: string,
+  platform: NodeJS.Platform,
+  deps: InPlaceUpdateDeps,
+): Promise<void> {
+  try {
+    try {
+      await (deps.rename ?? rename)(staged, newTmp);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "EXDEV") throw error;
+      const needed = await treeBytes(staged);
+      const free = await (deps.freeBytes ?? freeBytesOn)(dirname(newTmp));
+      // A tenth more, at least 64 MiB, for metadata and whatever else is writing to that volume meanwhile.
+      if (free < needed + Math.max(needed / 10, 64 * 1024 * 1024)) {
+        // Mapped to the person's diagnostic by stagingError below.
+        throw Object.assign(new Error(), { code: "ENOSPC" });
+      }
+      await cp(staged, newTmp, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, errorOnExist: true, force: false });
+      await rm(staged, { recursive: true, force: true });
+    }
+    if (platform === "darwin") await deps.execFile("xattr", ["-dr", "com.apple.quarantine", newTmp]).catch(() => undefined);
+  } catch (error) {
+    await rm(newTmp, { recursive: true, force: true }).catch(() => undefined);
+    throw stagingError(error, targetPath);
+  }
+}
+
+async function freeBytesOn(dir: string): Promise<number> {
+  const info = await statfs(dir);
+  return Number(info.bavail) * Number(info.bsize);
+}
+
+/**
+ * Whether SWAP_HELPER_SCRIPT's exchange() has a primitive here: /usr/bin/perl on macOS (renameatx_np), python3 on
+ * the helper's PATH (renameat2) or an mv with --exchange on Linux.
+ */
+export async function exchangeAvailable(
+  platform: NodeJS.Platform,
+  env: Readonly<Record<string, string | undefined>>,
+  deps: Pick<InPlaceUpdateDeps, "execFile">,
+): Promise<boolean> {
+  const executable = (path: string) => access(path, constants.X_OK).then(() => true, () => false);
+  if (platform === "darwin") return executable("/usr/bin/perl");
+  for (const dir of (env["PATH"] ?? "/usr/bin:/bin").split(":")) {
+    if (dir.length > 0 && isAbsolute(dir) && (await executable(join(dir, "python3")))) return true;
+  }
+  const help = await deps.execFile("mv", ["--help"]).catch(() => null);
+  return help !== null && help.stdout.includes("--exchange");
 }
 
 async function readBundleId(deps: InPlaceUpdateDeps, appPath: string): Promise<string> {
@@ -317,9 +465,8 @@ async function resolveMacTarget(bundlePath: string | null | undefined): Promise<
   if (info.isSymbolicLink() || !info.isDirectory()) fail("the installed app is a symlink or not a folder");
   const target = await realpath(bundlePath);
   if (!target.endsWith(".app")) fail("the installed app resolves outside an .app bundle");
-  if (!(await isWritable(dirname(target))) || !(await isWritable(target))) {
-    throw new UpdateDiagnostic("updateInstallNeedsAdmin");
-  }
+  await assertUpdateWritable(dirname(target));
+  await assertUpdateWritable(target);
   return target;
 }
 
@@ -428,9 +575,8 @@ async function resolveLinuxTarballTarget(execPath: string): Promise<{ readonly t
   const targetDir = dirname(real);
   const dirInfo = await lstat(targetDir);
   if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) fail("the app folder is a symlink");
-  if (!(await isWritable(dirname(targetDir))) || !(await isWritable(targetDir))) {
-    throw new UpdateDiagnostic("updateInstallNeedsAdmin");
-  }
+  await assertUpdateWritable(dirname(targetDir));
+  await assertUpdateWritable(targetDir);
   return { targetDir, exeName };
 }
 
@@ -445,9 +591,8 @@ async function resolveAppImageTarget(appImage: string | undefined): Promise<stri
     return fail("the running AppImage was not found");
   }
   if (info.isSymbolicLink() || !info.isFile()) fail("the running AppImage is a symlink or not a file");
-  if (!(await isWritable(dirname(appImage))) || !(await isWritable(appImage))) {
-    throw new UpdateDiagnostic("updateInstallNeedsAdmin");
-  }
+  await assertUpdateWritable(dirname(appImage));
+  await assertUpdateWritable(appImage);
   return appImage;
 }
 
@@ -476,7 +621,16 @@ function selectMethod(request: InPlaceUpdateRequest): InPlaceMethod | null {
  * installers (Windows .exe/.msi/.msix, macOS .pkg, Linux .deb/.rpm); throws, without starting anything, when an
  * in-place update applies but cannot be done safely.
  */
-export async function applyVerifiedUpdateInPlace(
+export async function applyVerifiedUpdateInPlace(request: InPlaceUpdateRequest, deps: InPlaceUpdateDeps) {
+  try {
+    return await applyVerifiedUpdateInPlaceInner(request, deps);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "EROFS") throw new UpdateDiagnostic("updateInstallReadOnlyVolume");
+    throw error;
+  }
+}
+
+async function applyVerifiedUpdateInPlaceInner(
   request: InPlaceUpdateRequest,
   deps: InPlaceUpdateDeps,
 ): Promise<InPlaceUpdateResult> {
@@ -543,8 +697,11 @@ export async function applyVerifiedUpdateInPlace(
     relaunchPath = join(targetPath, linuxTarball.exeName);
   }
 
+  await sweepSwapSiblings(targetPath, request.updatesDir);
   const { dir: stagingDir, release: releaseStaging } = await makeStagingDir(request.updatesDir, deps, request.platform);
   let keepBackup = false;
+  // The update once moved beside the installed app: removed again unless a helper took it over.
+  let besideTarget: string | null = null;
   try {
     let staged: string;
     if (method === "mac-dmg" || method === "mac-zip") {
@@ -558,7 +715,8 @@ export async function applyVerifiedUpdateInPlace(
       const extractDir = join(stagingDir, "x");
       await mkdir(extractDir, { mode: 0o700 });
       try {
-        await deps.execFile("tar", ["-xzf", request.downloadedFile, "-C", extractDir]);
+        await validateLinuxArchive(deps, request.downloadedFile);
+        await deps.execFile("tar", ["-xzf", request.downloadedFile, "--no-same-owner", "--no-same-permissions", "-C", extractDir]);
       } catch {
         fail("could not unpack the update archive");
       }
@@ -580,20 +738,30 @@ export async function applyVerifiedUpdateInPlace(
       }
     }
 
+    // A folder is only ever swapped by an atomic exchange (SWAP_HELPER_SCRIPT): without one, refuse while the app
+    // still runs, so the person is told and the installed app is never at risk.
+    if (method !== "linux-appimage" && !(await (deps.canExchange ?? (() => exchangeAvailable(request.platform, request.env, deps)))())) {
+      fail("this system cannot replace the app folder atomically (macOS needs /usr/bin/perl, Linux python3 or coreutils 9.5); install the update by hand");
+    }
     const { newTmp, backup } = swapSidePaths(targetPath, keepBackup);
+    await stageBesideTarget(staged, newTmp, targetPath, request.platform, deps);
+    besideTarget = newTmp;
     if (request.beforeHandoff !== undefined && !(await request.beforeHandoff())) {
+      await rm(newTmp, { recursive: true, force: true }).catch(() => undefined);
       await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
       return { kind: "deferred" };
     }
     const logPath = join(request.updatesDir, SWAP_HELPER_LOG_FILENAME);
     const waitSeconds = Math.max(0, Math.floor(request.waitSeconds ?? 0));
+    const cancelPath = join(stagingDir, "cancel");
     const args = [
       "-c",
       SWAP_HELPER_SCRIPT,
       "goat2-update-helper",
       String(request.processId),
       targetPath,
-      staged,
+      // Already beside the target: the helper only swaps.
+      newTmp,
       newTmp,
       backup,
       stagingDir,
@@ -603,19 +771,23 @@ export async function applyVerifiedUpdateInPlace(
       String(waitSeconds),
       keepBackup ? "keep" : "delete",
       request.relaunchInBackground === true ? "background" : "foreground",
+      cancelPath,
     ];
     let helperPid: number | undefined;
     try {
       helperPid = await deps.spawnDetached("/bin/sh", args, helperEnvironment(request.env));
     } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "EROFS") throw error;
       fail("could not start the update helper: " + (error instanceof Error ? error.message : String(error)));
     }
     if (helperPid !== undefined) {
       // Marks the staging folder as owned while the helper waits; the helper removes the folder when done.
       await writeFile(join(stagingDir, HELPER_PID_FILENAME), String(helperPid), { flag: "wx" }).catch(() => undefined);
     }
-    return { kind: "helper-spawned", method, targetPath, logPath };
+    besideTarget = null;
+    return { kind: "helper-spawned", method, targetPath, logPath, cancelPath };
   } catch (error) {
+    if (besideTarget !== null) await rm(besideTarget, { recursive: true, force: true }).catch(() => undefined);
     await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   } finally {

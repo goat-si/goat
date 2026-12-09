@@ -63,6 +63,13 @@ type directState struct {
 	mode string
 	// failed is the last open's error while no listener runs.
 	failed string
+	// failedCode is failed's code (directErrorCode, lanaddrs.go), "" when none applies.
+	failedCode string
+	// lan is lan mode's diagnosis of its LAN addresses while its wildcard listener runs (diagnoseLAN); lanStop ends
+	// its watcher, and lanGen counts its starts and stops so a step of an ended watcher changes nothing.
+	lan     lanIssue
+	lanStop context.CancelFunc
+	lanGen  uint64
 	// runCtx is the daemon run's context, kept so direct.set can open a listener after startup.
 	runCtx context.Context
 	// controlled is set by the first direct.set: from then on mDNS follows the listener (docs/design/pen-lan-off.md).
@@ -84,6 +91,11 @@ type directState struct {
 	addrsDirty  atomic.Bool
 	// startupHook, when set, runs inside startup with op held (tests).
 	startupHook func()
+}
+
+// failLocked records why no listener runs, with its code; d.direct.mu is held.
+func (s *directState) failLocked(msg, code string) {
+	s.failed, s.failedCode = msg, code
 }
 
 // goos is runtime.GOOS; tests set it to check the Windows rule.
@@ -224,10 +236,17 @@ func (d *Daemon) DirectMode() string {
 	return d.direct.mode
 }
 
-// directReport is the listener's state for status and snapshots: "off", "failed" or the address it serves on (the
-// first one when several run), and the mode in force, read together so one report never pairs a stale address with a
-// new mode.
+// directReport is directStatus without the code.
 func (d *Daemon) directReport() (state, failure, mode string) {
+	state, failure, _, mode = d.directStatus()
+	return state, failure, mode
+}
+
+// directStatus is the listener's state for status and snapshots: "off", "failed" or the address it serves on (the
+// first one when several run), why it failed and that reason's code, and the mode in force, read together so one
+// report never pairs a stale address with a new mode. A lan listener that runs carries lan mode's diagnosis
+// (diagnoseLAN) as its failure and code: it listens, but nothing on the LAN can reach it.
+func (d *Daemon) directStatus() (state, failure, code, mode string) {
 	d.direct.mu.Lock()
 	defer d.direct.mu.Unlock()
 	mode = d.direct.mode
@@ -237,15 +256,18 @@ func (d *Daemon) directReport() (state, failure, mode string) {
 	switch {
 	case d.direct.serve != nil && len(d.direct.front) > 0:
 		// Behind tailscale serve: the first Tailscale address the route covers, where others reach this node.
-		return netip.AddrPortFrom(d.direct.front[0], uint16(d.direct.serve.port)).String(), "", mode
+		return netip.AddrPortFrom(d.direct.front[0], uint16(d.direct.serve.port)).String(), "", "", mode
 	case d.direct.serve != nil:
-		return "failed", d.direct.failed, mode
+		return "failed", d.direct.failed, d.direct.failedCode, mode
 	case len(d.direct.listeners) > 0:
-		return d.direct.listeners[0].addr, "", mode
+		if mode == DirectModeLAN {
+			return d.direct.listeners[0].addr, d.direct.lan.msg, d.direct.lan.code, mode
+		}
+		return d.direct.listeners[0].addr, "", "", mode
 	case d.direct.failed != "":
-		return "failed", d.direct.failed, mode
+		return "failed", d.direct.failed, d.direct.failedCode, mode
 	}
-	return "off", "", mode
+	return "off", "", "", mode
 }
 
 // startDirect opens the direct listeners the options ask for: Options.DirectMode tailnet listens on the Tailscale
@@ -279,9 +301,14 @@ func (d *Daemon) startDirect(ctx context.Context) {
 	d.setMode(DirectModeLAN)
 	if relayOnly(d.opt.DirectListen) {
 		d.opt.Logf("direct: not listening on %s: %s", d.opt.DirectListen, errRelayOnly)
+		d.direct.mu.Lock()
+		d.direct.failLocked(errRelayOnly, DirectErrWindowsRelayOnly)
+		d.direct.mu.Unlock()
 		return
 	}
-	d.openDirectLocked(ctx, d.opt.DirectListen, d.opt.DirectPrivatePeersOnly)
+	if d.openDirectLocked(ctx, d.opt.DirectListen, d.opt.DirectPrivatePeersOnly) {
+		d.startLANWatchLocked(ctx)
+	}
 }
 
 func (d *Daemon) setMode(mode string) {
@@ -296,6 +323,7 @@ func (d *Daemon) endDirect() {
 	d.direct.op.Lock()
 	defer d.direct.op.Unlock()
 	d.stopTailnetWatchLocked()
+	d.stopLANWatchLocked()
 	d.releaseServeLocked()
 	d.direct.mu.Lock()
 	d.direct.stopping = true
@@ -307,9 +335,10 @@ func (d *Daemon) endDirect() {
 func (d *Daemon) openDirectLocked(ctx context.Context, addr string, privateOnly bool) bool {
 	ln, err := d.listenTCP(addr)
 	if err != nil {
-		d.opt.Logf("direct: cannot listen on %s: %v; this node is reached through its relays only", addr, err)
+		msg, code := listenFailure(addr, err)
+		d.opt.Logf("direct: cannot listen on %s: %s; this node is reached through its relays only", addr, msg)
 		d.direct.mu.Lock()
-		d.direct.failed = err.Error()
+		d.direct.failLocked(msg, code)
 		d.direct.mu.Unlock()
 		return false
 	}
@@ -320,7 +349,7 @@ func (d *Daemon) openDirectLocked(ctx context.Context, addr string, privateOnly 
 	bl := &boundListener{addr: ln.Addr().String(), stop: stop, done: make(chan struct{})}
 	d.direct.mu.Lock()
 	d.direct.listeners = append(d.direct.listeners, bl)
-	d.direct.failed = ""
+	d.direct.failLocked("", "")
 	d.direct.mu.Unlock()
 	d.opt.Logf("direct: listening on %s", ln.Addr())
 	d.spawn(func() {
@@ -364,7 +393,7 @@ func (d *Daemon) closeDirectLocked() {
 	d.direct.mu.Lock()
 	ls := d.direct.listeners
 	d.direct.listeners = nil
-	d.direct.failed = ""
+	d.direct.failLocked("", "")
 	d.direct.mu.Unlock()
 	for _, bl := range ls {
 		bl.stop()
@@ -372,6 +401,7 @@ func (d *Daemon) closeDirectLocked() {
 	for _, bl := range ls {
 		<-bl.done
 	}
+	d.forgetLANProbes()
 }
 
 // directPort is the port the listeners take: the configured address's (Options.DirectListen, else Options.DirectLAN).
@@ -391,7 +421,7 @@ func (d *Daemon) reconcileTailnetLocked(ctx context.Context) bool {
 	port, ok := d.directPort()
 	if !ok {
 		d.direct.mu.Lock()
-		d.direct.failed = "no port for connections over the tailnet (GOAT2_PEN_DIRECT)"
+		d.direct.failLocked("no port for connections over the tailnet (GOAT2_PEN_DIRECT)", "")
 		d.direct.mu.Unlock()
 		return false
 	}
@@ -414,6 +444,7 @@ func (d *Daemon) reconcileTailnetLocked(ctx context.Context) bool {
 		have = append(have, ap.Addr().Unmap())
 	}
 	var failure string
+	var failureCode string
 	for _, ip := range want {
 		if slices.Contains(have, ip) {
 			continue
@@ -423,18 +454,18 @@ func (d *Daemon) reconcileTailnetLocked(ctx context.Context) bool {
 			changed = true
 		} else {
 			d.direct.mu.Lock()
-			failure = d.direct.failed
+			failure, failureCode = d.direct.failed, d.direct.failedCode
 			d.direct.mu.Unlock()
 		}
 	}
 	d.direct.mu.Lock()
 	switch {
 	case len(want) == 0:
-		d.direct.failed = errNoTailnet
+		d.direct.failLocked(errNoTailnet, DirectErrNoTailnet)
 	case len(d.direct.listeners) == 0:
-		d.direct.failed = failure
+		d.direct.failLocked(failure, failureCode)
 	default:
-		d.direct.failed = ""
+		d.direct.failLocked("", "")
 	}
 	d.direct.mu.Unlock()
 	return changed
@@ -550,6 +581,8 @@ func (d *Daemon) forgetRelayWinners() {
 type DirectSetResult struct {
 	Direct      string `json:"direct"`
 	DirectError string `json:"directError,omitempty"`
+	// DirectErrorCode is DirectError's code (v1.19; lanaddrs.go), absent when none applies.
+	DirectErrorCode string `json:"directErrorCode,omitempty"`
 	// DirectMode is the mode in force after the op (v1.16).
 	DirectMode string `json:"directMode,omitempty"`
 }
@@ -592,7 +625,7 @@ func (d *Daemon) setDirect(mode string) (DirectSetResult, error) {
 		case !running && relayOnly(addr):
 			d.stopMDNS()
 			d.direct.mu.Lock()
-			d.direct.failed = errRelayOnly
+			d.direct.failLocked(errRelayOnly, DirectErrWindowsRelayOnly)
 			d.direct.mu.Unlock()
 		case !running:
 			if d.openDirectLocked(ctx, addr, privateOnly) {
@@ -605,6 +638,7 @@ func (d *Daemon) setDirect(mode string) (DirectSetResult, error) {
 	case DirectModeTailnet:
 		// No LAN discovery and never the wildcard listener: a lan listener closes before the tailnet ones open.
 		d.stopMDNS()
+		d.stopLANWatchLocked()
 		if prev != DirectModeTailnet {
 			d.closeDirectLocked()
 		}
@@ -612,11 +646,16 @@ func (d *Daemon) setDirect(mode string) (DirectSetResult, error) {
 		d.startTailnetWatchLocked(ctx)
 	default:
 		d.stopTailnetWatchLocked()
+		d.stopLANWatchLocked()
 		d.stopMDNS()
 		d.closeDirectLocked()
 	}
 	d.setMode(mode)
-	if len(d.backendListeners()) > 0 && (before == 0 || prev != mode) {
+	if mode == DirectModeLAN && len(d.backendListeners()) > 0 {
+		// After setMode: the watcher's first step reads the mode in force.
+		d.startLANWatchLocked(ctx)
+	}
+	if before == 0 && len(d.backendListeners()) > 0 {
 		d.forgetRelayWinners()
 	}
 	// Withdraw or republish the signed addresses now, not on the periodic pass (one pending check at a time), and
@@ -626,8 +665,8 @@ func (d *Daemon) setDirect(mode string) (DirectSetResult, error) {
 	d.mu.Lock()
 	d.publishSnapshotLocked()
 	d.mu.Unlock()
-	state, failure, inForce := d.directReport()
-	return DirectSetResult{Direct: state, DirectError: failure, DirectMode: inForce}, nil
+	state, failure, code, inForce := d.directStatus()
+	return DirectSetResult{Direct: state, DirectError: failure, DirectErrorCode: code, DirectMode: inForce}, nil
 }
 
 // kickAddrsLocked asks for an addrs check: one worker runs at a time and runs again while kicks keep coming, so slow

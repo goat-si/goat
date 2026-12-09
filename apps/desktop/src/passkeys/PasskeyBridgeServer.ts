@@ -75,6 +75,8 @@ export interface PasskeyBridgeServerOptions {
 }
 
 interface ActiveCeremony {
+  readonly finished: Promise<void>;
+  readonly finish: () => void;
   readonly requestId: string;
   readonly controller: AbortController;
   readonly timer: ReturnType<typeof setTimeout>;
@@ -247,6 +249,8 @@ export class PasskeyBridgeServer {
   #server: Server | null = null;
   #listening = false;
   #disposed = false;
+  #disposal: Promise<void> | null = null;
+  readonly #probes = new Map<AbortController, Promise<unknown>>();
   readonly #sockets = new Set<Socket>();
   readonly #listeners = new Set<(state: DesktopPasskeyStateSnapshot) => void>();
   #activeCeremony: ActiveCeremony | null = null;
@@ -303,12 +307,17 @@ export class PasskeyBridgeServer {
   async start(): Promise<PasskeyBridgeConnection | null> {
     if (this.#disposed || this.#socketPath === null) return null;
     if (this.#listening) return this.getConnection();
+    const probeController = new AbortController();
+    const probe = Promise.resolve().then(() => this.#executor.probe?.(probeController.signal));
+    this.#probes.set(probeController, probe);
     try {
-      await this.#executor.probe?.();
+      await probe;
     } catch {
       this.#log?.("passkey helper probe failed");
       this.#emitState();
       return null;
+    } finally {
+      this.#probes.delete(probeController);
     }
     const execStatus = this.#executor.status();
     if (!execStatus.available) {
@@ -370,9 +379,12 @@ export class PasskeyBridgeServer {
     return { cancelled: true };
   }
 
-  async dispose(): Promise<void> {
-    if (this.#disposed) return;
+  dispose(): Promise<void> {
+    if (this.#disposal !== null) return this.#disposal;
     this.#disposed = true;
+    const ceremony = this.#activeCeremony;
+    const probes = [...this.#probes];
+    for (const [controller] of probes) controller.abort();
     this.cancel();
     for (const socket of this.#sockets) {
       socket.destroy();
@@ -381,15 +393,16 @@ export class PasskeyBridgeServer {
     const server = this.#server;
     this.#server = null;
     this.#listening = false;
-    if (server !== null) {
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
-    }
-    if (this.#socketPath !== null) {
-      safeUnlink(this.#socketPath);
-    }
-    this.#listeners.clear();
+    this.#disposal = (async () => {
+      if (server !== null) {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+      if (this.#socketPath !== null) safeUnlink(this.#socketPath);
+      await ceremony?.finished;
+      await Promise.allSettled(probes.map(([, probe]) => probe));
+      this.#listeners.clear();
+    })();
+    return this.#disposal;
   }
 
   #emitState(): void {
@@ -610,7 +623,11 @@ export class PasskeyBridgeServer {
       controller.abort(new PasskeyBridgeError("timed_out", desktopText("passkeyTimedOut")));
     }, timeoutMs);
 
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => { finish = resolve; });
     const ceremony: ActiveCeremony = {
+      finished,
+      finish,
       requestId,
       controller,
       timer,
@@ -689,6 +706,7 @@ export class PasskeyBridgeServer {
         this.#activeCeremony = null;
       }
       this.#emitState();
+      ceremony.finish();
     }
   }
 }

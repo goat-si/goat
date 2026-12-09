@@ -79,8 +79,9 @@ export function usePreviewWebviewConfig(
     return done ? { key, config: done } : null;
   });
   useEffect(() => {
-    if (loaded.has(key)) {
-      setResult((current) => (current?.key === key ? current : { key, config: loaded.get(key)! }));
+    const cached = loaded.get(key);
+    if (cached !== undefined) {
+      setResult((current) => (current?.key === key ? current : { key, config: cached }));
       return;
     }
     let cancelled = false;

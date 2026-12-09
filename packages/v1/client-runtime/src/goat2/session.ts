@@ -93,6 +93,7 @@ import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { FleetInterestSession } from "./fleetInterest.ts";
 import { followGoat2Fleet } from "./fleetFeed.ts";
 import { reconcileGoat2PhoneScopes } from "./phonePolicy.ts";
+import { registerGoat2ServerUpdateMethods } from "./serverUpdateMethods.ts";
 import { wireThread } from "./remoteThreadIdentity.ts";
 import type { CommandBody, HostFrame } from "./frames.ts";
 import {
@@ -849,6 +850,7 @@ export const goat2Methods: Record<
   registerGoat2GitMethods(),
   registerGoat2SearchMethods(),
   registerGoat2BotMethods(),
+  registerGoat2ServerUpdateMethods(),
   registerGoat2BotChannelMethods(),
   registerGoat2BotModelPolicyMethods(),
   registerGoat2MediaMethods(),
@@ -904,7 +906,7 @@ export const makeGoat2RpcSession = (
     });
     const penSocket = socket as Goat2PenSocketLike;
     const mapError = (error: { code?: number; reason?: string; message?: string }) => {
-      if (error instanceof Goat2WireError && error.kind === "unsupported_version") {
+      if (error instanceof Goat2WireError && (error.kind === "server_too_old" || error.kind === "server_too_new")) {
         return new ConnectionBlockedError({
           reason: "unsupported",
           detail: error.message,

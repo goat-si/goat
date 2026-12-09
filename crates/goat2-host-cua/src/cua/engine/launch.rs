@@ -40,6 +40,7 @@ impl CuaAppEngine {
         if self.pause().is_paused() {
             return Err(Self::screen_paused_error());
         }
+        self.refuse_launch_during_yield()?;
         for bound in inner.bound.values_mut() {
             bound.browser_surface.clear();
         }
