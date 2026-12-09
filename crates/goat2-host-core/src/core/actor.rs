@@ -1665,6 +1665,9 @@ struct Actor {
     /// Set when this actor held a pull request watch update because a turn ran: once the thread
     /// is idle it asks the watch to send its updates (`pr_watch::flush_soon`).
     watch_updates_held: bool,
+    /// Set while a pull request watch update is admitted as a steer: an engine refusal of it
+    /// requeues it for the next turn (as a decline does) instead of dropping the update.
+    steering_watch_wake: bool,
     /// Set when a write to this thread's log fails. A failed write can leave the store refusing
     /// writes until restart, and an engine request nobody can see must not wait: the fenced
     /// thread stops its engine session and starts no run until the host restarts.
@@ -1879,6 +1882,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         continuations: Vec::new(),
         progress_wake_inputs: std::collections::HashSet::new(),
         watch_updates_held: false,
+        steering_watch_wake: false,
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch,
@@ -2127,6 +2131,15 @@ impl Actor {
                 || crate::bot::engine_steers(&self.host, card),
                 |caps| caps.turns.supports_active_steering,
             )
+    }
+    /// Whether a host wake (a pull request watch update) can be steered into the running turn
+    /// now: a started, unstopped turn on an engine that steers, on a thread that is not a bot.
+    fn wake_steers_now(&self) -> bool {
+        matches!(&self.phase, Phase::Running(run) if !run.stopping && !run.turn_id.is_empty())
+            && self.session.is_some()
+            && !self.resend_blocked()
+            && (self.host.inner.store.card(&self.id))
+                .is_some_and(|card| card.kind != ThreadKind::Bot && self.engine_steers_now(&card))
     }
     fn append(&self, events: Vec<LogEvent>) -> Option<crate::store::Appended> {
         // Host-built lines with no caller to answer: the actor's own state has already moved on

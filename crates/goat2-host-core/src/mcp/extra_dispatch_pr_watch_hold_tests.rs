@@ -1,7 +1,9 @@
-//! Pull request watch updates and a running turn (owner bug 2026-12-07): while a turn runs, watch
-//! updates never become queued follow-up rows. They wait in `pr-watches.json`, a newer state of a
-//! PR replaces its older pending update, and the thread gets them together as one input when the
-//! turn ends. Delivery stays exactly once across a restart, and unwatching drops a held update.
+//! Pull request watch updates and a running turn (owner bugs 2026-12-07, 2026-12-09): watch updates
+//! never become queued follow-up rows while a turn runs. An engine that steers takes them steered
+//! into the turn, one input for every update waiting then. Elsewhere (the tests below pin an engine
+//! without steering) they wait in `pr-watches.json`, a newer state of a PR replaces its older
+//! pending update, and the thread gets them together as one input when the turn ends. Delivery
+//! stays exactly once across a restart, and unwatching drops a held update.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -200,11 +202,133 @@ fn watches_file(host: &Host) -> std::path::PathBuf {
 }
 
 #[tokio::test]
+async fn a_watch_update_the_engine_refuses_to_steer_waits_for_the_next_turn() {
+    use goat2_engine_api::SteerResult;
+    let prs = Prs::default();
+    prs.add(7);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let cwd = dir.path().display().to_string();
+    let (tid, caller) = start_thread_with_mode(
+        &host,
+        &codex,
+        "watch-refused",
+        &cwd,
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    watch(&host, &caller, 7).await;
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    codex.push_steer_result(
+        &tid,
+        SteerResult::RefusedUnowned {
+            reason: "not owned".into(),
+        },
+    );
+    prs.edit(7, |detail, _| {
+        detail.summary.state = PullRequestState::Merged
+    });
+    let start = Instant::now();
+    while watch_inputs(&host, &tid).is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the update was never sent"
+        );
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll until the update is sent
+    }
+    // Refused by the engine, the terminal update is not dropped: it waits as a follow-up row.
+    assert_eq!(queued_system_rows(&host, &tid), 1);
+    assert!(codex.finish_turn(&tid, "done"));
+    let start = Instant::now();
+    while !codex.calls().into_iter().any(|call| {
+        matches!(call, crate::engine::fake::FakeCall::Turn { thread_id, texts, .. }
+            if thread_id == tid && texts.iter().any(|t| t.contains("was merged")))
+    }) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the update never ran"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll for the next turn
+    }
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    assert_eq!(watch_inputs(&host, &tid).len(), 1, "sent exactly once");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn watch_updates_steer_into_a_running_turn_as_one_block_exactly_once() {
+    use goat2_contracts::{DeliveredAs, DeliveryOutcome};
+    let prs = Prs::default();
+    prs.add(7);
+    prs.add(8);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let cwd = dir.path().display().to_string();
+    let (tid, caller) =
+        start_thread_with_mode(&host, &codex, "watch-steer", &cwd, RuntimeMode::FullAccess).await;
+    watch(&host, &caller, 7).await;
+    watch(&host, &caller, 8).await;
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    prs.edit(7, |detail, _| detail.checks = Some(vec![check("failure")]));
+    prs.edit(8, |_, activity| {
+        activity
+            .comments
+            .push(comment("c1", "Please rename the flag."))
+    });
+    // The turn may still be starting: a sweep then holds the updates, a later one steers them.
+    let start = Instant::now();
+    while watch_inputs(&host, &tid).is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "no update was steered"
+        );
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll until the steer lands
+    }
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    let inputs = watch_inputs(&host, &tid);
+    assert_eq!(inputs.len(), 1, "both PRs in one input: {inputs:?}");
+    assert!(crate::core::pr_watch::is_block(&inputs[0].0), "{inputs:?}");
+    assert!(inputs[0].1.contains("Please rename the flag."));
+    let steered = host
+        .store()
+        .read_after(&tid, 0)
+        .unwrap()
+        .into_iter()
+        .any(|line| {
+            matches!(line.event, LogEvent::InputDelivered(d)
+            if d.delivered_as == DeliveredAs::Steer && d.outcome == DeliveryOutcome::Accepted)
+        });
+    assert!(steered, "the block was steered into the running turn");
+    assert_eq!(queued_system_rows(&host, &tid), 0);
+    assert!(codex.active_turn(&tid).is_some(), "the turn kept running");
+    let watches: Value =
+        serde_json::from_slice(&std::fs::read(watches_file(&host)).unwrap()).unwrap();
+    assert!(
+        watches
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["pending"].is_null()),
+        "{watches}"
+    );
+    assert!(codex.finish_turn(&tid, "done"));
+    wait_idle(&host, &tid).await;
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    assert_eq!(
+        watch_inputs(&host, &tid).len(),
+        1,
+        "nothing is sent again after the turn"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn watch_context_waits_for_a_later_wake_without_repeating() {
     use goat2_contracts::PullRequestWatchWakeMode;
     let prs = Prs::default();
     prs.add(7);
     let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    codex.without_steering();
     let cwd = dir.path().display().to_string();
     let (tid, caller) = start_thread_with_mode(
         &host,
@@ -250,6 +374,7 @@ async fn retained_progress_reset_survives_repeated_busy_poll_rebuilds() {
     let prs = Prs::default();
     prs.add(7);
     let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    codex.without_steering();
     let cwd = dir.path().display().to_string();
     let (tid, caller) = start_thread_with_mode(
         &host,
@@ -305,6 +430,7 @@ async fn retained_context_survives_rebuild_and_terminal_replacement() {
         prs.add(number);
     }
     let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    codex.without_steering();
     let cwd = dir.path().display().to_string();
     let (tid, caller) = start_thread_with_mode(
         &host,
@@ -386,6 +512,7 @@ async fn retained_context_is_persisted_independently_before_restart() {
     let prs = Prs::default();
     prs.add(7);
     let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    codex.without_steering();
     let cwd = dir.path().display().to_string();
     let (tid, caller) = start_thread_with_mode(
         &host,
@@ -465,6 +592,7 @@ async fn watch_updates_wait_for_the_turn_and_arrive_as_one_block_with_the_newest
         prs.add(number);
     }
     let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    codex.without_steering();
     let cwd = dir.path().display().to_string();
     let (tid, caller) =
         start_thread_with_mode(&host, &codex, "watch-hold", &cwd, RuntimeMode::FullAccess).await;
@@ -543,6 +671,7 @@ async fn a_held_watch_update_is_delivered_once_across_a_restart() {
     let prs = Prs::default();
     prs.add(7);
     let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    codex.without_steering();
     let cwd = dir.path().display().to_string();
     let (tid, caller) = start_thread_with_mode(
         &host,
@@ -624,6 +753,7 @@ async fn unwatching_drops_a_held_watch_update() {
     let prs = Prs::default();
     prs.add(7);
     let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    codex.without_steering();
     let cwd = dir.path().display().to_string();
     let (tid, caller) = start_thread_with_mode(
         &host,
@@ -665,6 +795,7 @@ async fn a_block_on_its_way_is_refused_once_one_of_its_prs_is_unwatched() {
     prs.add(7);
     prs.add(8);
     let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    codex.without_steering();
     let cwd = dir.path().display().to_string();
     let (tid, caller) =
         start_thread_with_mode(&host, &codex, "watch-shared", &cwd, RuntimeMode::FullAccess).await;
@@ -713,6 +844,7 @@ async fn a_failed_activity_read_keeps_the_comments_of_a_waiting_update() {
     let prs = Prs::default();
     prs.add(7);
     let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    codex.without_steering();
     let cwd = dir.path().display().to_string();
     let (tid, caller) = start_thread_with_mode(
         &host,
@@ -760,6 +892,7 @@ async fn a_held_queue_takes_watch_updates_one_by_one_and_unwatch_cancels_just_on
     prs.add(7);
     prs.add(8);
     let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    codex.without_steering();
     let cwd = dir.path().display().to_string();
     let (tid, caller) =
         start_thread_with_mode(&host, &codex, "watch-held", &cwd, RuntimeMode::FullAccess).await;
