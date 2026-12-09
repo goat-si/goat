@@ -50,3 +50,8 @@ gave `payload_too_large`; the single-file case made one call), then passed after
 - Docs: F1 names v1's 8 MiB diff page cap and that offsets can shift between requests, as in v1.
 
 NOT RUN: a test of the shared deadline (needs a fake that stalls past v1's diff timeout); live GitLab.
+
+## Review round 2 (same reviewer, `af96565abc`): APPROVE
+
+No P0/P1. P2 fixed forward: the remaining budget is measured after the pre-launch proof, and F1 says the budget
+limits each child's timeout (process-slot queueing can add to it) rather than a strict wall-clock bound.

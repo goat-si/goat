@@ -16,8 +16,9 @@ accepted). When a GET list page (`per_page=N&page=P`, N from 2 to 100) goes over
 the same item range again as aligned smaller pages (N/k items each, pages (P-1)k+1 to Pk, splitting again
 while a sub-page still overflows) and gives v1 the joined page, so v1's cursors and "more pages" checks are
 unchanged (P3G-PAGING, `apps/forge-helper/src/drivers/gitlab-paging.ts`). Every sub-page child passes the same
-command check, binary proof and CLI-token re-read as the original call, and all of them together get at most
-twice the original read's timeout. Like v1's own page-by-page reads, an item added or removed on GitLab between
+command check, binary proof and CLI-token re-read as the original call. Each child's timeout is cut to what is
+left of one budget of twice the original read's timeout (measured when it launches, so queueing for a process
+slot can add to it), and no child starts once the budget is spent. Like v1's own page-by-page reads, an item added or removed on GitLab between
 two requests can shift the offsets. A diff page therefore loads up to 16 MiB, where v1 stops at 8 MiB. Nothing
 is ever truncated: a single item above 8,000,000 bytes, a joined page above 16 MiB (v1's largest GitLab
 allowance), a read v1 itself capped lower, and an unpaged read (one merge request, GraphQL, the pre-15.7

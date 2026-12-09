@@ -371,14 +371,15 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
         // A list page only a smaller page size can carry is read again as aligned sub-pages (P3G-PAGING).
         // A read v1 itself capped below RAW_LIMIT keeps v1's limit.
         const paged = cap === RAW_LIMIT && !pipeline ? pagedPath(input.args, input.stdin) : null;
-        // All sub-page children together get at most twice the original read's timeout.
+        // Each sub-page child's timeout is cut to what is left of one budget of twice the original read's
+        // timeout, measured right before it launches; once the budget is spent no further child starts.
         const pagingDeadline = Date.now() + 2 * (processInput.timeoutMs ?? 30_000);
         const subPage = (path: string) => Effect.gen(function* () {
           const args = ["api", path];
           if (!validCommand(args, undefined, key, host, write) || (unbound && !literalApiPath(args))) return yield* refuse("unavailable");
+          yield* preLaunch;
           const remaining = pagingDeadline - Date.now();
           if (remaining <= 0) return yield* refuse("transport");
-          yield* preLaunch;
           const result = yield* launch(args, RAW_LIMIT, Math.min(processInput.timeoutMs ?? 30_000, remaining)).pipe(
             Effect.catchIf(overflow, () => Effect.succeed(null)),
           );
