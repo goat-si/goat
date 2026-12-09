@@ -7,7 +7,6 @@ import {
   goatBotWaitingInChatText,
   goatBotTaskOwnThread,
   groupBotWork,
-  workRowCollapsed,
   type GoatBotAccent,
   type GoatBotTaskCard,
   type GoatBotWaitingTurn,
@@ -44,7 +43,12 @@ import type { MobileNoteWording, MobileNoteWordings } from "./mobileNoteWordings
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { useMobileHomeTaskReads } from "./useMobileAcknowledgeTaskRead";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { type MobileBotHomeItem, mobileBotTaskListItems, carded } from "./MobileBotTaskList";
+import {
+  type MobileBotHomeItem,
+  isMobileWorkRowCollapsed,
+  mobileBotTaskListItems,
+  carded,
+} from "./MobileBotTaskList";
 import { message, MobileBotWorkIdentity, MobileBotWorkTabs } from "./mobileBotHomeItems";
 import { MobileBotPeek } from "./MobileBotPeek";
 import { mobileBotWorkDetails } from "./mobileBotWorkDetails";
@@ -433,7 +437,7 @@ export function MobileBotWork(props: {
       peekTaskId !== null &&
       !showAllFinished &&
       environmentId &&
-      workRowCollapsed(homeRows, environmentId, homeRemote, peekTaskId, chips)
+      isMobileWorkRowCollapsed(homeRows, environmentId, homeRemote, peekTaskId, chips)
     ) {
       setShowAllFinished(true);
       setReturnKey(JSON.stringify(["task", peekTaskId]));

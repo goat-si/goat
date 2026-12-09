@@ -78,7 +78,7 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
   applyDemoPresets(fake, params.get("demo"), fakeScene);
   // 12P-1 is a cold start: the host is not up yet, the UI draws the last session's cache.
   const cache = scene === "12P-1" || scene === "1N65-1" ? {
-    load: () => ({ cards: Object.fromEntries(Object.values(world.threads).map((t) => [t.card.id, t.card])), bots: Object.fromEntries(world.bots.map((b) => [b.botId, b])), lines: scene === "12P-1" ? { "t-reviewer": world.threads["t-reviewer"]!.lines } : {} }),
+    load: () => ({ cards: Object.fromEntries(Object.values(world.threads).map((t) => [t.card.id, t.card])), bots: Object.fromEntries(world.bots.map((b) => [b.botId, b])), lines: scene === "12P-1" ? { "t-reviewer": world.threads["t-reviewer"]?.lines ?? [] } : {} }),
     save: () => {},
   } : null;
   const client = new HostClient(fake, { outbox: frozen ? memoryStorage() : localStorageOutbox("goat2.demo.outbox.v1"), cache, demo: scene });

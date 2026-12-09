@@ -151,9 +151,29 @@ describe("web bot chat leaves out the turn memory bar", () => {
 
 
 describe("web bot chat Show more / Show less (owner 2026-12-06 polish)", () => {
-  // Long answers show whole by default (#4245); these tests turn "Fold long bot answers" on.
-  beforeEach(() => { writeFoldLongBotAnswers(true); });
-  afterEach(() => { writeFoldLongBotAnswers(false); });
+  // Long answers fold by default (owner 2026-12-09): nothing is set before a test, and the device choice is reset after.
+  afterEach(() => { window.localStorage.clear(); });
+  it("folds a long answer behind Show more by default and shows it whole once the setting is turned off", async () => {
+    teardown.push(installTimelineDomShims());
+    const card = makeBotCard(THREAD);
+    const { transport, client } = connectedClient(card);
+    const mounted = mountWithHost(client, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn() }));
+    teardown.push(mounted.unmount);
+    await flush();
+    const longText = Array.from({ length: 16 }, (_, i) => `Line ${i + 1}: the release lane finished its checks.`).join("\n");
+    act(() => emitLines(transport, THREAD, [answer(1, "r1", "msg-long", longText)]));
+    await flush();
+    const row = mounted.host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-id="msg-long"]')!;
+    expect(row.querySelector<HTMLElement>("[data-thread-find-text]")!.dataset.botFolded).toBe("true");
+    expect(row.querySelector("button[data-bot-fold-toggle]")?.textContent).toBe("Show more");
+
+    act(() => { writeFoldLongBotAnswers(false); });
+    await flush();
+    expect(row.querySelector<HTMLElement>("[data-thread-find-text]")!.dataset.botFolded).toBeUndefined();
+    expect(row.querySelector("button[data-bot-fold-toggle]")).toBeNull();
+    expect(row.textContent).toContain("Line 16: the release lane finished its checks.");
+  });
+
   it("is a borderless ghost toggle with a 12px chevron tucked on the bubble's bottom edge, keeping aria-expanded", async () => {
     teardown.push(installTimelineDomShims());
     const card = makeBotCard(THREAD);

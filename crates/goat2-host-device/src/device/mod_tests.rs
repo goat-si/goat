@@ -290,6 +290,118 @@ async fn emergency_stop_physical_sessions_revokes_tokens_pauses_and_returns_thre
     assert_eq!(guard.state.devices[0].paused, Some(true));
 }
 
+/// One emergency stop halts every live phone session: physical, iOS Simulator, Android Emulator
+/// and a device on another host, not only physical phones.
+#[tokio::test]
+async fn emergency_stop_halts_simulator_emulator_and_remote_sessions_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
+    let summary = |host: &str, id: &str, platform: DevicePlatform, physical: bool| DeviceSummary {
+        host_id: host.into(),
+        id: id.into(),
+        platform,
+        name: id.into(),
+        version: "1".into(),
+        booted: true,
+        physical,
+        transport: None,
+        paused: None,
+        allow_control: None,
+        locked: None,
+        wait_auth: None,
+    };
+    let session = |thread: &str, host: &str, id: &str, platform: DevicePlatform| DeviceSession {
+        thread_id: thread.into(),
+        host_id: host.into(),
+        device_id: id.into(),
+        platform,
+        opened_at: "2026-12-09T00:00:00Z".into(),
+    };
+    {
+        let mut guard = svc.inner.lock().unwrap();
+        guard.state.devices.push(summary(
+            LOCAL_DEVICE_HOST_ID,
+            "SIM-1",
+            DevicePlatform::Ios,
+            false,
+        ));
+        guard.state.devices.push(summary(
+            LOCAL_DEVICE_HOST_ID,
+            "emulator-5554",
+            DevicePlatform::Android,
+            false,
+        ));
+        guard.state.devices.push(summary(
+            "mac-mini",
+            "REMOTE-SIM",
+            DevicePlatform::Ios,
+            false,
+        ));
+        guard.state.devices.push(summary(
+            LOCAL_DEVICE_HOST_ID,
+            "IDLE-SIM",
+            DevicePlatform::Ios,
+            false,
+        ));
+        guard.state.sessions.push(session(
+            "t-sim",
+            LOCAL_DEVICE_HOST_ID,
+            "SIM-1",
+            DevicePlatform::Ios,
+        ));
+        guard.state.sessions.push(session(
+            "t-emu",
+            LOCAL_DEVICE_HOST_ID,
+            "emulator-5554",
+            DevicePlatform::Android,
+        ));
+        guard.state.sessions.push(session(
+            "t-remote",
+            "mac-mini",
+            "REMOTE-SIM",
+            DevicePlatform::Ios,
+        ));
+        guard.state.sessions.push(session(
+            "t-gone",
+            "mac-mini",
+            "UNLISTED",
+            DevicePlatform::Android,
+        ));
+    }
+    let halted = svc.emergency_stop_physical_sessions().await;
+    assert_eq!(halted, vec!["t-emu", "t-gone", "t-remote", "t-sim"]);
+    let guard = svc.inner.lock().unwrap();
+    let paused = |host: &str, id: &str| {
+        guard
+            .state
+            .devices
+            .iter()
+            .find(|d| d.host_id == host && d.id == id)
+            .and_then(|d| d.paused)
+    };
+    assert_eq!(paused(LOCAL_DEVICE_HOST_ID, "SIM-1"), Some(true));
+    assert_eq!(paused(LOCAL_DEVICE_HOST_ID, "emulator-5554"), Some(true));
+    assert_eq!(paused("mac-mini", "REMOTE-SIM"), Some(true));
+    assert_eq!(
+        paused(LOCAL_DEVICE_HOST_ID, "IDLE-SIM"),
+        None,
+        "no session, nothing to halt"
+    );
+    for key in [
+        (LOCAL_DEVICE_HOST_ID, "SIM-1"),
+        (LOCAL_DEVICE_HOST_ID, "emulator-5554"),
+        ("mac-mini", "REMOTE-SIM"),
+        ("mac-mini", "UNLISTED"),
+    ] {
+        assert!(
+            guard
+                .paused_devices
+                .contains(&(key.0.to_owned(), key.1.to_owned())),
+            "{key:?} stays paused across discovery refreshes"
+        );
+    }
+}
+
 fn physical_android(serial: &str) -> DeviceSummary {
     DeviceSummary {
         host_id: LOCAL_DEVICE_HOST_ID.into(),

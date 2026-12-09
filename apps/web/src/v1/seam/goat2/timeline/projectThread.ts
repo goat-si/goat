@@ -458,7 +458,10 @@ export function projectGoat2Lines(
   };
 
   const lastIndexOfRun = (runId: string) => {
-    for (let i = order.length - 1; i >= 0; i--) if (order[i]!.runId === runId) return i;
+    for (let i = order.length - 1; i >= 0; i--) {
+      const entry = order[i];
+      if (entry !== undefined && entry.runId === runId) return i;
+    }
     return -1;
   };
   const place = (entry: Encoded) => {

@@ -139,6 +139,28 @@ it('measures compositor work on the threads screen while the open thread streams
   expect(during.translucentOverAnimation).toEqual([])
 })
 
+// P4-E: the inline thread details card floats over the timeline, so Chrome gives its scroll viewport its own
+// composited scroller (3 layers, 4-5 GPU shared images on macOS Metal) even when nothing in it overflows. Idle, the
+// viewport does not scroll; once its content overflows (Base UI data-has-overflow-y) it scrolls as before.
+it('the thread details card scrolls only while its content overflows', async () => {
+  const viewport = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"] [data-slot=scroll-area-viewport]')!
+  await vi.waitFor(() => expect(viewport()).not.toBeNull())
+  expect(viewport().hasAttribute('data-has-overflow-y')).toBe(false)
+  expect(getComputedStyle(viewport()).overflowY).toBe('hidden')
+  const filler = document.createElement('div')
+  filler.style.height = '3000px'
+  ;(viewport().firstElementChild ?? viewport()).append(filler)
+  try {
+    await vi.waitFor(() => expect(viewport().hasAttribute('data-has-overflow-y')).toBe(true))
+    expect(getComputedStyle(viewport()).overflowY).not.toBe('hidden')
+    viewport().scrollTop = 20
+    expect(viewport().scrollTop).toBeGreaterThan(0)
+  } finally {
+    filler.remove()
+  }
+  await vi.waitFor(() => expect(getComputedStyle(viewport()).overflowY).toBe('hidden'))
+})
+
 /** Decodes a PNG screenshot into RGBA pixels. */
 async function pixels(base64: string): Promise<ImageData> {
   const img = new Image()

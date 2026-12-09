@@ -84,6 +84,9 @@ pub(super) fn serialize_phone_error(error: &crate::screen::phone_port::PhoneErro
     if let Some(action) = error.recovery_action() {
         err.insert("recoveryAction".into(), json!(action));
     }
+    if let Some(ms) = error.retry_after_ms() {
+        err.insert("retryAfterMs".into(), json!(ms));
+    }
     json!({"error": Value::Object(err)})
 }
 

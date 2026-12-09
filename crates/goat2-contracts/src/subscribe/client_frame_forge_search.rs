@@ -591,6 +591,72 @@ macro_rules! client_frame_forge_search {
                     length(min = 1, max = 32)
                 )]
                 hosts: Option<Vec<String>>,
+                /// Which threads to read (W4-1): `thread` and `subtree` need `threadId` and read this
+                /// machine only; `project` needs `projectIds`; `all` takes none. Absent: `projectIds`
+                /// decides, as before.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::ThreadSearchScope")]
+                scope: Option<crate::ThreadSearchScope>,
+                /// The thread a `thread` or `subtree` scope starts at.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ThreadId")]
+                thread_id: Option<ThreadId>,
+                /// Only messages written at or after this time (RFC 3339 or `YYYY-MM-DD` UTC); titles
+                /// are then not matched.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::thread_search::search_time"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String", length(min = 1, max = 64), regex(pattern = r"\S"))]
+                since: Option<String>,
+                /// Only messages written before this time (a bare date covers that whole day).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::thread_search::search_time"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String", length(min = 1, max = 64), regex(pattern = r"\S"))]
+                until: Option<String>,
+                /// Only messages by these roles; titles are then not matched.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::thread_search::search_roles"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Vec<crate::ThreadSearchRole>", length(min = 1, max = 2))]
+                roles: Option<Vec<crate::ThreadSearchRole>>,
+                /// Up to this many hits of each thread, newest message first (1..=20; absent: one).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::thread_search::search_hits_per_thread"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(min = 1, max = 20))]
+                hits_per_thread: Option<u32>,
+                /// Neighbouring messages returned on each side of a message hit (0..=3; absent: 0).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::thread_search::search_context"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(min = 0, max = 3))]
+                context_messages: Option<u32>,
             },
             /// Stream a terminal's output: the buffer from `after` (the start when absent or from another
             /// attach), then live `terminal_output`. `cols`/`rows` size the terminal if this is the first view.

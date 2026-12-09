@@ -991,6 +991,7 @@ fn terminal_replacement_and_failure_matrix() {
 
 fn action_from(fields: &Value, is_error: bool, text: &str) -> super::action_outcome::ActionResult {
     super::action_outcome::action_result_from_driver(&super::action_outcome::DriverToolResult {
+        tool: None,
         is_error,
         text,
         structured: fields,

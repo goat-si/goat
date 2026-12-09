@@ -184,8 +184,8 @@ export function deriveTurnDiffSummaries(
     const hostTurn = hostTurnByRunId.get(run.runId);
     const files = hasFiles ? [...fileMap.values()] : [];
     const allStatsKnown = files.every((file) => file.additions !== undefined && file.deletions !== undefined);
-    const additions = allStatsKnown ? files.reduce((sum, file) => sum + file.additions!, 0) : undefined;
-    const deletions = allStatsKnown ? files.reduce((sum, file) => sum + file.deletions!, 0) : undefined;
+    const additions = allStatsKnown ? files.reduce((sum, file) => sum + (file.additions ?? 0), 0) : undefined;
+    const deletions = allStatsKnown ? files.reduce((sum, file) => sum + (file.deletions ?? 0), 0) : undefined;
     const status = statusForHostTurn(hostTurn);
     summaries.push({
       runId: RunId.make(run.runId),

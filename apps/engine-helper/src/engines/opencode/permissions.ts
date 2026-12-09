@@ -38,14 +38,21 @@ export function childPermissionRules(mode: RuntimeMode, native: PermissionRulese
   for (let offset = 0; offset < native.length;) {
     const inheritedBlock = blocks.find((rules) => startsWith(native, rules, offset));
     if (inheritedBlock) offset += inheritedBlock.length;
-    else local.push(native[offset++]!);
+    else {
+      const rule = native[offset];
+      offset += 1;
+      if (rule !== undefined) local.push(rule);
+    }
   }
   const child = local.filter((rule) => (rule.action === "deny" || rule.action === "ask") && !inherited.some((base) => base.permission === rule.permission && base.pattern === rule.pattern && base.action === rule.action));
   return [...parent, ...child, ...(subagentsDenied ? [{ permission: "task", pattern: "*", action: "deny" as const }] : [])];
 }
 
 const equalRule = (a: PermissionRuleset[number], b: PermissionRuleset[number]) => a.permission === b.permission && a.pattern === b.pattern && a.action === b.action;
-const startsWith = (rules: PermissionRuleset, prefix: PermissionRuleset, offset = 0) => prefix.every((rule, index) => rules[offset + index] !== undefined && equalRule(rules[offset + index]!, rule));
+const startsWith = (rules: PermissionRuleset, prefix: PermissionRuleset, offset = 0) => prefix.every((rule, index) => {
+  const candidate = rules[offset + index];
+  return candidate !== undefined && equalRule(candidate, rule);
+});
 function parseBase(value: unknown): PermissionRuleset | undefined {
   if (!Array.isArray(value) || !value.length || !value.every((rule: unknown) => typeof rule === "object" && rule !== null && "permission" in rule && typeof rule.permission === "string" && "pattern" in rule && typeof rule.pattern === "string" && "action" in rule && ["allow", "ask", "deny"].includes(String(rule.action)))) return undefined;
   return value as PermissionRuleset;

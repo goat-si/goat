@@ -60,3 +60,7 @@ goat2-host-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+socket2 = { version = "0.6", features = ["all"] }
+windows-sys = { workspace = true, features = ["Win32_Security_Authorization"] }

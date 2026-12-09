@@ -26,7 +26,7 @@ async fn the_judging_window_opens_with_an_admitted_input() {
     assert!(inner.monitor.is_none());
 }
 
-/// A pause that holds refuses every app call at once, reads included: list_windows and
+/// An explicit person hold refuses every app call at once, reads included: list_windows and
 /// list_apps answer screen_paused, nothing sent, without reaching a driver, and the run is
 /// asked for Resume (owner 2026-12-03: a paused listWindows waited 15 s for its deadline).
 #[tokio::test]
@@ -34,7 +34,7 @@ async fn a_paused_read_is_refused_at_once_without_the_driver() {
     let desk = Arc::new(Desk::default());
     let engine = CuaAppEngine::new(None, None, desk.clone());
     let now = now_ms();
-    engine.pause().human_input(now, &[(now, None)]);
+    engine.pause().hold_for_person(now);
     let paused_at = engine.pause().paused_at().expect("paused");
     let started = std::time::Instant::now();
     for method in [AppMethod::ListWindows, AppMethod::ListApps] {
@@ -707,12 +707,9 @@ async fn availability_diagnostics_cover_disabled_paused_and_cursor_settings_sync
     tx.send_modify(|s| s.show_agent_cursor = false);
     assert!(!engine.set_agent_cursor_enabled(true).await);
 
-    // Human screen input pause surfaces PausedByHumanInput diagnostic.
+    // An explicit person hold surfaces PausedByHumanInput. A window yield does not.
     let now = now_ms();
-    engine.pause().human_input(
-        now,
-        &[(now - 10, Some(super::super::input_log::InputKind::Pointer))],
-    );
+    engine.pause().hold_for_person(now);
     let paused_diag = engine.availability_diagnostic(&t).await;
     assert!(!paused_diag.available);
     assert_eq!(

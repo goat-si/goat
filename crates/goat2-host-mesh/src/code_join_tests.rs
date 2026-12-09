@@ -16,7 +16,9 @@ use serde_json::json;
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
-use goat2_host_api::code_join_address::{CodeJoinRefusal, CodeJoinTarget};
+#[cfg(unix)]
+use goat2_host_api::code_join_address::CodeJoinRefusal;
+use goat2_host_api::code_join_address::CodeJoinTarget;
 
 use super::*;
 
@@ -374,6 +376,7 @@ fn at(s: &str) -> CodeJoinTarget {
     CodeJoinTarget::Ip(ip(s))
 }
 
+#[cfg(unix)]
 fn named(raw: &str) -> CodeJoinTarget {
     goat2_host_api::code_join_address::parse_code_join_address(raw).unwrap()
 }

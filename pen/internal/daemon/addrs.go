@@ -19,11 +19,24 @@ var (
 	tailscaleV6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
 )
 
-// IfaceAddr is one interface address: the interface's name and MTU and the address.
+// IfaceAddr is one interface address: the interface's name and MTU, the address, and what the interface's flags say
+// about it. Loopback and PointToPoint are the flags of the same names; NoCarrier is an interface that is up but not
+// running (an Ethernet cable out, Wi-Fi off, a bridge with no member), so nobody can reach its address. The zero value
+// of each is an ordinary interface with a link, as tests write them.
 type IfaceAddr struct {
 	Name string
 	MTU  int
 	Addr netip.Addr
+
+	Loopback, PointToPoint, NoCarrier bool
+}
+
+// sysIface is one interface as the OS lists it: its name, MTU, flags and address prefixes.
+type sysIface struct {
+	Name     string
+	MTU      int
+	Flags    net.Flags
+	Prefixes []netip.Prefix
 }
 
 // interfaceAddrs lists this machine's interface addresses, or Options.InterfaceAddrs' (tests).
@@ -35,19 +48,36 @@ func (d *Daemon) interfaceAddrs() []IfaceAddr {
 	if err != nil {
 		return nil
 	}
+	var sys []sysIface
+	for _, ifc := range ifaces {
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		s := sysIface{Name: ifc.Name, MTU: ifc.MTU, Flags: ifc.Flags}
+		for _, a := range addrs {
+			if p, err := netip.ParsePrefix(a.String()); err == nil {
+				s.Prefixes = append(s.Prefixes, p)
+			}
+		}
+		sys = append(sys, s)
+	}
+	return collectIfaceAddrs(sys)
+}
+
+// collectIfaceAddrs turns the OS's interface list into interface addresses: an interface that is down gives none, and
+// each address carries its interface's loopback, point-to-point and no-carrier flags (FlagRunning unset on an
+// interface that is up). On Windows the name is the adapter's friendly name ("Wi-Fi", "vEthernet (WSL)").
+func collectIfaceAddrs(ifaces []sysIface) []IfaceAddr {
 	var out []IfaceAddr
 	for _, ifc := range ifaces {
 		if ifc.Flags&net.FlagUp == 0 {
 			continue
 		}
-		addrs, err := ifc.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			if p, err := netip.ParsePrefix(a.String()); err == nil {
-				out = append(out, IfaceAddr{Name: ifc.Name, MTU: ifc.MTU, Addr: p.Addr().Unmap()})
-			}
+		for _, p := range ifc.Prefixes {
+			out = append(out, IfaceAddr{Name: ifc.Name, MTU: ifc.MTU, Addr: p.Addr().Unmap(),
+				Loopback: ifc.Flags&net.FlagLoopback != 0, PointToPoint: ifc.Flags&net.FlagPointToPoint != 0,
+				NoCarrier: ifc.Flags&net.FlagRunning == 0})
 		}
 	}
 	return out

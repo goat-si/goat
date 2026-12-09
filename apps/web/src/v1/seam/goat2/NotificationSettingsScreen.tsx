@@ -273,7 +273,7 @@ function SoundPresetRow({ kind }: { readonly kind: NotificationSoundKind }) {
                 isCompleted ? "completion" : "input",
                 () => true,
                 playNotificationSound,
-                { deduplicate: false },
+                { preferFallbackForDefault: true, deduplicate: false },
               );
             }}
           >

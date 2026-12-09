@@ -1,6 +1,7 @@
 // prompt-budget ratchet (R1-L2): the resident prompt text and tool listing GOAT sends every agent session,
 // measured straight from checked-in sources so fast CI (pnpm check:ratchets) catches growth without running Rust:
 //   - every string literal in the production part of crates/goat2-host-core/src/core/instructions.rs
+//     and the files split out of it, instructions_catalog.rs and instructions_framing.rs
 //     (the composed GOAT rules: discipline, orchestration, pull requests, runtime info),
 //   - the resident skill cores from crates/goat2-host-skills/src/skills/builtin.rs (PROMPT_SKILL_ITEMS),
 //   - the MCP tools GOAT lists to every engine (registry.json entries with a listing): name, description and
@@ -18,6 +19,15 @@ import * as NodePath from "node:path";
 import type { RatchetFinding } from "./ratchets.ts";
 
 export const PROMPT_INSTRUCTIONS_FILE = "crates/goat2-host-core/src/core/instructions.rs";
+/**
+ * instructions.rs and the files split out of it (Wave M1): their production parts are measured
+ * together, so moving text between them never changes the count.
+ */
+export const PROMPT_INSTRUCTIONS_FILES = [
+  PROMPT_INSTRUCTIONS_FILE,
+  "crates/goat2-host-core/src/core/instructions_catalog.rs",
+  "crates/goat2-host-core/src/core/instructions_framing.rs",
+] as const;
 export const PROMPT_REGISTRY_FILE = "crates/goat2-host-mcp-catalog/src/registry.json";
 export const PROMPT_SKILLS_FILE = "crates/goat2-host-skills/src/skills/builtin.rs";
 export const PROMPT_MCP_FILE = "crates/goat2-host-mcp/src/mcp/listing.rs";
@@ -42,7 +52,7 @@ export const PROMPT_CONTRACT_SCHEMAS: Readonly<Record<string, string>> = {
 export function productionPart(text: string): string {
   const match = /^#\[cfg\(test\)\]/mu.exec(text);
   const production = match === null ? text : text.slice(0, match.index);
-  return production.replace(/^const MCP_CATALOG_GROUPS\b[\s\S]*?^\];\n/mu, "");
+  return production.replace(/^(?:pub\(super\) )?const MCP_CATALOG_GROUPS\b[\s\S]*?^\];\n/mu, "");
 }
 
 /**
@@ -229,7 +239,7 @@ export function measurePromptBudget(repoRoot: string): RatchetFinding[] {
   const contractSchemas: Record<string, string> = {};
   for (const file of Object.values(PROMPT_CONTRACT_SCHEMAS)) contractSchemas[file] = read(file);
   return promptBudgetFindings({
-    instructions: read(PROMPT_INSTRUCTIONS_FILE),
+    instructions: PROMPT_INSTRUCTIONS_FILES.map((file) => productionPart(read(file))).join("\n"),
     registry: read(PROMPT_REGISTRY_FILE),
     skills: read(PROMPT_SKILLS_FILE),
     mcp: read(PROMPT_MCP_FILE),

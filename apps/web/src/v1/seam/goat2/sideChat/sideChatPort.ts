@@ -505,7 +505,7 @@ export function useSideChats(parentId: string | null, cards: Cards) {
   const start = useSideChatStarts((state) => (parentId === null ? undefined : state.byParent[parentId]));
   const closeError = useSideChatClose((state) => (state.error?.parentId === parentId ? state.error.message : null));
   const notice = start?.state === "failed" ? start.message : closeError;
-  return useMemo(() => ({
+  return ({
     notice,
     dismissNotice: () => {
       if (parentId !== null && useSideChatStarts.getState().byParent[parentId]?.state === "failed") clearSideChatStart(parentId);
@@ -525,7 +525,7 @@ export function useSideChats(parentId: string | null, cards: Cards) {
       const surface = selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refOf(parentId));
       return surface?.kind === "side-chat" && "threadId" in surface ? surface.threadId : null;
     },
-  }), [client, parentId, notice]);
+  });
 }
 
 /** v1 useComposerSend.ts:800-818: "/side" or "/side <question>" typed in a main thread's composer, else null. */

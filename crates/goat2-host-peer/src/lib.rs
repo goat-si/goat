@@ -17,6 +17,7 @@ pub mod pen_retry;
 pub mod remote_panel;
 pub mod remote_projects;
 pub mod remote_settings;
+pub mod remote_surface;
 pub mod rpc;
 pub mod thread_commands;
 

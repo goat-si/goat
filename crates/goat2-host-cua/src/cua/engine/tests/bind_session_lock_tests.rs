@@ -694,10 +694,7 @@ async fn refusal_paused_records_resume_card_for_cross_thread_resume() {
         async fn run_active(&self, _thread: &ThreadId) -> bool {
             if let Some(pause) = self.pause.lock().unwrap().as_ref() {
                 let t = now_ms();
-                pause
-                    .lock()
-                    .unwrap()
-                    .human_input(t, &[(t, Some(super::super::input_log::InputKind::Pointer))]);
+                pause.lock().unwrap().hold_for_person(t);
             }
             false
         }

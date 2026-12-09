@@ -215,7 +215,9 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
     return;
   }
   const existing = readGoat2ThreadBrowser(panelRef).tabs[request.tabId];
-  openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId);
+  // Browser 4.1: an agent profile tab (profileId, "incognito" for the in-memory profile) opens its guest in that profile;
+  // the desktop reads the partition back before it loads the agent's page.
+  openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId, request.profileId);
   if (!existing) setGoat2BrowserTabViewport(panelRef, request.tabId, { _tag: "freeform", width: 1280, height: 800 });
   agentOwnedTabs.add(runtimeTabId);
   const stackState = usePreviewSessionStack.getState();

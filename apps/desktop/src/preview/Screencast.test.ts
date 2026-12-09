@@ -18,6 +18,10 @@ import {
 } from "../test-fixtures/captureTestkit.ts";
 import { calls, flush, makeClock, makeTestHostWebContents } from "../test-fixtures/previewTestkit.ts";
 
+// Agent opens re-check DNS (Manager.ts egress.dnsCheck); a fixed public answer keeps these tests off the host resolver,
+// which may hand back a fake-IP proxy address (198.18.0.0/15) that the egress guard rightly refuses.
+const PUBLIC_DNS_EGRESS = { lookup: async () => [{ address: "93.184.216.34", family: 4 as const }] };
+
 /** Real timers (capture retries wait 120 ms), a fixed clock for the artifact names. */
 const makeManager = (clock?: ReturnType<typeof makeClock>) => {
   const logs: string[] = [];
@@ -31,7 +35,7 @@ const makeManager = (clock?: ReturnType<typeof makeClock>) => {
     log: (line) => logs.push(line),
   };
   const artifacts = makeArtifactPort();
-  const manager = createPreviewManager(port, { artifacts });
+  const manager = createPreviewManager(port, { artifacts, egress: PUBLIC_DNS_EGRESS });
   return {
     manager,
     artifacts,
@@ -432,6 +436,7 @@ describe("PreviewManager frame capture", () => {
     };
     const manager = createPreviewManager(port, {
       artifacts: makeArtifactPort(),
+      egress: PUBLIC_DNS_EGRESS,
       backgroundThrottling: controller,
     });
     let throttled = true;
@@ -841,7 +846,7 @@ describe("PreviewManager artifacts", () => {
       clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
       log: (line) => logs.push(line),
     };
-    const manager = createPreviewManager(port, { artifacts: makeArtifactPort() });
+    const manager = createPreviewManager(port, { artifacts: makeArtifactPort(), egress: PUBLIC_DNS_EGRESS });
     const cdp = makeFakeCdp({
       frames: [TOP_FRAME],
       hang: new Set(["Page.captureScreenshot@"]),
@@ -914,7 +919,7 @@ describe("PreviewManager artifacts", () => {
         return pngImage(Buffer.from("redacted-png"));
       },
     });
-    const manager1 = createPreviewManager(makeFastPort(logs1, () => guest1.wc), { artifacts: makeArtifactPort() });
+    const manager1 = createPreviewManager(makeFastPort(logs1, () => guest1.wc), { artifacts: makeArtifactPort(), egress: PUBLIC_DNS_EGRESS });
     const autoPort1 = manager1.automation.portFor("goat2-local:thread-brn1-ok");
     manager1.subscribeAgentTabRequests((req) => {
       if (req.action === "open") {
@@ -946,7 +951,7 @@ describe("PreviewManager artifacts", () => {
         return pngImage(Buffer.from("leaked-top-nav"));
       },
     });
-    const manager2 = createPreviewManager(makeFastPort(logs2, () => guest2.wc), { artifacts: makeArtifactPort() });
+    const manager2 = createPreviewManager(makeFastPort(logs2, () => guest2.wc), { artifacts: makeArtifactPort(), egress: PUBLIC_DNS_EGRESS });
     const autoPort2 = manager2.automation.portFor("goat2-local:thread-brn1-top");
     manager2.subscribeAgentTabRequests((req) => {
       if (req.action === "open") {

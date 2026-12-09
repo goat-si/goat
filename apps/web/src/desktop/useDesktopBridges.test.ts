@@ -102,7 +102,11 @@ describe("useDesktopBridges", () => {
 
     const setUi = vi.fn();
     const mounted = mountHook({
-      cards: {},
+      cards: {
+        "t-bot": makeCard({ id: "t-bot", kind: "bot", botId: "bot-main" }),
+        "t-worker": makeCard({ id: "t-worker", kind: "worker", parent: { threadId: "t-bot" } as ThreadCard["parent"] }),
+      },
+      readBots: () => ({ "bot-main": { botId: "bot-main", name: "Main", sessionThreadId: "t-bot" } as never }),
       rows: [{ botId: "bot-main", threadId: "t-bot" }],
       activeThreadId: null,
       setUi,
@@ -122,6 +126,12 @@ describe("useDesktopBridges", () => {
     });
     expect(setUi).toHaveBeenCalledWith({ mode: "bots", botId: "bot-main", panelThreadId: null });
     expect(revealWindow).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      deepLinkListener!({ kind: "thread", threadId: "t-worker", url: "goat-thread://v1/t-worker" });
+    });
+    expect(setUi).toHaveBeenCalledWith({ mode: "bots", botId: "bot-main", panelThreadId: "t-worker", panelOpen: true });
+    expect(revealWindow).toHaveBeenCalledTimes(3);
 
     mounted.unmount();
     expect(unsubscribe).toHaveBeenCalledTimes(1);

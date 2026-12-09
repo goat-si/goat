@@ -4,7 +4,6 @@
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
-import { useMemo } from "react";
 import type { RightPanelLauncherSurface } from "../../../components/rightPanelSurfaceAvailability";
 import { requestWorkspaceFocus } from "../../../lib/workspaceFocus";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
@@ -54,7 +53,7 @@ export function offeredRightPanelSurfaces(options: {
 }
 
 export function useThreadRightPanel(threadId: string | null, fullPane = false) {
-  const ref = useMemo(() => rightPanelThreadRef(threadId), [threadId]);
+  const ref = rightPanelThreadRef(threadId);
   // Booleans only: the thread view (ThreadMode) uses this hook, and a tab opening or closing must not re-render it.
   const open = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref).isOpen);
   const savedMaximized = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref).maximized === true);

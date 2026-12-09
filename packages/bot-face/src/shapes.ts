@@ -244,5 +244,8 @@ export function faceFromId(id: string): BotFace {
   for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
   const shapes = Object.keys(SHAPES), colors = Object.keys(COLORS);
   const n = hash >>> 0;
-  return { shape: shapes[n % shapes.length]!, color: colors[Math.floor(n / shapes.length) % colors.length]!, goat: false };
+  const shape = shapes[n % shapes.length];
+  const color = colors[Math.floor(n / shapes.length) % colors.length];
+  if (shape === undefined || color === undefined) return { ...DEFAULT_FACE };
+  return { shape, color, goat: false };
 }

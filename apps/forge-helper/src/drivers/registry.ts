@@ -116,7 +116,8 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
     if (existing) return existing;
     const pending = (async () => {
       const shared = await initialize();
-      const factory = overrides ? overrides.factories[kind] : await load[kind]!();
+      const loader = Object.entries(load).find(([name]) => name === kind)?.[1];
+      const factory = overrides ? overrides.factories[kind] : loader ? await loader() : undefined;
       if (!factory) throw new ForgeError("unavailable");
       const adapter = await factory(shared.runtime, generation.signal);
       if (adapter?.kind !== kind) throw new ForgeError("unavailable");
@@ -230,9 +231,11 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       return adapter.searchIssues(key, context.credential, signal);
     },
     async getPullRequest(key, signal, context) {
-      const adapter = await select(context.credential?.provider, signal);
+      const credential = context.credential;
+      const adapter = await select(credential?.provider, signal);
       if (signal.aborted) throw new ForgeError("cancelled");
-      return adapter.getPullRequest(key, context.credential!, signal);
+      if (!credential) throw new ForgeError("unavailable");
+      return adapter.getPullRequest(key, credential, signal);
     },
     async listPullRequests(key, signal, context) {
       if (!context.credential) throw new ForgeError("unauthenticated");
@@ -248,15 +251,19 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       return adapter.searchPullRequests(key, context.credential, signal);
     },
     async getPullRequestDetail(key, signal, context) {
-      const adapter = await select(context.credential?.provider, signal);
+      const credential = context.credential;
+      const adapter = await select(credential?.provider, signal);
       if (signal.aborted) throw new ForgeError("cancelled");
-      return adapter.getPullRequestDetail(key, context.credential!, signal);
+      if (!credential) throw new ForgeError("unavailable");
+      return adapter.getPullRequestDetail(key, credential, signal);
     },
     async getPullRequestActivity(key, signal, context) {
-      const adapter = await select(context.credential?.provider, signal);
+      const credential = context.credential;
+      const adapter = await select(credential?.provider, signal);
       if (signal.aborted) throw new ForgeError("cancelled");
       if (!adapter.getPullRequestActivity) throw new ForgeError("unavailable");
-      return adapter.getPullRequestActivity(key, context.credential!, signal);
+      if (!credential) throw new ForgeError("unavailable");
+      return adapter.getPullRequestActivity(key, credential, signal);
     },
     async getRepositoryParent(key, signal, context) {
       const credential = context.credential;

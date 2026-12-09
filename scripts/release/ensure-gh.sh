@@ -10,6 +10,7 @@
 # mismatch or missing line before extracting it. The dir is removed by an EXIT trap this helper sets, so a
 # sourcing script must not set its own EXIT trap. Tokens: gh reads GH_TOKEN from the environment as usual.
 # Run directly (bash scripts/release/ensure-gh.sh) it does the same and prints the gh version it would use.
+# It also defines goat2_extract_zip (below), which scripts/fetch-cua-driver.sh uses for the Windows driver zip.
 
 GH_VERSION="2.106.1"
 GOAT2_GH_RELEASE_BASE="https://github.com/cli/cli/releases/download/v$GH_VERSION"
@@ -21,6 +22,52 @@ _goat2_gh_sha256() {
   else
     sha256sum "$1"
   fi | cut -d' ' -f1
+}
+
+# goat2_extract_zip <archive> <dest>: extract a .zip into dest (created if missing, files overwritten).
+# Windows GitHub runners' Git Bash has no unzip and its GNU tar cannot read .zip, so it uses the first of:
+# unzip; Windows' own bsdtar %SystemRoot%\System32\tar.exe (as scripts/release/fetch-server-runtime.ts does);
+# PowerShell Expand-Archive; python3 -m zipfile. The first one found does the work and its status is returned,
+# so a bad archive fails instead of falling through. With none of them it fails and names what it tried.
+goat2_extract_zip() {
+  local archive="$1" dest="$2" win_root win_tar a_win d_win q="'"
+  local -a tried=()
+  mkdir -p "$dest" || return 1
+  if command -v unzip >/dev/null; then
+    unzip -oq "$archive" -d "$dest"
+    return
+  fi
+  tried+=("unzip (not on PATH)")
+  a_win="$archive"
+  d_win="$dest"
+  win_root=/c/Windows
+  if command -v cygpath >/dev/null; then
+    win_root="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")" || win_root=/c/Windows
+    a_win="$(cygpath -w "$archive")" || return 1
+    d_win="$(cygpath -w "$dest")" || return 1
+  fi
+  win_tar="$win_root/System32/tar.exe"
+  if [[ -x "$win_tar" ]]; then
+    "$win_tar" -xf "$a_win" -C "$d_win"
+    return
+  fi
+  tried+=("Windows bsdtar ($win_tar not found)")
+  if command -v powershell.exe >/dev/null; then
+    # PowerShell single-quoted strings escape ' as ''.
+    powershell.exe -NoProfile -NonInteractive -Command \
+      "\$ErrorActionPreference = 'Stop'; Expand-Archive -Force -LiteralPath '${a_win//$q/$q$q}' -DestinationPath '${d_win//$q/$q$q}'"
+    return
+  fi
+  tried+=("powershell.exe (not on PATH)")
+  if command -v python3 >/dev/null; then
+    python3 -m zipfile -e "$archive" "$dest"
+    return
+  fi
+  tried+=("python3 (not on PATH)")
+  echo "goat2_extract_zip: cannot extract $archive: no zip extractor found. Tried:" >&2
+  printf '  - %s\n' "${tried[@]}" >&2
+  echo "Install unzip (or python3), or on Windows make %SystemRoot%\\System32\\tar.exe or powershell.exe reachable." >&2
+  return 1
 }
 
 # Prints "<asset> <path of gh inside the extracted archive>" for this machine.
@@ -68,8 +115,8 @@ ensure_gh() {
   fi
   mkdir "$GOAT2_GH_TMP/x"
   case "$asset" in
-    *.zip) unzip -q "$GOAT2_GH_TMP/$asset" -d "$GOAT2_GH_TMP/x" ;;
-    *) tar xzf "$GOAT2_GH_TMP/$asset" -C "$GOAT2_GH_TMP/x" ;;
+    *.zip) goat2_extract_zip "$GOAT2_GH_TMP/$asset" "$GOAT2_GH_TMP/x" || return 1 ;;
+    *) tar xzf "$GOAT2_GH_TMP/$asset" -C "$GOAT2_GH_TMP/x" || return 1 ;;
   esac
   GH="$GOAT2_GH_TMP/x/$inner"
   [[ -x "$GH" ]] || { echo "ensure-gh: $asset has no executable $inner" >&2; return 1; }

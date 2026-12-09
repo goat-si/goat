@@ -1,6 +1,7 @@
-// "Fold long bot answers" (#4245, owner report 2026-12-07): a setting of this device only, kept in localStorage and off
-// by default, so a long bot answer shows in full. On folds long answers behind Show more as the bot chat did before
-// (BotTimelineOverlay.tsx). Settings > Appearance (AppearanceSettingsScreen.tsx) holds the switch.
+// "Fold long bot answers" (#4245): a setting of this device only, kept in localStorage. On folds long answers behind
+// Show more (BotTimelineOverlay.tsx); off shows every answer in full. Settings > Appearance (AppearanceSettingsScreen.tsx)
+// holds the switch. Owner 2026-12-09: on by default on desktop/web, as on mobile (GoatBotCollapsibleBubble); turning it
+// off is kept as "0", so an unset key, or no storage at all, reads as on.
 import { useSyncExternalStore } from "react";
 
 export const FOLD_LONG_BOT_ANSWERS_KEY = "goat2:bot-chat:fold-long-answers";
@@ -10,26 +11,25 @@ function storage(): Storage | null {
   try {
     return typeof window === "undefined" ? null : window.localStorage;
   } catch {
-    // Storage access can throw (privacy mode, sandboxed frames): the setting then reads as off.
+    // Storage access can throw (privacy mode, sandboxed frames): the setting then reads as on, the default.
     return null;
   }
 }
 
 export function readFoldLongBotAnswers(): boolean {
   try {
-    return storage()?.getItem(FOLD_LONG_BOT_ANSWERS_KEY) === "1";
+    return storage()?.getItem(FOLD_LONG_BOT_ANSWERS_KEY) !== "0";
   } catch {
-    return false;
+    return true;
   }
 }
 
-/** Saves the choice on this device; returns false when the browser refused to store it (the switch then reads back off). */
+/** Saves the choice on this device ("1" on, "0" off); returns false when the browser refused to store it (the switch then reads back on). */
 export function writeFoldLongBotAnswers(on: boolean): boolean {
   const store = storage();
   if (!store) return false;
   try {
-    if (on) store.setItem(FOLD_LONG_BOT_ANSWERS_KEY, "1");
-    else store.removeItem(FOLD_LONG_BOT_ANSWERS_KEY);
+    store.setItem(FOLD_LONG_BOT_ANSWERS_KEY, on ? "1" : "0");
   } catch {
     return false;
   } finally {
@@ -50,5 +50,5 @@ function subscribe(onChange: () => void): () => void {
 }
 
 export function useFoldLongBotAnswers(): boolean {
-  return useSyncExternalStore(subscribe, readFoldLongBotAnswers, () => false);
+  return useSyncExternalStore(subscribe, readFoldLongBotAnswers, () => true);
 }

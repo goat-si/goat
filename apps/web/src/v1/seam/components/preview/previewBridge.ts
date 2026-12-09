@@ -271,7 +271,7 @@ export interface Goat2PreviewPromptsBridge {
 }
 
 export type Goat2AgentTabRequest =
-  | { readonly action: "open"; readonly threadKey: string; readonly tabId: string; readonly url: string }
+  | { readonly action: "open"; readonly threadKey: string; readonly tabId: string; readonly url: string; readonly profileId?: string }
   | { readonly action: "close"; readonly threadKey: string; readonly tabId: string };
 
 /** Unified preview bridge consumed by browser views and webview hosts. */
