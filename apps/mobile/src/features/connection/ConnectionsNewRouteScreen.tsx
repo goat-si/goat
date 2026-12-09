@@ -1,7 +1,6 @@
-import { ListRow } from "../../components/ui/ListRow";
-import * as Dialog from "../../components/ui/Dialog";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { CameraView, useCameraPermissions } from "expo-camera";
+import Constants from "expo-constants";
+import * as Device from "expo-device";
+import { useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
 import {
   StackActions,
@@ -15,50 +14,67 @@ import { AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 import { useAtomValue } from "@effect/atom-react";
 import { diagnosePairingFailure, type PairingDiagnosis } from "@goat/client-runtime/connection";
+import { managedRelaySessionAtom } from "@goat/client-runtime/relay";
+import { settlePromise } from "@goat/client-runtime/state/runtime";
+import { isGoatConnectEnabled } from "@goat/shared/goatConnect";
 import { useEffect, useRef, useState, type ComponentRef } from "react";
-import { Keyboard, Linking, Platform, Pressable, StyleSheet, View } from "react-native";
+import { Keyboard, Linking, Platform, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { cn } from "../../lib/cn";
-import { useSafeGT } from "../../i18n/safeGT";
-import { useUniwindTheme } from "../../lib/useUniwindTheme";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { SettingsScreen } from "../settings/components/SettingsScreen";
-import { AppText as Text, AppTextInput, type AppTextInputProps } from "../../components/ui/AppText";
-import { FrostedCutout } from "../../components/ui/FrostedCutout";
-import { buildPairingUrl, extractPairingUrlFromQrPayload, looksLikeGoat2Pairing, parsePairingUrl } from "./pairing";
-import { useRemoteConnections } from "../../state/use-remote-environment-registry";
-import { SymbolView } from "../../components/ui/AppSymbol";
-import { splitEnvironmentSections } from "./environmentSections";
+
+import * as Dialog from "../../components/ui/Dialog";
+import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { AppText as Text } from "../../components/ui/AppText";
 import { environmentCatalog } from "../../connection/catalog";
-import { useConnectionController } from "./useConnectionController";
+import type { PairingView } from "../../connection/penPairing";
+import { createMobilePenPairing } from "../../connection/penPairingPlatform";
+import { isPenPairingQrPayload } from "../../connection/penRelays";
+import { useSafeGT } from "../../i18n/safeGT";
+import { runWithFinally } from "../../lib/asyncFinally";
+import { runtime } from "../../lib/runtime";
+import { useNotificationPermissionStatus } from "../../lib/useNotificationPermissionStatus";
+import { useUniwindTheme } from "../../lib/useUniwindTheme";
+import { useRemoteConnections } from "../../state/use-remote-environment-registry";
+import { useConnectionsReady } from "../../state/workspace";
+import { requestAgentNotificationPermission } from "../agent-awareness/notificationPermissions";
+import { SettingsScreen } from "../settings/components/SettingsScreen";
+import { leaveSettingsPage } from "../settings/settings-navigation";
+import { workspaceHasColumns } from "../workspace/workspace-selection-store";
+import { confirmHubRemoval } from "./confirmHubRemoval";
 import {
   type ConnectHubIntent,
   finishHubPairing,
   resolveConnectHubIntent,
   selectHubEnvironmentId,
 } from "./connectHubIntent";
-import { confirmHubRemoval } from "./confirmHubRemoval";
-import { useStoredHubEnvironment } from "./useStoredHubEnvironment";
-import { useConnectionsReady } from "../../state/workspace";
-import { runWithFinally } from "../../lib/asyncFinally";
+import { splitEnvironmentSections } from "./environmentSections";
+import { buildPairingUrl, looksLikeGoat2Pairing, parsePairingUrl } from "./pairing";
+import { classifyPairingInput, penChannelForVariant } from "./pairingClipboard";
 import { PairingDiagnostics } from "./PairingDiagnostics";
+import {
+  formatPenChannelMismatch,
+  formatPenPairingError,
+  formatRejectedPairingInput,
+} from "./pairingErrorCopy";
+import { PairingManualSection } from "./PairingManualSection";
+import {
+  type CameraPermissionState,
+  NoAccountPairingNotes,
+  PairingScanCard,
+} from "./PairingScanCard";
 import {
   PairedPenMachinesSection,
   PairingViewCard,
   type PenIdentityState,
 } from "./PairingViewCard";
-import { isPenPairingQrPayload } from "../../connection/penRelays";
 import { penPairingInviteKey, resolvePenPairingDeepLink } from "./penPairingLink";
+import { useConnectionController } from "./useConnectionController";
 import {
-  createMobilePenPairing,
-  getMobilePenMachines,
-  PenPairingBusyError,
-} from "../../connection/penPairingPlatform";
-import type { PairingView } from "../../connection/penPairing";
-import type { PenMachine } from "../../connection/penMachines";
-import { leaveSettingsPage } from "../settings/settings-navigation";
-import { workspaceHasColumns } from "../workspace/workspace-selection-store";
+  readClipboardTextSafely,
+  usePairedPenMachines,
+  usePairingLifecycleGuards,
+} from "./usePairingLifecycleGuards";
+import { useStoredHubEnvironment } from "./useStoredHubEnvironment";
 
 type ConnectionsNewRouteParams = {
   readonly mode?: string;
@@ -72,6 +88,18 @@ type ConnectionsNewRouteParams = {
   readonly intent?: "hub" | "change-hub" | "add-server";
   readonly replaceEnvironmentId?: EnvironmentId;
 };
+
+type PenPairingController = Awaited<ReturnType<typeof createMobilePenPairing>>;
+
+function deriveCameraPermissionState(
+  permission: { readonly granted: boolean; readonly status?: string; readonly canAskAgain?: boolean } | null,
+): CameraPermissionState {
+  if (!permission) return "undetermined";
+  if (permission.granted) return "granted";
+  if (permission.status === "restricted") return "restricted";
+  if (permission.canAskAgain === false) return "denied";
+  return "undetermined";
+}
 
 export function ConnectionsNewRouteScreen({
   route,
@@ -88,9 +116,15 @@ export function ConnectionsNewRouteScreen({
   const params = route.params ?? {};
   const controller = useConnectionController();
   const networkStatus = useAtomValue(environmentCatalog.networkStatusValueAtom);
+  const savedRelaySession = useAtomValue(managedRelaySessionAtom);
+  const hasAccount = isGoatConnectEnabled() && savedRelaySession !== null;
   const savedHub = useStoredHubEnvironment();
   const catalogReady = useConnectionsReady();
   const pairingReady = savedHub.loaded && catalogReady;
+  const currentPenChannel = penChannelForVariant(Constants.expoConfig?.extra?.appVariant);
+  const cameraAvailable = Device.isDevice !== false;
+  const [notificationStatus, setNotificationStatus] = useNotificationPermissionStatus();
+
   const { localEnvironments } = splitEnvironmentSections({
     connectedEnvironments,
     cloudEnvironments: null,
@@ -145,24 +179,26 @@ export function ConnectionsNewRouteScreen({
               title: gt("Add route"),
               scanHint: gt("Scan the code from goat pair or desktop Connections settings"),
             };
+
   const replaceEnvironmentId =
     params.replaceEnvironmentId ?? selectHubEnvironmentId(localEnvironments, savedHub.storedHubId);
   const replacedHubLabel =
     localEnvironments.find((environment) => environment.environmentId === replaceEnvironmentId)
       ?.environmentLabel ?? replaceEnvironmentId;
-  // Deep-link prefill exists for development automation only. A production
-  // link must not arrive with attacker-chosen host and token already filled.
-  // Pen QR links (`goat2://pair?pen=<payload>`) are allowed in production because
-  // they always require interactive 6-digit SAS code confirmation on both devices.
+
+  // Deep-link prefill exists for development automation only. Pen QR links (`goat2://pair?pen=…`)
+  // are allowed in production because they require interactive 6-digit SAS confirmation on both devices.
   const routePairingUrl = __DEV__ ? (params.pairingUrl?.trim() ?? "") : "";
   const routePenDeepLink = resolvePenPairingDeepLink(params.pen);
   const shouldAutoConnect =
     __DEV__ &&
     routePairingUrl.length > 0 &&
     (params.autoConnect === "1" || params.autoConnect === "true");
+
   const insets = useSafeAreaInsets();
   const [hostInput, setHostInput] = useState("");
   const [codeInput, setCodeInput] = useState("");
+  const [lastEditedManualField, setLastEditedManualField] = useState<"hub" | "pen">("hub");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const attemptRef = useRef(0);
@@ -172,32 +208,45 @@ export function ConnectionsNewRouteScreen({
   );
   const [diagnosis, setDiagnosis] = useState<PairingDiagnosis | null>(null);
   const [completionError, setCompletionError] = useState<string | null>(null);
-  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const [cameraPermission, requestCameraPermission, getCameraPermission] = useCameraPermissions();
   const screenFocused = useIsFocused();
   const [scannerLocked, setScannerLocked] = useState(false);
-  // A good scan parks the camera so it can't re-read the code over later edits.
+  // A good scan or manual cancel parks the camera so it cannot re-read over later edits.
   const [scanComplete, setScanComplete] = useState(false);
+  const [pastingClipboard, setPastingClipboard] = useState(false);
   const attemptedAutoConnectRef = useRef<string | null>(null);
   const attemptedPenDeepLinkRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const scrollViewRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const penAttemptRef = useRef(0);
-  // The link of the Pen pairing that is running or has paired. Its invite is used once the computer answers, so
-  // submitting the same link again (Connect, or the return key after a paste) must not dial it: on a relay-less
-  // QR that second dial fails as unreachable and would replace the paired card (#4774).
+  const penControllerRef = useRef<PenPairingController | null>(null);
+  const lastPenControllerRef = useRef<PenPairingController | null>(null);
+  const pendingCancelRef = useRef<Promise<void>>(Promise.resolve());
   const penHeldLinkRef = useRef<string | null>(null);
-  const penMachinesLoadRef = useRef(0);
+
   const [penPairingView, setPenPairingView] = useState<PairingView | null>(null);
   const [penPairingError, setPenPairingError] = useState<string | null>(null);
   const [penIdentityState, setPenIdentityState] = useState<PenIdentityState>("idle");
   const [penCodeVerificationInput, setPenCodeVerificationInput] = useState("");
+  const [lastPairingCode, setLastPairingCode] = useState<string | null>(null);
+  const [networkPathNotice, setNetworkPathNotice] = useState<string | null>(null);
   const [penLinkInput, setPenLinkInput] = useState("");
-  const [penMachines, setPenMachines] = useState<ReadonlyArray<PenMachine>>([]);
-  const [penMachinesLoading, setPenMachinesLoading] = useState(false);
-  const [penMachinesError, setPenMachinesError] = useState<string | null>(null);
-  const [penRetryingIdentity, setPenRetryingIdentity] = useState(false);
+  const {
+    penMachines,
+    penMachinesLoading,
+    penMachinesError,
+    penRetryingIdentity,
+    refreshPenMachines,
+    handleRetryPenIdentity,
+  } = usePairedPenMachines({
+    screenFocused,
+    routeIdentity,
+    mountedRef,
+    gt,
+  });
 
   const headerIconColor = useUniwindTheme()["--color-icon"];
+  const cameraPermissionState = deriveCameraPermissionState(cameraPermission);
 
   const penPairingActive =
     penPairingView !== null &&
@@ -207,59 +256,68 @@ export function ConnectionsNewRouteScreen({
       penPairingView.tag === "checking");
   const connectDisabled =
     isSubmitting || penPairingActive || !pairingReady || hostInput.trim().length === 0;
+  const penLinkSubmitDisabled =
+    isSubmitting || penPairingActive || !pairingReady || penLinkInput.trim().length === 0;
   const errorMessage = completionError ?? pairingConnectionError ?? savedHub.error;
+  const effectiveNetworkNotice =
+    networkStatus === "offline"
+      ? gt("This phone is offline. Reconnect to Wi-Fi or cellular to finish pairing.")
+      : networkPathNotice;
 
+  const cancelRunningPenController = (): Promise<void> => {
+    const activeController = penControllerRef.current;
+    penControllerRef.current = null;
+    if (activeController && typeof activeController.cancelActivePairing === "function") {
+      const cancelling = activeController
+        .cancelActivePairing({ discardPending: true })
+        .catch(() => undefined);
+      pendingCancelRef.current = pendingCancelRef.current.then(() => cancelling);
+      return cancelling;
+    }
+    return pendingCancelRef.current;
+  };
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Tracks mount lifecycle and discards any in-flight pairing on unmount so pairingBusy is never leaked.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       penAttemptRef.current += 1;
+      void cancelRunningPenController();
     };
   }, []);
 
-  const refreshPenMachines = async (options?: { readonly showLoading?: boolean }) => {
-    const loadId = ++penMachinesLoadRef.current;
-    if (options?.showLoading) setPenMachinesLoading(true);
-    await runWithFinally(
-      async () => {
-        try {
-          const handle = await getMobilePenMachines();
-          const list = await handle.list();
-          if (!mountedRef.current) return;
-          if (penMachinesLoadRef.current !== loadId) return;
-          setPenMachines((prev) => (prev.length === 0 && list.length === 0 ? prev : list));
-          setPenMachinesError((prev) => (prev === null ? prev : null));
-        } catch (error) {
-          if (!mountedRef.current || penMachinesLoadRef.current !== loadId) return;
-          setPenMachinesError(
-            error instanceof Error ? error.message : gt("Could not load paired machines."),
-          );
-        }
-      },
-      () => {
-        if (mountedRef.current && penMachinesLoadRef.current === loadId) {
-          setPenMachinesLoading((prev) => (prev ? false : prev));
-        }
-      },
-    );
-  };
-
-  useEffect(() => {
-    if (!screenFocused) return;
-    void refreshPenMachines();
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Reload paired Pen machines on focus or route change.
-  }, [screenFocused, routeIdentity]);
+  usePairingLifecycleGuards({
+    navigation: navigation as never,
+    gt,
+    mountedRef,
+    cameraPermissionState,
+    getCameraPermission,
+    onCameraGrantedOnResume: () => setScanComplete(false),
+    onForegroundRefresh: () => {
+      void refreshPenMachines();
+    },
+    penPairingActive,
+    penPairingTag: penPairingView?.tag,
+    onNetworkPathNotice: setNetworkPathNotice,
+    onConfirmCancelPairing: () => {
+      penAttemptRef.current += 1;
+      penHeldLinkRef.current = null;
+      return cancelRunningPenController();
+    },
+  });
 
   useEffect(() => {
     navigation.setOptions({ title: copy.title });
   }, [navigation, copy.title]);
 
-  // A replaced route or an unmounted form must not finish an earlier pairing attempt.
+  // A replaced route invalidates pending pairing attempts and discards any active Pen pairing.
   useEffect(
     () => () => {
       attemptRef.current += 1;
       penAttemptRef.current += 1;
       submittingRef.current = false;
+      void cancelRunningPenController();
     },
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Route changes invalidate pending pairing attempts.
     [routeIdentity],
@@ -283,6 +341,8 @@ export function ConnectionsNewRouteScreen({
     setPenPairingError(null);
     setPenIdentityState("idle");
     setPenCodeVerificationInput("");
+    setLastPairingCode(null);
+    setNetworkPathNotice(null);
     setPenLinkInput("");
     penHeldLinkRef.current = null;
     if (routePairingUrl.length === 0) {
@@ -309,10 +369,23 @@ export function ConnectionsNewRouteScreen({
     scrollViewRef.current?.scrollTo?.({ y: 0, animated: true });
   };
 
+  const scrollManualInputIntoView = () => {
+    scrollViewRef.current?.scrollToEnd?.({ animated: true });
+  };
+
   const startPenPairing = async (payload: string) => {
     const trimmed = payload.trim();
     if (!trimmed) return;
-    const invite = penPairingInviteKey(trimmed);
+    const classified = classifyPairingInput(trimmed, { currentChannel: currentPenChannel });
+    if (classified.kind === "pen-link" && classified.channelMismatch !== null) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      setPenPairingView(null);
+      setPenPairingError(formatPenChannelMismatch(classified.channelMismatch, gt));
+      revealPairingCardAtTop();
+      return;
+    }
+    const normalizedPayload = classified.kind === "pen-link" ? classified.payload : trimmed;
+    const invite = penPairingInviteKey(normalizedPayload);
     if (penHeldLinkRef.current === invite) {
       revealPairingCardAtTop();
       return;
@@ -329,22 +402,41 @@ export function ConnectionsNewRouteScreen({
     setScannerLocked(false);
     setPenPairingError(null);
     setPenCodeVerificationInput("");
+    setLastPairingCode(null);
+    setNetworkPathNotice(null);
     setPenIdentityState("idle");
     setPenPairingView({ tag: "dialling", replacing: false });
     revealPairingCardAtTop();
 
     try {
+      await cancelRunningPenController();
+      await pendingCancelRef.current;
+      if (!isCurrent()) return;
+
       const penController = await createMobilePenPairing((view) => {
         if (!isCurrent()) return;
         if (view.tag === "superseded") return;
         setPenPairingView(view);
         if (view.tag === "code") {
+          setLastPairingCode(view.code);
           setPenCodeVerificationInput("");
+        } else if (view.tag !== "checking") {
+          setLastPairingCode(null);
         }
       });
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        if (typeof penController.cancelActivePairing === "function") {
+          void penController.cancelActivePairing({ discardPending: true });
+        }
+        return;
+      }
+      penControllerRef.current = penController;
+      lastPenControllerRef.current = penController;
 
-      const finalView = await penController.pair(trimmed);
+      const finalView = await penController.pair(normalizedPayload);
+      if (penControllerRef.current === penController) {
+        penControllerRef.current = null;
+      }
       if (finalView.tag !== "paired") release();
       if (!isCurrent()) return;
       if (finalView.tag !== "superseded") {
@@ -352,6 +444,7 @@ export function ConnectionsNewRouteScreen({
       }
 
       if (finalView.tag === "paired") {
+        setLastPairingCode(null);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         setPenIdentityState("identifying");
         await refreshPenMachines();
@@ -368,8 +461,10 @@ export function ConnectionsNewRouteScreen({
         setPenIdentityState(outcome);
         await refreshPenMachines();
       } else if (finalView.tag === "refused") {
+        setLastPairingCode(null);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       } else if (finalView.tag === "not-paired") {
+        setLastPairingCode(null);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       }
     } catch (error) {
@@ -377,27 +472,41 @@ export function ConnectionsNewRouteScreen({
       if (!isCurrent()) return;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       setPenPairingView(null);
-      if (error instanceof PenPairingBusyError) {
-        setPenPairingError(
-          gt("Another pairing attempt is already in progress. Try again in a moment."),
-        );
-      } else {
-        setPenPairingError(
-          error instanceof Error ? error.message : gt("Failed to pair with this machine."),
-        );
-      }
+      setLastPairingCode(null);
+      setPenPairingError(formatPenPairingError(error, gt));
     }
   };
 
-  const handlePenScanAgain = () => {
+  const resetPenPairingAndScanAgain = (options?: { readonly discardStuck?: boolean }) => {
     penAttemptRef.current += 1;
     penHeldLinkRef.current = null;
     setPenPairingView(null);
     setPenPairingError(null);
     setPenIdentityState("idle");
     setPenCodeVerificationInput("");
+    setLastPairingCode(null);
+    setNetworkPathNotice(null);
     setScanComplete(false);
     setScannerLocked(false);
+    const lastController = lastPenControllerRef.current;
+    const cancelTask = cancelRunningPenController();
+    if (options?.discardStuck && lastController && typeof lastController.discardPending === "function") {
+      pendingCancelRef.current = cancelTask.then(() =>
+        lastController.discardPending().then(() => undefined, () => undefined),
+      );
+    }
+  };
+
+  const handlePenScanAgain = () => {
+    resetPenPairingAndScanAgain({ discardStuck: false });
+  };
+
+  const handlePenCancel = () => {
+    resetPenPairingAndScanAgain({ discardStuck: true });
+  };
+
+  const handlePenDiscardPending = () => {
+    resetPenPairingAndScanAgain({ discardStuck: true });
   };
 
   const handlePenDone = () => {
@@ -408,33 +517,73 @@ export function ConnectionsNewRouteScreen({
     }
   };
 
-  const handleRetryPenIdentity = async () => {
-    if (penRetryingIdentity) return;
-    setPenRetryingIdentity(true);
-    setPenMachinesError(null);
+  const handleEnableNotifications = async () => {
+    const result = await settlePromise(() =>
+      runtime.runPromise(requestAgentNotificationPermission),
+    );
+    if (result._tag === "Success" && result.value.type === "granted") {
+      setNotificationStatus("enabled");
+      return;
+    }
+    void Linking.openSettings();
+  };
+
+  const handleClassifiedInput = (raw: string, source: "qr" | "paste" | "pen-field") => {
+    const classified = classifyPairingInput(raw, { currentChannel: currentPenChannel });
+    if (classified.kind === "pen-link") {
+      if (classified.channelMismatch !== null) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        setPenPairingView(null);
+        setPenPairingError(formatPenChannelMismatch(classified.channelMismatch, gt));
+        revealPairingCardAtTop();
+        return true;
+      }
+      setPenLinkInput(classified.payload);
+      void startPenPairing(classified.payload);
+      return true;
+    }
+    if (classified.kind === "hub-link") {
+      setHostInput(classified.host);
+      setCodeInput(classified.code);
+      onChangeConnectionPairingUrl(classified.pairingUrl);
+      setScanComplete(true);
+      setScannerLocked(false);
+      void connectAndClose(classified.pairingUrl);
+      return true;
+    }
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    setPenPairingView(null);
+    setPenPairingError(formatRejectedPairingInput(classified, gt));
+    revealPairingCardAtTop();
+    return false;
+  };
+
+  const handlePastePairingLink = async () => {
+    if (pastingClipboard || isSubmitting || penPairingActive || !pairingReady) return;
+    setPastingClipboard(true);
     await runWithFinally(
       async () => {
-        try {
-          const handle = await getMobilePenMachines();
-          await handle.recoverMachineIdentities();
-          if (!mountedRef.current) return;
-          await refreshPenMachines();
-        } catch (error) {
-          if (!mountedRef.current) return;
-          setPenMachinesError(
-            error instanceof Error ? error.message : gt("Could not finish machine setup."),
+        const result = await readClipboardTextSafely();
+        if (!mountedRef.current) return;
+        if (!result.ok) {
+          setPenPairingView(null);
+          setPenPairingError(
+            gt("Could not read the clipboard. Paste the link manually under Advanced."),
           );
+          setAdvancedExpanded(true);
+          revealPairingCardAtTop();
+          return;
         }
+        handleClassifiedInput(result.text, "paste");
       },
       () => {
-        if (mountedRef.current) {
-          setPenRetryingIdentity(false);
-        }
+        if (mountedRef.current) setPastingClipboard(false);
       },
     );
   };
 
   const handleHostChange = (value: string) => {
+    setLastEditedManualField("hub");
     if (isPenPairingQrPayload(value)) {
       const trimmed = value.trim();
       setHostInput(trimmed);
@@ -453,32 +602,29 @@ export function ConnectionsNewRouteScreen({
   };
 
   const handleCodeChange = (value: string) => {
+    setLastEditedManualField("hub");
     setCodeInput(value);
     clearAttempt();
   };
 
   const handlePenLinkChange = (value: string) => {
+    setLastEditedManualField("pen");
     setPenLinkInput(value);
     setPenPairingError(null);
-    if (isPenPairingQrPayload(value)) {
-      void startPenPairing(value.trim());
+    const classified = classifyPairingInput(value, { currentChannel: currentPenChannel });
+    if (classified.kind === "pen-link" && classified.channelMismatch === null) {
+      void startPenPairing(classified.payload);
     }
   };
 
   const handlePenLinkSubmit = () => {
     const trimmed = penLinkInput.trim();
     if (!trimmed) return;
-    if (isPenPairingQrPayload(trimmed)) {
-      void startPenPairing(trimmed);
-    } else {
-      setPenPairingView(null);
-      setPenPairingError(gt("Paste a valid GOAT Pen pairing link (goat2://pair?pen=…)."));
-      revealPairingCardAtTop();
-    }
+    handleClassifiedInput(trimmed, "pen-field");
   };
 
   const handleScanPress = async () => {
-    if (submittingRef.current || !pairingReady) return;
+    if (submittingRef.current || !pairingReady || !cameraAvailable) return;
     clearAttempt();
     const permission = await requestCameraPermission();
     if (permission.granted) {
@@ -501,31 +647,14 @@ export function ConnectionsNewRouteScreen({
       return;
     }
 
-    if (isPenPairingQrPayload(data)) {
-      void startPenPairing(data);
-      return;
-    }
-
     setScannerLocked(true);
-
-    try {
-      const pairingUrl = extractPairingUrlFromQrPayload(data);
-      const { host, code } = parsePairingUrl(pairingUrl);
-      setHostInput(host);
-      setCodeInput(code);
-      onChangeConnectionPairingUrl(pairingUrl);
-      setScanComplete(true);
-      setScannerLocked(false);
-      void connectAndClose(pairingUrl);
-    } catch (error) {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Dialog.alert(
-        gt("Invalid QR code"),
-        error instanceof Error ? error.message : gt("Scanned QR code was not recognized."),
-      );
+    const accepted = handleClassifiedInput(data, "qr");
+    if (!accepted) {
       setTimeout(() => {
-        setScannerLocked(false);
+        if (mountedRef.current) setScannerLocked(false);
       }, 600);
+    } else {
+      setScannerLocked(false);
     }
   };
 
@@ -588,7 +717,6 @@ export function ConnectionsNewRouteScreen({
           if (!AsyncResult.isSuccess(result)) return;
           onChangeConnectionPairingUrl("");
 
-          // Persist before removing the old hub so other saved servers cannot become the hub.
           await savedHub.rememberHubEnvironment({ intent, pairedEnvironmentId: result.value });
           if (!isCurrentAttempt()) return;
           const completion = await finishHubPairing({
@@ -605,12 +733,9 @@ export function ConnectionsNewRouteScreen({
             return;
           }
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-          // Return to whatever opened the sheet. Replacing it with Home would
-          // nest Home inside any sheet still below it.
           if (!navigation.canGoBack()) {
             navigation.dispatch(StackActions.replace("Home"));
           } else {
-            // Added from the Settings list, the new environment shows on Environments.
             leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsEnvironments");
           }
         } catch (error) {
@@ -631,12 +756,17 @@ export function ConnectionsNewRouteScreen({
   };
 
   const handleSubmit = async () => {
-    if (isPenPairingQrPayload(hostInput)) {
-      await startPenPairing(hostInput.trim());
+    const classifiedHost = classifyPairingInput(hostInput, { currentChannel: currentPenChannel });
+    if (classifiedHost.kind === "pen-link") {
+      await startPenPairing(classifiedHost.payload);
+      return;
+    }
+    if (classifiedHost.kind === "sas-code" && codeInput.trim().length === 0) {
+      setDiagnosis(null);
+      setPairingConnectionError(formatRejectedPairingInput(classifiedHost, gt));
       return;
     }
     if (looksLikeGoat2Pairing(hostInput, codeInput)) {
-      // GOAT 1's code exchange cannot reach a GOAT 2 computer; dialing it only ends in a misleading network or hub error.
       setDiagnosis(null);
       setPairingConnectionError(
         gt(
@@ -647,6 +777,11 @@ export function ConnectionsNewRouteScreen({
     }
     await connectAndClose(buildPairingUrl(hostInput, codeInput), true);
   };
+
+  const headerSubmitsPen =
+    (lastEditedManualField === "pen" && penLinkInput.trim().length > 0) ||
+    (hostInput.trim().length === 0 && penLinkInput.trim().length > 0);
+  const headerActionDisabled = headerSubmitsPen ? penLinkSubmitDisabled : connectDisabled;
 
   useEffect(() => {
     if (!pairingReady || !shouldAutoConnect || attemptedAutoConnectRef.current === routeIdentity) {
@@ -688,9 +823,13 @@ export function ConnectionsNewRouteScreen({
                 loading: isSubmitting,
                 icon: "checkmark",
                 tintColor: headerIconColor,
-                disabled: connectDisabled,
+                disabled: headerActionDisabled,
                 onPress: () => {
-                  void handleSubmit();
+                  if (headerSubmitsPen) {
+                    handlePenLinkSubmit();
+                  } else {
+                    void handleSubmit();
+                  }
                 },
               },
             ]
@@ -707,7 +846,6 @@ export function ConnectionsNewRouteScreen({
           nestedScrollEnabled
           contentInsetAdjustmentBehavior="automatic"
           keyboardShouldPersistTaps="handled"
-          // iOS scrolls the focused Address or Pen link field above the keyboard (#4775); Android has the avoiding view.
           automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
           showsVerticalScrollIndicator={false}
           className="flex-1"
@@ -717,282 +855,117 @@ export function ConnectionsNewRouteScreen({
             paddingBottom: Math.max(insets.bottom, 18) + 18,
           }}
         >
-        <View collapsable={false} className="gap-6.5">
-          {penPairingView !== null || penPairingError !== null ? (
-            <PairingViewCard
-              view={penPairingView}
-              error={penPairingError}
-              identityState={penIdentityState}
-              codeInput={penCodeVerificationInput}
-              onChangeCodeInput={setPenCodeVerificationInput}
-              onScanAgain={handlePenScanAgain}
-              onDone={handlePenDone}
-            />
-          ) : null}
+          <View collapsable={false} className="gap-6.5">
+            {penPairingView !== null || penPairingError !== null ? (
+              <PairingViewCard
+                view={penPairingView}
+                error={penPairingError}
+                identityState={penIdentityState}
+                codeInput={penCodeVerificationInput}
+                lastPairingCode={lastPairingCode}
+                networkNotice={effectiveNetworkNotice}
+                isOffline={networkStatus === "offline"}
+                notificationStatus={notificationStatus}
+                onChangeCodeInput={setPenCodeVerificationInput}
+                onScanAgain={handlePenScanAgain}
+                onCancelPairing={handlePenCancel}
+                onDiscardPending={handlePenDiscardPending}
+                onOpenSettings={() => void Linking.openSettings()}
+                onEnableNotifications={() => void handleEnableNotifications()}
+                onDone={handlePenDone}
+              />
+            ) : null}
 
-          <View collapsable={false} className="gap-2">
-            <PairingScanCard
-              disabled={isSubmitting || penPairingActive || !pairingReady}
-              cameraActive={
-                cameraPermission?.granted === true &&
-                screenFocused &&
-                !scanComplete &&
-                pairingReady &&
-                !isSubmitting &&
-                !penPairingActive
-              }
-              onScan={handleQrScan}
-              onScanPress={() => {
-                void handleScanPress();
+            <View collapsable={false} className="gap-2">
+              <PairingScanCard
+                disabled={isSubmitting || penPairingActive || !pairingReady}
+                cameraActive={
+                  cameraAvailable &&
+                  cameraPermission?.granted === true &&
+                  screenFocused &&
+                  !scanComplete &&
+                  pairingReady &&
+                  !isSubmitting &&
+                  !penPairingActive
+                }
+                cameraAvailable={cameraAvailable}
+                cameraPermissionState={cameraPermissionState}
+                pasting={pastingClipboard}
+                onScan={handleQrScan}
+                onScanPress={() => {
+                  void handleScanPress();
+                }}
+                onCancelScan={() => setScanComplete(true)}
+                onOpenSettings={() => void Linking.openSettings()}
+                onPasteLink={() => {
+                  void handlePastePairingLink();
+                }}
+                onEnterManual={() => {
+                  setAdvancedExpanded(true);
+                  scrollManualInputIntoView();
+                }}
+              />
+              <Text className="px-4 text-sm leading-normal text-foreground-muted">
+                {copy.scanHint}
+              </Text>
+              {cameraAvailable ? (
+                <Text className="px-4 text-sm leading-normal text-foreground-muted">
+                  {gt(
+                    "Camera access is only requested when you tap the scanner to read a pairing QR code.",
+                  )}
+                </Text>
+              ) : null}
+              <NoAccountPairingNotes hasAccount={hasAccount} />
+            </View>
+
+            <PairedPenMachinesSection
+              machines={penMachines}
+              loading={penMachinesLoading}
+              error={penMachinesError}
+              retrying={penRetryingIdentity}
+              onRetryIdentity={() => {
+                void handleRetryPenIdentity();
               }}
             />
-            <Text className="px-4 text-sm leading-normal text-foreground-muted">
-              {copy.scanHint}
-            </Text>
-            <Text className="px-4 text-sm leading-normal text-foreground-muted">
-              {gt(
-                "Camera access is only requested when you tap the scanner to read a pairing QR code.",
-              )}
-            </Text>
-            <NoAccountPairingNotes />
-          </View>
 
-          <PairedPenMachinesSection
-            machines={penMachines}
-            loading={penMachinesLoading}
-            error={penMachinesError}
-            retrying={penRetryingIdentity}
-            onRetryIdentity={() => {
-              void handleRetryPenIdentity();
-            }}
-          />
-
-          {diagnosis ? (
-            <PairingDiagnostics
-              diagnosis={diagnosis}
-              errorMessage={errorMessage ?? gt("Failed to pair with the environment.")}
-            />
-          ) : null}
-          {errorMessage ? (
-            <Text
-              accessibilityLiveRegion="polite"
-              className="px-4 text-sm leading-normal text-danger-foreground"
-            >
-              {errorMessage}
-            </Text>
-          ) : null}
-
-          <View collapsable={false} className="gap-2">
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ expanded: advancedExpanded }}
-              onPress={() => setAdvancedExpanded((expanded) => !expanded)}
-              className="min-h-13 flex-row items-center justify-between rounded-[26px] border-continuous bg-grouped-card px-4 active:opacity-70"
-            >
-              <Text className="text-base text-foreground">{gt("Advanced")}</Text>
-              <SymbolView
-                name={advancedExpanded ? "chevron.up" : "chevron.down"}
-                size={14}
-                tintColorClassName="accent-chevron"
-                type="monochrome"
+            {diagnosis ? (
+              <PairingDiagnostics
+                diagnosis={diagnosis}
+                errorMessage={errorMessage ?? gt("Failed to pair with the environment.")}
               />
-            </Pressable>
-            {advancedExpanded ? (
-              <>
-                <Text className="px-4 text-sm font-goat-medium text-foreground-muted">
-                  {gt("Enter address manually")}
-                </Text>
-                <View
-                  collapsable={false}
-                  className={cn(
-                    "overflow-hidden rounded-[26px] border-continuous border bg-grouped-card",
-                    pairingConnectionError ? "border-danger-foreground" : "border-transparent",
-                  )}
-                >
-                  <PairingInputRow
-                    label={gt("Address")}
-                    keyboardType="url"
-                    placeholder="192.168.1.100:3773"
-                    value={hostInput}
-                    onChangeText={handleHostChange}
-                  />
-                  <View className="ml-4 border-t border-border-subtle" />
-                  <PairingInputRow
-                    label={gt("Code")}
-                    placeholder={gt("Pairing code")}
-                    returnKeyType="go"
-                    value={codeInput}
-                    onChangeText={handleCodeChange}
-                    onSubmitEditing={() => {
-                      if (!connectDisabled) void handleSubmit();
-                    }}
-                  />
-                </View>
-                <Text className="px-4 text-sm leading-normal text-foreground-muted">
-                  {gt(
-                    "For machines on your local network or tailnet. The machine keeps its own provider credentials.",
-                  )}
-                </Text>
-                <Text className="px-4 text-sm leading-normal text-foreground-muted">
-                  {gt(
-                    "Address and code pair a GOAT 1 hub. A GOAT 2 computer pairs with its QR code or pairing link.",
-                  )}
-                </Text>
-                <Text className="px-4 pt-2 text-sm font-goat-medium text-foreground-muted">
-                  {gt("Or paste a Pen pairing link")}
-                </Text>
-                <View
-                  collapsable={false}
-                  className="overflow-hidden rounded-[26px] border-continuous bg-grouped-card"
-                >
-                  <PairingInputRow
-                    label={gt("Pen link")}
-                    keyboardType="url"
-                    placeholder="goat2://pair?pen=…"
-                    returnKeyType="go"
-                    value={penLinkInput}
-                    onChangeText={handlePenLinkChange}
-                    onSubmitEditing={handlePenLinkSubmit}
-                  />
-                </View>
-                <Text className="px-4 text-sm leading-normal text-foreground-muted">
-                  {gt(
-                    "Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera.",
-                  )}
-                </Text>
-              </>
             ) : null}
+            {errorMessage ? (
+              <Text
+                accessibilityLiveRegion="polite"
+                className="px-4 text-sm leading-normal text-danger-foreground"
+              >
+                {errorMessage}
+              </Text>
+            ) : null}
+
+            <PairingManualSection
+              expanded={advancedExpanded}
+              onToggleExpanded={() => setAdvancedExpanded((expanded) => !expanded)}
+              penLinkInput={penLinkInput}
+              onChangePenLink={handlePenLinkChange}
+              onSubmitPenLink={handlePenLinkSubmit}
+              penSubmitDisabled={penLinkSubmitDisabled}
+              hostInput={hostInput}
+              codeInput={codeInput}
+              onChangeHost={handleHostChange}
+              onChangeCode={handleCodeChange}
+              onSubmitHub={() => {
+                void handleSubmit();
+              }}
+              hubSubmitDisabled={connectDisabled}
+              isSubmitting={isSubmitting}
+              hasHubError={pairingConnectionError !== null}
+              onFocusPenInput={scrollManualInputIntoView}
+              onFocusHubInput={scrollManualInputIntoView}
+            />
           </View>
-        </View>
         </ScrollView>
       </KeyboardAvoidingView>
     </SettingsScreen>
-  );
-}
-
-const SCAN_CARD_HEIGHT = 250;
-
-/**
- * Without an account there is no managed relay and no push (PRD Part 10 done condition 3; owner decision 2026-11-29):
- * the phone reaches the machine over Tailscale (or the same network), and alerts arrive only while GOAT is open.
- * Wording lifted from desktop Pair a device (settings.devices.anonTailscale / anonAlerts), which adapts GOAT 1
- * pairingDiagnosticsCopy.ts:21 and GoatBotLocalNotificationsSettings.tsx:51.
- */
-function NoAccountPairingNotes() {
-  const gt = useSafeGT();
-  return (
-    <>
-      <Text className="px-4 text-sm leading-normal text-foreground-muted">
-        {gt(
-          "To pair over Tailscale, turn on Tailscale on both this phone and the machine, signed in to the same tailnet.",
-        )}
-      </Text>
-      <Text className="px-4 text-sm leading-normal text-foreground-muted">
-        {gt("Without an account, this phone gets alerts only while GOAT is open on it.")}
-      </Text>
-    </>
-  );
-}
-
-const SCAN_RETICLE_SIZE = 150;
-const SCAN_RETICLE_TOP = 36;
-const SCAN_RETICLE_RADIUS = 28;
-
-function PairingScanCard(props: {
-  readonly disabled: boolean;
-  readonly cameraActive: boolean;
-  readonly onScan: (result: { readonly data: string }) => void;
-  readonly onScanPress: () => void;
-}) {
-  const gt = useSafeGT();
-  const light = useAppearancePreferences().themeAppearance === "light";
-  return (
-    <Pressable
-      accessibilityRole={props.cameraActive ? undefined : "button"}
-      accessibilityLabel={props.cameraActive ? undefined : gt("Scan QR code")}
-      disabled={props.cameraActive || props.disabled}
-      onPress={props.onScanPress}
-      className="overflow-hidden rounded-[26px] border border-border bg-grouped-card border-continuous"
-      style={{ height: SCAN_CARD_HEIGHT }}
-    >
-      {props.cameraActive ? (
-        <>
-          <CameraView
-            active
-            barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-            onBarcodeScanned={props.onScan}
-            style={StyleSheet.absoluteFill}
-          />
-          <FrostedCutout
-            cutoutTop={SCAN_RETICLE_TOP}
-            cutoutWidth={SCAN_RETICLE_SIZE}
-            cutoutHeight={SCAN_RETICLE_SIZE}
-            cutoutRadius={SCAN_RETICLE_RADIUS}
-            appearance={light ? "light" : "dark"}
-          />
-        </>
-      ) : null}
-
-      <View
-        pointerEvents="none"
-        className="absolute inset-x-0 items-center gap-3.5"
-        style={{ top: SCAN_RETICLE_TOP }}
-      >
-        <View
-          className="items-center justify-center gap-2 border border-border bg-card border-continuous"
-          style={{
-            borderRadius: SCAN_RETICLE_RADIUS,
-            height: SCAN_RETICLE_SIZE,
-            width: SCAN_RETICLE_SIZE,
-          }}
-        >
-          {props.cameraActive ? null : (
-            <>
-              <SymbolView
-                name="qrcode.viewfinder"
-                size={44}
-                tintColorClassName="accent-icon-muted"
-                type="monochrome"
-                weight="light"
-              />
-              <Text className="font-goat-medium text-sm text-foreground-secondary">
-                {gt("Tap to scan")}
-              </Text>
-            </>
-          )}
-        </View>
-        <Text className="text-center text-sm text-foreground-muted">
-          {gt("Scan QR code")}
-        </Text>
-      </View>
-    </Pressable>
-  );
-}
-
-function PairingInputRow({
-  label,
-  ...inputProps
-}: Omit<AppTextInputProps, "accessibilityLabel" | "className"> & {
-  readonly label: string;
-}) {
-  return (
-    <View collapsable={false} className="min-h-[48px] flex-row items-center gap-3 px-4">
-      <Text
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        className="w-20 text-base leading-[23px] text-foreground-muted"
-      >
-        {label}
-      </Text>
-      <AppTextInput
-        {...inputProps}
-        accessibilityLabel={label}
-        autoCapitalize="none"
-        autoCorrect={false}
-        lineBreakModeIOS="middle"
-        textAlignVertical="center"
-        className="min-h-[48px] flex-1 self-stretch rounded-none border-0 bg-transparent p-0 text-base leading-[23px]"
-      />
-    </View>
   );
 }

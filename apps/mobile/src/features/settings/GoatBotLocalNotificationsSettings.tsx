@@ -61,8 +61,12 @@ export function GoatBotLocalNotificationsSettings() {
       />
       {status === "disabled" ? (
         <SettingsRow
-          icon={undefined}
+          icon="gearshape"
           label={gt("Open system notification settings")}
+          value={gt(
+            "Notifications are off in system settings. Enable them there and return here to refresh automatically.",
+          )}
+          valuePosition="below"
           onPress={() => void Linking.openSettings()}
         />
       ) : null}

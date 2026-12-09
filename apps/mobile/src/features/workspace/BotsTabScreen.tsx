@@ -217,13 +217,14 @@ function PinnedBotFace(
     readonly onUnpin?: (() => void) | undefined;
   },
 ) {
+  const gt = useSafeGT();
   const { needsYou, subtitle } = useBotStatus(props);
   const label = botLabel(props.entry);
   const accessibilityLabel = props.showStatus
-    ? `Open ${label}. ${subtitle}`
+    ? gt("Open {name}. {subtitle}", { name: label, subtitle })
     : needsYou
-      ? `Open ${label}, needs you`
-      : `Open ${label}`;
+      ? gt("Open {name}, needs you", { name: label })
+      : gt("Open {name}", { name: label });
   return (
     <View
       className={cn(
@@ -264,13 +265,13 @@ function PinnedBotFace(
       {props.onUnpin ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Unpin ${label}`}
+          accessibilityLabel={gt("Unpin {name}", { name: label })}
           onPress={props.onUnpin}
           hitSlop={Platform.OS === "android" ? 6 : undefined}
           className="mt-1 min-h-[36px] flex-row items-center gap-1 rounded-full border border-border bg-grouped-card px-2.5 py-1 active:opacity-75"
         >
           <MobileBotSvgIcon name="pin" size={14} colorClassName="accent-icon-muted" />
-          <Text className="text-xs text-foreground-muted">Unpin</Text>
+          <Text className="text-xs text-foreground-muted">{gt("Unpin")}</Text>
         </Pressable>
       ) : null}
     </View>
@@ -283,13 +284,14 @@ function BotRow(
     readonly onPin?: (() => void) | undefined;
   },
 ) {
+  const gt = useSafeGT();
   const { needsYou, working, subtitle } = useBotStatus(props);
   const label = botLabel(props.entry);
   return (
     <View className="flex-row items-center pr-3">
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Open ${label}. ${subtitle}`}
+        accessibilityLabel={gt("Open {name}. {subtitle}", { name: label, subtitle })}
         onPress={props.onPress}
         className="min-h-[64px] flex-1 flex-row items-center gap-3.5 pl-5 pr-2 py-3 active:bg-row-hover"
       >
@@ -320,7 +322,7 @@ function BotRow(
       {props.onPin ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Pin ${label}`}
+          accessibilityLabel={gt("Pin {name}", { name: label })}
           accessibilityState={{ disabled: props.canPin === false }}
           disabled={props.canPin === false}
           onPress={props.onPin}
@@ -669,11 +671,57 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
               <View className="px-5 pt-2">
                 <MobileBotActionChip
                   testID="bots-show-more"
-                  label={showAllBots ? "Show less" : `Show more (${hiddenUnpinnedCount})`}
+                  label={
+                    showAllBots
+                      ? gt("Show less")
+                      : gt("Show more ({count})", { count: hiddenUnpinnedCount })
+                  }
                   onPress={() => setShowAllBots((current) => !current)}
                 />
               </View>
             ) : null}
+          </View>
+        ) : null}
+
+        {/* Honest syncing / offline recovery strip when paired machines exist but none are online yet */}
+        {!demoEnabled && hasAnyMachine && onlineMachines === 0 ? (
+          <View
+            testID="bots-connection-status-strip"
+            accessibilityLiveRegion="polite"
+            className="mx-4 mt-4 gap-3 rounded-[20px] border border-border bg-card p-4"
+          >
+            <View className="flex-row items-start gap-2.5">
+              <SymbolView
+                name={workspace.state?.networkStatus === "offline" ? "wifi.slash" : "bolt.horizontal.circle"}
+                size={18}
+                tintColorClassName="accent-icon-muted"
+                type="monochrome"
+              />
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Text className="font-goat-semibold text-[15px] text-foreground">
+                  {workspace.state?.hasConnectingEnvironment
+                    ? gt("Connecting to your machine…")
+                    : workspace.state?.networkStatus === "offline"
+                      ? gt("You are offline")
+                      : gt("Paired machine is offline")}
+                </Text>
+                <Text className="text-[13px] leading-5 text-foreground-muted">
+                  {workspace.state?.hasConnectingEnvironment
+                    ? gt("Syncing your bots and recent activity.")
+                    : gt("Check that GOAT Desktop is awake and reachable, or open Machines to inspect connection status.")}
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Manage machines")}
+              onPress={() => openSettings(navigation, "SettingsEnvironments")}
+              className="min-h-11 self-start items-center justify-center rounded-full bg-subtle-strong px-4 py-2 active:opacity-70"
+            >
+              <Text className="text-sm font-goat-medium text-foreground">
+                {gt("Manage machines")}
+              </Text>
+            </Pressable>
           </View>
         ) : null}
 
