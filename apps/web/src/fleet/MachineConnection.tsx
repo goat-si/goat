@@ -46,7 +46,7 @@ export function MachineConnection({ status, live, send, store: suppliedStore, co
       });
     }
     catch { setError({ key, message: t("app.hostRefused") }); }
-    finally { store.set(key, false); }
+    store.set(key, false);
   };
   if (!live) return null;
   const compactButtonStyle = compact

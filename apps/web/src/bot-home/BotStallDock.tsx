@@ -88,9 +88,8 @@ export function BotStallDock({ botId, lines, onOpenTask }: {
       else setError({ key: s.key, message: r.error?.message ?? tr("botHome.stall.failed") });
     } catch (e) {
       setError({ key: s.key, message: e instanceof Error && e.message ? e.message : tr("botHome.stall.failed") });
-    } finally {
-      setBusy(null);
     }
+    setBusy(null);
   };
 
   return (

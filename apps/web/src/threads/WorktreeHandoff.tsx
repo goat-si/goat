@@ -21,7 +21,7 @@ export function WorktreeHandoff({ threadId, command, onComplete }: { threadId: s
       if (result.ok && result.value?.worktreeHandoff) { setDone(true); onComplete(result.value.worktreeHandoff); }
       else setMessage(result.error?.message ?? t("handoff.worktreeFailed"));
     } catch (error) { setMessage(error instanceof Error ? error.message : t("handoff.worktreeFailed")); }
-    finally { setPending(false); }
+    setPending(false);
   }
   return <details style={{ border: "1px solid var(--goat2-border)", borderRadius: 9, backgroundColor: "var(--goat2-surface-subtle)", padding: "8px 12px", fontSize: 12.5, color: "var(--goat2-ink)" }}>
     <summary style={{ cursor: "pointer", fontWeight: 500, color: "var(--goat2-ink)", listStylePosition: "inside" }}>{t("handoff.createForThread")}</summary>
