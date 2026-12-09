@@ -58,9 +58,25 @@ and `conhost` (the `OwnedChild` job closes on drop).
 
 - `cargo fmt --all --check` fails on Windows before checking (`os error 206`, command line too long); ran
   `cargo fmt -p goat2-host-mesh -p goat2-mesh -p goat2-host --check` instead.
-- `crates/goat2-host-mesh/src/code_join_tests.rs` has two Windows-only test warnings (unused import, unused fn) from
-  before this lane.
+- Fixed on the way, both failing on `fa78adffd9` on Windows only: `code_join_tests.rs` had an unused import and fn
+  outside `cfg(unix)` (clippy `-D warnings` failed), and `pen_node_tests.rs`
+  `launchd_definition_is_repointed_at_the_bundled_file_and_reloaded` expected a JSON path with raw backslashes.
+- `pnpm check:ratchets` needs `NODE_OPTIONS=--experimental-strip-types` on this machine's Node 22.14 (its child
+  `node --test` runs otherwise fail on `.ts`); with it: pass.
+
+## Verification (Windows 11, head of the branch)
+
+- `cargo test --no-fail-fast -p goat2-host-service -p goat2-host-cua -p goat2-mesh -p goat2-host-mesh`
+  (`RUST_TEST_THREADS=4`): 399 / 540 / 177 / 157 passed, 0 failed.
+- `cargo test -p goat2-host --test pen_supervisor_default_relays`: 2 passed.
+- Flake proof: the supervisor tests and `pen_dial::windows_tests` 50 runs each with 8 busy loops on 16 cores:
+  0 failures, no `ping` left.
+- `cargo check --workspace --all-targets`: ok. `cargo clippy -p goat2-host-service -p goat2-mesh -p goat2-host-mesh
+  --all-targets -- -D warnings` and `cargo clippy -p goat2-host --test pen_supervisor_default_relays -- -D warnings`:
+  ok. `node scripts/check-discipline.ts`: 0 findings.
 
 NOT RUN: Unix runs of the changed pen_dial and supervisor tests (no Unix machine in this lane; the Unix code path is
 unchanged apart from type aliases). NOT RUN: a rebuilt, installed Nightly showing 0 pipe children live (this lane does
-not replace the app it runs inside).
+not replace the app it runs inside). NOT RUN: `python3 scripts/v1-lift.py --check` on Windows (the script builds v1
+paths with `os.path.normpath`, so `git cat-file` gets backslash paths and fails; this diff touches no v1 file, the
+Linux Repo Hygiene job runs it). NOT RUN: `cargo fmt --all --check` (see above).
