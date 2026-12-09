@@ -35,56 +35,73 @@ Observed before edits:
 
 ### Unit 1: pure pressure logic (`crates/goat2-memory/src/l1_pressure.rs`, new)
 
-- `L1_PRESSURE_THRESHOLD_PERMILLE = 800`, `PRESSURE_DREAM_SPACING = 3600 s`.
-- `l1_slot_char_budget(path)`: `USER.md` -> `MEMORY_USER_L1_MAX_CHARS` (2,000), `MEMORY.md` ->
-  `MEMORY_RULES_L1_MAX_CHARS` (2,500), anything else `None`.
-- `measure_l1_pressure(path, content) -> Option<L1Pressure>` with chars, bytes and
-  `permille = max(chars * 1000 / char_budget, bytes * 1000 / MEMORY_L1_FILE_MAX_BYTES)`. Raw file
-  chars are measured, the same quantity Tier 0 demotion compares (`l1_plan.rs:237`); raw >= the
-  filtered slot body, so pressure fires no later than the slot would overflow.
+- `L1_PRESSURE_THRESHOLD_PERMILLE = 800`, `PRESSURE_DREAM_SPACING = 3600 s`,
+  pressure-mode demotion target `L1_PRESSURE_TARGET_PERMILLE = 700`.
+- `measure_shared_l1_pressure(root) -> Vec<L1Pressure>` reuses the prompt builder's own accounting:
+  `context::build_effective_prompt_preview` (shared scope, no bot) gives each slot's
+  `chars_used + truncated_chars` (filtered, pre-truncation: frontmatter, unverified files and unverified
+  lines already excluded) against `chars_budget`; the raw file byte size against
+  `MEMORY_L1_FILE_MAX_BYTES` is a second, separate trigger. `permille = max(slot, bytes)`. Excluded slots
+  (missing / unverified / empty) contribute only their byte pressure.
 - `pressure_spacing_ok(now, persisted_last, monotonic_since_last, spacing) -> bool`: true only when
-  (a) the persisted timestamp is absent, at least `spacing` old, or implausibly far in the future
-  (`> now + spacing`, a clock that jumped and came back), and (b) the in-process monotonic elapsed
-  time since the last admission is absent or at least `spacing` (a wall-clock rollback inside one
-  process cannot re-admit early).
+  (a) the persisted stamp is absent, or `now >= stamp + spacing` (a stamp in the future fails closed:
+  a clock rolled back after admission plus a restart cannot re-admit; the normal 24h dream still runs),
+  and (b) the in-process monotonic time since the last admission is absent or `>= spacing`.
 
 ### Unit 2: Pressure Dream run mode (`crates/goat2-host-memory`)
 
-- `DreamCursor.last_pressure_dream_at: Option<String>` (`serde(default)`, skipped when `None`;
-  older cursors load unchanged).
-- `TransactionalDreamOptions.pressure_only: bool` (default `false`). In
-  `dream/transaction.rs`, when set, after the single-flight `running` flag and the leader check:
-  - re-check spacing under the flag; on fail return note `pressure_spacing_not_met`;
-  - persist `last_pressure_dream_at = now` to the cursor **before** any work, so a crash or restart
-    mid-run cannot re-admit within the hour;
-  - skip the `should_auto_dream` gate, skip episodic collection (no entries), skip
-    `run_optional_semantic_tier` entirely (neither the provider pool nor the consolidator is called),
-    report `executed_tier = Tier0Deterministic` with `fallback_reason = "pressure_dream_tier0_only"`;
-  - L1 staging, claim gate, `require_l1_approval`, archive proofs and crash staging run unchanged;
-  - at commit, advance only `dream_epoch`: leave `last_dream_at`, `completed_sessions_since_dream`,
-    backlog / stall / traversal state untouched, and skip episodic retention pruning;
-  - note `pressure_dream`.
+- **Serialized cursor updates (audit P1-1).** `DreamCursorStore::update(|c| ..)` takes a process-wide
+  cursor lock around load-modify-save. `record_completed_session`, the pressure stamp and both dream
+  commit saves go through it. The normal commit merges into the latest cursor under the lock: it keeps
+  sessions counted while the run was in flight (`fresh.sessions - sessions_at_load`) and the newer
+  `last_pressure_dream_at`, instead of overwriting them with its stale snapshot.
+- `DreamCursor.last_pressure_dream_at: Option<String>` (`serde(default)`, skipped when `None`).
+- `TransactionalDreamOptions.pressure_only: bool` (default `false`). In `dream/transaction.rs`, after
+  the leader check and the single-flight `running` flag:
+  - re-check spacing inside `cursor.update`, and in the same locked update persist
+    `last_pressure_dream_at = now` **before** any work (crash or restart cannot re-admit within 1 h);
+    on fail return note `pressure_spacing_not_met`;
+  - skip the `should_auto_dream` gate and episodic collection (no entries); skip
+    `run_optional_semantic_tier` entirely (neither pool nor consolidator is called); report
+    `Tier0Deterministic` with `fallback_reason = "pressure_dream_tier0_only"`;
+  - **pressure-mode demotion (audit P2-2):** `plan_l1_consolidation` takes an optional budget override;
+    pressure runs demote dream-owned unpinned bullets once the file is above 80% of its slot, down to
+    70% (`USER.md` 1,600 -> 1,400, `MEMORY.md` 2,000 -> 1,750). Same rules as today: hand-written,
+    pinned and `## History` lines never move, every demotion needs the SHA-256 archive proof, claim gate
+    and `require_l1_approval` unchanged;
+  - at commit, a locked update only raises `dream_epoch`: `last_dream_at`, the session count, backlog,
+    stall and traversal state stay; episodic retention pruning is skipped; note `pressure_dream`.
 - `MemoryService::run_transactional_dream_at(opts, now)` (`run_transactional_dream_now` delegates).
-- `MemoryService::run_pressure_dream_if_due(now) -> PressureDreamOutcome` (`Skipped(reason)` or
-  `Ran(result)`): memory and dreaming enabled, measure both L1 files, threshold, persisted +
-  monotonic spacing, then run with `pressure_only`, `require_l1_approval` from settings,
-  `DeterministicOnly` policy. The monotonic admission instant is recorded only when a run was
-  admitted (not when skipped for `already_running`).
-- `MemoryService::maybe_trigger_pressure_dream()`: no-op unless the transactional dream scheduler is
-  started (production boot starts it; unit tests that do not start it see no background writes); a
-  `pressure_inflight` flag makes it single-flight; spawns `run_pressure_dream_if_due(Utc::now())` on
-  the current runtime through a `Weak` self reference (`Arc::new_cyclic` in `open_internal`).
-- Triggers: `on_session_run_completed` (non-incognito), and `write_file_v2` / `remember` when the
-  written path is `USER.md` or `MEMORY.md`. Dream commits use `write_family_v2`, which does not
-  trigger, so a dream never re-triggers itself.
+- `MemoryService::run_pressure_dream_if_due(now) -> PressureDreamOutcome` (`Skipped(reason)` /
+  `Ran(result)`): memory and dreaming enabled, measure, threshold, spacing, then run with
+  `pressure_only`, `require_l1_approval` from settings. The monotonic admission instant is recorded only
+  when a run was admitted.
+- **No lost triggers (audit P1-2).** `maybe_trigger_pressure_dream()` sets `pressure_pending = true`;
+  if no worker is running (`pressure_worker` flag) it spawns one through a `Weak` self reference
+  (`Arc::new_cyclic`). The worker loops while `pressure_pending.swap(false)`; when the outcome is
+  `already_running` (manual, scheduled or another dream holds the slot) it re-arms pending and waits
+  until the engine is idle (2 s polls, bounded at 1 h; the next event re-arms anyway), then re-checks.
+  Writes that land while a check runs set pending again, so they are re-evaluated after it.
+- No-op unless the transactional dream scheduler is started (production boot starts it; tests that do
+  not start it see no background writes).
+- Triggers: `on_session_run_completed` (non-incognito) and `write_file_v2` / `remember` on `USER.md` /
+  `MEMORY.md`. Dream commits use `write_family_v2` (no trigger), so a dream cannot re-trigger itself;
+  approving a pending proposal may re-trigger a check, which spacing bounds.
+- **Approval interplay (audit P2-3):** a pressure run seeds from an existing pending `MEMORY.md`
+  proposal exactly as a normal run does and replaces it only through the existing run-ID guard
+  (`transaction.rs` pending lock); tests cover a pressure run with a pending proposal and a dismissal
+  between stage and commit.
 
 ### Unit 3: Tier 1 ranking (`dream/model_tier.rs`)
 
 - `DreamModelDescriptor` gains `context_window_tokens: Option<u64>` and
   `input_cost_micros_per_mtok: Option<u64>` (`serde(default)`), plus `Default`.
-- `is_chat_model_id(id)`: token-based (split on non-alphanumerics, lowercase); rejects tokens
-  starting with `embed`, `rerank`, `transcri`, `moderation`, and tokens equal to `tts`, `stt`,
-  `whisper`, `speech`, `image`, `images`, `audio`, `dall`, `imagen`, `realtime`.
+- `is_chat_model_id(id)` (audit P1-4): lowercased substring families, boundary-free so compounds match
+  (`whisperlarge`, `text-to-speech`, `audioonly`): `embed`, `rerank`, `whisper`, `transcri`, `moderation`,
+  `tts`, `speech`, `audio`, `image`, `dall-e`, `dalle`, `imagen`, `realtime`, `video`; `stt` only as a
+  whole token. Positive and negative cases are tested, including chat models that must stay
+  (`gpt-4o`, `gemini-2.5-flash`, `claude-haiku-4-5`, `llama-3.2-90b-vision-instruct`, `pixtral-large`,
+  `mistral-small-latest`, `grok-4-fast`).
 - `DREAM_TIER1_MIN_CONTEXT_TOKENS = 131_072`: a known smaller window is ineligible; unknown passes.
 - `is_lightweight_model_id` becomes token-based (`mini`, `nano`, `flash`, `lite`, `haiku`, `fast`,
   `small`, `tiny`, `light`, `turbo`, `highspeed`) so `gemini` no longer matches `mini`.
@@ -104,7 +121,10 @@ Observed before edits:
 - `HostDreamProviderPool` passes a closure: input cost from the host's pinned offline pricing table
   (`providers::usage_ledger::pricing::lookup_pricing`, USD per million -> micro-USD), context window
   from `goat2_engine_acp::context_limits::model_limits`. Offset the added lines inside the same memory
-  block so `host-core-src-lines` does not grow.
+  block so `host-core-src-lines` does not grow. The context table knows only a few families, so most
+  models keep an unknown window (eligible); pricing lookup normalizes dated IDs and aliases. A
+  host-memory test maps a real provider entry through the metadata function, and the existing
+  host-core memory test asserts the live pool carries the metadata for a known ID.
 
 ## Verification plan (red first)
 
@@ -117,7 +137,11 @@ Red tests written before production code, observed failing on the baseline:
 - `red_first_pressure_dream_leaves_backlog_cursor_untouched`.
 - `red_first_tier1_skips_non_chat_and_small_context_models`, `red_first_tier1_ranks_by_input_cost`,
   `red_first_gemini_pro_is_not_lightweight`.
-- Pure unit tests for `l1_pressure` (threshold, byte cap, spacing incl. clock rollback / future stamp).
+- `red_first_settlement_during_pressure_keeps_cursor_fields` (session increments and the pressure stamp
+  survive interleaved saves), `red_first_pressure_trigger_retries_after_busy_dream`,
+  `red_first_pressure_mode_demotes_dream_bullets_between_80_and_100_percent`, pending-approval tests.
+- Pure unit tests for `l1_pressure` (filtered vs raw accounting, byte trigger, spacing incl. future
+  stamp after restart).
 
 Gates: `cargo fmt --check`; `cargo clippy --all-targets --locked -p goat2-memory -p goat2-host-memory
 -p goat2-host-core -- -D warnings`; `cargo test --locked -p goat2-memory -p goat2-host-memory`;
