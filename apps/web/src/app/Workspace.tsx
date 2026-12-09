@@ -4,7 +4,7 @@ import { startWorkspaceFocus } from "@v1/surfaces";
 import { HintTooltip } from "@v1/hint-tooltip";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { openPaletteProject } from "@v1/surfaces";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { useArtifactsFeed } from "../artifacts/api.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenInArtifacts } from "../artifacts/navigation.ts";
@@ -141,11 +141,15 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // targets) follow the GOAT 2 frame instead of the seam's default /settings/general.
   const settingsPath = ui.mode === "settings" ? ui.settingsPath ?? SETTINGS_GENERAL_PATH : null;
   const settingsSearch = ui.mode === "settings" ? ui.settingsSearch : undefined;
-  useEffect(() => {
-    if (settingsPath !== null) {
-      setV1Location({ pathname: settingsPath, hash: settingsHash, search: settingsSearch ?? {} });
-    }
-  }, [settingsPath, settingsSearch, settingsHash]);
+  useSyncExternalStore(
+    () => {
+      if (settingsPath !== null) {
+        setV1Location({ pathname: settingsPath, hash: settingsHash, search: settingsSearch ?? {} });
+      }
+      return () => {};
+    },
+    () => `${settingsPath ?? ""} ${settingsHash} ${JSON.stringify(settingsSearch ?? {})}`,
+  );
   const main = rows.find((r) => r.role === "main") ?? null;
   const selectedBot = rows.find((r) => r.botId === ui.botId) ?? main;
   // Bot chat tabs (#4246): the bot view shows the remembered chat of the bot, its session thread by default.

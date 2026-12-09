@@ -1,6 +1,6 @@
 // Settings › Notifications (P5-N): v1's notification rows (seam goat2/NotificationSettingsScreen.tsx) inside the v1
 // boundary, wired to GOAT 2's notification preferences (notifications/prefs.ts).
-import { useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { NotificationSettingsScreen, setV1Location, V1Boundary } from "@v1/surfaces";
 import { useClient } from "../host/HostProvider.tsx";
 import { notificationPrefs } from "../notifications/prefs.ts";
@@ -14,10 +14,13 @@ export function NotificationsSettingsMain() {
   const [error, setError] = useState<string | null>(null);
   // The lifted settings page reads its path from the router seam (SettingsPageLead, search targets); the seam's default
   // path is Providers, which would show the Providers lead here.
-  useLayoutEffect(() => {
-    setV1Location({ pathname: SETTINGS_NOTIFICATIONS_PATH });
-    return () => setV1Location({ pathname: "/settings/providers" });
-  }, []);
+  useSyncExternalStore(
+    () => {
+      setV1Location({ pathname: SETTINGS_NOTIFICATIONS_PATH });
+      return () => setV1Location({ pathname: "/settings/providers" });
+    },
+    () => null,
+  );
   return (
     <V1Boundary data-settings-page="notifications" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}>
       <NotificationSettingsScreen
