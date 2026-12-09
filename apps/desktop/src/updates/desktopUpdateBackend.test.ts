@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -338,8 +338,7 @@ describe("createDesktopUpdaterBackend", () => {
         state: DesktopUpdateState;
       };
       assert.equal(install.completed, true);
-      // The .dmg is never handed to Finder: it is mounted privately, the app is staged and a detached helper
-      // swaps /Applications/<app> after this process exits and relaunches it.
+      // The .dmg is never handed to Finder: mounted privately and staged; a detached helper swaps the app after quit.
       assert.deepEqual(openedFiles, []);
       const dmg = join(userDataDir, "updates", "cache", "goat2-1.2.0-arm64.dmg");
       assert.ok(inPlace.calls.some((c) => c.file === "hdiutil" && c.args[0] === "attach" && c.args.at(-1) === dmg));
@@ -348,6 +347,8 @@ describe("createDesktopUpdaterBackend", () => {
       assert.deepEqual(inPlace.spawns[0]!.args.slice(0, 5), ["-c", SWAP_HELPER_SCRIPT, "goat2-update-helper", "4242", appDir]);
       assert.equal(backend.isQuittingForUpdate(), true);
       assert.equal(quitCalls, 1);
+      await backend.cancelHandOff(); // a cancelled quit: the helper is told to give up, a new hand-off can start
+      assert.deepEqual([(await lstat(inPlace.spawns[0]!.args[15]!)).isFile(), backend.isQuittingForUpdate(), await backend.adapter.quitAndInstall(), inPlace.spawns.length], [true, false, undefined, 2]);
       assert.ok(broadcastStatuses.includes("checking"));
       assert.ok(broadcastStatuses.includes("available"));
       assert.ok(broadcastStatuses.includes("downloading"));
@@ -423,7 +424,7 @@ describe("createDesktopUpdaterBackend", () => {
       const next = await backend.adapter.quitAndInstall({ automatic: true });
       assert.equal(next, undefined);
       assert.equal(inPlace.spawns.length, 1);
-      assert.equal(inPlace.spawns[0]!.args.at(-1), "background");
+      assert.equal(inPlace.spawns[0]!.args[14], "background"); // SWAP_HELPER_SCRIPT $12 activation
       assert.equal(quitCalls, 1);
     } finally {
       backend.dispose();

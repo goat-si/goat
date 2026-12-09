@@ -8,6 +8,13 @@ const scoped = <A, E>(f: (host: ReturnType<typeof makeHostDouble>, wire: Effect.
 const body = { type: "rename_thread", threadId: "t", title: "A" } as const;
 
 describe("phone wire", () => {
+  it("reports both incompatible protocol directions", async () => {
+    for (const [version, kind] of [[2, "server_too_new"], [0, "server_too_old"]] as const) {
+      const hello = { type: "phone_hello", environmentId: "e", label: "l", phoneId: "abcdefghijklmnopqrstuvwxyz", hello: { protocolVersion: version, minProtocolVersion: version, capabilities: [], hostVersion: "v" } };
+      const error = await run(scoped((_h, w) => Effect.flip(w.hello), makeHostDouble({ hello })));
+      expect(error).toMatchObject({ kind });
+    }
+  });
   it("never processes a frame the losing socket delivers after its session closed (W4-2 resume race)", async () => {
     // A Pen socket keeps dispatching queued native frames until its native close event lands, so
     // a race loser can still emit after the supervisor released its lease and published the winner.

@@ -337,12 +337,25 @@ type SpawnedChild = (
     Option<tokio::process::ChildStdout>,
     Option<tokio::process::ChildStderr>,
 );
+/// Closes process trees when dropped, so every exit of a stop (an error included) ends them.
+struct CloseTrees(Vec<goat2_engine_api::spawn_guard::ProcessTree>);
+impl Drop for CloseTrees {
+    fn drop(&mut self) {
+        for tree in &self.0 {
+            tree.close();
+        }
+    }
+}
 #[derive(Default)]
 struct SpawnGate {
     sealed: bool,
     next_id: u64,
     starting: HashMap<u64, Child>,
     running: Option<Running>,
+    /// The process trees of the children above (Windows jobs; empty no-ops on Unix): pymobiledevice3
+    /// tunnels and installers a child starts end with the sidecar on stop and shutdown, and when
+    /// the host dies (#4771). Trees with nothing left running are dropped at the next spawn.
+    trees: Vec<goat2_engine_api::spawn_guard::ProcessTree>,
 }
 struct LiveTouchOrigin {
     x: f64,
@@ -489,8 +502,12 @@ impl SidecarBackend {
         }
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         cmd.no_console_window();
-        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-            .map_err(|_| unavailable(err))?;
+        let (mut child, tree) = goat2_engine_api::spawn_guard::ProcessTree::spawn(cmd, |cmd| {
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        })
+        .map_err(|_| unavailable(err))?;
+        gate.trees.retain(|tree| tree.alive() != Some(false));
+        gate.trees.push(tree);
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         let id = gate.next_id;
         gate.next_id = gate.next_id.wrapping_add(1);
@@ -1306,16 +1323,22 @@ impl PhysicalIosBackend for SidecarBackend {
         for child in gate.starting.values_mut() {
             let _ = child.start_kill();
         }
+        for tree in gate.trees.drain(..) {
+            tree.close();
+        }
     }
     async fn stop_sidecar(&self) -> SidecarResult<()> {
-        let (starting, running) = {
+        let (starting, running, trees) = {
             let mut gate = self.gate();
             self.bump_stop_epoch();
             (
                 gate.starting.drain().map(|(_, c)| c).collect::<Vec<_>>(),
                 gate.running.take(),
+                std::mem::take(&mut gate.trees),
             )
         };
+        // Whatever the stop below does, everything the sidecar's children started ends with it.
+        let _close_trees = CloseTrees(trees);
         for mut child in starting {
             kill_and_reap(&mut child).await;
         }

@@ -1890,3 +1890,27 @@ async fn hub_deliver_pairs_cursor_on_single_host_clock_and_rejects_post_capture_
         "mismatched window cursor must not pair: {third:?}"
     );
 }
+
+/// Host shutdown stops the capture source (the helper or driver streaming frames) and closes
+/// every viewer; the host holds the hub until it exits, so drop alone never did (#4771).
+#[tokio::test]
+async fn hub_shutdown_stops_the_source_and_closes_viewers() {
+    let signal = LiveStateSignal::new();
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal: signal.clone(),
+    });
+    let source = MockSource::new();
+    let hub = LiveFramesHub::new(provider, source.clone());
+    let mut sub = hub.subscribe(sample_watch(Some(480), Some(500)));
+    source.wait_calls(1).await;
+    let stops_before = source.stops.load(Ordering::SeqCst);
+
+    hub.shutdown().await;
+
+    assert!(source.stops.load(Ordering::SeqCst) > stops_before);
+    let next = tokio::time::timeout(Duration::from_secs(2), sub.next())
+        .await
+        .expect("viewer closed after hub shutdown");
+    assert!(next.is_none(), "no frame after shutdown, got {next:?}");
+}

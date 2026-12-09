@@ -112,7 +112,12 @@ impl Inner {
             command.process_group(0);
         }
         // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
-        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+        // The whole tree is owned (Windows job): Playwright's chrome-headless-shell ends with the
+        // helper, on a stop and when the host dies (#4771). Unix uses the process group above.
+        let (mut child, tree) =
+            goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut command, |command| {
+                goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            })
             .map_err(|_| ReadyError::Unavailable)?;
         let stdin = child.stdin.take().ok_or(ReadyError::Unavailable)?;
         let stdout = child.stdout.take().ok_or(ReadyError::Unavailable)?;
@@ -137,7 +142,14 @@ impl Inner {
             retired: AtomicBool::new(false),
             closing: AtomicBool::new(false),
         });
-        Ok((generation, child, stdin, stdout, receiver, cancel_rx))
+        Ok((
+            generation,
+            (child, tree),
+            stdin,
+            stdout,
+            receiver,
+            cancel_rx,
+        ))
     }
 
     pub(super) async fn ready(
@@ -234,7 +246,8 @@ pub(super) fn launch_generation_tasks(
             let _ = generation.reader_done.send_replace(true);
         }
     });
-    tokio::spawn(child_task(generation.clone(), child));
+    let (child, tree) = child;
+    tokio::spawn(child_task(generation.clone(), child, tree));
     tokio::spawn(initialize_generation(
         generation,
         init_params,

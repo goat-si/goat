@@ -448,24 +448,29 @@ it("blocks unsupported phone protocol and fails a probe after disconnect", async
     socketUrl: "ws://pen.invalid/ws",
     httpAuthorization: null,
   };
-  const unsupported = makeHostDouble({
-    hello: {
-      type: "phone_hello",
-      hello: { protocolVersion: 2, minProtocolVersion: 2, capabilities: [], hostVersion: "test" },
-      environmentId: "machine",
-      label: "Machine",
-      phoneId: "abcdefghijklmnopqrstuvwxyz",
-    },
-  });
-  const error = await Effect.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const session = yield* makeGoat2RpcSession(prepared, unsupported.socket);
-        return yield* Effect.flip(session.ready);
-      }),
-    ),
-  );
-  expect(error).toMatchObject({ _tag: "ConnectionBlockedError", reason: "unsupported" });
+  for (const [version, detail] of [
+    [0, "This host is too old. Update GOAT on the host."],
+    [2, "This host requires a newer app. Update this app."],
+  ] as const) {
+    const unsupported = makeHostDouble({
+      hello: {
+        type: "phone_hello",
+        hello: { protocolVersion: version, minProtocolVersion: version, capabilities: [], hostVersion: "test" },
+        environmentId: "machine",
+        label: "Machine",
+        phoneId: "abcdefghijklmnopqrstuvwxyz",
+      },
+    });
+    const error = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* makeGoat2RpcSession(prepared, unsupported.socket);
+          return yield* Effect.flip(session.ready);
+        }),
+      ),
+    );
+    expect(error).toMatchObject({ _tag: "ConnectionBlockedError", reason: "unsupported", detail });
+  }
   const host = makeHostDouble();
   const afterDrop = await Effect.runPromise(
     Effect.scoped(

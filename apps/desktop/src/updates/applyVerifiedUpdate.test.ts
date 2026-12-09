@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -125,6 +125,56 @@ function runHelper(args: readonly string[], env: NodeJS.ProcessEnv): Promise<num
 }
 
 describe("applyVerifiedUpdateInPlace: macOS", () => {
+  it("stages beside the app before quit: a copy across volumes, a full disk and a read-only volume are settled first", async () => {
+    const siblings = async (dir: string) => (await readdir(dir)).filter((name) => name.includes(".goat2-update-"));
+    const exdev = () => { throw Object.assign(new Error("cross-device"), { code: "EXDEV" }); };
+
+    const copied = await macFixture();
+    const copyDeps = makeFakeInPlaceDeps();
+    const result = await applyVerifiedUpdateInPlace(copied.request, { ...copyDeps, rename: async () => exdev(), freeBytes: async () => 1e12 });
+    assert.equal(result.kind, "helper-spawned");
+    const newTmp = copyDeps.spawns[0]!.args[6]!;
+    assert.equal(await readFile(join(newTmp, "Contents", "MacOS", "GOAT 2"), "utf8"), "new-binary", "copied across volumes");
+
+    const full = await macFixture();
+    const fullDeps = makeFakeInPlaceDeps();
+    await assert.rejects(
+      applyVerifiedUpdateInPlace(full.request, { ...fullDeps, rename: async () => exdev(), freeBytes: async () => 0 }),
+      (error: Error & { textId?: string }) => error.textId === "updateDiagnostic77" && /not enough free space/.test(error.message),
+    );
+    assert.equal(fullDeps.spawns.length, 0, "nothing quits for an update that does not fit");
+    assert.deepEqual(await siblings(full.appsDir), []);
+
+    const readOnly = await macFixture();
+    const readOnlyDeps = makeFakeInPlaceDeps();
+    await assert.rejects(
+      applyVerifiedUpdateInPlace(readOnly.request, { ...readOnlyDeps, rename: async () => { throw Object.assign(new Error("ro"), { code: "EROFS" }); } }),
+      { textId: "updateInstallReadOnlyVolume" },
+    );
+    assert.equal(readOnlyDeps.spawns.length, 0);
+    assert.deepEqual(await siblings(readOnly.appsDir), []);
+  });
+
+  it("refuses, before quit, a folder update on a system with no atomic exchange", async () => {
+    const f = await macFixture();
+    const deps = makeFakeInPlaceDeps();
+    await assert.rejects(
+      applyVerifiedUpdateInPlace(f.request, { ...deps, canExchange: async () => false }),
+      (error: Error & { textId?: string }) => error.textId === "updateDiagnostic77" && /atomically/.test(error.message),
+    );
+    assert.equal(deps.spawns.length, 0, "nothing quits");
+    assert.deepEqual((await readdir(f.appsDir)).filter((name) => name.includes(".goat2-update-")), []);
+  });
+
+  it("reports a read-only volume when handing off fails with EROFS", async () => {
+    const f = await macFixture();
+    const deps = makeFakeInPlaceDeps();
+    await assert.rejects(applyVerifiedUpdateInPlace(f.request, {
+      ...deps,
+      spawnDetached: async () => { throw Object.assign(new Error("read-only"), { code: "EROFS" }); },
+    }), { textId: "updateInstallReadOnlyVolume" });
+  });
+
   it("stages a .dmg through a private read-only mount, detaches it, and hands positional paths to the helper", async () => {
     const f = await macFixture();
     const deps = makeFakeInPlaceDeps();
@@ -145,15 +195,18 @@ describe("applyVerifiedUpdateInPlace: macOS", () => {
     assert.equal(spawned.file, "/bin/sh");
     assert.equal(spawned.args[0], "-c");
     assert.equal(spawned.args[1], SWAP_HELPER_SCRIPT, "the script is a constant; no path is interpolated into it");
-    const [, , argv0, pid, target, staged, newTmp, backup, staging, log, kind, relaunch, wait, keep, activation] = spawned.args;
+    const [, , argv0, pid, target, staged, newTmp, backup, staging, log, kind, relaunch, wait, keep, activation, cancel] = spawned.args;
     assert.equal(argv0, "goat2-update-helper");
     assert.equal(pid, "4242");
     assert.equal(target, f.target);
-    assert.ok(staged!.endsWith("/x/" + APP_NAME));
-    assert.equal(await readFile(join(staged!, "Contents", "MacOS", "GOAT 2"), "utf8"), "new-binary");
+    // Staged beside the installed app before the hand-off: the helper only swaps after quit.
+    assert.equal(staged, newTmp);
+    assert.equal(await readFile(join(newTmp!, "Contents", "MacOS", "GOAT 2"), "utf8"), "new-binary");
     assert.ok(newTmp!.startsWith(join(f.appsDir, "." + APP_NAME + ".goat2-update-new-")));
     assert.ok(backup!.startsWith(join(f.appsDir, "." + APP_NAME + ".goat2-update-old-")));
-    assert.ok(staged!.startsWith(staging!));
+    assert.ok(staging!.startsWith(f.updatesDir));
+    assert.equal(cancel, join(staging!, "cancel"));
+    assert.ok(deps.calls.some((c) => c.file === "xattr" && c.args.join(" ") === "-dr com.apple.quarantine " + newTmp), "quarantine goes before quit");
     assert.equal(log, join(f.updatesDir, "install-helper.log"));
     assert.equal(kind, "open");
     assert.equal(relaunch, f.target);
@@ -414,9 +467,54 @@ describe("applyVerifiedUpdateInPlace: Linux", () => {
     const result = await applyVerifiedUpdateInPlace(f.request, deps);
     assert.equal(result.kind === "helper-spawned" && result.method, "linux-tarball");
     const args = deps.spawns[0]!.args;
-    assert.deepEqual(deps.calls[0]!.args.slice(0, 2), ["-xzf", f.downloadedFile]);
+    assert.deepEqual(deps.calls[2]!.args.slice(0, 4), ["-xzf", f.downloadedFile, "--no-same-owner", "--no-same-permissions"]);
     assert.equal(args[4], f.appDir);
     assert.deepEqual([args[10], args[11]], ["exec", join(f.appDir, "goat2-desktop-nightly.sh")]);
+  });
+
+  for (const kind of ["absolute", "parent", "symlink"] as const) {
+    it(`rejects ${kind} archive entries before extraction`, { skip: process.platform !== "linux" }, async () => {
+      const f = await linuxFixture("malicious.tar.gz");
+      const source = join(f.root, "source");
+      await mkdir(source);
+      await writeFile(join(source, "entry"), "data");
+      if (kind === "symlink") {
+        await symlink("../../outside", join(source, "link"));
+      }
+      const transform = kind === "absolute" ? "s,^entry$,/outside," : "s,^entry$,../outside,";
+      const args = ["-czf", f.downloadedFile, "-C", source];
+      if (kind !== "symlink") args.push("--transform", transform);
+      args.push(kind === "symlink" ? "link" : "entry");
+      execFileSync("tar", args);
+      const fake = makeFakeInPlaceDeps();
+      let extracted = false;
+      const deps = { ...fake, async execFile(file: string, argv: readonly string[]) {
+        if (file === "tar" && argv[0] === "-xzf") extracted = true;
+        if (file === "tar" && argv[0] !== "-xzf") {
+          return { stdout: execFileSync(file, argv, { encoding: "utf8" }), stderr: "" };
+        }
+        return fake.execFile(file, argv);
+      } };
+      await assert.rejects(applyVerifiedUpdateInPlace(f.request, deps));
+      assert.equal(extracted, false, "unsafe archive must never be extracted");
+    });
+  }
+
+  it("accepts a contained symlink in a real archive listing", { skip: process.platform !== "linux" }, async () => {
+    const f = await linuxFixture("safe.tar.gz");
+    const source = join(f.root, "source");
+    await mkdir(source);
+    await writeFile(join(source, "entry"), "data");
+    await symlink("entry", join(source, "link"));
+    execFileSync("tar", ["-czf", f.downloadedFile, "-C", source, "entry", "link"]);
+    const fake = makeFakeInPlaceDeps();
+    const deps = { ...fake, async execFile(file: string, argv: readonly string[]) {
+      if (file === "tar" && argv[0] !== "-xzf") {
+        return { stdout: execFileSync(file, argv, { encoding: "utf8" }), stderr: "" };
+      }
+      return fake.execFile(file, argv);
+    } };
+    assert.equal((await applyVerifiedUpdateInPlace(f.request, deps)).kind, "helper-spawned");
   });
 
   it("keeps the old folder when it holds anything the new release does not, at any depth", async () => {
@@ -597,39 +695,40 @@ describe("swap helper script (real /bin/sh)", () => {
     return { root, parent, target, staging, staged, log, ...paths };
   }
 
-  it("rolls back to the previous app and relaunches it when the final rename fails", async () => {
+  it("without an atomic exchange a folder app stays as it is and relaunches (never two renames)", async () => {
     const f = await helperFixture();
-    const realMv = execFileSync("/bin/sh", ["-c", "command -v mv"], { encoding: "utf8" }).trim();
-    const stub = await stubBin(f.root, {
-      mv: '#!/bin/sh\ncase "$2" in *goat2-update-new-*) exit 1 ;; esac\nexec ' + realMv + ' "$@"\n',
-    });
+    const stub = await stubBin(f.root);
     const exited = spawn("true");
     await new Promise((r) => exited.once("exit", r));
     const code = await runHelper(
       [String(exited.pid), f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "5", "delete"],
-      { PATH: stub.dir + ":/usr/bin:/bin" },
+      { PATH: stub.dir + ":/usr/bin:/bin", GOAT2_UPDATE_HELPER_NO_EXCHANGE: "1" },
     );
     assert.equal(code, 1);
     assert.equal(await readFile(join(f.target, "v"), "utf8"), "old");
-    assert.deepEqual(await readdir(f.parent), [APP_NAME]);
+    assert.deepEqual(await readdir(f.parent), [APP_NAME], "neither the update nor a backup is left beside it");
     assert.equal(await exists(f.staging), false);
     assert.deepEqual((await readFile(stub.openLog, "utf8")).split("\n").filter(Boolean), ["-n", f.target]);
-    assert.match(await readFile(f.log, "utf8"), /swap failed; restoring the previous app[\s\S]*previous app restored/);
+    assert.match(await readFile(f.log, "utf8"), /no atomic exchange for this app folder; installed app left unchanged/);
   });
 
-  it("keeps the previous app when a folder appears at the target path and the update nests inside it", async () => {
-    const f = await helperFixture();
-    const realMv = execFileSync("/bin/sh", ["-c", "command -v mv"], { encoding: "utf8" }).trim();
-    const stub = await stubBin(f.root, {
-      mv: '#!/bin/sh\ncase "$2" in *goat2-update-new-*) mkdir -p "$3" ;; esac\nexec ' + realMv + ' "$@"\n',
-    });
+  it("without an atomic exchange a single-file app (AppImage) is replaced by one rename", async () => {
+    const root = await tempRoot();
+    const target = join(root, "GOAT.AppImage");
+    const newTmp = join(root, ".GOAT.AppImage.goat2-update-new-t");
+    await writeFile(target, "old");
+    await writeFile(newTmp, "new");
+    const stub = await stubBin(root);
+    const staging = join(root, "staging-x");
+    await mkdir(staging);
     const code = await runHelper(
-      ["999999", f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete"],
-      { PATH: stub.dir + ":/usr/bin:/bin" },
+      ["999999", target, newTmp, newTmp, join(root, ".GOAT.AppImage.goat2-update-old-t"), staging, join(root, "log"), "exec", "/bin/true", "1", "delete"],
+      { PATH: stub.dir + ":/usr/bin:/bin", GOAT2_UPDATE_HELPER_NO_EXCHANGE: "1" },
     );
-    assert.equal(code, 1);
-    assert.equal(await readFile(join(f.backup, "v"), "utf8"), "old", "the backup is not deleted");
-    assert.match(await readFile(f.log, "utf8"), /landed inside an unexpected folder/);
+    assert.equal(code, 0);
+    assert.equal(await readFile(target, "utf8"), "new");
+    assert.deepEqual(await readdir(root), ["GOAT.AppImage", "log", "stub bin"].sort());
+    assert.match(await readFile(join(root, "log"), "utf8"), /update renamed into place/);
   });
 
   it("keeps a backup that may hold user files after a successful swap", async () => {
@@ -672,5 +771,58 @@ describe("swap helper script (real /bin/sh)", () => {
     assert.equal(code, 1);
     assert.equal((await lstat(f.target)).isSymbolicLink(), true);
     assert.deepEqual(await readdir(elsewhere), []);
+  });
+  it("pre-staged beside the app: swaps with an atomic exchange where the OS has one, leaving nothing beside it", async () => {
+    const f = await helperFixture();
+    await rename(f.staged, f.newTmp);
+    const stub = await stubBin(f.root);
+    const code = await runHelper(
+      ["999999", f.target, f.newTmp, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete", "foreground", join(f.staging, "cancel")],
+      { PATH: stub.dir + ":/usr/bin:/bin" },
+    );
+    assert.equal(code, 0);
+    assert.equal(await readFile(join(f.target, "v"), "utf8"), "new");
+    assert.deepEqual(await readdir(f.parent), [APP_NAME]);
+    const exchanged = /update swapped in atomically/.test(await readFile(f.log, "utf8"));
+    // Linux runs it through mv --exchange or python3's renameat2; the check names which one this machine lacked.
+    const available = execFileSync("/bin/sh", ["-c", "mv --help 2>/dev/null | grep -q -e --exchange || command -v python3 >/dev/null && echo yes || echo no"], { encoding: "utf8" }).trim();
+    assert.equal(exchanged, available === "yes", "the atomic exchange is used exactly when this machine has one");
+  });
+
+  it("a quit cancelled after the hand-off: the waiting helper gives up, discards the staged update and leaves the app", async () => {
+    const f = await helperFixture();
+    await rename(f.staged, f.newTmp);
+    const stub = await stubBin(f.root);
+    const app = await dummyApp();
+    const cancel = join(f.staging, "cancel");
+    const done = runHelper(
+      [String(app.pid), f.target, f.newTmp, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "0", "delete", "foreground", cancel],
+      { PATH: stub.dir + ":/usr/bin:/bin" },
+    );
+    await waitFor(async () => (await readFile(f.log, "utf8").catch(() => "")).includes("waiting for pid"), "helper start");
+    await writeFile(cancel, "");
+    assert.equal(await done, 0);
+    app.kill("SIGTERM");
+    assert.equal(await readFile(join(f.target, "v"), "utf8"), "old");
+    assert.deepEqual(await readdir(f.parent), [APP_NAME], "the staged update beside the app is gone");
+    assert.equal(await exists(f.staging), false);
+    assert.equal(await exists(stub.openLog), false, "no second instance of the app that keeps running");
+    assert.match(await readFile(f.log, "utf8"), /update cancelled/);
+  });
+
+  it("waits a bounded time even when no limit is asked for (a quit that never comes)", async () => {
+    const f = await helperFixture();
+    await rename(f.staged, f.newTmp);
+    const stub = await stubBin(f.root);
+    const app = await dummyApp();
+    const code = await runHelper(
+      [String(app.pid), f.target, f.newTmp, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "0", "delete"],
+      { PATH: stub.dir + ":/usr/bin:/bin", GOAT2_UPDATE_HELPER_MAX_WAIT_S: "1" },
+    );
+    app.kill("SIGTERM");
+    assert.equal(code, 1);
+    assert.equal(await readFile(join(f.target, "v"), "utf8"), "old");
+    assert.deepEqual(await readdir(f.parent), [APP_NAME]);
+    assert.match(await readFile(f.log, "utf8"), /did not exit within 1 s/);
   });
 });

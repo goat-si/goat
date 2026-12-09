@@ -655,7 +655,7 @@ func (d *Daemon) setDirect(mode string) (DirectSetResult, error) {
 		// After setMode: the watcher's first step reads the mode in force.
 		d.startLANWatchLocked(ctx)
 	}
-	if len(d.backendListeners()) > 0 && (before == 0 || prev != mode) {
+	if before == 0 && len(d.backendListeners()) > 0 {
 		d.forgetRelayWinners()
 	}
 	// Withdraw or republish the signed addresses now, not on the periodic pass (one pending check at a time), and
