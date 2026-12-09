@@ -61,6 +61,9 @@ pub enum MemberApply {
     NotRun(String),
     /// The request went out and no answer came back: the updates may have run there.
     Unknown(String),
+    /// Nothing ran there because it cannot wait for its threads (an older GOAT 2) and the apply was not forced
+    /// (#4750): why. Its rows wait as activity unknown.
+    Waiting(String),
 }
 
 /// Reaches Pen members' own hosts (implemented by the host; tests fake it).

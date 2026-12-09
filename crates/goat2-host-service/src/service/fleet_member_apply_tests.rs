@@ -1022,3 +1022,32 @@ async fn remote_opencodex_home_still_precedes_opencodex_child_when_both_update_w
         }
     }
 }
+
+/// #4750: a member too old to hold its own threads is not sent an unforced apply (the host-core Pen side answers
+/// Waiting); its rows wait as activity unknown and say why, and nothing ran there.
+#[tokio::test]
+async fn a_member_that_cannot_wait_for_its_threads_leaves_an_unforced_apply_waiting() {
+    let backend = Arc::new(MockFleetBackend::new(vec![local_current(), ssh_hangs()]));
+    let reader = PenMember::new(Some("windows"), true, windows_desktop());
+    let updater = updater(backend, reader.clone());
+    updater.check(true, None).await;
+    *reader.answer.lock().unwrap() = Some(MemberApply::Waiting(
+        "runs an older GOAT 2 that cannot wait for its threads during an update".into(),
+    ));
+    let result = updater
+        .apply(vec!["dev-box:server".into()], vec!["dev-box:codex".into()])
+        .await;
+    for item in result.servers.iter().chain(&result.runtimes) {
+        assert_eq!(item.status, FleetApplyItemStatus::Skipped, "{item:?}");
+        assert_eq!(
+            item.waiting.as_ref().map(|w| w.reason.as_str()),
+            Some("activity_unknown"),
+            "{item:?}"
+        );
+        assert!(
+            item.error.as_deref().unwrap_or("").contains("older GOAT 2"),
+            "{item:?}"
+        );
+    }
+    assert_eq!((result.succeeded, result.failed, result.skipped), (0, 0, 2));
+}

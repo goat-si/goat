@@ -2554,7 +2554,12 @@ async fn the_dialogs_apply_waits_for_idle_machines_unless_forced() {
     let backend = Arc::new(MockFleetBackend::new(four_machines()));
     let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
     updater.set_activity_reader(Arc::clone(&fake) as Arc<dyn ActivityReader>);
-    let rows = || FOUR_ROWS.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let rows = || {
+        FOUR_ROWS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<Vec<_>>()
+    };
 
     let result = updater.apply(vec![], rows()).await;
     let by_id = |id: &str| result.runtimes.iter().find(|r| r.id == id).unwrap().clone();
@@ -2573,11 +2578,17 @@ async fn the_dialogs_apply_waits_for_idle_machines_unless_forced() {
         let item = by_id(id);
         assert_eq!(item.status, FleetApplyItemStatus::Skipped, "{id}");
         assert!(
-            item.error.as_deref().unwrap_or("").contains("Force update now"),
+            item.error
+                .as_deref()
+                .unwrap_or("")
+                .contains("Force update now"),
             "{item:?}"
         );
     }
-    assert_eq!(by_id("idle-box:claude").status, FleetApplyItemStatus::Updated);
+    assert_eq!(
+        by_id("idle-box:claude").status,
+        FleetApplyItemStatus::Updated
+    );
     assert!(by_id("idle-box:claude").waiting.is_none());
 
     let reads = fake.reads.load(Ordering::SeqCst);
@@ -2589,13 +2600,21 @@ async fn the_dialogs_apply_waits_for_idle_machines_unless_forced() {
             .all(|r| r.status == FleetApplyItemStatus::Updated && r.waiting.is_none()),
         "{forced:?}"
     );
-    assert_eq!(fake.reads.load(Ordering::SeqCst), reads, "a forced apply read no activity");
+    assert_eq!(
+        fake.reads.load(Ordering::SeqCst),
+        reads,
+        "a forced apply read no activity"
+    );
 
     let automatic = updater
         .apply_expecting(vec![], rows(), &HashMap::new())
         .await;
     assert!(automatic.runtimes.iter().all(|r| r.waiting.is_none()));
-    assert_eq!(fake.reads.load(Ordering::SeqCst), reads, "automatic updates gate themselves");
+    assert_eq!(
+        fake.reads.load(Ordering::SeqCst),
+        reads,
+        "automatic updates gate themselves"
+    );
 }
 
 /// #4750: an idle machine's own rows run under the admission hold, released when the apply ends.
@@ -2611,7 +2630,9 @@ async fn this_machines_rows_run_under_the_admission_hold() {
     });
     let backend = Arc::new(MockFleetBackend::new(four_machines()));
     backend.set_runtime_delay("local:codex", Duration::from_millis(300));
-    let updater = Arc::new(FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>));
+    let updater = Arc::new(FleetUpdater::new(
+        Arc::clone(&backend) as Arc<dyn FleetBackend>
+    ));
     updater.set_activity_reader(Arc::clone(&fake) as Arc<dyn ActivityReader>);
     let running = {
         let updater = Arc::clone(&updater);
@@ -2621,9 +2642,21 @@ async fn this_machines_rows_run_under_the_admission_hold() {
     while holds_alive.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(holds_alive.load(Ordering::SeqCst), 1, "no hold while the row ran");
+    assert_eq!(
+        holds_alive.load(Ordering::SeqCst),
+        1,
+        "no hold while the row ran"
+    );
     let result = running.await.unwrap();
     assert_eq!(result.runtimes[0].status, FleetApplyItemStatus::Updated);
-    assert_eq!(holds_alive.load(Ordering::SeqCst), 0, "the hold outlived the apply");
+    // Released once the backend says nothing this apply started here still runs (the mock: at once).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while holds_alive.load(Ordering::SeqCst) != 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        holds_alive.load(Ordering::SeqCst),
+        0,
+        "the hold was never released"
+    );
 }
-

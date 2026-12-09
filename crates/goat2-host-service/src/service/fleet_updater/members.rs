@@ -291,6 +291,27 @@ async fn run_member_batch(
         }
         None => MemberApply::NotRun("this machine cannot ask other machines to update".into()),
     };
+    if let MemberApply::Waiting(why) = &answer {
+        let wait = FleetApplyWaiting {
+            reason: FleetApplyWaitReasonKnown::ActivityUnknown.into(),
+            busy_threads: None,
+        };
+        let note = format!(
+            "{} {why}; threads there may be interrupted",
+            target.machine_label
+        );
+        for (idx, entry) in servers {
+            let mut item = waiting_server_result(&entry, &target, wait.clone());
+            item.error = Some(note.clone());
+            results.servers.push((idx, item));
+        }
+        for entry in send_runtimes {
+            let mut item = waiting_runtime_result(&entry, &target, wait.clone());
+            item.error = Some(note.clone());
+            results.runtimes.push((entry.open_codex_role, item));
+        }
+        return results;
+    }
     let failure = match &answer {
         MemberApply::Applied(_) => None,
         MemberApply::NotRun(why) => Some(format!("{} did not update: {why}", target.machine_label)),
@@ -298,6 +319,7 @@ async fn run_member_batch(
             "{} did not answer the update ({why}); it may still have run there, so check again before retrying",
             target.machine_label
         )),
+        MemberApply::Waiting(_) => None,
     };
     let applied = match answer {
         MemberApply::Applied(result) => Some(result),
@@ -491,7 +513,9 @@ pub(super) fn waiting_runtime_result(
 impl FleetUpdater {
     /// The machines whose selected rows wait (#4750), by target id, and the admission hold on this
     /// machine while its own rows run. Nothing waits for a forced or automatic apply, or without an
-    /// [ActivityReader] (tests).
+    /// [ActivityReader] (tests). A Pen member that applies its own rows (`self_applying`) is left to
+    /// fence itself: it holds its own admission, and one too old to do that is never sent an unforced
+    /// apply (MESH_CAP_FLEET_UPDATE_IDLE_GATE), so reading its status here would only add a race.
     pub(super) async fn activity_gate(
         &self,
         snapshot: &CachedFleetSnapshot,
@@ -499,6 +523,7 @@ impl FleetUpdater {
         runtime_ids: &[String],
         mode: ApplyMode,
         gate: Gate,
+        self_applying: &(dyn Fn(&FleetTarget) -> bool + Sync),
     ) -> (
         HashMap<String, FleetApplyWaiting>,
         Vec<Box<dyn Send + Sync>>,
@@ -516,7 +541,10 @@ impl FleetUpdater {
             .iter()
             .filter_map(|id| resolve_runtime_entry(snapshot, id).map(|(_, t)| t));
         for target in servers.chain(runtimes) {
-            if mode.reaches(target) && !targets.iter().any(|t| t.id == target.id) {
+            if mode.reaches(target)
+                && !self_applying(target)
+                && !targets.iter().any(|t| t.id == target.id)
+            {
                 targets.push(target.clone());
             }
         }

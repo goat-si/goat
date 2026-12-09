@@ -154,7 +154,7 @@ impl Host {
     pub fn set_fleet_updater(&self, updater: Arc<crate::service::fleet_updater::FleetUpdater>) {
         updater.set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
         updater.set_member_reader(crate::opencodex_child_sync::PeerMemberReader::new(self));
-        updater.set_activity_reader(crate::auto_update::FleetActivity::new(self));
+        updater.set_activity_reader(crate::auto_update::fleet_activity(self));
         *self
             .inner
             .fleet_updater

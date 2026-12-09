@@ -380,8 +380,10 @@ impl LiveFleetBackend {
                 base_url.as_deref(),
                 &data_dir.join("server-update.log"),
                 not_after_ms,
-                Some(&go_arg),
-                interrupt_running,
+                Some(crate::service::auto_update::DialogRelease {
+                    go_file: &go_arg,
+                    interrupt_running,
+                }),
             )
         })
         .await
@@ -684,41 +686,6 @@ impl LiveFleetBackend {
         self.opencodex_role_sh(target, install, login_path).await
     }
 
-    /// [Self::opencodex_role] on Windows: the Desktop install's own `ocx.exe`, started natively.
-    async fn opencodex_role_windows(
-        &self,
-        install: &RuntimeInstall,
-        login_path: Option<&str>,
-    ) -> RoleRead {
-        let mut last = RoleRead::Unknown("no OpenCodex command to ask".into());
-        for args in [&["link", "status", "--json"][..], &["status", "--json"][..]] {
-            let mut cmd = crate::service::runtime_install_windows::native_command(
-                std::path::Path::new(&install.command),
-            );
-            cmd.args(args).kill_on_drop(true);
-            if let Some(path) = login_path {
-                cmd.env("PATH", path);
-            }
-            let output = tokio::time::timeout(
-                self.command_timeout,
-                goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
-            )
-            .await;
-            last = match output {
-                Ok(Ok(out)) => {
-                    let out = ScriptOutput::from(out);
-                    read_opencodex_role(out.code == Some(0), &out.stdout)
-                }
-                Ok(Err(e)) => RoleRead::Unknown(format!("could not start ocx: {e}")),
-                Err(_) => RoleRead::Unknown("ocx did not answer in time".into()),
-            };
-            if last.role().is_some() || matches!(last, RoleRead::Standalone) {
-                break;
-            }
-        }
-        last
-    }
-
     /// This Windows machine's runtimes, found in-process (runtime_install_windows), and the PATH
     /// updates run under: the serving host's recorded PATH, else this process's own.
     pub(super) async fn windows_runtime_facts(&self) -> (ProbeFacts, Option<String>) {
@@ -1006,147 +973,4 @@ pub(super) fn runs_ocx(install: &RuntimeInstall) -> bool {
 
 pub(super) fn same_version(a: &str, b: &str) -> bool {
     a.trim().trim_start_matches('v') == b.trim().trim_start_matches('v')
-}
-
-impl LiveFleetBackend {
-    /// Asks an OpenCodex Desktop install's own ocx whether it updates headlessly here
-    /// (`ocx update --desktop --check --json`, OpenCodex 2.100.4+). None for any other install, and
-    /// when that ocx has no headless Desktop updater on this OS (it answers usage, exit 64): the
-    /// install then stays the app's ([runtime_install::DESKTOP_MANAGED]). Some((exit code, result))
-    /// for exit 0 (up to date or an update available) and 2 (installed, old runtime still serving).
-    pub(super) async fn desktop_headless_check(
-        &self,
-        target: &FleetTarget,
-        install: &RuntimeInstall,
-        login_path: Option<&str>,
-    ) -> Option<(i32, runtime_install::DesktopHeadless)> {
-        if install.kind != runtime_install::InstallKind::OpenCodexDesktop {
-            return None;
-        }
-        let login_path = login_path?;
-        let out = if self.windows_local(target) {
-            if !install.command.to_ascii_lowercase().ends_with("ocx.exe") {
-                return None;
-            }
-            let native = crate::service::runtime_install_windows::desktop_headless(
-                install, login_path, true,
-            );
-            let mut cmd = native.command();
-            cmd.kill_on_drop(true);
-            let output = tokio::time::timeout(
-                self.command_timeout,
-                goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
-            )
-            .await
-            .ok()?
-            .ok()?;
-            ScriptOutput::from(output)
-        } else {
-            if !runs_ocx(install) {
-                return None;
-            }
-            let script = runtime_install::desktop_headless_command(install, login_path, true);
-            self.run_runtime_script(target, &script, self.command_timeout)
-                .await
-                .ok()?
-        };
-        let code = out.code.filter(|code| matches!(code, 0 | 2))?;
-        runtime_install::parse_desktop_headless(&out.stdout).map(|result| (code, result))
-    }
-
-    /// Runs Claude Code's native update once more without the proxy its settings name (#4748):
-    /// POSIX through [runtime_install::claude_direct_retry], Windows natively with a temporary
-    /// `CLAUDE_CONFIG_DIR` removed when the update ended. None for any other install.
-    pub(super) async fn claude_direct_retry(
-        &self,
-        target: &FleetTarget,
-        install: &RuntimeInstall,
-        login_path: &str,
-        windows: bool,
-    ) -> Option<Result<ScriptOutput, String>> {
-        if !windows {
-            let retry = runtime_install::claude_direct_retry(install, login_path)?;
-            return Some(
-                self.run_update_script(target, &install.row, &retry.script, self.update_wait)
-                    .await,
-            );
-        }
-        if install.runtime != "claude"
-            || !matches!(
-                install.kind,
-                runtime_install::InstallKind::SelfUpdating { .. }
-            )
-        {
-            return None;
-        }
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos());
-        let config =
-            std::env::temp_dir().join(format!("goat-claude-update.{}.{nanos}", std::process::id()));
-        if let Err(e) = std::fs::create_dir(&config) {
-            return Some(Err(format!("could not make a temporary folder: {e}")));
-        }
-        let native = crate::service::runtime_install_windows::claude_direct_retry(
-            install, login_path, &config,
-        )?;
-        let result = self
-            .run_update_child(target, &install.row, Ok(native.command()), self.update_wait)
-            .await;
-        // Still running after the wait: the folder stays (in the system temp) for the update using it.
-        if result.is_ok() {
-            let _ = std::fs::remove_dir_all(&config);
-        }
-        Some(result)
-    }
-}
-
-/// Turns an OpenCodex Desktop row into what its own ocx answered: headless when the check reported
-/// an install it can update (Some(latest version) to offer), refused with ocx's own words when an
-/// install already happened but the old runtime still serves (exit 2). None leaves the row as it was.
-pub(super) fn promote_desktop(
-    install: &mut RuntimeInstall,
-    check: Option<&(i32, runtime_install::DesktopHeadless)>,
-) -> Option<String> {
-    let (code, result) = check?;
-    if *code == 2 || result.outcome == "old-runtime-serving" {
-        install.kind = runtime_install::InstallKind::Refused(
-            crate::ssh::host_prepare::command_output_text(&result.message, None, 400),
-        );
-        return None;
-    }
-    install.kind = runtime_install::InstallKind::OpenCodexDesktopHeadless;
-    result.target_version.clone().or_else(|| {
-        (!result.installed_version.is_empty()).then(|| result.installed_version.clone())
-    })
-}
-
-/// Whether a finished `ocx update --desktop --json` updated the install: exit 0 with outcome
-/// `updated`, `runtime-replaced` or `up-to-date`. Err is OpenCodex's own message (redacted and
-/// bounded) with the meaning of its exit code.
-pub(super) fn check_desktop_headless_result(out: &ScriptOutput) -> Result<(), String> {
-    let result = runtime_install::parse_desktop_headless(&out.stdout);
-    let done = matches!(
-        result.as_ref().map(|r| r.outcome.as_str()),
-        Some("updated" | "runtime-replaced" | "up-to-date")
-    );
-    if out.code == Some(0) && done {
-        return Ok(());
-    }
-    let meaning = match out.code {
-        Some(1) => "nothing was installed",
-        Some(2) => "the new version is installed but the old runtime still serves",
-        Some(3) => "OpenCodex could not confirm the outcome; check again later",
-        Some(64) => "this OpenCodex has no headless Desktop updater here",
-        _ => "OpenCodex did not report a finished update",
-    };
-    let said = result
-        .map(|r| crate::ssh::host_prepare::command_output_text(&r.message, None, 400))
-        .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| out.failure());
-    Err(format!(
-        "exited with code {}: {meaning} ({said})",
-        out.code
-            .map_or_else(|| "none".to_owned(), |c| c.to_string())
-    ))
 }

@@ -40,12 +40,14 @@ use super::runtime_install::{self, ProbeFacts, RuntimeInstall};
 mod entries;
 mod live_backend;
 mod live_backend_ops;
+mod live_backend_runtime;
 mod members;
 mod targets;
 mod versions;
 
 use entries::*;
 use live_backend::*;
+use live_backend_runtime::*;
 use members::*;
 pub use targets::*;
 pub use versions::*;
@@ -213,6 +215,11 @@ pub trait FleetBackend: Send + Sync + 'static {
         let _ = interrupt_running;
         Ok(())
     }
+
+    /// Resolves once no update this machine started here is still running: an update command GOAT
+    /// stopped waiting for, or this machine's own server updater (bounded by
+    /// [super::auto_update::UPDATER_DEADLINE]). The Update dialog's admission hold lasts until then.
+    async fn local_updates_settled(&self) {}
 
     /// The Home's `ocx link status --json`, which names each Child's link (P1-03.1).
     async fn home_link_status(&self, home: &FleetTarget) -> Result<String, String> {
@@ -1034,8 +1041,15 @@ impl FleetUpdater {
         // it lets them wait for its own threads too.
         let mut batches = MemberBatches::forced(gate != Gate::Idle);
         // #4750: which machines' rows wait, and this machine's admission hold while its rows run.
-        let (waiting, _holds) = self
-            .activity_gate(&snapshot, &server_ids, &runtime_ids, mode, gate)
+        let (waiting, holds) = self
+            .activity_gate(
+                &snapshot,
+                &server_ids,
+                &runtime_ids,
+                mode,
+                gate,
+                &self_applying,
+            )
             .await;
         let waiting_on = |target: &FleetTarget| waiting.get(&target.id).cloned();
 
@@ -1430,6 +1444,17 @@ impl FleetUpdater {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|_, probe| probe.outcome.is_none());
+
+        // This machine's admission stays closed until what this apply started here has ended: an installer
+        // GOAT stopped waiting for, and this machine's own server updater, whose restart must not interrupt a
+        // run admitted after this answer (#4750 review).
+        if !holds.is_empty() {
+            let backend = Arc::clone(&self.backend);
+            tokio::spawn(async move {
+                backend.local_updates_settled().await;
+                drop(holds);
+            });
+        }
 
         FleetUpdateApplyResult {
             // Policy invariant: the coordinator always enforces Home-before-Children ordering.

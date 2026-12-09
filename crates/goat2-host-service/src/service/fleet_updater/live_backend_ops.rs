@@ -619,6 +619,25 @@ impl FleetBackend for LiveFleetBackend {
         self.start_own_server_update(interrupt_running).await
     }
 
+    async fn local_updates_settled(&self) {
+        let step = Duration::from_secs(1);
+        let deadline = tokio::time::Instant::now() + crate::service::auto_update::UPDATER_DEADLINE;
+        loop {
+            let installing = self
+                .running_updates
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .any(|(target, _)| target == "local");
+            if (!installing && !crate::service::auto_update::server_updater_running())
+                || tokio::time::Instant::now() >= deadline
+            {
+                return;
+            }
+            tokio::time::sleep(step).await;
+        }
+    }
+
     async fn home_link_status(&self, home: &FleetTarget) -> Result<String, String> {
         let (facts, login_path) = self.runtime_facts(home).await?;
         let Some(ocx) = runtime_install::installs(&facts)

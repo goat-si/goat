@@ -292,15 +292,39 @@ async fn host_commands_execute_ssh_prepare_and_fleet_updater_end_to_end() {
     assert_eq!(check_res.app_and_servers.len(), 2);
     assert_eq!(check_res.runtimes.len(), 4);
 
-    // 3. fleet_update_apply enforces Hub-before-Children for servers and OpenCodex Home BEFORE Child
-    //    even if Child is passed first.
+    // 3a. #4750: without force, rows on a machine whose activity this host cannot read (peer-1 has no live Pen
+    //     status here) wait instead of running, each saying so.
+    let waited = host
+        .command(ClientFrame::FleetUpdateApply {
+            req_id: "r3a".into(),
+            client_request_id: "c3a".into(),
+            server_ids: vec!["peer-1:server".into()],
+            runtime_ids: vec!["peer-1:opencodex".into()],
+            force: None,
+        })
+        .await
+        .expect("fleet_update_apply ok")
+        .fleet_update_apply
+        .expect("fleet_update_apply payload");
+    assert_eq!(waited.succeeded, 0);
+    for item in waited.servers.iter().chain(waited.runtimes.iter()) {
+        assert_eq!(item.status, FleetApplyItemStatus::Skipped, "{item:?}");
+        assert_eq!(
+            item.waiting.as_ref().map(|w| w.reason.as_str()),
+            Some("activity_unknown"),
+            "{item:?}"
+        );
+    }
+
+    // 3. A forced fleet_update_apply enforces Hub-before-Children for servers and OpenCodex Home BEFORE
+    //    Child even if Child is passed first.
     let apply = host
         .command(ClientFrame::FleetUpdateApply {
             req_id: "r3".into(),
             client_request_id: "c3".into(),
             server_ids: vec!["peer-1:server".into(), "local:server".into()],
             runtime_ids: vec!["peer-1:opencodex".into(), "local:opencodex".into()],
-            force: None,
+            force: Some(true),
         })
         .await
         .expect("fleet_update_apply ok");
