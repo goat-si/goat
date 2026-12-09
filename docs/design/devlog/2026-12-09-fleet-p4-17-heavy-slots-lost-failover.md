@@ -76,3 +76,15 @@ fixed by putting the queue key ahead of pressure (red first: recommended `d-held
 is: a peer that sends no `admission` falls back to `threads.queued` (queued thread cards) for `pending`; that
 older-peer path also feeds `host.status` entry ordering, where queued threads are meant to count, and current peers
 always send `admission`.
+
+C-Gate (Grok 4.7 xhigh, read-only, on `33bd0981fb`): PASS, no P0/P1. Fix-forward P2: a host in `hold_new_runs`
+with nothing queued yet still reports `waiting: 0`, so the first heavy launch during a hold can still go there;
+closing it needs a hold flag on `HostAdmission` (contract plus host-core), a separate slice.
+
+Gates on this branch: `cargo test -p goat2-fleet -p goat2-host-mesh` (`RUST_TEST_THREADS=4`, 104 + 196 passed, 1
+ignored), `cargo test -p goat2-host-core --lib -- placement host_status` (18 passed), `cargo clippy -p goat2-fleet
+-p goat2-host-mesh --no-deps --all-targets -D warnings`, `cargo fmt --all --check`, `cargo check --workspace
+--all-targets`, `pnpm check:ratchets`, `scripts/v1-lift.py --check` (0 problems), `scripts/check-discipline.ts`
+(0 findings); `goat2-host-core/src` diff: 0 lines.
+
+NOT RUN: full CI, live mesh with a host in an admission hold.
