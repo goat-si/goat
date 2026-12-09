@@ -184,15 +184,12 @@ pub(super) fn extract_version_text(raw: &str) -> Option<String> {
             }
         }
     }
-    let unprefixed = |text: &str| -> String {
-        text.strip_prefix('v').unwrap_or(text).to_owned()
-    };
+    let unprefixed = |text: &str| -> String { text.strip_prefix('v').unwrap_or(text).to_owned() };
     for line in &lines {
         for token in line.split_whitespace() {
             let cleaned = token.trim_matches([',', ';', '(', ')']);
             let stripped = unprefixed(cleaned);
-            if stripped.chars().next().is_some_and(|c| c.is_ascii_digit())
-                && stripped.contains('.')
+            if stripped.chars().next().is_some_and(|c| c.is_ascii_digit()) && stripped.contains('.')
             {
                 return Some(stripped);
             }

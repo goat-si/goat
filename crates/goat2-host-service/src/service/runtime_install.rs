@@ -144,7 +144,9 @@ pub fn parse_record(text: &str) -> Option<RuntimeLocations> {
                 record.login_path = path.to_owned();
             }
             (Some("BIN"), Some(runtime), Some(path))
-                if program_of(runtime).is_some() && plain_field(path) && is_absolute_record_path(path) =>
+                if program_of(runtime).is_some()
+                    && plain_field(path)
+                    && is_absolute_record_path(path) =>
             {
                 record.binaries.push((runtime.to_owned(), path.to_owned()));
             }

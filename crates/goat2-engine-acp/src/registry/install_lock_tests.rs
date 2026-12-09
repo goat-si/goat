@@ -115,7 +115,11 @@ impl ArchiveDownload for Stalled {
 }
 
 /// When the second download opened, on tokio's clock.
-struct Opened(Arc<AtomicUsize>, tokio::time::Instant, Arc<std::sync::Mutex<Option<Duration>>>);
+struct Opened(
+    Arc<AtomicUsize>,
+    tokio::time::Instant,
+    Arc<std::sync::Mutex<Option<Duration>>>,
+);
 #[async_trait]
 impl ArchiveDownload for Opened {
     async fn open(&self, _: &str) -> Result<ByteStream, String> {
@@ -140,10 +144,7 @@ async fn a_long_download_keeps_its_install_lock() {
     let start = tokio::time::Instant::now();
     let when = Arc::new(std::sync::Mutex::new(None));
     let count = Arc::new(AtomicUsize::new(0));
-    let second = installer(
-        &root,
-        Arc::new(Opened(count.clone(), start, when.clone())),
-    );
+    let second = installer(&root, Arc::new(Opened(count.clone(), start, when.clone())));
     let root_path = first.binary_paths(&agent, &target).unwrap().install_root;
     // Before #4769 the lock was `<install root>.lock`; now it is kept out of the install tree.
     let lock = [
@@ -155,7 +156,10 @@ async fn a_long_download_keeps_its_install_lock() {
         tokio::spawn(async move { first.install_binary(&agent, &target).await })
     };
     opened.notified().await;
-    let held = lock.iter().find(|p| p.exists()).expect("the first install's lock file");
+    let held = lock
+        .iter()
+        .find(|p| p.exists())
+        .expect("the first install's lock file");
     std::fs::File::options()
         .write(true)
         .open(held)
@@ -182,7 +186,10 @@ async fn a_uv_package_with_extras_is_found_after_install() {
     let log = root.join("uv.log");
     std::fs::write(&log, "").unwrap();
     let env: Environment = [
-        ("PATH".to_owned(), format!("{}:/usr/bin:/bin", bin.display())),
+        (
+            "PATH".to_owned(),
+            format!("{}:/usr/bin:/bin", bin.display()),
+        ),
         ("FAKE_UV_LOG".to_owned(), log.display().to_string()),
         (
             "FAKE_UV_BIN".to_owned(),
@@ -203,7 +210,9 @@ async fn a_uv_package_with_extras_is_found_after_install() {
         .unwrap();
     let log = std::fs::read_to_string(log).unwrap();
     assert_eq!(
-        log.lines().filter(|l| l.starts_with("tool install")).count(),
+        log.lines()
+            .filter(|l| l.starts_with("tool install"))
+            .count(),
         1,
         "{log}"
     );

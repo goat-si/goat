@@ -183,9 +183,7 @@ pub(super) fn moved_forward(
     }
     match compare_versions(after, offered) {
         Some(Ordering::Greater | Ordering::Equal) => Ok(()),
-        Some(Ordering::Less) => Err(format!(
-            "is on {after}, older than the offered {offered}"
-        )),
+        Some(Ordering::Less) => Err(format!("is on {after}, older than the offered {offered}")),
         None if same_version(after, offered) => Ok(()),
         None => Err(format!(
             "reports {after}, which GOAT cannot order against the offered {offered}"
@@ -268,7 +266,10 @@ mod tests {
     fn the_npm_lock_script_names_the_shared_lock_and_refuses_without_a_locker() {
         let script = under_npm_lock("exec npm install -g x@1\n", Duration::from_secs(90));
         assert!(script.contains("lock=\"$HOME/.cache/goat2/locks/npm-global.lock\""));
-        assert!(script.contains(" 90 /bin/sh -c 'exec npm install -g x@1\n'"), "{script}");
+        assert!(
+            script.contains(" 90 /bin/sh -c 'exec npm install -g x@1\n'"),
+            "{script}"
+        );
         assert!(script.ends_with("exit 75\n"));
     }
 }

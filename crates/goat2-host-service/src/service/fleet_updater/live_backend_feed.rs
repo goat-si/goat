@@ -27,7 +27,10 @@ impl std::fmt::Display for FeedError {
         match self {
             Self::Client(e) => write!(f, "no HTTP client: {e}"),
             Self::Request(e) => write!(f, "{e}"),
-            Self::TooLarge => write!(f, "the answer is larger than {MAX_VERSION_RESPONSE_BYTES} bytes"),
+            Self::TooLarge => write!(
+                f,
+                "the answer is larger than {MAX_VERSION_RESPONSE_BYTES} bytes"
+            ),
         }
     }
 }
@@ -41,7 +44,9 @@ pub(super) async fn fetch_feed(
     if !matches!(url.scheme(), "http" | "https") {
         return Err(FeedError::Request(format!("{} is not http", url.scheme())));
     }
-    let client = FEED_CLIENT.as_ref().map_err(|e| FeedError::Client(e.clone()))?;
+    let client = FEED_CLIENT
+        .as_ref()
+        .map_err(|e| FeedError::Client(e.clone()))?;
     let request = |e: reqwest::Error| {
         FeedError::Request(if e.is_timeout() {
             format!("no answer within {}s", timeout.as_secs())
@@ -120,10 +125,13 @@ impl LiveFleetBackend {
             return self.npm_registry_base_url.trim_end_matches('/').to_owned();
         }
         let env = |key: &str| std::env::var(key).ok().filter(|v| !v.trim().is_empty());
-        let home = self.runtime_home.clone().or_else(goat2_engine_api::install_lock::user_home);
+        let home = self
+            .runtime_home
+            .clone()
+            .or_else(goat2_engine_api::install_lock::user_home);
         let rc_path = ["NPM_CONFIG_USERCONFIG", "npm_config_userconfig"]
             .into_iter()
-            .find_map(|key| env(key))
+            .find_map(&env)
             .map(PathBuf::from)
             .or_else(|| home.map(|h| h.join(".npmrc")));
         let npmrc = rc_path.and_then(|path| {
@@ -165,8 +173,12 @@ mod tests {
             npm_registry("opencode-ai", none, Some(rc)).as_deref(),
             Some("https://mirror.example/npm")
         );
-        assert_eq!(npm_registry("@bad/pkg", none, Some(rc)).as_deref(), Some("https://mirror.example/npm"));
-        let env = |key: &str| (key == "npm_config_registry").then(|| "http://env.example".to_owned());
+        assert_eq!(
+            npm_registry("@bad/pkg", none, Some(rc)).as_deref(),
+            Some("https://mirror.example/npm")
+        );
+        let env =
+            |key: &str| (key == "npm_config_registry").then(|| "http://env.example".to_owned());
         assert_eq!(
             npm_registry("opencode-ai", env, Some(rc)).as_deref(),
             Some("http://env.example")
@@ -206,12 +218,22 @@ mod tests {
         });
         let live = LiveFleetBackend::new("m", "0.0.0", None, Arc::new(Vec::new))
             .with_npm_registry_base_url(format!("http://{addr}"));
-        assert!(live.fetch_latest_runtime_version("codex", None).await.is_err());
-        assert!(live.fetch_latest_runtime_version("codex", None).await.is_err());
+        assert!(
+            live.fetch_latest_runtime_version("codex", None)
+                .await
+                .is_err()
+        );
+        assert!(
+            live.fetch_latest_runtime_version("codex", None)
+                .await
+                .is_err()
+        );
         assert_eq!(hits.load(Ordering::SeqCst), 1, "the miss is cached");
         live.forget_failed_feeds();
         assert_eq!(
-            live.fetch_latest_runtime_version("codex", None).await.as_deref(),
+            live.fetch_latest_runtime_version("codex", None)
+                .await
+                .as_deref(),
             Ok("0.174.0")
         );
     }

@@ -257,7 +257,11 @@ async fn the_npm_feed_follows_the_users_npmrc() {
             } else {
                 ""
             };
-            let status = if body.is_empty() { "404 Not Found" } else { "200 OK" };
+            let status = if body.is_empty() {
+                "404 Not Found"
+            } else {
+                "200 OK"
+            };
             let reply = format!(
                 "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
@@ -274,7 +278,9 @@ async fn the_npm_feed_follows_the_users_npmrc() {
     let live = LiveFleetBackend::new("m", "0.0.0", None, Arc::new(Vec::new))
         .with_runtime_home(home.path().to_path_buf());
     assert_eq!(
-        live.fetch_latest_runtime_version("codex", None).await.as_deref(),
+        live.fetch_latest_runtime_version("codex", None)
+            .await
+            .as_deref(),
         Ok("0.174.0")
     );
 }

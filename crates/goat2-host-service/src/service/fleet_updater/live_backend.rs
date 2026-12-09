@@ -543,7 +543,8 @@ impl LiveFleetBackend {
         wait: Duration,
     ) -> Result<ScriptOutput, String> {
         let command = self.runtime_command(target, script);
-        self.run_update_child(target, row, command, wait, None).await
+        self.run_update_child(target, row, command, wait, None)
+            .await
     }
 
     /// [Self::run_update_script] for a command already built (a Windows native update). `hold` (the

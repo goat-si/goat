@@ -67,10 +67,7 @@ fn version_text_is_a_token_from_any_line_and_never_other_text() {
         extract_version_token("(node:4242) DeprecationWarning: punycode is deprecated"),
         None
     );
-    assert_eq!(
-        extract_version_token("sh: 1: codex: not found"),
-        None
-    );
+    assert_eq!(extract_version_token("sh: 1: codex: not found"), None);
     assert_eq!(extract_version_token(""), None);
 }
 

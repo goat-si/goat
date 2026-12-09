@@ -1410,7 +1410,12 @@ async fn a_failing_version_command_gives_no_version() {
     let real = m.root.join("real/agy-real");
     m.runtime(&real, "agy", "1.5.22", OnUpdate::Nothing);
     let agy = m.home.join(".local/bin/agy");
-    m.noisy(&agy, &real, "env: node: No such file or directory", Some(127));
+    m.noisy(
+        &agy,
+        &real,
+        "env: node: No such file or directory",
+        Some(127),
+    );
     m.record(&[agy.parent().unwrap()]);
     let live = backend(&m).await;
     let rows = rows(&live).await;
@@ -1462,8 +1467,15 @@ async fn an_npm_update_that_lands_off_the_offered_version_is_not_updated() {
     let live = backend(&m).await;
     let rows = rows(&live).await;
     let codex = entry(&rows, "codex");
-    assert_eq!(codex.available_version.as_deref(), Some("0.174.0"), "{codex:?}");
-    let err = live.apply_runtime_update(&local(), codex).await.unwrap_err();
+    assert_eq!(
+        codex.available_version.as_deref(),
+        Some("0.174.0"),
+        "{codex:?}"
+    );
+    let err = live
+        .apply_runtime_update(&local(), codex)
+        .await
+        .unwrap_err();
     assert!(err.contains("0.175.0") && err.contains("0.174.0"), "{err}");
 }
 
@@ -1487,7 +1499,11 @@ async fn two_npm_updates_in_one_prefix_take_turns() {
     assert_eq!(b.unwrap().to_version.as_deref(), Some("1.0.200"));
     let log = m.log();
     assert!(!log.contains("OVERLAP"), "{log}");
-    assert_eq!(log.lines().filter(|l| l.starts_with("npm install")).count(), 2, "{log}");
+    assert_eq!(
+        log.lines().filter(|l| l.starts_with("npm install")).count(),
+        2,
+        "{log}"
+    );
 }
 
 /// #4769: an apply answers inside its own time limit. An installer still running when the limit
@@ -1515,7 +1531,10 @@ async fn a_slow_update_is_reported_inside_the_apply_limit() {
     // Bounded: the installer ends within its own 30 s loop once the gate exists.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while std::fs::read_to_string(agy.with_extension("version")).unwrap() != "1.5.24\n" {
-        assert!(std::time::Instant::now() < deadline, "the installer never finished");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the installer never finished"
+        );
         // discipline-allow: test-fixed-sleep bounded poll for the installer's own end
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

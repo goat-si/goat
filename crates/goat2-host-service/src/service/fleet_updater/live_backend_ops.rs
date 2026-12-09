@@ -448,21 +448,15 @@ impl FleetBackend for LiveFleetBackend {
             // npm: the machine's npm lock first, held until the installer ends (#4769).
             let hold: Option<Box<dyn std::any::Any + Send>> = if uses_npm(&install.kind) {
                 let lock_wait = budget.installer_wait(self.update_wait)? / 2;
-                Some(Box::new(self.local_npm_lock(lock_wait).await.map_err(|e| {
-                    format!("{} on {} {e}", native.label, where_label(target))
-                })?))
+                Some(Box::new(self.local_npm_lock(lock_wait).await.map_err(
+                    |e| format!("{} on {} {e}", native.label, where_label(target)),
+                )?))
             } else {
                 None
             };
             let wait = budget.installer_wait(self.update_wait)?;
             let out = self
-                .run_update_child(
-                    target,
-                    &entry.runtime,
-                    Ok(native.command()),
-                    wait,
-                    hold,
-                )
+                .run_update_child(target, &entry.runtime, Ok(native.command()), wait, hold)
                 .await
                 .map_err(|e| format!("{} on {} {e}", native.label, where_label(target)))?;
             (native.label, out)

@@ -234,9 +234,8 @@ fn ordered(raw: &str) -> Option<Ordered<'_>> {
     } else {
         rest.split('.').collect()
     };
-    let plain = |id: &&str| {
-        !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    };
+    let plain =
+        |id: &&str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     prerelease.iter().all(plain).then_some(Ordered {
         release,
         prerelease,
@@ -318,7 +317,10 @@ mod order_tests {
         assert_eq!(compare_versions("10", "9"), Some(Greater));
         assert_eq!(compare_versions("2026.12.05", "2026.11.30"), Some(Greater));
         assert_eq!(compare_versions("v1.2", "1.2.0+build.7"), Some(Equal));
-        assert_eq!(compare_versions("2.1.0-beta.2", "2.1.0-beta.11"), Some(Less));
+        assert_eq!(
+            compare_versions("2.1.0-beta.2", "2.1.0-beta.11"),
+            Some(Less)
+        );
         assert_eq!(compare_versions("1.0.0-alpha", "1.0.0-alpha.1"), Some(Less));
         assert_eq!(compare_versions("1.0.0-1", "1.0.0-rc"), Some(Less));
         assert_eq!(compare_versions("1.0.0-rc", "1.0.0"), Some(Less));
