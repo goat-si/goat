@@ -34,20 +34,24 @@ path change and unchanged test names. It was the only production file over 1,000
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_part_hot_w3_2_checkpoint` | PART_HOT W3-2 lane | the split above | code `a76c0f0d6f0` (2026-12-10) |
+| `goat2_part_hot_w3_2_checkpoint` | PART_HOT W3-2 lane | the split above | code `3e9f0e691e2` (2026-12-10) |
 
 ## Verification Proofs
 
-On the code commit `a76c0f0d6f0`, observed:
+On the code tip `3e9f0e691e2` (the split in `a76c0f0d6f0` plus a comment-only commit that gives the six moved
+`#[allow(clippy::too_many_arguments)]` attributes their discipline reason), observed:
 
 - Rebuilding the original `mod.rs` from the pieces, after removing only the added `pub(super) ` and tracing targets,
   differs from the baseline only in the new `mod`/`use` lines and six rustfmt rewraps of signatures that grew past
   the line width.
 - `cargo test -p goat2-host-checkpoint --locked`: 103 passed, 0 failed (the crate declares 103 tests).
 - `cargo clippy -p goat2-host-checkpoint --tests --locked -- -D warnings`: clean.
-- C-Gate review (Codex `gpt-6.1-terra`, xhigh), with its own reconstruction: PASS, no P0-P3 findings.
+- `cargo check --workspace --all-targets --locked`, `cargo fmt --all --check`, `pnpm check:ratchets`,
+  `python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings): all pass.
+- C-Gate review (Codex `gpt-6.1-terra`, xhigh) of `a76c0f0d6f0`, with its own reconstruction: PASS, no P0-P3
+  findings.
 
-Workspace gates on the branch tip are listed in the PR body.
+NOT RUN: Windows and macOS builds (Linux build host; the change has no platform-gated code).
 
 ## Open Gaps
 
