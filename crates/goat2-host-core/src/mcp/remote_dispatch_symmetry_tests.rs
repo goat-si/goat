@@ -140,7 +140,7 @@ async fn queued(host: &Host, thread: &ThreadId) -> Vec<String> {
                     started.elapsed() < std::time::Duration::from_secs(10),
                     "run started"
                 );
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                tokio::task::yield_now().await;
             }
         }
     }
