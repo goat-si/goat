@@ -56,6 +56,9 @@ effect or a memo from the counter, no ratchet loosening.
   copies of V8/Node error text were rewritten to state the invariant. Left on purpose: `opencode2/session.ts` `sessionID!` (a
   narrowing would change which child is tracked), `composerTriggerEngine` `machineRef.current!` (reading it into a local makes the
   compiler bail), and the fenced `forge-helper/src/host/process.ts` (12).
+- C-Gate (codex xai/grok-4.7 xhigh) on `a2fc7ba286`: APPROVE WITH P2-P3, no P0/P1. Its P2 (the shared project feed in
+  `terminal/projectScripts.tsx` outlived its last watcher, so a later drawer could auto-launch in a stale project root) is fixed:
+  the last watcher leaving drops the feed, as each mount started empty before.
 - Builders B1-B6 ran as isolated worktree tasks on codex xai/grok-4.7 xhigh with disjoint file ownership; this lane reviewed
   each diff, cherry-picked it, and made the corrections above.
 
@@ -65,6 +68,11 @@ effect or a memo from the counter, no ratchet loosening.
 | goat2_part3_ts_graduation | Part 3 TS graduation lane | this entry | see PR (2026-12-09) |
 
 ## Verification Proofs
+Final rebase onto `a8e09c5ee540` (one upstream commit, Rust and Go only): `node scripts/check-ratchets.ts` exit 0 with
+file-lines-over-1000 0/0, non-null-assertions 67/67, react-effect-hooks 169/169, manual-memo-hooks 83/83,
+react-compiler-bailouts 0/0; `check-discipline` 0 findings; `v1-lift.py --check` 0 problems. After the P2 fix: terminal unit suites
+5 files / 31 tests and `projectScripts`, `drawerLayout` browser suites 11 tests pass, bailout audit CLEAN.
+The full gate run below was on `9036d9bec1cf`:
 All observed on the rebased branch (base `9036d9bec1cf`) before opening the PR:
 - `node scripts/check-ratchets.ts` exit 0 (scripts/lib tests, MCP catalog codegen and unwired seams included):
   file-lines-over-1000 0/0 (was 4), non-null-assertions 67/67 (224), react-effect-hooks 169/169 (183),
