@@ -552,6 +552,16 @@ export async function executeCheckpointRollback(
 
 const EMPTY_TURNS: ReadonlyArray<TurnCheckpoint> = [];
 
+/**
+ * The host read this thread's checkpoint index: an `unavailable` turn list that still carries it (its turns, or
+ * durable Undo, which the host reports on every read past the repository check) says only that the asked turn has
+ * no checkpoint; the earlier turns stay usable. Without them (the thread's folder could not be resolved) the list
+ * did not load.
+ */
+function diffListAnswered(list: DiffList): boolean {
+  return Array.isArray(list.turns) && (list.turns.length > 0 || readDiffListHasUndo(list) !== undefined);
+}
+
 function applyDiffListCheckpoints(
   client: HostClient,
   threadId: string,
@@ -559,7 +569,7 @@ function applyDiffListCheckpoints(
   completedRunCount?: number,
 ): CheckpointRestoreSafety | null {
   const store = useCheckpointRollbackStore.getState();
-  if (list.state === "unavailable") {
+  if (list.state === "unavailable" && !diffListAnswered(list)) {
     store.setThreadCheckpoints(threadId, {
       turns: EMPTY_TURNS,
       isGitRepo: false,
@@ -703,6 +713,8 @@ export function useThreadCheckpoints(input: {
   readonly completedRunCount: number;
   readonly rollbackEpoch: number;
   readonly isGitRepoHint?: boolean | undefined;
+  /** A turn runs now: a waiting answer is that run's, read again when it ends (its run count changes). */
+  readonly running?: boolean | undefined;
 }): {
   readonly turns: ReadonlyArray<TurnCheckpoint>;
   readonly isGitRepo: boolean;
@@ -712,6 +724,8 @@ export function useThreadCheckpoints(input: {
   readonly restoreSafety: CheckpointRestoreSafety | null;
 } {
   const { client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint } = input;
+  const running = useRef(input.running === true);
+  running.current = input.running === true;
   const cached = useCheckpointRollbackStore((state) => state.checkpointsByThread[threadId]);
   // Read again on reconnect and when the window comes back, without showing the list as loading then.
   const connectionOpen = useSyncExternalStore(client?.subscribe ?? noConnection, () => client?.getSnapshot().connection === "open");
@@ -743,8 +757,12 @@ export function useThreadCheckpoints(input: {
       });
     }
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let refresh = !freshLoad;
     const controller = new AbortController();
-    void backgroundDiff(client, {
+    const read = () => {
+      timer = undefined;
+      void backgroundDiff(client, {
         threadId,
         scope: "turn",
         ignoreWhitespace: true,
@@ -753,12 +771,15 @@ export function useThreadCheckpoints(input: {
         (list) => {
           if (cancelled) return;
           applyDiffListCheckpoints(client, threadId, list, completedRunCount);
+          refresh = true;
+          // The ended turn's checkpoint is still being sealed: read again until it lands (turnDiffFromHost.ts).
+          if (list.state === "waiting_for_checkpoint" && !running.current) timer = setTimeout(read, 2000);
         },
         (err: unknown) => {
           if (cancelled) return;
           // A refresh (reconnect, window back) that fails keeps the list already shown.
           const shown = useCheckpointRollbackStore.getState().checkpointsByThread[threadId];
-          if (!freshLoad && shown?.loaded === true && !shown.error) return;
+          if (refresh && shown?.loaded === true && !shown.error) return;
           const message =
             err instanceof Error && err.message.trim().length > 0
               ? err.message.trim()
@@ -771,8 +792,11 @@ export function useThreadCheckpoints(input: {
           });
         },
       );
+    };
+    read();
     return () => {
       cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
       controller.abort();
     };
   }, [client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint, connectionOpen, windowReturn]);

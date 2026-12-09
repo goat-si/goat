@@ -701,6 +701,39 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     expect(vi.mocked(client.vcsDiff).mock.calls.filter(([input]) => input.runId === undefined)).toHaveLength(attempts + 1);
   });
 
+  it("shows no load error when the host answers the latest turn has no checkpoint", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-no-latest-checkpoint");
+    const lines = threeTurnLines(card.id);
+    world.threads[card.id] = { card, lines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    // The host read the thread's checkpoints; only the latest turn (r-3) has none (its baseline timed out).
+    vi.spyOn(client, "vcsDiff").mockResolvedValue({
+      scope: "turn",
+      state: "unavailable",
+      runId: "r-3",
+      message: "This turn has no checkpoint.",
+      files: [],
+      totals: { count: 0, additions: 0, deletions: 0 },
+      hasUndo: false,
+      restoreSafety: { externalEditCount: 0, externalEditPaths: [], truncated: false },
+      turns: [
+        { turn: 0, runId: null, status: "ready", capturedAt: "2026-12-01T00:00:00.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+        { turn: 1, runId: "r-1", status: "ready", capturedAt: "2026-12-01T00:00:05.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+        { turn: 2, runId: "r-2", status: "ready", capturedAt: "2026-12-01T00:00:15.000Z", files: { count: 1, additions: 10, deletions: 4 } },
+      ],
+    });
+    await act(async () => {
+      root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: card.id, lines, streaming: {}, cwd: "/repo", onOpenThread: vi.fn() }) }) }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(container.querySelector("[data-checkpoint-load-error]")).toBeNull();
+    expect(container.textContent).not.toContain("Checkpoints didn't load");
+    expect(useCheckpointRollbackStore.getState().checkpointsByThread[card.id]?.turns.map((t) => t.turn)).toEqual([0, 1, 2]);
+    const edits = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]')];
+    expect(edits.some((button) => button.getAttribute("aria-disabled") !== "true")).toBe(true);
+  });
+
   it("quietly retries a busy checkpoint read and restores rollback availability", async () => {
     const world = demoWorld();
     const card = makeCard("t-busy-checkpoint");

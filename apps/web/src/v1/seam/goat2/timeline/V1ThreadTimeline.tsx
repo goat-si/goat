@@ -498,6 +498,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     completedRunCount,
     rollbackEpoch,
     isGitRepoHint: isGitRepoProp,
+    running: isWorking,
   });
 
   const effectiveIsGitRepo = isGitRepoProp === false ? false : hostCheckpoints.isGitRepo;
