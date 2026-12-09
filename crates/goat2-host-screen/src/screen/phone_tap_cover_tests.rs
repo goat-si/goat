@@ -160,6 +160,7 @@ fn ctx(call_id: u64) -> PhoneCallCtx {
         binding: Some(PhoneBinding {
             device_id: DEVICE.to_owned(),
             control_epoch: Some(7),
+            host: None,
         }),
         target_ref: None,
         limits: AppLimits::default(),

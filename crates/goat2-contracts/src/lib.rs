@@ -68,6 +68,7 @@ pub mod project_clone;
 pub mod project_ops;
 pub mod project_search;
 pub mod provider;
+pub mod remote_phone;
 pub mod scheduled_task;
 pub mod screen;
 pub mod screen_relay;

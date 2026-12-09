@@ -238,7 +238,8 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 
 /// Detailed mobile / `Phone` topic notes for `goat_describe { path: "screen.run", topic: "phone" }`.
 pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (contract screen-target/36): physical iPhone (USB/Wi-Fi), iOS Simulator, and Android / foldable via screen.phone().
-// Bind: const phone = await screen.phone() (auto) or await screen.phone(deviceId) / await screen.phone({ deviceId?, device_id?, target? }).
+// Bind: const phone = await screen.phone() (auto) or await screen.phone(deviceId) / await screen.phone({ deviceId?, device_id?, target?, host? }).
+// Another machine (Pen 2): await screen.phone({ host: "<machine name or id>", deviceId? }) binds a simulator or emulator there; every call of that phone runs there (result.host). That machine decides by its Remote access for Devices (off: live_access_off; view: describe/observe/waits only, input live_access_view_only; control: all), its agent device access, pauses and stops. No deviceId: a booted simulator or emulator. Physical phones there: remote_physical_phone_refused unless its owner allowed them. fillSecret/waitAuth never cross machines (secret_fill_remote_refused / remote_phone_unsupported); emergencyStop({ all: true }) on a remote phone is refused (stop it with emergencyStop()). Older machine: remote_outdated. A lost answer after input is unknown_outcome (taint_abort).
 // Read-only by default until device support & operator control are enabled. Call await phone.claimControl() with ZERO arguments (no guest preempt/owner) before any mutating call; release with await phone.releaseControl() or halt with await phone.emergencyStop().
 // CRITICAL ARG-ORDER TRAP: phone.type(target, text) is TARGET FIRST, TEXT SECOND — OPPOSITE of tab.type(text, target) and app.type(text, target)! target must be an @eN ref, { ref, snapshotId? }, or obs.ref(n) handle (never { x, y }).
 // Methods:

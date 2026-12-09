@@ -410,7 +410,8 @@ pub(super) async fn handle_peer_rpc_body(
         | PeerRpcBody::UiThreadPanel { .. }
         | PeerRpcBody::UiSettings { .. }
         | PeerRpcBody::UiProjects { .. }
-        | PeerRpcBody::UiProviderFlow { .. }) => {
+        | PeerRpcBody::UiProviderFlow { .. }
+        | PeerRpcBody::PhoneCall { .. }) => {
             return route_peer_rpc_body(host, peer, req_id, routed, access).await;
         }
         PeerRpcBody::UiPatchProviderInstance {

@@ -1942,8 +1942,12 @@ const __phoneQuery = (raw) => {
     return { deviceId: trimmed.length > 0 ? trimmed : 'auto' };
   }
   if (typeof raw !== 'object' || Array.isArray(raw))
-    throw new ScreenError('invalid_argument', 'Pass a phone deviceId string, { deviceId?, target? }, or omit for auto; nothing was sent.', true);
-  const checked = __only('phone query', raw, ['deviceId', 'device_id', 'target']);
+    throw new ScreenError('invalid_argument', 'Pass a phone deviceId string, { deviceId?, target?, host? }, or omit for auto; nothing was sent.', true);
+  const checked = __only('phone query', raw, ['deviceId', 'device_id', 'target', 'host']);
+  // host: another machine of this fleet (name or id) whose simulator or emulator to drive over Pen 2.
+  if (checked.host !== undefined && (typeof checked.host !== 'string' || checked.host.trim().length === 0 || checked.host.trim().length > 256))
+    throw new ScreenError('invalid_argument', 'Phone host must be a machine name or id of 1 to 256 characters; nothing was sent.', true);
+  const host = checked.host !== undefined ? { host: checked.host.trim() } : {};
   const vals = [checked.deviceId, checked.device_id, checked.target].filter((v) => v !== undefined);
   for (const v of vals) {
     if (typeof v !== 'string')
@@ -1953,7 +1957,7 @@ const __phoneQuery = (raw) => {
   if (trimmed.length > 1 && trimmed.some((v) => v !== trimmed[0]))
     throw new ScreenError('invalid_argument', 'Pass either deviceId or target, not conflicting values; nothing was sent.', true);
   const chosen = trimmed[0];
-  return { deviceId: chosen && chosen.length > 0 ? chosen : 'auto' };
+  return { deviceId: chosen && chosen.length > 0 ? chosen : 'auto', ...host };
 };
 const __phoneEpochClearers = new Set();
 const __phoneWaitText = (name, text, opts) => {
