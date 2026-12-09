@@ -1,4 +1,4 @@
-import { desktopText, DESKTOP_TEXT_EN } from "../i18n/desktopText.ts";
+import { desktopText } from "../i18n/desktopText.ts";
 // Permission handlers of the one guest session "persist:goat2-browser": GOAT v1 @ 916b5ccc1b2
 // apps/desktop/src/preview/BrowserSession.ts:44-83 (ALLOWED_PREVIEW_PERMISSIONS, NEVER_EXTERNAL_PROTOCOLS,
 // externalProtocolPromptUrl), :123-138 (truncateForPrompt, permissionOrigin), :376-396 (confirmOpenExternal),
@@ -55,9 +55,6 @@ export const mediaBlockedMessage = (devices: ReadonlyArray<MediaDevice>): string
     : devices[0] === "microphone"
       ? desktopText("permissionBlockedMicrophone")
       : desktopText("permissionBlockedCamera");
-
-export const MEDIA_BLOCKED_DETAIL =
-  DESKTOP_TEXT_EN.permissionBlockedDetail;
 
 // Electron's clipboard API uses clipboard-sanitized-write and checks both permission handlers.
 export const ALLOWED_PREVIEW_PERMISSIONS: ReadonlySet<string> = new Set([
@@ -136,9 +133,6 @@ export type PromptPermission = (
   prompt: PermissionPrompt,
   callback: (answer: PromptPermissionAnswer) => void,
 ) => void;
-
-/** Fallback prompt handler when no dock listener exists: denies without remembering. */
-export const denyUntilDockAsks: PromptPermission = (_requester, _prompt, callback) => callback(undefined);
 
 const normalizePromptAnswer = (answer: PromptPermissionAnswer): BrowserPermissionDecision | undefined => {
   if (answer === true) return "allow-origin";

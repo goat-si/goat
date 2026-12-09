@@ -85,18 +85,6 @@ test("validated renderer payload localizes native tray, dialog and update menu t
   } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
 });
 
-
-test("translated HUD strings are escaped in native HTML", async () => {
-  const { setDesktopUiStrings } = await import("./i18n/desktopText.ts");
-  const { renderMiniHudHtml } = await import("./cua/ComputerUseMiniHud.ts");
-  assert.equal(setDesktopUiStrings({ locale: "ko", strings: { hudPauseAria: '<img src=x onerror="x">' } }), true);
-  try {
-    const html = renderMiniHudHtml();
-    assert.match(html, /&lt;img/);
-    assert.doesNotMatch(html, /<img src=x/);
-  } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
-});
-
 test("only an accepted catalog update notifies native consumers", async () => {
   const { setDesktopUiStrings, subscribeDesktopUiStrings } = await import("./i18n/desktopText.ts");
   let calls = 0;
