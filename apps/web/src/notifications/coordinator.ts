@@ -10,12 +10,17 @@
 //   "Needs you and results" (v1 notified every kind, logic.ts:177-183).
 // - The thread on screen never alerts, sound included, while the window has focus (v1 played the sound anyway, :410-415).
 // - One host, so one environment: no remote parents, owning-bot lookups or decision-feed approvals (:276-345, :589-680).
-// - Bots' threads alert from card changes with v1's bot rules (needs_you / needs_you_and_results / off); the host
-//   attention feed (docs/structure/71 I-2) is not served yet.
+// - Bots' threads alert with v1's bot rules (needs_you / needs_you_and_results / off). While the host serves its
+//   attention feed (subscribe_attention, docs/structure/71 I-2; HostClient.watchAttention), the alerts it covers come
+//   from its events, as on Mobile: asks on a local bot's own thread and its direct workers, and those workers' finished
+//   or failed runs (crates/goat2-host-core/src/bot/alerts.rs found/bot_for). Each event alerts once by its eventId; a
+//   reconnect resumes after the newest sequence seen, and the history a cursorless subscription replays alerts only for
+//   events that happened after the coordinator started. What the host feed does not cover keeps the card rules: relayed
+//   bots on other machines, deeper workers, a bot's own failed run, and every bot alert on a host without the feed.
 import { cardsSettled } from "../host/store.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
-import type { CardChanges } from "../host/client.ts";
+import type { AttentionBatch, AttentionWatcher, CardChanges } from "../host/client.ts";
 import type {
   V1BackgroundThreadMemory,
   V1BackgroundThreadSnapshot,
@@ -35,6 +40,7 @@ import {
   observeCard,
   threadNotificationTitle,
   type BotAlerts,
+  type BotAttentionKind,
   type CardAskMemory,
   type CardAttentionStatus,
   type CardObservation,
@@ -62,6 +68,8 @@ export interface NotificationSource {
   /** HostClient.watchCards: coalesced wakes with the cards changed since the last one, also while the window is hidden.
    * The app wires this (S19); a source without it (tests on the animation-frame wake) re-checks every card per wake. */
   watchCards?(listener: (changes: CardChanges) => void): () => void;
+  /** HostClient.watchAttention: the host's bot attention events. A source without it alerts bots from cards only. */
+  watchAttention?(watcher: AttentionWatcher): () => void;
 }
 
 export interface NotificationHandle {
@@ -167,8 +175,14 @@ const ASK_BANNERS_PER_THREAD = 8;
 const sameRoute = (a: NotificationRoute, b: NotificationRoute) =>
   a.kind === "thread" ? b.kind === "thread" : b.kind === "bot" && a.botId === b.botId && a.botName === b.botName && a.own === b.own;
 
+/** Attention event ids kept to drop a repeated event (a re-sent page, a resumed subscription overlapping the last). */
+const SEEN_ATTENTION_EVENTS = 2048;
+const ATTENTION_KINDS: ReadonlySet<string> = new Set<BotAttentionKind>(["question", "approval", "sign_in", "failed", "finished"]);
+const isAttentionKind = (kind: string): kind is BotAttentionKind => ATTENTION_KINDS.has(kind);
+
 export function startThreadNotifications(deps: NotificationDeps): () => void {
   const { kit, source, env } = deps;
+  const startedAt = env.now();
   // v1 trackNotification (:124-133): one system notification per tag; all close when the window gains focus.
   const pending = new Map<string, NotificationHandle>();
   const track = (tag: string, handle: NotificationHandle) => {
@@ -244,6 +258,9 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   };
   let paused = true;
   let stopped = false;
+  // The host serves subscribe_attention (assumed from the subscription until it is refused).
+  let hostAttention = false;
+  const seenEvents = new Set<string>();
 
   const viewing = (threadId: string) => env.focused() && deps.openThreadIds().includes(threadId);
 
@@ -388,6 +405,63 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     );
   };
 
+  /** Whether the host's attention feed alerts this card change itself (see the header), so the card rules stay quiet. */
+  const hostAlerts = (state: State, kind: "input" | "completion") => {
+    if (!hostAttention || state.route.kind !== "bot" || state.card.machine !== undefined) return false;
+    const event = botAttentionKind(state.route, state.card, kind, state.status);
+    if (event === null) return false;
+    const parent = state.card.parent?.threadId;
+    const worker = !state.route.own && parent !== undefined && botIndex(source.getSnapshot().state.bots).has(parent);
+    return event === "finished" || event === "failed" ? worker : state.route.own || worker;
+  };
+
+  /** One attention frame: each ask on its own banner, results (finished, failed) as one summary when several arrive
+   * together (a resumed subscription after an outage), one sound per kind. v1 GoatBotAttentionNotifier rules. */
+  const presentAttention = (batch: AttentionBatch) => {
+    if (stopped) return;
+    const mode = deps.botAlerts();
+    const asks: Array<{ readonly event: AttentionBatch["events"][number]; readonly kind: BotAttentionKind }> = [];
+    const results: Array<{ readonly event: AttentionBatch["events"][number]; readonly kind: BotAttentionKind }> = [];
+    for (const event of batch.events) {
+      if (seenEvents.has(event.eventId)) continue;
+      seenEvents.add(event.eventId);
+      if (seenEvents.size > SEEN_ATTENTION_EVENTS) seenEvents.delete(seenEvents.values().next().value as string);
+      // History a cursorless subscription replays: only what happened since this coordinator started is news.
+      if (batch.replay && !(Date.parse(event.occurredAt) >= startedAt)) continue;
+      if (!isAttentionKind(event.kind) || !allowsBotAlert(mode, event.kind) || viewing(event.threadId)) continue;
+      (event.kind === "finished" || event.kind === "failed" ? results : asks).push({ event, kind: event.kind });
+    }
+    if (asks.length > 0 && kit.hasNotificationSound(kit.mode())) playSound("input");
+    if (results.length > 0 && kit.hasNotificationSound(kit.mode())) playSound("completion");
+    if (!botBannerOk()) return;
+    for (const { event, kind } of asks) {
+      const tag = "goat2:attention:" + event.eventId;
+      rememberAsk(event.threadId, tag, show(botAttentionTitle(event.botName, kind), { tag, silent: true }, event.threadId, false));
+    }
+    const first = results[0];
+    if (first === undefined) return;
+    if (results.length === 1) {
+      show(botAttentionTitle(first.event.botName, first.kind), { tag: "goat2:attention:" + first.event.eventId, silent: true }, first.event.threadId, false);
+      return;
+    }
+    const finished = results.filter((r) => r.kind === "finished").length;
+    const failed = results.length - finished;
+    const parts = [
+      { n: finished, verb: "finished" },
+      { n: failed, verb: "failed" },
+    ].filter((part) => part.n > 0);
+    const title = parts.map((part, i) => (i === 0 ? part.n + (part.n === 1 ? " thread " : " threads ") : part.n + " ") + part.verb).join(", ");
+    const cards = source.getSnapshot().state.cards;
+    const titles = results.map((r) => cards[r.event.threadId]?.title ?? r.event.botName);
+    const shown = titles.slice(0, 3).join(", ");
+    show(
+      title,
+      { body: titles.length > 3 ? shown + " and " + (titles.length - 3) + " more" : shown, tag: "goat2:attention:results:" + env.now(), silent: true },
+      first.event.threadId,
+      true,
+    );
+  };
+
   // One v1 gate per thread (review P1/P2 on 99350ad): v1's gate forgets threads only through retain(keys), which walks
   // all it holds; with one per thread, a thread that leaves (or is recreated under its id) just drops its gate, so no
   // pass walks the others. Same v1 gate, same rules, keyed by one thread each.
@@ -396,6 +470,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (stopped) return;
     const state = previous.get(threadId);
     if (!state) return;
+    if (hostAlerts(state, kind)) return;
     if (heldResults && isResult(state, kind)) {
       heldResults.push({ state, kind });
       return;
@@ -578,6 +653,12 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   };
 
   const unsubscribe = source.watchCards ? source.watchCards(observe) : source.subscribe(() => observe());
+  const stopAttention = source.watchAttention?.({
+    events: presentAttention,
+    served: (served) => {
+      hostAttention = served;
+    },
+  });
   const stopFocus = env.onFocus(clearPending);
   // v1 applyMode (ThreadNotificationCoordinator.tsx:715-725): clear pending desktop notifications when the mode changes.
   let appliedMode = kit.mode();
@@ -591,6 +672,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   return () => {
     stopped = true;
     unsubscribe();
+    stopAttention?.();
     stopFocus();
     stopMode?.();
     for (const gate of gates.values()) gate.clear();

@@ -120,7 +120,9 @@ describe("100-machine v1 seam renderer perf defenses", () => {
       );
     });
     const before = currentGoat2InboxSource();
-    expect(before.waiting).toEqual(["wait-1"]);
+    // On a host serving subscribe_inbox nothing is watched; before its snapshot the waiting thread is a card row.
+    expect(before.waiting).toEqual([]);
+    expect(before.unwatched).toEqual(["wait-1"]);
 
     act(() => {
       for (let i = 2; i <= 31; i++) {
@@ -179,6 +181,10 @@ describe("100-machine v1 seam renderer perf defenses", () => {
         }),
       );
     });
+    // The per-thread watches are the fallback for a host that refuses subscribe_inbox.
+    expect(transport.sent.filter((frame) => frame.type === "subscribe_thread")).toEqual([]);
+    const inboxSub = transport.sent.find((frame): frame is Extract<ClientFrame, { type: "subscribe_inbox" }> => frame.type === "subscribe_inbox");
+    act(() => transport.emit({ type: "error", subId: inboxSub?.subId ?? "", code: "not_available", message: "older host" }));
 
     const initial = [local[0]!, ...remote.slice(0, 50)];
     expect(subscriptions()).toEqual(initial.map(route));

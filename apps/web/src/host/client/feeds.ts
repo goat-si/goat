@@ -12,6 +12,7 @@ import { backoffCeilingMs, type ElevatedMachineInterest, type MachineInterestHol
 import { type ProjectsFeed, type ProjectClonesFeed, type FleetFeed, type InboxFeed, INBOX_MAX_RESYNC_ATTEMPTS, INBOX_RESYNC_BACKOFF, INBOX_PARTIAL_STALL_MS, type MachineOpenState, IDLE_MACHINE_OPEN_STATE, type ProviderFeedState, type StorageCleanupFeed, NO_STORAGE_CLEANUP, type CommandOptions, newId } from "./shared.ts";
 import { HostClientWorkspace } from "./workspace.ts";
 import type { FleetUsageFeed } from "./fleetUsageFeed.ts";
+import type { AttentionWatcher } from "./attentionFeed.ts";
 import type { MachineProjectsFeed } from "./remoteProjectsFeed.ts";
 
 export abstract class HostClientFeeds extends HostClientWorkspace {
@@ -398,6 +399,14 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   protected publishFleet(feed: FleetFeed) {
     this.lastFleet = feed;
     for (const cb of this.fleetWatchers) cb(feed);
+  }
+
+  /**
+   * The host's bot attention events (`subscribe_attention`, attentionFeed.ts). Shared across watchers, resumed after a
+   * reconnect from the newest sequence seen, unsubscribed when the last watcher leaves.
+   */
+  watchAttention(watcher: AttentionWatcher): () => void {
+    return this.attentionFeed.watch(watcher);
   }
 
   /**
