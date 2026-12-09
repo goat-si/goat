@@ -166,6 +166,8 @@ export interface SecretFence {
     historyWired?: boolean,
   ): Promise<boolean>;
   secretsForThread(threadKey: string): ReadonlyArray<string>;
+  /** Every secret filled in any thread this session (the hibernation poster matches them all: fail closed). */
+  allFilledSecrets(): ReadonlyArray<string>;
   clear(): void;
 }
 
@@ -446,6 +448,10 @@ export function createSecretFence(): SecretFence {
     secretsForThread(threadKey: string): ReadonlyArray<string> {
       const set = threadSecrets.get(threadKey);
       return set ? [...set] : [];
+    },
+
+    allFilledSecrets(): ReadonlyArray<string> {
+      return [...new Set([...threadSecrets.values()].flatMap((set) => [...set]))];
     },
 
     clear(): void {

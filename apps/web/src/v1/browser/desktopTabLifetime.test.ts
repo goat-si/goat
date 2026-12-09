@@ -104,6 +104,16 @@ describe("desktopTabLifetime", () => {
     expect(readBrowserTabPoster("tab_poster_protected")).toBeNull();
     lease.release();
   });
+  it("sleeps without a poster, and without holding its reservation, when the window does not paint", async () => {
+    createTab.mockResolvedValue(undefined);
+    const lease = acquireDesktopTab("tab_poster_no_paint");
+    await lease.ready;
+    expect(await lease.hibernate(42, undefined, undefined, undefined, undefined, { paint: async () => null })).toBe(true);
+    expect(capturePoster).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledWith("tab_poster_no_paint", "reservation", 1);
+    expect(readBrowserTabPoster("tab_poster_no_paint")).toBeNull();
+    lease.release();
+  });
   it("rechecks protection after cleanup and cancels without finishing", async () => {
     createTab.mockResolvedValue(undefined);
     let settle!: () => void;

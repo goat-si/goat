@@ -63,11 +63,15 @@ export function withDesktopTab(tabId: string, operation: () => Promise<void>): v
 /**
  * The hibernation poster step (P4-E): `paint` makes the hidden guest draw behind the app without counting as
  * activity (which would protect the tab and cancel this hibernation) and resolves once it does; the returned
- * function stops that.
+ * function stops that. It resolves null, having stopped, when the window does not paint (minimized, occluded):
+ * the tab then sleeps without a poster instead of holding its idle-close reservation.
  */
 export interface HibernationPosterStep {
-  readonly paint: () => Promise<() => void>;
+  readonly paint: () => Promise<(() => void) | null>;
 }
+
+/** How long the poster step waits for the window to paint before the tab sleeps without a poster. */
+export const POSTER_PAINT_TIMEOUT_MS = 500;
 
 export interface AcquiredDesktopTab {
   readonly ready: Promise<void>;
@@ -139,11 +143,13 @@ export function acquireDesktopTab(
           const capturePoster = bridge.captureIdleTabPoster;
           if (posterStep && capturePoster) {
             const stopPainting = await posterStep.paint();
-            try {
-              const answer = await capturePoster(tabId, id, version).catch(() => null);
-              poster = isBrowserTabPoster(answer) ? answer : null;
-            } finally {
-              stopPainting();
+            if (stopPainting) {
+              try {
+                const answer = await capturePoster(tabId, id, version).catch(() => null);
+                poster = isBrowserTabPoster(answer) ? answer : null;
+              } finally {
+                stopPainting();
+              }
             }
             if (current.version !== version || !stillEligible()) return;
           }

@@ -30,7 +30,7 @@ import {
 import { BrowserDeviceToolbar } from "./BrowserDeviceToolbar";
 import { BrowserViewportResizeHandles } from "./BrowserViewportResizeHandles";
 import { forgetBrowserTabPoster, readBrowserTabPoster, subscribeBrowserTabPosters } from "./browserTabPosters";
-import { acquireDesktopTab, type AcquiredDesktopTab, withDesktopTab } from "./desktopTabLifetime";
+import { acquireDesktopTab, type AcquiredDesktopTab, POSTER_PAINT_TIMEOUT_MS, withDesktopTab } from "./desktopTabLifetime";
 import { resolveHostedBrowserWebviewWrapperStyle } from "./hostedBrowserWebviewStyle";
 import { usePreviewWebviewConfig } from "./previewWebviewConfigState";
 import { useBrowserLayoutZoomFactor } from "./useBrowserLayoutZoomFactor";
@@ -194,7 +194,12 @@ export function HostedBrowserWebview(props: {
         {
           paint: async () => {
             setPosterPaint(true);
-            await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+            // A window that does not paint (minimized) runs no animation frames: give up quickly, no poster.
+            const painted = await new Promise<boolean>((resolve) => {
+              const timer = setTimeout(() => resolve(false), POSTER_PAINT_TIMEOUT_MS);
+              requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(true); }));
+            });
+            if (!painted) { setPosterPaint(false); return null; }
             return () => setPosterPaint(false);
           },
         },

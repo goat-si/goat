@@ -121,4 +121,27 @@ describe("hibernation poster", () => {
     await assert.rejects(kit.manager.captureScreenshot("tab_1"), (error: unknown) => (error as { _tag?: string })._tag === "PreviewTabNotFoundError");
     await kit.done();
   });
+
+  it("takes nothing from a tab under a secret fence (an agent filled a secret there)", async () => {
+    const kit = await setup();
+    const id = await kit.begin();
+    const automation = kit.manager.automation as { posterSecretGuard: (tabId: string) => { fenced: boolean; filledSecrets: ReadonlyArray<string> } };
+    automation.posterSecretGuard = () => ({ fenced: true, filledSecrets: [] });
+    assert.equal(await kit.manager.captureIdleTabPoster("tab_1", id, 1), null);
+    assert.equal(kit.guest.wc.capturePage.mock.callCount(), 0);
+    assert.ok(kit.logs.some((line) => line.includes("reason=secret-fence")));
+    await kit.done();
+  });
+
+  it("skips a page echoing a secret an agent filled in any thread, which the static ruleset does not catch", async () => {
+    const kit = await setup({ frames: [{ ...TOP_FRAME, fields: [{ value: "note: my-thread-secret-9988" }], texts: ["Hello"] }] });
+    const id = await kit.begin();
+    const automation = kit.manager.automation as { posterSecretGuard: (tabId: string) => { fenced: boolean; filledSecrets: ReadonlyArray<string> } };
+    automation.posterSecretGuard = () => ({ fenced: false, filledSecrets: ["my-thread-secret-9988"] });
+    assert.equal(await kit.manager.captureIdleTabPoster("tab_1", id, 1), null);
+    // Without the filled secret the same page would give a poster: the match is what skipped it.
+    automation.posterSecretGuard = () => ({ fenced: false, filledSecrets: [] });
+    assert.ok(await kit.manager.captureIdleTabPoster("tab_1", id, 1));
+    await kit.done();
+  });
 });

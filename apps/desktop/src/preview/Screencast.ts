@@ -59,6 +59,8 @@ const MAX_AUTOMATION_DOWNSCALE_STEPS = 4;
 export const IDLE_POSTER_MAX_WIDTH = 640;
 export const IDLE_POSTER_JPEG_QUALITY = 70;
 export const IDLE_POSTER_MAX_BYTES = 256 * 1024;
+/** The idle close holds its reservation while the poster is taken: past this the poster is dropped (Manager). */
+export const IDLE_POSTER_DEADLINE_MS = 8_000;
 
 /** "recording" or a symbol per still image. */
 export type FrameCaptureConsumer = "recording" | symbol;
@@ -684,9 +686,14 @@ export const createScreencast = (deps: {
    */
   const captureIdlePoster = (
     tabId: string,
+    filledSecrets: ReadonlyArray<string> = [],
   ): Promise<{ readonly jpeg: Uint8Array; readonly width: number; readonly height: number } | null> =>
     withCaptureLock(tabId, async () => {
-      const { image, sensitive } = await captureRedactedUnlocked(tabId, { idlePoster: true });
+      // Secrets filled by agents are matched too: an echo of one is sensitive, so the poster is skipped, not masked.
+      const { image, sensitive } = await captureRedactedUnlocked(tabId, {
+        idlePoster: true,
+        ...(filledSecrets.length > 0 ? { filledSecrets } : {}),
+      });
       if (sensitive) return null;
       const size = image.getSize?.();
       if (!size || size.width <= 0 || size.height <= 0 || !image.resize) return null;

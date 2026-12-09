@@ -46,7 +46,7 @@ import type {
 } from "./previewContracts.ts";
 import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import { createRecording, type Recording } from "./Recording.ts";
-import { createScreencast } from "./Screencast.ts";
+import { createScreencast, IDLE_POSTER_DEADLINE_MS } from "./Screencast.ts";
 import { createTabLife, createTabStore, type OpenLinkListener, type StateListener } from "./TabLife.ts";
 
 /** Preserve observe's empty-cookie fallback while telling metadata consumers when it is incomplete. */
@@ -572,9 +572,24 @@ export const createPreviewManager = (
         return null;
       }
       if (wc.isDevToolsOpened()) return null;
+      const guard = automation.posterSecretGuard(tabId);
+      if (guard.fenced) {
+        port.log(`Preview idle poster skipped. tabId=${tabId} reason=secret-fence`);
+        return null;
+      }
+      let deadline: unknown;
       try {
         await control.ensureControlSession(wc);
-        const poster = await screencast.captureIdlePoster(tabId);
+        // Bounded: the renderer's idle close waits on this inside its reservation. A capture still running past the
+        // deadline ends when finish destroys the guest; its frame capture session is released in its own finally.
+        const poster = await Promise.race([
+          screencast.captureIdlePoster(tabId, guard.filledSecrets),
+          new Promise<"deadline">((resolve) => { deadline = port.setTimeout(() => resolve("deadline"), IDLE_POSTER_DEADLINE_MS); }),
+        ]);
+        if (poster === "deadline") {
+          port.log(`Preview idle poster skipped. tabId=${tabId} reason=deadline`);
+          return null;
+        }
         if (!poster) {
           port.log(`Preview idle poster skipped. tabId=${tabId} reason=sensitive-or-unencodable`);
           return null;
@@ -589,6 +604,8 @@ export const createPreviewManager = (
         const errorTag = error instanceof Error ? error.name : "Error";
         port.log(`Preview idle poster failed. tabId=${tabId} error=${errorTag}`);
         return null;
+      } finally {
+        if (deadline !== undefined) port.clearTimeout(deadline);
       }
     },
     registerWebview,

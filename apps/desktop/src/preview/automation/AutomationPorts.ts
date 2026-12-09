@@ -989,6 +989,12 @@ export function createAutomationPorts(deps: {
     epoch,
     portFor,
     isAgentTab: (runtimeTabId: string): boolean => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed; },
+    /**
+     * What the hibernation poster must honor (P4-E, R1-P1-1 fence): a tab with any fill or taint record gets no poster,
+     * and every secret filled this session is matched on the page (a match skips the poster).
+     */
+    posterSecretGuard: (runtimeTabId: string): { readonly fenced: boolean; readonly filledSecrets: ReadonlyArray<string> } =>
+      ({ fenced: fence.hasTabFence(runtimeTabId), filledSecrets: fence.allFilledSecrets() }),
     authorizedLoopbackOrigin: (runtimeTabId: string): string | null => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed ? t.authorizedLoopbackOrigin : null; },
     isExplicitAgentLoopbackNav: (runtimeTabId: string, targetUrl: string): boolean => { const t = agentTabs.get(runtimeTabId); return Boolean(t && !t.closed && t.inFlightAgentNavOrigin !== null && canonicalLoopbackOrigin(targetUrl) === t.inFlightAgentNavOrigin); },
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
