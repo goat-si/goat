@@ -123,6 +123,17 @@ export const GENERAL_SECTION_ANCHORS: ReadonlyArray<GeneralSectionAnchor> = [
 export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> = [
   // General
   defineSettingsSearchEntry({
+    id: "general-setup-checklist",
+    titleKey: "setupChecklist.title",
+    descriptionKey: "setupChecklist.searchDescription",
+    sectionKey: "settings.group.general",
+    path: "/settings/general",
+    pageLabelKey: "settings.section.general",
+    targetId: "setup-checklist",
+    scope: "device",
+    keywords: ["onboarding", "setup", "checklist", "welcome", "skipped", "pairing", "providers", "account"],
+  }),
+  defineSettingsSearchEntry({
     id: "general-global-instructions",
     titleKey: "help.globalInstructions.title",
     descriptionKey: "help.globalInstructions.description",

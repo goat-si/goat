@@ -37,6 +37,7 @@
   "browser.find.noMatches": "Keine Treffer",
   "browser.find.placeholder": "Auf Seite suchen",
   "browser.find.previous": "Vorheriger Treffer",
+  "browser.live.thisHost": "GOAT 2-Host",
   "browser.loadToAnnotate": "Lade eine Seite für Anmerkungen",
   "browser.pageUnreachable": "Seite nicht erreichbar",
   "browser.permissions.allowOnce": "Einmal erlauben",

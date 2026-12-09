@@ -50,6 +50,7 @@ import ns_nav from "./ko/nav.json";
 import ns_newBot from "./ko/newBot.json";
 import ns_newThread from "./ko/newThread.json";
 import ns_onboarding from "./ko/onboarding.json";
+import ns_onboardingDiag from "./ko/onboardingDiag.json";
 import ns_outbox from "./ko/outbox.json";
 import ns_passkeys from "./ko/passkeys.json";
 import ns_planned from "./ko/planned.json";
@@ -101,6 +102,7 @@ import ns_settings_snapshots from "./ko/settings.snapshots.json";
 import ns_settings_sourceControl from "./ko/settings.sourceControl.json";
 import ns_settings_storage from "./ko/settings.storage.json";
 import ns_settings_voice from "./ko/settings.voice.json";
+import ns_setupChecklist from "./ko/setupChecklist.json";
 import ns_shortcuts from "./ko/shortcuts.json";
 import ns_sideChat from "./ko/sideChat.json";
 import ns_sidebar from "./ko/sidebar.json";
@@ -175,6 +177,7 @@ const catalog = {
   ...ns_newBot,
   ...ns_newThread,
   ...ns_onboarding,
+  ...ns_onboardingDiag,
   ...ns_outbox,
   ...ns_passkeys,
   ...ns_planned,
@@ -226,6 +229,7 @@ const catalog = {
   ...ns_settings_sourceControl,
   ...ns_settings_storage,
   ...ns_settings_voice,
+  ...ns_setupChecklist,
   ...ns_shortcuts,
   ...ns_sideChat,
   ...ns_sidebar,

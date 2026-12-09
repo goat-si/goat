@@ -472,6 +472,8 @@ pub fn build_launch(
     let mut settings = Map::new();
     let mut thinking_display: Option<String> = None;
     let mut launch_append: Option<String> = None;
+    // `--settings` files, so a project-owned one never approves project MCP servers.
+    let mut settings_files: Vec<PathBuf> = Vec::new();
     for (name, value, words) in parse_launch_args(&options.launch_args) {
         match name.as_str() {
             "permission-mode" => {
@@ -517,7 +519,9 @@ pub fn build_launch(
                 } else if trimmed.is_empty() {
                     None
                 } else {
-                    std::fs::read_to_string(resolve_path(request.cwd, trimmed))
+                    let file = resolve_path(request.cwd, trimmed);
+                    settings_files.push(file.clone());
+                    std::fs::read_to_string(file)
                         .ok()
                         .and_then(|text| serde_json::from_str(&text).ok())
                 };
@@ -618,6 +622,12 @@ pub fn build_launch(
     }
     // v1: thinking summaries unless thinking is off or the launch args omit them.
     let summaries = model.thinking_enabled() && thinking_display.as_deref() != Some("omitted");
+    // PERF-P0-09: a session folder's `.mcp.json` servers start only when the person approved
+    // them (crate::project_mcp). With `managed-mcp.json` Claude takes only the managed servers.
+    if !crate::text_generation::has_managed_mcp_config() {
+        let gate = project_mcp_gate(options, request.cwd, &folds.settings, &settings_files);
+        crate::project_mcp::apply(gate, &mut settings, &mut passthrough);
+    }
 
     let mut args: Vec<String> = [
         "--output-format",
@@ -779,6 +789,45 @@ pub fn terminal_resume_args(
     }
     out.extend(["--resume".into(), session_id.into()]);
     Ok(out)
+}
+
+/// Base-10 integer in `100_000..=1_000_000` with no sign or leading zeros (matching GOAT v1
+/// The project MCP gate for one launch: the session folder (the CLI's own working directory when
+/// none is set) and the Claude home the instance environment, else the host, points at.
+fn project_mcp_gate(
+    options: &LaunchOptions,
+    cwd: &str,
+    launch_settings: &Map<String, Value>,
+    settings_files: &[PathBuf],
+) -> crate::project_mcp::ProjectMcpGate {
+    let current = std::env::current_dir().ok();
+    let folder = match (cwd.is_empty(), current.as_deref()) {
+        (true, Some(current)) => current.to_path_buf(),
+        (false, Some(current)) => current.join(cwd),
+        (false, None) if Path::new(cwd).is_absolute() => PathBuf::from(cwd),
+        // Nowhere to look: fail closed.
+        _ => return crate::project_mcp::ProjectMcpGate::Strict,
+    };
+    let config_dir = options
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
+        .filter(|dir| !dir.trim().is_empty())
+        .map(|dir| resolve_path(cwd, &dir));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let files =
+        crate::project_mcp::ClaudeHomeFiles::resolve(config_dir.as_deref(), home.as_deref());
+    let project_owned = settings_files
+        .iter()
+        .any(|file| crate::project_mcp::inside_project(&folder, file));
+    crate::project_mcp::gate(
+        &folder,
+        files.as_ref(),
+        (!project_owned).then_some(launch_settings),
+    )
 }
 
 /// Base-10 integer in `100_000..=1_000_000` with no sign or leading zeros (matching GOAT v1

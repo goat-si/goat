@@ -1,0 +1,615 @@
+//! Aside as an agent tab engine through its official CLI: one long-lived `aside mcp` server per
+//! host (started on first use, never per call), driven through its `repl` tool, whose JavaScript
+//! scope persists between calls.
+//!
+//! Readiness is checked the first time a tab needs Aside, within [DIAGNOSIS_BUDGET]: the CLI is
+//! missing (`not_installed`), the app is closed (`not_running`), the CLI is signed out
+//! (`not_signed_in`), or no answer came in time (`busy`). A ready answer is kept until a call
+//! fails; any other answer is checked again after [RECHECK_AFTER].
+//!
+//! Served operations: open, navigate, back and forward, reload, close, status and read_page.
+//! Every other operation is refused with `unsupported_op` and never sent to another engine.
+//! Secrets are never typed into Aside from here.
+
+use super::mcp_stdio::{BoxedReader, BoxedWriter, McpError, McpStdio};
+use super::port::ExternalTabEngine;
+use crate::screen::browser_helper::request_tab;
+use crate::screen::relay::TabSend;
+use async_trait::async_trait;
+use goat2_contracts::screen_relay::{
+    ScreenRelayTabId, ScreenRelayThreadKey, ScreenRelayValue, ScreenTabHistoryDirection,
+    ScreenTabOutcome, ScreenTabRef, ScreenTabRefusalReason, ScreenTabRequest,
+    ScreenTabUnknownReason,
+};
+use goat2_contracts::{BrowserEngine, EngineDiagnosis, EngineDiagnosisState, ThreadId};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// Longest one readiness check may take, start of `aside mcp` included (PRD performance budget).
+pub const DIAGNOSIS_BUDGET: Duration = Duration::from_secs(2);
+/// How long a not-ready answer is kept before the next tab checks again.
+pub const RECHECK_AFTER: Duration = Duration::from_secs(30);
+
+const REPL_TITLE: &str = "GOAT agent tab";
+const READY_PROBE: &str = "console.log('ASIDE_READY')";
+/// Start of the line a script prints its result on; each call adds its own random suffix, so
+/// page output mixed into the tool text cannot forge a result.
+const RESULT_MARK: &str = "GOAT_RESULT_";
+const TAB_ID_PREFIX: &str = "aside-";
+const READ_PAGE_DEFAULT_CHARS: usize = 20_000;
+const READ_PAGE_MAX_CHARS: usize = 200_000;
+const MAX_TABS: usize = 1024;
+
+/// Why `aside mcp` could not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchError {
+    NotInstalled,
+    Failed,
+}
+
+/// A started `aside mcp` server: its stdout, its stdin and the child that ends with them (dropping
+/// it ends the process, and on Windows its process tree).
+pub struct AsideTransport {
+    pub reader: BoxedReader,
+    pub writer: BoxedWriter,
+    pub child: Option<goat2_engine_api::spawn_guard::OwnedChild>,
+}
+
+/// Starts `aside mcp` servers (the real CLI, or a fake in tests).
+pub trait AsideLauncher: Send + Sync {
+    fn launch(&self) -> Result<AsideTransport, LaunchError>;
+}
+
+/// The installed Aside CLI.
+#[derive(Debug, Default)]
+pub struct AsideCli;
+
+impl AsideCli {
+    /// The `aside` executable: on PATH, or where the Aside installer puts it (`~/.local/bin`),
+    /// or in Homebrew's folders (a packaged app's PATH often lacks all of these).
+    pub fn find() -> Option<PathBuf> {
+        let exe = if cfg!(windows) { "aside.exe" } else { "aside" };
+        let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| goat2_engine_api::path_env::split_paths(&p).collect())
+            .unwrap_or_default();
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            dirs.push(PathBuf::from(home).join(".local").join("bin"));
+        }
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.into_iter().map(|d| d.join(exe)).find(|p| p.is_file())
+    }
+}
+
+impl AsideLauncher for AsideCli {
+    fn launch(&self) -> Result<AsideTransport, LaunchError> {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow as _;
+        let program = Self::find().ok_or(LaunchError::NotInstalled)?;
+        let mut command = tokio::process::Command::new(program);
+        command
+            .arg("mcp")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .no_console_window();
+        goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
+        // Spawn lock, no console window, kill on drop and (Windows) a job for the whole tree.
+        let mut child =
+            goat2_engine_api::spawn_guard::OwnedChild::spawn(&mut command).map_err(|e| match e
+                .kind()
+            {
+                std::io::ErrorKind::NotFound => LaunchError::NotInstalled,
+                _ => LaunchError::Failed,
+            })?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(LaunchError::Failed);
+        };
+        Ok(AsideTransport {
+            reader: Box::new(stdout),
+            writer: Box::new(stdin),
+            child: Some(child),
+        })
+    }
+}
+
+struct Session {
+    client: McpStdio,
+    epoch: u64,
+    _child: Option<goat2_engine_api::spawn_guard::OwnedChild>,
+}
+
+enum SessionError {
+    NotInstalled,
+    NoReplTool,
+    Launch,
+    Mcp(McpError),
+}
+
+struct Checked {
+    at: Instant,
+    diagnosis: EngineDiagnosis,
+}
+
+/// What one repl call produced.
+enum Ran {
+    /// The script's result, and the session epoch it ran in.
+    Value(Value, u64),
+    /// The tab is not in the repl's scope any more (closed, or the repl restarted).
+    Gone,
+    Refused(ScreenTabRefusalReason),
+    /// The script threw: it may have changed the page.
+    Threw,
+    NotSent,
+    NoAnswer,
+}
+
+/// The Aside engine on this machine.
+pub struct AsideEngine {
+    device: String,
+    launcher: Arc<dyn AsideLauncher>,
+    budget: Duration,
+    session: tokio::sync::Mutex<Option<Session>>,
+    epochs: AtomicU64,
+    checked: Mutex<Option<Checked>>,
+    /// (thread key, tab id) -> the session epoch that opened it.
+    tabs: Mutex<HashMap<(String, String), u64>>,
+}
+
+impl std::fmt::Debug for AsideEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsideEngine")
+            .field("device", &self.device)
+            .finish()
+    }
+}
+
+impl AsideEngine {
+    pub fn new(device: impl Into<String>, launcher: Arc<dyn AsideLauncher>) -> Self {
+        Self::with_budget(device, launcher, DIAGNOSIS_BUDGET)
+    }
+
+    pub fn with_budget(
+        device: impl Into<String>,
+        launcher: Arc<dyn AsideLauncher>,
+        budget: Duration,
+    ) -> Self {
+        Self {
+            device: device.into(),
+            launcher,
+            budget,
+            session: tokio::sync::Mutex::new(None),
+            epochs: AtomicU64::new(0),
+            checked: Mutex::new(None),
+            tabs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn checked(&self) -> MutexGuard<'_, Option<Checked>> {
+        self.checked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn tabs(&self) -> MutexGuard<'_, HashMap<(String, String), u64>> {
+        self.tabs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Readiness, from a recent check or a new one.
+    pub async fn diagnose(&self) -> EngineDiagnosis {
+        if let Some(checked) = self.checked().as_ref()
+            && (checked.diagnosis.state == EngineDiagnosisState::Ready
+                || checked.at.elapsed() < RECHECK_AFTER)
+        {
+            return checked.diagnosis.clone();
+        }
+        let deadline = Instant::now() + self.budget;
+        let state = match tokio::time::timeout_at(deadline, self.session.lock()).await {
+            Err(_) => (EngineDiagnosisState::Busy, NEXT_BUSY),
+            Ok(mut slot) => self.probe(&mut slot, deadline).await,
+        };
+        self.remember(state.0, state.1)
+    }
+
+    async fn probe(
+        &self,
+        slot: &mut Option<Session>,
+        deadline: Instant,
+    ) -> (EngineDiagnosisState, &'static str) {
+        if let Err(error) = self.ensure_session(slot, deadline).await {
+            *slot = None;
+            return match error {
+                SessionError::NotInstalled => (EngineDiagnosisState::NotInstalled, NEXT_INSTALL),
+                SessionError::NoReplTool => (EngineDiagnosisState::NotInstalled, NEXT_UPDATE),
+                SessionError::Launch => (EngineDiagnosisState::NotRunning, NEXT_OPEN),
+                SessionError::Mcp(McpError::Timeout) => (EngineDiagnosisState::Busy, NEXT_BUSY),
+                SessionError::Mcp(McpError::Rpc(text)) => classify(&text),
+                SessionError::Mcp(_) => (EngineDiagnosisState::NotRunning, NEXT_OPEN),
+            };
+        }
+        let Some(session) = slot.as_mut() else {
+            return (EngineDiagnosisState::NotRunning, NEXT_OPEN);
+        };
+        let probe = json!({"title": REPL_TITLE, "code": READY_PROBE});
+        match session.client.call_tool("repl", probe, deadline).await {
+            Ok(out) if !out.is_error && out.text.trim() == "ASIDE_READY" => {
+                (EngineDiagnosisState::Ready, "")
+            }
+            Ok(out) => classify(&out.text),
+            Err(McpError::Rpc(text)) => classify(&text),
+            Err(McpError::Timeout) => (EngineDiagnosisState::Busy, NEXT_BUSY),
+            Err(McpError::NotSent | McpError::Closed | McpError::Protocol(_)) => {
+                *slot = None;
+                (EngineDiagnosisState::NotRunning, NEXT_OPEN)
+            }
+        }
+    }
+
+    fn remember(&self, state: EngineDiagnosisState, next_step: &str) -> EngineDiagnosis {
+        let diagnosis = EngineDiagnosis {
+            device: self.device.clone(),
+            engine: BrowserEngine::Aside,
+            state,
+            next_step: (!next_step.is_empty()).then(|| next_step.to_owned()),
+            checked_at: crate::util::now_rfc3339(),
+        };
+        *self.checked() = Some(Checked {
+            at: Instant::now(),
+            diagnosis: diagnosis.clone(),
+        });
+        diagnosis
+    }
+
+    /// Forgets a ready answer after a failed call, so the next tab checks again.
+    fn forget_ready(&self) {
+        let mut checked = self.checked();
+        if checked
+            .as_ref()
+            .is_some_and(|c| c.diagnosis.state == EngineDiagnosisState::Ready)
+        {
+            *checked = None;
+        }
+    }
+
+    async fn ensure_session(
+        &self,
+        slot: &mut Option<Session>,
+        deadline: Instant,
+    ) -> Result<(), SessionError> {
+        if slot.is_some() {
+            return Ok(());
+        }
+        let transport = self.launcher.launch().map_err(|e| match e {
+            LaunchError::NotInstalled => SessionError::NotInstalled,
+            LaunchError::Failed => SessionError::Launch,
+        })?;
+        let mut client = McpStdio::new(transport.reader, transport.writer);
+        let tools = client
+            .initialize("goat", deadline)
+            .await
+            .map_err(SessionError::Mcp)?;
+        if !tools.iter().any(|t| t == "repl") {
+            return Err(SessionError::NoReplTool);
+        }
+        *slot = Some(Session {
+            client,
+            epoch: self.epochs.fetch_add(1, Ordering::SeqCst) + 1,
+            _child: transport.child,
+        });
+        Ok(())
+    }
+
+    /// Runs one script. `epoch` is the session a tab belongs to: a call on a tab from an ended
+    /// session is refused, never run in a new one.
+    async fn run(&self, body: &str, deadline: Instant, epoch: Option<u64>) -> Ran {
+        let Ok(mut slot) = tokio::time::timeout_at(deadline, self.session.lock()).await else {
+            return Ran::NotSent;
+        };
+        if epoch.is_none() && self.ensure_session(&mut slot, deadline).await.is_err() {
+            *slot = None;
+            self.forget_ready();
+            return Ran::Refused(ScreenTabRefusalReason::Unavailable);
+        }
+        let Some(session) = slot.as_mut() else {
+            return Ran::Refused(ScreenTabRefusalReason::Disconnected);
+        };
+        if epoch.is_some_and(|e| e != session.epoch) {
+            return Ran::Refused(ScreenTabRefusalReason::Disconnected);
+        }
+        let ran_in = session.epoch;
+        let mark = format!("{RESULT_MARK}{} ", uuid::Uuid::new_v4().simple());
+        let code = format!(
+            "await (async () => {{\nconst __goatTabs = (globalThis.__goatTabs ??= new Map());\nconst __goatMark = {mark};\nconst out = async (t, extra = {{}}) => console.log(__goatMark + JSON.stringify({{ url: t.url(), title: await t.title(), ...extra }}));\n{body}\n}})();",
+            mark = js(&mark),
+        );
+        match session
+            .client
+            .call_tool("repl", json!({"title": REPL_TITLE, "code": code}), deadline)
+            .await
+        {
+            Ok(out) if !out.is_error => match parse_result(&out.text, &mark) {
+                Some(value) if value.get("gone") == Some(&Value::Bool(true)) => Ran::Gone,
+                Some(value) => Ran::Value(value, ran_in),
+                None => Ran::NoAnswer,
+            },
+            Ok(out) => {
+                if aside_unavailable(&out.text) {
+                    // Aside itself is not available: nothing ran in a page.
+                    self.forget_ready();
+                    Ran::Refused(ScreenTabRefusalReason::Unavailable)
+                } else {
+                    Ran::Threw
+                }
+            }
+            // The server refused the call before running it.
+            Err(McpError::Rpc(_)) => Ran::Refused(ScreenTabRefusalReason::Unavailable),
+            // The request never reached the server (it exited): nothing ran, the session is over.
+            Err(McpError::NotSent) => {
+                *slot = None;
+                self.forget_ready();
+                Ran::NotSent
+            }
+            Err(McpError::Timeout) => Ran::NoAnswer,
+            Err(McpError::Closed | McpError::Protocol(_)) => {
+                *slot = None;
+                self.forget_ready();
+                Ran::NoAnswer
+            }
+        }
+    }
+
+    /// Serves one request (see the module docs for which).
+    pub async fn send(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+    ) -> TabSend {
+        if let ScreenTabRequest::Open { url } = &request {
+            return self.open(thread_key, url.as_str(), deadline).await;
+        }
+        let Some(tab) = request_tab(&request) else {
+            return refused(ScreenTabRefusalReason::UnsupportedOp);
+        };
+        if tab.thread_id.as_str() != thread_key.as_str() {
+            return refused(ScreenTabRefusalReason::NotOwner);
+        }
+        let key = (
+            thread_key.as_str().to_owned(),
+            tab.tab_id.as_str().to_owned(),
+        );
+        let Some(epoch) = self.tabs().get(&key).copied() else {
+            return refused(ScreenTabRefusalReason::TabClosed);
+        };
+        let (body, effecting) = match &request {
+            ScreenTabRequest::Navigate { url, .. } => (
+                format!("await tab.goto({});\nawait out(tab);", js(url.as_str())),
+                true,
+            ),
+            ScreenTabRequest::History { direction, .. } => {
+                let step = match direction {
+                    ScreenTabHistoryDirection::Back => "goBack",
+                    ScreenTabHistoryDirection::Forward => "goForward",
+                };
+                (
+                    format!("const moved = await tab.{step}();\nawait out(tab, {{ moved: moved !== null }});"),
+                    true,
+                )
+            }
+            ScreenTabRequest::Reload { .. } => ("await tab.reload();\nawait out(tab);".to_owned(), true),
+            ScreenTabRequest::Close { .. } => (
+                format!(
+                    "await closeTab(tab);\n__goatTabs.delete({id});\nconsole.log(__goatMark + '{{}}');",
+                    id = js(&key.1),
+                ),
+                true,
+            ),
+            ScreenTabRequest::Status { .. } => ("await out(tab);".to_owned(), false),
+            ScreenTabRequest::ReadPage { .. } => (
+                "const text = await tab.evaluate(() => (document.body ? document.body.innerText : ''));\nawait out(tab, { text });".to_owned(),
+                false,
+            ),
+            _ => return refused(ScreenTabRefusalReason::UnsupportedOp),
+        };
+        let body = format!(
+            "const tab = __goatTabs.get({id});\nif (!tab) {{ console.log(__goatMark + JSON.stringify({{ gone: true }})); return; }}\n{body}",
+            id = js(&key.1),
+        );
+        match self.run(&body, deadline, Some(epoch)).await {
+            Ran::Value(value, _) => {
+                if matches!(request, ScreenTabRequest::Close { .. }) {
+                    self.tabs().remove(&key);
+                }
+                if matches!(request, ScreenTabRequest::History { .. })
+                    && value.get("moved") == Some(&Value::Bool(false))
+                {
+                    return refused(ScreenTabRefusalReason::NoHistoryEntry);
+                }
+                let value = match &request {
+                    ScreenTabRequest::ReadPage {
+                        max_chars, offset, ..
+                    } => read_page_value(value, *offset, *max_chars),
+                    _ => value,
+                };
+                ok(None, value)
+            }
+            Ran::Gone => {
+                self.tabs().remove(&key);
+                refused(ScreenTabRefusalReason::TabClosed)
+            }
+            other => unfinished(other, effecting),
+        }
+    }
+
+    async fn open(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        url: &str,
+        deadline: Instant,
+    ) -> TabSend {
+        let id = format!("{TAB_ID_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        let Some(tab_id) = ScreenRelayTabId::new(id.clone()) else {
+            return refused(ScreenTabRefusalReason::Unavailable);
+        };
+        // A full table refuses the new tab; a live tab is never forgotten to make room.
+        if self.tabs().len() >= MAX_TABS {
+            return refused(ScreenTabRefusalReason::TabLimit);
+        }
+        let body = format!(
+            "const tab = await openTab({url});\n__goatTabs.set({id}, tab);\nawait out(tab);",
+            url = js(url),
+            id = js(&id),
+        );
+        match self.run(&body, deadline, None).await {
+            Ran::Value(value, epoch) => {
+                self.tabs()
+                    .insert((thread_key.as_str().to_owned(), id), epoch);
+                let tab_ref = ScreenTabRef {
+                    thread_id: ThreadId::new(thread_key.as_str()),
+                    tab_id,
+                    generation: 1,
+                };
+                ok(Some(tab_ref), value)
+            }
+            Ran::Gone => refused(ScreenTabRefusalReason::Unavailable),
+            other => unfinished(other, true),
+        }
+    }
+}
+
+#[async_trait]
+impl ExternalTabEngine for AsideEngine {
+    fn engine(&self) -> BrowserEngine {
+        BrowserEngine::Aside
+    }
+
+    async fn diagnose(&self) -> EngineDiagnosis {
+        AsideEngine::diagnose(self).await
+    }
+
+    async fn send(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+    ) -> TabSend {
+        AsideEngine::send(self, thread_key, request, deadline).await
+    }
+}
+
+const NEXT_INSTALL: &str =
+    "Install Aside from aside.com and open it once; GOAT browser serves tabs until then";
+const NEXT_UPDATE: &str = "Update the Aside CLI (aside update) so it serves the repl tool";
+const NEXT_OPEN: &str = "Open Aside on this machine; GOAT checks it again on a later tab";
+const NEXT_SIGN_IN: &str =
+    "Sign in to Aside (Settings > Account > Devices, or run aside login) on this machine";
+const NEXT_BUSY: &str =
+    "Aside did not answer within 2 seconds; GOAT checks it again on a later tab";
+
+/// Reads the Aside CLI's own messages ("Sign in first: run 'aside login'", "Aside isn't running on
+/// this machine", "Start Aside Browser to use the local host"). Anything else reads as not running.
+fn classify(text: &str) -> (EngineDiagnosisState, &'static str) {
+    let lower = text.to_ascii_lowercase();
+    if ["sign in", "aside login", "not logged in", "device login"]
+        .iter()
+        .any(|w| lower.contains(w))
+    {
+        (EngineDiagnosisState::NotSignedIn, NEXT_SIGN_IN)
+    } else if lower.contains("busy") {
+        (EngineDiagnosisState::Busy, NEXT_BUSY)
+    } else {
+        (EngineDiagnosisState::NotRunning, NEXT_OPEN)
+    }
+}
+
+/// Whether a failed call's text is the Aside CLI saying Aside itself cannot serve (closed app,
+/// offline host, signed-out CLI), so no script ran. Matches the CLI's exact phrases only: a page
+/// error that mentions signing in is still a script error that may have changed the page.
+fn aside_unavailable(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "aside isn't running",
+        "start aside browser",
+        "the remote host is offline",
+        "sign in first: run 'aside login'",
+        "sign in to aside to use",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+}
+
+/// A JavaScript string literal (JSON strings are valid ES2019+ literals).
+fn js(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
+/// The last line the script printed with this call's `mark`.
+fn parse_result(text: &str, mark: &str) -> Option<Value> {
+    text.lines()
+        .rev()
+        .find_map(|line| line.trim_start().strip_prefix(mark))
+        .and_then(|json| serde_json::from_str(json.trim()).ok())
+}
+
+/// read_page's text window: `offset` and `max_chars` count characters.
+fn read_page_value(mut value: Value, offset: Option<u32>, max_chars: Option<u32>) -> Value {
+    let text = value
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let total = text.chars().count();
+    let start = (offset.unwrap_or(0) as usize).min(total);
+    let limit = max_chars
+        .map_or(READ_PAGE_DEFAULT_CHARS, |m| m as usize)
+        .min(READ_PAGE_MAX_CHARS);
+    let window: String = text.chars().skip(start).take(limit).collect();
+    let end = start + window.chars().count();
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("text".into(), Value::String(window));
+        obj.insert("format".into(), json!("text"));
+        obj.insert("offset".into(), json!(start));
+        obj.insert("totalChars".into(), json!(total));
+        obj.insert("truncated".into(), json!(end < total));
+        if end < total {
+            obj.insert("nextOffset".into(), json!(end));
+        }
+    }
+    value
+}
+
+fn ok(tab_ref: Option<ScreenTabRef>, value: Value) -> TabSend {
+    let truncated = ScreenRelayValue::new(value.clone()).is_none();
+    TabSend::Answered(ScreenTabOutcome::Ok {
+        tab_ref,
+        value: ScreenRelayValue::new(value),
+        truncated,
+        receipt: None,
+    })
+}
+
+fn refused(reason: ScreenTabRefusalReason) -> TabSend {
+    TabSend::Answered(ScreenTabOutcome::Refused {
+        reason,
+        receipt: None,
+    })
+}
+
+/// A call that did not finish cleanly: an effect may have landed unless nothing was sent.
+fn unfinished(ran: Ran, effecting: bool) -> TabSend {
+    match ran {
+        Ran::Refused(reason) => refused(reason),
+        Ran::NotSent => TabSend::NotSent,
+        Ran::NoAnswer => TabSend::NoAnswer,
+        Ran::Threw if effecting => TabSend::Answered(ScreenTabOutcome::Unknown {
+            reason: ScreenTabUnknownReason::LostChannel,
+        }),
+        Ran::Threw | Ran::Gone | Ran::Value(..) => refused(ScreenTabRefusalReason::Unavailable),
+    }
+}
+
+#[cfg(test)]
+#[path = "aside_tests.rs"]
+mod tests;

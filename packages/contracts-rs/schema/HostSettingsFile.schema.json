@@ -79,6 +79,14 @@
           "description": "This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;\nv1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates\nitself. An OpenCodex Child follows its Home's switch.",
           "type": "boolean"
         },
+        "blockedBrowserHosts": {
+          "default": [],
+          "description": "Hosts agent browser tabs may never reach, each blocking itself and its subdomains (v1 `blockedBrowserHosts`;\n[crate::blocked_browser_hosts]). A person's setting, enforced on every request in both the desktop and the\nheadless browser egress guards. Read strictly: an entry that does not normalize, or more than 256, makes the\nsettings file unreadable (agent browser access then stays off), never a silently shorter list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "cliProxyEnabled": {
           "default": false,
           "description": "Whether the optional secondary CLI proxy is enabled on this host. Strictly isolated from\nOpenCodex, which remains primary and never receives CLI proxy env vars. Default false.",

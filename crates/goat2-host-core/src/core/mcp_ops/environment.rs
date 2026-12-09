@@ -358,6 +358,7 @@ impl Host {
                 cell_status: status,
                 action,
                 engine: None,
+                engine_choice: None,
                 duration_ms,
                 images: Vec::new(),
             },

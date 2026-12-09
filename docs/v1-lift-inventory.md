@@ -1948,6 +1948,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./timelineRowContext | LIFT | apps/web/src/components/chat/timelineRowContext.ts |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./TimelineRowParts | LIFT | apps/web/src/components/chat/TimelineRowParts.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./UserMessageContextChips | BRIDGE | apps/web/src/components/chat/UserMessageContextChips.tsx |
+| apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../../seam/components/chat/RemoteReportsCard | SEAM | apps/web/src/v1/seam/components/chat/RemoteReportsCard.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./TimelineUserMessageRow.logic | LIFT | apps/web/src/components/chat/TimelineUserMessageRow.logic.ts |
 | apps/web/src/components/chat/TimelineV2EventRow.logic.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/chat/TimelineV2EventRow.logic.ts | ../../session-logic | LIFT | apps/web/src/session-logic.ts |

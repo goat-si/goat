@@ -56,7 +56,17 @@ vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   I18nManager: { isRTL: false },
   Linking: { openSettings: async () => {} },
+  BackHandler: { addEventListener: () => ({ remove: () => {} }) },
   ActivityIndicator: () => <span data-busy />,
+  ScrollView: (props: Props) => (
+    <div
+      data-testid={props.testID}
+      data-class={props.className}
+      data-style={JSON.stringify(props.style ?? null)}
+    >
+      {props.children}
+    </div>
+  ),
   View: (props: Props) => (
     <div
       data-testid={props.testID}

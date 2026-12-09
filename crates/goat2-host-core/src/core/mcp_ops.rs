@@ -3,6 +3,7 @@
 //! children; a worker may not start children (depth 1); a parent runs up to its configured
 //! concurrent child budget (default `DEFAULT_MAX_CHILDREN_PER_PARENT` = 32).
 
+use goat2_host_ports::unshipped::Unshipped;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -284,12 +285,7 @@ fn attachment_target(
     thread: Option<&ThreadId>,
 ) -> Result<ThreadId, Box<SurfaceError>> {
     if thread.is_some_and(|t| t != &caller.thread_id) {
-        return Err(Box::new(SurfaceError::new(
-            ErrorCode::Unavailable,
-            "not_available",
-            "Attachments can be sent only to the calling thread; other threads are not available yet",
-            false,
-        )));
+        return Err(Box::new(Unshipped::CrossThreadAttachment.surface_error()));
     }
     if host.inner.store.card(&caller.thread_id).is_none() {
         return Err(Box::new(SurfaceError::new(

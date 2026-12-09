@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use goat2_host_ports::unshipped::Unshipped;
 
 #[allow(clippy::too_many_arguments)] // reason: one operation's fields, as its callers hold them (moved unchanged)
 pub(super) async fn handle_remote_launch(
@@ -59,12 +60,7 @@ pub(super) async fn handle_remote_launch(
         );
     }
     if report_delivery == ReportDeliveryMode::Inbox {
-        return SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "not_available",
-            "reportDelivery 'inbox' is not available yet; use 'wake' or 'none'",
-            false,
-        );
+        return Unshipped::InboxReportDelivery.surface();
     }
     if message
         .as_ref()

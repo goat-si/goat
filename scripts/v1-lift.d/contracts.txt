@@ -200,7 +200,7 @@ packages/contracts/src/memoryRpc.ts
 packages/contracts/src/memoryStoreBudget.ts
 packages/contracts/src/memorySuggestions.ts
 packages/contracts/src/messageSenderNote.ts
-packages/contracts/src/model.ts
+adapted:packages/contracts/src/model.ts 76b2658bd0e6b1af5860eff41b8660ad102b051c8e7227028b5ee9c204b1694a  # GOAT 2 native video input: optional ModelCapabilities.videoInput schema field for provider/model video capability projection
 packages/contracts/src/modelSelection.ts
 packages/contracts/src/notes.ts
 packages/contracts/src/notesRpc.ts
