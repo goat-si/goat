@@ -87,6 +87,8 @@ export function MobileBotWork(props: {
   readonly taskCard?: ReactNode;
   /** The bot's face for the header chip Android draws above the chat. */
   readonly chipFace?: ReactNode;
+  /** Android: an action after the chat's header chip (Find in chat). */
+  readonly chipTrailing?: ReactNode;
   /** Back action for Android's custom top bar when the screen can pop. */
   readonly onBack?: (() => void) | undefined;
   readonly heroFace?: ReactNode;
@@ -850,6 +852,7 @@ export function MobileBotWork(props: {
         <MobileBotHomeChip
           botName={botName}
           face={props.chipFace}
+          trailing={props.chipTrailing}
           onOpen={() => setOpen(true)}
           onBack={props.onBack}
         />

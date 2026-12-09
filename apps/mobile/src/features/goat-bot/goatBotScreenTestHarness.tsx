@@ -257,6 +257,15 @@ const list = vi.hoisted(() => ({
   // Rows whose cells are scrolled out of the window: their items stay in the data.
   unmounted: new Set<string>(),
 }));
+// Find in chat has its own tests (features/conversation-find); the chat only places it.
+vi.mock("../conversation-find/ConversationFind", () => ({
+  BotConversationFind: () => null,
+  botConversationFindKey: (environmentId: string, threadId: string) => `bot:${environmentId}:${threadId}`,
+}));
+vi.mock("../conversation-find/BotFindHeaderButton", () => ({
+  BotFindHeaderButton: () => null,
+  BotFindChipButton: () => null,
+}));
 vi.mock("./GoatBotFace", () => ({
   // Android's chip face beside Home.
   GoatBotChipFace: () => null,

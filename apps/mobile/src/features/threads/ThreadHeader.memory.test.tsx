@@ -73,6 +73,7 @@ vi.mock("../../components/ui/AppBar", () => ({
   ),
 }));
 import { ThreadHeader } from "./ThreadHeader";
+import { closeConversationFind, readConversationFind } from "../conversation-find/conversationFindStore";
 let h: NativeMemoryHarness;
 let view: ReturnType<typeof renderNative>;
 afterEach(async () => {
@@ -115,6 +116,10 @@ it("keeps Copy thread on a remote thread, hides its other actions and keeps the 
     id: "goat2-remote:studio:thread",
     title: "Remote thread",
   });
+  // Find works on what the phone holds, so a remote thread has it as well.
+  await view.click("Find in thread");
+  expect(readConversationFind().key).toBe(`${nativeEnv}:goat2-remote:studio:thread`);
+  closeConversationFind();
 });
 it("keeps memory management out of persistent headers on both platforms", async () => {
   h = createNativeMemoryHarness();
