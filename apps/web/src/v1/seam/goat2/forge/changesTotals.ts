@@ -4,7 +4,7 @@
 // (one cached query); GOAT 2 asks the host's `vcs_diff` branch scope with the same base and whitespace choice the
 // Changes tab uses, and falls back to `status.branchChanges` -> `status.workingTree` in exact v1 precedence order.
 import type { PullRequestChangeBreakdown } from "@goat/contracts";
-import { summarizeChangedFiles } from "@goat/shared/changedFileKind";
+import { summarizeChangedFiles } from "../changes/changedFileKind";
 import type { GitStatusResult } from "@goat2/contracts-rs";
 import { useEffect, useState } from "react";
 import type { HostClient } from "../../../../host/client.ts";

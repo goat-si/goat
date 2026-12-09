@@ -7,7 +7,7 @@
 import { ThreadId, type RunId } from "@goat/contracts";
 import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
-import { isTestChangedFile } from "@goat/shared/changedFileKind";
+import { isTestChangedFile } from "./changedFileKind";
 import { isKnownTurnItem, type ThreadCard } from "@goat2/contracts-rs";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useClient, useThread, useThreadView } from "../../../../host/HostProvider.tsx";
