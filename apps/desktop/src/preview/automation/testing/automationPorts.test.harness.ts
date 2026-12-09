@@ -1,0 +1,168 @@
+// Shared fake tab source, renderer and fixtures for the automation port tests (AutomationPorts.test.ts,
+// AutomationPortsObserve.test.ts).
+import type { DesktopPreviewTabState } from "../../previewContracts.ts";
+import { DispatchExpiredError, type AgentTabRef } from "../AutomationPort.ts";
+import { createAutomationPorts, runtimeTabIdFor } from "../AutomationPorts.ts";
+
+export const THREAD = "env1:thread1";
+export const OTHER = "env1:thread2";
+export const state = (tabId: string, over: Partial<DesktopPreviewTabState> = {}): DesktopPreviewTabState =>
+  ({
+    tabId,
+    webContentsId: null,
+    navStatus: { kind: "Idle" },
+    canGoBack: false,
+    canGoForward: false,
+    zoomFactor: 1,
+    pictureInPicture: false,
+    colorScheme: "system",
+    audioMuted: false,
+    audible: false,
+    controller: "none",
+    capturing: false,
+    updatedAt: "",
+    ...over,
+  }) as DesktopPreviewTabState;
+
+export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000) {
+  const tabs = new Map<string, DesktopPreviewTabState>();
+  const listeners = new Set<(id: string, s: DesktopPreviewTabState) => void>();
+  const calls: string[] = [];
+  const opens: Array<{ threadKey: string; tabId: string; url: string }> = [];
+  // One fake debugger session per tab: records sends, emits events and detaches on demand.
+  const sent: Array<[string, string, Record<string, unknown>]> = [];
+  const eventListeners = new Set<(method: string, params: unknown) => void>();
+  const detachListeners = new Set<() => void>();
+  let devtools = false;
+  let sendResult: unknown = {};
+  let sendFails = false;
+  let sources: unknown = null;
+  let sourcesThrow = false;
+  let sourcesReads = 0;
+  /** The tab source's navigate waits past the caller's deadline (a busy page) and does not act. */
+  let navigateExpires = false;
+  /** Main drops the renderer request: its deadline passed before it could be sent (Manager.rendererDeadline). */
+  let rendererLate = false;
+  let next = 0;
+  const ports = createAutomationPorts({
+    epoch: "0".repeat(32),
+    newTabId: () => `tab${++next}`,
+    openWaitMs,
+    openCommitWaitMs,
+    renderer: {
+      open: (request) => {
+        if (rendererLate) return false;
+        opens.push(request);
+        return true;
+      },
+      close: ({ threadKey, tabId }) => {
+        if (rendererLate) return false;
+        calls.push(`close ${tabId}`);
+        remove(runtimeTabIdFor(threadKey, tabId) as string);
+      },
+    },
+    tabs: {
+      observeSources: async (id) => { sourcesReads++; if (sourcesThrow) throw new Error("collection failed"); return devtools ? "devtools_open" : tabs.get(id)?.webContentsId ? (sources as never) : null; },
+      cdp: async (id) =>
+        devtools
+          ? "devtools_open"
+          : tabs.get(id)?.webContentsId
+            ? {
+                send: async (method, params) => {
+                  sent.push([id, method, params]);
+                  if (sendFails) throw new Error("detached");
+                  return sendResult;
+                },
+                onEvent: (listener) => (eventListeners.add(listener), () => eventListeners.delete(listener)),
+                onDetach: (listener) => (detachListeners.add(listener), () => detachListeners.delete(listener)),
+                devtoolsOpen: () => devtools,
+              }
+            : null,
+      state: (id) => tabs.get(id) ?? null,
+      subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
+      navigate: async (id, url) => {
+        if (navigateExpires) throw new DispatchExpiredError();
+        calls.push(`navigate ${id} ${url}`);
+      },
+      goBack: async (id) => void calls.push(`back ${id}`),
+      goForward: async (id) => void calls.push(`forward ${id}`),
+    },
+  });
+  const set = (id: string, s: DesktopPreviewTabState) => {
+    tabs.set(id, s);
+    for (const listener of [...listeners]) listener(id, s);
+  };
+  const remove = (id: string) => {
+    const last = tabs.get(id) ?? state(id);
+    tabs.delete(id);
+    for (const listener of [...listeners]) listener(id, { ...last, webContentsId: null, navStatus: { kind: "Idle" } });
+  };
+  /** The renderer hosted the last requested tab and its guest attached. */
+  const attach = (webContentsId = 7, over: Partial<DesktopPreviewTabState> = {}) => {
+    const request = opens.at(-1) as { threadKey: string; tabId: string; url: string };
+    const id = runtimeTabIdFor(request.threadKey, request.tabId) as string;
+    set(id, state(id, { webContentsId, navStatus: { kind: "Success", url: request.url, title: "" }, ...over }));
+    return id;
+  };
+  const cdpEvent = (method: string, params: unknown) => {
+    for (const listener of [...eventListeners]) listener(method, params);
+  };
+  const detach = () => {
+    for (const listener of [...detachListeners]) listener();
+  };
+  return {
+    ports, tabs, calls, opens, set, remove, attach, sent, cdpEvent, detach,
+    listenerCount: () => eventListeners.size + detachListeners.size,
+    setDevtools: (value: boolean) => (devtools = value),
+    setSendResult: (value: unknown) => (sendResult = value),
+    setSendFails: (value: boolean) => (sendFails = value),
+    setSources: (value: unknown) => (sources = value),
+    setSourcesThrow: (value: boolean) => (sourcesThrow = value),
+    sourcesReads: () => sourcesReads,
+    setNavigateExpires: (value: boolean) => (navigateExpires = value),
+    setRendererLate: (value: boolean) => (rendererLate = value),
+  };
+}
+export const flush = () => new Promise((resolve) => setImmediate(resolve));
+export const E = "0".repeat(32);
+export const id = (seq: number) => `${E}.host-1:${seq}`;
+
+export async function openTab(h: ReturnType<typeof harness>, port: ReturnType<ReturnType<typeof harness>["ports"]["portFor"]>, seq = 1) {
+  const opening = port.openAgentTab({ requestId: id(seq), url: "https://example.com/" });
+  await flush();
+  const runtime = h.attach(40 + seq);
+  return { ref: (await opening) as AgentTabRef, runtime };
+}
+
+/** A one-document page: a password field holding a value and a text run that echoes it, plus a heading. */
+export const echoPage = (secret: string) => ({
+  title: "Login",
+  cookiesComplete: true,
+  metadataSourcesComplete: true,
+  cookies: [{ name: "sid", value: "s3ssionCookieValue42" }],
+  ax: [{ backendDOMNodeId: 3, role: { value: "heading" }, name: { value: "Sign in" } }],
+  frameTree: { frame: { id: "F0", url: "https://login.example/" } },
+  snapshot: {
+    strings: ["https://login.example/", "F0", "#document", "H1", "INPUT", "type", "password", "#text", "Sign in", `You typed ${secret}`, secret, "visible", "none", "Cookie s3ssionCookieValue42"],
+    documents: [
+      {
+        documentURL: 0,
+        frameId: 1,
+        nodes: {
+          parentIndex: [-1, 0, 1, 0, 0, 0],
+          nodeType: [9, 1, 3, 1, 3, 3],
+          nodeName: [2, 3, 7, 4, 7, 7],
+          backendNodeId: [1, 3, 4, 5, 6, 7],
+          attributes: [[], [], [], [5, 6], [], []],
+          inputValue: { index: [3], value: [10] },
+        },
+        layout: {
+          nodeIndex: [1, 2, 3, 4, 5],
+          styles: [[11, 12], [11, 12], [11, 12], [11, 12], [11, 12]],
+          bounds: [[0, 0, 10, 10], [0, 0, 10, 10], [0, 10, 10, 10], [0, 20, 10, 10], [0, 30, 10, 10]],
+          text: [-1, 8, -1, 9, 13],
+        },
+      },
+    ],
+  },
+});
