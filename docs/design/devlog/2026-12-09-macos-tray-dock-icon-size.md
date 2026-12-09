@@ -50,6 +50,7 @@ Branch `goat2_icon-size-4759`; implementation commit `09ba472595`.
   captures are its evidence.
 - Observed: the renderer run twice gives byte-identical `goat2.icns`, `goat2-macos-1024.png` and `trayTemplate@2x.png`;
   run on the old SVGs it reproduces the old 1024 PNG up to edge anti-aliasing (802 pixels differ by > 16).
+- C-Gate (Terra xhigh): PASS, P2/P3 fixed before the PR: the renderer passes a percent-encoded file URL (a checkout path with a space and # renders byte-identical output) and writes tracked files only after every output exists; the icns test validates chunk lengths, checks ic04/ic05 by chunk type and checks tile and glyph geometry on every PNG size (32..1024 px), failing on the baseline with "ic12 glyph is 34 of 52 px wide".
 - Red-first: `node --test src/tray/macIconAssets.test.ts` (apps/desktop) fails 2 of 3 with the baseline assets (template
   size; "Dock glyph is 538 px wide") and passes 3 of 3 with the new ones.
 - `node --test 'src/tray/*.test.ts'`: 32 pass, 0 fail, 2 cancelled; the 2 cancelled are in `stopComputerUse.test.ts` and

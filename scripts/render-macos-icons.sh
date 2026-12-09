@@ -14,10 +14,12 @@ python3 -c 'import PIL' 2>/dev/null || { echo "python3 Pillow not found" >&2; ex
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+file_url() { python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve().as_uri())' "$1"; }
+
 render_1024() { # <svg> <png>: rasterise a 1024x1024 SVG with a transparent background
   "$CHROME" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
     --default-background-color=00000000 --window-size=1024,1024 --user-data-dir="$WORK/chrome" \
-    --screenshot="$2" "file://$PWD/$1" >/dev/null 2>&1
+    --screenshot="$2" "$(file_url "$1")" >/dev/null 2>&1
   [[ -s "$2" ]] || { echo "Chrome did not render $1" >&2; exit 1; }
 }
 
@@ -30,7 +32,7 @@ from PIL import Image
 work = sys.argv[1]
 app = Image.open(f"{work}/app.png").convert("RGBA")
 assert app.size == (1024, 1024), app.size
-app.save("assets/goat2/goat2-macos-1024.png", optimize=True)
+app.save(f"{work}/goat2-macos-1024.png", optimize=True)
 iconset = f"{work}/goat2.iconset"
 import os
 os.makedirs(iconset)
@@ -46,8 +48,11 @@ for pixels, name in ((18, "trayTemplate.png"), (36, "trayTemplate@2x.png")):
     a = alpha.resize((pixels, pixels), Image.LANCZOS)
     out = Image.new("RGBA", (pixels, pixels), (0, 0, 0, 0))
     out.putalpha(a)
-    out.save(f"apps/desktop/resources/tray/{name}", optimize=True)
+    out.save(f"{work}/{name}", optimize=True)
 PY
-iconutil -c icns -o assets/goat2/goat2.icns "$WORK/goat2.iconset"
+iconutil -c icns -o "$WORK/goat2.icns" "$WORK/goat2.iconset"
+# Every output exists before any tracked file changes.
+cp "$WORK/goat2-macos-1024.png" "$WORK/goat2.icns" assets/goat2/
+cp "$WORK/trayTemplate.png" "$WORK/trayTemplate@2x.png" apps/desktop/resources/tray/
 node scripts/embed-tray-assets.mjs
 echo "rendered goat2-macos-1024.png, goat2.icns, trayTemplate.png, trayTemplate@2x.png; re-embedded trayAssets.ts"

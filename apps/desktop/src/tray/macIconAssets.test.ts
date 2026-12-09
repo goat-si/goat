@@ -78,31 +78,36 @@ it('keeps the Windows and Linux tray icons at their own sizes', () => {
   assert.deepEqual([fromDataUrl(assets.normal).width, fromDataUrl(assets.normal2x).width, fromDataUrl(assets.linux).width], [16, 32, 32]);
 });
 
-it('draws the Dock icon glyph large inside the Apple grid tile', () => {
+it('draws the Dock icon glyph large inside the Apple grid tile at every size', () => {
   const icns = readFileSync(new URL('../../../../assets/goat2/goat2.icns', import.meta.url));
   assert.equal(icns.subarray(0, 4).toString('latin1'), 'icns');
-  const sizes = new Map<string, number>();
-  let large: Rgba | undefined;
+  assert.equal(icns.readUInt32BE(4), icns.length, 'icns header length');
+  const types = new Set<string>();
+  const images = new Map<string, Rgba>();
   for (let offset = 8; offset < icns.length;) {
+    assert.ok(offset + 8 <= icns.length, 'truncated icns chunk header at byte ' + offset);
     const type = icns.subarray(offset, offset + 4).toString('latin1');
     const length = icns.readUInt32BE(offset + 4);
+    assert.ok(length >= 8 && offset + length <= icns.length, 'bad icns chunk length ' + length + ' for ' + type);
     const body = icns.subarray(offset + 8, offset + length);
-    if (body.subarray(1, 4).toString('latin1') === 'PNG') {
-      const image = decodePng(body);
-      sizes.set(type, image.width);
-      if (type === 'ic10') large = image;
-    }
+    types.add(type);
+    if (body.subarray(1, 4).toString('latin1') === 'PNG') images.set(type, decodePng(body));
     offset += length;
   }
   // Every iconutil representation is present: 16 and 32 px as ARGB (ic04, ic05), the rest as PNG.
-  assert.deepEqual(Object.fromEntries([...sizes].sort()), { ic07: 128, ic08: 256, ic09: 512, ic10: 1024, ic11: 32, ic12: 64, ic13: 256, ic14: 512 });
-  for (const type of ['ic04', 'ic05']) assert.ok(icns.includes(Buffer.from(type, 'latin1')), `goat2.icns has no ${type} representation`);
-  assert.ok(large, 'goat2.icns has no 1024 px (ic10) representation');
-  // The tile stays on Apple's macOS grid: 824 px with 100 px margins on the 1024 canvas.
-  assert.deepEqual(bbox(large, (_r, _g, _b, a) => a > 128), { left: 100, top: 100, width: 824, height: 824 });
-  // The head (light pixels) fills about 80% x 70% of the tile; it was 65% x 58%.
-  const glyph = bbox(large, (r, g, b, a) => a > 128 && r + g + b > 3 * 128);
-  assert.ok(glyph.width >= 0.75 * 824, `Dock glyph is ${glyph.width} px wide`);
-  assert.ok(glyph.height >= 0.66 * 824, `Dock glyph is ${glyph.height} px tall`);
-  assert.ok(Math.abs(glyph.left + glyph.width / 2 - 512) <= 4, 'Dock glyph is centred horizontally');
+  for (const type of ['ic04', 'ic05']) assert.ok(types.has(type), 'goat2.icns has no ' + type + ' representation');
+  const sizes = Object.fromEntries([...images].map(([type, image]) => [type, image.width] as const).sort());
+  assert.deepEqual(sizes, { ic07: 128, ic08: 256, ic09: 512, ic10: 1024, ic11: 32, ic12: 64, ic13: 256, ic14: 512 });
+  for (const [type, image] of images) {
+    // The tile stays on Apple's macOS grid: 824 px with 100 px margins on the 1024 canvas, scaled (+-1 px).
+    const tile = bbox(image, (_r, _g, _b, a) => a > 128);
+    const expected = (image.width * 824) / 1024;
+    assert.ok(Math.abs(tile.width - expected) <= 1 && Math.abs(tile.height - expected) <= 1, type + ' tile is ' + tile.width + ' px');
+    assert.ok(Math.abs(tile.left + tile.width / 2 - image.width / 2) <= 1, type + ' tile is centred');
+    // The head (light pixels) fills about 80% x 70% of the tile at every size; it was 65% x 58%.
+    const glyph = bbox(image, (r, g, b, a) => a > 128 && r + g + b > 3 * 128);
+    assert.ok(glyph.width >= 0.75 * tile.width, type + ' glyph is ' + glyph.width + ' of ' + tile.width + ' px wide');
+    assert.ok(glyph.height >= 0.66 * tile.height, type + ' glyph is ' + glyph.height + ' of ' + tile.height + ' px tall');
+    assert.ok(Math.abs(glyph.left + glyph.width / 2 - image.width / 2) <= Math.max(1, image.width / 256), type + ' glyph is centred');
+  }
 });
