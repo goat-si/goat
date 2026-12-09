@@ -586,7 +586,7 @@ impl Host {
         }
         if status == goat2_contracts::ScreenRunStatus::Completed && held_count > images.len() {
             value["screenshotHint"] = json!(
-                "One or more captured screenshots were omitted because their imageRef was not included in the cell's return value. Return the screenshot object (e.g. `const shot = await app.screenshot(); return { shot };`) to receive visible image blocks."
+                "One or more captured screenshots were omitted because their imageRef was not included in the cell's return value. Return the screenshot or observation object (or its `imageRef`) directly to receive visible image blocks — e.g. `const shot = await app.screenshot(); return { shot };` or `const obs = await phone.observe({ screenshot: true }); return { obs };` (`tab.observe({ screenshot: true })` works the same way)."
             );
         }
         if let Some(host_errors) = frame
