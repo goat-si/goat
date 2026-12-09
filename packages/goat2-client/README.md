@@ -8,6 +8,8 @@ What lives here today (pilot, devlog `docs/design/devlog/2026-12-07-goat2-client
 
 - `MachineInterestCoordinator` (`src/machineInterest.ts`): per-machine Pen 2 interest holds folded to one
   `set_machine_interest` / `open_machine` stream per connection.
+- `foldMachineInterest` (`src/machineInterest.ts`): the focus > visible > summary level rule the coordinator and the
+  phone's socket governor share (devlog `docs/design/devlog/2026-12-09-part3-step1-client-ratchets.md`).
 - `isFailedStartHold` (`src/failedStart.ts`): a card whose engine could not start reads as a failed run.
 
 Slice 2 (devlog `docs/design/devlog/2026-12-07-goat2-client-s2.md`):

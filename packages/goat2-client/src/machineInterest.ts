@@ -3,6 +3,27 @@ import type { HostTransportPort } from "./ports.ts";
 
 export type ElevatedMachineInterest = "focus" | "visible";
 
+/** The level a machine's held interest folds to; a hold above summary is always focus or visible. */
+export type FoldedMachineInterest = ElevatedMachineInterest | "summary";
+
+/**
+ * Folds the levels held on one machine to the level the host should see: `"focus"` over `"visible"` over
+ * `"summary"`. A hidden client (backgrounded document or app) holds nothing above summary. The coordinator and the
+ * phone's socket governor both decide a machine's level with this rule.
+ */
+export function foldMachineInterest(
+  levels: Iterable<ElevatedMachineInterest>,
+  options?: { readonly hidden?: boolean },
+): FoldedMachineInterest {
+  if (options?.hidden === true) return "summary";
+  let folded: FoldedMachineInterest = "summary";
+  for (const level of levels) {
+    if (level === "focus") return "focus";
+    folded = "visible";
+  }
+  return folded;
+}
+
 export interface MachineInterestHoldOptions {
   /** Also send `open_machine` so the host dials/reuses the link and fetches status (see {@link OpenMachineOnce}). */
   readonly open?: boolean;
@@ -59,12 +80,13 @@ interface MachineEntry {
   opened: boolean;
 }
 
+function holdLevels(entry: MachineEntry): Iterable<ElevatedMachineInterest> {
+  return [...entry.holds].map((hold) => hold.level);
+}
+
 function effectiveLevel(entry: MachineEntry, hidden: boolean): ElevatedMachineInterest | null {
-  if (hidden || entry.holds.size === 0) return null;
-  for (const h of entry.holds) {
-    if (h.level === "focus") return "focus";
-  }
-  return "visible";
+  const folded = foldMachineInterest(holdLevels(entry), { hidden });
+  return folded === "summary" ? null : folded;
 }
 
 function wantsOpen(entry: MachineEntry, hidden: boolean): boolean {
