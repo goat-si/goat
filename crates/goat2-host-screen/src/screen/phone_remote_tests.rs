@@ -660,3 +660,62 @@ async fn the_owners_phone_use_switch_and_odd_caller_ids_refuse() {
     }
     assert!(engine.calls.lock().unwrap().is_empty());
 }
+
+// ------------------------------------------------------------------ a real screen cell
+
+#[tokio::test]
+async fn a_screen_cell_drives_another_machines_phone_through_the_guest() {
+    use crate::screen::child::CellRequest;
+    use crate::screen::supervisor::Supervisor;
+    // This host has no phones of its own: the cell's readiness gate must not block a remote bind.
+    let transport = FakeTransport::ok();
+    let engine: Arc<dyn PhoneEngine> = Arc::new(router(None, Some(transport.clone())));
+    let supervisor = Supervisor::new(crate::screen::test_support::ensure_helper())
+        .with_phone_engine(Some(engine));
+    let code = r#"
+        let refused = null;
+        try { await screen.phone({ host: 5 }); } catch (e) { refused = e.code; }
+        const phone = await screen.phone({ host: ' mac-b ' });
+        const obs = await phone.observe({ screenshot: true });
+        await phone.claimControl();
+        await phone.tap({ x: 5, y: 6 });
+        return { refused, device: phone.deviceId, host: obs.host };
+    "#;
+    let request = CellRequest {
+        run_id: "run-1",
+        turn_id: "turn-r",
+        cell_id: "cell-r",
+        code,
+        reset: false,
+        limits: json!({}),
+        wall_ms: 30_000,
+        mode: crate::screen::goat_port::CellMode::Screen,
+        code_ctx: None,
+        binding_hints: crate::screen::ScreenBindingHints::empty(),
+        upload_roots: &[],
+        brain_deadline: None,
+    };
+    let result = supervisor
+        .run(supervisor.admit("thr_cell").unwrap(), request)
+        .await
+        .unwrap();
+    assert_eq!(result.frame["status"], "completed", "{}", result.frame);
+    assert_eq!(
+        result.frame["value"],
+        json!({"refused": "invalid_argument", "device": "sim-b", "host": "mac-b"}),
+        "{}",
+        result.frame
+    );
+    let sent = transport.sent.lock().unwrap();
+    assert_eq!(
+        sent.iter().map(|s| s.2.method).collect::<Vec<_>>(),
+        vec![
+            RemotePhoneMethod::Bind,
+            RemotePhoneMethod::Observe,
+            RemotePhoneMethod::ClaimControl,
+            RemotePhoneMethod::Tap
+        ]
+    );
+    assert!(sent.iter().all(|s| s.0 == "mac-b" && s.1.as_str() == "thr_cell"));
+    assert_eq!(sent[3].2.args, json!({"x": 5, "y": 6}).as_object().cloned().unwrap());
+}
