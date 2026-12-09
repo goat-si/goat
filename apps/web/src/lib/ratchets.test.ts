@@ -183,9 +183,11 @@ describe("ratchets scope & AST analyzer", () => {
       "  return <>",
       "    <button {...(title === undefined ? {} : { title })} />",
       '    <div {...{ "aria-label": "x", title: "bad" }} />',
+      '    <span {...{ role: "note", ...(title && { title }) }} />',
       '    <iframe {...{ title: "embedded" }} />',
       "    <div {...extra} />",
       '    <Card {...{ title: "heading" }} />',
+      '    <div {...{ onClick: () => log({ title: "x" }), data: { title: "nested" } }} />',
       "  </>;",
       "}",
     ].join("\n");
@@ -194,6 +196,7 @@ describe("ratchets scope & AST analyzer", () => {
     expect(findings.map((f) => [f.line, f.detail])).toEqual([
       [3, "<button {...{ title }}>"],
       [4, "<div {...{ title }}>"],
+      [5, "<span {...{ title }}>"],
     ]);
   });
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -15,6 +15,8 @@ afterEach(() => {
 
 describe("ThreadFrame window controls", () => {
   it("shows the terminal drawer and right panel hints with the app tooltip, never a native title", () => {
+    const toggleTerminal = vi.fn();
+    const togglePanel = vi.fn();
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -25,9 +27,10 @@ describe("ThreadFrame window controls", () => {
     act(() => {
       root.render(
         <ThreadFrame rail={null} main={null} header={null} lights={null} sidebar={null} toggle={null} stamp={null} sidebarWidth={0}
-          bottom={{ role: "button", tabIndex: 0, "aria-label": "Toggle terminal drawer", "data-terminal-drawer-toggle": "" }}
+          bottom={{ role: "button", tabIndex: 0, "aria-label": "Toggle terminal drawer", "data-terminal-drawer-toggle": "", onClick: toggleTerminal,
+            onKeyDown: (e) => { if (e.key === "Enter") toggleTerminal(); } }}
           bottomHint="Toggle terminal drawer (⌘J)"
-          panel={{ role: "button", tabIndex: 0, "aria-label": "Toggle right panel", "data-right-panel-toggle": "" }}
+          panel={{ role: "button", tabIndex: 0, "aria-label": "Toggle right panel", "data-right-panel-toggle": "", onClick: togglePanel }}
           panelHint="Toggle right panel" />,
       );
     });
@@ -41,5 +44,13 @@ describe("ThreadFrame window controls", () => {
     expect(terminal?.getAttribute("aria-label")).toBe("Toggle terminal drawer");
     expect(terminal?.getAttribute("tabindex")).toBe("0");
     expect(panel?.getAttribute("aria-label")).toBe("Toggle right panel");
+
+    // The tooltip wrapper keeps the control itself focusable and its own handlers working.
+    act(() => terminal?.focus());
+    expect(document.activeElement).toBe(terminal);
+    act(() => { terminal?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    act(() => { terminal?.click(); panel?.click(); });
+    expect(toggleTerminal).toHaveBeenCalledTimes(2);
+    expect(togglePanel).toHaveBeenCalledTimes(1);
   });
 });

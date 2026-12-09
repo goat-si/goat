@@ -483,15 +483,28 @@ function placeholderHits(file: string, text: string): PlaceholderHit[] {
 }
 
 /** A JSX spread whose expression builds an object literal with a title key ({...{ title }}, {...(c ? { title } : {})}):
- * on an intrinsic tag it is a native title tooltip like a title= attribute (native-title-tooltips). */
-export function spreadsLiteralTitle(expression: ts.Node): boolean {
-  if (ts.isObjectLiteralExpression(expression)) {
-    const titled = expression.properties.some((property) =>
-      (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
-      (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) &&
-      property.name.text === "title");
-    if (titled) return true;
+ * on an intrinsic tag it is a native title tooltip like a title= attribute (native-title-tooltips). Only the paths that
+ * end up in the spread object are followed (parentheses, ?:, && || ??, nested spreads): a { title } inside a callback
+ * or a nested value never reaches the DOM. A named object (const p = { title }; {...p}) is out of reach of this check. */
+export function spreadsLiteralTitle(expression: ts.Expression): boolean {
+  if (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression)) {
+    return spreadsLiteralTitle(expression.expression);
   }
-  return ts.forEachChild(expression, (child) => (spreadsLiteralTitle(child) ? true : undefined)) === true;
+  if (ts.isConditionalExpression(expression)) return spreadsLiteralTitle(expression.whenTrue) || spreadsLiteralTitle(expression.whenFalse);
+  if (ts.isBinaryExpression(expression)) {
+    const kind = expression.operatorToken.kind;
+    if (kind === ts.SyntaxKind.AmpersandAmpersandToken) return spreadsLiteralTitle(expression.right);
+    if (kind === ts.SyntaxKind.BarBarToken || kind === ts.SyntaxKind.QuestionQuestionToken) {
+      return spreadsLiteralTitle(expression.left) || spreadsLiteralTitle(expression.right);
+    }
+    return false;
+  }
+  if (!ts.isObjectLiteralExpression(expression)) return false;
+  return expression.properties.some((property) =>
+    ts.isSpreadAssignment(property)
+      ? spreadsLiteralTitle(property.expression)
+      : (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
+        (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) &&
+        property.name.text === "title");
 }
 
