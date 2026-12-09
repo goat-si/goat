@@ -68,6 +68,19 @@ Observed on the lane branch:
 - A custom `GOAT2_DATA_DIR` whose parent is not the user's home sees no `~/.goat2*` / `~/.goat` homes. Reading the real home from every scratch host would break test isolation; this needs an explicit home option.
 - Link records carry no head SHA. Committer time after `mergedAt` stands in for GOAT 1's `headSha` equality.
 - Hard links shared with files outside the tree count fully. The size cache is keyed by path string.
-- Terminal bindings (v1 `hasTerminal`) are still not a cleanup keep.
-- The pre-move recheck does not run the merged-PR match again: an open link added after the plan, with HEAD unchanged, does not stop that move (round 2 P2).
 - Same-device bind mounts are walked on Unix. The GOAT 1 read has the 100,000-row cap but not v1's 8 MB cap.
+
+## Follow-up: remaining gaps (branch `goat2_p507-worktree-4-gaps`)
+Base `origin/goat2` `e02c13d8e7` (after #4707 and the Wave A move #4835).
+
+### Audit
+All four items above are on the base and wired end to end: the on-merge rule (`plan.rs`, `pr_sync.rs` wake), measured `bytes` (`disk_usage.rs`, report and inventory), other GOAT homes (`other_homes.rs`, plan and recheck), and `worktree.restore` (`catalog/part5_ops.json`, `goat2-host-mcp` router, `goat2-host-core/src/mcp/part5_ops.rs`, `mcp_part5_ops` tests). Two items of the Open list above were real gaps: automatic cleanup removed a worktree with a live terminal in it, and the recheck before a move did not match the merged pull request again.
+
+### Changes
+- **Open terminals.** `TerminalService::open_terminals` (`goat2-host-terminal`) lists the live terminals of the per-user core once per pass, this host's and every other owner's, without starting a stopped core (none running: none open; unread within 5 s: every worktree is kept). The plan (`plan.rs`, next to the other-homes check) and the recheck before each move keep a worktree a live terminal works in or below with "open terminal", as GOAT 1 does (`storageCleanup.ts` `hasTerminal` :537-547, :637, :760 @ `905c3e48af9`). The explicit remove path still closes this host's terminals first; automatic cleanup never closes one.
+- **Merged PR recheck.** `Decision.merged_pr` carries the pull request a `worktree_on_merge` removal relies on. The recheck asks `ForgeHost::merged_pr_for_card` (also used by the plan) again and keeps the worktree with "pull request changed since check" when the match is gone (for example an open pull request of the same branch linked after the plan) or names another pull request.
+- **Ratchet.** The report-entry builder moved from `cleanup_run/mod.rs` to `Decision::entry` in `goat2-host-worktree`; `host-core-src-lines` is 159062 against the base's 159070.
+
+### Verification
+- **Failing first** (production files from the base, new tests): `an_open_terminal_keeps_its_worktree_in_the_plan_and_before_the_move` failed with remove "no thread uses it"; `an_open_pull_request_linked_after_the_plan_keeps_a_merged_worktree` failed because the run removed the worktree. Both pass on the branch, with `open_terminals_names_live_folders_of_every_owner_without_starting_a_core` in `goat2-host-terminal`.
+- Gate results are recorded in the lane report.

@@ -731,6 +731,23 @@ pub struct UnderPath {
     pub own: Vec<TerminalInfo>,
     pub others_live: usize,
 }
+
+/// The live terminals' folders [TerminalService::open_terminals] read; `None`: they could not be.
+#[derive(Debug, Clone)]
+pub struct OpenTerminals(Option<Vec<PathBuf>>);
+
+impl OpenTerminals {
+    /// Why storage cleanup keeps `folder`: a live terminal works in it (or below it), or the
+    /// terminals could not be read (fail closed).
+    pub fn reason(&self, folder: &Path) -> Option<String> {
+        let Some(open) = &self.0 else {
+            return Some("open terminals could not be read".into());
+        };
+        let root = normalize_path_for_match(folder);
+        let held = !root.as_os_str().is_empty() && open.iter().any(|cwd| cwd.starts_with(&root));
+        held.then(|| "open terminal".into())
+    }
+}
 type OpenCell = Arc<tokio::sync::OnceCell<Result<TerminalInfo, TerminalError>>>;
 
 #[derive(Default, Clone)]
@@ -2128,6 +2145,36 @@ impl TerminalService {
             }
         }
         Ok(under)
+    }
+
+    /// The folders of every live terminal in the per-user core, this host's or not, read once for
+    /// a storage cleanup pass (GOAT 1 `storageCleanup.ts` `hasTerminal` :537-547 @ `905c3e48af9`)
+    /// without starting a stopped core (none running: none open). Unread within 5 s: unknown.
+    pub async fn open_terminals(&self) -> OpenTerminals {
+        let read = async {
+            let Some(client) = self.try_existing_client().await? else {
+                return Ok::<_, TerminalError>(Vec::new());
+            };
+            let result = client.call("terminal.list", json!({"all": true})).await?;
+            Ok(result
+                .get("terminals")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|r| r.get("state").and_then(Value::as_str) == Some("live"))
+                .filter_map(|r| r.get("cwd").and_then(Value::as_str))
+                .filter(|cwd| !cwd.is_empty())
+                .map(|cwd| normalize_path_for_match(Path::new(cwd)))
+                .collect())
+        };
+        match tokio::time::timeout(Duration::from_secs(5), read).await {
+            Ok(Ok(folders)) => OpenTerminals(Some(folders)),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "could not list open terminals for storage cleanup");
+                OpenTerminals(None)
+            }
+            Err(_) => OpenTerminals(None),
+        }
     }
 
     /// Ends and removes every terminal owned by this host whose `cwd` is equal to or inside `root`
