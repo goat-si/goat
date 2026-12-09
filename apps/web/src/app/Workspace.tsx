@@ -4,7 +4,7 @@ import { startWorkspaceFocus } from "@v1/surfaces";
 import { HintTooltip } from "@v1/hint-tooltip";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { openPaletteProject } from "@v1/surfaces";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { useArtifactsFeed } from "../artifacts/api.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenInArtifacts } from "../artifacts/navigation.ts";
@@ -310,33 +310,25 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const artifactsFeed = useArtifactsFeed(client);
   // Unknown until host_status answers: kept off the rail so it never flashes in on a host without artifacts.
   const artifactsAvailable = artifactsFeed.known && artifactsFeed.available;
-  const resolvedRailDestinations = useMemo(() => {
-    const base = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
-    const explicitlyHidden = ui.railPrefs?.hidden?.includes("scheduled") ?? false;
-    return base.map((item) =>
-      item.id === "scheduled" && !explicitlyHidden ? { ...item, shown: true } : item,
-    );
-  }, [artifactsAvailable, forgeEnabled, ui.railPrefs]);
+  const railDestinationMeta = useRailDestinationMeta({ artifactsAvailable, inbox, locale, setUi, ui });
+  const explicitlyHiddenScheduled = ui.railPrefs?.hidden?.includes("scheduled") ?? false;
+  const resolvedRailDestinations = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }).map((item) =>
+    item.id === "scheduled" && !explicitlyHiddenScheduled ? { ...item, shown: true } : item,
+  );
   const railCustomized = isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
 
-  const railDestinationMeta = useRailDestinationMeta({ artifactsAvailable, inbox, locale, setUi, ui });
-
-  const railMoreDestinations = useMemo<RailMoreDestinationEntry[]>(
-    () =>
-      resolvedRailDestinations.map((entry) => {
-        const meta = railDestinationMeta[entry.id];
-        return {
-          id: entry.id,
-          label: meta.label,
-          shown: entry.shown,
-          live: meta.live,
-          ...(meta.badgeCount !== undefined ? { badgeCount: meta.badgeCount } : {}),
-          icon: meta.icon,
-          onOpen: meta.onOpen,
-        };
-      }),
-    [railDestinationMeta, resolvedRailDestinations],
-  );
+  const railMoreDestinations: RailMoreDestinationEntry[] = resolvedRailDestinations.map((entry) => {
+    const meta = railDestinationMeta[entry.id];
+    return {
+      id: entry.id,
+      label: meta.label,
+      shown: entry.shown,
+      live: meta.live,
+      ...(meta.badgeCount !== undefined ? { badgeCount: meta.badgeCount } : {}),
+      icon: meta.icon,
+      onOpen: meta.onOpen,
+    };
+  });
 
   const railExtra = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main").map((r) => (
     <RailDestinationTooltip key={r.botId} label={r.name}>{(trigger) => <P.RailMainBot face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}

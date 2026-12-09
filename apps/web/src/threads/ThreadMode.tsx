@@ -7,7 +7,7 @@ import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
 // resolved look; this file maps GOAT 2 data onto them.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useThreadFindShortcut } from "./threadFindShortcut.ts";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
@@ -264,7 +264,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     forgetInferredThreadKey(key);
     open(key);
   };
-  const openAgent = useCallback((agent: AgentEntry) => {
+  const openAgent = (agent: AgentEntry) => {
     if (agent.origin === "app_owned" && agent.childThreadId) setUi({ threadId: agent.viewThreadId ?? agent.childThreadId, nativeAgent: null });
     else if (agent.origin === "provider_native") {
       const scroll = parentColumn.current?.querySelector<HTMLElement>(".messages-timeline-scroll");
@@ -277,7 +277,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       }
       setUi({ nativeAgent: { parentThreadId: agent.parentThreadId, key: agent.key } });
     }
-  }, [setUi]);
+  };
   // Side chats (P3-T, PRD part3/side-chat.md; v1 ChatView.tsx:919-928, 3236-3242): a main thread's side chats are tabs
   // of its right panel (P3-W), "Side 1", "Side 2", ...; a side chat has none of its own (v1 canOpenSideChat).
   const sideChatAvailable = selected !== null && !selected.sideChatOf;

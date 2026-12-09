@@ -372,6 +372,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   // The live run already sent its result: the footer stops saying Thinking under the answer (botDeliveredResultAt).
   const viewLines = view?.lines;
   const viewResultSeed = view?.botResultSeed;
+  // Kept by hand: a scan of every line that returns a string, and React Compiler does not cache primitive results.
   const deliveredResultAt = useMemo(() => botDeliveredResultAt(viewLines, viewResultSeed), [viewLines, viewResultSeed]);
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
