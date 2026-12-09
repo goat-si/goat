@@ -26,12 +26,14 @@ pub(crate) fn start(host: &Host) {
 }
 
 async fn sweep_loop(host: Weak<Inner>) {
-    // P4-B: the start-up pass (a scan of every card) waits out the clients' first loads, but never
-    // longer than the quiet time it enforces (a short GOAT2_AUTO_SETTLE_AFTER_SECS settles soon).
+    // P4-B: the start-up pass (a scan of every card) waits out the clients' first loads. A quiet time
+    // under a day (below v1's minimum; only GOAT2_AUTO_SETTLE_AFTER_SECS sets one) sweeps at start.
     let after = host
         .upgrade()
         .and_then(|inner| inner.opts.auto_settle_after);
-    tokio::time::sleep(after.map_or(STARTUP_SWEEP_DELAY, |q| q.min(STARTUP_SWEEP_DELAY))).await;
+    if !after.is_some_and(|q| q < std::time::Duration::from_secs(24 * 60 * 60)) {
+        tokio::time::sleep(STARTUP_SWEEP_DELAY).await;
+    }
     loop {
         let Some(inner) = host.upgrade() else { return };
         let host_ref = Host { inner };
