@@ -1,5 +1,5 @@
 import {
-  COLLAPSED_FINISHED,
+  botHomeWork,
   type BotHomeWork,
   type BotSnoozeFoldContinuation,
   type GoatBotTaskCard,
@@ -23,6 +23,22 @@ import { fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
 
 type ThreadSelection = { readonly environmentId: EnvironmentId; readonly id: ThreadId };
 type TaskRow = Extract<BotThreadRow, { kind: "task" }>;
+
+/** Compact finished-task cutoff matching web BotOverviewTasks (`BOT_TASKS_DONE_LIMIT = 2`, #4820). */
+export const MOBILE_COLLAPSED_FINISHED = 2;
+
+/** Whether a task's row sits behind Show more under the mobile compact finished cutoff. */
+export function isMobileWorkRowCollapsed(
+  rows: ReadonlyArray<BotThreadRow>,
+  environmentId: EnvironmentId,
+  remoteWork: Parameters<typeof botHomeWork>[3],
+  taskId: ChannelTaskId,
+  chips: MobileTaskChips,
+): boolean {
+  return botHomeWork(rows, [], environmentId, remoteWork, chips)
+    .finished.slice(MOBILE_COLLAPSED_FINISHED)
+    .some((task) => task.row.task.taskId === taskId);
+}
 /** One entry of the bot's Home list, which mounts only the entries near the screen. */
 export interface MobileBotHomeItem {
   readonly key: string;
@@ -180,7 +196,7 @@ export function mobileBotTaskListItems(props: {
   };
   const label = (key: string, text: string): MobileBotHomeItem => ({
     key,
-    render: () => <Text className="pt-2 font-semibold text-foreground">{text}</Text>,
+    render: () => <Text className="pt-1.5 text-xs font-medium text-foreground-muted">{text}</Text>,
   });
   const items: MobileBotHomeItem[] = [];
   for (const [section, tasks] of [
@@ -190,7 +206,7 @@ export function mobileBotTaskListItems(props: {
       "finished",
       props.showAllFinished
         ? props.work.finished
-        : props.work.finished.slice(0, COLLAPSED_FINISHED),
+        : props.work.finished.slice(0, MOBILE_COLLAPSED_FINISHED),
     ],
   ] as const) {
     for (const { row, remote } of tasks) {
@@ -274,7 +290,9 @@ export function mobileBotTaskListItems(props: {
               onPress={() => props.onOpenTask(row.task.taskId, row.task.title)}
               className="min-h-[44px] justify-center"
             >
-              <Text className="text-foreground">{row.task.title}</Text>
+              <Text numberOfLines={1} className="text-foreground">
+                {row.task.title}
+              </Text>
             </Pressable>
           ),
         });
@@ -373,7 +391,7 @@ export interface MobileBotHomeHistory {
 
 /**
  * The two older-work notices, then one Show more entry: it reads older work while history can
- * continue, and otherwise shows or hides finished tasks past the first five. The entry keeps one
+ * continue, and otherwise shows or hides finished tasks past the first two. The entry keeps one
  * key either way, so the row a person pressed stays the same row.
  */
 function historyTail(
@@ -402,7 +420,7 @@ function historyTail(
       ),
     });
   const continues = history?.hasMore === true;
-  if (continues || finished > COLLAPSED_FINISHED)
+  if (continues || finished > MOBILE_COLLAPSED_FINISHED)
     items.push({
       key: "finished-toggle",
       render: () => (
