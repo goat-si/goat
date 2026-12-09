@@ -7,6 +7,10 @@ import type { InlineSkill } from "../../../../../../../packages/v1/shared/src/in
 import { searchableMessageSegments, searchablePlanSegments } from "@goat/shared/threadFindText";
 import { countThreadSearchOccurrences } from "@goat/shared/threadSearch";
 import { ThreadFindBar } from "../../../components/chat/ThreadFindBar.tsx";
+import { Button } from "../../../components/ui/button";
+import { TextSearchIcon } from "../../../components/solar";
+import { useWebT } from "../../../../i18n/index.ts";
+import { openHistorySearch } from "../historySearch/historySearch.ts";
 import { ThreadFindTimelineContext } from "../../components/chat/ThreadFindProvider.tsx";
 import { closeThreadFind, setThreadFindQuery, useThreadFindStore } from "../../../components/chat/threadFindStore.ts";
 import { stepThreadFindIndex } from "../../../components/chat/threadFind.ts";
@@ -30,12 +34,15 @@ export function findProjectedMatches(
   });
 }
 
-export function ThreadFind({ enabled, threadKey, items, cwd, skills, hasOlder, loading, pageError, onLoadOlder, connected, children }: {
+export function ThreadFind({ enabled, threadKey, historyThreadId = null, items, cwd, skills, hasOlder, loading, pageError, onLoadOlder, connected, children }: {
   enabled: boolean;
   threadKey: string; items: readonly OrchestrationV2ProjectedTurnItem[]; cwd?: string | undefined;
+  /** This machine's id of the thread, for W4-1 history search from the bar (null: another machine's thread, no button). */
+  historyThreadId?: string | null | undefined;
   skills?: readonly InlineSkill[] | undefined;
   hasOlder: boolean; loading: boolean; pageError: string | null; onLoadOlder: () => void; connected: boolean; children: ReactNode;
 }) {
+  const tr = useWebT();
   const stored = useThreadFindStore();
   const open = enabled && stored.threadKey === threadKey;
   const query = open ? stored.query : "";
@@ -48,14 +55,21 @@ export function ThreadFind({ enabled, threadKey, items, cwd, skills, hasOlder, l
   // lastAttempt is set by the load effect below and read on every render, as before this component compiled.
   const failed = useRenderPhase(() => Boolean(pageError) && lastAttempt.current === stored.requestId);
   useEffect(() => { if (open && query.trim() && hasOlder && !loading && connected && !failed) { lastAttempt.current = stored.requestId; onLoadOlder(); } }, [open, query, hasOlder, loading, connected, onLoadOlder, failed, stored.requestId]);
-  useEffect(() => { if (!open) return; const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !isImeComposingEvent(e)) { e.preventDefault(); e.stopPropagation(); closeThreadFind(); } }; window.addEventListener("keydown", onKey, true); return () => window.removeEventListener("keydown", onKey, true); }, [open]);
+  // Escape inside a dialog (history search opened from the bar) closes that dialog first; the bar stays for the next Escape.
+  useEffect(() => { if (!open) return; const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !isImeComposingEvent(e) && !(e.target instanceof Element && e.target.closest('[role="dialog"], [role="alertdialog"]'))) { e.preventDefault(); e.stopPropagation(); closeThreadFind(); } }; window.addEventListener("keydown", onKey, true); return () => window.removeEventListener("keydown", onKey, true); }, [open]);
   const index = selected ? Math.max(0, matches.findIndex((match) => match.entryId === selected.entryId && match.occurrence === selected.occurrence)) : initialFindIndex(items, matches, stored.start);
   const error = Boolean(query.trim()) && hasOlder && (failed || !connected);
   const waiting = Boolean(query.trim()) && hasOlder && !error;
   const step = (delta: number) => { if (!matches.length) return; setSelected(matches[stepThreadFindIndex(index, matches.length, delta)] ?? null); setNavigationId((n) => n + 1); };
+  const historyLabel = tr("search.history.title");
+  const historyAction = historyThreadId === null ? null : (
+    <Button size="icon-xs" variant="ghost" data-thread-find-history="" aria-label={historyLabel} title={historyLabel} onClick={() => openHistorySearch({ threadId: historyThreadId, projectId: null, query: query.trim() })}>
+      <TextSearchIcon />
+    </Button>
+  );
   return <ThreadFindTimelineContext.Provider value={{ findOpen: open, findExpanded: open && !!query.trim(), findQuery: open && query.trim() ? query : "", activeFindMatch: matches[index] ?? null, findNavigationId: navigationId }}>
     {children}
-    <ThreadFindBar open={open} query={query} matchCount={matches.length} counting={waiting && matches.length === 0} status={error ? "error" : null} onRetry={onLoadOlder} activeIndex={index} navigationId={navigationId} settled={!waiting || matches.length > 0} focusRequestId={stored.focusRequestId} onQueryChange={(value) => { setThreadFindQuery(threadKey, value, value); setSelected(null); setNavigationId((n) => n + 1); }} onNext={() => step(1)} onPrevious={() => step(-1)} onClose={closeThreadFind} />
+    <ThreadFindBar open={open} query={query} matchCount={matches.length} counting={waiting && matches.length === 0} status={error ? "error" : null} onRetry={onLoadOlder} activeIndex={index} navigationId={navigationId} settled={!waiting || matches.length > 0} focusRequestId={stored.focusRequestId} onQueryChange={(value) => { setThreadFindQuery(threadKey, value, value); setSelected(null); setNavigationId((n) => n + 1); }} onNext={() => step(1)} onPrevious={() => step(-1)} onClose={closeThreadFind} actions={historyAction} />
   </ThreadFindTimelineContext.Provider>;
 }
 
