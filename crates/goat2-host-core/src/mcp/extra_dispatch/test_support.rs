@@ -166,6 +166,25 @@ pub async fn make_host() -> (Host, FakeEngine, tempfile::TempDir) {
     make_host_with_desk(None).await
 }
 
+/// Opens the data dir's store for a host a test restarts inside one runtime (a real restart is a
+/// new process). `Host::shutdown()` aborts the previous host's tasks without awaiting them, so its
+/// thread actors, the 500 ms card flusher and the memory sampler, each holding a host clone, can
+/// still hold its store, and the file lock, until the runtime drops them a few scheduler turns
+/// later. Wait for that, bounded, instead of failing with `Locked` (seen under `cargo test
+/// --workspace` load). A holder that outlives the deadline still fails.
+pub async fn reopen_store(root: &std::path::Path) -> LaneAStore {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match LaneAStore::open(root) {
+            Ok((store, _)) => return store,
+            Err(crate::store::StoreError::Locked) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(e) => panic!("open store: {e:?}"),
+        }
+    }
+}
+
 pub async fn start_thread_with_parent_and_mode(
     host: &Host,
     codex: &FakeEngine,

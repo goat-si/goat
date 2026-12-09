@@ -427,14 +427,17 @@ func TestServiceDialPastItsCapIsBusyAndLeavesControlFree(t *testing.T) {
 	}
 }
 
-// A program that hangs up while the dial runs cancels it: the relay sees its request end.
+// A program that hangs up while the dial runs cancels it: the relay sees its request end. b's own mesh syncs to a
+// (the uplink-up push among them) would dial a through the stalling relay too, and the relay cannot tell them from the
+// program's dial, so b's pushes are shut, and any still running waited out, before the relay list changes.
 func TestServiceDialHangupCancelsTheDial(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
 	defer rs.Close()
 	a := founder(t, ctx, rs, "a", nil)
-	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	b, gate := quietJoiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	shutPushes(t, gate)
 	reached := make(chan struct{}, 8)
 	gone := make(chan struct{}, 8)
 	quit := make(chan struct{})

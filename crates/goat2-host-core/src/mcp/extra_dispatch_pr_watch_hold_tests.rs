@@ -18,7 +18,6 @@ use crate::forge::protocol::{
     PullRequestActivity, PullRequestCheck, PullRequestDetail, PullRequestRemark,
 };
 use crate::stall::StallRecorder;
-use crate::store::LaneAStore;
 
 fn url(number: u32) -> String {
     format!("https://github.com/acme/repo/pull/{number}")
@@ -435,7 +434,7 @@ async fn retained_context_is_persisted_independently_before_restart() {
         memory_sample: Duration::from_secs(3600),
         ..HostOptions::new(dir.path().to_owned(), 2, "ui-token".into(), cwd.clone())
     };
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let store = reopen_store(dir.path()).await;
     let restarted = Host::open(
         opts,
         Arc::new(store),
@@ -566,13 +565,13 @@ async fn a_held_watch_update_is_delivered_once_across_a_restart() {
     host.shutdown().await;
     drop(host);
 
-    let open = || {
+    let open = async || {
         let opts = HostOptions {
             forge: Some(forge(&prs)),
             memory_sample: Duration::from_secs(3600),
             ..HostOptions::new(dir.path().to_owned(), 2, "ui-token".into(), cwd.clone())
         };
-        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = reopen_store(dir.path()).await;
         Host::open(
             opts,
             Arc::new(store),
@@ -581,7 +580,7 @@ async fn a_held_watch_update_is_delivered_once_across_a_restart() {
         )
         .unwrap()
     };
-    let restarted = open();
+    let restarted = open().await;
     restarted.start(&[]).await.unwrap();
     wait_idle(&restarted, &tid).await;
     crate::core::pr_watch::sweep(&restarted).await.unwrap();
@@ -602,7 +601,7 @@ async fn a_held_watch_update_is_delivered_once_across_a_restart() {
     .unwrap();
     restarted.shutdown().await;
     drop(restarted);
-    let again = open();
+    let again = open().await;
     again.start(&[]).await.unwrap();
     wait_idle(&again, &tid).await;
     crate::core::pr_watch::sweep(&again).await.unwrap();

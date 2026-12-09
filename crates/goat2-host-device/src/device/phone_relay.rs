@@ -67,6 +67,15 @@ fn relay_error(reason: &str, message: impl Into<String>, retryable: bool) -> Dev
     DeviceError::operation_failed("phone relay", reason, message, retryable)
 }
 
+/// Aborts a task when the caller waiting for it is dropped.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Decode a device screenshot (PNG) and re-encode its pixels alone as a JPEG.
 pub(crate) fn reencode_frame(raw: &[u8]) -> Result<PhoneRelayImage, DeviceError> {
     if raw.len() > RELAY_SOURCE_MAX_BYTES {
@@ -604,7 +613,7 @@ impl DeviceService {
             }
             return Ok(json!({ "accepted": true }));
         }
-        let _hub_lease = self.acquire_hub_lease().await;
+        let hub_lease = self.acquire_hub_lease().await;
         let (ready, device) = self.resolve_device(host_id, device_id).await?;
         if device.physical {
             // Physical Android control rides its operator grants on that machine's own screen.
@@ -638,7 +647,30 @@ impl DeviceService {
                 }
             }
         }
-        Box::pin(self.send_hub_input(&ready.origin, &device, input)).await?;
+        // The hub exchange runs as its own task. Polled at the end of a peer command's await chain,
+        // its websocket handshake took that chain past a 2 MB thread stack in debug builds (Full CI
+        // 48229849411); its own task starts at the runtime's base. It keeps the hub lease until it
+        // ends, and a caller that stops waiting (a cancelled command) aborts it, as dropping the
+        // future did before.
+        let service = Arc::clone(self);
+        let input = input.clone();
+        let exchange = tokio::spawn(async move {
+            let _hub_lease = hub_lease;
+            service.send_hub_input(&ready.origin, &device, &input).await
+        });
+        let _abort = AbortOnDrop(exchange.abort_handle());
+        match exchange.await {
+            Ok(sent) => sent?,
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            // Only a runtime that is shutting down cancels it: the input may have been sent in part.
+            Err(_) => {
+                return Err(relay_error(
+                    "unknown_outcome",
+                    "The device's input stopped with this machine's host; part of it may have reached the device.",
+                    true,
+                ));
+            }
+        }
         Ok(json!({ "accepted": true }))
     }
 
