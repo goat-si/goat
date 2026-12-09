@@ -37,6 +37,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { ConnectionEnvironmentRow } from "../connection/ConnectionEnvironmentRow";
 import { ComputerUseHostReadiness } from "./computerUse/ComputerUseReadiness";
+import { DirectConnectionSection } from "./DirectConnectionSection";
 import { EnvironmentRoutesSection } from "./EnvironmentRoutesSection";
 import { OutdatedServerUpdateSection } from "./OutdatedServerUpdateSection";
 import { SettingsActionRow } from "./components/SettingsActionRow";
@@ -230,6 +231,12 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                 onUpdate={connections.onUpdateEnvironment}
               />
             </SettingsSection>
+            <DirectConnectionSection
+              environmentId={environmentId}
+              machineLabel={environment.environmentLabel}
+              connected={connected}
+              onReconnect={() => void connections.onReconnectEnvironment(environmentId)}
+            />
             {connected && canRead ? (
               <ComputerUseHostReadiness
                 environmentId={environmentId}

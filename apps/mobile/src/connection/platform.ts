@@ -43,6 +43,7 @@ import type { MobileSocketGovernor } from "./mobile-socket-governor";
 import * as ConnectionStorage from "./storage";
 import { layerEnvironmentOwnedDataCleanup } from "./environment-owned-data-cleanup";
 import { evictNativePenTunnelSessions, resetPenHttpAfterResume } from "./penHttpTunnel";
+import { startMobileDirectReRace } from "./directReRace";
 
 export interface MobilePenSocketTarget {
   readonly nodeId: string;
@@ -149,9 +150,19 @@ const layerConnectivity = Connectivity.layer({
 
 let accountRoomStateSyncQueue: Promise<void> = Promise.resolve();
 
+/** The Pen native module, loaded once on first use (account rooms, the direct re-race). */
+let penNativeModule: Promise<typeof import("@goat/mobile-pen-native")> | undefined;
+const loadPenNative = () => {
+  penNativeModule ??= import("@goat/mobile-pen-native");
+  penNativeModule.catch(() => {
+    penNativeModule = undefined;
+  });
+  return penNativeModule;
+};
+
 function syncActiveAccountRoomsNetworkState(state: MobileAccountRoomNetworkState): void {
   accountRoomStateSyncQueue = accountRoomStateSyncQueue
-    .then(() => import("@goat/mobile-pen-native"))
+    .then(() => loadPenNative())
     .then((Pen) =>
       typeof Pen.updateActiveAccountRoomsNetworkState === "function"
         ? Pen.updateActiveAccountRoomsNetworkState(state)
@@ -160,27 +171,69 @@ function syncActiveAccountRoomsNetworkState(state: MobileAccountRoomNetworkState
     .catch(() => undefined);
 }
 
+/** Called by the app-state wakeup below each time the app comes to the foreground (the re-race reads the path again). */
+const foregroundListeners = new Set<() => void>();
+
+/** A native call that answers fallback instead of throwing (a native build or test double without the function). */
+function nativeCall<T>(call: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return call().catch(() => fallback);
+  } catch {
+    return Promise.resolve(fallback);
+  }
+}
+
 /** Wake connections on network path changes, including offline -> same-type reconnects (e.g. WIFI -> offline -> WIFI). */
 const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       let active = true;
       const tracker = createNetworkPathChangeTracker<Network.NetworkStateType>();
+      const networkChanged = () => {
+        resetPenSocketBackoffOnNetworkChange();
+        // Tunnel streams opened on the old path are dead on the new one.
+        resetPenHttpAfterResume({ startedBeforeMs: Date.now() });
+        if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
+          mobileSocketGovernor.onNetworkPathChanged();
+        }
+        Queue.offerUnsafe(queue, "network-changed");
+      };
       const record = (state: Network.NetworkState) => {
         const roomState = mapNetworkStateToAccountRoomState(state);
         if (roomState !== null) {
           syncActiveAccountRoomsNetworkState(roomState);
         }
         if (tracker.record(state)) {
-          resetPenSocketBackoffOnNetworkChange();
-          // Tunnel streams opened on the old path are dead on the new one.
-          resetPenHttpAfterResume({ startedBeforeMs: Date.now() });
-          if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
-            mobileSocketGovernor.onNetworkPathChanged();
-          }
-          Queue.offerUnsafe(queue, "network-changed");
+          networkChanged();
         }
       };
+      // Part 8 TS-4: VPN and Tailscale changes (which leave expo-network's type as it was) re-race direct against relay,
+      // debounced, one at a time and within a budget (directReRace.ts); a type change still wakes at once above.
+      let reRace: { dispose(): void } | null = null;
+      void loadPenNative()
+        .then((Pen) => {
+          if (!active) return;
+          reRace = startMobileDirectReRace({
+            pen: {
+              addNetworkPathListener: (listener) => Pen.addNetworkPathListener(listener),
+              networkPathSummary: () => nativeCall(() => Pen.networkPathSummary(), null),
+              localTailnet: () => nativeCall(() => Pen.localTailnet(), null),
+              forgetRelayWinners: () => nativeCall(() => Pen.forgetRelayWinners(), undefined),
+            },
+            network: {
+              current: () => Network.getNetworkStateAsync().then((state) => ({ type: String(state.type), isConnected: state.isConnected })),
+              listen: (listener) => Network.addNetworkStateListener((state) => listener({ type: String(state.type), isConnected: state.isConnected })),
+            },
+            onForeground: (listener) => {
+              foregroundListeners.add(listener);
+              return { remove: () => void foregroundListeners.delete(listener) };
+            },
+            onRun: networkChanged,
+            timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
+            now: Date.now,
+          });
+        })
+        .catch(() => undefined);
       // Seed the current type: the listener reports only changes and would miss the first move.
       void Network.getNetworkStateAsync()
         .then((state) => {
@@ -194,6 +247,8 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
         remove: () => {
           active = false;
           subscription.remove();
+          reRace?.dispose();
+          reRace = null;
         },
       };
     }),
@@ -264,6 +319,7 @@ export const layerWakeups = Wakeups.layer({
                 return;
               }
               if (state === "active") {
+                for (const listener of [...foregroundListeners]) listener();
                 const nowMs = Date.now();
                 syncActiveAccountRoomsNetworkState("foreground");
                 const handoff = foregroundHandoff || isForegroundHandoffActive();
