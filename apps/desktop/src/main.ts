@@ -623,7 +623,7 @@ function createWindow(): BrowserWindow {
     log,
     browserSessions,
     installGuestContextMenu: (owner, contents, write) => lazy.installGuestContextMenu(owner, contents, write),
-    prepareWebview: (contents) => previewManager.prepareWebview(contents),
+    previewManager,
   });
   win.once("ready-to-show", () => {
     afterFirstPaint.painted("ready-to-show");
