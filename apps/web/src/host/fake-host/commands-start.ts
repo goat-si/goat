@@ -287,6 +287,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.sourceControlWritingStyle !== undefined) this.settings = { ...this.settings, sourceControlWritingStyle: frame.sourceControlWritingStyle };
         if (frame.githubAccountChoices !== undefined) this.settings = { ...this.settings, githubAccountChoices: frame.githubAccountChoices };
         if (frame.pullRequestWatchPolicy !== undefined) this.settings = { ...this.settings, pullRequestWatchPolicy: frame.pullRequestWatchPolicy };
+        if (frame.remoteLiveAccess !== undefined) this.settings = { ...this.settings, remoteLiveAccess: { ...this.settings.remoteLiveAccess, ...frame.remoteLiveAccess } };
         if (frame.githubAccountChoicePatch !== undefined) {
           const choices = { ...this.settings.githubAccountChoices };
           for (const [host, login] of Object.entries(frame.githubAccountChoicePatch)) {

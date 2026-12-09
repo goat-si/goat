@@ -236,7 +236,7 @@ export async function serveRequest(
     // Past the budget (or cancelled) it is still expired, so the relay remembers the id and never serves a repeat.
     return refused(now() >= deadline ? "expired" : "unavailable");
   }
-  const [{ EFFECTING_OPS, KNOWN_OPS, serveExtendedTabOp, serveTablessOp }, { attachVerification, captureActionSnapshot, capturePostActionSnapshot, classifyBrowserActionOutcome }] = modules;
+  const [{ EFFECTING_OPS, KNOWN_OPS, serveExtendedTabOp, serveOpenWithProfileOp, serveTablessOp }, { attachVerification, captureActionSnapshot, capturePostActionSnapshot, classifyBrowserActionOutcome }] = modules;
   const op = request["op"];
   const tabRef = request["tabRef"];
   const url = request["url"];
@@ -257,6 +257,12 @@ export async function serveRequest(
           );
         }
         return receiptOutcome(opened);
+      }
+      case "open_with_profile": {
+        const opened = await serveOpenWithProfileOp(port, id, request, deadline);
+        if (!("opened" in opened)) return opened;
+        const { threadId, tabId, generation } = opened.opened;
+        return attachVerification({ kind: "ok", tabRef: { threadId, tabId, generation } }, { verdict: "confirmed", evidence: ["observed:tab_opened"] });
       }
       case "receipt": {
         const requestId = request["requestId"];

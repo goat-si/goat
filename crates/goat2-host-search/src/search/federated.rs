@@ -154,6 +154,7 @@ impl PeerSearchRequest {
             hosts: None,
             limit: self.limit.min(MATCH_SCAN_LIMIT),
             offset: 0,
+            ..SearchRequest::default()
         })
     }
 }
@@ -221,6 +222,7 @@ impl From<PeerSearchHit> for SearchMatch {
             side_chat: h.side_chat,
             host: None,
             host_name: None,
+            context: None,
         }
     }
 }
@@ -274,6 +276,7 @@ impl From<PeerSearchResultsPayload> for SearchResults {
             }),
             peer_warnings: Vec::new(),
             unavailable_hosts: Vec::new(),
+            local_only: false,
         }
     }
 }
@@ -477,6 +480,36 @@ pub async fn search_with_peers_options(
     req: SearchRequest,
     options: FederatedSearchOptions,
 ) -> SearchResult<FederatedSearchOutcome> {
+    // Thread ids, message filters, several hits per thread and context do not fit the peer wire
+    // (an older peer would answer a wider search): such a search reads this machine only, and a
+    // retry of peers has nothing to retry.
+    if req.local_only() {
+        if req.hosts.is_some() {
+            return Ok(FederatedSearchOutcome {
+                results: SearchResults {
+                    matches: Vec::new(),
+                    total: 0,
+                    truncated: false,
+                    next_offset: None,
+                    index_complete: true,
+                    progress: None,
+                    peer_warnings: Vec::new(),
+                    unavailable_hosts: Vec::new(),
+                    local_only: false,
+                },
+                warnings: Vec::new(),
+            });
+        }
+        let peers_connected = peer_client
+            .as_ref()
+            .is_some_and(|client| !client.connected_peers().is_empty());
+        let mut results = run_search(index, req).await?;
+        results.local_only = peers_connected;
+        return Ok(FederatedSearchOutcome {
+            results,
+            warnings: Vec::new(),
+        });
+    }
     let all_peers = peer_client
         .as_ref()
         .map(|client| client.connected_peers())
@@ -535,6 +568,7 @@ pub async fn search_with_peers_options(
             progress: None,
             peer_warnings: Vec::new(),
             unavailable_hosts: Vec::new(),
+            local_only: false,
         };
 
         if selected_peers.is_empty() {
@@ -840,6 +874,7 @@ fn merge_federated_results(
                 progress,
                 peer_warnings,
                 unavailable_hosts,
+                local_only: false,
             },
             warnings,
         };
@@ -896,6 +931,7 @@ fn merge_federated_results(
             progress,
             peer_warnings,
             unavailable_hosts,
+            local_only: false,
         },
         warnings,
     }
@@ -936,6 +972,7 @@ mod tests {
             side_chat: None,
             host_name: None,
             host: None,
+            context: None,
         }
     }
 
@@ -1116,6 +1153,7 @@ mod tests {
                         progress: None,
                         peer_warnings: Vec::new(),
                         unavailable_hosts: Vec::new(),
+                        local_only: false,
                     },
                 },
             ),
@@ -1147,6 +1185,7 @@ mod tests {
                         progress: None,
                         peer_warnings: Vec::new(),
                         unavailable_hosts: Vec::new(),
+                        local_only: false,
                     },
                 },
             ),
@@ -1309,6 +1348,7 @@ mod tests {
                         progress: None,
                         peer_warnings: Vec::new(),
                         unavailable_hosts: Vec::new(),
+                        local_only: false,
                     },
                 },
             ),
@@ -1331,6 +1371,7 @@ mod tests {
                         progress: None,
                         peer_warnings: Vec::new(),
                         unavailable_hosts: Vec::new(),
+                        local_only: false,
                     },
                 },
             ),
@@ -1399,6 +1440,7 @@ mod tests {
                         progress: None,
                         peer_warnings: Vec::new(),
                         unavailable_hosts: Vec::new(),
+                        local_only: false,
                     },
                 },
             ),
@@ -1421,6 +1463,7 @@ mod tests {
                         progress: None,
                         peer_warnings: Vec::new(),
                         unavailable_hosts: Vec::new(),
+                        local_only: false,
                     },
                 },
             ),
@@ -1498,6 +1541,7 @@ mod tests {
                         progress: None,
                         peer_warnings: Vec::new(),
                         unavailable_hosts: Vec::new(),
+                        local_only: false,
                     },
                 },
             ),
@@ -1582,6 +1626,7 @@ mod tests {
                         progress: None,
                         peer_warnings: Vec::new(),
                         unavailable_hosts: Vec::new(),
+                        local_only: false,
                     },
                 },
             ),
@@ -1673,6 +1718,7 @@ mod tests {
                         progress: None,
                         peer_warnings: Vec::new(),
                         unavailable_hosts: Vec::new(),
+                        local_only: false,
                     },
                 })
             }

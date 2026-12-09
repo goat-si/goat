@@ -417,11 +417,6 @@ const supervisor = new HostSupervisor({
   },
 });
 
-/**
- * "Restart GOAT host" on a host the app attached to (owner rule 2026-11-29, R-L slice 1b): replaced
- * only when proven started by this app and idle (HostSupervisor.replaceAttached); with runs
- * in flight it offers to restart after they finish; otherwise it says why not and changes nothing.
- */
 function updateTitles(state: HostState): void {
   const title = windowTitle(state, { displayName: DISPLAY_NAME, versionLabel });
   for (const win of liveAppWindows()) win.setTitle(title);
@@ -777,6 +772,9 @@ function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
     supervisor,
     mainWindow,
     getPromptBridge: () => promptBridge,
+    // Browser 4.1: undefined until the late subsystems install (the preview manager is built before them).
+    getBrowserSessions: () => browserSessions,
+    getBrowserDownloads: () => browserDownloads,
     syncTrayComputerUseFromSafety,
     isDevChannel: IS_DEV_CHANNEL,
     channel: CHANNEL,

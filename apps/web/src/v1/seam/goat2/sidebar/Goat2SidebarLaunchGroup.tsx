@@ -16,6 +16,7 @@ import { ChevronRightIcon } from "../../../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import type { Goat2SidebarCard } from "./cardShell.ts";
+import { LAUNCH_GROUP_PAGE_COUNT } from "./launchGroupShowMore.ts";
 import { useWebT, webT, type WebTranslationKey, type WebTranslationVars } from "../../../../i18n/index.ts";
 
 type Translate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
@@ -146,6 +147,8 @@ function Goat2SidebarLaunchGroupImpl<T extends LaunchFoldThread>(
   const dotStates = allDotStates.slice(0, MAX_DOTS);
   const legend = launchDotLegend(allDotStates, t);
   const hidden = props.expanded ? props.threads.length - props.shownChildren.length : 0;
+  // "+N more" names what one press reveals (PERF-P1-05 pages of LAUNCH_GROUP_PAGE_COUNT), as the sections' "Show N more".
+  const nextPage = Math.min(hidden, LAUNCH_GROUP_PAGE_COUNT);
 
   return (
     <div data-launch-group={props.parentKey} onPointerDown={(event) => event.stopPropagation()}>
@@ -209,7 +212,7 @@ function Goat2SidebarLaunchGroupImpl<T extends LaunchFoldThread>(
                 onClick={() => props.onShowAll(props.parentKey)}
                 className={cn(LINE_CLASS, "px-3")}
               >
-                {t("sidebar.launch.more", { count: hidden })}
+                {t("sidebar.launch.more", { count: nextPage })}
               </button>
             </li>
           ) : null}

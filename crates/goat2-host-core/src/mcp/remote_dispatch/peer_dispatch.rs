@@ -709,6 +709,23 @@ pub(super) async fn handle_peer_rpc_body(
             let access = access.map(Arc::as_ref);
             handle_remote_projects(host, peer, caller_thread_id, path, args, access).await
         }
+        PeerRpcBody::SurfaceRead {
+            caller_thread_id,
+            path,
+            args,
+        } => {
+            let access = access.map(Arc::as_ref);
+            handle_remote_surface(host, peer, caller_thread_id, None, path, args, access).await
+        }
+        PeerRpcBody::SurfaceWrite {
+            caller_thread_id,
+            caller_runtime_mode,
+            path,
+            args,
+        } => {
+            let (access, mode) = (access.map(Arc::as_ref), Some(caller_runtime_mode));
+            handle_remote_surface(host, peer, caller_thread_id, mode, path, args, access).await
+        }
         PeerRpcBody::HostDiagnostics {
             caller_thread_id,
             include_logs,

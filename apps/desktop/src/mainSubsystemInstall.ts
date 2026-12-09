@@ -41,6 +41,8 @@ export interface DesktopSubsystemInstallDeps {
   readonly supervisor: HostSupervisor;
   readonly mainWindow: () => BrowserWindow | undefined;
   readonly getPromptBridge: () => ReturnType<Subsystems["createBrowserPromptBridge"]>;
+  readonly getBrowserSessions: () => { partitionOfSession(session: unknown): string | undefined; listPartitions(): readonly string[] } | undefined;
+  readonly getBrowserDownloads: () => ReturnType<Subsystems["createBrowserDownloadManager"]> | undefined;
   readonly syncTrayComputerUseFromSafety: (() => void) | undefined;
   readonly isDevChannel: boolean;
   readonly channel: { readonly bundleId: string; readonly updateFeedBaseUrl: string | null };
@@ -76,6 +78,8 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     supervisor,
     mainWindow,
     getPromptBridge,
+    getBrowserSessions,
+    getBrowserDownloads,
     syncTrayComputerUseFromSafety,
     isDevChannel: IS_DEV_CHANNEL,
     channel: CHANNEL,
@@ -98,6 +102,12 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     {
       backgroundThrottling,
       onGuestPromptReset: (webContentsId) => getPromptBridge().cancelForWebContents(webContentsId),
+      // Browser 4.1: agent profile tabs read their guest's partition back; download waits read the agent tab's records.
+      browserPartitions: {
+        partitionOf: (guestSession) => getBrowserSessions()?.partitionOfSession(guestSession),
+        has: (partition) => getBrowserSessions()?.listPartitions().includes(partition) === true,
+      },
+      downloads: () => getBrowserDownloads()?.listDownloads() ?? [],
       onPersonDialog: ({ webContentsId, tabId, dialog: info, answer }) => {
         if (info.type === "prompt") {
           // B-P0-2: Route user-owned window.prompt() to the renderer input dialog bridge;

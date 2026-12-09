@@ -492,6 +492,24 @@ pub enum PeerRpcBody {
         path: String,
         args: Value,
     },
+    /// Agent-origin read of a [crate::remote_surface] path with `host` (`thread.diff`,
+    /// `workspace.read`, `pull_request.checks`, `schedule.list`, ...), sent only to a peer
+    /// advertising the path's capability: `args` are the path's MCP arguments without `host`
+    /// (`machine` for `pull_request.list`). A thread-scoped path names its `threadId`, read for the
+    /// thread's launcher or any thread for a full peer; schedules are for full peers only.
+    SurfaceRead {
+        caller_thread_id: ThreadId,
+        path: String,
+        args: Value,
+    },
+    /// Agent-origin write of a [crate::remote_surface] path with `host` (`schedule.create`,
+    /// `.update`, `.delete`): for a full peer, never above `callerRuntimeMode`.
+    SurfaceWrite {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        path: String,
+        args: Value,
+    },
     /// Agent-origin `thread.organize` with `host` ([crate::peer::MESH_CAP_REMOTE_ORGANIZE]): the
     /// peer runs `input` (its `threadId` and `clientRequestId` set, `host` cleared) on its own
     /// thread, for the thread's launcher or, on a full peer, any caller, never above
@@ -590,6 +608,8 @@ impl PeerRpcBody {
             | Self::OrganizeThread { .. }
             // Edits, cancels, reorders, resumes, promotes or starts a thread's queued input there.
             | Self::QueueWrite { .. }
+            // Creates, changes or deletes a scheduled task there.
+            | Self::SurfaceWrite { .. }
             | Self::DecisionAnswer { .. }
             | Self::DeliverOriginReport { .. } => true,
             Self::ReadThread { .. }
@@ -600,6 +620,8 @@ impl PeerRpcBody {
             | Self::WaitThread { .. }
             | Self::QueueRead { .. }
             | Self::ProjectRead { .. }
+            // A thread's diff, workspace files, worktree or pull requests, or the schedules: reads.
+            | Self::SurfaceRead { .. }
             | Self::DecisionList { .. }
             | Self::DecisionRead { .. }
             // Reads this machine's diagnostics snapshot (no rescans for another machine): no write.

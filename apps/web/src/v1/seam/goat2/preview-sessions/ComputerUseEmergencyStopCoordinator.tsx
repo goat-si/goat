@@ -14,7 +14,9 @@ import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 /** Keeps the emergency stop available independently of the current screen. */
 export function ComputerUseEmergencyStopCoordinator() {
   const t = useWebT();
-  const { desktopActive, client } = useComputerUseSessions({ trackPreviewExpiry: false });
+  const { desktopActive, browserActive, client } = useComputerUseSessions({ trackPreviewExpiry: false });
+  // One host stop halts this host's desktop and built-in browser automation together.
+  const screenActive = (desktopActive || browserActive === true) && client !== null;
   const { state } = useDeviceState(GOAT2_ENVIRONMENT_ID);
 
   const physicalIds: string[] = [];
@@ -78,11 +80,11 @@ export function ComputerUseEmergencyStopCoordinator() {
     }, reportFailure);
   };
   useEscEmergencyStop({
-    active: (desktopActive && client !== null) || hasDeviceCandidates,
+    active: screenActive || hasDeviceCandidates,
     capture: true,
     onEmergencyStop: (source) => {
       if (source !== "keyboard") return;
-      if (desktopActive && client) run(() => client.stopComputerUse("Stopped computer use"));
+      if (screenActive && client) run(() => client.stopComputerUse("Stopped computer use"));
       for (const udid of physicalIds) run(() => devicePhysicalPause({ udid }, GOAT2_ENVIRONMENT_ID));
       for (const target of genericTargets) {
         run(() =>
