@@ -84,7 +84,8 @@ Signing into the same GOAT account on two or more devices completes the full onb
 ## Verification Proofs
 
 - **A-Gate (`codex / xai/grok-4.7 / xhigh`)**: 3 rounds completed; all 2 P0s, 4 P1s, and 3 P2s resolved before Phase B (including `Phones::load(data_dir)` / read-only fail-closed `<data_dir>/mesh/phones.json` path fix).
-- **C-Gate R1 (`codex / xai/grok-4.7 / xhigh`)**: Verified T1–T5 + Web held; flagged 1 P1 (`id` vs `subject` mismatch on `account.approve`/`account.deny`), 3 P2s, 5 P3s — P1, P2 #1 (`ClaimOwnerLineage`), P2 #2 (`DeleteAccountCascade` step 1 `acctSave`), and P3 #1 (`account.deny` sanitization) fixed and verified below.
+- **C-Gate R1 (`codex / xai/grok-4.7 / xhigh`)**: Verified T1–T5 + Web held; flagged 1 P1 (`id` vs `subject` mismatch on `account.approve`/`account.deny`), 3 P2s, 5 P3s — P1, P2 #1 (`ClaimOwnerLineage`), P2 #2 (`DeleteAccountCascade` step 1 `acctSave`), and P3 #1 (`account.deny` sanitization) fixed in `1c03c380ef1` and verified below.
+- **C-Gate R2 (`codex / xai/grok-4.7 / xhigh`, `continueFrom`)**: **PASS** (0 P0, 0 P1; non-blocking P2/P3 logged for follow-up).
 - **Slice 1 Go daemon (`pen/internal/daemon`)**: `go vet ./...` + `go test -run 'TestDaemonAccount|TestDeviceLogin' ./internal/daemon` (`ok 40.967s`, 15/15 green including new `TestDaemonAccountApproveAndDenyWireFormat` testing raw control socket JSON `"subject"`, `"id"`, and sanitized `account.deny`). Sibling Pen packages (`cli`, `login`, `mesh`, `relay`, `relayserver`, `mobile`) green.
 - **Slice 1 Rust host & contracts**:
   - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`: 6/6 passed (`packages/contracts-rs/` synced).
@@ -102,7 +103,7 @@ Signing into the same GOAT account on two or more devices completes the full onb
   - `pnpm --filter @goat2/web exec playwright test e2e/account-auto-join.spec.ts`: 2/2 passed in Light & Dark modes (Machine A 1-click approval dock + Machine B pending/waiting/conflict panels).
   - `pnpm check:i18n`: 9 languages, 8110 keys, 0 missing keys, 0 problems.
   - `pnpm check:ratchets && python3 scripts/v1-lift.py --check`: PASS (0 violations; `host-core-src-lines` lowered).
-- `NOT RUN:` C-Gate R2 re-review (launching on this commit), Slice 2 Mobile OAuth implementation (sequenced as PR #2 after Slice 1 PR).
+- `NOT RUN:` Full cross-platform CI (runs via GitHub Actions on PR open), Slice 2 Mobile OAuth implementation (sequenced next as PR #2).
 
 ## Open Gaps
 
