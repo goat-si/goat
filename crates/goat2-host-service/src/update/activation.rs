@@ -325,7 +325,7 @@ pub fn service_definition_texts() -> Vec<String> {
     };
     let dirs = [
         home.join(".config/systemd/user"),
-        home.join("Library/LaunchAgents"),
+        crate::service::launchd::agents_dir(&home),
     ];
     dirs.iter()
         .filter_map(|dir| fs::read_dir(dir).ok())

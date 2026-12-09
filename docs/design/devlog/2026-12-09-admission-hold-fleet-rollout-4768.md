@@ -44,46 +44,47 @@ machine running the dialog (`is_local`), because that machine's restart is what 
 Remote placement (`control/machine.rs:1000`) admits onto this machine, but the run it creates still queues behind
 `sched.held` here, so no turn starts under a hold.
 
-## Plan (slices, red-first)
-S1 P0 bounded hold and claim (`service/auto_update.rs`, `windows_detached.rs`)
-- `UPDATER_GRACE` (15 min) past `--not-after-ms`: the updater never begins a stop or restart past its deadline
-  (`update/run.rs` `refuse_past_deadline`), and grace covers a restart begun just before it.
-- `UpdaterWatch` carries `release_after_ms`; `hold_until_updater_ends` releases on a confirmed end (host not
-  stopping) or at that ceiling, whatever the watcher did. No `pending`.
-- `SERVER_UPDATER` becomes a lease (unix-ms expiry): released on a confirmed end, expires at the ceiling, so a lost
-  or panicked watcher cannot keep it; `server_updater_running` reads expiry.
-- Child, unit and task watchers take the ceiling and return unconfirmed when it passes.
-- `user_bus_env` also needs `systemctl --user show-environment` to answer (bounded).
-- `in_service_cgroup` reads the innermost `.service` and does not refuse known foreign daemons that only host
-  sessions or containers (`sshd`, `ssh`, `docker`, `containerd`, `cron`, `crond`).
-- `systemd-run` gets `-p StandardOutput=append:<log> -p StandardError=append:<log>` and `--setenv` for proxy/CA
-  variables present in this process.
-- Windows: an unconfirmed task that reads NotStarted is disabled, read again, and released when still NotStarted.
-S2 P1 admission (`host-core`)
-- `hold_new_work` idle = `busy_threads == 0 && sched.running == 0 && admitted_starts == 0`.
-- `stop-if-idle`: close admission, then read idle (busy threads, running, admitted starts); an accepted stop keeps
-  admission closed until the process exits; a refused stop reopens it.
-- Fleet apply: a forced (person) apply that reaches this machine takes an admission hold without the idle
-  condition (`ActivityReader::hold_local_now`), kept through settling like the idle one.
-S3 P1 fleet (`fleet_updater.rs`, `live_backend.rs`, `goat2-fleet`, `update/`)
-- Rollout journal `<dataDir>/fleet-rollout.json` (atomic, fsync): written when Child servers are skipped because
-  this Hub restarts onto version V; on host start, when this server now runs >= V and the journal is younger than
-  the updater ceiling, it is removed first (at most once) and those Child servers are applied with the original
-  gate; otherwise removed and logged.
-- `update --staged`: activate `versions/<V>` that `--stage-only` published, verified by the host binary digest
-  recorded in `versions/.goat2-staged-<V>.json` at stage time; the dialog's detached updater uses it.
-- `HomeView.server_version`: a Child's server waits while its Home's server is known older than the target
-  (unknown Home server version does not hold: GOAT 1 updates servers independently).
-S4 P1/P2 journal and GC (`update/`)
-- Launcher snapshot before a switch; a failed switch restores every launcher already switched (unix + Windows);
-  a failed unmanaged restart restores the launchers too.
-- GC after a successful switch: stale `.update.*`/staging folders older than 1 h, and versions beyond the newest 3,
-  never the target, the previous launcher target, or this process's own folder.
-- SemVer `>=` in `settle_pending_server`; fsync in the record's save.
+## Decisions
+Plan audit (Terra xhigh, round 1) found five P1s; each was folded as follows (this lane, 2026-12-09):
+- A timer alone cannot make releasing admission safe (a paused updater may pass its deadline check and stop
+  the server later). Added an **update fence** (`service/updater_fence.rs`): `<dataDir>/server-update-<gen>.fence`
+  created exclusively; the updater commits right before any stop or restart (`update --fence-file`,
+  `update/run.rs` `commit_to_restart`), the host revokes when it stops waiting. Exactly one side wins. An
+  unconfirmed systemd unit or Windows task is revoked at once; a confirmed one at its `--not-after-ms`; an
+  updater that committed first gets `UPDATER_GRACE` (15 min), then admission reopens with a warning.
+- `SERVER_UPDATER` is a generation lease with an expiry (`not_after + grace`): an old watcher never releases a
+  newer claim, and a lost watcher never keeps it.
+- Rollout journal: written before the detached updater starts, per-Child progress, each Child marked done only
+  on a final outcome (updated, current, failed), retried every 5 min through the dialog's own apply (same apply
+  lock and Hub-before-Children checks), dropped after 6 h or when the Hub came back on its old version.
+- Staged activation: no digest marker. `--stage-only` keeps the downloaded archive with its signed
+  `SHA256SUMS`, `.sig` and ML-DSA signature (`versions/.kept-<v>/`); the detached updater runs the existing
+  verified `--archive` path offline (whole-tree idempotent publish).
+- Activation journal (`versions/.activation.json`, flushed) before any launcher change; recovered by the next
+  `update`: restore when no server was restarted yet, complete when it was. GC protects launcher targets, the
+  pre-switch launchers, this process, the new target and every version a GOAT systemd unit or LaunchAgent
+  names; keeps the newest 3; Windows keeps all versions (task definitions are not readable).
+- cgroup: no name allowlist. Refused unless this process is in no service, or the innermost service's
+  `MainPID` is known and is not this process; `goat2*` units always refused.
+- Home-first server (P2 in the audit, an issue criterion): a Child's server waits only while its Home is known
+  to run an older server **and** updates its own server automatically, at most 6 h; an unknown Home never
+  holds it. This keeps the 2026-12-07 fix (five idle Children wedged waiting for an unreadable Home).
+- Owner directive relayed 2026-12-09 by the origin thread: new subagents (the C-Gate) use codex / xai/grok-4.7
+  xhigh instead of Terra.
 
-Out of this slice (reason): post-boot crash-loop rollback for server and Desktop (needs a boot counter in the
-service start path and the Desktop app; separate issue), Desktop `updateInstallRecord.ts` atomic write, `.install.*`
-leftovers from `scripts/install-goat2-server.sh`, launchd/systemd unit-file fsync.
+## Built (commits on this branch)
+- S1 `service/updater_fence.rs`, `service/auto_update.rs`: bounded hold (`hold_until_updater_ends` never parks
+  forever), bounded child/unit/task watchers (`poll_until`), lease, fence, `user_bus_env` requires
+  `systemctl --user show-environment`, `systemd-run -p StandardOutput/StandardError=append:<log>` and
+  `--setenv=NAME` (names only, no values on a command line) for proxy/CA/release variables.
+- S2 host-core: `work_in_flight` (busy threads, runs, admitted starts) for the idle hold;
+  `stop_if_idle_fenced` closes admission before it reads idle and keeps it closed after an accepted stop;
+  `ActivityReader::hold_local_now` closes admission under a forced apply.
+- S3 `fleet_updater/rollout.rs`, `live_backend.rs`, `goat2-fleet`: rollout journal and resume loop (started
+  with the auto-update loop, aborted with it), kept-release activation, bounded Home-first server.
+- S4 `update/activation.rs`, `update/run.rs`, `update/release.rs`: journal, whole launcher rollback on a
+  partial switch and on a failed unmanaged restart, GC, kept release, archive version check; SemVer `>=`
+  settle and flushed `auto-update.json`.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
@@ -91,7 +92,29 @@ leftovers from `scripts/install-goat2-server.sh`, launchd/systemd unit-file fsyn
 | goat/ed16e9e0 | this lane | #4768 | base b7d7708e915 |
 
 ## Verification Proofs
-Pending.
+On this branch (Linux, lane machine), after the last commit:
+- `cargo test -p goat2-fleet -p goat2-host-service -p goat2-host-core` -> 103 / 565 / 1467 passed, 0 failed
+  (1 and 3 ignored, unchanged from base).
+- `cargo clippy -p goat2-fleet -p goat2-host-service -p goat2-host-core --all-targets -- -D warnings` -> clean.
+- `cargo fmt --all -- --check` -> 0. `pnpm check:ratchets` -> no regression (os-side-effect-apis 0/0 after
+  routing LaunchAgents through `service::launchd::agents_dir`). `python3 scripts/v1-lift.py --check` -> 0
+  problems. `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+- Red-first (fails on the old code, passes now): `a_forced_apply_still_closes_admission_while_this_machines_rows_run`,
+  `a_server_that_comes_back_newer_than_its_target_is_confirmed`; the old
+  `admission_stays_closed_until_the_detached_updater_ends` asserted the wedge (lost watcher held forever) and now
+  asserts release at the bound. New behaviour without an old counterpart: fence/lease/watch tests
+  (`service/updater_fence_tests.rs`), activation crash tests (`update/activation_tests.rs`), offline kept-release
+  activation (`update/tests/release_tests.rs`), rollout resume (`fleet_updater/tests.rs`), stop-if-idle
+  (`lifecycle.rs`), Home-first policy (`goat2-fleet`).
+NOT RUN: macOS and Windows builds and tests (only the Linux target is installed here; cfg-gated changes are the
+`launchd.rs` import and the Windows launcher restore branch); a live updater run against a real systemd user
+manager, launchd or Task Scheduler; 50-run load proof (no new test arms a deadline on a fake child's start).
 
 ## Open Gaps
-See "Out of this slice".
+1. Post-boot crash-loop rollback for the server and Desktop (boot counter in the service start path): separate
+   issue.
+2. Desktop `updateInstallRecord.ts` atomic write; launchd/systemd unit-file `sync_all`; `.install.*` leftovers
+   from `scripts/install-goat2-server.sh`.
+3. Remote placement onto a held machine still queues behind `sched.held` there (no turn starts); publishing the
+   hold in host status so placement can pick another machine is a contract change for a follow-up.
+4. Unfinished rollout Children are logged when dropped; showing them in the Update dialog needs a contract field.
