@@ -21,7 +21,13 @@ pub use super::app_port::{AppImage, AppLimits, Effect, SafeRefusalCode};
 mod engine;
 #[path = "phone_observe_image.rs"]
 mod observe_image;
+#[path = "phone_remote.rs"]
+mod remote;
 pub use engine::Goat2PhoneEngine;
+pub use remote::{
+    RemotePhoneCaller, RemotePhoneOwner, RemotePhoneTransport, RemotePhoneTransportError,
+    RoutingPhoneEngine, remote_method, serve_remote_phone_call,
+};
 
 /// Bytes the screen cell adds around a phone reply value before it checks the cell's
 /// `return_bytes` limit: a successful reply goes out as `{"result":{"v":<value>}}`
@@ -133,6 +139,10 @@ impl PhoneMethod {
 pub struct PhoneBinding {
     pub device_id: String,
     pub control_epoch: Option<u64>,
+    /// The machine the phone is attached to, when it is not this one (`screen.phone({ host })`):
+    /// every call of the binding then runs there ([RoutingPhoneEngine]). None for this host's phones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// Per-call context passed from the screen-cell dispatcher to a [`PhoneEngine`].
@@ -341,6 +351,10 @@ pub trait PhoneEngine: Send + Sync {
 
     /// Attaches the host's live [`PhoneAccessPolicy`]. Default no-op for stub/test engines.
     fn attach_access_policy(&self, _policy: Arc<dyn PhoneAccessPolicy>) {}
+
+    /// Attaches the host's route to other machines' phones (`screen.phone({ host })`). Only the
+    /// [`RoutingPhoneEngine`] uses it; other engines drive this host's phones only.
+    fn attach_remote_transport(&self, _transport: Arc<dyn RemotePhoneTransport>) {}
 
     /// Propagates a host-side device pause (revoking control and fencing in-flight writers).
     async fn pause_device(&self, _device_id: &str) {}

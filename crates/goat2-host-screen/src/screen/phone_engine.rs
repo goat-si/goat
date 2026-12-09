@@ -194,14 +194,19 @@ impl Goat2PhoneEngine {
     }
 
     fn require_binding<'a>(&self, ctx: &'a PhoneCallCtx) -> Result<&'a PhoneBinding, PhoneError> {
-        ctx.binding.as_ref().ok_or_else(|| {
+        let binding = ctx.binding.as_ref().ok_or_else(|| {
             PhoneError::new(
                 "stale_reference",
                 "Phone target is not bound in this cell.",
                 Effect::NotSent,
             )
             .with_next_step("Call screen.phone() to bind a phone device first.")
-        })
+        })?;
+        // A phone of another machine never runs here, even under a same-named local device id.
+        if binding.host.is_some() {
+            return Err(remote_binding_refused());
+        }
+        Ok(binding)
     }
 
     fn check_privacy_curtain(&self, device_id: &str) -> Result<(), PhoneError> {
@@ -231,6 +236,9 @@ impl Goat2PhoneEngine {
         ctx: &PhoneCallCtx,
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
+        if args.get("host").is_some() {
+            return Err(remote_binding_refused());
+        }
         let requested = args
             .get("deviceId")
             .or_else(|| args.get("device_id"))
@@ -354,6 +362,7 @@ impl Goat2PhoneEngine {
         let binding = PhoneBinding {
             device_id: device_id.clone(),
             control_epoch: rehydrated_epoch,
+            host: None,
         };
         let mut value = json!({
             "deviceId": device_id,
@@ -861,6 +870,7 @@ impl Goat2PhoneEngine {
                 "binding": PhoneBinding {
                     device_id: binding.device_id.clone(),
                     control_epoch: Some(lease.control_epoch),
+                    host: None,
                 },
             }),
             effect: Effect::Started,
@@ -891,6 +901,7 @@ impl Goat2PhoneEngine {
                 "binding": PhoneBinding {
                     device_id: binding.device_id.clone(),
                     control_epoch: None,
+                    host: None,
                 },
             }),
             effect: Effect::Started,
@@ -1097,6 +1108,15 @@ impl PhoneEngine for Goat2PhoneEngine {
 
 fn invalid_arg(message: &'static str) -> PhoneError {
     PhoneError::new("invalid_argument", message, Effect::NotSent)
+}
+
+/// This engine drives only this host's phones; `screen.phone({ host })` goes through the host's
+/// [super::RoutingPhoneEngine].
+fn remote_binding_refused() -> PhoneError {
+    PhoneError::not_sent(
+        "remote_phone_unavailable",
+        "This host cannot reach phones on other machines here; nothing was sent.",
+    )
 }
 
 fn privacy_curtain_error() -> PhoneError {
