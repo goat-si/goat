@@ -32,10 +32,12 @@ Inferred from code (pinned `e3ba18d2d3`):
   bare SSH `sh -c` (caller `PATH`, port 0).
 - Shipped plist generations (git history): S7 render (= `render_plist_previous`) and the allocator render (#4356).
 
-Property introduction versions used for gating (systemd man pages "Added in version"): ExecCondition/Ex, ExecStart..Ex,
-OOMPolicy 243; RestartKillSignal 244; RootHash, RootHashPath, RootHashSignature, RootHashSignaturePath, RootVerity 246;
-RootImageOptions, MountImages, ExecPaths, NoExecPaths 247; ManagedOOMPreference, ExtensionImages 248; ExecSearchPath
-250; ExtensionDirectories 251. Everything else in the checked set predates 240.
+D-Bus property first-appearance versions used for gating (observed now: string search of the tagged systemd sources
+`src/core/dbus-{service,execute,kill,cgroup}.c` for v240..v251; man-page directive dates differ and are not used):
+ExecCondition, ExecStartPreEx, ExecStartEx, ExecStartPostEx, OOMPolicy 243; ExecConditionEx, ExecReloadEx, ExecStopEx,
+ExecStopPostEx, RestartKillSignal 244; RootHash, RootHashPath, RootHashSignature, RootHashSignaturePath, RootVerity 246;
+RootImageOptions, MountImages 247; ExecPaths, NoExecPaths, ManagedOOMPreference, ExtensionImages 248; ExecSearchPath 250;
+ExtensionDirectories 251. Every other checked property is present in v240.
 
 ## Plan
 1. systemd verification (context.rs): one `busctl ... GetAll s org.freedesktop.systemd1.Service` per verification;
@@ -47,20 +49,40 @@ RootImageOptions, MountImages, ExecPaths, NoExecPaths 247; ManagedOOMPreference,
    `FragmentPath` and `DropInPaths` in one `systemctl show`; the window between `stop_host()` and
    `systemctl --user stop` is then 3 manager calls (fragment, GetAll, idle state). Test counts them.
 3. launchd stop (launchd.rs): `sw_vers -productVersion` major < 15 (or unreadable) -> plain `launchctl bootout` then
-   bounded poll until `launchctl print` reports the job absent and the old pid exited (120 s, same budget as --wait);
-   15+ keeps `bootout --wait`. Recovery text uses plain `bootout`.
-4. SSH upgrade: new `goat2-host service activate --data-dir` (config.rs + main.rs + service.rs): with an installed,
-   owned registration whose executable is in the managed prefix of the running launcher, it runs `service::update`
-   (keeps PATH/port, stops, swaps, verifies version, rolls back; launchd commits the stable copy only after verified
-   start); otherwise `service install`. `ACTIVATE_SCRIPT` calls `service activate`, falling back to
-   `service install` only when an older launcher answers "unknown service command activate". `ServiceCommand` is
-   unchanged so Windows files (#4763) are untouched.
-5. plist ownership (launchd.rs): structural: `Label`, `ProgramArguments` (goat2-host serve --wait --data-dir dir
-   [--port n]), env `GOAT2_HOST_OWNER=service`, `GOAT2_SERVICE_UNIT=<label>.plist`, `PATH` (string, no control
-   chars), optional allocator keys only with their exact values and a marker naming exactly them, `WorkingDirectory`
-   resolving to the account home, every other key from the known set with its exact value, no unknown keys.
-   `--no-start` over a loaded job with the same executable and port rewrites the plist with the saved `PATH`
-   (schema convergence, never a PATH or program change) instead of refusing.
+   bounded poll until `launchctl print` reports the typed "Could not find service" absence (any other error is
+   indeterminate, never absence) and the old pid exited (120 s, same budget as --wait); a timeout stays on the existing
+   uncertain-stop recovery path. 15+ keeps `bootout --wait`. Recovery text uses plain `bootout`. That `--wait` is
+   missing before macOS 15 is reported by the issue and not verified on a 13/14 machine here; plain bootout + poll is
+   correct either way.
+4. SSH upgrade: new `goat2-host service activate --data-dir D` (config.rs + main.rs + service.rs). It classifies the
+   registration from `service status` and acts only on positive proof:
+   - not installed (no owned definition; foreign or loaded-without-file states already error) -> `service install`;
+   - installed, registered executable proven (loaded job verified) and managed under the same prefix as the running
+     launcher, and the launcher's own reported version equals its version folder -> `service::update` (keeps saved
+     PATH and port, stops, swaps, verifies the new version, rolls back; launchd commits the stable copy only after a
+     verified start). If the update fails and the registration is back on the old version, the `~/.local/bin`
+     launchers that point at the failed version are switched back to the old version folder with the updater's
+     ownership-checked atomic `switch_launchers`;
+   - anything else (unmanaged executable, unproven loaded job, status error) -> refuse before any change, naming the
+     manual command.
+   `ACTIVATE_SCRIPT` calls `service activate`; only when an older launcher answers "unknown service command activate"
+   and its `service status` reports `"installed":false` does it fall back to `service install`; an installed service
+   with an older launcher is refused with a message. The keepalive branch (no user manager) is unchanged.
+   `ServiceCommand` is unchanged so Windows files (#4763) are untouched.
+5. plist ownership (launchd.rs): structural, keeping the O_NOFOLLOW regular-file snapshot, identity and loaded-job
+   checks: exact outer key set; `Label`; `ProgramArguments` = absolute goat2-host + serve --wait --data-dir <dir>
+   [--port n]; `EnvironmentVariables` exact key set: `PATH` (string, no control chars), `GOAT2_HOST_OWNER=service`,
+   `GOAT2_SERVICE_UNIT=<label>.plist`, and either no allocator keys or all of them with their exact values plus the
+   marker; `WorkingDirectory` canonicalising to the account home; `ProcessType`, `RunAtLoad`, `KeepAlive`,
+   `ThrottleInterval`, `ExitTimeOut`, `StandardOutPath`/`StandardErrorPath` exact. Negative tests for extra keys
+   (DYLD_INSERT_LIBRARIES, Program, WatchPaths), missing keys and wrong values.
+   `--no-start` over a loaded job: still refused whenever a staged copy differs or the executable/port would change;
+   otherwise the plist is rewritten with the saved PATH and port (schema convergence only).
+
+Plan audit r1 (Terra xhigh, 2026-12-09) P1s folded: property dates from D-Bus sources (1); launcher rollback and no
+silent install fallback for an existing service (2, 3); --no-start keeps the staged-copy refusal (4). P2s folded:
+typed absence in the bootout poll (5), exact key sets (6), typed GetAll values and S4b-only 0 (7). Not adopted: GOAT 1
+`serviceUnitRepoint.ts` refuses a downgrade; this lane keeps the current upgrade semantics (no version ordering).
 
 Out of scope (other lanes): fleet_updater/runtime_install* (#4746-#4751), Windows service (#4763), NSIS (#4764),
 manifest signing (#4762).
@@ -79,4 +101,4 @@ manifest signing (#4762).
 NOT RUN: all (plan stage).
 
 ## Open Gaps
-- Plan audit (Terra xhigh) pending.
+- Plan audit round 2 pending.
