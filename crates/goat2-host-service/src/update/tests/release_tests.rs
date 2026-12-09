@@ -188,6 +188,7 @@ fn options(dir: &Path, base_url: String, public_key: Option<PathBuf>) -> Options
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
     }
 }
 

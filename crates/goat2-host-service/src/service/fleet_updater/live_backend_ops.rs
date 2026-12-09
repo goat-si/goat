@@ -629,14 +629,11 @@ impl FleetBackend for LiveFleetBackend {
                 .unwrap_or_else(|p| p.into_inner())
                 .iter()
                 .any(|(target, _)| target == "local");
-            let server = crate::service::auto_update::server_updater_running();
+            // While this machine's server updater may still stop this server: until it ended or its
+            // fence was revoked, bounded by its deadline and grace (service::updater_fence).
+            let server = crate::service::auto_update::server_stop_possible();
             let waited = started.elapsed();
             if !installing && !server {
-                return;
-            }
-            // The server updater's claim has its own deadline (its watcher releases it); one that cannot be
-            // confirmed must not keep runs out forever.
-            if !installing && waited >= crate::service::auto_update::UPDATER_DEADLINE {
                 return;
             }
             // An installer is never killed (run_update_child); one that hangs this long would otherwise keep

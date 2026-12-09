@@ -44,8 +44,7 @@ pub fn run(options: &Options) -> Result<String, String> {
         }
         switch()?;
         if restarts {
-            refuse_past_deadline(options.not_after_ms, now_unix_ms())
-                .map_err(|e| format!("{installed} {e}"))?;
+            commit_to_restart(options, now_unix_ms()).map_err(|e| format!("{installed} {e}"))?;
             let pid = server["pid"]
                 .as_u64()
                 .and_then(|pid| u32::try_from(pid).ok())
@@ -117,8 +116,7 @@ pub fn run(options: &Options) -> Result<String, String> {
         "goat2-host"
     });
     if options.yes {
-        refuse_past_deadline(options.not_after_ms, now_unix_ms())
-            .map_err(|e| format!("{pending} {e}"))?;
+        commit_to_restart(options, now_unix_ms()).map_err(|e| format!("{pending} {e}"))?;
     }
     // Warnings the service update reports (a replaced copy not kept, an earlier interrupted
     // update settled) reach the caller with the result.
@@ -235,6 +233,17 @@ pub(super) fn refuse_past_deadline(not_after_ms: Option<u64>, now_ms: u64) -> Re
             "The automatic update ran past its deadline; the server was not restarted.".to_owned(),
         ),
         _ => Ok(()),
+    }
+}
+
+/// The last step before an update may stop or restart a server: refused past its deadline, then
+/// committed to its fence when it has one (the host may have revoked it first: then nothing is
+/// stopped or restarted, #4768).
+pub(super) fn commit_to_restart(options: &Options, now_ms: u64) -> Result<(), String> {
+    refuse_past_deadline(options.not_after_ms, now_ms)?;
+    match &options.fence_file {
+        Some(fence) => crate::service::updater_fence::commit(fence),
+        None => Ok(()),
     }
 }
 

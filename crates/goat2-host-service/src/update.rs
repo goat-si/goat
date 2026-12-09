@@ -60,6 +60,10 @@ pub struct Options {
     /// host writes the file only after the apply answered, so that answer leaves this host before the
     /// restart it reports.
     pub go_file: Option<PathBuf>,
+    /// `--fence-file <path>`: right before it stops or restarts a server the update commits to this
+    /// fence ([crate::service::updater_fence::commit]); when its host revoked it first (it stopped
+    /// waiting), nothing is stopped or restarted (#4768). Every detached updater a host starts passes it.
+    pub fence_file: Option<PathBuf>,
     /// `--interrupt-running` (with `--restart-unmanaged`): restart the unmanaged server even while
     /// threads are working on it. Only a person's explicit "Force update now" passes it (#4750);
     /// without it the restart waits for no working thread.
@@ -104,6 +108,7 @@ impl Options {
             interrupt_running: false,
             not_after_ms: None,
             go_file: None,
+            fence_file: None,
         };
         let mut explicit_base = false;
         let mut args = args.into_iter();
@@ -122,6 +127,9 @@ impl Options {
                 }
                 "--go-file" => {
                     o.go_file = Some(args.next().ok_or("--go-file needs a value")?.into());
+                }
+                "--fence-file" => {
+                    o.fence_file = Some(args.next().ok_or("--fence-file needs a value")?.into());
                 }
                 "--archive" => {
                     o.archive = Some(args.next().ok_or("--archive needs a value")?.into())

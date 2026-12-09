@@ -570,6 +570,7 @@ fn update_stage_only_publishes_verified_version_without_touching_launchers_or_se
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
     };
 
     let staged = stage_and_publish(&opts).unwrap();
@@ -604,6 +605,7 @@ fn update_stage_only_publishes_verified_version_without_touching_launchers_or_se
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
     };
     let err = stage_and_publish(&bad_opts).unwrap_err();
     assert!(err.contains("checksum mismatch"), "{err}");
@@ -686,6 +688,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
     };
     assert!(stage_and_publish(&missing_key).is_err());
     assert!(
@@ -751,6 +754,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
     };
     assert!(stage_and_publish(&unsigned_opts).is_err());
     assert!(
@@ -786,6 +790,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
     };
     let err = stage_and_publish(&tampered_archive_opts).unwrap_err();
     assert!(err.contains("checksum mismatch"), "{err}");
@@ -822,6 +827,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
     };
     assert!(stage_and_publish(&tampered_sums_opts).is_err());
     assert!(
@@ -848,6 +854,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
     };
     let staged = stage_and_publish(&valid_opts).unwrap();
     assert_eq!(staged.version, "9.9.9");
@@ -1059,6 +1066,7 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
     })
     .unwrap();
     assert_eq!(staged.version, "1");
@@ -1109,6 +1117,7 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
             interrupt_running: false,
             not_after_ms: None,
             go_file: None,
+            fence_file: None,
         })
         .is_err()
     );
@@ -1298,6 +1307,7 @@ fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift(
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
     })
     .unwrap();
     assert_eq!(staged.version, release_tag);
@@ -1356,6 +1366,7 @@ fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift(
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
     })
     .unwrap_err();
     assert!(err.contains("goat2-acp-mcp-bridge"), "{err}");
@@ -1379,6 +1390,7 @@ fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift(
         interrupt_running: false,
         not_after_ms: None,
         go_file: None,
+        fence_file: None,
     })
     .unwrap_err();
     assert!(
@@ -1486,4 +1498,37 @@ fn tar_program_resolves_system32_on_windows_and_bare_tar_on_unix() {
         tar_program_for(true, Some(r"D:\WinDir\")),
         r"D:\WinDir\System32\tar.exe"
     );
+}
+
+/// #4768: the updater's last step before a stop or restart commits to the host's fence; once the
+/// host revoked it (it stopped waiting), nothing is stopped or restarted.
+#[test]
+fn an_update_whose_fence_the_host_revoked_restarts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let fence = dir.path().join("server-update-7.fence");
+    let mut options = Options::parse(vec![
+        "--yes".into(),
+        "--archive".into(),
+        dir.path().join("a.tar.gz").to_string_lossy().into_owned(),
+        "--fence-file".into(),
+        fence.to_string_lossy().into_owned(),
+    ])
+    .unwrap();
+    assert_eq!(options.fence_file.as_deref(), Some(fence.as_path()));
+    assert_eq!(
+        crate::service::updater_fence::revoke(&fence),
+        crate::service::updater_fence::FenceState::Revoked
+    );
+    let err = run::commit_to_restart(&options, 0).unwrap_err();
+    assert!(err.contains("not restarted"), "{err}");
+    // Its own commit wins when it comes first, and the deadline still refuses on its own.
+    let won = dir.path().join("server-update-8.fence");
+    options.fence_file = Some(won.clone());
+    run::commit_to_restart(&options, 0).unwrap();
+    assert_eq!(
+        crate::service::updater_fence::revoke(&won),
+        crate::service::updater_fence::FenceState::Committed
+    );
+    options.not_after_ms = Some(5);
+    assert!(run::commit_to_restart(&options, 6).is_err());
 }
