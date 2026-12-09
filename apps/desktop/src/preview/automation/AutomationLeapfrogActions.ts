@@ -12,18 +12,20 @@ import { buildHar, type HarLog } from "./AutomationHar.ts";
 import { maskInspectReply, type InspectContext, type InspectTabRecord } from "./AutomationInspectActions.ts";
 import { refusal, type AgentTabRef, type AutomationReceipt, type AutomationRefusal } from "./AutomationPort.ts";
 import { parseThreadKey, type AutomationCdpSession, type AutomationTabSource } from "./AutomationPortsContract.ts";
-import { isUntouchableHost, type AgentRouteKeeper, type RouteSpec } from "./AutomationRoutes.ts";
+import type { AgentRouteKeeper, RouteSpec } from "./AutomationRoutes.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
 import { createSecretRefresher } from "./AutomationSecretRefresh.ts";
 import { scrubLogUrl } from "./Observation.ts";
+import { extractInlinePdfText } from "../../screen/InlinePdfRead.ts";
 
 export const MAX_WAIT_FUNCTION_CHARS = 16_384;
 export const PDF_MAX_BYTES = 4 * 1024 * 1024;
 const PDF_TIMEOUT_MS = 20_000;
 const TEXT_PROBE_TIMEOUT_MS = 5_000;
+const MAX_PRINT_CHECK_CHARS = 8_000_000;
 const MAX_PATH_CHARS = 4_096;
 const DOWNLOAD_POLL_MS = 100;
-const DOWNLOAD_START_GRACE_MS = 2_000;
+const DOWNLOAD_START_GRACE_MS = 0;
 const PAPER: Readonly<Record<string, readonly [number, number]>> = {
   letter: [8.5, 11], legal: [8.5, 14], a4: [8.27, 11.69], a3: [11.69, 16.54], tabloid: [11, 17],
 };
@@ -76,10 +78,11 @@ export function agentProfileRefusal(tabs: Pick<AutomationTabSource, "guestPartit
 /** Whether a guest's actual partition is the one the profile asked for (never the default for another profile). */
 export function partitionMatchesProfile(partition: string, threadKey: string, profile: AgentTabProfile): boolean {
   if (!isBrowserPartition(partition)) return false;
-  if (profile.incognito === true) return !partition.startsWith("persist:");
-  if (profile.profileId === "default") return partition === GOAT2_BROWSER_PARTITION;
+  if (profile.profileId === "default" && profile.incognito !== true) return partition === GOAT2_BROWSER_PARTITION;
   const environmentId = parseThreadKey(threadKey)?.environmentId;
-  return environmentId !== undefined && partition === resolvePartitionScope(environmentId, profile.profileId ?? "").partition;
+  if (environmentId === undefined) return false;
+  // Exactly the partition the renderer resolves for this profile ("incognito": the hashed in-memory partition).
+  return partition === resolvePartitionScope(environmentId, rendererProfileId(profile), profile.incognito === true).partition;
 }
 
 /**
@@ -111,27 +114,6 @@ export async function landAgentTabInProfile(input: {
 
 // --- Reads ---
 
-/** Page text, form values (not passwords) and open shadow roots, plus cross-origin frame urls, read in an isolated
- *  world so the page cannot patch what is read. Bounded; "over" when the page is too large to check. */
-export const PRINT_TEXT_PROBE = String.raw`(() => {
-  const MAX = 4000000; const parts = []; const cross = []; let total = 0; let over = false;
-  const add = (t) => { if (typeof t !== "string" || t.length === 0 || over) return; total += t.length; if (total > MAX) { over = true; return; } parts.push(t); };
-  const walk = (doc, depth) => {
-    if (!doc || depth > 8) return;
-    try {
-      add(doc.body ? doc.body.innerText : doc.documentElement ? doc.documentElement.textContent : "");
-      for (const el of doc.querySelectorAll("input, textarea, select")) { if (el.type === "password" || el.type === "hidden") continue; add(el.value); }
-      for (const el of doc.querySelectorAll("*")) if (el.shadowRoot) add(el.shadowRoot.textContent);
-      for (const frame of doc.querySelectorAll("iframe, frame")) {
-        let inner = null; try { inner = frame.contentDocument; } catch { inner = null; }
-        if (inner) walk(inner, depth + 1); else { try { cross.push(new URL(frame.getAttribute("src") || "about:blank", doc.baseURI).href); } catch { cross.push(""); } }
-      }
-    } catch { over = true; }
-  };
-  walk(document, 0);
-  return { text: parts.join("\n"), over, cross: cross.slice(0, 64) };
-})()`;
-
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([promise.catch(() => null), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); })]).finally(() => clearTimeout(timer));
@@ -145,19 +127,29 @@ async function sessionOf(tabs: Pick<AutomationTabSource, "cdp">, runtimeTabId: s
   return session;
 }
 
-async function readPrintText(session: AutomationCdpSession): Promise<{ readonly text: string; readonly over: boolean; readonly cross: ReadonlyArray<string> } | null> {
-  const tree = (await withTimeout(session.send("Page.getFrameTree", {}), TEXT_PROBE_TIMEOUT_MS)) as { frameTree?: { frame?: { id?: unknown } } } | null;
-  const frameId = tree?.frameTree?.frame?.id;
-  if (typeof frameId !== "string") return null;
-  const world = (await withTimeout(session.send("Page.createIsolatedWorld", { frameId, worldName: "goat-print-check", grantUniveralAccess: false }), TEXT_PROBE_TIMEOUT_MS)) as { executionContextId?: unknown } | null;
-  if (typeof world?.executionContextId !== "number") return null;
-  const evaluated = (await withTimeout(
-    session.send("Runtime.evaluate", { expression: PRINT_TEXT_PROBE, contextId: world.executionContextId, returnByValue: true, timeout: TEXT_PROBE_TIMEOUT_MS }),
-    TEXT_PROBE_TIMEOUT_MS + 500,
-  )) as { result?: { value?: { text?: unknown; over?: unknown; cross?: unknown } }; exceptionDetails?: unknown } | null;
-  const value = evaluated?.exceptionDetails === undefined ? evaluated?.result?.value : undefined;
-  if (!value || typeof value.text !== "string" || !Array.isArray(value.cross)) return null;
-  return { text: value.text, over: value.over === true, cross: value.cross.filter((u): u is string => typeof u === "string") };
+interface PrintFrame { readonly frame?: { readonly securityOrigin?: unknown }; readonly childFrames?: ReadonlyArray<PrintFrame> }
+
+/** Whether any frame below the main frame is from another origin (or opaque): its content prints but cannot be checked. */
+export function hasForeignFrame(tree: PrintFrame | undefined): boolean {
+  const top = tree?.frame?.securityOrigin;
+  if (typeof top !== "string") return true;
+  const walk = (node: PrintFrame): boolean =>
+    (node.childFrames ?? []).some((child) => child.frame?.securityOrigin !== top || walk(child));
+  return walk(tree ?? {});
+}
+
+/** Every string of the page's DOM snapshot (text, attribute and field values, closed shadow roots and same-process
+ *  frames included), image data urls left out; null when the page is too large to check. */
+export function printCheckText(strings: ReadonlyArray<string>): string | null {
+  let total = 0;
+  const kept: string[] = [];
+  for (const value of strings) {
+    if (value.startsWith("data:image/")) continue;
+    total += value.length + 1;
+    if (total > MAX_PRINT_CHECK_CHARS) return null;
+    kept.push(value);
+  }
+  return kept.join("\n");
 }
 
 /** CDP Runtime.evaluate's by-value result read as JavaScript truthiness. */
@@ -254,6 +246,7 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
     async waitForDownload(ref: AgentTabRef, query: DownloadQuery, options?: { readonly deadlineAt?: number }) {
       const first = ctx.live(ref);
       if ("kind" in first) return first;
+      if (await fenced(ref, liveOriginOf(first.state, first.tab.url))) return refusal("redaction_refused", "Download waits are unavailable after a secret fill until the page navigates to a new document or closes.");
       const downloadsFor = ctx.tabs.downloadsFor;
       if (typeof downloadsFor !== "function") return refusal("method_not_allowed", "Download waits are not wired on this desktop build.");
       const consumed = consumedDownloads.get(ref.tabId) ?? new Set<string>();
@@ -297,14 +290,20 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       if ("kind" in session) return session;
       const pre = await refreshSecrets(ref);
       if (pre) return pre;
-      // Checked before printing: a page that shows a secret (or embeds a sign-in or payment frame) is not printed.
-      const shown = await readPrintText(session);
-      if (shown === null) return refusal("unavailable", "The page text could not be read to check it for secrets; try again.");
-      if (shown.over) return refusal("redaction_refused", "The page is too large to check for secrets before printing; print fewer pages of a smaller page.");
-      if ((await Promise.all(shown.cross.map((url) => url === "" || isUntouchableHost(url)))).some(Boolean)) return refusal("redaction_refused", "The page embeds a sign-in or payment frame; it is not printed.");
+      // Checked before printing, on everything the print can paint: a frame from another origin cannot be checked, and
+      // every DOM string (closed shadow roots and print-only content included) must hold no page secret or token.
+      const tree = (await withTimeout(session.send("Page.getFrameTree", {}), TEXT_PROBE_TIMEOUT_MS)) as { frameTree?: PrintFrame } | null;
+      if (tree === null) return refusal("unavailable", "The page's frames could not be read to check it before printing; try again.");
+      if (hasForeignFrame(tree.frameTree)) return refusal("redaction_refused", "The page embeds a frame from another site, which cannot be checked for secrets; it is not printed.");
+      const sources = await ctx.tabs.observeSources(ref.tabId);
+      if (sources === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+      if (sources === null || sources === "unavailable") return refusal("unavailable", "The page could not be read to check it for secrets; try again.");
+      const shown = printCheckText(sources.snapshot.strings);
+      if (shown === null) return refusal("redaction_refused", "The page is too large to check for secrets before printing.");
       const masking = ctx.sessions.masking(ctx.threadKey);
       if ("kind" in masking) return masking;
-      if (masking.redactText(masking.maskDynamic(shown.text)) !== shown.text) return refusal("redaction_refused", "The page shows a secret; it is not printed.");
+      const holdsSecret = (text: string) => masking.redactText(masking.maskDynamic(text)) !== text;
+      if (holdsSecret(shown)) return refusal("redaction_refused", "The page shows a secret; it is not printed.");
       const [width, height] = PAPER[options.paper ?? "letter"] ?? PAPER["letter"] ?? [8.5, 11];
       if (deadline?.deadlineAt !== undefined && performance.now() >= deadline.deadlineAt) return refusal("expired", "The deadline passed before the browser acted.");
       const printed = (await withTimeout(session.send("Page.printToPDF", {
@@ -327,6 +326,9 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       if ("kind" in after) return after;
       const afterOrigin = liveOriginOf(after.state, after.tab.url);
       if (afterOrigin !== origin || (await fenced(ref, afterOrigin))) return refusal("redaction_refused", "The page changed while it was printed; the PDF is withheld.");
+      // The printed text, where it can be read, is checked again before the bytes leave the desktop.
+      const printedText = extractInlinePdfText(bytes);
+      if (printedText !== null && holdsSecret(printedText)) return refusal("redaction_refused", "The printed page holds a secret; the PDF is withheld.");
       const pages = (bytes.toString("latin1").match(/\/Type\s*\/Page(?![A-Za-z])/g) ?? []).length;
       return { value: { base64: printed.data, pages, bytes: bytes.length } };
     },

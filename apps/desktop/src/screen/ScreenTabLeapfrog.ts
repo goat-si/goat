@@ -10,7 +10,7 @@ export const LEAPFROG_EFFECTING_OPS: ReadonlyArray<string> = ["open_with_profile
 export const LEAPFROG_READ_OPS: ReadonlyArray<string> = ["wait_for_function", "wait_for_download", "pdf", "export_har"];
 
 /** Never set by a route (mirrors goat2-contracts SCREEN_TAB_ROUTE_FORBIDDEN_HEADERS and its sensitive name parts). */
-const FORBIDDEN_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "cookie2", "set-cookie", "set-cookie2", "host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te", "trailer"]);
+const FORBIDDEN_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "cookie2", "set-cookie", "set-cookie2", "host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te", "trailer", "origin", "referer"]);
 const SENSITIVE_HEADER_PARTS = ["token", "secret", "password", "passwd", "pwd", "auth", "session", "cookie", "apikey", "api-key", "api_key", "credential", "otp", "signature", "sig", "private", "csrf", "xsrf"];
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}$/;
 const ERROR_REASONS = new Set(["failed", "aborted", "timed_out", "access_denied", "connection_closed", "connection_reset", "connection_refused", "connection_aborted", "connection_failed", "name_not_resolved", "internet_disconnected", "address_unreachable", "blocked_by_client", "blocked_by_response"]);
@@ -59,7 +59,8 @@ export function parseRouteSpec(raw: unknown): RouteSpec | null {
     const setHeaders = parseHeaders(a["setHeaders"]);
     const remove = a["removeHeaders"];
     if (!only(a, ["kind", "setHeaders", "removeHeaders"]) || setHeaders === null) return null;
-    if (remove !== undefined && (!Array.isArray(remove) || remove.length > 16 || !remove.every((n) => typeof n === "string" && HEADER_NAME.test(n)))) return null;
+    // Removals follow the set rule: Origin, Referer, Sec-* and credential headers stay on the request.
+    if (remove !== undefined && (!Array.isArray(remove) || remove.length > 16 || !remove.every((n) => typeof n === "string" && routeHeaderAllowed(n)))) return null;
     action = { kind: "continue", ...(setHeaders ? { setHeaders } : {}), ...(remove !== undefined ? { removeHeaders: remove as string[] } : {}) };
   } else if (a["kind"] === "delay") {
     if (!only(a, ["kind", "ms"]) || !intIn(a["ms"], 0, 10_000)) return null;

@@ -24,8 +24,8 @@ pub const SCREEN_TAB_ROUTE_HEADERS_MAX: usize = 16;
 pub const SCREEN_TAB_ROUTE_HEADER_VALUE_MAX_CHARS: usize = 1_024;
 /// Longest delay a route holds a request.
 pub const SCREEN_TAB_ROUTE_DELAY_MAX_MS: u32 = 10_000;
-/// Headers a route may never set on a request or put in a fulfilled response: credentials,
-/// cookies and the transport headers the browser owns.
+/// Headers a route may never set, remove, or put in a fulfilled response: credentials,
+/// cookies, Origin/Referer and the transport headers the browser owns.
 pub const SCREEN_TAB_ROUTE_FORBIDDEN_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
@@ -41,6 +41,8 @@ pub const SCREEN_TAB_ROUTE_FORBIDDEN_HEADERS: &[&str] = &[
     "upgrade",
     "te",
     "trailer",
+    "origin",
+    "referer",
 ];
 
 macro_rules! bounded_number {
@@ -435,14 +437,17 @@ impl ScreenTabRouteAction {
         match self {
             Self::Abort { .. } | Self::Delay { .. } => true,
             Self::Fulfill { headers, .. } => headers_ok(headers),
+            // Removals follow the same rule as sets: Origin, Referer, Sec-* and credential headers stay.
             Self::Continue {
                 set_headers,
                 remove_headers,
             } => {
                 headers_ok(set_headers)
-                    && remove_headers
-                        .as_ref()
-                        .is_none_or(|l| l.len() <= SCREEN_TAB_ROUTE_HEADERS_MAX)
+                    && remove_headers.as_ref().is_none_or(|l| {
+                        l.len() <= SCREEN_TAB_ROUTE_HEADERS_MAX
+                            && l.iter()
+                                .all(|name| screen_tab_route_header_allowed(name.as_str()))
+                    })
             }
         }
     }

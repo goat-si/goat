@@ -134,9 +134,12 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 - `await tab.annotatedScreenshot()` returns the screenshot with numbered boxes: mark `n` is element `[n]` of that
   observation, so `tab.click(n)` acts on it.
 - `await tab.pdf({ paper: "a4" })` saves a PDF (at most 4 MiB, no header or footer) on the host and answers its `path`.
-  It is refused (`redaction_refused`) when the page shows a secret, embeds a sign-in or payment frame, or after a fill.
+  It is refused (`redaction_refused`) when any DOM string (fields and closed shadow roots included) or the printed text
+  holds a secret, when the page embeds a frame from another site, or after a fill.
 - `await tab.exportHar({ url: "/api/" })` returns HAR 1.2 built from the same redacted record as `tab.network`.
 - `await tab.route("*/api/user", { fulfill: { json: { name: "Ada" } } })` mocks, aborts (`"abort"`), changes request
   headers (`{ continue: { headers } }`) or delays (`{ delay: 500 }`) matching requests on that tab until the cell
   ends; `tab.unroute(pattern?)` removes routes. The newest route wins and a held request always goes on. Sign-in and
-  payment hosts are never routed (`blocked_host`); cookie, credential and transport headers and url rewrites are refused.
+  payment hosts (and their parent domains) are never routed (`blocked_host`); setting or removing cookie, credential,
+  Origin, Referer, Sec-* and transport headers, and url rewrites are refused. Every request a route lets go passes the
+  egress checks again.

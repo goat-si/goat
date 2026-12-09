@@ -385,13 +385,15 @@ impl TabPort for FallbackTabPort {
             return TabSend::Unavailable;
         };
 
-        // The headless helper has no credential fill ops; refuse before a secret value leaves the host.
+        // The headless helper has no credential fill ops and no browser profiles; refuse before a secret value or a
+        // profile tab leaves the host (a profile tab never falls back to the helper's default profile).
         if matches!(backend, TabBackend::Helper)
             && matches!(
                 request,
                 ScreenTabRequest::FillSecret { .. }
                     | ScreenTabRequest::FillLogin { .. }
                     | ScreenTabRequest::FillCard { .. }
+                    | ScreenTabRequest::OpenWithProfile { .. }
             )
         {
             return TabSend::Answered(ScreenTabOutcome::Refused {

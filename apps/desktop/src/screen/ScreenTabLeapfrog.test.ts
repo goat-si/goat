@@ -36,7 +36,8 @@ function harness(options: { readonly partition?: () => string | null; readonly k
   const closes: string[] = [];
   const navigations: string[] = [];
   const downloads: DesktopPreviewDownloadRecord[] = [];
-  let answer: (method: string, params: Record<string, unknown>) => unknown = () => ({});
+  let answer: (method: string, params: Record<string, unknown>) => unknown = () => undefined;
+  let sources: unknown = echoPage("Zq8Wn4Tr6");
   const setState = (id: string, state: DesktopPreviewTabState) => {
     states.set(id, state);
     for (const l of [...subs]) l(id, state);
@@ -47,9 +48,11 @@ function harness(options: { readonly partition?: () => string | null; readonly k
     onDetach: () => () => undefined,
     send: async (method: string, params: Record<string, unknown>) => {
       sent.push({ method, params });
-      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F1" } } };
+      const answered = answer(method, params);
+      if (answered !== undefined) return answered;
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F1", securityOrigin: "https://app.example.test" } } };
       if (method === "Page.createIsolatedWorld") return { executionContextId: 77 };
-      return answer(method, params);
+      return {};
     },
   };
   const ports = createAutomationPorts({
@@ -71,7 +74,7 @@ function harness(options: { readonly partition?: () => string | null; readonly k
       goBack: async () => undefined,
       goForward: async () => undefined,
       mainFrameLoaderId: async () => "L-1",
-      observeSources: async () => echoPage("Zq8Wn4Tr6") as never,
+      observeSources: async () => sources as never,
       cdp: async () => session,
       hasOpenDialog: () => false,
       fillSecretField: async () => "ok",
@@ -84,6 +87,7 @@ function harness(options: { readonly partition?: () => string | null; readonly k
     port: ports.portFor(THREAD), sent, opens, closes, navigations, downloads, states, setState,
     emit: (method: string, params: unknown) => { for (const l of [...listeners]) l(method, params); },
     answer: (fn: typeof answer) => { answer = fn; },
+    setSources: (next: unknown) => { sources = next; },
   };
 }
 
@@ -111,6 +115,10 @@ test("route checks: headers that carry credentials are refused, globs follow CDP
   assert.equal(routeHeaderAllowed("x-trace"), true);
   assert.equal(parseRouteSpec({ pattern: "*", action: { kind: "continue", setHeaders: [{ name: "Cookie", value: "a" }] } }), null);
   assert.equal(parseRouteSpec({ pattern: "*", action: { kind: "continue", url: "https://evil.example/" } }), null);
+  for (const header of ["Origin", "Referer", "Sec-Fetch-Site", "Cookie"]) {
+    assert.equal(parseRouteSpec({ pattern: "*", action: { kind: "continue", setHeaders: [{ name: header, value: "x" }] } }), null, "set " + header);
+    assert.equal(parseRouteSpec({ pattern: "*", action: { kind: "continue", removeHeaders: [header] } }), null, "remove " + header);
+  }
   assert.equal(parseRouteSpec({ pattern: "*", action: { kind: "fulfill", status: 101 } }), null);
   assert.equal(parseRouteSpec({ pattern: "*", action: { kind: "delay", ms: 10_001 } }), null);
   assert.equal(parseRouteSpec({ pattern: "*", action: { kind: "abort", errorReason: "dns" } }), null);
@@ -129,7 +137,8 @@ test("route checks: headers that carry credentials are refused, globs follow CDP
     { name: "Accept", value: "a" },
     { name: "X-Trace", value: "new" },
   ]);
-  for (const blocked of ["https://accounts.google.com/o/oauth2", "https://www.paypal.com/checkout", "https://github.com/login", "https://checkout.stripe.com/c/pay"]) {
+  // Parent domains too: a wildcard route never reaches google.com above accounts.google.com.
+  for (const blocked of ["https://accounts.google.com/o/oauth2", "https://google.com/", "https://www.paypal.com/checkout", "https://github.com/login", "https://checkout.stripe.com/c/pay"]) {
     assert.equal(await isUntouchableHost(blocked), true, blocked);
   }
   assert.equal(await isUntouchableHost("https://app.example.test/api"), false);
@@ -234,36 +243,50 @@ test("waitForFunction evaluates read-only, keeps the cookie and secret-fill fenc
   assert.equal(cdpTruthy({ type: "string", value: "x" }), true);
 });
 
-test("pdf prints only a page with no secret on it, without header or footer, and reports its pages", async () => {
+/** echoPage without its secret and with the displayed cookie line replaced by ordinary text. */
+function cleanPage(text: string) {
+  const page = structuredClone(echoPage("")) as { snapshot: { strings: string[] } };
+  page.snapshot.strings[13] = text;
+  return page;
+}
+
+test("pdf prints only a page whose every DOM string and frame was checked, without header or footer", async () => {
   const h = harness();
   const tabRef = await open(h);
-  let pageText = "Quarterly report";
-  let cross: string[] = [];
-  const pdf = Buffer.from("%PDF-1.7\n1 0 obj << /Type /Pages /Count 2 >> endobj 2 0 obj << /Type /Page >> endobj 3 0 obj << /Type /Page >> endobj\n%%EOF");
-  h.answer((method, params) => {
-    if (method === "Runtime.evaluate" && params["contextId"] === 77) return { result: { value: { text: pageText, over: false, cross } } };
+  h.setSources(cleanPage("Quarterly report"));
+  let frameTree: unknown = { frame: { id: "F1", securityOrigin: "https://app.example.test" }, childFrames: [{ frame: { id: "F2", securityOrigin: "https://app.example.test" } }] };
+  const twoPages = Buffer.from("%PDF-1.7\n1 0 obj << /Type /Pages /Count 2 >> endobj 2 0 obj << /Type /Page >> endobj 3 0 obj << /Type /Page >> endobj\n%%EOF");
+  let pdf = twoPages;
+  h.answer((method) => {
+    if (method === "Page.getFrameTree") return { frameTree };
     if (method === "Page.printToPDF") return { data: pdf.toString("base64") };
-    return {};
+    return undefined;
   });
   const printed = await serveRequest(h.port, reqId(2), { op: "pdf", tabRef, pdf: { paper: "a4", landscape: true } }, 60_000, () => 0);
   assert.equal(printed.kind, "ok", JSON.stringify(printed));
-  assert.deepEqual((printed as { value: { pages: number; bytes: number } }).value.pages, 2);
+  assert.equal((printed as { value: { pages: number } }).value.pages, 2);
   const call = h.sent.find((s) => s.method === "Page.printToPDF");
-  assert.equal(call?.params["displayHeaderFooter"], false);
-  assert.equal(call?.params["paperWidth"], 8.27);
-  assert.equal(call?.params["landscape"], true);
-  for (const [text, frames, why] of [
-    ["Your password is Zq8Wn4Tr6", [], "a page secret"],
-    ["Token: Bearer " + JWT, [], "a bearer token"],
-    ["Pay now", ["https://checkout.stripe.com/c/pay/cs_123"], "a payment frame"],
-  ] as const) {
-    pageText = text;
-    cross = [...frames];
+  assert.deepEqual([call?.params["displayHeaderFooter"], call?.params["paperWidth"], call?.params["landscape"]], [false, 8.27, true]);
+  const cases: Array<[string, () => void]> = [
+    // A field secret anywhere in the DOM (a password field included, closed shadow roots included in the snapshot).
+    ["a page secret in a field", () => h.setSources(echoPage("Zq8Wn4Tr6"))],
+    ["a token in the page text", () => h.setSources(cleanPage("Token: Bearer " + JWT))],
+    ["a frame from another site", () => { h.setSources(cleanPage("Report")); frameTree = { frame: { id: "F1", securityOrigin: "https://app.example.test" }, childFrames: [{ frame: { id: "F9", securityOrigin: "https://ads.example" } }] }; }],
+  ];
+  for (const [why, arrange] of cases) {
+    arrange();
     h.sent.length = 0;
     const refused = await serveRequest(h.port, reqId(3), { op: "pdf", tabRef, pdf: {} }, 60_000, () => 0);
     assert.deepEqual(reason(refused), ["refused", "redaction_refused"], why);
     assert.ok(!methods(h).includes("Page.printToPDF"), why + ": nothing printed");
   }
+  // Print-only content the DOM check could not see: the printed text is checked before the bytes leave.
+  h.setSources(cleanPage("Report"));
+  frameTree = { frame: { id: "F1", securityOrigin: "https://app.example.test" } };
+  const body = "BT /F1 12 Tf 72 712 Td (Token Bearer " + JWT + ") Tj ET";
+  pdf = Buffer.from("%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Length " + body.length + " >>\nstream\n" + body + "\nendstream\nendobj\n%%EOF");
+  const withheld = await serveRequest(h.port, reqId(4), { op: "pdf", tabRef, pdf: {} }, 60_000, () => 0);
+  assert.deepEqual(reason(withheld), ["refused", "redaction_refused"], "print-only secret");
 });
 
 test("exportHar builds HAR 1.2 from the scrubbed record and refuses after a secret fill", async () => {
@@ -334,7 +357,31 @@ test("openTab in a profile opens on about:blank, reads the partition back and on
 
   const memory = resolvePartitionScope("goat2-local", "incognito", true).partition;
   assert.equal(partitionMatchesProfile(memory, THREAD, { incognito: true }), true);
+  assert.equal(partitionMatchesProfile(resolvePartitionScope("goat2-local", "other", true).partition, THREAD, { incognito: true }), false, "only the exact in-memory partition");
   assert.equal(partitionMatchesProfile(GOAT2_BROWSER_PARTITION, THREAD, { incognito: true }), false);
   assert.equal(partitionMatchesProfile(work, THREAD, { profileId: "work" }), true);
   assert.equal(partitionMatchesProfile(work, THREAD, { profileId: "other" }), false);
+});
+
+test("a held request released by a clear still passes the egress guard, and a spent last route clears the tab", async () => {
+  const h = harness();
+  const tabRef = await open(h);
+  assert.equal((await serveRequest(h.port, reqId(2), { op: "route", tabRef, route: { pattern: "*/slow/*", action: { kind: "delay", ms: 10_000 } } }, 60_000, () => 0)).kind, "ok");
+  h.sent.length = 0;
+  h.emit("Fetch.requestPaused", { requestId: "held-imds", request: { url: "http://169.254.169.254/slow/meta", headers: {} } });
+  h.emit("Fetch.requestPaused", { requestId: "held-ok", request: { url: "https://app.example.test/slow/1", headers: {} } });
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(methods(h), []);
+  const cleared = await serveRequest(h.port, reqId(3), { op: "unroute", tabRef }, 60_000, () => 0);
+  assert.equal(cleared.kind, "ok", JSON.stringify(cleared));
+  const answers = Object.fromEntries(h.sent.filter((s) => typeof s.params["requestId"] === "string").map((s) => [s.params["requestId"], s.method]));
+  assert.deepEqual(answers, { "held-imds": "Fetch.failRequest", "held-ok": "Fetch.continueRequest" });
+  assert.equal(h.sent.at(-1)?.method, "Fetch.disable", "disabled only after every held request was answered");
+
+  // times: 1 on the only route: once it is spent the tab's interception ends by itself.
+  assert.equal((await serveRequest(h.port, reqId(4), { op: "route", tabRef, route: { pattern: "*/once", action: { kind: "abort" }, times: 1 } }, 60_000, () => 0)).kind, "ok");
+  h.sent.length = 0;
+  h.emit("Fetch.requestPaused", { requestId: "once-1", request: { url: "https://app.example.test/once", headers: {} } });
+  await waitUntil(() => methods(h).includes("Fetch.disable"), "the spent route's clear");
+  assert.deepEqual(h.sent.map((s) => s.method), ["Fetch.failRequest", "Fetch.disable"]);
 });

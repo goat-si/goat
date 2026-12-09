@@ -20,6 +20,10 @@ export const ROUTE_MAX_LIFETIME_MS = 10 * 60_000;
 /** Grace after the cell's deadline before the desktop drops the routes itself. */
 export const ROUTE_DEADLINE_GRACE_MS = 1_000;
 const MAX_HELD = 256;
+/** How long a clear waits for answers already in flight, how often and how many times a failed clear is retried. */
+const CLEAR_SETTLE_MS = 2_000;
+const CLEAR_RETRY_MS = 500;
+const CLEAR_MAX_RETRIES = 40;
 
 export type RouteAction =
   | { readonly kind: "abort"; readonly errorReason?: string }
@@ -39,18 +43,28 @@ interface ActiveRoute {
   remaining: number | null;
 }
 
+/** A paused request this keeper still owes an answer; exactly one claimant answers it. */
+interface HeldRequest {
+  readonly url: string;
+  timer: ReturnType<typeof setTimeout> | null;
+  wake: (() => void) | null;
+  claimed: boolean;
+}
+
 /** The interception a tab carries; all of it goes away with the guest. */
 export interface TabRoutes {
+  readonly runtimeTabId: string;
   readonly session: AutomationCdpSession;
   readonly webContentsId: number | null;
   routes: ActiveRoute[];
-  /** Paused request ids this keeper still owes an answer (delays, egress checks in flight). */
-  readonly held: Map<string, ReturnType<typeof setTimeout> | null>;
+  readonly held: Map<string, HeldRequest>;
+  /** Event listener removers; they run only once Fetch is disabled, so a request paused meanwhile is still answered. */
   readonly off: Array<() => void>;
   expiry: ReturnType<typeof setTimeout> | null;
-  /** Set once a clear was asked for; retried on every state event until it lands. */
+  /** Set once a clear was asked for; retried until it lands. */
   mustClear: boolean;
   clearing: boolean;
+  clearRetries: number;
 }
 
 export interface AgentRouteFields {
@@ -97,7 +111,8 @@ export async function isUntouchableHost(url: string): Promise<boolean> {
   if (host === "") return false;
   try {
     policyModule ??= import("../../passkeys/policy.ts");
-    return (await policyModule).findBlockedPasskeyRule(host, false) !== null;
+    // Parent domains too (google.com above accounts.google.com): a wildcard route never reaches them.
+    return (await policyModule).findBlockedPasskeyRule(host, true) !== null;
   } catch {
     policyModule = undefined;
     return true;
@@ -161,83 +176,128 @@ export function createAgentRouteKeeper(deps: {
     }
   };
 
-  const send = (state: TabRoutes, method: string, params: Record<string, unknown>) =>
-    state.session.send(method, params).catch(() => undefined);
-
-  /** Lets a paused request go: continue it after the egress check, or fail it when egress refuses. */
-  const release = async (tab: RoutedTab, state: TabRoutes, paused: PausedRequest, headers?: Array<{ name: string; value: string }>) => {
-    if (!(await egressAllows(tab, paused.request.url))) {
-      await send(state, "Fetch.failRequest", { requestId: paused.requestId, errorReason: "BlockedByClient" });
-      return;
+  const sendOk = async (state: TabRoutes, method: string, params: Record<string, unknown>): Promise<boolean> => {
+    try {
+      await state.session.send(method, params);
+      return true;
+    } catch {
+      return false;
     }
-    await send(state, "Fetch.continueRequest", { requestId: paused.requestId, ...(headers ? { headers } : {}) });
   };
 
-  const onPaused = async (tab: RoutedTab, state: TabRoutes, paused: PausedRequest): Promise<void> => {
-    if (state.held.size >= MAX_HELD || (await isUntouchableHost(paused.request.url))) {
-      await send(state, "Fetch.continueRequest", { requestId: paused.requestId });
-      return;
+  /** Claims a held request for its answer; false when it is gone or another answer owns it. */
+  const claim = (state: TabRoutes, requestId: string): boolean => {
+    const entry = state.held.get(requestId);
+    if (!entry || entry.claimed) return false;
+    entry.claimed = true;
+    if (entry.timer) clearTimeout(entry.timer);
+    return true;
+  };
+
+  /** After the claimant answered: an answered request is forgotten; a failed answer is unclaimed for the retry. */
+  const settle = (state: TabRoutes, requestId: string, answered: boolean): boolean => {
+    if (answered) state.held.delete(requestId);
+    else {
+      const entry = state.held.get(requestId);
+      if (entry) entry.claimed = false;
     }
-    state.held.set(paused.requestId, null);
+    return answered;
+  };
+
+  /** The one way a claimed request goes on: the egress check, then continue (or fail it with BlockedByClient). */
+  const releaseClaimed = async (tab: RoutedTab, state: TabRoutes, requestId: string, headers?: Array<{ name: string; value: string }>): Promise<boolean> => {
+    const entry = state.held.get(requestId);
+    if (!entry) return true;
+    const answered = (await egressAllows(tab, entry.url))
+      ? await sendOk(state, "Fetch.continueRequest", { requestId, ...(headers ? { headers } : {}) })
+      : await sendOk(state, "Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
+    return settle(state, requestId, answered);
+  };
+
+  const rearm = (state: TabRoutes) => sendOk(state, "Fetch.enable", { patterns: fetchPatterns(state.routes) });
+
+  const onPaused = async (tab: RoutedTab, state: TabRoutes, paused: PausedRequest): Promise<void> => {
+    const requestId = paused.requestId;
+    if (state.held.has(requestId)) return;
+    state.held.set(requestId, { url: paused.request.url, timer: null, wake: null, claimed: false });
+    let answered = true;
     try {
-      const route = tab.routes === state ? pickRoute(state.routes, paused.request.url) : null;
-      if (route === null) return await release(tab, state, paused);
+      const route = state.mustClear || tab.routes !== state || state.held.size > MAX_HELD || (await isUntouchableHost(paused.request.url))
+        ? null
+        : pickRoute(state.routes, paused.request.url);
+      if (!claim(state, requestId)) return; // a clear took it and answers it
+      if (route === null) {
+        answered = await releaseClaimed(tab, state, requestId);
+        return;
+      }
       if (route.remaining !== null) {
         route.remaining -= 1;
         if (route.remaining === 0) {
           state.routes = state.routes.filter((each) => each !== route);
-          void (state.routes.length === 0 ? send(state, "Fetch.disable", {}) : send(state, "Fetch.enable", { patterns: fetchPatterns(state.routes) }));
+          if (state.routes.length === 0) void clear(state.runtimeTabId);
+          else void rearm(state);
         }
       }
       const action = route.spec.action;
       if (action.kind === "abort") {
-        await send(state, "Fetch.failRequest", { requestId: paused.requestId, errorReason: ERROR_REASONS[action.errorReason ?? "failed"] ?? "Failed" });
+        answered = settle(state, requestId, await sendOk(state, "Fetch.failRequest", { requestId, errorReason: ERROR_REASONS[action.errorReason ?? "failed"] ?? "Failed" }));
       } else if (action.kind === "fulfill") {
         const headers = [...(action.headers ?? []).map((h) => ({ name: h.name, value: h.value }))];
         if (action.contentType !== undefined && !headers.some((h) => h.name.toLowerCase() === "content-type")) headers.push({ name: "Content-Type", value: action.contentType });
-        await send(state, "Fetch.fulfillRequest", {
-          requestId: paused.requestId,
+        answered = settle(state, requestId, await sendOk(state, "Fetch.fulfillRequest", {
+          requestId,
           responseCode: action.status,
           responseHeaders: headers,
           ...(action.body !== undefined ? { body: Buffer.from(action.body, "utf8").toString("base64") } : {}),
-        });
+        }));
       } else if (action.kind === "continue") {
-        await release(tab, state, paused, action.setHeaders || action.removeHeaders ? mergeHeaders(paused.request.headers ?? {}, action) : undefined);
+        answered = await releaseClaimed(tab, state, requestId, action.setHeaders || action.removeHeaders ? mergeHeaders(paused.request.headers ?? {}, action) : undefined);
       } else {
-        let wake: (() => void) | undefined;
+        // The delay holds the request unclaimed, so a clear can take it at any moment and release it itself.
+        const entry = state.held.get(requestId);
+        if (!entry) return;
+        entry.claimed = false;
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, Math.max(0, Math.min(action.ms, 10_000)));
-          state.held.set(paused.requestId, timer);
-          // clear() and drop() wake a held delay early and continue the request themselves.
-          wake = () => { clearTimeout(timer); resolve(); };
-          state.off.push(wake);
+          entry.timer = setTimeout(resolve, Math.max(0, Math.min(action.ms, 10_000)));
+          entry.wake = () => { if (entry.timer) clearTimeout(entry.timer); resolve(); };
         });
-        const at = wake === undefined ? -1 : state.off.indexOf(wake);
-        if (at >= 0) state.off.splice(at, 1);
-        if (state.held.has(paused.requestId)) await release(tab, state, paused);
+        entry.wake = null;
+        entry.timer = null;
+        if (!claim(state, requestId)) return;
+        answered = await releaseClaimed(tab, state, requestId);
       }
     } catch {
-      await send(state, "Fetch.continueRequest", { requestId: paused.requestId });
+      const entry = state.held.get(requestId);
+      if (entry) entry.claimed = false;
+      answered = claim(state, requestId) ? await releaseClaimed(tab, state, requestId) : true;
     } finally {
-      state.held.delete(paused.requestId);
+      // Fail-open: an answer that did not land drops every route and lets every request go (retried until it lands).
+      if (!answered) void clear(state.runtimeTabId);
     }
   };
 
-  /** Forget a guest's routes: timers and listeners go; held requests are let go on a session that is still there. */
-  const drop = (tab: RoutedTab): void => {
-    const state = tab.routes;
-    if (!state) return;
-    tab.routes = undefined;
-    if (state.expiry) clearTimeout(state.expiry);
-    const held = [...state.held.keys()];
-    state.held.clear();
-    for (const off of state.off.splice(0)) { try { off(); } catch { /* listener gone */ } }
-    for (const requestId of held) void send(state, "Fetch.continueRequest", { requestId });
-    void send(state, "Fetch.disable", {});
+  /** Lets every held request go (each through the egress check); true when none is left unanswered. */
+  const drain = async (tab: RoutedTab, state: TabRoutes): Promise<boolean> => {
+    for (const entry of state.held.values()) entry.wake?.();
+    const until = clock() + CLEAR_SETTLE_MS;
+    while (state.held.size > 0) {
+      if (clock() >= until) return false;
+      const mine = [...state.held.keys()].filter((requestId) => claim(state, requestId));
+      if (mine.length > 0) await Promise.all(mine.map((requestId) => releaseClaimed(tab, state, requestId)));
+      else await new Promise((resolve) => setTimeout(resolve, 10)); // an answer already in flight settles first
+    }
+    return true;
   };
 
-  /** True when the tab has no routes left. Held requests are continued before Fetch is disabled. */
-  const clear = async (runtimeTabId: string): Promise<boolean> => {
+  const scheduleRetry = (runtimeTabId: string, state: TabRoutes) => {
+    if (state.clearRetries >= CLEAR_MAX_RETRIES) return;
+    state.clearRetries += 1;
+    const timer = setTimeout(() => { void clear(runtimeTabId); }, CLEAR_RETRY_MS);
+    (timer as { unref?: () => void }).unref?.();
+  };
+
+  /** True when the tab has no routes left: every held request answered, then Fetch disabled. Otherwise retried. */
+  async function clear(runtimeTabId: string): Promise<boolean> {
     const tab = deps.tabOf(runtimeTabId);
     const state = tab?.routes;
     if (!tab || !state) return true;
@@ -246,23 +306,31 @@ export function createAgentRouteKeeper(deps: {
     if (state.clearing) return false;
     state.clearing = true;
     try {
-      // Taken over before anything wakes: a woken delay finds its request no longer held and leaves it to this clear.
-      const held = [...state.held.entries()];
-      state.held.clear();
-      for (const [, timer] of held) if (timer) clearTimeout(timer);
-      for (const off of state.off.splice(0)) { try { off(); } catch { /* listener gone */ } }
-      await Promise.all(held.map(([requestId]) => state.session.send("Fetch.continueRequest", { requestId }).catch(() => undefined)));
-      await state.session.send("Fetch.disable", {});
+      if (!(await drain(tab, state)) || !(await sendOk(state, "Fetch.disable", {}))) {
+        // The debugger is busy or gone (a detached debugger lets Chromium release paused requests itself).
+        scheduleRetry(runtimeTabId, state);
+        return false;
+      }
       if (state.expiry) clearTimeout(state.expiry);
+      for (const off of state.off.splice(0)) { try { off(); } catch { /* listener gone */ } }
       if (tab.routes === state) tab.routes = undefined;
       return true;
-    } catch {
-      // The debugger is busy or gone. A detached debugger lets Chromium release paused requests itself; otherwise the
-      // next state event retries.
-      return false;
     } finally {
       state.clearing = false;
     }
+  }
+
+  /** Forget a guest's routes (closed, replaced, detached): held requests are still let go through egress, best effort. */
+  const drop = (tab: RoutedTab): void => {
+    const state = tab.routes;
+    if (!state) return;
+    tab.routes = undefined;
+    state.mustClear = true;
+    state.routes = [];
+    if (state.expiry) clearTimeout(state.expiry);
+    void drain(tab, state)
+      .then(() => sendOk(state, "Fetch.disable", {}))
+      .finally(() => { for (const off of state.off.splice(0)) { try { off(); } catch { /* listener gone */ } } });
   };
 
   const armExpiry = (runtimeTabId: string, state: TabRoutes, deadlineAt: number | undefined) => {
@@ -296,29 +364,28 @@ export function createAgentRouteKeeper(deps: {
       if (!tab || tab.closed) return "unavailable";
       const session = await deps.tabs.cdp(runtimeTabId);
       if (session === "devtools_open") return "devtools_open";
-      if (session === null || session === "unavailable" || session.devtoolsOpen()) return session !== null && typeof session === "object" ? "devtools_open" : "unavailable";
+      if (session === null || session === "unavailable") return "unavailable";
+      if (session.devtoolsOpen()) return "devtools_open";
       let state = tab.routes;
       if (state && (state.session !== session || state.mustClear)) { drop(tab); state = undefined; }
       if (state && state.routes.length >= ROUTE_MAX_PER_TAB) return "too_many";
       if (!state) {
-        const fresh: TabRoutes = { session, webContentsId: tab.webContentsId, routes: [], held: new Map(), off: [], expiry: null, mustClear: false, clearing: false };
+        const fresh: TabRoutes = { runtimeTabId, session, webContentsId: tab.webContentsId, routes: [], held: new Map(), off: [], expiry: null, mustClear: false, clearing: false, clearRetries: 0 };
         fresh.off.push(session.onEvent((method, params) => {
-          if (method !== "Fetch.requestPaused" || tab.routes !== fresh) return;
+          if (method !== "Fetch.requestPaused") return;
           const paused = params as PausedRequest;
           if (typeof paused?.requestId !== "string" || typeof paused.request?.url !== "string") return;
           void onPaused(tab, fresh, paused);
         }));
-        fresh.off.push(session.onDetach(() => { if (tab.routes === fresh) { fresh.held.clear(); drop(tab); } }));
+        fresh.off.push(session.onDetach(() => { if (tab.routes === fresh) drop(tab); }));
         tab.routes = fresh;
         state = fresh;
       }
       const route: ActiveRoute = { spec, match: routeGlob(spec.pattern), remaining: spec.times ?? null };
       state.routes = [...state.routes, route];
-      try {
-        await session.send("Fetch.enable", { patterns: fetchPatterns(state.routes) });
-      } catch {
+      if (!(await rearm(state))) {
         state.routes = state.routes.filter((each) => each !== route);
-        if (state.routes.length === 0) drop(tab);
+        if (state.routes.length === 0) void clear(runtimeTabId);
         return "unavailable";
       }
       armExpiry(runtimeTabId, state, deadlineAt);
@@ -332,8 +399,7 @@ export function createAgentRouteKeeper(deps: {
       if (pattern === undefined) return clear(runtimeTabId);
       state.routes = state.routes.filter((route) => route.spec.pattern !== pattern);
       if (state.routes.length === 0) return clear(runtimeTabId);
-      await send(state, "Fetch.enable", { patterns: fetchPatterns(state.routes) });
-      return true;
+      return rearm(state);
     },
     count(runtimeTabId: string): number {
       return deps.tabOf(runtimeTabId)?.routes?.routes.length ?? 0;

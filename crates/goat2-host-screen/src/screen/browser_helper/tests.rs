@@ -583,3 +583,40 @@ async fn fallback_tab_owner_affinity_prevents_cross_backend_routing() {
         "closed helper-owned tabRef must never fall through to desktop"
     );
 }
+
+#[tokio::test]
+async fn fallback_refuses_a_profile_tab_on_the_helper_before_spawning_it() {
+    let dir = TempDir::new().unwrap();
+    let script = write_mock_script(&dir, "mock.js", FULL_MOCK_SCRIPT);
+    let marker = dir.path().join("should-not-spawn");
+    let fake_browser = write_fake_browser_file(&dir);
+    let mut cfg = make_config(script, Some(fake_browser));
+    cfg.args.push(marker.clone().into_os_string());
+    let helper = Arc::new(BrowserHelperClient::new(cfg));
+    let port = FallbackTabPort::new(make_relay(false), Some(helper));
+    let profile: goat2_contracts::screen_relay::ScreenTabProfile =
+        serde_json::from_value(json!({"incognito": true})).unwrap();
+    let sent = port
+        .send(
+            &ThreadId::new("t1"),
+            ScreenTabRequest::OpenWithProfile {
+                url: goat2_contracts::screen_relay::ScreenRelayUrl::new("https://example.com")
+                    .unwrap(),
+                profile,
+            },
+            soon(),
+        )
+        .await;
+    assert!(
+        matches!(
+            sent,
+            TabSend::Answered(ScreenTabOutcome::Refused {
+                reason: ScreenTabRefusalReason::UnsupportedOp,
+                receipt: None,
+            })
+        ),
+        "a profile tab never falls back to the helper's default profile: {sent:?}"
+    );
+    assert!(!marker.exists(), "refused before touching the helper");
+    port.shutdown().await;
+}

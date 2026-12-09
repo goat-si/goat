@@ -659,9 +659,9 @@ const __buildLocatorEvalExpr = (steps, mode) => {
           const aria = el.getAttribute && el.getAttribute('aria-label');
           if (aria) out.push(aria);
           const labelledBy = el.getAttribute && el.getAttribute('aria-labelledby');
-          if (labelledBy) for (const id of labelledBy.trim().split(/\s+/)) {
-            const ref = document.getElementById(id);
-            if (ref) out.push(textOf(ref));
+          if (labelledBy) {
+            const joined = labelledBy.trim().split(/\s+/).map((id) => document.getElementById(id)).filter(Boolean).map(textOf).join(' ');
+            if (joined) out.push(joined);
           }
           if (el.labels) for (const label of Array.from(el.labels)) out.push(textOf(label));
           return out;
