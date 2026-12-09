@@ -3,43 +3,60 @@
 
 use super::*;
 
-/// Grok tool-search discovery hint alone (used when `$GOAT_ACP_MCP_CALL` is not configured).
+/// Grok tool-search discovery hint, sent only to a flavor with [AcpFlavor::tool_search].
 pub(super) const GOAT_ACP_SEARCH_TOOL_HINT: &str =
     "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`.";
 
-/// v1 `GOAT_ACP_TOOL_FALLBACK` (`packages/provider-core/src/server/orchestrationInstructions.ts:59-60`),
-/// adapted for GOAT 2's native `goat2-acp-mcp-bridge` CLI (`$GOAT_ACP_MCP_CALL`).
-pub const GOAT_ACP_TOOL_FALLBACK: &str = "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`. Without GOAT tools, run `\"$GOAT_ACP_MCP_CALL\" acp-mcp-call <path> '<json>'`; in Windows PowerShell, `'{}' | & $env:GOAT_ACP_MCP_CALL acp-mcp-call <path> -` with non-ASCII as `\\uXXXX`.";
+/// The standalone bridge call hint, sent when `$GOAT_ACP_MCP_CALL` is configured.
+pub const GOAT_ACP_BRIDGE_CALL_HINT: &str = "Without GOAT tools, run `\"$GOAT_ACP_MCP_CALL\" acp-mcp-call <path> '<json>'`; in Windows PowerShell, `'{}' | & $env:GOAT_ACP_MCP_CALL acp-mcp-call <path> -` with non-ASCII as `\\uXXXX`.";
 
-pub(super) fn has_acp_tool_fallback_hint(text: &str) -> bool {
-    text.contains("acp-mcp-call") || text.contains("search_tool")
-}
+/// v1 `GOAT_ACP_TOOL_FALLBACK` (`packages/provider-core/src/server/orchestrationInstructions.ts:59-60`),
+/// adapted for GOAT 2's native `goat2-acp-mcp-bridge` CLI (`$GOAT_ACP_MCP_CALL`): what a Grok
+/// session with the bridge gets. v1 sent it to every ACP agent; GOAT 2 sends the `search_tool`
+/// sentence only to agents with tool search.
+pub const GOAT_ACP_TOOL_FALLBACK: &str = "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`. Without GOAT tools, run `\"$GOAT_ACP_MCP_CALL\" acp-mcp-call <path> '<json>'`; in Windows PowerShell, `'{}' | & $env:GOAT_ACP_MCP_CALL acp-mcp-call <path> -` with non-ASCII as `\\uXXXX`.";
 
 pub(super) fn references_goat_orchestration(text: &str) -> bool {
     text.contains("## GOAT orchestration") || text.contains("goat_describe")
 }
 
-/// Append [GOAT_ACP_TOOL_FALLBACK] (or [GOAT_ACP_SEARCH_TOOL_HINT] when `$GOAT_ACP_MCP_CALL` is
-/// unavailable) to ACP instructions when GOAT MCP is active and the session carries GOAT
-/// orchestration instructions without already naming the fallback.
+/// The tool hint for one session: [GOAT_ACP_SEARCH_TOOL_HINT] when the agent has tool search,
+/// [GOAT_ACP_BRIDGE_CALL_HINT] when `$GOAT_ACP_MCP_CALL` is configured, both joined (equal to
+/// [GOAT_ACP_TOOL_FALLBACK]) when both hold, and None when neither does.
+pub(super) fn acp_tool_hint(has_tool_search: bool, has_bridge_call: bool) -> Option<String> {
+    match (has_tool_search, has_bridge_call) {
+        (true, true) => Some(format!(
+            "{GOAT_ACP_SEARCH_TOOL_HINT} {GOAT_ACP_BRIDGE_CALL_HINT}"
+        )),
+        (true, false) => Some(GOAT_ACP_SEARCH_TOOL_HINT.to_owned()),
+        (false, true) => Some(GOAT_ACP_BRIDGE_CALL_HINT.to_owned()),
+        (false, false) => None,
+    }
+}
+
+/// Append [acp_tool_hint] to ACP instructions when GOAT MCP is active and the session carries
+/// GOAT orchestration instructions. Each sentence is deduplicated on its own: instructions that
+/// already name `search_tool` skip the search hint, ones that name `acp-mcp-call` skip the
+/// bridge hint.
 pub(super) fn with_acp_tool_fallback(
     append: Option<String>,
     preamble: Option<String>,
     has_mcp: bool,
+    has_tool_search: bool,
     has_bridge_call: bool,
 ) -> (Option<String>, Option<String>) {
     if !has_mcp {
         return (append, preamble);
     }
-    let already_present = append.as_deref().is_some_and(has_acp_tool_fallback_hint)
-        || preamble.as_deref().is_some_and(has_acp_tool_fallback_hint);
-    if already_present {
+    let mentions = |needle: &str| {
+        append.as_deref().is_some_and(|t| t.contains(needle))
+            || preamble.as_deref().is_some_and(|t| t.contains(needle))
+    };
+    let Some(hint) = acp_tool_hint(
+        has_tool_search && !mentions("search_tool"),
+        has_bridge_call && !mentions("acp-mcp-call"),
+    ) else {
         return (append, preamble);
-    }
-    let hint = if has_bridge_call {
-        GOAT_ACP_TOOL_FALLBACK
-    } else {
-        GOAT_ACP_SEARCH_TOOL_HINT
     };
     if let Some(text) = append {
         if references_goat_orchestration(&text) {

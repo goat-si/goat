@@ -64,6 +64,39 @@ mod tests {
                 && !a.subagents.emits_subagent_lifecycle
         );
     }
+    /// Only Grok has `search_tool`, so only Grok is told to use it; only Antigravity wraps a
+    /// text generation prompt.
+    #[test]
+    fn tool_search_and_text_generation_prompt_belong_to_their_flavor() {
+        let registry = crate::registry::RegistryAgentFlavor::new(
+            "mock",
+            crate::flavor::LaunchCommand {
+                program: "mock-agent".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+                env_remove: Vec::new(),
+            },
+            true,
+        );
+        let flavors: [(&dyn AcpFlavor, bool, bool); 4] = [
+            (&Grok::default(), true, false),
+            (&Antigravity::default(), false, true),
+            (&Fx::default(), false, false),
+            (&registry, false, false),
+        ];
+        for (flavor, tool_search, wraps) in flavors {
+            assert_eq!(flavor.tool_search(), tool_search, "{}", flavor.driver());
+            let prompt = flavor.text_generation_prompt("Title this".into());
+            assert!(prompt.ends_with("Title this"), "{}", flavor.driver());
+            assert_eq!(prompt != "Title this", wraps, "{}", flavor.driver());
+            if wraps {
+                assert_eq!(
+                    prompt,
+                    "Use only the input below. Do not use tools, read or write files, run commands, or ask questions.\nReturn only the requested JSON object.\n\nTitle this"
+                );
+            }
+        }
+    }
     #[test]
     fn auth_modes_and_grok_completion() {
         let g = Grok::default();

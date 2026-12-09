@@ -35,8 +35,8 @@ mod windows_shim;
 pub mod wire;
 
 pub use engine::{
-    AcpEngineFactory, AcpSession, AcpTimeouts, AttachmentResolver, GOAT_ACP_TOOL_FALLBACK,
-    StartedAcp, UrlAuthHandler, WriteHook, prompt_id_of,
+    AcpEngineFactory, AcpSession, AcpTimeouts, AttachmentResolver, GOAT_ACP_BRIDGE_CALL_HINT,
+    GOAT_ACP_TOOL_FALLBACK, StartedAcp, UrlAuthHandler, WriteHook, prompt_id_of,
 };
 pub use flavor::{
     AcpFlavor, AgentEnv, AuthPolicy, ClientCaps, FlavorEvent, IdleTurnSettlement, LaunchCommand,

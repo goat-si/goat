@@ -230,14 +230,7 @@ async fn run(
     let mut guard = KillOnDrop::new(started.session);
     let mut events = started.events;
 
-    let prompt_text = if factory.flavor().driver() == "antigravity" {
-        format!(
-            "Use only the input below. Do not use tools, read or write files, run commands, or ask questions.\nReturn only the requested JSON object.\n\n{}",
-            request.prompt
-        )
-    } else {
-        request.prompt
-    };
+    let prompt_text = factory.flavor().text_generation_prompt(request.prompt);
 
     let turn_result = guard
         .session()

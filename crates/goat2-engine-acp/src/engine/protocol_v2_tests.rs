@@ -519,53 +519,83 @@ fn v2_echoed_prompt_is_consumed_and_v1_is_untouched() {
 #[test]
 fn acp_tool_fallback_hint_appends_only_when_mcp_and_orchestration_are_active() {
     let orchestration = "## GOAT orchestration\n\nFind GOAT paths with `goat_describe`.";
-    let (append, preamble) = with_acp_tool_fallback(Some(orchestration.into()), None, true, true);
+    // Grok (tool search) with the bridge: the whole v1 fallback.
+    let (append, preamble) =
+        with_acp_tool_fallback(Some(orchestration.into()), None, true, true, true);
     let text = append.expect("append");
-    assert!(
-        text.contains(
-            "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`."
-        )
-    );
-    assert!(text.contains("acp-mcp-call"));
+    assert!(text.ends_with(GOAT_ACP_TOOL_FALLBACK), "{text}");
     assert!(preamble.is_none());
 
-    // When `$GOAT_ACP_MCP_CALL` is unavailable (no standalone bridge), include only the Grok
-    // `search_tool` hint so agents are never told to run an unset env var.
-    let (search_only, _) = with_acp_tool_fallback(Some(orchestration.into()), None, true, false);
+    // Grok without `$GOAT_ACP_MCP_CALL`: only the `search_tool` hint, so agents are never
+    // told to run an unset env var.
+    let (search_only, _) =
+        with_acp_tool_fallback(Some(orchestration.into()), None, true, true, false);
     let search_only = search_only.expect("search_only");
-    assert!(search_only.contains(GOAT_ACP_SEARCH_TOOL_HINT));
+    assert!(search_only.ends_with(GOAT_ACP_SEARCH_TOOL_HINT));
     assert!(!search_only.contains("acp-mcp-call"));
 
-    // Omitted when MCP is inactive.
+    // An agent without tool search (Antigravity, fx, registry agents) never hears of
+    // `search_tool`: the bridge hint alone, or nothing without the bridge.
+    let (bridge_only, _) =
+        with_acp_tool_fallback(Some(orchestration.into()), None, true, false, true);
+    let bridge_only = bridge_only.expect("bridge_only");
+    assert!(
+        bridge_only.ends_with(GOAT_ACP_BRIDGE_CALL_HINT),
+        "{bridge_only}"
+    );
+    assert!(!bridge_only.contains("search_tool"), "{bridge_only}");
     assert_eq!(
-        with_acp_tool_fallback(Some(orchestration.into()), None, false, true),
+        with_acp_tool_fallback(Some(orchestration.into()), None, true, false, false),
         (Some(orchestration.into()), None)
     );
 
-    // Deduplicated when already present in append or preamble.
+    // Omitted when MCP is inactive.
     assert_eq!(
-        with_acp_tool_fallback(Some(text.clone()), None, true, true),
+        with_acp_tool_fallback(Some(orchestration.into()), None, false, true, true),
+        (Some(orchestration.into()), None)
+    );
+
+    // Each sentence is deduplicated on its own when already present in append or preamble.
+    assert_eq!(
+        with_acp_tool_fallback(Some(text.clone()), None, true, true, true),
         (Some(text.clone()), None)
     );
+    assert_eq!(
+        with_acp_tool_fallback(Some(bridge_only.clone()), None, true, false, true),
+        (Some(bridge_only.clone()), None)
+    );
+    // Grok whose instructions already carry the bridge sentence still gets the search hint.
+    assert_eq!(
+        with_acp_tool_fallback(Some(bridge_only.clone()), None, true, true, true),
+        (
+            Some(format!("{bridge_only}\n\n{GOAT_ACP_SEARCH_TOOL_HINT}")),
+            None
+        )
+    );
+    // Instructions that already name `search_tool` still get the bridge hint.
     assert_eq!(
         with_acp_tool_fallback(
             Some(orchestration.into()),
             Some("Already uses search_tool".into()),
             true,
+            true,
             true
         ),
         (
-            Some(orchestration.into()),
+            Some(format!("{orchestration}\n\n{GOAT_ACP_BRIDGE_CALL_HINT}")),
             Some("Already uses search_tool".into())
         )
     );
 
     // Custom / empty instructions without GOAT orchestration stay untouched.
     assert_eq!(
-        with_acp_tool_fallback(Some("Custom rules".into()), None, true, true),
+        with_acp_tool_fallback(Some("Custom rules".into()), None, true, true, true),
         (Some("Custom rules".into()), None)
     );
-    assert_eq!(with_acp_tool_fallback(None, None, true, true), (None, None));
+    assert_eq!(
+        with_acp_tool_fallback(None, None, true, true, true),
+        (None, None)
+    );
 }
 
 #[test]

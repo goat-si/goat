@@ -547,6 +547,17 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn screen_approval_identity(&self) -> bool {
         false
     }
+    /// Whether the agent has a tool-search tool (`search_tool`) that finds GOAT's MCP tools by
+    /// name. Only Grok has one; the ACP instruction hint names `search_tool` only for an agent
+    /// that answers true (crate::engine launch `with_acp_tool_fallback`).
+    fn tool_search(&self) -> bool {
+        false
+    }
+    /// The prompt text sent for one text generation request (titles, commit messages). Antigravity
+    /// wraps it with an instruction to answer from the input alone; other agents get it unchanged.
+    fn text_generation_prompt(&self, prompt: String) -> String {
+        prompt
+    }
     /// The command line for this thread's runtime mode. `SessionSpec.launch` overrides are applied
     /// by the driver afterwards (binary replaces the program, args replace, env adds).
     fn launch(&self, spec: &SessionSpec) -> Result<LaunchCommand, EngineError>;
