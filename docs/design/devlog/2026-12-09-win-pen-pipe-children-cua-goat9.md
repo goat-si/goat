@@ -75,6 +75,20 @@ and `conhost` (the `OwnedChild` job closes on drop).
   --all-targets -- -D warnings` and `cargo clippy -p goat2-host --test pen_supervisor_default_relays -- -D warnings`:
   ok. `node scripts/check-discipline.ts`: 0 findings.
 
+## Review
+
+Independent review (Codex `xai/grok-4.7`, xhigh) of `056d233844`: no P0/P1. A drop without FIN aborts the node's
+session; the owner-only refusal comes before any byte and falls back to the pipe. GOAT 1 had no Windows service.dial
+(`penPlatformGate.ts:70` @ `916b5ccc1b2` refuses Windows). Fixed in `b1f9df6013`: the stand-in node no longer counts a
+read timeout as the end (it counts EOF or a reset: under load the bridge's close arrives as a reset), and a socket
+others can reach gets no connection and the host falls back to the pipe (new test). `pen_dial::windows_tests` 100 runs
+under 8 busy loops: 0 failures.
+
+Follow-up (P2, not fixed here): on Windows `poll_flush`/`poll_shutdown` complete once bytes are in goat2-mesh's 64 KiB
+bridge buffer, not on the AF_UNIX socket, so a drop while the node is not reading can lose up to one buffer of flushed
+bytes and the FIN after SEND_GRACE (`crates/goat2-mesh/src/pen/control_windows.rs`). A dropped stream is an abort
+either way, so this only matters for a half-close followed at once by a drop to a stalled node.
+
 NOT RUN: Unix runs of the changed pen_dial and supervisor tests (no Unix machine in this lane; the Unix code path is
 unchanged apart from type aliases). NOT RUN: a rebuilt, installed Nightly showing 0 pipe children live (this lane does
 not replace the app it runs inside). NOT RUN: `python3 scripts/v1-lift.py --check` on Windows (the script builds v1
