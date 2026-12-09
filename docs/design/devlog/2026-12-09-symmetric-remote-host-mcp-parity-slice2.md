@@ -168,3 +168,34 @@ moves to `goat2-host-ports` with a one-line re-export; the wire table and decode
 goat2-host-mcp, goat2-host-mcp-catalog, goat2-host-ws and the goat2-host `remote_dispatch_pen2` test;
 `cargo check --workspace --all-targets`; `cargo clippy -D warnings` and `cargo fmt --check`; `pnpm check:ratchets`;
 `node scripts/v1-lift.ts --check`; `scripts/check-discipline.ts`; C-Gate (xai/grok-4.7 xhigh), at most two rounds.
+
+## Verification (branch tip on `origin/goat2` @ `4e1fe424ac`, this machine: Linux, 4 cores)
+
+- Red: with the owner's schedule create storing no creator mode (`None`, which runs full-access) and with the
+  calling machine's pre-send decode removed, `surface_tests` failed 2 of 3
+  (`a_full_peer_manages_schedules...`: `left: None, right: Some(AutoAcceptEdits)`;
+  `host_reaches_another_machines...`: `nothing was sent, left: 6, right: 3`); restored, all pass.
+- `cargo test -p goat2-host-core --lib`: 1452 passed, 1 failed before its contract update
+  (`thread_turn_diff_reads_checkpoints...` asserted `host` is refused on `thread.turn_diff`; it now asserts the
+  argument decodes), then that test passes; surface + symmetry tests 10/10 after the C-Gate fixes.
+- `cargo test -p goat2-host-peer -p goat2-host-ports -p goat2-host-mcp -p goat2-host-mcp-catalog`: all pass
+  (goat2-host-mcp 187 with `a_remote_surface_path_with_host_runs_on_that_machine` through the MCP pipeline; two
+  workspace bad-args lists drop the `host` case, now an argument).
+- `cargo test -p goat2-host --test remote_dispatch_pen2 --test mcp_workspace --test mcp_schedule --test core_behaviour`:
+  117 / 4 / 12 / 310 passed (pen2 includes `remote_surface::agent_reads_another_machines_files_and_schedules_with_host`
+  over the real `/mesh/rpc` router, worker narrowing included).
+- `cargo check --workspace --all-targets`: exit 0. `cargo clippy -p goat2-host-{peer,ports,core,mcp,mcp-catalog,ws,api}
+  -p goat2-host --all-targets -- -D warnings`: exit 0. `cargo fmt --all --check`: exit 0.
+- `pnpm check:ratchets`: exit 0, `host-core-src-lines` 170109 / 170313 (`bot/fast_tier.rs` moved to goat2-host-ports).
+- `python3 scripts/v1-lift.py --check`: 0 problems. `node scripts/check-discipline.ts <merge-base> HEAD`: 0 findings.
+- NOT RUN: live two-machine Pen 2 run (no second linked machine from this lane); covered by the in-process two-host
+  `/mesh/rpc` tests. NOT RUN: macOS/Windows hosts (post-merge run on the other OS per review rules). NOT RUN: full
+  `cargo test --workspace` (the PR's fast CI checks touched crates and reverse deps).
+
+## Follow-ups
+
+- `pull_request.list` `scope: "search"` with `machine` (full peers only, forge `host` kept, no thread impersonated).
+- `terminal.*` with an ownership model (above), `schedule.run`, `workspace.write`, `worktree.list/inventory`,
+  `project.create/update/clone/delete`, `stopCascade`, `surface.describe` with `host`.
+- Webhook schedules from another machine need a way to set a signature without carrying its secret (a secret
+  reference resolved on the owning machine).
