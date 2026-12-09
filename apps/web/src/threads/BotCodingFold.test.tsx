@@ -298,6 +298,7 @@ describe("Threads with the bot coding fold", () => {
   // The list draws new cards at most every 100 ms (VISIBLE_CARDS_INTERVAL_MS, v1/seam/goat2/sidebar/ThreadSidebarList.tsx;
   // not imported: that pulls the v1 tree into this project's typecheck), and the fold holds an ended run for
   // BOT_CODING_HOLD_MS: each step waits for that, bounded.
+  // discipline-allow: test-fixed-sleep bounded poll for a condition (fold hold, 100 ms list draw); no fake child, nothing read after a fixed wait
   const pause = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
   const steps = (BOT_CODING_HOLD_MS + 2000) / 50;
 

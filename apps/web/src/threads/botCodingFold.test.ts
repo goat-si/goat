@@ -119,13 +119,11 @@ describe("the fold's shared membership (hold between turns)", () => {
     const held = new Set(["t-code"]);
     expect(inBotCodingFold(ended)).toBe(false);
     expect(inBotCodingFold(ended, held)).toBe(true);
-    expect(hiddenAsBotConversation(ended, cards, held)).toBe(true);
-    expect(hiddenAsBotConversation(sub, cards, held)).toBe(true);
     expect(runningBotCodingRows(cards, { scout: bot("scout", "Scout") }, held).map((r) => r.key)).toEqual(["t-code"]);
-    // Once the hold ends the fold has nothing, and the thread (with its subagents) stays out of the list: it is still
-    // the bot's work, reached from the bot's Tasks (Bot Home), never Priority or Threads while bot conversations are hidden.
-    expect(hiddenAsBotConversation(ended, cards, new Set())).toBe(true);
-    expect(hiddenAsBotConversation(sub, cards, new Set())).toBe(true);
+    // Once the hold ends the fold has nothing. Held or not, the thread (with its subagents) stays out of the list: it is
+    // still the bot's work, reached from the bot's Tasks (Bot Home), never Priority or Threads while bot conversations are hidden.
+    expect(hiddenAsBotConversation(ended, cards)).toBe(true);
+    expect(hiddenAsBotConversation(sub, cards)).toBe(true);
     expect(runningBotCodingRows(cards, { scout: bot("scout", "Scout") }, new Set())).toEqual([]);
   });
 
@@ -186,7 +184,7 @@ describe("bot lineage with this machine's node id", () => {
     const foreign = card("t-foreign", { machine: peer, launchedBy: launchedBy("t-scout", "studio") });
     const cards = keyed(localBot, foreign);
     expect(botWorkOwnerOf(foreign, cards, "this-mac")).toBeNull();
-    expect(hiddenAsBotConversation(foreign, cards, undefined, "this-mac")).toBe(false);
+    expect(hiddenAsBotConversation(foreign, cards, "this-mac")).toBe(false);
     const codingRun = card("t-code", { machine: peer, botWorkKind: "coding", activeRunId: "run-1", launchedBy: launchedBy("t-scout", "studio") });
     const bots = { scout: bot("scout", "Scout", { sessionThreadId: "t-scout-session" }) };
     expect(dispatchingBotOf(codingRun, keyed(localBot, codingRun), bots, "this-mac")).toBeNull();
@@ -201,27 +199,27 @@ describe("finished bot coding work while bot conversations are hidden", () => {
   // to Priority/Threads as its run ended. Only the host's kind decides; whether it runs does not.
   const peer = { nodeId: "n-peer", name: "lidge" };
   const remoteBot = card("t-scout", { kind: "bot", botId: "scout" });
-  const done = card("t-remote-code", { machine: peer, botWorkKind: "coding", activeRunId: null, status: "idle", launchedBy: launchedBy("t-scout", "this-mac") });
+  const done = card("t-remote-code", { machine: peer, botWorkKind: "coding", status: "idle", launchedBy: launchedBy("t-scout", "this-mac") });
   const failed = card("t-remote-failed", { machine: peer, botWorkKind: "coding", status: "failed", launchedBy: launchedBy("t-scout", "this-mac") });
   const asking = card("t-remote-asks", { machine: peer, botWorkKind: "coding", needsYou: { kind: "question" } as unknown as ThreadCard["needsYou"], launchedBy: launchedBy("t-scout", "this-mac") });
   const sub = card("t-remote-sub", { machine: peer, parent: parentOf("t-remote-code") });
 
   it("keeps a remote coding thread whose run ended (and its subagents) hidden after the hold, failed or asking too", () => {
     const cards = keyed(remoteBot, done, failed, asking, sub);
-    for (const c of [done, failed, asking, sub]) expect(hiddenAsBotConversation(c, cards, new Set(), "this-mac")).toBe(true);
+    for (const c of [done, failed, asking, sub]) expect(hiddenAsBotConversation(c, cards, "this-mac")).toBe(true);
   });
 
   it("keeps it hidden when the launching bot's card is not loaded here: the thread's own kind is enough", () => {
     const cards = keyed(done, sub);
-    expect(hiddenAsBotConversation(done, cards, new Set(), "this-mac")).toBe(true);
-    expect(hiddenAsBotConversation(sub, cards, new Set(), "this-mac")).toBe(true);
+    expect(hiddenAsBotConversation(done, cards, "this-mac")).toBe(true);
+    expect(hiddenAsBotConversation(sub, cards, "this-mac")).toBe(true);
   });
 
   it("still lists a person's own thread and a thread no bot's lineage reaches", () => {
     const mine = card("t-mine", { machine: peer });
     const mineSub = card("t-mine-sub", { machine: peer, parent: parentOf("t-mine") });
     const cards = keyed(remoteBot, mine, mineSub);
-    expect(hiddenAsBotConversation(mine, cards, new Set(), "this-mac")).toBe(false);
-    expect(hiddenAsBotConversation(mineSub, cards, new Set(), "this-mac")).toBe(false);
+    expect(hiddenAsBotConversation(mine, cards, "this-mac")).toBe(false);
+    expect(hiddenAsBotConversation(mineSub, cards, "this-mac")).toBe(false);
   });
 });
