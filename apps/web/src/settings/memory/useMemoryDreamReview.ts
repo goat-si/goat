@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useHostContext } from "../../host/HostProvider.tsx";
 import {
   type MemoryDreamPendingApproval,
@@ -28,7 +28,8 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
   const [error, setError] = useState<string | null>(null);
   const requestSeq = useRef(0);
 
-  const reload = async () => {
+  // Kept by hand: the memory status subscription below depends on it (a new identity would resubscribe).
+  const reload = useCallback(async () => {
     const seq = ++requestSeq.current;
     const outcome = await memoryDreamPending(client, transport);
     if (requestSeq.current !== seq) return;
@@ -40,7 +41,7 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
       setError(null);
     }
     setLoading(false);
-  };
+  }, [client, transport]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Refresh the staged proposal from host commands whenever live memory status changes.
   useEffect(() => client.watchMemoryStatus((feed) => {

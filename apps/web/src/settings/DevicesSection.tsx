@@ -1,7 +1,7 @@
 // Settings › Machines › "Devices that can connect": Pair a device shows a QR code with expiry countdown,
 // a phone that scanned it waits with its six-digit code until accepted or declined here, and paired phones are
 // listed with Remove and Revoke all others. The QR text carries the invite secret and stays in local state only.
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { directModeOf } from "@goat2/client";
 import { confirmDialog, V1QRCodeSvg } from "@v1/surfaces";
@@ -172,14 +172,16 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   if (invite !== null && (scanned || left === null)) setInvite(null);
   // A QR still on screen and not yet scanned is cancelled on the host when the person presses Cancel or leaves the page.
   const openInviteRef = useLatestRef<string | null>(invite !== null && !scanned && left !== null ? invite.inviteId : null);
-  const cancelInvite = () => {
+  // Kept by hand: the unmount effect below depends on it, and a new identity would cancel the shown QR on a re-render
+  // wherever React Compiler does not run (the plain unit test project).
+  const cancelInvite = useCallback(() => {
     // Leaving the page also abandons a wait for Pen's listener (the unmount cleanup below runs this).
     offerWait.current?.abort();
     offerWait.current = null;
     const inviteId = openInviteRef.current;
     openInviteRef.current = null;
     if (inviteId !== null) void client.command({ type: "cancel_phone_invite", inviteId });
-  };
+  }, [client, openInviteRef]);
   useEffect(() => cancelInvite, [cancelInvite]);
   // How a pairing this view showed ended (accepted needs no line: the phone joins the list); older endings stay quiet.
   const shown = useRef(new Set<string>());
