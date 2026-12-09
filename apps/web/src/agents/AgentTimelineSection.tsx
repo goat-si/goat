@@ -36,7 +36,9 @@ export function AgentTimelineSection({
     if (!controller || stopping) return
     setStopping(true)
     const runs = new Map(projection.entries.map(entry => [entry.key, entry.runId]))
-    try { setOutcomes((await controller.stop(projection.entries)).map(result => ({ ...result, runId: runs.get(result.key) ?? null }))) } finally { setStopping(false) }
+    try { setOutcomes((await controller.stop(projection.entries)).map(result => ({ ...result, runId: runs.get(result.key) ?? null }))) }
+    catch (error) { setStopping(false); throw error }
+    setStopping(false)
   }
   const expanded = controlled ?? local
   const setExpanded = (next: boolean) => {

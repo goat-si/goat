@@ -69,6 +69,8 @@ it("preserves remote collisions and quiet/live unread behavior across changes", 
 });
 
 it("updates descendants when their coding-work ancestor starts a run", () => {
+  // With bot conversations shown: the running coding thread and its subagents move to the fold (hidden, bot
+  // conversations stay out whether the work runs or not, so the run would change nothing there).
   const base = blankCard("root", "user", "coding", "2026-12-01", { botId: null, parent: null, model: "m", cwd: "/w" });
   const root = { ...base, botWorkKind: "coding" as const };
   const child = { ...base, id: "child", parent: { threadId: "root", byItemId: "task" } };
@@ -76,10 +78,10 @@ it("updates descendants when their coding-work ancestor starts a run", () => {
   const ui = { readPositions: {}, firstSeenAnswers: {}, hostReadState: false, threadId: null };
   const manual = new Set<string>();
   const project = createListCardsProjector();
-  expect(Object.keys(project(cards, ui, manual, false, cards))).toEqual(["root", "child"]);
+  expect(Object.keys(project(cards, ui, manual, true, cards))).toEqual(["root", "child"]);
   const running = { ...cards, root: { ...root, activeRunId: "new-run" } };
   publishCardRevision(cards, running, new Set(["root"]));
-  expect(Object.keys(project(running, ui, manual, false, running))).toEqual([]);
+  expect(Object.keys(project(running, ui, manual, true, running))).toEqual([]);
 });
 
 it("does not retain old raw maps or projected results", async () => {

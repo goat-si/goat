@@ -1,6 +1,6 @@
 // Model selection, runtime mode and plan mode of a thread column (split from ThreadMode.tsx).
 import { useWelcomeDefault } from "../../onboarding/useWelcomeDefault.ts";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { firstHealthyProviderSelection, useLastUsedModelSelection, useNewThreadTarget, writePersistedLastUsedModel } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
@@ -61,11 +61,13 @@ export function useThreadModes({ card, newTarget, setNewSelection, run, threadMa
 }) {
   // The new thread's project (v1 draft hero): its folder is start_thread's cwd, and choosing it applies its default model
   // as v1 applies project defaults to a fresh draft.
-  useEffect(() => {
+  const applyProjectModel = useEffectEvent(() => {
     const m = newTarget.modelSelection;
     if (m) setNewSelection({ instanceId: m.instanceId, model: m.model, ...(m.options ? { options: m.options.map((o) => ({ id: o.id, value: o.value })) } : {}) });
-    // Keyed by value (project + default), so a re-sent projects frame keeps a model the person picked.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by value (project + default), as said above
+  });
+  // Keyed by value (project + default), so a re-sent projects frame keeps a model the person picked.
+  useEffect(() => {
+    applyProjectModel();
   }, [newTarget.modelKey]);
   // Runtime mode (v1 ComposerFooterModeControls): a new thread starts in Full access (owner 2026-11-29, goat2 2bcd4d9);
   // an open thread shows its own mode, and a change applies from its next turn (change_thread runtimeMode).
