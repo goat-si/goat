@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
 import { diffRuns, formatMarkdown, runDiffCli } from "./diff.ts";
-import { type BenchRun, measurementOf, type MetricId, parseBenchRun, SchemaError } from "./schema.ts";
+import { type BenchRun, DRY_RUN_SHA, measurementOf, type MetricId, parseBenchRun, SchemaError } from "./schema.ts";
 
 const BEFORE_SHA = "1111111111111111111111111111111111111111";
 const AFTER_SHA = "2222222222222222222222222222222222222222";
@@ -27,6 +27,21 @@ function run(sha: string, metrics: Partial<Record<MetricId, number>>, machine = 
 function statusOf(before: Partial<Record<MetricId, number>>, afterRun: Partial<Record<MetricId, number>>, id: MetricId) {
   return diffRuns(run(BEFORE_SHA, before), run(AFTER_SHA, afterRun)).rows.find((r) => r.id === id)?.status;
 }
+
+describe("dry runs", () => {
+  const real = run(BEFORE_SHA, { A1_cold_start_s: 2, H2_host_ready_ms: 40 });
+  const dry = run(DRY_RUN_SHA, { H2_host_ready_ms: 50 });
+  test("a dry run is never compared with a real run, on either side and whatever the flags", () => {
+    assert.throws(() => diffRuns(dry, run(AFTER_SHA, { A1_cold_start_s: 9 }), { allowDryRun: true }), /before is a --dry-run/);
+    assert.throws(() => diffRuns(real, dry, { allowDryRun: true }), /after is a --dry-run/);
+  });
+  test("two dry runs compare only as an explicit harness check", () => {
+    assert.throws(() => diffRuns(dry, dry), /--allow-dry-run/);
+    const report = diffRuns(dry, dry, { allowDryRun: true });
+    assert.equal(report.pass, true);
+    assert.ok(report.warnings.some((w) => /checks the harness/.test(w)));
+  });
+});
 
 describe("schema", () => {
   const valid = {

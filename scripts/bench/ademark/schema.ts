@@ -43,6 +43,15 @@ export const METRICS = {
 export type MetricId = keyof typeof METRICS;
 export const METRIC_IDS = Object.keys(METRICS) as MetricId[];
 
+/** The metrics run.ts --mode host-boot measures; a --merge replaces all of them together. */
+export const HOST_BOOT_METRIC_IDS: readonly MetricId[] = ["H1_host_announce_ms", "H2_host_ready_ms", "H3_host_rss_mb", "H4_host_children"];
+
+/**
+ * The commit a run.ts --dry-run records: it boots fake-host.ts and measures no commit. diff.ts refuses it as a
+ * baseline (or as the after side) unless both runs are dry and --allow-dry-run says this is a harness check.
+ */
+export const DRY_RUN_SHA = "0".repeat(40);
+
 export interface Measurement {
   /** The reported value: the median of samples when samples are given. */
   readonly value: number;

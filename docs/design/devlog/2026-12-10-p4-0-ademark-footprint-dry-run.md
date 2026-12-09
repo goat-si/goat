@@ -38,3 +38,22 @@ CI tooling only; no product code).
 NOT RUN: a host-boot against a real goat2-host build and an official clean-machine baseline (needs a dedicated
 machine per the README). NOT RUN: H3/H4 on Windows (no reading implemented; runs there carry H1/H2 only).
 
+## Review (Codex gpt-6.1-terra xhigh, read-only, round 1 on `30f63b3237`)
+
+- A-Gate PASS (no P0/P1). C-Gate FAIL with one P1, fixed: a dry-run file was accepted as a diff baseline, and
+  against a real run its absent gated metrics read as `new` (a pass). The all-zero commit is now reserved
+  (`DRY_RUN_SHA` in `schema.ts`); `diffRuns` refuses one dry run on either side under any flags, and two dry runs
+  without `--allow-dry-run`. Red first by mutation: removing the one-dry-run refusal failed the new diff test.
+- P2 fixed: a host exiting while `ps` ran could drop H3/H4 silently. `ps` now also reads the process state, an
+  exited (zombie) root has no footprint, and `bootOnce` fails the sample on macOS and Linux when the tree cannot be
+  read or the host exited by then.
+- P2 fixed: `--merge` kept an older file's H3/H4 when the new run had none; it now replaces H1 to H4 as one set
+  (red first: the old spread failed the new merge test).
+- P2 documented: H3/H4 joined schema version 1, so readers from before them refuse such files (README note).
+- P2 answered, no change: the fake-host test bounds bootOnce with a 30 s safety timeout around a boot of about
+  50 ms and asserts no deadline behaviour, so the fake-child rule's start-then-arm order and 50-run load proof do
+  not apply. The ESRCH check is sound in the passing path: this process reaps the host before `bootOnce` returns, and
+  `fake-host.ts` reaps its helper before it exits; reuse of those pids within milliseconds would need pid wraparound.
+- P3 left open: `bootOnce` now takes a `HostCommand` and `BootSample` has more fields (no other callers in the
+  repository); killing the process group after its leader was reaped is inherited from the base.
+

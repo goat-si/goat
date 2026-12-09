@@ -29,6 +29,8 @@ import { runDiffCli } from "./diff.ts";
 import { readTreeFootprint } from "./footprint.ts";
 import {
   type BenchRun,
+  DRY_RUN_SHA,
+  HOST_BOOT_METRIC_IDS,
   type MachineProfile,
   type Measurement,
   measurementOf,
@@ -255,8 +257,7 @@ export const FAKE_HOST: HostCommand = {
   args: [fileURLToPath(new URL("./fake-host.ts", import.meta.url))],
 };
 
-/** The all-zero commit a --dry-run run records: it measures no commit. */
-export const DRY_RUN_SHA = "0".repeat(40);
+export { DRY_RUN_SHA };
 
 /** The start line the desktop app waits for (hostSupervisor.ts parseAnnounce): a JSON object with wsUrl and port. */
 export function parseStartLine(line: string): { readonly port: number } | null {
@@ -394,6 +395,12 @@ export async function bootOnce(host: HostCommand, timeoutMs: number, engine: str
     if (settleMs > 0) await new Promise((done) => setTimeout(done, settleMs));
     if (exited !== null) throw new Error(`goat2-host ended before its footprint was read (${exited})`);
     const footprint = child.pid !== undefined ? readTreeFootprint(child.pid) : null;
+    // ps runs synchronously, so an exit during it is only seen now: let pending exit events land, then check again.
+    await new Promise((done) => setImmediate(done));
+    if (exited !== null) throw new Error(`goat2-host ended while its footprint was read (${exited})`);
+    if (footprint === null && platform() !== "win32") {
+      throw new Error("could not read the goat2-host process tree (the host left or exited, or ps failed)");
+    }
     return {
       announceMs: announce.ms,
       readyMs,
@@ -438,11 +445,16 @@ export function bootRun(sha: string, official: boolean, samples: readonly BootSa
   });
 }
 
-/** Adds the new metrics to an existing run of the same commit and machine (other metrics stay). */
+/**
+ * Adds the new metrics to an existing run of the same commit and machine. The host-boot metrics (H1 to H4) are
+ * replaced as one set, so a footprint the new run could not read never survives from an older capture; the A, B
+ * and GPU metrics of the file stay.
+ */
 export function mergeRuns(existing: BenchRun, next: BenchRun): BenchRun {
   if (existing.sha !== next.sha) throw new Error(`--merge: the file measures ${existing.sha}, this run ${next.sha}`);
   if (!sameMachine(existing.machine, next.machine)) throw new Error("--merge: the file was captured on another machine");
-  const metrics: Partial<Record<MetricId, Measurement>> = { ...existing.metrics, ...next.metrics };
+  const kept = Object.entries(existing.metrics).filter(([id]) => !HOST_BOOT_METRIC_IDS.includes(id as MetricId));
+  const metrics: Partial<Record<MetricId, Measurement>> = { ...Object.fromEntries(kept), ...next.metrics };
   return parseBenchRun({ ...next, official: existing.official && next.official, metrics });
 }
 

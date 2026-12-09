@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 
 import {
   type BenchRun,
+  DRY_RUN_SHA,
   METRIC_IDS,
   METRICS,
   type MetricId,
@@ -53,6 +54,8 @@ export interface DiffReport {
 
 export interface DiffOptions {
   readonly allowCrossMachine?: boolean;
+  /** Both runs are --dry-run output and the diff only checks the harness (never allowed for one dry run). */
+  readonly allowDryRun?: boolean;
 }
 
 /** Float noise in the inputs never decides a gate. */
@@ -85,6 +88,19 @@ export function judgeMetric(spec: MetricSpec, before: number | null, after: numb
 
 export function diffRuns(before: BenchRun, after: BenchRun, options: DiffOptions = {}): DiffReport {
   const warnings: string[] = [];
+  // A dry run describes fake-host.ts and has no A or B metrics: as a baseline every gated metric would read as
+  // new (a pass), and as the after side it would compare GOAT with a stand-in. Refused, unless both are dry runs
+  // and the caller says this is a harness check.
+  const dry = [before, after].filter((r) => r.sha === DRY_RUN_SHA).length;
+  if (dry === 1) {
+    throw new SchemaError(`${before.sha === DRY_RUN_SHA ? "before" : "after"} is a --dry-run of fake-host.ts, not a measurement of GOAT: it cannot be compared with a real run`);
+  }
+  if (dry === 2) {
+    if (options.allowDryRun !== true) {
+      throw new SchemaError("both runs are --dry-run output of fake-host.ts, not a baseline (pass --allow-dry-run to check the harness)");
+    }
+    warnings.push("both runs are dry runs of fake-host.ts: this checks the harness and says nothing about GOAT");
+  }
   if (!sameMachine(before.machine, after.machine)) {
     if (options.allowCrossMachine !== true) {
       throw new SchemaError("before and after ran on different machines (pass --allow-cross-machine to compare anyway)");
@@ -153,10 +169,15 @@ export function readRunFile(path: string): BenchRun {
 export function runDiffCli(argv: readonly string[], out: (text: string) => void, err: (text: string) => void): number {
   const values = new Map<string, string>();
   let allowCrossMachine = false;
+  let allowDryRun = false;
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i] ?? "";
     if (flag === "--allow-cross-machine") {
       allowCrossMachine = true;
+      continue;
+    }
+    if (flag === "--allow-dry-run") {
+      allowDryRun = true;
       continue;
     }
     if (!["--before", "--after", "--json", "--markdown"].includes(flag)) {
@@ -179,7 +200,7 @@ export function runDiffCli(argv: readonly string[], out: (text: string) => void,
   }
   let report: DiffReport;
   try {
-    report = diffRuns(readRunFile(beforePath), readRunFile(afterPath), { allowCrossMachine });
+    report = diffRuns(readRunFile(beforePath), readRunFile(afterPath), { allowCrossMachine, allowDryRun });
   } catch (error) {
     if (!(error instanceof SchemaError)) throw error;
     err(`diff: ${error.message}\n`);

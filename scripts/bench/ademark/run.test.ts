@@ -80,6 +80,16 @@ describe("host boot", () => {
     assert.throws(() => mergeRuns({ ...existing, sha: "4".repeat(40) }, run), /measures 4444/);
     assert.throws(() => mergeRuns({ ...existing, machine: { ...MACHINE, cpuCount: 8 } }, run), /another machine/);
   });
+  test("--merge replaces the host-boot metrics as one set, so a stale footprint cannot survive", () => {
+    const old = parseBenchRun({
+      ...bootRun(SHA, true, [sample(5, 6, 300, 4)], MACHINE),
+      metrics: { A1_cold_start_s: { value: 2 }, H1_host_announce_ms: { value: 5 }, H3_host_rss_mb: { value: 300 }, H4_host_children: { value: 4 } },
+    });
+    const next = bootRun(SHA, true, [sample(7, 8, 120, 1), sample(7, 8)], MACHINE);
+    const merged = mergeRuns(old, next);
+    assert.deepEqual(Object.keys(merged.metrics).sort(), ["A1_cold_start_s", "H1_host_announce_ms", "H2_host_ready_ms"]);
+    assert.equal(merged.metrics.H1_host_announce_ms?.value, 7);
+  });
   test("footprint metrics are recorded only when every sample has one", () => {
     const full = bootRun(SHA, false, [sample(1, 2, 80, 1), sample(1, 2, 120, 3), sample(1, 2, 100, 2)], MACHINE);
     assert.deepEqual(full.metrics.H3_host_rss_mb, { value: 100, samples: [80, 120, 100] });
@@ -90,14 +100,20 @@ describe("host boot", () => {
 });
 
 describe("process tree footprint", () => {
-  const table = parseProcessTable("  1     0  1000\n 10     1  2048\n 11    10  1024\n 12    11   512\n 13    10   512\n 20     1  9999\nPID PPID RSS\n");
+  const table = parseProcessTable(
+    "  1     0  1000 Ss\n 10     1  2048 S\n 11    10  1024 S+\n 12    11   512 R\n 13    10   512 S\n 20     1  9999 S\nPID PPID RSS STAT\n",
+  );
   test("sums the root and every descendant, and lists the descendants", () => {
     assert.deepEqual(treeFootprint(table, 10), { rssMb: 4, descendantPids: [11, 12, 13] });
     assert.deepEqual(treeFootprint(table, 12), { rssMb: 0.5, descendantPids: [] });
   });
   test("a root that is not in the table has no footprint, and a pid cycle cannot loop", () => {
     assert.equal(treeFootprint(table, 99), null);
-    assert.deepEqual(treeFootprint(parseProcessTable("5 6 1024\n6 5 1024\n"), 5), { rssMb: 2, descendantPids: [6] });
+    assert.deepEqual(treeFootprint(parseProcessTable("5 6 1024 S\n6 5 1024 S\n"), 5), { rssMb: 2, descendantPids: [6] });
+  });
+  test("an exited root has no footprint, and exited descendants are not counted but their children are", () => {
+    assert.equal(treeFootprint(parseProcessTable("5 1 0 Z\n6 5 1024 S\n"), 5), null);
+    assert.deepEqual(treeFootprint(parseProcessTable("5 1 1024 S\n6 5 0 Z+\n7 6 1024 S\n"), 5), { rssMb: 2, descendantPids: [7] });
   });
 });
 
@@ -130,9 +146,15 @@ describe("host boot against fake-host.ts (no goat2-host build needed)", () => {
       ? ["H1_host_announce_ms", "H2_host_ready_ms"]
       : ["H1_host_announce_ms", "H2_host_ready_ms", "H3_host_rss_mb", "H4_host_children"];
     assert.deepEqual(Object.keys(run.metrics).sort(), expected);
-    const diff = spawnSync(process.execPath, [RUN_TS, "--mode", "diff", "--before", out, "--after", out], { encoding: "utf8" });
-    assert.equal(diff.status, 0, diff.stderr);
-    assert.match(diff.stdout, /H2_host_ready_ms/);
+    const diff = (...extra: string[]) =>
+      spawnSync(process.execPath, [RUN_TS, "--mode", "diff", "--before", out, "--after", out, ...extra], { encoding: "utf8" });
+    const refused = diff();
+    assert.equal(refused.status, 2, "a dry run is not a baseline without --allow-dry-run");
+    assert.match(refused.stderr, /--allow-dry-run/);
+    const check = diff("--allow-dry-run");
+    assert.equal(check.status, 0, check.stderr);
+    assert.match(check.stdout, /H2_host_ready_ms/);
+    assert.match(check.stdout, /checks the harness/);
   });
   test("--dry-run refuses anything that would pass its numbers off as a baseline", () => {
     for (const extra of [["--official"], ["--merge"], ["--drop-caches"], ["--sha", SHA], ["--host-binary", "/bin/true"]]) {
