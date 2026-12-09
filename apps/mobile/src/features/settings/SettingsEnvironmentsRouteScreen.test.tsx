@@ -88,6 +88,11 @@ vi.mock("react-native-safe-area-context", () => ({
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: () => mocks.relaySession,
 }));
+vi.mock("../../components/ui/OnboardingDiagnosticsBanner", () => ({
+  OnboardingDiagnosticsBanner: (props: { error: unknown }) => (
+    <div data-testid="onboarding-diagnostics-banner">{String(props.error ?? "")}</div>
+  ),
+}));
 vi.mock("@goat/shared/goatConnect", () => ({
   isGoatConnectEnabled: () => true,
 }));
