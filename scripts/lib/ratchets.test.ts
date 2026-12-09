@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeRustSource, analyzePlaceholderSource, staleAllowlistFindings } from './ratchets.ts';
+import { analyzeRustSource, analyzePlaceholderSource, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from './ratchets.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
 import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from './ratchet-windows-sync.ts';
@@ -102,6 +102,28 @@ test('Rust macros exclude comments strings and test modules', () => {
 test('placeholder phrases detect literals, JSX and snapshot but not comments or unrelated strings', () => {
   const text = '// coming soon\nconst a = "not available yet";\nconst b = "coming soonish";\nconst c = <X snapshot={null}>coming soon</X>;\nconst d = "snapshot={null}";';
   assert.deepEqual(analyzePlaceholderSource('apps/web/src/a.tsx', text).map(x => x.line), [2, 4, 4]);
+});
+test('a listed runtime wait state is exempt once, in its own file, on the line that holds its sentence', () => {
+  const placeholders = (findings: readonly { ratchet: string; line: number }[]) =>
+    findings.filter(x => x.ratchet === 'unwired-stub-placeholders').map(x => x.line);
+  const bounds = 'fn b() -> E { E::new("stale_reference", "Window bounds are not available yet for pointer input.") }\n';
+  const cua = 'crates/goat2-host-cua/src/cua/live_control.rs';
+  assert.deepEqual(placeholders(analyzeRustSource(cua, bounds)), []);
+  assert.deepEqual(placeholders(analyzeRustSource('crates/a/src/lib.rs', bounds)), [1], 'the same sentence elsewhere counts');
+  assert.deepEqual(placeholders(analyzeRustSource(cua, bounds + bounds)), [2], 'a second copy counts');
+  assert.deepEqual(placeholders(analyzeRustSource(cua, bounds + 'const S: &str = "Remote zoom is not available yet";\n')), [2], 'another refusal in the file counts');
+  const hint = 'const h = canOpen ? "Opens this agent\'s thread" : "Its thread is not available yet";\nconst x = "Exports are not available yet";\n';
+  assert.deepEqual(placeholders(analyzePlaceholderSource('apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx', hint)), [2]);
+  assert.deepEqual(placeholders(analyzePlaceholderSource('apps/mobile/src/features/threads/Other.tsx', hint)), [1, 2]);
+});
+test('a placeholder wait-state entry whose file or sentence is gone is a finding', () => {
+  const files: Record<string, string> = {
+    'crates/goat2-host-cua/src/cua/live_control.rs': 'fn b() { let _ = "Window bounds are not available yet for pointer input."; }\n',
+    'apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx': 'const h = "Its thread has not started";\n',
+  };
+  const stale = stalePlaceholderWaitStateFindings('.', file => files[file]).map(x => x.file);
+  assert.deepEqual(stale, ['apps/mobile/src/features/agent-awareness/remoteRegistration.ts', 'apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx']);
+  assert.deepEqual(stalePlaceholderWaitStateFindings(process.cwd()), [], 'the live list matches the code exactly');
 });
 test('pre_exec hooks count in production Rust outside the allowlist cap, never in tests or comments', () => {
   const hooks = (file: string, text: string) =>
