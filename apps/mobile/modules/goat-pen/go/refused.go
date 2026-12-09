@@ -18,6 +18,12 @@ const RefusedCode = "ERR_PEN_REFUSED"
 // definite refusal (GOAT 1 #3472/#3473). A plain 4401 never carries it.
 const UnlistedCode = "ERR_PEN_UNLISTED"
 
+// UnregisteredCode follows RefusedCode in the error of an open the node refused with its own "GOAT is not registered
+// right now" answer (pen/mobile ErrNotRegistered, Pen contract v1.15): "ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED: ...".
+// GOAT on that machine quit, crashed, is updating or restarting, so the app's JS keeps reconnecting and never offers to
+// pair again. The error code stays RefusedCode, so a JS bundle older than this bridge reads it as any 4401.
+const UnregisteredCode = "ERR_PEN_UNREGISTERED"
+
 // OverCapCode starts the error of an open the relay refused with close code 4430 (monthly metered relay allowance used
 // up). Swift and Kotlin reject the JS promise with it as the error code.
 const OverCapCode = mobile.OverCapErrorCode
@@ -30,7 +36,7 @@ const (
 
 type codedOpenError struct {
 	code string
-	// marker, when set, follows code in the text (UnlistedCode).
+	// marker, when set, follows code in the text (UnlistedCode or UnregisteredCode).
 	marker    string
 	closeCode int
 	err       error
@@ -62,6 +68,8 @@ func classifyOpen(err error) error {
 	switch {
 	case errors.Is(err, mobile.ErrNotListed):
 		return &codedOpenError{code: RefusedCode, marker: UnlistedCode, closeCode: mobile.CloseCodeNotAdmitted, err: err}
+	case errors.Is(err, mobile.ErrNotRegistered):
+		return &codedOpenError{code: RefusedCode, marker: UnregisteredCode, closeCode: mobile.CloseCodeNotAdmitted, err: err}
 	case code == mobile.CloseCodeNotAdmitted || errors.Is(err, mobile.ErrNotAdmitted) || strings.HasPrefix(err.Error(), mobileRefusedText):
 		return &codedOpenError{code: RefusedCode, closeCode: mobile.CloseCodeNotAdmitted, err: err}
 	case mobile.IsOverCap(err) || code == mobile.CloseCodeOverCap || errors.Is(err, mobile.ErrRelayOverCap) || strings.HasPrefix(err.Error(), OverCapCode+": ") || strings.HasPrefix(err.Error(), mobileOverCapText):

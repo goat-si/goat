@@ -32,7 +32,29 @@ func TestANotListedOpenKeepsTheRefusedCodeAndNamesUnlisted(t *testing.T) {
 		t.Fatalf("not listed = %q (code %d), want the chain kept with 4401", got, CloseCodeOf(got))
 	}
 	plain := classifyOpen(errors.New("the node refused this phone (4401): the invite is spent, expired or cancelled, or this phone is not listed"))
-	if strings.Contains(plain.Error(), UnlistedCode) || !strings.HasPrefix(plain.Error(), RefusedCode+": ") {
+	if strings.Contains(plain.Error(), UnlistedCode) || strings.Contains(plain.Error(), UnregisteredCode) || !strings.HasPrefix(plain.Error(), RefusedCode+": ") {
 		t.Fatalf("plain 4401 = %q, want %s without %s", plain, RefusedCode, UnlistedCode)
+	}
+}
+
+type notRegisteredErr struct{}
+
+func (notRegisteredErr) Error() string {
+	return "the node refused this phone (4401): GOAT there is not running right now (it quit, crashed, or is updating or restarting)"
+}
+func (notRegisteredErr) CloseCode() int { return 4401 }
+func (notRegisteredErr) Is(err error) bool {
+	return err == mobile.ErrNotRegistered || err == mobile.ErrNotAdmitted
+}
+
+// Backlog P2 (Pen contract v1.15): the node's "GOAT is not registered right now" answer keeps RefusedCode and names
+// UnregisteredCode, never UnlistedCode, so this app's JS keeps reconnecting instead of offering to pair again.
+func TestAnUnregisteredOpenKeepsTheRefusedCodeAndNamesUnregistered(t *testing.T) {
+	got := classifyOpen(fmt.Errorf("dial: %w", notRegisteredErr{}))
+	if !strings.HasPrefix(got.Error(), RefusedCode+": "+UnregisteredCode+": ") || strings.Contains(got.Error(), UnlistedCode) {
+		t.Fatalf("unregistered = %q, want %s then %s first", got, RefusedCode, UnregisteredCode)
+	}
+	if !errors.Is(got, mobile.ErrNotRegistered) || errors.Is(got, mobile.ErrNotListed) || CloseCodeOf(got) != 4401 {
+		t.Fatalf("unregistered = %q (code %d), want the chain kept with 4401", got, CloseCodeOf(got))
 	}
 }

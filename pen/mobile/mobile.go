@@ -339,8 +339,9 @@ func Pair(id *Identity, node *Node, service string, inviteSecret []byte, timeout
 
 // Dial opens a stream to service on node as a client the node lists (after a pairing). A completed handshake is the
 // node's proof: only the holder of node's Noise key answers it. It asks the node to explain a refusal (contract v1.8):
-// a node whose goat2 registration no longer lists this phone answers ErrNotListed; any other refusal, and any node
-// older than v1.8, stays the plain ErrNotAdmitted.
+// a node whose goat2 registration no longer lists this phone answers ErrNotListed; a node with no goat2 registration
+// right now (GOAT there quit, crashed, is updating or restarting; contract v1.15) answers ErrNotRegistered; any other
+// refusal, and any node older than those versions, stays the plain ErrNotAdmitted.
 func Dial(id *Identity, node *Node, service string, timeoutMs int) (*Stream, error) {
 	return open(id, node, session.KindSession, nil, session.Payload{V: 1, Stream: "service", Name: service, Refusal: 1}, timeoutMs)
 }
@@ -455,6 +456,10 @@ var (
 	// (removed or replaced on that machine): definite, unlike a plain 4401, which may also mean GOAT is not registered
 	// with Pen right now. An error that is ErrNotListed is ErrNotAdmitted too.
 	ErrNotListed = errors.New("mobile: the node no longer lists this phone (4401)")
+	// ErrNotRegistered marks the node's own answer to a Dial that it holds no goat2 registration right now: GOAT on
+	// that machine quit, crashed, is updating or restarting (contract v1.15). Passing: retry, never pair again. An
+	// error that is ErrNotRegistered is ErrNotAdmitted too, so a caller that knows only the 4401 reads it as before.
+	ErrNotRegistered = errors.New("mobile: GOAT on the node is not registered with Pen right now (4401)")
 	// ErrNodeOffline marks a relay 4404 offline error during Pair or Dial.
 	ErrNodeOffline = errors.New("mobile: node is offline (4404)")
 	// ErrNodeBusy marks a 4429 during Pair or Dial: a relay or node cap, phone slots included; try again later.
@@ -545,6 +550,15 @@ func explain(err error) error {
 				sentinel: ErrNotListed,
 				also:     ErrNotAdmitted,
 				message:  "the node refused this phone (4401): GOAT there no longer lists this phone (it was removed or replaced there)",
+				cause:    err,
+			}
+		}
+		if errors.As(err, &refused) && refused.Reason == session.RefusedUnregistered {
+			return &relayOpenError{
+				code:     CloseCodeNotAdmitted,
+				sentinel: ErrNotRegistered,
+				also:     ErrNotAdmitted,
+				message:  "the node refused this phone (4401): GOAT there is not running right now (it quit, crashed, or is updating or restarting)",
 				cause:    err,
 			}
 		}
