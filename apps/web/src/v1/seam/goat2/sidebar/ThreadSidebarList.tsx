@@ -1,6 +1,7 @@
 // GOAT 2 seam (lane F, wp8 / thread sidebar, structure/72): the thread sidebar's list drawn with v1's SortableThreadRow,
 // SidebarLaunchGroup, Priority holds, Snoozed & Threads shelves, and createSidebarListMotion. Cards become v1 shells in cardShell.ts.
 import { useListProps, type ShownProps } from "./useSidebarListProps.ts";
+import { useSidebarRowActions } from "./useSidebarRowActions.ts";
 export { VISIBLE_CARDS_INTERVAL_MS } from "./useSidebarListProps.ts";
 import { goat2PerfHook } from "../../../../host/perfHook.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
@@ -48,13 +49,11 @@ import { deriveSidebarPartition, deriveSidebarShells, type SidebarPartitionResul
 import { resolveSidebarRowVariant, useSidebarRowLayout } from "./sidebarRowLayout.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
-import { toastManager } from "../../../components/ui/toast.tsx";
 import { CustomSnoozeDialogHost } from "../../../components/CustomSnoozeDialog.tsx";
 import { TooltipProvider } from "../../../components/ui/tooltip.tsx";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { delegatedChildMenuItems, openSidebarThreadMenu, pinnedReorderAllowed, stopDelegatedChildThread } from "./threadMenu.ts";
-import { remoteActionDetail } from "../../../../host/remoteAction.ts";
 import { useRemoteThreadCommands } from "../../../../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
@@ -166,25 +165,6 @@ const returnFalse = () => false;
 const threadIdOf = (ref: ScopedThreadRef) => ref.threadId as string;
 const NO_PROJECTS: ReadonlyArray<WireProject> = [];
 
-// Row shortcuts act on the bare thread id, which this host resolves to ITS thread (a local one with the same id wins):
-// a remote row says why instead, like rename (the host forwards none of these; REMOTE_THREAD_OPS). A host with
-// remoteThreadCommands forwards these to the row's machine (HostClient adds it): only an older host refuses.
-function refusedRemote(
-  remoteCommandsRef: { readonly current: boolean },
-  cardByKeyRef: { readonly current: ReadonlyMap<string, Goat2SidebarCard> },
-  ref: ScopedThreadRef,
-  action: string,
-): boolean {
-  const machine = remoteCommandsRef.current ? undefined : cardByKeyRef.current.get(scopedThreadKey(ref))?.machine;
-  if (machine) toastManager.add({ type: "error", title: remoteActionDetail(action, machine) });
-  return Boolean(machine);
-}
-
-// The row's machine-scoped key: HostClient sends it to the row's own machine (a bare id would let a local thread with
-// the same id win).
-function rowThreadKey(cardByKeyRef: { readonly current: ReadonlyMap<string, Goat2SidebarCard> }, ref: ScopedThreadRef): string {
-  return threadKey(threadIdOf(ref), cardByKeyRef.current.get(scopedThreadKey(ref))?.machine);
-}
 
 export function ThreadSidebarList(props: ThreadSidebarListProps) {
   return <ThreadSidebarListShown {...useListProps(props)} />;
@@ -556,58 +536,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     openMenuRef.current = openMenu;
   });
   const { onOpenThread, onRename, onSettle, onUnsettle, onSnooze, onUnsnooze, onUnpin } = props;
-  const latestRowActions = useRef({ onOpenThread, onRename, onSettle, onUnsettle, onSnooze, onUnsnooze, onUnpin });
-  useRenderPhase(() => {
-    latestRowActions.current = { onOpenThread, onRename, onSettle, onUnsettle, onSnooze, onUnsnooze, onUnpin };
-  });
   // Stable row callbacks (perf.md #12): useListProps already wraps props.on* stably, so memoized SortableThreadRow
   // instances keep referential equality across unrelated row updates instead of re-rendering every row per card frame.
   const handleOpenThreadRef = useCallback((ref: ScopedThreadRef) => {
     onOpenThread(threadKey(threadIdOf(ref), ref.environmentId === GOAT2_ENVIRONMENT_ID ? null : { nodeId: ref.environmentId }));
   }, [onOpenThread]);
-  // The callbacks that read the row refs are made once and call the latest props.on* (the stable wrappers above), as
-  // delegatedHandlers does: React Compiler cannot prove a useCallback over these refs stays memoized.
-  const [rowActions] = useState(() => ({
-    handleThreadClick: (_event: unknown, ref: ScopedThreadRef) => {
-      const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-      const fallbackMachine = ref.environmentId === GOAT2_ENVIRONMENT_ID ? undefined : { nodeId: ref.environmentId };
-      latestRowActions.current.onOpenThread(threadKey(threadIdOf(ref), card?.machine ?? fallbackMachine));
-    },
-    handleStartRename: (ref: ScopedThreadRef, title: string) => {
-      const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-      if (card?.machine && !remoteCommandsRef.current) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine) }); return; }
-      setRenaming({ key: scopedThreadKey(ref), title });
-    },
-    // A remote row renames on its machine when this host forwards rename_thread (remoteThreadCommands), by its
-    // machine-scoped key so a local thread with the same id is never renamed instead.
-    handleCommitRename: (ref: ScopedThreadRef, title: string) => {
-      setRenaming(null);
-      const next = title.trim();
-      const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-      if (card?.machine && !remoteCommandsRef.current) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine) }); return; }
-      if (next && next !== card?.title) latestRowActions.current.onRename(threadKey(threadIdOf(ref), card?.machine), next);
-    },
-    handleRowContextMenu: (ref: ScopedThreadRef, position: { x: number; y: number }) => {
-      openMenuRef.current(scopedThreadKey(ref), position);
-    },
-    // refusedRemote and rowThreadKey: row shortcuts act on the row's machine-scoped key, or say why a remote row cannot.
-    handleSettle: (ref: ScopedThreadRef) => {
-      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, "Settle thread")) latestRowActions.current.onSettle(rowThreadKey(cardByKeyRef, ref));
-    },
-    handleUnsettle: (ref: ScopedThreadRef) => {
-      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, "Unsettle thread")) latestRowActions.current.onUnsettle(rowThreadKey(cardByKeyRef, ref));
-    },
-    handleSnooze: (ref: ScopedThreadRef, preset: Pick<SnoozePreset, "snoozedUntil">) => {
-      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, "Snooze thread")) latestRowActions.current.onSnooze(rowThreadKey(cardByKeyRef, ref), preset.snoozedUntil);
-    },
-    handleUnsnooze: (ref: ScopedThreadRef) => {
-      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, "Unsnooze thread")) latestRowActions.current.onUnsnooze(rowThreadKey(cardByKeyRef, ref));
-    },
-    handleUnpin: (ref: ScopedThreadRef) => {
-      if (!refusedRemote(remoteCommandsRef, cardByKeyRef, ref, "Unpin thread")) latestRowActions.current.onUnpin(rowThreadKey(cardByKeyRef, ref));
-    },
-  }));
-  const { handleThreadClick, handleStartRename, handleCommitRename, handleRowContextMenu, handleSettle, handleUnsettle, handleSnooze, handleUnsnooze, handleUnpin } = rowActions;
+  const { handleThreadClick, handleStartRename, handleCommitRename, handleRowContextMenu, handleSettle, handleUnsettle, handleSnooze, handleUnsnooze, handleUnpin } =
+    useSidebarRowActions({ onOpenThread, onRename, onSettle, onUnsettle, onSnooze, onUnsnooze, onUnpin }, { cardByKeyRef, remoteCommandsRef, openMenuRef, setRenaming });
   const handleRenameTitleChange = useCallback((title: string) => setRenaming((r) => (r ? { ...r, title } : r)), []);
   const handleCancelRename = useCallback(() => setRenaming(null), []);
   const providerEntries = providerEntriesOf(props.providers);

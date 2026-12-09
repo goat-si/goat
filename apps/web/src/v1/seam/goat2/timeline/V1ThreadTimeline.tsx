@@ -5,8 +5,7 @@
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { useRenderPhase } from "../../../../lib/renderPhase.ts";
-import { createPortal } from "react-dom";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import { RunId, ThreadId, type AssistantCitation, type MessageId, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import type { HandoffTimelineRun } from "../../../components/chat/V2LifecycleRow.tsx";
@@ -101,7 +100,7 @@ import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 import { findThreadCard, threadKey as machineThreadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { SetupRefusalContext, setupRefusalActions } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable, useRemoteCheckpointControls } from "./timelineHelpers.tsx";
+import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, forkFromTimeline, latestRunOf, noop, renderComputerUseHistoryEntry, reportUndecodableItems, useRemoteCheckpointControls } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
 import { LiveVisualFollowUpContext, type LiveVisualFollowUp } from "../../components/chat/liveVisualFollowUp.ts";
 
@@ -188,22 +187,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   return <TimelineConversationLinkContext.Provider value={conversationLinkContext}><LiveVisualFollowUpContext value={body.onVisualFollowUp}><V1ThreadTimelineMemo {...body} /></LiveVisualFollowUpContext></TimelineConversationLinkContext.Provider>;
 }
 
-// React Compiler cannot compile a component holding try/finally, so the fork guard is held in this module function.
-// forkInFlightRef clears in the same microtask as before.
-async function forkFromTimeline(
-  forkInFlightRef: { current: boolean },
-  setForking: (forking: boolean) => void,
-  fork: () => Promise<unknown>,
-): Promise<void> {
-  forkInFlightRef.current = true;
-  setForking(true);
-  try {
-    await fork();
-  } finally {
-    forkInFlightRef.current = false;
-    setForking(false);
-  }
-}
 
 const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadTimelineBodyProps) {
   const {
@@ -397,8 +380,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the streaming items.
   const [decodeCache] = useState(createDecodeCache);
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot", botResultSeed), [threadId, lines, childCards, decodeCache, variant, card?.kind, botResultSeed, webLocale]);
-  // Module caches and the fork history projector below are stateful and called on every render, as before this
-  // component compiled; useRenderPhase keeps each call per render.
+  // Module caches and the fork history projector below are stateful: useRenderPhase keeps each call per render.
   const screenCellImages = useRenderPhase(() => cachedScreenCellImagesByToolItem(lines));
   const toolRowDecorations = useRenderPhase(() => cachedToolRowDecorations(lines, running));
   let latestEscStopAttachmentId: string | null = null;
@@ -417,8 +399,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     outboxById.size > 0
       ? (rows: MessagesTimelineRow[]) => insertOutboxStatusRows(rowsFilter ? rowsFilter(rows) : rows, outboxById)
       : rowsFilter, replyCaptions);
-  // A new renderer on every render, as before; built in useRenderPhase because React Compiler flags the refs its
-  // resume handler reaches.
+  // A new renderer per render, as before (React Compiler flags the refs its resume handler reaches).
   const renderCuaOrHtmlRow = useRenderPhase(() =>
     projectedLines.computerUseHistoryByAttachmentId.size > 0 || outboxById.size > 0 || (replyCaptions?.size ?? 0) > 0
       ? (row: Extract<MessagesTimelineRow, { kind: "html-render" }>) => {
@@ -476,14 +457,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   })();
   const historyScreenCellImages = useRenderPhase(() => historyProjection.images(composed, inherited, screenCellImages, threadId, lines));
   const historyToolDecorations = useRenderPhase(() => historyProjection.decorations(composed, inherited, toolRowDecorations, threadId));
-  useRenderPhase(() => {
-    for (const bad of projected.undecodable) {
-      const key = `${threadId}:${bad.itemId}`;
-      if (reportedUndecodable.has(key)) continue;
-      reportedUndecodable.add(key);
-      console.error("v1 timeline: an item v1 cannot decode", bad);
-    }
-  });
+  useRenderPhase(() => reportUndecodableItems(threadId, projected.undecodable));
   const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);
   const threadKey = scopedThreadKey(threadRef);
 
@@ -669,8 +643,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     : defaultForkEnabled
       ? handleDefaultForkFromRun
       : undefined;
-  // A new handler on every render, as before; built in useRenderPhase because React Compiler flags the fork guard
-  // ref it reaches.
+  // A new handler per render, as before (React Compiler flags the fork guard ref it reaches).
   const effectiveOnForkFromRun = useRenderPhase(() => forkHandler ? (input: { readonly sourceThreadId: ThreadId; readonly runId: RunId; readonly anchor?: { readonly x: number; readonly y: number } }) => resolveForkRun(composed, input, forkHandler) : undefined);
 
   // Wave B-2: Checkpoint Rollback handlers (timeline "Edit from here" + V2ItemInspector "Roll back").

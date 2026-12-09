@@ -9,6 +9,7 @@ import type {
 } from "../../../../host/fleetUpdateRpc.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { fleetUpdateProbe } from "../../../../host/fleetUpdateProbe.ts";
+import { requestFleetApply, requestFleetCheck } from "./fleetUpdateRequests.ts";
 import type { FleetUpdateCheckAnswer } from "../../../../host/fleetUpdateRpc.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { RefreshCwIcon, XIcon } from "../../../components/solar";
@@ -76,45 +77,6 @@ export interface UpdateEverythingDialogProps {
 
 const TAB_ORDER: ReadonlyArray<FleetUpdateTab> = ["app_and_servers", "runtimes"];
 
-// React Compiler cannot compile a component holding try/finally, so the dialog's two host requests keep theirs in
-// these module functions. The answer and error handlers run in the same microtask as before: a check's answer inside
-// the try (its errors reach onError), an apply's answer after the finally.
-async function requestFleetCheck(
-  request: () => Promise<FleetUpdateCheckAnswer>,
-  isCurrent: () => boolean,
-  onAnswer: (answer: FleetUpdateCheckAnswer) => void,
-  onError: (cause: unknown) => void,
-  settle: () => void,
-): Promise<void> {
-  try {
-    const answer = await request();
-    if (!isCurrent()) return;
-    onAnswer(answer);
-  } catch (cause) {
-    if (!isCurrent()) return;
-    onError(cause);
-  } finally {
-    settle();
-  }
-}
-
-async function requestFleetApply<A>(
-  request: () => Promise<A>,
-  onError: (cause: unknown) => void,
-  settle: () => void,
-  onAnswer: (answer: A) => void,
-): Promise<void> {
-  let answer: A;
-  try {
-    answer = await request();
-  } catch (cause) {
-    onError(cause);
-    return;
-  } finally {
-    settle();
-  }
-  onAnswer(answer);
-}
 
 export function UpdateEverythingDialog({
   open,
@@ -174,7 +136,6 @@ export function UpdateEverythingDialog({
   const userPickedTabRef = useRef<boolean>(userPickedTab);
   const onSnapshotChangeRef = useRef(onSnapshotChange);
 
-  // Latest-value refs written during render, as before this component compiled.
   useRenderPhase(() => {
     checkRef.current = check;
     rowProgressRef.current = rowProgress;
@@ -217,17 +178,10 @@ export function UpdateEverythingDialog({
       (cause) => {
         setLoadingCheck(false);
         const raw = cause instanceof Error ? cause.message : "";
-        setCheckError(
-          raw ||
-            (opts?.silent
-              ? t("fleetUpdates.dialog.checkingMoreFailed")
-              : t("fleetUpdates.dialog.checkError")),
-        );
+        setCheckError(raw || (opts?.silent ? t("fleetUpdates.dialog.checkingMoreFailed") : t("fleetUpdates.dialog.checkError")));
         if (opts?.silent) setPollStopped(true);
       },
-      () => {
-        if (seq === checkSeqRef.current) forcedCheckRef.current = false;
-      },
+      () => { if (seq === checkSeqRef.current) forcedCheckRef.current = false; },
     );
   };
 
@@ -438,10 +392,7 @@ export function UpdateEverythingDialog({
           return next;
         });
       },
-      () => {
-        applyingRef.current = false;
-        setIsApplying(false);
-      },
+      () => { applyingRef.current = false; setIsApplying(false); },
       (answer) => {
         if (!answer.ok) {
           if (answer.error?.code === "unknown_outcome") {

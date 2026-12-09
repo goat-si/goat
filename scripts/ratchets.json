@@ -38,7 +38,7 @@
       "description": "React Compiler memo directives in apps/web (goat/no-manual-memo)"
     },
     "manual-memo-hooks": {
-      "max": 144,
+      "max": 126,
       "description": "Manual useMemo/useCallback calls in apps/web (goat/no-manual-memo)"
     },
     "native-title-tooltips": {

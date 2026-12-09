@@ -7,7 +7,7 @@ apps/web/src/components/preview/browserAddressDraftStore.ts
 apps/web/src/components/preview/browserAddressSuggestions.ts
 apps/web/src/browser/BrowserSurfaceSlot.tsx
 apps/web/src/browser/browserSurfaceStore.ts
-adapted:apps/web/src/browser/HostedBrowserWebview.tsx f3dc23075f9089e0efc34f0c0977ef52ac4c4bf1649493830f31c7457e1c135a  # GOAT 2 browser2150 + perf1800 + verdict92 + F49: hibernation, recovery, scroll restore, slow-loading notice, and fixed agent viewport without device controls; P4-E hibernation poster paint step and woken-tab poster overlay
+adapted:apps/web/src/browser/HostedBrowserWebview.tsx 88270658b1704bf30eb836e5014a61dc8d735de42ae81634139c859a282b9100  # GOAT 2 browser2150 + perf1800 + verdict92 + F49: hibernation, recovery, scroll restore, slow-loading notice, and fixed agent viewport without device controls; P4-E hibernation poster paint step and woken-tab poster overlay
 apps/web/src/browser/hostedBrowserWebviewStyle.ts
 apps/web/src/browser/webviewCrashRecovery.ts
 adapted:apps/web/src/browser/desktopTabLifetime.ts 695c56de2107197e6177f289489bdb37449328d9717f0824f34dc888f6fd661f  # GOAT 2 browser2150: reserved idle close, cancellation and restored defaults; P4-E redacted hibernation poster step inside the begun idle close

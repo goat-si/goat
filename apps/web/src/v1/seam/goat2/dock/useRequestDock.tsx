@@ -33,12 +33,11 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@goat/client-runtime/state/user-input-draft";
 import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-requests";
-import { readComputerUsePermissions } from "../../../../host/computerUsePermissions.ts";
-import { isHelperUnreachable } from "../../../../host/computerUseViewModel.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { useWebT, webT } from "../../../../i18n/index.ts";
 import { dockPlaceholder } from "./dockPlaceholder.ts";
+import { checkPermissionsAgain, sendSecretAnswer } from "./requestDockRequests.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
 import { composerPlaceholder } from "../../../composerPlaceholder.ts";
@@ -160,75 +159,6 @@ export interface V1RequestDock {
 
 type Drafts = DockDrafts;
 
-// React Compiler cannot compile a hook holding try/finally or a throw inside try, so these two requests keep theirs in
-// module functions, statement for statement: their guards clear in the same microtask as before.
-async function checkPermissionsAgain(
-  requestId: RuntimeRequestId,
-  seq: number,
-  { input, hostClient, checkSeqRef, activeRequestIdRef, send, setError, setCheckingPermissions }: {
-    readonly input: V1RequestDockInput;
-    readonly hostClient: ReturnType<typeof useOptionalHostClient>;
-    readonly checkSeqRef: { readonly current: number };
-    readonly activeRequestIdRef: { readonly current: string | null };
-    readonly send: (body: Goat2ResolveRequest) => Promise<boolean>;
-    readonly setError: (error: string | null) => void;
-    readonly setCheckingPermissions: (checking: boolean) => void;
-  },
-): Promise<void> {
-  try {
-    if (input.onCheckComputerUsePermissions) {
-      await input.onCheckComputerUsePermissions();
-      return;
-    }
-    if (hostClient !== null && typeof hostClient.command === "function") {
-      const perms = await readComputerUsePermissions(true, (body) => hostClient.command(body));
-      if (checkSeqRef.current !== seq || activeRequestIdRef.current !== requestId) return;
-      if (perms === null) {
-        setError(webT("cua.checkPermissions.failed", undefined, input.locale));
-        return;
-      }
-      if (isHelperUnreachable(perms)) {
-        setError(webT("cua.checkPermissions.helperUnreachable", undefined, input.locale));
-        return;
-      }
-      if (perms.state === "ready") {
-        await send({ requestId, outcome: "accept" });
-        return;
-      }
-      setError(webT("cua.checkPermissions.stillNeeded", undefined, input.locale));
-      return;
-    }
-    await send({ requestId, outcome: "accept" });
-  } catch (err: unknown) {
-    if (checkSeqRef.current !== seq || activeRequestIdRef.current !== requestId) return;
-    setError(
-      err instanceof Error
-        ? err.message
-        : webT("cua.checkPermissions.failed", undefined, input.locale),
-    );
-  } finally {
-    if (checkSeqRef.current === seq) {
-      setCheckingPermissions(false);
-    }
-  }
-}
-
-async function sendSecretAnswer(
-  request: () => Promise<{ readonly ok: boolean; readonly error?: { readonly message?: string | undefined } | null | undefined }>,
-  failureMessage: string,
-  release: () => void,
-): Promise<void> {
-  let accepted = false;
-  try {
-    const result = await request();
-    if (!result.ok) {
-      throw new Error(result.error?.message || failureMessage);
-    }
-    accepted = true;
-  } finally {
-    if (!accepted) release();
-  }
-}
 
 export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const { threadId, resolve, draft, setDraft } = input;

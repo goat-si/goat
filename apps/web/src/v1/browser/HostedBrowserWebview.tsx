@@ -5,7 +5,7 @@ import type {
 } from "@goat/contracts";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
-import { useRenderPhase } from "../../lib/renderPhase.ts";
+import { useRenderPhase } from "../seam/goat2/renderPhase.ts";
 
 import { previewBridge } from "~/components/preview/previewBridge";
 import { usePreviewBridge } from "~/components/preview/usePreviewBridge";

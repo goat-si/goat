@@ -335,7 +335,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/browser/HostedBrowserWebview.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/browser/HostedBrowserWebview.tsx | zustand/react/shallow | EXTERNAL | zustand |
 | apps/web/src/browser/HostedBrowserWebview.tsx | react | EXTERNAL | react |
-| apps/web/src/browser/HostedBrowserWebview.tsx | ../../lib/renderPhase.ts | GOAT2 | apps/web/src/lib/renderPhase.ts |
+| apps/web/src/browser/HostedBrowserWebview.tsx | ../seam/goat2/renderPhase.ts | SEAM | apps/web/src/v1/seam/goat2/renderPhase.ts |
 | apps/web/src/browser/HostedBrowserWebview.tsx | ~/components/preview/previewBridge | BRIDGE | apps/web/src/components/preview/previewBridge.ts |
 | apps/web/src/browser/HostedBrowserWebview.tsx | ~/components/preview/usePreviewBridge | BRIDGE | apps/web/src/components/preview/usePreviewBridge.ts |
 | apps/web/src/browser/HostedBrowserWebview.tsx | ~/components/preview/thumbButtons | LIFT | apps/web/src/components/preview/thumbButtons.ts |
