@@ -2023,6 +2023,49 @@ mod tests {
         }
     }
 
+    /// Reads this machine's live desktop (run on purpose on a Windows or Linux desktop:
+    /// `cargo test -p goat2-host-cua --lib live_desktop_apps -- --ignored --nocapture`).
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    #[ignore = "reads the live desktop"]
+    fn live_desktop_apps_listing_on_windows_and_linux() {
+        assert!(serves());
+        let ctx = ListDesktopAppsContext {
+            thread_id: None,
+            always_allowed_apps: &[],
+            computer_use_enabled: true,
+            computer_use_disabled_by_setting: false,
+            has_app_engine: true,
+            home_dir: None,
+        };
+        let started = Instant::now();
+        let listing = list_desktop_apps(&ctx, None);
+        let elapsed = started.elapsed();
+        assert_eq!(listing.unavailable_reason, None);
+        let running = listing.apps.iter().filter(|a| a.running).count();
+        let windows: usize = listing.apps.iter().map(|a| a.windows.len()).sum();
+        println!(
+            "platform={:?} apps={} running={} windows={} titles={} elapsed={elapsed:?}",
+            listing.platform,
+            listing.apps.len(),
+            running,
+            windows,
+            listing.window_titles_available
+        );
+        for app in listing.apps.iter().take(8) {
+            println!(
+                "  {} | id={} running={} frontmost={} installed={} windows={}",
+                app.name,
+                app.id,
+                app.running,
+                app.frontmost,
+                app.installed,
+                app.windows.len()
+            );
+        }
+        assert!(!listing.apps.is_empty(), "no apps found on this desktop");
+    }
+
     #[test]
     fn find_app_bundle_path_and_enrich_desktop_app_icons_work_zero_tcc() {
         let dir = tempfile::tempdir().unwrap();
