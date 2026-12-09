@@ -628,17 +628,12 @@ describe("Settings › Machines", () => {
   });
 
   it("reads a machine switched Off here as switched off, never online, though the host still reports it online (#4778)", () => {
-    const machines = [
-      makeMachine("local-0", "Studio Box"),
-      makeMachine("remote-off", "Laptop", { state: "online", enabled: false, link: { phase: "idle" } }),
-      makeMachine("remote-on", "Mini", { state: "online", enabled: true, link: { phase: "connected" } }),
-    ];
+    const off = makeMachine("remote-off", "Laptop", { state: "online", enabled: false, link: { phase: "idle" } });
+    const machines = [makeMachine("local-0", "Studio Box"), off, makeMachine("remote-on", "Mini", { state: "online", enabled: true, link: { phase: "connected" } })];
     const { container } = mountMachines({ machines }, { initialMachineId: "remote-off" });
-    const rowOf = (name: string) =>
-      [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].find((b) => b.textContent?.includes(name));
-    expect(rowOf("Laptop")?.textContent).toContain("Switched off");
-    expect(rowOf("Laptop")?.textContent).not.toContain("running");
-    expect(rowOf("Mini")?.textContent).not.toContain("Switched off");
+    const rows = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].map((b) => b.textContent ?? "");
+    expect(rows.find((row) => row.includes("Laptop"))).toBe("LaptopSwitched off");
+    expect(rows.find((row) => row.includes("Mini"))).not.toContain("Switched off");
     const status = container.querySelector('[role="status"]')?.textContent ?? "";
     expect(status).toContain("Switched off");
     expect(status).not.toContain("Online");

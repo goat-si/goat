@@ -48,3 +48,32 @@ No wire or host change (same decision as #4781). Turning the machine back On res
 - `vitest run --project unit --project unit-compiled` (apps/web), `pnpm --filter ./apps/web typecheck`,
   `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts origin/goat2 HEAD`.
 
+
+## Plan audit (Terra xhigh, round 1): no P0/P1
+
+Folded P2s:
+
+- Bot home: reusing the goat_off kind would say "GOAT is off", which is false when only the link is switched Off here.
+  It gets its own `switched_off` kind with the "Switched off" copy (`fleet.status.switchedOff`, already in every locale).
+- `sidebarLiveHeads.ts` `sameLiveInputs` now compares `status.enabled`, so a change of the switch alone redraws.
+- Home voters: Set as home stays on Pen presence (the home is chosen over Pen, not over this host's link); only the
+  label reads "Switched off".
+
+Left as is (P2/P3): a draft already pointed at a machine that is then switched Off keeps that machine (the same as one
+that goes offline today); the host refuses the start and the error shows. Recent can list a switched-off machine
+disabled above available ones, as it does for an offline one.
+
+## Verification
+
+- Red first: `MachinesSettingsPage.test.tsx` "reads a machine switched Off here as switched off" failed on base
+  (`expected 'Laptop2 running' to be 'LaptopSwitched off'`); `newThreadMachines.test.ts` (Laptop listed available) and
+  `botHomeRules.test.ts` (counted online) failed on base; all pass with the fix.
+- Playwright `apps/web/e2e/machines-switched-off.spec.ts` failed on base with "LaptopOnline" in Settings > Machines and in
+  the Run on picker; passes after, with `fleet-switched-off.spec.ts`. Captures are in the PR.
+- `apps/web` vitest `--project unit --project unit-compiled`: 877/878 files passed; the one failure,
+  `timelineEmbeds.test.tsx` (5 s timeout under load, untouched here), passed when rerun alone.
+- `pnpm --filter ./apps/web typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check` (0 problems),
+  `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings).
+- `composer-machine-picker.spec.ts` fails on base and here at the same step (it clicks a sidebar "New thread" button
+  that is now "New chat"); not touched in this slice.
+
