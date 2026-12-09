@@ -4,7 +4,7 @@
 // waiting thread is a card row, and once it is loaded only remote waiting threads the stream does not list yet (an
 // unreachable peer) are. The bounded per-thread watches are the fallback for a host that refuses or loses the stream
 // and for demo mode, which has no inbox items.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { installGoat2InboxPort, setGoat2InboxSource } from "@v1/surfaces";
 import type { InboxFeed } from "../host/client.ts";
 import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
@@ -88,19 +88,16 @@ export function InboxBridge(): null {
   const hostInbox = !demo && inboxFeed?.loaded ? inboxFeed : null;
   // The host refused the stream or gave up on it (InboxFeed.unavailable), or there is no host stream (demo).
   const fallback = demo || (inboxFeed !== null && !inboxFeed.loaded);
-  const waitingKey = useMemo(
-    () => {
-      if (!fallback) return "";
-      const sorted = Object.values(cards).filter(waitsOnPerson).sort(oldestFirst);
-      return [...sorted.filter((c) => !isRemoteCard(c)).slice(0, INBOX_WATCH_LIMIT),
-        ...sorted.filter(isRemoteCard).slice(0, INBOX_WATCH_LIMIT)]
-        .map((c) => threadKey(c.id, c.machine)).join("\n");
-    },
-    [cards, fallback],
-  );
-  const waiting = useMemo(() => (waitingKey ? waitingKey.split("\n") : []), [waitingKey]);
+  const waitingKey = (() => {
+    if (!fallback) return "";
+    const sorted = Object.values(cards).filter(waitsOnPerson).sort(oldestFirst);
+    return [...sorted.filter((c) => !isRemoteCard(c)).slice(0, INBOX_WATCH_LIMIT),
+      ...sorted.filter(isRemoteCard).slice(0, INBOX_WATCH_LIMIT)]
+      .map((c) => threadKey(c.id, c.machine)).join("\n");
+  })();
+  const waiting = waitingKey ? waitingKey.split("\n") : [];
   // Everything else waiting on the person is listed as a card row.
-  const unwatchedKey = useMemo(() => {
+  const unwatchedKey = (() => {
     const watched = new Set(waiting);
     const coveredRemote = coveredRemoteThreadKeys(hostInbox);
     return Object.values(cards)
@@ -114,8 +111,8 @@ export function InboxBridge(): null {
       .sort(oldestFirst)
       .map((c) => threadKey(c.id, c.machine))
       .join("\n");
-  }, [cards, waiting, hostInbox]);
-  const unwatched = useMemo(() => (unwatchedKey ? unwatchedKey.split("\n") : []), [unwatchedKey]);
+  })();
+  const unwatched = unwatchedKey ? unwatchedKey.split("\n") : [];
   // Per-thread watches: only threads that start or stop waiting are watched or released.
   const watches = useRef(new Map<string, () => void>());
   useEffect(() => {

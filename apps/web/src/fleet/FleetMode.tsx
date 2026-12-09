@@ -11,7 +11,7 @@ import { useFleetControlSync } from "./fleetControlClient.ts";
 import { IdentityAlertList, SECURITY_RED, commandMessage, identityAlerts, useMachineActions } from "./machineActions.tsx";
 import { useClient, useHostSelector, useMachineInterest, useMachineOpenState } from "../host/HostProvider.tsx";
 import { botRows } from "../host/store.ts";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 
 import { SETTINGS_ACCOUNT_PATH } from "../settings/AccountSettingsPage.tsx";
 import { MachinesSettingsMain, type MachinesSubpage } from "../settings/MachinesSettingsPage.tsx";
@@ -65,8 +65,9 @@ export function FleetWorkspaceContent({
   const webT = useWebT();
   const addMachine = useAddMachine({ fleet: addMachineFleet(machines, (nodeId) => onOpenMachineSettings(nodeId)) });
 
-  // Kept while the alerts, open-machine error and action state are unchanged, so a snapshot tick does not redraw the alert area.
-  const alertsNode = useMemo(() => {
+  // React Compiler keeps it while the alerts, open-machine error and action state are unchanged, so a snapshot tick does not
+  // redraw the alert area.
+  const alertsNode = (() => {
     const openErrorMessage =
       selectedRemoteMachine !== null && openState.status === "error"
         ? commandMessage({ type: "command_result", reqId: "", ok: false, error: openState.error })
@@ -135,7 +136,7 @@ export function FleetWorkspaceContent({
         ) : null}
       </div>
     );
-  }, [alerts, actions, client, onOpenMachineSettings, openState, selectedRemoteMachine, webT]);
+  })();
 
   const tableFooter = (
     <div
