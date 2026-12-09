@@ -346,18 +346,19 @@ fn host_metadata_reaches_candidates_and_isolation_stays_driver_gated() {
             entry_json("codex-main", "codex", &["gpt-5-mini"]),
         ]))
         .expect("provider entries parse");
-    let candidates = dream_candidates_from_provider_entries_with_metadata(&entries, |slug| {
-        if slug == "claude-haiku-4-5" {
-            DreamModelMetadata::from_usd_per_mtok(Some(1.0), Some(200_000))
-        } else {
-            DreamModelMetadata::default()
-        }
+    let candidates = dream_candidates_with_metadata(&entries, |slug| match slug {
+        "claude-haiku-4-5" => (Some(1.0), Some(200_000)),
+        "text-embedding-3-small" => (Some(f64::NAN), None),
+        _ => (None, None),
     });
     let claude = &candidates[0];
     assert!(claude.supports_tool_disabled_isolation);
     assert_eq!(claude.models[0].input_cost_micros_per_mtok, Some(1_000_000));
     assert_eq!(claude.models[0].context_window_tokens, Some(200_000));
-    assert_eq!(claude.models[1].input_cost_micros_per_mtok, None);
+    assert_eq!(
+        claude.models[1].input_cost_micros_per_mtok, None,
+        "an invalid price is unknown"
+    );
     assert!(
         !candidates[1].supports_tool_disabled_isolation,
         "codex stays fail-closed"
@@ -369,8 +370,4 @@ fn host_metadata_reaches_candidates_and_isolation_stays_driver_gated() {
         None,
     );
     assert_eq!(chosen(&res).1, "claude-haiku-4-5");
-    assert_eq!(
-        DreamModelMetadata::from_usd_per_mtok(Some(f64::NAN), None),
-        DreamModelMetadata::default()
-    );
 }

@@ -77,23 +77,11 @@ pub struct DreamModelDescriptor {
     pub input_cost_micros_per_mtok: Option<u64>,
 }
 
-/// Known metadata for one model id, supplied by the host (pricing table, context limits).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DreamModelMetadata {
-    pub context_window_tokens: Option<u64>,
-    pub input_cost_micros_per_mtok: Option<u64>,
-}
-
-impl DreamModelMetadata {
-    /// Builds metadata from a USD-per-million-tokens input price and a context window.
-    pub fn from_usd_per_mtok(input_usd_per_mtok: Option<f64>, context_window: Option<u64>) -> Self {
-        Self {
-            context_window_tokens: context_window,
-            input_cost_micros_per_mtok: input_usd_per_mtok
-                .filter(|usd| usd.is_finite() && *usd >= 0.0)
-                .map(|usd| (usd * 1_000_000.0).round() as u64),
-        }
-    }
+/// Converts an input price in USD per million tokens to micro-USD (invalid prices are unknown).
+fn input_cost_micros(input_usd_per_mtok: Option<f64>) -> Option<u64> {
+    input_usd_per_mtok
+        .filter(|usd| usd.is_finite() && *usd >= 0.0)
+        .map(|usd| (usd * 1_000_000.0).round() as u64)
 }
 
 /// Snapshot of one provider instance available to the Dreaming resolver.
@@ -278,14 +266,15 @@ pub fn driver_supports_tool_disabled_text_generation(driver: &str) -> bool {
 pub fn dream_candidates_from_provider_entries(
     entries: &[goat2_contracts::ServerProviderEntry],
 ) -> Vec<DreamProviderCandidate> {
-    dream_candidates_from_provider_entries_with_metadata(entries, |_| DreamModelMetadata::default())
+    dream_candidates_with_metadata(entries, |_| (None, None))
 }
 
-/// [`dream_candidates_from_provider_entries`] with per-model metadata (context window, input
-/// price) from `metadata`, used by the Tier 1 `Auto` ranking.
-pub fn dream_candidates_from_provider_entries_with_metadata(
+/// [`dream_candidates_from_provider_entries`] with per-model metadata for the Tier 1 `Auto`
+/// ranking: `metadata(slug)` returns the known input price in USD per million tokens and the known
+/// context window in tokens (`None` where unknown).
+pub fn dream_candidates_with_metadata(
     entries: &[goat2_contracts::ServerProviderEntry],
-    metadata: impl Fn(&str) -> DreamModelMetadata,
+    metadata: impl Fn(&str) -> (Option<f64>, Option<u64>),
 ) -> Vec<DreamProviderCandidate> {
     entries
         .iter()
@@ -304,13 +293,13 @@ pub fn dream_candidates_from_provider_entries_with_metadata(
                     !m.is_legacy.unwrap_or(false) && m.supports_text_generation != Some(false)
                 })
                 .map(|m| {
-                    let meta = metadata(&m.slug);
+                    let (input_usd_per_mtok, context_window_tokens) = metadata(&m.slug);
                     DreamModelDescriptor {
                         id: m.slug.clone(),
                         is_lightweight: is_lightweight_model_id(&m.slug),
                         cost_rank: None,
-                        context_window_tokens: meta.context_window_tokens,
-                        input_cost_micros_per_mtok: meta.input_cost_micros_per_mtok,
+                        context_window_tokens,
+                        input_cost_micros_per_mtok: input_cost_micros(input_usd_per_mtok),
                     }
                 })
                 .collect();
