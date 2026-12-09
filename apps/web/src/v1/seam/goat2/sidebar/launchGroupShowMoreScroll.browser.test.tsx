@@ -142,19 +142,20 @@ const inView = (scroller: HTMLElement, el: Element) => {
   return top >= -1 && top + el.getBoundingClientRect().height <= scroller.clientHeight + 1;
 };
 
-/** Waits until the list's scrollTop and content height hold still for 10 frames in a row (LegendList's measure and
- * scroll adjustment land a frame or two after a click), within 240 frames. */
+/** Waits until the list's scrollTop and content height hold still for 20 frames in a row (LegendList's measure and
+ * scroll adjustment land a frame or two after a click; 20 frames outlast the 120ms scroll hold even at 120Hz), within
+ * 360 frames. */
 async function settle() {
   const scroller = currentScroller!;
   let last = "";
   let steady = 0;
-  for (let frame = 0; frame < 240 && steady < 10; frame++) {
+  for (let frame = 0; frame < 360 && steady < 20; frame++) {
     await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
     const now = scroller.scrollTop + ":" + scroller.scrollHeight;
     steady = now === last ? steady + 1 : 0;
     last = now;
   }
-  expect(steady).toBe(10);
+  expect(steady).toBe(20);
 }
 
 async function scrollTo(scroller: HTMLElement, top: number) {
