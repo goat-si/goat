@@ -496,7 +496,6 @@ impl Host {
         }
         struct HostDreamSemanticConsolidator {
             providers: Arc<crate::providers::Providers>,
-            cwd: std::path::PathBuf,
         }
         #[async_trait::async_trait]
         impl crate::memory::dream::DreamSemanticConsolidator for HostDreamSemanticConsolidator {
@@ -527,6 +526,25 @@ impl Host {
                         .map_err(|_| crate::memory::dream::DreamSemanticError::ModelFailure {
                             reason: "provider_not_startable".to_owned(),
                         })?;
+                // Never pass live memory_root or a workspace repo as cwd: create a fresh empty
+                // private temp dir owned strictly for this one-shot call and removed on drop.
+                struct EmptyScratchDir(std::path::PathBuf);
+                impl Drop for EmptyScratchDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let scratch_path = std::env::temp_dir().join(format!(
+                    "goat2-dream-scratch-{}-{}",
+                    std::process::id(),
+                    uuid::Uuid::new_v4()
+                ));
+                std::fs::create_dir(&scratch_path).map_err(|_| {
+                    crate::memory::dream::DreamSemanticError::ModelFailure {
+                        reason: "semantic_scratch_dir_unavailable".to_owned(),
+                    }
+                })?;
+                let empty_cwd = EmptyScratchDir(scratch_path);
                 let schema = crate::memory::dream::dream_semantic_output_schema();
                 let timeout = req.bounds.timeout.max(Duration::from_secs(1));
                 let text_req = goat2_engine_api::TextGenerationRequest {
@@ -535,7 +553,7 @@ impl Host {
                     reasoning_effort: None,
                     prompt: crate::memory::dream::build_dream_semantic_prompt(&req),
                     output_schema: schema.clone(),
-                    cwd: self.cwd.clone(),
+                    cwd: empty_cwd.0.clone(),
                     timeout,
                 };
                 let answer =
@@ -567,7 +585,6 @@ impl Host {
             .dream_engine()
             .set_semantic_consolidator(Arc::new(HostDreamSemanticConsolidator {
                 providers: Arc::clone(&self.inner.providers),
-                cwd: memory.memory_root().to_path_buf(),
             }));
         let control_plane = self.control_plane();
         let pen_links = self.inner.mesh.pen_links_slot().clone();
@@ -659,8 +676,8 @@ mod dream_tier_wiring_tests {
                 "status": "ready",
                 "auth": { "status": "authenticated" },
                 "models": [
-                    { "slug": "gpt-5-mini", "name": "GPT-5 Mini", "isCustom": false, "supportsTextGeneration": true },
-                    { "slug": "gpt-5", "name": "GPT-5", "isCustom": false, "supportsTextGeneration": true }
+                    { "slug": "claude-haiku-4-5", "name": "Claude Haiku", "isCustom": false, "supportsTextGeneration": true },
+                    { "slug": "claude-sonnet-4-5", "name": "Claude Sonnet", "isCustom": false, "supportsTextGeneration": true }
                 ],
                 "checkedAt": "2026-12-09T00:00:00Z"
             }))
@@ -690,10 +707,21 @@ mod dream_tier_wiring_tests {
             answer: Mutex::new(serde_json::json!({ "files": [] })),
             fail: AtomicBool::new(false),
         });
-        let factories = [(
-            "codex".to_owned(),
-            factory.clone() as Arc<dyn EngineFactory>,
-        )]
+        let codex_factory = Arc::new(FakeDreamTextFactory {
+            requests: Mutex::new(Vec::new()),
+            answer: Mutex::new(serde_json::json!({ "files": [] })),
+            fail: AtomicBool::new(false),
+        });
+        let factories = [
+            (
+                "claudeAgent".to_owned(),
+                factory.clone() as Arc<dyn EngineFactory>,
+            ),
+            (
+                "codex".to_owned(),
+                codex_factory.clone() as Arc<dyn EngineFactory>,
+            ),
+        ]
         .into_iter()
         .collect();
         let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
@@ -754,10 +782,42 @@ mod dream_tier_wiring_tests {
         );
         assert!(factory.requests.lock().unwrap().is_empty());
 
-        // 2. Grant explicit consent for `codex` and seed another episodic entry:
-        //    HostDreamProviderPool + HostDreamSemanticConsolidator run Tier 1 via `generate_text`.
+        // 1b. Authorizing ONLY `codex` stays fail-closed (Tier 0) because codex text_generation
+        //     keeps built-in read tools enabled and is NOT in the tool-disabled allowlist.
+        let mut codex_only = crate::memory::dream::DreamModelConsentConfig::default();
+        codex_only.authorized_providers.insert("codex".to_owned());
+        memory
+            .dream_engine()
+            .model_consent_store()
+            .save(&codex_only)
+            .unwrap();
+        std::fs::write(
+            ep_dir.join("dev1b.md"),
+            "# Episodic Log — 2026-12-09 (device: dev)\n\n\
+             ## 10:02 UTC · thread:t1b\n\
+             <!-- e:01JHOSTDREAM0000000000001b src:user observed:2026-12-09 scope:shared -->\n\
+             - Always keep lockfiles committed on release branches.\n",
+        )
+        .unwrap();
+        let r0b = memory
+            .dream_engine()
+            .run_transactional_dream(&memory, chrono::Utc::now(), &dream_opts)
+            .await
+            .unwrap();
+        assert_eq!(
+            r0b.executed_tier,
+            crate::memory::dream::DreamExecutionTier::Tier0Deterministic,
+            "codex driver must stay fail-closed until true tool-disabled isolation exists"
+        );
+        assert!(codex_factory.requests.lock().unwrap().is_empty());
+
+        // 2. Grant explicit consent for `claudeAgent` (verified tool-disabled) and seed another
+        //    episodic entry: HostDreamProviderPool + HostDreamSemanticConsolidator run Tier 1
+        //    via `generate_text` inside an empty private temp cwd (never `memory_root`).
         let mut consent = crate::memory::dream::DreamModelConsentConfig::default();
-        consent.authorized_providers.insert("codex".to_owned());
+        consent
+            .authorized_providers
+            .insert("claudeAgent".to_owned());
         memory
             .dream_engine()
             .model_consent_store()
@@ -785,17 +845,22 @@ mod dream_tier_wiring_tests {
                     ref provider_instance_id,
                     ref model_id,
                     ..
-                } if provider_instance_id == "codex" && model_id == "gpt-5-mini"
+                } if provider_instance_id == "claudeAgent" && model_id == "claude-haiku-4-5"
             ),
-            "expected Tier1AutoProvider with codex/gpt-5-mini, got {:?} (fallback={:?})",
+            "expected Tier1AutoProvider with claudeAgent/claude-haiku-4-5, got {:?} (fallback={:?})",
             r1.executed_tier,
             r1.fallback_reason
         );
         {
             let reqs = factory.requests.lock().unwrap();
             assert_eq!(reqs.len(), 1);
-            assert_eq!(reqs[0].model, "gpt-5-mini");
+            assert_eq!(reqs[0].model, "claude-haiku-4-5");
             assert!(reqs[0].prompt.contains("<memory_consolidation_data>"));
+            assert_ne!(
+                reqs[0].cwd,
+                memory.memory_root(),
+                "semantic consolidator must NEVER expose memory_root as cwd"
+            );
             assert_eq!(
                 reqs[0].output_schema,
                 crate::memory::dream::dream_semantic_output_schema()

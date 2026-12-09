@@ -134,20 +134,21 @@ impl MemoryDreamEngine {
         let consumed_snapshot = cursor.consumed_entry_ids.clone();
         let start_after_sort_key = cursor.last_attempted_sort_key.clone();
         let start_after = cursor.last_attempted_after_id.clone();
-        let (entries, bounded, tombstones, consent_cfg) = tokio::task::spawn_blocking(move || {
-            let (entries, bounded) = collect_unconsumed_episodic_after(
-                &root_for_collect,
-                &consumed_snapshot,
-                max_entries,
-                start_after_sort_key.as_deref(),
-                start_after.as_deref(),
-            )?;
-            let tombstones = read_tombstones(&root_for_collect)?;
-            let consent = DreamModelConsentStore::new(root_for_collect).load()?;
-            Ok::<_, MemoryError>((entries, bounded, tombstones, consent))
-        })
-        .await
-        .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
+        let (entries, bounded, reached_tail, tombstones, consent_cfg) =
+            tokio::task::spawn_blocking(move || {
+                let (entries, bounded, reached_tail) = collect_unconsumed_episodic_after(
+                    &root_for_collect,
+                    &consumed_snapshot,
+                    max_entries,
+                    start_after_sort_key.as_deref(),
+                    start_after.as_deref(),
+                )?;
+                let tombstones = read_tombstones(&root_for_collect)?;
+                let consent = DreamModelConsentStore::new(root_for_collect).load()?;
+                Ok::<_, MemoryError>((entries, bounded, reached_tail, tombstones, consent))
+            })
+            .await
+            .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
 
         // ---- Stage 2: CONSOLIDATE ----
         self.stage_tx.send_replace(Some(DreamStage::Consolidate));
@@ -651,6 +652,7 @@ impl MemoryDreamEngine {
 
         let mut file_changes = Vec::new();
         let mut facts_written: u32 = 0;
+        let mut committed_demoted_keys: BTreeSet<String> = BTreeSet::new();
         // Each topic page family (a lone topic page is a family of one) commits through one
         // store-locked call that re-checks every member's hash first, so no sync, edit or forget can
         // land between members; a family stops at its first failed member, whose later members
@@ -668,11 +670,14 @@ impl MemoryDreamEngine {
             };
             let group = &gated_plans[idx..end];
             idx = end;
-            // Never shrink an L1 file if any of its L2 archive dependencies failed to commit!
-            if group
-                .iter()
-                .any(|p| p.archive_deps.iter().any(|dep| skipped_paths.contains(dep)))
-            {
+            // Never shrink an L1 file if any of its L2 archive dependencies failed to commit OR
+            // if the actually committed L2 content does not verify every archived demoted key!
+            let missing_archive_proof = group.iter().any(|p| {
+                p.archive_deps.iter().any(|dep| skipped_paths.contains(dep))
+                    || (!p.archive_deps.is_empty()
+                        && !p.archived_demoted_keys.is_subset(&committed_demoted_keys))
+            });
+            if missing_archive_proof {
                 for plan in group {
                     skipped_paths.insert(plan.path.clone());
                 }
@@ -726,6 +731,12 @@ impl MemoryDreamEngine {
             for plan in group {
                 match results.next() {
                     Some(Ok(FamilyWriteOutcome::Written(res))) => {
+                        if !plan.is_l1 {
+                            collect_demoted_keys_from_markdown(
+                                &plan.new_content,
+                                &mut committed_demoted_keys,
+                            );
+                        }
                         facts_written = facts_written.saturating_add(plan.facts_added);
                         file_changes.push(DreamRunFileChange {
                             path: plan.path.clone(),
@@ -743,7 +754,14 @@ impl MemoryDreamEngine {
                             facts_removed: 0,
                         });
                     }
-                    Some(Ok(FamilyWriteOutcome::AlreadyWritten)) => {}
+                    Some(Ok(FamilyWriteOutcome::AlreadyWritten)) => {
+                        if !plan.is_l1 {
+                            collect_demoted_keys_from_markdown(
+                                &plan.new_content,
+                                &mut committed_demoted_keys,
+                            );
+                        }
+                    }
                     Some(Err(MemoryError::Conflict { .. })) => {
                         stopped = true;
                         skipped_paths.insert(plan.path.clone());
@@ -775,10 +793,13 @@ impl MemoryDreamEngine {
         }
 
         // Persist pending MEMORY.md approval queue if enabled, all L2 archive dependencies
-        // committed cleanly, and MEMORY.md was not concurrently edited.
+        // committed cleanly with verified demotion archive digests, and MEMORY.md was not
+        // concurrently edited.
         if pending_l1_archive_deps
             .iter()
             .any(|dep| skipped_paths.contains(dep))
+            || (!pending_l1_archive_deps.is_empty()
+                && !pending_l1_archived_keys.is_subset(&committed_demoted_keys))
         {
             skipped_paths.insert("MEMORY.md".to_owned());
             pending_l1 = None;
@@ -842,6 +863,7 @@ impl MemoryDreamEngine {
             now,
             unique_consumed_count,
             has_more_unconsumed,
+            reached_tail,
             last_scanned_sort_key,
             last_scanned_id,
         );

@@ -129,16 +129,20 @@ pub(super) fn entry_sort_key(e: &CollectedEpisodicEntry) -> String {
 /// watermark (`start_after_sort_key`, or legacy `start_after_id`) are visited first (wrapping
 /// around to the head at the tail). Guarantees zero starvation even when hundreds of older entries
 /// fail repeatedly or when a batch's tail item succeeds and disappears from the unconsumed set.
+/// Returns `(batch, bounded, reached_tail)`:
+/// - `bounded`: more unconsumed entries exist beyond `max_entries`
+/// - `reached_tail`: this batch reached (or wrapped past) the end of the sorted unconsumed set,
+///   indicating a complete sweep of the remaining queue.
 pub(super) fn collect_unconsumed_episodic_after(
     memory_root: &Path,
     consumed_ids: &BTreeSet<String>,
     max_entries: usize,
     start_after_sort_key: Option<&str>,
     start_after_id: Option<&str>,
-) -> Result<(Vec<CollectedEpisodicEntry>, bool), MemoryError> {
+) -> Result<(Vec<CollectedEpisodicEntry>, bool, bool), MemoryError> {
     let episodic_dir = resolve_no_symlinks(memory_root, Path::new("episodic"))?;
     if !episodic_dir.exists() {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), false, true));
     }
 
     let mut date_dirs = Vec::new();
@@ -186,29 +190,32 @@ pub(super) fn collect_unconsumed_episodic_after(
     // Rank `src: user` decisions FIRST, then chronological `(observed_date, entry_id)`.
     all.sort_by_key(entry_sort_key);
 
-    if let Some(after_key) = start_after_sort_key
+    let start_pos = if let Some(after_key) = start_after_sort_key
         && !after_key.is_empty()
     {
-        if let Some(pos) = all
-            .iter()
+        all.iter()
             .position(|e| entry_sort_key(e).as_str() > after_key)
-            && pos > 0
-        {
-            all.rotate_left(pos);
-        }
+            .unwrap_or(0)
     } else if let Some(after_id) = start_after_id
         && !after_id.is_empty()
         && let Some(pos) = all.iter().position(|e| e.entry_id == after_id)
         && pos + 1 < all.len()
     {
-        all.rotate_left(pos + 1);
+        pos + 1
+    } else {
+        0
+    };
+    let remaining_to_tail = all.len().saturating_sub(start_pos);
+    let reached_tail = remaining_to_tail <= max_entries;
+    if start_pos > 0 && start_pos < all.len() {
+        all.rotate_left(start_pos);
     }
 
     let bounded = all.len() > max_entries;
     if bounded {
         all.truncate(max_entries);
     }
-    Ok((all, bounded))
+    Ok((all, bounded, reached_tail))
 }
 
 pub(super) fn parse_markdown_episodic_shard(

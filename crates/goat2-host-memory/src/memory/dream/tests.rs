@@ -3483,9 +3483,10 @@ fn bounded_backlog_progress_exponential_backoff_and_fair_traversal_past_500_fail
 
     // Fair round-robin collector advances strictly past 510 unconsumed failing entries to reach 510..520!
     let mut consumed = BTreeSet::new();
-    let (batch1, b1_bounded) =
+    let (batch1, b1_bounded, b1_reached_tail) =
         collect_unconsumed_episodic_after(&root, &consumed, 200, None, None).unwrap();
     assert!(b1_bounded);
+    assert!(!b1_reached_tail);
     assert_eq!(batch1.len(), 200);
     let wm1_key = batch1.last().map(entry_sort_key);
     let wm1_id = batch1.last().map(|e| e.entry_id.clone());
@@ -3494,7 +3495,7 @@ fn bounded_backlog_progress_exponential_backoff_and_fair_traversal_past_500_fail
     // the sortable watermark MUST still advance to entry 200 rather than restarting at entry 0.
     consumed.insert(wm1_id.clone().unwrap());
 
-    let (batch2, _) = collect_unconsumed_episodic_after(
+    let (batch2, _, b2_reached_tail) = collect_unconsumed_episodic_after(
         &root,
         &consumed,
         200,
@@ -3502,6 +3503,7 @@ fn bounded_backlog_progress_exponential_backoff_and_fair_traversal_past_500_fail
         wm1_id.as_deref(),
     )
     .unwrap();
+    assert!(!b2_reached_tail);
     assert_eq!(
         batch2.first().unwrap().entry_id,
         format!("01JFAIR{:019}", 200),
@@ -3511,7 +3513,7 @@ fn bounded_backlog_progress_exponential_backoff_and_fair_traversal_past_500_fail
     let wm2_id = batch2.last().map(|e| e.entry_id.clone());
     consumed.insert(wm2_id.clone().unwrap());
 
-    let (batch3, _) = collect_unconsumed_episodic_after(
+    let (batch3, _, b3_reached_tail) = collect_unconsumed_episodic_after(
         &root,
         &consumed,
         200,
@@ -3520,43 +3522,120 @@ fn bounded_backlog_progress_exponential_backoff_and_fair_traversal_past_500_fail
     )
     .unwrap();
     assert!(
+        b3_reached_tail,
+        "batch3 reaches the tail of the 520-entry queue"
+    );
+    assert!(
         batch3
             .iter()
             .any(|e| e.entry_id == format!("01JFAIR{:019}", 515)),
         "fair traversal must reach entry 515 without starvation past 510 unconsumed entries"
     );
 
-    // Cursor progress & exponential backoff halt after 3 consecutive stalled runs.
+    // Cursor progress & exponential backoff:
+    // 1. Forward progress (`unique_consumed_count > 0`) schedules short 5m drain cooldown.
     let mut cursor = DreamCursor::default();
     let t0 = test_now();
-    // Forward progress (`unique_consumed_count > 0`) schedules short 5m drain cooldown.
-    cursor.record_run_progress(t0, 50, true, wm1_key.clone(), wm1_id.clone());
+    cursor.record_run_progress(t0, 50, true, false, wm1_key.clone(), wm1_id.clone());
     assert!(cursor.backlog_remaining);
     assert_eq!(cursor.consecutive_stalled_runs, 0);
+    assert_eq!(cursor.consecutive_stalled_sweeps, 0);
     assert!(!cursor.should_auto_dream(t0 + chrono::Duration::minutes(2), true, 86_400, 5));
     assert!(cursor.should_auto_dream(t0 + chrono::Duration::minutes(6), true, 86_400, 5));
 
-    // Three stalled runs (0 unique consumed) apply exponential backoff and halt auto backlog drain.
-    cursor.record_run_progress(t0, 0, true, wm1_key.clone(), wm1_id.clone());
-    assert_eq!(cursor.consecutive_stalled_runs, 1);
-    assert!(!cursor.should_auto_dream(t0 + chrono::Duration::minutes(30), true, 86_400, 5));
-    assert!(cursor.should_auto_dream(t0 + chrono::Duration::hours(2), true, 86_400, 5));
-
-    cursor.record_run_progress(t0, 0, true, wm2_key.clone(), wm2_id.clone());
-    assert_eq!(cursor.consecutive_stalled_runs, 2);
-    assert!(!cursor.should_auto_dream(t0 + chrono::Duration::hours(1), true, 86_400, 5));
-    assert!(cursor.should_auto_dream(t0 + chrono::Duration::hours(3), true, 86_400, 5));
-
-    cursor.record_run_progress(t0, 0, true, wm2_key.clone(), wm2_id);
+    // 2. Three all-failing bounded batches with `reached_tail = false` (e.g., first 1,500 entries
+    //    failing at max_entries=500 before reaching healthy tail entries) MUST NOT halt automatic
+    //    draining before the sweep reaches the tail!
+    cursor.record_run_progress(t0, 0, true, false, wm1_key.clone(), wm1_id.clone());
+    cursor.record_run_progress(t0, 0, true, false, wm2_key.clone(), wm2_id.clone());
+    cursor.record_run_progress(t0, 0, true, false, wm2_key.clone(), wm2_id.clone());
     assert_eq!(cursor.consecutive_stalled_runs, 3);
+    assert_eq!(cursor.consecutive_stalled_sweeps, 0);
+    assert!(
+        cursor.backlog_remaining,
+        "incomplete sweep across failing prefix must stay active so healthy tail entries are never starved"
+    );
+    assert!(!cursor.should_auto_dream(t0 + chrono::Duration::hours(2), true, 86_400, 5));
+    assert!(cursor.should_auto_dream(t0 + chrono::Duration::hours(5), true, 86_400, 5));
+
+    // 3. Three complete stalled sweeps (`reached_tail = true`, 0 progress across entire backlog)
+    //    apply exponential backoff and halt automatic backlog drain cleanly.
+    cursor.record_run_progress(t0, 0, true, true, wm2_key.clone(), wm2_id.clone());
+    assert_eq!(cursor.consecutive_stalled_sweeps, 1);
+    assert!(cursor.backlog_remaining);
+    cursor.record_run_progress(t0, 0, true, true, wm2_key.clone(), wm2_id.clone());
+    assert_eq!(cursor.consecutive_stalled_sweeps, 2);
+    assert!(cursor.backlog_remaining);
+    cursor.record_run_progress(t0, 0, true, true, wm2_key.clone(), wm2_id);
+    assert_eq!(cursor.consecutive_stalled_sweeps, 3);
     assert!(
         !cursor.backlog_remaining,
-        "3 consecutive stalled runs must halt automatic backlog drain to prevent tight loops"
+        "3 complete stalled sweeps must halt automatic backlog drain to prevent tight loops"
     );
     assert_eq!(
         cursor.last_attempted_sort_key, wm2_key,
         "halting auto-drain preserves sortable watermark for next normal-cadence resume"
     );
+}
+
+#[test]
+fn semantic_proposal_cannot_drop_tier0_staged_facts_or_demoted_archive_blocks() {
+    let pre_tier0_base =
+        "# Topic\n\n## Current\n- Existing baseline fact.\n\n## History\n- Older history line.\n";
+    let demoted_bullet = build_parsed_bullet(
+        Some("<!-- dream:l1 observed:2026-06-01 -->".to_owned()),
+        vec!["- [2026-06-01] Demoted operating rule from MEMORY.md.".to_owned()],
+    );
+    let tier0_with_new_fact = "# Topic\n\n## Current\n- Existing baseline fact.\n- Newly consolidated episodic fact from this run.\n\n## History\n- Older history line.\n";
+    let (tier0_with_archive, changed) =
+        append_demoted_bullets_to_l2_content(tier0_with_new_fact, &[demoted_bullet]);
+    assert!(changed);
+
+    let allowed = BTreeSet::from(["concepts/topic.md".to_owned()]);
+
+    // A semantic model returning pre-Tier0 base drops BOTH the newly staged episodic fact AND the
+    // staged `<!-- demoted:<sha256> -->` archive block — MUST be rejected!
+    let revert_to_base = DreamSemanticFileProposal {
+        path: "concepts/topic.md".to_owned(),
+        proposed_content: pre_tier0_base.to_owned(),
+    };
+    let err = validate_semantic_file_proposal(
+        &revert_to_base,
+        &allowed,
+        &tier0_with_archive,
+        &[],
+        12_000,
+    )
+    .expect_err("returning pre-Tier0 base must be rejected");
+    assert_eq!(err, "proposal_dropped_demoted_archive");
+
+    // Dropping only the newly staged episodic fact while keeping the archive block ALSO fails!
+    let (base_with_archive_only, _) = append_demoted_bullets_to_l2_content(
+        pre_tier0_base,
+        &[build_parsed_bullet(
+            Some("<!-- dream:l1 observed:2026-06-01 -->".to_owned()),
+            vec!["- [2026-06-01] Demoted operating rule from MEMORY.md.".to_owned()],
+        )],
+    );
+    let drop_new_fact = DreamSemanticFileProposal {
+        path: "concepts/topic.md".to_owned(),
+        proposed_content: base_with_archive_only,
+    };
+    let err2 =
+        validate_semantic_file_proposal(&drop_new_fact, &allowed, &tier0_with_archive, &[], 12_000)
+            .expect_err("dropping newly staged Tier 0 episodic fact must fail claim gate");
+    assert!(
+        err2.starts_with("claim_gate_failed:"),
+        "expected claim_gate_failed, got {err2}"
+    );
+
+    // Preserving both Tier 0 staged fact AND verified archive block passes cleanly.
+    let valid_proposal = DreamSemanticFileProposal {
+        path: "concepts/topic.md".to_owned(),
+        proposed_content: tier0_with_archive.clone(),
+    };
+    validate_semantic_file_proposal(&valid_proposal, &allowed, &tier0_with_archive, &[], 12_000)
+        .expect("proposal preserving Tier 0 facts and demoted archive must pass");
 }
 
 #[tokio::test]

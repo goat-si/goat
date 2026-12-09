@@ -227,12 +227,19 @@ pub struct DreamModelResolution {
 }
 
 /// Returns `true` strictly for host engine drivers whose `EngineFactory::generate_text`
-/// implementation is verified ephemeral, read-only, tool-disabled, and free of MCP/hooks.
-/// Unlisted drivers remain fail-closed (`false`).
+/// implementation disables tools and MCP fail-closed inside an empty private directory:
+/// - `claudeAgent`: `--tools ""`, `--disable-slash-commands`, `--strict-mcp-config`, tool attempts
+///   rejected hard
+/// - `pi` / `omo`: `disableTools: true`, `disableExtensions: true`, empty private temp dir
+/// - `grok` / `antigravity` / `fx`: ephemeral ACP in empty private temp dir, empty MCP list,
+///   permissions cancelled, filesystem/terminal/extension tool requests refused `-32601`
+///
+/// Drivers that run with built-in read tools enabled or fail-open MCP discovery (including
+/// `codex` and any unlisted custom driver) remain strictly fail-closed (`false`).
 pub fn driver_supports_tool_disabled_text_generation(driver: &str) -> bool {
     matches!(
         driver,
-        "codex" | "claudeAgent" | "pi" | "omo" | "grok" | "antigravity" | "fx"
+        "claudeAgent" | "pi" | "omo" | "grok" | "antigravity" | "fx"
     )
 }
 
@@ -674,13 +681,14 @@ pub fn parse_dream_semantic_response(
 }
 
 /// Validates a semantic consolidator file proposal against path allowlist, size bounds, secret/PII
-/// rules, and the claim-level diff gate before it may replace a Tier 0 candidate plan.
+/// rules, staged demotion-archive preservation, and the claim-level diff gate against the Tier 0
+/// staged output (`tier0_content`) so a semantic model can never drop newly staged episodic facts
+/// or staged `<!-- demoted:... -->` archive blocks.
 pub(super) fn validate_semantic_file_proposal(
     proposal: &DreamSemanticFileProposal,
     allowed_paths: &BTreeSet<String>,
-    base_content: &str,
+    tier0_content: &str,
     tombstones: &[ForgetTombstone],
-    archived_demoted_keys: &BTreeSet<String>,
     max_output_chars: usize,
 ) -> Result<(), String> {
     if !allowed_paths.contains(&proposal.path) {
@@ -699,18 +707,31 @@ pub(super) fn validate_semantic_file_proposal(
     if let Err(rules) = scan_for_secrets_and_pii(&proposal.proposed_content) {
         return Err(format!("proposal_secret_or_pii:{}", rules.join(",")));
     }
-    // Reject any attempt to forge `provenance:core` or `pinned` markers that were not in base.
+    // Reject any attempt to forge `provenance:core` markers that were not in Tier 0 content.
     if proposal.proposed_content.contains("provenance:core")
-        && !base_content.contains("provenance:core")
+        && !tier0_content.contains("provenance:core")
     {
         return Err("proposal_forged_core_provenance".to_owned());
     }
+    // Every SHA-256-verified `<!-- demoted:... -->` archive block staged by Tier 0 MUST survive
+    // intact in the semantic proposal so L1 archive dependencies can never be silently dropped.
+    let mut tier0_archived = BTreeSet::new();
+    collect_demoted_keys_from_markdown(tier0_content, &mut tier0_archived);
+    if !tier0_archived.is_empty() {
+        let mut proposed_archived = BTreeSet::new();
+        collect_demoted_keys_from_markdown(&proposal.proposed_content, &mut proposed_archived);
+        if !tier0_archived.is_subset(&proposed_archived) {
+            return Err("proposal_dropped_demoted_archive".to_owned());
+        }
+    }
+    // Validate against `tier0_content` (with empty `archived_demoted_keys`) so the semantic pass
+    // cannot drop newly consolidated episodic facts or any surviving Tier 0 L1 claims/pins/history.
     validate_claim_level_diff_gate_with_archive(
         &proposal.path,
-        base_content,
+        tier0_content,
         &proposal.proposed_content,
         tombstones,
-        archived_demoted_keys,
+        &BTreeSet::new(),
     )
     .map_err(|e| format!("claim_gate_failed:{e:?}"))
 }
@@ -839,8 +860,8 @@ pub(super) async fn run_optional_semantic_tier(
                 let lookup = candidates_for_tier
                     .iter()
                     .find(|(p, _, _, _, _)| p == &file_prop.path);
-                let (base_ref, archived_ref) = match lookup {
-                    Some((_, _, base, _, archived)) => (base.as_str(), archived),
+                let tier0_ref = match lookup {
+                    Some((_, _, _, tier0_new, _)) => tier0_new.as_str(),
                     None => {
                         conflicts.push(MemoryDreamConflict {
                             path: file_prop.path.clone(),
@@ -856,9 +877,8 @@ pub(super) async fn run_optional_semantic_tier(
                 match validate_semantic_file_proposal(
                     &file_prop,
                     &allowed_paths,
-                    base_ref,
+                    tier0_ref,
                     tombstones,
-                    archived_ref,
                     bounds.max_output_chars,
                 ) {
                     Ok(()) => {

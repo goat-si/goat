@@ -161,6 +161,11 @@ pub struct DreamCursor {
     /// Consecutive runs that consumed zero new unique entry IDs while backlog remained.
     #[serde(default)]
     pub consecutive_stalled_runs: u32,
+    /// Consecutive complete sweeps over the sorted unconsumed backlog that consumed zero new
+    /// unique entry IDs. Automatic draining halts only once full sweeps stall (`>= 3`), so a
+    /// prefix of >1,500 failing entries never starves healthy entries later in the queue.
+    #[serde(default)]
+    pub consecutive_stalled_sweeps: u32,
     /// Earliest RFC3339 timestamp when the next automatic backlog-drain or retry run may execute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_eligible_at: Option<String>,
@@ -185,6 +190,7 @@ impl Default for DreamCursor {
             consumed_entry_ids: BTreeSet::new(),
             backlog_remaining: false,
             consecutive_stalled_runs: 0,
+            consecutive_stalled_sweeps: 0,
             next_eligible_at: None,
             last_attempted_after_id: None,
             last_attempted_sort_key: None,
@@ -215,7 +221,7 @@ impl DreamCursor {
             return false;
         }
         if self.backlog_remaining
-            && self.consecutive_stalled_runs < DREAM_MAX_CONSECUTIVE_STALLED_RUNS
+            && self.consecutive_stalled_sweeps < DREAM_MAX_CONSECUTIVE_STALLED_RUNS
         {
             return true;
         }
@@ -241,6 +247,7 @@ impl DreamCursor {
         now: DateTime<Utc>,
         unique_consumed_count: usize,
         has_more_unconsumed: bool,
+        reached_tail: bool,
         last_scanned_sort_key: Option<String>,
         last_scanned_entry_id: Option<String>,
     ) {
@@ -248,6 +255,7 @@ impl DreamCursor {
         if !has_more_unconsumed {
             self.backlog_remaining = false;
             self.consecutive_stalled_runs = 0;
+            self.consecutive_stalled_sweeps = 0;
             self.next_eligible_at = None;
             self.last_attempted_after_id = None;
             self.last_attempted_sort_key = None;
@@ -261,18 +269,24 @@ impl DreamCursor {
         if made_progress {
             self.backlog_remaining = true;
             self.consecutive_stalled_runs = 0;
+            self.consecutive_stalled_sweeps = 0;
             let next_dt = now + chrono::Duration::seconds(DREAM_BACKLOG_DRAIN_COOLDOWN_SECS);
             self.next_eligible_at = Some(format_rfc3339(next_dt));
             self.completed_sessions_since_dream = 0;
         } else {
             self.consecutive_stalled_runs = self.consecutive_stalled_runs.saturating_add(1);
+            if reached_tail {
+                self.consecutive_stalled_sweeps = self.consecutive_stalled_sweeps.saturating_add(1);
+            }
             let shift = self.consecutive_stalled_runs.saturating_sub(1).min(5);
             let backoff_secs = (DREAM_STALL_BACKOFF_BASE_SECS.saturating_mul(1i64 << shift))
                 .min(DREAM_STALL_BACKOFF_MAX_SECS);
             let next_dt = now + chrono::Duration::seconds(backoff_secs);
             self.next_eligible_at = Some(format_rfc3339(next_dt));
-            if self.consecutive_stalled_runs >= DREAM_MAX_CONSECUTIVE_STALLED_RUNS {
-                // Halt automatic tight retry loops; resume on normal cadence after backoff.
+            if self.consecutive_stalled_sweeps >= DREAM_MAX_CONSECUTIVE_STALLED_RUNS {
+                // Halt automatic retry loops only after 3 full sweeps across the entire backlog
+                // produced zero progress (so a long prefix of failing entries cannot starve tail
+                // entries); resumes on normal cadence after backoff.
                 self.backlog_remaining = false;
             } else {
                 self.backlog_remaining = true;
