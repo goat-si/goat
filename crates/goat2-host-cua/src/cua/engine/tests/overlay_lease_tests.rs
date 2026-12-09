@@ -319,7 +319,7 @@ async fn run_end_clears_active_session_and_lease_immediately_and_ignores_person_
                             seq = msg.get("seq", 0)
                             cmd = msg.get("command", {{}})
                             if cmd.get("op") == "barrier_person_stop" and seq > 0:
-                                os.write(ov_fd, b'{{"personStop":"person_esc"}}\n')
+                                os.write(ov_fd, b'{{"personStop":"person_panic_chord"}}\n')
                                 os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
                 except Exception:
                     pass

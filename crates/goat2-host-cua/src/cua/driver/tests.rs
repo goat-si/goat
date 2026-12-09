@@ -1449,7 +1449,7 @@ def overlay_loop():
         seq = msg.get("seq", 0)
         cmd = msg.get("command", {{}})
         if cmd.get("mode") == "person_stop":
-            os.write(ov_fd, b'{{"personStop":"person_esc"}}\n')
+            os.write(ov_fd, b'{{"personStop":"person_panic_chord"}}\n')
             os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
         elif cmd.get("op") == "hide":
             os.write(ov_fd, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
@@ -1584,7 +1584,7 @@ def legacy_fd3_loop():
         seq = msg.get("seq", 0)
         cmd = msg.get("command", {{}})
         if cmd.get("mode") == "person_stop":
-            os.write(3, b'{{"personStop":"person_esc"}}\n')
+            os.write(3, b'{{"personStop":"person_panic_chord"}}\n')
             os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())
         elif cmd.get("op") == "hide":
             os.write(3, (json.dumps({{"ack": seq, "ok": True}}) + "\n").encode())

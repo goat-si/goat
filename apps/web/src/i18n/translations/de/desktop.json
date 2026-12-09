@@ -204,7 +204,7 @@
   "desktop.startHost": "Host starten",
   "desktop.toggleDevTools": "Entwicklertools umschalten",
   "desktop.trayBots": "Bots",
-  "desktop.trayEscapeUnavailableWayland": "Esc-Stopp unter Wayland nicht verfügbar – Stopp im Tray verwenden",
+  "desktop.trayEscapeUnavailableWayland": "Globaler Stopp-Kurzbefehl unter Wayland nicht verfügbar – Stopp im Tray verwenden",
   "desktop.trayMainBot": "Hauptbot",
   "desktop.trayMore": "Mehr",
   "desktop.trayNeedsYouOne": "Benötigt Ihre Aufmerksamkeit: {count}",

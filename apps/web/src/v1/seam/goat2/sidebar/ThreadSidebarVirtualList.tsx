@@ -2,7 +2,7 @@
 // Preserves Priority, Pinned (with @dnd-kit drag-to-reorder), Snoozed, and Threads sections,
 // context menus, unread/snooze/child-state badges, and keyboard navigation (row arrows + global shortcuts).
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ProviderDriverKind, ProviderInstanceId } from "@goat/contracts";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { pinOrderKeyBetween } from "@goat/client-runtime/state/thread-sort";
@@ -158,6 +158,10 @@ export function ShowMoreRow({
 const ESTIMATED_THREAD_ROW_SIZE = 59;
 const VIRTUAL_DRAW_DISTANCE = 300;
 const ESTIMATED_SIDEBAR_LIST_SIZE = { width: 260, height: 640 };
+/** How long a launch group click holds the scroll position when no size change arrives (a safety net). */
+const LAUNCH_GROUP_HOLD_MS = 400;
+/** How long the hold lasts after the last item size change it covers (the group's rows settle in one or two passes). */
+const LAUNCH_GROUP_HOLD_SETTLE_MS = 120;
 
 /** Well-known symbol shared with `src/ui-state/shortcuts.ts` so Cmd+1..9 and prev/next see full logical order. */
 export const SIDEBAR_THREAD_ORDER_SYMBOL = Symbol.for("goat2.sidebarThreadOrder");
@@ -293,6 +297,25 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
   const listRef = useRef<LegendListRef | null>(null);
   const lastScrolledActiveKeyRef = useRef<string | null>(null);
   const pendingFocusFrameRef = useRef<number | null>(null);
+  // A launch group's toggle or "+N more" grows or shrinks the one LegendList item that holds the parent row and all its
+  // children. LegendList's size-based maintainVisibleContentPosition anchors on the first item that is fully on screen,
+  // so once the parent's top has scrolled out of view it anchors on the next thread below the group and moves scrollTop
+  // by the whole change (+283 rows jumped about 17,000px to the end of the list). While a click on such a control is
+  // being laid out the list keeps scrollTop as it is, so the rows the person was looking at stay put.
+  const [holdingScroll, setHoldingScroll] = useState(false);
+  const holdTimerRef = useRef<number | null>(null);
+  const releaseHoldAfter = (ms: number) => {
+    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      setHoldingScroll(false);
+    }, ms);
+  };
+  const handleClickCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!(event.target instanceof Element) || event.target.closest("[data-launch-group-control]") === null) return;
+    setHoldingScroll(true);
+    releaseHoldAfter(LAUNCH_GROUP_HOLD_MS);
+  };
 
   // ratchet-allow react-effect-hooks -- publishes logical thread order on the DOM root for global keyboard shortcuts across virtualized rows
   useLayoutEffect(() => {
@@ -323,12 +346,16 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
     void listRef.current.scrollIndexIntoView?.({ index, animated: false });
   }, [props.activeKey, props.items]);
 
-  // ratchet-allow react-effect-hooks -- cancels any pending focus animation frame on unmount
+  // ratchet-allow react-effect-hooks -- cancels any pending focus animation frame and scroll hold timer on unmount
   useEffect(() => {
     return () => {
       if (pendingFocusFrameRef.current !== null) {
         cancelAnimationFrame(pendingFocusFrameRef.current);
         pendingFocusFrameRef.current = null;
+      }
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
       }
     };
   }, []);
@@ -405,6 +432,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
       data-goat2-thread-list-virtualized="true"
       data-dragging-pin={props.draggingPinKey !== null ? "" : undefined}
       onKeyDown={handleKeyDown}
+      onClickCapture={handleClickCapture}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <LegendList<SidebarVirtualItem>
@@ -419,6 +447,12 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
         estimatedListSize={ESTIMATED_SIDEBAR_LIST_SIZE}
         drawDistance={VIRTUAL_DRAW_DISTANCE}
         {...(alwaysRenderKeys.length > 0 ? { alwaysRender: { keys: alwaysRenderKeys } } : {})}
+        {...(holdingScroll
+          ? {
+              maintainVisibleContentPosition: false,
+              onItemSizeChanged: () => releaseHoldAfter(LAUNCH_GROUP_HOLD_SETTLE_MS),
+            }
+          : {})}
         className="min-h-0 flex-1 overflow-x-hidden"
         style={{ height: "100%" }}
         renderItem={({ item }) => {

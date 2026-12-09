@@ -171,8 +171,10 @@ export {
 } from "./fleetCounters.ts";
 export {
   MachineInterestCoordinator,
+  foldMachineInterest,
   machineInterestSinkFromTransport,
   type ElevatedMachineInterest,
+  type FoldedMachineInterest,
   type MachineInterestCoordinatorOptions,
   type MachineInterestFrame,
   type MachineInterestHoldOptions,

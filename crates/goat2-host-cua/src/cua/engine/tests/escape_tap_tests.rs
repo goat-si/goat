@@ -133,7 +133,7 @@ async fn a_hello_with_input_monitoring_but_no_tap_report_keeps_the_escape_fallba
 async fn a_tap_report_on_the_channel_makes_the_escape_tap_available_without_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (engine, log) =
-        escape_tap_helper_engine(dir.path(), Some("True"), &[r#"{"escapeTap":true}"#], "");
+        escape_tap_helper_engine(dir.path(), Some("True"), &[r#"{"escapeTap":true,"panicChord":true}"#], "");
     let mut rx = engine.watch_cua_activity();
     assert!(!rx.borrow_and_update().escape_tap_available);
     bind_escape_tap_helper(&engine, &log).await;
@@ -172,7 +172,7 @@ async fn the_escape_tap_is_gone_on_a_false_report_a_closed_channel_or_a_stopped_
         let (engine, log) = escape_tap_helper_engine(
             dir.path(),
             Some("True"),
-            &[r#"{"escapeTap":true}"#],
+            &[r#"{"escapeTap":true,"panicChord":true}"#],
             &extra,
         );
         let mut rx = engine.watch_cua_activity();
@@ -200,7 +200,7 @@ async fn the_escape_tap_is_gone_on_a_false_report_a_closed_channel_or_a_stopped_
 async fn a_new_driver_start_counts_the_tap_gone_until_its_channel_reports() {
     let dir = tempfile::tempdir().unwrap();
     let (engine, log) =
-        escape_tap_helper_engine(dir.path(), Some("True"), &[r#"{"escapeTap":true}"#], "");
+        escape_tap_helper_engine(dir.path(), Some("True"), &[r#"{"escapeTap":true,"panicChord":true}"#], "");
     let mut rx = engine.watch_cua_activity();
     bind_escape_tap_helper(&engine, &log).await;
     wait_escape_tap(&mut rx, true, "first helper").await;
@@ -346,5 +346,66 @@ async fn the_readiness_probe_through_a_helper_never_makes_the_tap_available() {
         !engine.cua_activity_state().escape_tap_available,
         "a readiness probe in helper mode must never flip escapeTapAvailable true by itself"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn legacy_bare_escape_person_stop_and_legacy_escape_tap_are_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let order = dir.path().join("order");
+    let extra = format!(
+        r#"
+        if name == "list_apps" and os.path.exists({order:?}):
+            what = open({order:?}).read().strip()
+            os.unlink({order:?})
+            if what == "legacy_esc":
+                os.write(overlay_fd(), b'{{"personStop":"person_esc"}}\n')
+            elif what == "panic_chord":
+                os.write(overlay_fd(), b'{{"personStop":"person_panic_chord"}}\n')
+"#,
+        order = order.display().to_string()
+    );
+    // Legacy helper advertises `{"escapeTap":true}` WITHOUT `"panicChord":true`.
+    let (engine, log) =
+        escape_tap_helper_engine(dir.path(), Some("True"), &[r#"{"escapeTap":true}"#], &extra);
+    bind_escape_tap_helper(&engine, &log).await;
+
+    // 1. Legacy bare-Esc `{"escapeTap":true}` (no panicChord:true) must NOT claim tap availability.
+    assert!(
+        !engine.cua_activity_state().escape_tap_available,
+        "legacy bare-Escape helper frame must not mark escapeTapAvailable true"
+    );
+
+    // 2. Legacy bare-Esc `{"personStop":"person_esc"}` must be ignored and never emergency-stop.
+    std::fs::write(&order, "legacy_esc").unwrap();
+    let _ = engine
+        .call(bound_ctx(), AppMethod::ListApps, json!({}))
+        .await
+        .expect("list_apps after legacy person_esc succeeds");
+    assert!(!order.exists(), "helper wrote legacy person_esc");
+    // Flush a second RPC so the overlay channel reader has processed the legacy line.
+    let _ = engine
+        .call(bound_ctx(), AppMethod::ListApps, json!({}))
+        .await
+        .expect("follow-up call must not be emergency-stopped by legacy person_esc");
+    assert!(
+        !engine.is_emergency_stopped(),
+        "legacy bare-Escape person_esc must never trigger emergency stop"
+    );
+
+    // 3. Explicit panic chord `{"personStop":"person_panic_chord"}` MUST still emergency-stop.
+    let mut rx = engine.watch_cua_activity();
+    std::fs::write(&order, "panic_chord").unwrap();
+    let _ = engine
+        .call(bound_ctx(), AppMethod::ListApps, json!({}))
+        .await;
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        rx.wait_for(|s| s.emergency_stopped),
+    )
+    .await
+    .expect("panic_chord personStop must trigger emergency stop")
+    .expect("activity channel open");
+    assert!(engine.is_emergency_stopped());
 }
 

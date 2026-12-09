@@ -80,7 +80,7 @@ describe("ComputerUseStatusPill", () => {
     );
 
     expect(container.textContent).toContain("Agent controlling");
-    expect(container.textContent).toContain("Esc to stop");
+    expect(container.textContent).toContain("Stop");
     expect(container.textContent).toContain("You're controlling");
     expect(container.textContent).toContain("Return to Scout");
     expect(container.textContent).toContain("Waiting for you");
@@ -138,7 +138,7 @@ describe("ComputerUseStatusPill", () => {
     for (const status of ALL_STATUSES) {
       expect(container.textContent).toContain(ko.statusPills.labels[status]);
     }
-    expect(container.textContent).toContain("Esc로 중지");
+    expect(container.textContent).toContain("중지");
     expect(container.textContent).toContain("Scout에게 돌려주기");
     expect(container.textContent).toContain("화면을 사용해 일시 정지됨");
   });
@@ -157,7 +157,7 @@ describe("Physical Esc emergency stop history line and hook", () => {
     );
 
     expect(container.querySelector('[data-cua-esc-history-line=""]')?.textContent).toContain(
-      "Stopped computer use (Esc) · Notes",
+      "Stopped computer use · Notes",
     );
     expect(onResume).not.toHaveBeenCalled();
 
@@ -185,7 +185,7 @@ describe("Physical Esc emergency stop history line and hook", () => {
     expect(busyBtn?.textContent).toBe("Resuming…");
   });
 
-  it("handles active-session Escape without stealing Escape from inputs/modals or listening to dead host events", async () => {
+  it("ignores bare Escape everywhere and triggers emergency stop only on non-conflicting panic chords", async () => {
     const onStop = vi.fn();
     function Harness({ active }: { readonly active: boolean }) {
       useEscEmergencyStop({ active, onEmergencyStop: onStop });
@@ -202,13 +202,19 @@ describe("Physical Esc emergency stop history line and hook", () => {
 
     const { container, root } = await render(<Harness active={false} />);
 
-    // Inactive: Escape is ignored.
+    // Inactive: both bare Escape and panic chords are ignored.
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true }),
+      );
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: ".", code: "Period", metaKey: true, bubbles: true }),
+      );
     });
     expect(onStop).not.toHaveBeenCalled();
 
-    // Active: Escape inside input or dialog is NOT stolen.
+    // Active: bare Escape is NEVER intercepted (inputs, dialogs, or canvas), nor is Cmd+Option+Esc.
     await act(async () => {
       root.render(<Harness active={true} />);
     });
@@ -219,20 +225,30 @@ describe("Physical Esc emergency stop history line and hook", () => {
     act(() => {
       inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       modalBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(onStop).not.toHaveBeenCalled();
-
-    // Composing IME event is ignored.
-    act(() => {
+      surfaceBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       surfaceBtn.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }),
+        new KeyboardEvent("keydown", { key: "Escape", metaKey: true, altKey: true, bubbles: true }),
+      );
+      surfaceBtn.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", metaKey: true, shiftKey: true, isComposing: true, bubbles: true }),
       );
     });
     expect(onStop).not.toHaveBeenCalled();
 
-    // Active outside modals/inputs: Escape triggers emergency stop.
+    // Active: Cmd/Ctrl+Shift+Escape and Cmd/Ctrl+. trigger emergency stop.
     act(() => {
-      surfaceBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      surfaceBtn.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true }),
+      );
+    });
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onStop).toHaveBeenCalledWith("keyboard");
+
+    onStop.mockClear();
+    act(() => {
+      inputEl.dispatchEvent(
+        new KeyboardEvent("keydown", { key: ".", code: "Period", ctrlKey: true, bubbles: true }),
+      );
     });
     expect(onStop).toHaveBeenCalledTimes(1);
     expect(onStop).toHaveBeenCalledWith("keyboard");
@@ -911,16 +927,20 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
     });
     expect(onStop).toHaveBeenCalledTimes(2);
 
-    // Removing the popover lets plain Escape trigger stop, except during IME composition.
+    // Even after removing the popover, bare Escape NEVER triggers emergency stop,
+    // while Cmd+Shift+Escape triggers stop (except during IME composition).
     container.querySelector('[data-slot="popover-popup"]')!.remove();
     act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }));
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", metaKey: true, shiftKey: true, isComposing: true, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", metaKey: true, shiftKey: true, keyCode: 229, bubbles: true, cancelable: true }));
     });
     expect(onStop).toHaveBeenCalledTimes(2);
 
     act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      );
     });
     expect(onStop).toHaveBeenCalledTimes(3);
   });

@@ -204,7 +204,7 @@
   "desktop.startHost": "호스트 시작",
   "desktop.toggleDevTools": "개발자 도구 전환",
   "desktop.trayBots": "봇",
-  "desktop.trayEscapeUnavailableWayland": "Wayland에서는 Esc 중지를 사용할 수 없어요 — 트레이 중지를 사용하세요",
+  "desktop.trayEscapeUnavailableWayland": "Wayland에서는 전역 중지 단축키를 사용할 수 없어요 — 트레이 중지를 사용하세요",
   "desktop.trayMainBot": "메인 봇",
   "desktop.trayMore": "더 보기",
   "desktop.trayNeedsYouOne": "확인이 필요해요 {count}",

@@ -27,7 +27,7 @@ pub(crate) enum InflightWaitKind {
     Child,
     RunEnd,
     Reply,
-    RemoteReply,
+    Remote,
     StartWait,
 }
 

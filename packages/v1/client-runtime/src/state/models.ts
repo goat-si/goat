@@ -257,8 +257,12 @@ function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeSummary 
   // Without a GOAT run, an idle provider reference only means the session can resume (an import).
   const idleWithoutRun =
     thread.status === "idle" && thread.activeRunId === null && thread.activityRunStatus == null;
+  // A run in progress is a runtime even before its provider session is known: a GOAT 2 card carries no
+  // latestRunId, and a running card without an engineRef (a relayed peer's card, a run still starting) read as
+  // finished, so a launcher row on the phone counted its running children as done.
   if (
     thread.latestRunId === null &&
+    thread.activeRunId === null &&
     !parkAtIdle &&
     (thread.activeProviderThreadId === null || idleWithoutRun)
   ) {

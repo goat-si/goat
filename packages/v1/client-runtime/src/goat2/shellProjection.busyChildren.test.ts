@@ -39,4 +39,13 @@ describe("phone thread list: a thread whose turn ended while its children run", 
     const kid = card("busy-kid", { kind: "worker", parent: { threadId: "busy", byItemId: "item" }, status: "running", activeRunId: "run-kid" });
     expect(listStatus([parent, kid], "busy")).toBe("working");
   });
+
+  it("keeps a running card working before its provider session is known (no engineRef), as relayed launches arrive", () => {
+    const shellOf = (changes: Partial<ThreadCard>) =>
+      presentThreadShell(env, projectShellSnapshot([card("launched", { engineRef: null, ...changes })], [], "env-phone").threads[0]!);
+    expect(shellOf({ status: "running", activeRunId: "run-1" }).runtime).toMatchObject({ status: "running", activeRunId: "run-1" });
+    expect(listStatus([card("launched", { engineRef: null, status: "running", activeRunId: "run-1" })], "launched")).toBe("working");
+    // Idle with no run and no provider session is still "never ran".
+    expect(shellOf({ status: "idle" }).runtime).toBeNull();
+  });
 });

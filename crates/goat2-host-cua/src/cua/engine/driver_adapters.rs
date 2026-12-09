@@ -82,10 +82,7 @@ impl ObserveDriver for ObserveVia<'_> {
             .call_envelope("get_window_state", forwarded.clone(), deadline)
             .await;
         if self.note_reply(&reply.envelope) {
-            return Err(Box::new(fail(
-                "stopped_by_person",
-                "Stopped computer use (Esc).",
-            )));
+            return Err(Box::new(fail("stopped_by_person", "Stopped computer use.")));
         }
         if !is_driver_connection_lost(&reply.envelope) && is_session_dead_envelope(&reply.envelope)
         {
@@ -101,10 +98,7 @@ impl ObserveDriver for ObserveVia<'_> {
                     .call_envelope("get_window_state", forwarded, deadline)
                     .await;
                 if self.note_reply(&reply.envelope) {
-                    return Err(Box::new(fail(
-                        "stopped_by_person",
-                        "Stopped computer use (Esc).",
-                    )));
+                    return Err(Box::new(fail("stopped_by_person", "Stopped computer use.")));
                 }
             } else {
                 self.session_dead_unrevived
@@ -124,10 +118,7 @@ impl ObserveDriver for ObserveVia<'_> {
             .call_envelope("list_windows", json!({"pid": pid}), deadline)
             .await;
         if self.note_reply(&reply.envelope) {
-            return Err(Box::new(fail(
-                "stopped_by_person",
-                "Stopped computer use (Esc).",
-            )));
+            return Err(Box::new(fail("stopped_by_person", "Stopped computer use.")));
         }
         if !is_driver_connection_lost(&reply.envelope) && is_session_dead_envelope(&reply.envelope)
         {
@@ -143,10 +134,7 @@ impl ObserveDriver for ObserveVia<'_> {
                     .call_envelope("list_windows", json!({"pid": pid}), deadline)
                     .await;
                 if self.note_reply(&reply.envelope) {
-                    return Err(Box::new(fail(
-                        "stopped_by_person",
-                        "Stopped computer use (Esc).",
-                    )));
+                    return Err(Box::new(fail("stopped_by_person", "Stopped computer use.")));
                 }
             } else {
                 self.session_dead_unrevived
@@ -204,10 +192,7 @@ impl crate::cua::desktop::launch::LaunchDriver for LaunchVia<'_> {
             .engine
             .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
         {
-            return Err(Box::new(fail(
-                "stopped_by_person",
-                "Stopped computer use (Esc).",
-            )));
+            return Err(Box::new(fail("stopped_by_person", "Stopped computer use.")));
         }
         if !is_driver_connection_lost(&reply.envelope)
             && is_session_dead_envelope(&reply.envelope)
@@ -232,10 +217,7 @@ impl crate::cua::desktop::launch::LaunchDriver for LaunchVia<'_> {
                     .engine
                     .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
                 {
-                    return Err(Box::new(fail(
-                        "stopped_by_person",
-                        "Stopped computer use (Esc).",
-                    )));
+                    return Err(Box::new(fail("stopped_by_person", "Stopped computer use.")));
                 }
             } else {
                 self.session_dead_unrevived
@@ -270,10 +252,7 @@ pub(super) struct UnlockedWaitVia<'a> {
 impl crate::cua::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
     async fn request(&self, tool: &str, args: Value) -> Result<Value, Box<ScreenRunError>> {
         if self.engine.is_emergency_stopped() {
-            return Err(Box::new(fail(
-                "stopped_by_person",
-                "Stopped computer use (Esc).",
-            )));
+            return Err(Box::new(fail("stopped_by_person", "Stopped computer use.")));
         }
         if self.engine.is_session_locked() {
             return Err(Box::new(fail("screen_locked", "The screen is locked.")));
@@ -381,10 +360,7 @@ impl crate::cua::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
         }
         drop(inner);
         if person_stopped {
-            return Err(Box::new(fail(
-                "stopped_by_person",
-                "Stopped computer use (Esc).",
-            )));
+            return Err(Box::new(fail("stopped_by_person", "Stopped computer use.")));
         }
         if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&forwarded)) {
             return Err(Box::new(error));
@@ -428,10 +404,7 @@ impl SettleProbe for SettleVia<'_> {
             .engine
             .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
         {
-            return Err(Box::new(fail(
-                "stopped_by_person",
-                "Stopped computer use (Esc).",
-            )));
+            return Err(Box::new(fail("stopped_by_person", "Stopped computer use.")));
         }
         if let Some(error) = driver_error(&reply.envelope, Some("list_windows"), Some(&args)) {
             return Err(Box::new(error));

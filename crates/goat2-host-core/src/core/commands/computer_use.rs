@@ -287,7 +287,7 @@ impl Host {
             active: false,
             emergency_stopped,
             session_locked: false,
-            escape_tap_available: crate::cua::permissions::input_monitoring_granted(),
+            escape_tap_available: false,
             audit_error: self.cua_desk().and_then(|desk| desk.audit_error_code()),
         }
     }
@@ -320,11 +320,7 @@ impl Host {
             crate::cua::status::read_with_meta_and_input_monitoring(launch, enabled, diagnostic)
                 .await;
         if let Some(engine) = self.inner.opts.app_engine.as_ref() {
-            if let Some(avail) = probed.input_monitoring {
-                engine.update_escape_tap_available(avail);
-            } else if has_helper || !cfg!(target_os = "macos") {
-                engine.update_escape_tap_available(false);
-            }
+            engine.update_escape_tap_available(has_helper && probed.input_monitoring == Some(true));
         }
         let mut perms = probed.permissions;
         if probed.secure_desktop && perms.diagnostic_reason.is_none() {

@@ -308,6 +308,8 @@ const { BotsTabScreen } = await import("./BotsTabScreen");
 const { resetFleetUiState, selectFleetMachine } = await import("../fleet/fleetModel");
 const { remoteMachineKey } = await import("../fleet/threadMachine");
 const { EnvironmentId } = await import("@goat/contracts");
+const { forgetMobileBotPinnedRead, MOBILE_BOT_PINNED_KEY } = await import("../goat-bot/mobileBotPinned");
+const { defaultHotShellKvStore } = await import("../../persistence/hot-shell-store");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 function makeShell(overrides: Record<string, unknown> = {}) {
@@ -403,6 +405,8 @@ function botButtonLabels(host: HTMLElement): string[] {
 describe("BotsTabScreen live production data", () => {
   beforeEach(() => {
     resetFleetUiState();
+    defaultHotShellKvStore.deleteKeySync(MOBILE_BOT_PINNED_KEY);
+    forgetMobileBotPinnedRead();
     mocks.fleetSnapshots = [];
     mocks.navigate.mockReset();
     mocks.openSettings.mockReset();
@@ -1151,6 +1155,59 @@ describe("BotsTabScreen live production data", () => {
     expect(host.querySelector('[data-testid="machine-pill-icon"]')).not.toBeNull();
 
     unmount();
+  });
+
+  it("keeps an unpinned bot unpinned across tab switches and restarts, even with no member left pinned", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.roster.bots = [
+      { kind: "main", profile: { name: "GOAT", environmentId: "env-uuid-mac", sessionThreadId: "t-goat" } },
+      ...[1, 2, 3].map((n) => ({
+        kind: "member" as const,
+        profile: {
+          botId: "bot-" + n,
+          name: `Member ${n}`,
+          purpose: `Role ${n}`,
+          environmentId: "env-uuid-mac",
+          sessionThreadId: "t-bot-" + n,
+        },
+      })),
+    ];
+    const pinnedNames = (host: HTMLElement) =>
+      Array.from(
+        host.querySelectorAll('[data-testid="bots-pinned-grid"] button[aria-label^="Unpin "]'),
+      ).map((node) => node.getAttribute("aria-label"));
+    const unpin = (host: HTMLElement, name: string) => {
+      const button = host.querySelector(`button[aria-label="Unpin ${name}"]`) as HTMLButtonElement | null;
+      expect(button).not.toBeNull();
+      act(() => button?.click());
+    };
+
+    const first = renderBots();
+    expect(pinnedNames(first.host)).toEqual(["Unpin Member 1", "Unpin Member 2"]);
+    unpin(first.host, "Member 1");
+    expect(pinnedNames(first.host)).toEqual(["Unpin Member 2"]);
+    expect(first.host.querySelector('button[aria-label="Pin Member 1"]')).not.toBeNull();
+    // Unpin is its own button: it never opens the bot.
+    expect(mocks.selectDetail).not.toHaveBeenCalled();
+    // iOS unmounts the Bots tab when another tab is selected.
+    first.unmount();
+
+    const second = renderBots();
+    expect(pinnedNames(second.host)).toEqual(["Unpin Member 2"]);
+    unpin(second.host, "Member 2");
+    // No member pinned is a choice: the three default pins never come back.
+    expect(pinnedNames(second.host)).toEqual([]);
+    second.unmount();
+
+    // A restart reads the pins from device storage.
+    forgetMobileBotPinnedRead();
+    const third = renderBots();
+    expect(pinnedNames(third.host)).toEqual([]);
+    expect(third.host.querySelector('button[aria-label="Pin Member 1"]')).not.toBeNull();
+    expect(third.host.querySelector('button[aria-label="Pin Member 2"]')).not.toBeNull();
+    third.unmount();
   });
 
   it("prunes stale pinned bot IDs when roster changes so pinning another bot still succeeds", () => {
