@@ -587,7 +587,8 @@ async fn direct_set_sends_the_contract_line_and_reads_the_state() {
         set_direct_on(s, DirectMode::Lan, soon()).await.unwrap(),
         DirectSetAnswer {
             direct: "[::]:47021".into(),
-            mode: Some(DirectMode::Lan)
+            mode: Some(DirectMode::Lan),
+            direct_error: None,
         }
     );
     let req: serde_json::Value = serde_json::from_str(&req.await.unwrap()).unwrap();
@@ -614,7 +615,22 @@ async fn direct_set_sends_the_contract_line_and_reads_the_state() {
         set_direct_on(s, DirectMode::Tailnet, soon()).await.unwrap(),
         DirectSetAnswer {
             direct: "off".into(),
-            mode: None
+            mode: None,
+            direct_error: None,
+        }
+    );
+
+    // Failed direct bind carries directError cleanly.
+    let (s, _r, _c) = fake_node(vec![
+        r#"{"direct":"failed","directMode":"tailnet","directError":"tailscale serve refused"}"#
+            .into(),
+    ]);
+    assert_eq!(
+        set_direct_on(s, DirectMode::Tailnet, soon()).await.unwrap(),
+        DirectSetAnswer {
+            direct: "failed".into(),
+            mode: Some(DirectMode::Tailnet),
+            direct_error: Some("tailscale serve refused".into()),
         }
     );
 

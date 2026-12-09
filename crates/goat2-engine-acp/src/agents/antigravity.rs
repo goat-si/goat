@@ -659,6 +659,13 @@ impl AcpFlavor for Antigravity {
             &[tool.raw_output.as_ref(), tool.content.as_ref()],
         )
     }
+    fn find_subagent_session(&self, parent_session: &str, role: &str) -> Option<String> {
+        super::antigravity_transcript::find_child_session_by_role(
+            &self.profile_key(),
+            parent_session,
+            role,
+        )
+    }
     /// G25 2C: the child's `transcript.jsonl` in this instance's own profile.
     fn subagent_transcript(
         &self,

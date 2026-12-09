@@ -83,6 +83,57 @@ pub fn warm_slot<'a, K: 'a>(watched: impl IntoIterator<Item = (&'a K, u64)>) -> 
         .map(|(key, _)| key)
 }
 
+/// SB-04: a machine may set its own reclaim times (`GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS`,
+/// `GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS`, read by the host's options). Shorter than this would
+/// stop an engine between two quick messages.
+pub const IDLE_TTL_OVERRIDE_MIN: Duration = Duration::from_secs(5);
+/// Longer than this is the old fixed idle stop ([goat2_contracts::limits::ENGINE_IDLE_STOP_SECS]).
+pub const IDLE_TTL_OVERRIDE_MAX: Duration =
+    Duration::from_secs(goat2_contracts::limits::ENGINE_IDLE_STOP_SECS);
+
+/// A reclaim time from a whole number of seconds, held within [IDLE_TTL_OVERRIDE_MIN] and
+/// [IDLE_TTL_OVERRIDE_MAX]; no value or an unreadable one keeps `default`.
+pub fn idle_ttl_override(raw: Option<&str>, default: Duration) -> Duration {
+    match raw.map(str::trim).and_then(|text| text.parse::<u64>().ok()) {
+        // Clamped as seconds first: a huge number must not overflow Duration.
+        Some(secs) => Duration::from_secs(secs.clamp(
+            IDLE_TTL_OVERRIDE_MIN.as_secs(),
+            IDLE_TTL_OVERRIDE_MAX.as_secs(),
+        )),
+        None => default,
+    }
+}
+
+/// The warm slot's reclaim time on this machine: `GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS` or
+/// [goat2_contracts::limits::ENGINE_IDLE_RECLAIM_FOCUSED_SECS] ([idle_ttl_override]).
+pub fn focused_ttl_from_env() -> Duration {
+    ttl_from_env(
+        "GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS",
+        goat2_contracts::limits::ENGINE_IDLE_RECLAIM_FOCUSED_SECS,
+    )
+}
+
+/// Every other thread's reclaim time on this machine: `GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS`
+/// or [goat2_contracts::limits::ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS] ([idle_ttl_override]).
+pub fn unfocused_ttl_from_env() -> Duration {
+    ttl_from_env(
+        "GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS",
+        goat2_contracts::limits::ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS,
+    )
+}
+
+/// How long an actor whose idle engine was stopped stays in host memory
+/// ([goat2_contracts::limits::ACTOR_IDLE_RETENTION_SECS]).
+pub const ACTOR_IDLE_RETENTION: Duration =
+    Duration::from_secs(goat2_contracts::limits::ACTOR_IDLE_RETENTION_SECS);
+
+fn ttl_from_env(key: &str, default_secs: u64) -> Duration {
+    idle_ttl_override(
+        std::env::var(key).ok().as_deref(),
+        Duration::from_secs(default_secs),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +212,38 @@ mod tests {
         let (a, b, c) = ("a", "b", "c");
         assert_eq!(warm_slot([(&a, 3), (&b, 9), (&c, 5)]), Some(&b));
         assert_eq!(warm_slot::<&str>([]), None);
+    }
+
+    #[test]
+    fn a_machine_override_sets_a_reclaim_time_within_its_bounds() {
+        let default = Duration::from_secs(30);
+        assert_eq!(idle_ttl_override(None, default), default);
+        assert_eq!(
+            idle_ttl_override(Some("90"), default),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            idle_ttl_override(Some(" 45 "), default),
+            Duration::from_secs(45)
+        );
+        // Too short would stop an engine between two quick messages; too long is the old idle stop.
+        assert_eq!(idle_ttl_override(Some("0"), default), IDLE_TTL_OVERRIDE_MIN);
+        assert_eq!(
+            idle_ttl_override(Some("86400"), default),
+            IDLE_TTL_OVERRIDE_MAX
+        );
+        assert_eq!(
+            idle_ttl_override(Some("18446744073709551615"), default),
+            IDLE_TTL_OVERRIDE_MAX,
+            "a huge number is clamped, not an overflow"
+        );
+        assert_eq!(IDLE_TTL_OVERRIDE_MIN, Duration::from_secs(5));
+        assert_eq!(
+            IDLE_TTL_OVERRIDE_MAX,
+            Duration::from_secs(goat2_contracts::limits::ENGINE_IDLE_STOP_SECS)
+        );
+        for unreadable in ["", "ten", "-5", "1.5", "60s"] {
+            assert_eq!(idle_ttl_override(Some(unreadable), default), default);
+        }
     }
 }

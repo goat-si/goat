@@ -15,6 +15,10 @@ struct Fake {
     caller_calls: AtomicUsize,
     routes: std::sync::Mutex<Vec<&'static str>>,
     provider_searches: std::sync::Mutex<Vec<Option<String>>>,
+    /// MCP calls the router holds as busy now ([McpHost::call_busy]), and that count as seen
+    /// inside each provider.list.
+    busy: Arc<AtomicUsize>,
+    busy_in_provider_list: std::sync::Mutex<Vec<usize>>,
     remove_outcome: std::sync::atomic::AtomicUsize,
     merge_source: std::sync::Mutex<Option<ThreadId>>,
     /// queued_run.start calls that reached the host.
@@ -86,6 +90,16 @@ impl McpHost for Fake {
             SurfaceResult::ok(json!({"routed": path, "host": "m-remote"}))
         })
     }
+    fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        struct Busy(Arc<AtomicUsize>);
+        impl Drop for Busy {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.busy.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(Busy(self.busy.clone())))
+    }
     async fn brain_fence(&self, caller: &api::Caller, path: &str) -> Result<(), SurfaceResult> {
         self.brain_asks.lock().unwrap().push(path.to_owned());
         let lost = caller.kind == ThreadKind::Bot
@@ -119,6 +133,8 @@ impl McpHost for Fake {
     }
     async fn provider_list(&self, _: &api::Caller, args: api::ProviderListArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("provider.list");
+        let busy = self.busy.load(Ordering::SeqCst);
+        self.busy_in_provider_list.lock().unwrap().push(busy);
         self.provider_searches.lock().unwrap().push(args.search);
         SurfaceResult::ok(json!({}))
     }
@@ -7075,4 +7091,25 @@ async fn outside_clients_cannot_search_the_forge_through_pull_request_list() {
             "{linked:?}"
         );
     }
+}
+
+/// SB-06: an MCP tool call counts as busy for the host while it runs (the host's stall ticker
+/// runs while calls do) and stops counting when it returns.
+#[tokio::test]
+async fn a_tool_call_holds_the_host_busy_while_it_runs() {
+    let (url, host) = serve().await;
+    let result = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path":"provider.list", "args":{}}),
+    )
+    .await;
+    assert_eq!(result["status"], "ok", "{result}");
+    assert_eq!(*host.busy_in_provider_list.lock().unwrap(), vec![1]);
+    assert_eq!(
+        host.busy.load(Ordering::SeqCst),
+        0,
+        "released after the call"
+    );
 }

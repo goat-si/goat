@@ -3,6 +3,8 @@
 // gestures (including PageUp / PageDown) immediately release live follow during streaming without
 // snapping back, and debounces ScrollToEndButton by 150ms to prevent jitter flashes.
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import type { LegendListRef } from "@legendapp/list/react";
 import { useStableCallback } from "../../../hooks/useStableCallback.ts";
 import { resolveTimelineIsAtEnd } from "../../../components/chat/MessagesTimeline.logic.ts";
@@ -120,22 +122,35 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
   let follow = followState.threadKey === threadKey ? followState.follow : initialFollowFor(threadKey);
   let isAtEnd = isAtEndState.threadKey === threadKey ? isAtEndState.isAtEnd : initialAtEndFor(threadKey);
 
-  if (followState.threadKey !== threadKey) {
-    keyUpGuardUntilRef.current = 0;
-    postSendGuardUntilRef.current = 0;
+  const threadSwitched = followState.threadKey !== threadKey;
+  const pendingThreadSwitched = observedPending.threadKey !== threadKey;
+  const hasNewPending = !pendingThreadSwitched && (pending?.some((entry) => !observedPending.pendingIds.has(entry.id)) ?? false);
+  // The scroll guard deadlines are reset during render on purpose (before the layout effects that read them), in the
+  // same order as before this hook compiled.
+  useRenderPhase(() => {
+    if (threadSwitched) {
+      keyUpGuardUntilRef.current = 0;
+      postSendGuardUntilRef.current = 0;
+    }
+    if (hasNewPending) {
+      keyUpGuardUntilRef.current = 0;
+      postSendGuardUntilRef.current = Date.now() + POST_SEND_GUARD_MS;
+    }
+  });
+
+  if (threadSwitched) {
     setFollowState({ threadKey, follow });
   }
   if (isAtEndState.threadKey !== threadKey) {
     setIsAtEndState({ threadKey, isAtEnd });
   }
 
-  if (observedPending.threadKey !== threadKey) {
+  if (pendingThreadSwitched) {
     setObservedPending({
       threadKey,
       pendingIds: new Set(pending?.map((entry) => entry.id) ?? []),
     });
   } else {
-    const hasNewPending = pending?.some((entry) => !observedPending.pendingIds.has(entry.id)) ?? false;
     if (!samePendingIds(observedPending.pendingIds, pending)) {
       setObservedPending({
         threadKey,
@@ -144,8 +159,6 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
     }
 
     if (hasNewPending) {
-      keyUpGuardUntilRef.current = 0;
-      postSendGuardUntilRef.current = Date.now() + POST_SEND_GUARD_MS;
       if (follow.mode !== "following") {
         follow = FOLLOWING;
         setFollowState({ threadKey, follow: FOLLOWING });
@@ -161,8 +174,8 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
     }
   }
 
-  const followRef = useRef<TimelineFollow>(follow);
-  followRef.current = follow;
+  // Written at commit, before the layout effects and scroll handlers that read (and advance) it.
+  const followRef = useLatestRef<TimelineFollow>(follow);
 
   const shouldOfferScrollToEnd = follow.mode !== "following" && !isAtEnd;
   const showScrollToEnd =

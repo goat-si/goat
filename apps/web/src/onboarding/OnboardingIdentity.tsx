@@ -102,9 +102,14 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
     if (!canSave) return;
     setSaving(true);
     setError(null);
-    const result = await onSave({ ownerName: ownerName.trim(), machineName });
+    let result: OnboardingIdentitySaveResult | null = null;
+    try {
+      result = await onSave({ ownerName: ownerName.trim(), machineName });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
     setSaving(false);
-    if (!result.ok) setError(result.message);
+    if (result !== null && !result.ok) setError(result.message);
   };
 
   const tailscaleLine =

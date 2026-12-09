@@ -15,7 +15,7 @@ import "./botHome.css";
 
 /** Settings > Machines (settings/MachinesSettingsPage.tsx SETTINGS_MACHINES_PATH), kept here so App does not load that page. */
 export const BOT_HOME_MACHINES_SETTINGS_PATH = "/settings/machines";
-export const BOT_COMPUTERS_ROW_LIMIT = 5;
+export const BOT_COMPUTERS_ROW_LIMIT = 2;
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";

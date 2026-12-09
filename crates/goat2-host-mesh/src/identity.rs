@@ -162,10 +162,12 @@ pub async fn read(data_dir: &Path, probes: Arc<dyn IdentityProbes>) -> MachineId
                 .map(|n| n as u32)
         })
         .unwrap_or(0);
-    let account = if ls
-        .as_ref()
-        .and_then(|l| l.get("account"))
-        .is_some_and(|a| !a.is_null())
+    let signed_out_marker = data_dir.join("pen").join("account-signed-out").exists();
+    let account = if !signed_out_marker
+        && ls
+            .as_ref()
+            .and_then(|l| l.get("account"))
+            .is_some_and(|a| !a.is_null())
     {
         IdentityAccountMode::Account
     } else {

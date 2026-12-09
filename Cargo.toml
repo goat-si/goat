@@ -71,14 +71,14 @@ base64 = "0.22.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Computer use (lane P3-U): the typed request/result records of goat-cu's cua-driver, the
 # driver's own source of truth, pinned to the release commit of the driver binary the host runs
-# (cua::pin, tag cua-driver-rs-v0.73.1-goat.8). MIT; docs/PROVENANCE.md, docs/structure/40_deps.md.
+# (cua::pin, tag cua-driver-rs-v0.73.1-goat.9). MIT; docs/PROVENANCE.md, docs/structure/40_deps.md.
 # Supply chain: the only git+ source in Cargo.lock. The rev is the full 40-char commit of that tag
 # (checked with git ls-remote on 2026-12-09); keep a full commit rev, never a branch or tag. It cannot
 # move to crates.io from this repo: goat-cu marks rust/crates/cua-driver-contract publish = false and
 # no crates.io crate of that name exists. To drop git+, goat-cu publishes cua-driver-contract at the
 # driver release version (publish = true, deps from crates.io only), then this line becomes
 # cua-driver-contract = "=<version>" and Cargo.lock is refreshed with cargo update -p cua-driver-contract.
-cua-driver-contract = { git = "https://github.com/goat-si/goat-cu", rev = "b72c2585d99fab4ace7c8a4f1ecf618cb70b262e" }
+cua-driver-contract = { git = "https://github.com/goat-si/goat-cu", rev = "f03270e10f3668acc1d148281f6a202a6e21289b" }
 futures-util = "0.3"
 hmac = "0.12"
 # Files tab (lane P3-F, PRD part3/files.md decision 2): gitignore matching and folder watching.

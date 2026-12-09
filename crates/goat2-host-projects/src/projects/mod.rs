@@ -28,6 +28,7 @@ pub mod named;
 pub mod paths;
 pub mod repository_identity;
 pub mod script_lifecycle;
+pub mod scripts;
 pub mod service;
 
 pub use clone_tracker::{ProjectCloneTracker, StartProjectCloneRequest};

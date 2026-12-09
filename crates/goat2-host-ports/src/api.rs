@@ -223,6 +223,12 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
         None
     }
+    /// This host's remote live access fence ([goat2_host_kit::live_access]): what people on other
+    /// machines and paired phones may watch and control live. None = this host serves no settings,
+    /// so it enforces nothing and never advertises `live_access/1`.
+    fn live_access(&self) -> Option<goat2_host_kit::live_access::LiveAccessFence> {
+        None
+    }
     /// Client appearance settings (`<dataDir>/settings/client.json`), current value and every
     /// change; None = this host serves no appearance feed.
     fn watch_appearance(
@@ -839,6 +845,11 @@ pub struct HostDiagnosticsArgs {
 /// effects. Every method returns the v1 three-shape envelope.
 #[async_trait]
 pub trait McpHost: Send + Sync + 'static {
+    /// Held for one MCP tool call: the host counts it as busy (SB-06, its stall ticker runs while
+    /// calls do). None: nothing is counted.
+    fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
     /// Whether bot proposal tools are enabled on this host.
     fn bot_proposals_enabled(&self) -> bool {
         false

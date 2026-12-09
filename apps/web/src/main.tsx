@@ -7,6 +7,7 @@ import "./v1/seam/v1-entry.css";
 import "./popup/popupPolish.css";
 import { initializeAppearance, preloadDeferredSurfaces, V1I18n, V1TooltipProvider } from "@v1/surfaces";
 import { App } from "./App.tsx";
+import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { HostProvider, createHostFromLocation, type HostContextValue } from "./host/HostProvider.tsx";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
@@ -28,7 +29,7 @@ function mount(host: HostContextValue, sceneState: Partial<UiState>) {
       <RootErrorBoundary>
         <HostProvider value={host}>
           <V1TooltipProvider delay={120} closeDelay={0} timeout={400}>
-            <V1I18n><App ui={ui} scene={scene} /></V1I18n>
+            <V1I18n><div data-host-shell><OlderHostBanner /><div data-host-app><App ui={ui} scene={scene} /></div></div></V1I18n>
           </V1TooltipProvider>
         </HostProvider>
       </RootErrorBoundary>

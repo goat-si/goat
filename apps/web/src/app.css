@@ -249,7 +249,10 @@ code, pre, kbd, samp { font-family: var(--font-mono, "SF Mono", "SFMono-Regular"
   --font-sans: var(--goat2-font-sans, -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif);
   --font-mono: var(--goat2-font-mono, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace);
 }
+[data-host-shell] { height: 100%; display: flex; flex-direction: column; }
+[data-host-app] { flex: 1; min-height: 0; }
 [data-frame] { width: 100vw !important; height: 100vh !important; }
+[data-host-app] [data-frame] { height: 100% !important; }
 [data-frame] > div { width: 100% !important; height: 100% !important; }
 [data-active="false"] { background-color: transparent !important; box-shadow: none !important; }
 [data-selected="true"]:not(mark) { background-color: var(--goat2-selected-strong) !important; box-shadow: var(--goat2-selected-shadow) !important; }

@@ -265,7 +265,7 @@ fn test_wire_id() -> u64 {
 
 type Spawned = (
     Arc<Generation>,
-    Child,
+    (Child, goat2_engine_api::spawn_guard::ProcessTree),
     ChildStdin,
     ChildStdout,
     mpsc::Receiver<Frame>,

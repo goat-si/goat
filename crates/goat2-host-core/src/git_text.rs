@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_contracts::{ModelSelection, ProviderOptionSelectionValue};
+use goat2_contracts::ModelSelection;
 use goat2_engine_api::TextGenerationRequest;
 use goat2_host_worktree::text_generation_route::resolve_text_generation_route;
 use serde_json::Value;
@@ -214,17 +214,8 @@ impl GitTextGenerator for EngineGitTextGenerator {
             .providers
             .factory_for_start(selection.instance_id.as_str())
             .map_err(|_| failure())?;
-        let reasoning_effort = selection
-            .options
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .find_map(|option| match &option.value {
-                ProviderOptionSelectionValue::Text(value) if option.id == "reasoningEffort" => {
-                    Some(value.clone())
-                }
-                _ => None,
-            });
+        let reasoning_effort =
+            crate::core::instructions::extract_reasoning_effort(selection.options.as_deref());
         let timeout = Duration::from_secs(180);
         let request = TextGenerationRequest {
             thread_id: None,

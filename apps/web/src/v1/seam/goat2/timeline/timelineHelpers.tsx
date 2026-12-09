@@ -130,3 +130,30 @@ export function DefaultHtmlRenderRow({
     />
   );
 }
+
+/** Logs each item v1 cannot decode once per thread (reportedUndecodable). Called on every render (V1ThreadTimeline). */
+export function reportUndecodableItems(threadId: string, undecodable: ReadonlyArray<{ readonly itemId: string }>): void {
+  for (const bad of undecodable) {
+    const key = `${threadId}:${bad.itemId}`;
+    if (reportedUndecodable.has(key)) continue;
+    reportedUndecodable.add(key);
+    console.error("v1 timeline: an item v1 cannot decode", bad);
+  }
+}
+
+// React Compiler cannot compile a component holding try/finally, so the fork guard is held in this module function.
+// forkInFlightRef clears in the same microtask as before.
+export async function forkFromTimeline(
+  forkInFlightRef: { current: boolean },
+  setForking: (forking: boolean) => void,
+  fork: () => Promise<unknown>,
+): Promise<void> {
+  forkInFlightRef.current = true;
+  setForking(true);
+  try {
+    await fork();
+  } finally {
+    forkInFlightRef.current = false;
+    setForking(false);
+  }
+}

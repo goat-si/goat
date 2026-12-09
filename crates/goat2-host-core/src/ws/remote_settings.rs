@@ -747,31 +747,31 @@ pub(crate) async fn execute_peer_settings_frame(
             // picture, which is pixels the device service decoded and re-encoded as a bare JPEG
             // (`phone_relay::reencode_frame`), not text.
             own @ ClientFrame::DeviceSettings { .. } => {
-                let picture = matches!(
-                    &own,
-                    ClientFrame::DeviceSettings {
-                        request: goat2_contracts::DeviceSettingsRequest::PhoneFrame { .. },
-                        ..
-                    }
-                );
-                if !picture {
+                // Remote live access (devices): a picture needs view, an input control. The ticket
+                // rides the command's task so the device service checks it again right before it acts.
+                let need = match &own {
+                    ClientFrame::DeviceSettings { request, .. } => match request {
+                        goat2_contracts::DeviceSettingsRequest::PhoneFrame { .. } => {
+                            Some(goat2_contracts::LiveAccessMode::View)
+                        }
+                        goat2_contracts::DeviceSettingsRequest::PhoneInput { .. } => {
+                            Some(goat2_contracts::LiveAccessMode::Control)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some(need) = need else {
                     return run_filtered(host, &filter, own).await;
-                }
-                let value = boxed_command(host, own).await?;
-                let mut value_json = serde_json::to_value(value)
-                    .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
-                let pixels = value_json
-                    .pointer_mut("/deviceSettings/frame/dataBase64")
-                    .map(Value::take);
-                crate::control::redact_host_value(host, &mut value_json);
-                filter.redact_value_strings(&mut value_json);
-                if let (Some(pixels), Some(slot)) = (
-                    pixels,
-                    value_json.pointer_mut("/deviceSettings/frame/dataBase64"),
-                ) {
-                    *slot = pixels;
-                }
-                Ok(value_json)
+                };
+                let ticket = host
+                    .settings_store()
+                    .live_access()
+                    .admit(goat2_contracts::LiveAccessSurface::Devices, need)
+                    .map_err(crate::core::commands::live_access_error)?;
+                goat2_host_kit::live_access::REMOTE_LIVE_TICKET
+                    .scope(ticket, peer_device_relay(host, &filter, own))
+                    .await
             }
             // Fleet > Routing's Remote MCP Connect (MESH_CAP_UI_REMOTE_FLEET_ROUTING): every string of the
             // answer passes the filter except a new client token, which goes to the person once.
@@ -1390,6 +1390,41 @@ async fn peer_fleet_routing(
 /// every temporary of an async fn in its stack frame: a 7.3 KB \`CommandValue\` held inline at each
 /// call in the settings match made that frame (and every command run below it) about 300 KiB.
 #[inline(never)]
+/// A peer's phone picture or input (the relay kinds of `device_settings`): every string passes the
+/// filter except a phone picture, which is pixels the device service decoded and re-encoded as a bare
+/// JPEG (`phone_relay::reencode_frame`), not text.
+async fn peer_device_relay(
+    host: &Host,
+    filter: &PeerSecretFilter<'_>,
+    own: ClientFrame,
+) -> Result<Value, CommandError> {
+    let picture = matches!(
+        &own,
+        ClientFrame::DeviceSettings {
+            request: goat2_contracts::DeviceSettingsRequest::PhoneFrame { .. },
+            ..
+        }
+    );
+    if !picture {
+        return run_filtered(host, filter, own).await;
+    }
+    let value = boxed_command(host, own).await?;
+    let mut value_json =
+        serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+    let pixels = value_json
+        .pointer_mut("/deviceSettings/frame/dataBase64")
+        .map(Value::take);
+    crate::control::redact_host_value(host, &mut value_json);
+    filter.redact_value_strings(&mut value_json);
+    if let (Some(pixels), Some(slot)) = (
+        pixels,
+        value_json.pointer_mut("/deviceSettings/frame/dataBase64"),
+    ) {
+        *slot = pixels;
+    }
+    Ok(value_json)
+}
+
 pub(crate) fn boxed_command(
     host: &Host,
     frame: ClientFrame,

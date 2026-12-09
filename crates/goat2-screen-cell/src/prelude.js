@@ -423,6 +423,22 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
     if (!tab) throw new ScreenError('unsupported', 'Logs are only available on tabs.', true);
     return call('tab_logs', __only('logs options', options, ['since']));
   },
+  emulate: (options) => {
+    if (!tab) throw new ScreenError('unsupported', 'Emulation is only available on tabs.', true);
+    return call('tab_emulate', __only('emulate options', options, ['viewport', 'colorScheme', 'reducedMotion', 'offline', 'latencyMs', 'reset']));
+  },
+  network: (options = {}) => {
+    if (!tab) throw new ScreenError('unsupported', 'Network inspection is only available on tabs.', true);
+    return call('tab_network', __only('network options', options, ['url', 'method', 'status', 'resourceType', 'failedOnly', 'limit']));
+  },
+  wsFrames: (options = {}) => {
+    if (!tab) throw new ScreenError('unsupported', 'WebSocket inspection is only available on tabs.', true);
+    return call('tab_ws_frames', __only('wsFrames options', options, ['url', 'direction', 'limit']));
+  },
+  analyze: () => {
+    if (!tab) throw new ScreenError('unsupported', 'Site analysis is only available on tabs.', true);
+    return call('tab_analyze', {});
+  },
   readSiteNote: (origin) => {
     if (!tab) throw new ScreenError('unsupported', 'Site notes are only available on tabs.', true);
     return call('read_site_note', __siteNoteOrigin(origin));
@@ -2296,7 +2312,8 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'navigate_tab', 'reload_tab', 'back_tab', 'forward_tab', 'close_tab', 'observe',
     'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'fetch_tab',
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
-    'tab_fill_card', 'tab_fill_one_time_code', 'read_site_note', 'write_site_note',
+    'tab_fill_card', 'tab_fill_one_time_code', 'tab_emulate', 'tab_network', 'tab_ws_frames',
+    'tab_analyze', 'read_site_note', 'write_site_note',
     'phone_bind', 'phone_describe', 'phone_observe', 'phone_tap', 'phone_type', 'phone_swipe',
     'phone_press', 'phone_open_app', 'phone_fill_secret', 'phone_claim_control',
     'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',

@@ -57,6 +57,32 @@ pub type AndroidAdbProbe = Arc<dyn Fn(&str, AndroidRead) -> Option<Vec<u8>> + Se
 /// Device tab does).
 const RELAY_OWNER: &str = "operator";
 
+/// Whether a hub input message lets go of something (a touch end or lift, a key or button up).
+pub(crate) fn is_release(message: &Message) -> bool {
+    let bytes: &[u8] = match message {
+        Message::Text(text) => text.as_bytes(),
+        Message::Binary(bytes) => bytes,
+        _ => return false,
+    };
+    [
+        &br#""type":"up""#[..],
+        br#""type":"end""#,
+        br#""action":"up""#,
+    ]
+    .iter()
+    .any(|needle| bytes.windows(needle.len()).any(|w| w == *needle))
+}
+
+/// Refuses with the fence's reason when the remote live access ticket lost its admission.
+pub(crate) fn fence_check(
+    ticket: Option<&goat2_host_kit::live_access::LiveAccessTicket>,
+) -> Result<(), DeviceError> {
+    match ticket.map(goat2_host_kit::live_access::LiveAccessTicket::check) {
+        Some(Err(denied)) => Err(relay_error(denied.reason(), denied.message(), false)),
+        _ => Ok(()),
+    }
+}
+
 fn withheld(reason: &str) -> PhoneRelayFrame {
     PhoneRelayFrame {
         secure_screen: true,
@@ -585,6 +611,22 @@ impl DeviceService {
         device_id: &str,
         input: &PhoneRelayInput,
     ) -> Result<Value, DeviceError> {
+        self.relay_phone_input_fenced(host_id, device_id, input, None)
+            .await
+    }
+
+    /// [Self::relay_phone_input] for a request admitted under the remote live access fence: the
+    /// ticket is checked again right before the input leaves (no await between the check and the
+    /// first byte to the device), so an opt-out that lands while the input waits stops it. A
+    /// `releaseHid` only lets go of the device and is never fenced.
+    pub async fn relay_phone_input_fenced(
+        self: &Arc<Self>,
+        host_id: Option<&str>,
+        device_id: &str,
+        input: &PhoneRelayInput,
+        ticket: Option<goat2_host_kit::live_access::LiveAccessTicket>,
+    ) -> Result<Value, DeviceError> {
+        let ticket = ticket.filter(|_| !matches!(input, PhoneRelayInput::ReleaseHid));
         if !input.is_valid() {
             return Err(DeviceError::invalid_input(
                 "Points must be within the picture (0..=10000) and keys short and printable.",
@@ -604,6 +646,7 @@ impl DeviceService {
         {
             match physical_ios_input(input)? {
                 Some(command) => {
+                    fence_check(ticket.as_ref())?;
                     phys.send_input(&device.id, RELAY_OWNER, command)
                         .await
                         .map_err(|e| physical_lock_error(e, host, &device.id))?;
@@ -658,7 +701,9 @@ impl DeviceService {
         let input = input.clone();
         let exchange = tokio::spawn(async move {
             let _hub_lease = hub_lease;
-            service.send_hub_input(&ready.origin, &device, &input).await
+            service
+                .send_hub_input(&ready.origin, &device, &input, ticket.as_ref())
+                .await
         });
         let _abort = AbortOnDrop(exchange.abort_handle());
         match exchange.await {
@@ -717,6 +762,7 @@ impl DeviceService {
         origin: &str,
         device: &DeviceSummary,
         input: &PhoneRelayInput,
+        ticket: Option<&goat2_host_kit::live_access::LiveAccessTicket>,
     ) -> Result<(), DeviceError> {
         let encoded: String = url::form_urlencoded::byte_serialize(device.id.as_bytes()).collect();
         let ios = device.platform == DevicePlatform::Ios;
@@ -787,7 +833,20 @@ impl DeviceService {
             )
         };
         let total = messages.len();
-        for (i, message) in messages.into_iter().enumerate() {
+        for (i, message) in messages.iter().enumerate() {
+            // Checked right before every message (nothing awaits in between): an opt-out stops the
+            // input before its first message, or cuts it short after sending every release still
+            // owed in order (touch end, key up, shift up), so nothing stays pressed.
+            if let Err(refused) = fence_check(ticket) {
+                if i > 0 {
+                    for owed in messages[i..].iter().filter(|m| is_release(m)) {
+                        let _ = ws.send(owed.clone()).await;
+                    }
+                    let _ = ws.close(None).await;
+                }
+                return Err(refused);
+            }
+            let message = message.clone();
             if ws.send(message).await.is_err() {
                 return Err(unknown());
             }
@@ -827,153 +886,5 @@ fn secure_or_unknown(state: Option<bool>) -> PhoneRelayFrame {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const PLAIN: &str = "  Window #3 Window{a1 u0 com.example/.Main}:\n    mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION fmt=TRANSLUCENT\n      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED\n      pfl=FORCE_DRAW_STATUS_BAR_BACKGROUND}\n";
-
-    #[test]
-    fn android_windows_read_every_record_and_fail_closed() {
-        let plain = android_windows(PLAIN).unwrap();
-        assert!(!plain.secure);
-        assert_eq!(plain.windows.len(), 1);
-        // A secure overlay that is not focused still counts.
-        let overlay = format!(
-            "{PLAIN}  Window #4 Window{{b2 u0 com.bank/.Pin}}:\n    fl=LAYOUT_IN_SCREEN SECURE HARDWARE_ACCELERATED pfl=0x0\n"
-        );
-        assert!(android_windows(&overlay).unwrap().secure);
-        let hex = |fl: &str| format!("  Window #0 Window{{c3 u0 x}}:\n    fl=#{fl} pfl=0x0\n");
-        assert!(android_windows(&hex("81812100")).unwrap().secure);
-        assert!(!android_windows(&hex("81810100")).unwrap().secure);
-        // Unknown: nothing listed, a record without flags, only `pfl=`, unknown flag forms.
-        assert_eq!(android_windows(""), None);
-        assert_eq!(android_windows("error: device offline"), None);
-        assert_eq!(
-            android_windows("  Window #1 Window{d4 u0 x}:\n    pfl=SECURE\n"),
-            None
-        );
-        assert_eq!(
-            android_windows(&format!(
-                "{PLAIN}  Window #5 Window{{e5 u0 y}}:\n    ty=TOAST\n"
-            )),
-            None
-        );
-        assert_eq!(
-            android_windows("  Window #1 Window{d4 u0 x}:\n    fl=layout_in_screen\n"),
-            None
-        );
-        assert_eq!(
-            android_windows("  Window #1 Window{d4 u0 x}:\n    fl=#zz\n"),
-            None
-        );
-        // Flags before any window header belong to no record.
-        assert_eq!(android_windows("    fl=LAYOUT_IN_SCREEN\n"), None);
-        // A secure token in another field is not a flag.
-        assert!(
-            !android_windows("  Window #1 Window{d4 u0 x}:\n    fl=LAYOUT_IN_SCREEN pfl=SECURE\n")
-                .unwrap()
-                .secure
-        );
-    }
-
-    fn text(m: &Message) -> String {
-        match m {
-            Message::Text(t) => t.to_string(),
-            Message::Binary(b) => format!("bin:{:02x}:{}", b[0], String::from_utf8_lossy(&b[1..])),
-            _ => String::new(),
-        }
-    }
-
-    #[test]
-    fn hub_messages_match_the_web_client_protocols() {
-        let portrait = IosScreen::PORTRAIT;
-        let escape = PhoneRelayInput::PressKey {
-            key: "Escape".into(),
-        };
-        let (ios, _) = hub_messages(DevicePlatform::Ios, &escape, portrait).unwrap();
-        assert_eq!(
-            ios.iter().map(text).collect::<Vec<_>>(),
-            [
-                r#"bin:06:{"type":"down","usage":41}"#,
-                r#"bin:06:{"type":"up","usage":41}"#
-            ]
-        );
-        let (android, _) = hub_messages(DevicePlatform::Android, &escape, portrait).unwrap();
-        assert_eq!(text(&android[0]), r#"{"type":"back"}"#);
-        let upper = PhoneRelayInput::PressKey { key: "A".into() };
-        let (shifted, _) = hub_messages(DevicePlatform::Ios, &upper, portrait).unwrap();
-        assert_eq!(shifted.len(), 4, "Shift down, A down, A up, Shift up");
-        assert!(text(&shifted[0]).contains("225"));
-        let back = PhoneRelayInput::Button {
-            name: PhoneRelayButton::Back,
-        };
-        assert!(hub_messages(DevicePlatform::Ios, &back, portrait).is_err());
-        let (release, _) =
-            hub_messages(DevicePlatform::Ios, &PhoneRelayInput::ReleaseHid, portrait).unwrap();
-        assert!(release.is_empty(), "nothing is held between relayed inputs");
-        let unknown = PhoneRelayInput::PressKey { key: "F13".into() };
-        assert!(hub_messages(DevicePlatform::Ios, &unknown, portrait).is_err());
-    }
-
-    #[test]
-    fn rotated_simulator_touches_are_remapped_like_the_web_client() {
-        let tap = PhoneRelayInput::Tap { x: 5000, y: 2500 };
-        let at = |orientation: &str| {
-            let (screen, unavailable) = IosScreen::parse(
-                format!(r#"{{"width":390,"height":844,"orientation":"{orientation}"}}"#).as_bytes(),
-            )
-            .unwrap();
-            assert!(!unavailable);
-            let (messages, _) = hub_messages(DevicePlatform::Ios, &tap, screen).unwrap();
-            text(&messages[0])
-        };
-        assert_eq!(
-            at("portrait"),
-            r#"bin:03:{"type":"begin","x":0.5,"y":0.25}"#
-        );
-        assert_eq!(
-            at("landscape_left"),
-            r#"bin:03:{"type":"begin","x":0.25,"y":0.5}"#
-        );
-        assert_eq!(
-            at("landscape_right"),
-            r#"bin:03:{"type":"begin","x":0.75,"y":0.5}"#
-        );
-        assert_eq!(
-            at("portrait_upside_down"),
-            r#"bin:03:{"type":"begin","x":0.5,"y":0.75}"#
-        );
-        // A landscape framebuffer is already in picture space.
-        let (wide, _) =
-            IosScreen::parse(br#"{"width":844,"height":390,"orientation":"landscape_left"}"#)
-                .unwrap();
-        let (messages, _) = hub_messages(DevicePlatform::Ios, &tap, wide).unwrap();
-        assert_eq!(
-            text(&messages[0]),
-            r#"bin:03:{"type":"begin","x":0.5,"y":0.25}"#
-        );
-        let (_, unavailable) = IosScreen::parse(
-            br#"{"width":390,"height":844,"orientation":"portrait","inputUnavailable":true}"#,
-        )
-        .unwrap();
-        assert!(unavailable);
-        assert!(
-            IosScreen::parse(br#"{"width":390,"height":844,"orientation":"sideways"}"#).is_none()
-        );
-    }
-
-    #[test]
-    fn reencode_keeps_pixels_only_and_refuses_unreadable_pictures() {
-        let png = crate::device::test_support::real_png(12, 24, "secret-in-metadata");
-        let image = reencode_frame(&png).unwrap();
-        assert_eq!((image.width, image.height), (12, 24));
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&image.data_base64)
-            .unwrap();
-        assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
-        assert!(!bytes.windows(6).any(|w| w == b"secret"));
-        // A header-only PNG (no pixel data) and plain text never become a frame.
-        assert!(reencode_frame(&crate::device::test_support::fake_png(10, 10)).is_err());
-        assert!(reencode_frame(b"Device is locked").is_err());
-    }
-}
+#[path = "phone_relay_tests.rs"]
+mod tests;

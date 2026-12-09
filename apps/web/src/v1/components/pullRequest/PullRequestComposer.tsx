@@ -8,6 +8,21 @@ import { PullRequestReviewContext } from "./PullRequestReviewContext";
 import { PullRequestReviewForm } from "./PullRequestReviewForm";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 
+// React Compiler cannot compile a component holding try/finally, so the post runs in this module function.
+async function postComposerComment(
+  text: string,
+  action: "comment" | "close" | "reopen",
+  { busy, onSubmit, setOpen, setSubmitting, setArmed }: {
+    busy: { current: boolean };
+    onSubmit: (body: string, action: "comment" | "close" | "reopen") => Promise<boolean>;
+    setOpen: (open: boolean) => void; setSubmitting: (submitting: boolean) => void; setArmed: (armed: boolean) => void;
+  },
+) {
+  busy.current = true; setSubmitting(true);
+  try { if (await onSubmit(text, action)) setOpen(false); }
+  finally { busy.current = false; setSubmitting(false); setArmed(false); }
+}
+
 export function PullRequestComposer({ canComment, followUp, disabled, uncertain, body, setBody, onSubmit }: {
   canComment: boolean; followUp: "close" | "reopen" | null; disabled: boolean; uncertain: boolean;
   body: string; setBody: (body: string) => void;
@@ -27,9 +42,7 @@ export function PullRequestComposer({ canComment, followUp, disabled, uncertain,
   const submit = async (action: "comment" | "close" | "reopen") => {
     const text = body.trim();
     if (!text || busy.current || disabled || uncertain || !canComment) return;
-    busy.current = true; setSubmitting(true);
-    try { if (await onSubmit(text, action)) setOpen(false); }
-    finally { busy.current = false; setSubmitting(false); setArmed(false); }
+    await postComposerComment(text, action, { busy, onSubmit, setOpen, setSubmitting, setArmed });
   };
   return <Popover open={open} onOpenChange={(next) => { if (next) setRequestedMode(pendingComments ? "review" : "comment"); setOpen(next); }}>
     <PopoverTrigger render={<Button size="icon" variant="glass" />} aria-label={pendingComments ? `Review pull request, ${pendingComments} ${pendingComments === 1 ? "comment" : "comments"} pending` : canComment ? "Comment on pull request" : "Review pull request"}><MessageSquareIcon className="size-4" />{pendingComments ? <span aria-hidden className="absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-info px-1 text-3xs font-semibold tabular-nums text-white">{pendingComments}</span> : null}</PopoverTrigger>

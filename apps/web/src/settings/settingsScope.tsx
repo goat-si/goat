@@ -499,6 +499,9 @@ export function SettingsScopeSentence({
   const beforePicker = (machineAt >= 0 ? sentence.slice(0, machineAt) : sentence).trim();
   const afterPicker = machineAt >= 0 ? sentence.slice(machineAt + "{machine}".length).trim() : "";
   const isSelectedOffline = scope.kind === "environment" && !scope.online;
+  // A machine switched Off here (#4778) says so; only an unreachable one reads Offline.
+  const unreachableLabel = (state: FleetMachineState | undefined) =>
+    webT(state === "switched_off" ? "settings.scope.switchedOff" : "settings.scope.offline");
 
   return (
     <div
@@ -537,7 +540,7 @@ export function SettingsScopeSentence({
         <span>{triggerLabel}</span>
         {isSelectedOffline ? (
           <span data-settings-scope-offline="" style={text(11, MUTED)}>
-            {webT("settings.scope.offline")}
+            {unreachableLabel(scope.kind === "environment" ? scope.machine?.state : undefined)}
           </span>
         ) : null}
         <Chevron open={open} />
@@ -632,7 +635,7 @@ export function SettingsScopeSentence({
                   {machine.name}
                 </span>
                 {!machine.online ? (
-                  <span style={{ flexShrink: 0, ...text(11, FAINT) }}>{webT("settings.scope.offline")}</span>
+                  <span style={{ flexShrink: 0, ...text(11, FAINT) }}>{unreachableLabel(machine.state)}</span>
                 ) : machine.isLocal ? (
                   <span style={{ flexShrink: 0, ...text(11, FAINT) }}>{webT("settings.scope.thisMachine")}</span>
                 ) : null}

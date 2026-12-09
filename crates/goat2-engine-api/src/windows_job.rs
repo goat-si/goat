@@ -55,6 +55,15 @@ pub fn new_kill_on_close_job() -> std::io::Result<std::os::windows::io::OwnedHan
 /// The primary thread is still suspended by CreateProcess. Take a thread snapshot only
 /// after assigning the job. On any error the job and kill-on-drop child unwind together.
 pub(crate) fn own_before_resume(child: &tokio::process::Child) -> std::io::Result<OwnedHandle> {
+    let job = own(child)?;
+    resume_suspended(child)?;
+    Ok(job)
+}
+
+/// Resume the primary thread of a child started with `CREATE_SUSPENDED`, once the caller has
+/// put it in its job (a caller with its own job type, such as the cua-driver lifecycle, assigns
+/// first and then calls this, so nothing the child starts can escape the job).
+pub fn resume_suspended(child: &tokio::process::Child) -> std::io::Result<()> {
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -65,7 +74,6 @@ pub(crate) fn own_before_resume(child: &tokio::process::Child) -> std::io::Resul
         THREAD_SUSPEND_RESUME,
     };
 
-    let job = own(child)?;
     let pid = child
         .id()
         .ok_or_else(|| std::io::Error::other("child exited before resume"))?;
@@ -100,7 +108,7 @@ pub(crate) fn own_before_resume(child: &tokio::process::Child) -> std::io::Resul
                 ));
             }
             match unsafe { ResumeThread(thread.as_raw_handle()) } {
-                1 => return Ok(job),
+                1 => return Ok(()),
                 u32::MAX => return Err(std::io::Error::last_os_error()),
                 _ => {
                     return Err(std::io::Error::other(

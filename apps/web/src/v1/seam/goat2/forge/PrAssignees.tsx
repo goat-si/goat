@@ -7,6 +7,8 @@ import { Button } from "../../../components/ui/button";
 import type { ForgePort } from "./forgePort.ts";
 import type { AssigneeCandidate, AssigneeCandidates, PrActionScope } from "./forgePrActionsPort.ts";
 import type { PullRequestActor } from "@goat2/contracts-rs";
+import { raise } from "../../../../lib/raise.ts";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 
 type Snapshot = { list: AssigneeCandidates | null; search: AssigneeCandidates | null; query: string; loading: boolean; pending: boolean; uncertain: boolean; unavailable: boolean; error: string | null };
 type Entry = { snapshot: Snapshot; listeners: Set<() => void>; read: number; searchRead: number };
@@ -24,6 +26,10 @@ function entryFor(port: ForgePort, key: string): Entry {
   }
   return entry;
 }
+// Token and read counters change in module functions: React Compiler cannot compile a component that mutates the
+// entry it read during render.
+function nextReadToken(entry: Entry, kind: "read" | "searchRead"): number { return ++entry[kind]; }
+function invalidateReads(entry: Entry) { entry.read++; entry.searchRead++; }
 function update(entry: Entry, next: Partial<Snapshot>) {
   entry.snapshot = { ...entry.snapshot, ...next };
   for (const listener of entry.listeners) listener();
@@ -39,13 +45,14 @@ function CandidateActor({ person }: { person: AssigneeCandidate }) {
 
 export function PrAssignees({ port, scope, scopeKey, version, allowed, blocked, assignees }: { port: ForgePort; scope: PrActionScope; scopeKey: string; version: number; allowed: boolean; blocked: boolean; assignees?: ReadonlyArray<PullRequestActor> | undefined }) {
   const t = useWebT();
-  const entry = entryFor(port, scopeKey);
+  // The per-port entry cache evicts idle entries outside React: look it up on every render, as before this compiled.
+  const entry = useRenderPhase(() => entryFor(port, scopeKey));
   const state = useSyncExternalStore((listener) => { entry.listeners.add(listener); return () => { entry.listeners.delete(listener); }; }, () => entry.snapshot, () => entry.snapshot);
   const [open, setOpen] = useState(false), [query, setQuery] = useState(""), [debounced, setDebounced] = useState("");
   const permitted = allowed && !state.unavailable;
   const read = async (search = "") => {
     if (!port.getPrAssigneeCandidates) return;
-    const kind = search ? "searchRead" : "read", token = ++entry[kind];
+    const kind = search ? "searchRead" : "read", token = nextReadToken(entry, kind);
     update(entry, search ? { query: search, search: null, loading: true, error: null } : { loading: true, error: null });
     try {
       const result = await port.getPrAssigneeCandidates({ ...scope, input: search ? { query: search } : {} });
@@ -68,13 +75,13 @@ export function PrAssignees({ port, scope, scopeKey, version, allowed, blocked, 
     let sent = false;
     try {
       const permissions = await port.getPrCapabilities(scope);
-      if (!allowedPermissions(permissions) || !port.supportsPrMethod?.("pull_request_set_assignees")) throw new Error(t("pullRequestPanel.assigneesUnavailable"));
+      if (!allowedPermissions(permissions) || !port.supportsPrMethod?.("pull_request_set_assignees")) raise(new Error(t("pullRequestPanel.assigneesUnavailable")));
       await port.setPrAssignees({ ...scope, input: { assignees: [candidate.id], assigned: !candidate.isAssigned } }, newId());
       sent = true;
       const fresh = await port.getPrCapabilities(scope);
-      if (!allowedPermissions(fresh) || !port.supportsPrMethod?.("pull_request_assignee_candidates") || !port.getPrAssigneeCandidates) throw new Error(t("pullRequestPanel.assigneesUnavailable"));
+      if (!allowedPermissions(fresh) || !port.supportsPrMethod?.("pull_request_assignee_candidates") || !port.getPrAssigneeCandidates) raise(new Error(t("pullRequestPanel.assigneesUnavailable")));
       const list = await port.getPrAssigneeCandidates({ ...scope, input: {} });
-      entry.read++; entry.searchRead++;
+      invalidateReads(entry);
       update(entry, { list, search: null, pending: false });
       if (debounced && list.truncated) void read(debounced);
     } catch (error: unknown) {
@@ -88,9 +95,9 @@ export function PrAssignees({ port, scope, scopeKey, version, allowed, blocked, 
     update(entry, { pending: true });
     try {
       const permissions = await port.getPrCapabilities(scope);
-      if (!allowedPermissions(permissions) || !port.supportsPrMethod?.("pull_request_assignee_candidates")) throw new Error(t("pullRequestPanel.assigneesUnavailable"));
+      if (!allowedPermissions(permissions) || !port.supportsPrMethod?.("pull_request_assignee_candidates")) raise(new Error(t("pullRequestPanel.assigneesUnavailable")));
       const list = await port.getPrAssigneeCandidates({ ...scope, input: {} });
-      entry.read++; entry.searchRead++;
+      invalidateReads(entry);
       update(entry, { list, search: null, uncertain: false, pending: false, error: null });
     } catch (error: unknown) { update(entry, { pending: false, error: message(error) }); }
   };
@@ -98,7 +105,7 @@ export function PrAssignees({ port, scope, scopeKey, version, allowed, blocked, 
     if (!port.getPrCapabilities) return;
     try {
       const permissions = await port.getPrCapabilities(scope);
-      if (!allowedPermissions(permissions) || !port.supportsPrMethod?.("pull_request_assignee_candidates")) throw new Error(t("pullRequestPanel.assigneesUnavailable"));
+      if (!allowedPermissions(permissions) || !port.supportsPrMethod?.("pull_request_assignee_candidates")) raise(new Error(t("pullRequestPanel.assigneesUnavailable")));
       await read();
     } catch (error: unknown) { update(entry, { error: message(error) }); }
   };

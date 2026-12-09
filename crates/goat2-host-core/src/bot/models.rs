@@ -27,11 +27,19 @@ use crate::core::Host;
 
 const CHECKING_STATUS_MESSAGE: &str = "Checking status…";
 
-fn is_reasoning_option_id(id: &str) -> bool {
+/// The option ids providers give their reasoning effort (`reasoningEffort` Codex, `effort` Claude,
+/// `thought_level`, ...), also read by [crate::core::instructions::extract_reasoning_effort].
+pub(crate) fn is_reasoning_option_id(id: &str) -> bool {
     matches!(
         id,
         "reasoningEffort" | "effort" | "thinkingLevel" | "reasoning_effort" | "thought_level"
     )
+}
+
+/// An option id whose text value is the model's effort: [is_reasoning_option_id] plus Pi's
+/// `thinking` (`goat2-engine-sdk` pi/probe.rs), kept out of the cross-provider remap above.
+pub(crate) fn is_effort_option_id(id: &str) -> bool {
+    id == "thinking" || is_reasoning_option_id(id)
 }
 
 /// Filter and remap model `options` against a target model's `optionDescriptors`:

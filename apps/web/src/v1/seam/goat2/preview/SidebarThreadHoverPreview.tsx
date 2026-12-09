@@ -18,6 +18,7 @@ import {
   type Ref,
 } from "react";
 import { useLatestRef } from "../../../../lib/useLatest.ts";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { useShallow } from "zustand/react/shallow";
 import { useRightPanelStore, type RightPanelSurface } from "../../../rightPanelStore";
 import { useGoat2BrowserTabsStore } from "../../previewStateStore";
@@ -319,17 +320,11 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
       />
     ) : null;
 
-  if (useFragmentDomAttachment) {
-    return (
-      <>
-        {children}
-        {previewCard}
-      </>
-    );
-  }
-
   // Standalone direct <li> child (e.g. inside a <ul> without explicit threadKey): clone without adding a <div> wrapper.
-  if (isValidElement(children) && children.type === "li") {
+  // The clone is built in useRenderPhase, on every render as before: React Compiler refuses ref-reading handlers passed
+  // to cloneElement during render.
+  const liClone = useRenderPhase(() => {
+    if (useFragmentDomAttachment || !isValidElement(children) || children.type !== "li") return null;
     const liElement = children as ReactElement<
       Record<string, unknown> & { readonly ref?: Ref<HTMLLIElement> }
     >;
@@ -340,35 +335,48 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
     const origFocus = liElement.props.onFocus as ((e: ReactFocusEvent<HTMLLIElement>) => void) | undefined;
     const origBlur = liElement.props.onBlur as ((e: ReactFocusEvent<HTMLLIElement>) => void) | undefined;
 
+    return cloneElement(liElement, {
+      ref: (node: HTMLLIElement | null) => {
+        triggerRef.current = node;
+        assignRef(existingRef, node);
+      },
+      "data-sidebar-hover-preview-trigger": hasSpace ? threadId : undefined,
+      onPointerEnter: (event: ReactPointerEvent<HTMLLIElement>) => {
+        origEnter?.(event);
+        handleReactPointerEnter(event);
+      },
+      onPointerLeave: (event: ReactPointerEvent<HTMLLIElement>) => {
+        origLeave?.(event);
+        handleReactPointerLeave(event);
+      },
+      onPointerDown: (event: ReactPointerEvent<HTMLLIElement>) => {
+        origDown?.(event);
+        handleReactPointerDown(event);
+      },
+      onFocus: (event: ReactFocusEvent<HTMLLIElement>) => {
+        origFocus?.(event);
+        handleReactFocus(event);
+      },
+      onBlur: (event: ReactFocusEvent<HTMLLIElement>) => {
+        origBlur?.(event);
+        handleReactBlur(event);
+      },
+    });
+  });
+
+  if (useFragmentDomAttachment) {
     return (
       <>
-        {cloneElement(liElement, {
-          ref: (node: HTMLLIElement | null) => {
-            triggerRef.current = node;
-            assignRef(existingRef, node);
-          },
-          "data-sidebar-hover-preview-trigger": hasSpace ? threadId : undefined,
-          onPointerEnter: (event: ReactPointerEvent<HTMLLIElement>) => {
-            origEnter?.(event);
-            handleReactPointerEnter(event);
-          },
-          onPointerLeave: (event: ReactPointerEvent<HTMLLIElement>) => {
-            origLeave?.(event);
-            handleReactPointerLeave(event);
-          },
-          onPointerDown: (event: ReactPointerEvent<HTMLLIElement>) => {
-            origDown?.(event);
-            handleReactPointerDown(event);
-          },
-          onFocus: (event: ReactFocusEvent<HTMLLIElement>) => {
-            origFocus?.(event);
-            handleReactFocus(event);
-          },
-          onBlur: (event: ReactFocusEvent<HTMLLIElement>) => {
-            origBlur?.(event);
-            handleReactBlur(event);
-          },
-        })}
+        {children}
+        {previewCard}
+      </>
+    );
+  }
+
+  if (liClone !== null) {
+    return (
+      <>
+        {liClone}
         {previewCard}
       </>
     );

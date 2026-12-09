@@ -1,5 +1,5 @@
-import { accessSync, constants, statfsSync } from "node:fs";
-import { dirname } from "node:path";
+import { accessSync, constants, mkdtempSync, rmdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
   isDesktopUpdateChannelLocked,
   resolveDefaultDesktopUpdateChannel,
@@ -23,7 +23,7 @@ export interface DesktopUpdateRuntimeInfo {
 
 export interface UpdateInstallationFsProbes {
   readonly accessSync?: (path: string, mode?: number) => void;
-  readonly statfsSync?: (path: string) => unknown;
+  readonly probeDirectoryWritable?: (path: string) => void;
 }
 
 export interface DetectUpdateEnvironmentInput {
@@ -72,24 +72,7 @@ function probeWritableAndReadOnly(
   probes: UpdateInstallationFsProbes,
 ): { readonly writable: boolean; readonly readOnlyVolume: boolean } {
   const checkAccess = probes.accessSync ?? accessSync;
-  const checkStatfs = probes.statfsSync ?? statfsSync;
-
   let readOnlyVolume = false;
-  try {
-    const fsInfo = checkStatfs(targetPath);
-    if (
-      typeof fsInfo === "object" &&
-      fsInfo !== null &&
-      "readOnly" in fsInfo &&
-      (fsInfo as { readonly readOnly?: unknown }).readOnly === true
-    ) {
-      readOnlyVolume = true;
-    }
-  } catch (error) {
-    if (getErrnoCode(error) === "EROFS") {
-      readOnlyVolume = true;
-    }
-  }
 
   let writable = true;
   try {
@@ -128,13 +111,23 @@ export function detectDesktopUpdateInstallationNotice(input: {
   const probes = input.probes ?? {};
   const bundleProbe = probeWritableAndReadOnly(bundlePath, probes);
   const parentProbe = probeWritableAndReadOnly(dirname(bundlePath), probes);
+  let readOnlyVolume = bundleProbe.readOnlyVolume || parentProbe.readOnlyVolume;
+  try {
+    const probe = probes.probeDirectoryWritable ?? ((path: string) => {
+      const temporary = mkdtempSync(join(path, ".goat2-write-probe-"));
+      rmdirSync(temporary);
+    });
+    probe(dirname(bundlePath));
+  } catch (error) {
+    if (getErrnoCode(error) === "EROFS") readOnlyVolume = true;
+  }
 
   const reason = classifyDesktopUpdateInstallation({
     platform,
     appBundlePath: bundlePath,
     bundleWritable: bundleProbe.writable,
     parentWritable: parentProbe.writable,
-    readOnlyVolume: bundleProbe.readOnlyVolume || parentProbe.readOnlyVolume,
+    readOnlyVolume,
   });
 
   return reason === null ? undefined : getDesktopUpdateInstallationMessage(reason);

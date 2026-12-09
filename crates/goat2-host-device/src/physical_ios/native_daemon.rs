@@ -145,8 +145,26 @@ pub(crate) fn runtime_dir_path() -> PathBuf {
 
 struct Running {
     child: Child,
+    /// The daemon's process tree (Windows job; Unix: the process group it leads).
+    tree: goat2_engine_api::spawn_guard::ProcessTree,
     endpoint: DaemonWsEndpoint,
     drain: tokio::task::JoinHandle<()>,
+}
+
+/// Ends everything the daemon started, not only the daemon: the Windows job, and on Unix its
+/// process group while tokio has not reaped the leader (`Child::id` is None once it has, and
+/// then the group id may no longer be ours).
+fn end_tree(child: &Child, tree: &goat2_engine_api::spawn_guard::ProcessTree) {
+    #[cfg(unix)]
+    if let Some(pgid) = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok())
+        && pgid > 1
+    {
+        // SAFETY: signals only the group led by our unreaped child.
+        unsafe {
+            libc::killpg(pgid, libc::SIGKILL);
+        }
+    }
+    tree.close();
 }
 
 #[derive(Default)]
@@ -243,6 +261,7 @@ impl NativeDaemon {
             return st.running.as_ref().map(|r| r.endpoint.clone());
         }
         if let Some(dead) = st.running.take() {
+            end_tree(&dead.child, &dead.tree);
             dead.drain.abort();
             self.remove_runtime_files();
         }
@@ -260,6 +279,7 @@ impl NativeDaemon {
                 return Ok(r.endpoint.clone());
             }
             if let Some(dead) = st.running.take() {
+                end_tree(&dead.child, &dead.tree);
                 dead.drain.abort();
             }
             self.remove_runtime_files();
@@ -341,6 +361,7 @@ impl NativeDaemon {
 
     async fn kill(mut r: Running) {
         // agent-iphone ignores SIGINT/SIGTERM (observed on alpha.2): kill and reap, bounded.
+        end_tree(&r.child, &r.tree);
         let _ = r.child.start_kill();
         let _ = tokio::time::timeout(SHUTDOWN_GRACE, r.child.wait()).await;
         r.drain.abort();
@@ -448,16 +469,21 @@ impl NativeDaemon {
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
-        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        let (mut child, tree) =
+            goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| {
+                goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            })
             .map_err(|e| unavailable(format!("failed to start agent-iphone: {e}")))?;
 
         match self.await_ready(&mut child).await {
             Ok((endpoint, drain)) => Ok(Running {
                 child,
+                tree,
                 endpoint,
                 drain,
             }),
             Err(err) => {
+                end_tree(&child, &tree);
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await;
                 self.remove_runtime_files();
@@ -534,6 +560,7 @@ impl NativeDaemon {
 impl Drop for NativeDaemon {
     fn drop(&mut self) {
         if let Some(mut r) = self.state.get_mut().running.take() {
+            end_tree(&r.child, &r.tree);
             let _ = r.child.start_kill();
             r.drain.abort();
             // Reap off the dropping thread when a runtime exists; kill_on_drop covers the rest.

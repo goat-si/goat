@@ -328,6 +328,9 @@ struct RemoteMailboxWatchTarget<'a> {
 
 #[async_trait]
 impl McpHost for Host {
+    fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        Some(Box::new(self.inner.stall.busy()))
+    }
     fn bot_proposals_enabled(&self) -> bool {
         self.options().bot_proposals_enabled
     }

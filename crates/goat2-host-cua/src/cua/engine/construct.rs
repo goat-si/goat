@@ -188,6 +188,7 @@ impl CuaAppEngine {
             overlay_bridge: Arc::new(std::sync::Mutex::new(NativeOverlayBridge::new())),
             overlay_hub_wired: std::sync::atomic::AtomicBool::new(false),
             live_targets: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            live_frames_hub: std::sync::Mutex::new(std::sync::Weak::new()),
             live_target_bounds: Arc::new(std::sync::Mutex::new(HashMap::new())),
             live_approved: Arc::new(std::sync::Mutex::new(HashMap::new())),
             live_denied: Arc::new(std::sync::Mutex::new(HashMap::new())),

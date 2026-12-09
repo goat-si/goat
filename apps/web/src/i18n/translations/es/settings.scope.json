@@ -8,6 +8,7 @@
   "settings.scope.offline": "Sin conexión",
   "settings.scope.olderHost": "Este host ejecuta una versión anterior de GOAT 2; actualízalo para gestionar los ajustes en otro equipo.",
   "settings.scope.selectedEnvironment": "Entorno seleccionado",
+  "settings.scope.switchedOff": "Apagado",
   "settings.scope.thisMachine": "Este equipo",
   "settings.scope.triggerAria": "Ámbito del equipo: {machine}",
   "settings.scope.unavailableSelection": "Selección no disponible"

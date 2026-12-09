@@ -81,6 +81,7 @@ export {
 export { cardSnoozed, type SnoozeFields } from "./cardSnooze.ts";
 export { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
 export * from "./hostClientCore.ts";
+export * from "./hostClient/index.ts";
 export {
   DEFAULT_FAKE_COMPOSER_SKILLS,
   DEFAULT_FAKE_COMPUTER_USE_TARGETS,
@@ -864,6 +865,7 @@ export {
   HOST_SILENCE_TIMEOUT_MS,
   HOST_TYPES,
   PHONE_WIRE_PROTOCOL_VERSION,
+  PHONE_WIRE_MIN_PROTOCOL_VERSION,
   TERMINAL_INPUT_OVERFLOW,
   decodePhoneHello,
   exceedsClientFrameLimit,

@@ -580,3 +580,19 @@ it("resolves a self target to the running app even when a Computer Use helper ex
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("trusts managed helper inside ~/.goat2-release for stable release channel", () => {
+  const root = scratchRoot("desktop_permguide", `guide-release-channel-${process.pid}`);
+  const app = join(root, "GOAT.app");
+  const exe = join(app, "Contents/MacOS/GOAT");
+  const fakeHome = join(root, "home");
+  const releaseHelper = join(fakeHome, ".goat2-release", "computer-use-helper", "GOAT Computer Use.app");
+  mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
+  mkdirSync(releaseHelper, { recursive: true });
+  try {
+    const opts = { homeDir: fakeHome, dataDir: join(fakeHome, ".goat2-dev") };
+    assert.equal(resolveTrustedGuideTarget(releaseHelper, "host", exe, opts), realpathSync(releaseHelper));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

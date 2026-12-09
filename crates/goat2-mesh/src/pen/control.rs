@@ -700,11 +700,12 @@ where
 /// Deadline of one direct.set: the listener's close waits for its live direct sessions to end.
 const DIRECT_SET_DEADLINE: Duration = Duration::from_secs(15);
 
-/// What op direct.set answered: the listener's state ("off", "failed" or its first address) and the mode in force,
-/// None from a node older than v1.16 (it knows the v1.12 switch only).
+/// What op direct.set answered: the listener's state ("off", "failed" or its first address),
+/// any bind/tailnet error detail Pen reported, and the mode in force (None from a node older than v1.16).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectSetAnswer {
     pub direct: String,
+    pub direct_error: Option<String>,
     pub mode: Option<goat2_contracts::DirectMode>,
 }
 
@@ -750,12 +751,19 @@ where
                     .ok_or(ControlError::Unexpected(
                         "a direct.set answer without direct",
                     ))?;
+            let direct_error = v
+                .get("directError")
+                .and_then(|e| e.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             let mode = v
                 .get("directMode")
                 .and_then(|m| m.as_str())
                 .and_then(goat2_contracts::DirectMode::parse);
             Ok(DirectSetAnswer {
                 direct: direct.to_owned(),
+                direct_error,
                 mode,
             })
         }
