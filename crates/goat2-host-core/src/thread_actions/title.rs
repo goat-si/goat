@@ -15,14 +15,15 @@
 //! while a job runs is refused (the store keeps one pending request; v1 replaced it); a title
 //! change made while the job ran wins (the completion is "unchanged"; v1 dropped the pending
 //! request on a rename). A person's first message requests the automatic title in its own append
-//! (`initial_title_request`, written by the actor), with v1's two retries.
+//! (`initial_title_request`, written by the actor), with v1's two retries. That first title starts
+//! its provider process only once the thread's first run reached its engine (or ended), at most
+//! `FIRST_RUN_WAIT` later, so it never competes with the person's first prompt (SB-07).
 
 use std::time::Duration;
 
 use goat2_contracts::{
-    LastTitleRegeneration, LogEvent, ProviderOptionSelectionValue, RequestId, ThreadCard,
-    ThreadChanged, ThreadId, ThreadKind, TitleRegeneration, TitleRegenerationOutcome, TitleSource,
-    TurnItemBody,
+    LastTitleRegeneration, LogEvent, RequestId, ThreadCard, ThreadChanged, ThreadId, ThreadKind,
+    TitleRegeneration, TitleRegenerationOutcome, TitleSource, TurnItemBody,
 };
 use goat2_engine_api::TextGenerationRequest;
 
@@ -45,6 +46,9 @@ pub const TIMED_OUT: &str = "Title generation took longer than two minutes.";
 pub const NO_MESSAGES: &str = "This thread has no messages to title yet.";
 /// GOAT 2: the store keeps one pending request per thread.
 pub const ALREADY_PENDING: &str = "A title is already being generated for this thread.";
+/// Most the automatic first-message title waits for the thread's own first run to reach its
+/// engine before it starts a provider process (SB-07); the wait counts toward [TITLE_DEADLINE].
+pub const FIRST_RUN_WAIT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
@@ -467,6 +471,9 @@ async fn generate(
     // Admission: one title at a time on this host (its own limit, so it never holds a run's start
     // slot for the length of a generation), and none while the host is under critical pressure.
     // The waits count toward the deadline.
+    if initial.is_some() {
+        first_run_reached_engine(host, id).await;
+    }
     let Ok(title_slot) = std::sync::Arc::clone(&host.inner.title_jobs)
         .acquire_owned()
         .await
@@ -514,6 +521,34 @@ async fn generate(
         deadline_at,
     )
     .await
+}
+
+/// SB-07: the automatic first-message title stays off the critical path of the person's first
+/// prompt. Its provider process starts only once the thread's first run reached its engine, or no
+/// run is pending any more (it ended, failed or was cancelled), and at most [FIRST_RUN_WAIT] after
+/// the request, so a start stuck behind a sign-in or a full host never holds the title for good.
+/// The thread's live feed wakes the check; a short tick covers lines that publish nothing live.
+async fn first_run_reached_engine(host: &Host, id: &ThreadId) {
+    const TICK: Duration = Duration::from_millis(100);
+    let until = tokio::time::Instant::now() + FIRST_RUN_WAIT;
+    let (mut live, _) = host.watch(id);
+    loop {
+        let Some(fold) = host.store().fold(id) else {
+            return;
+        };
+        let reached = fold.active_run_id.is_some() && fold.active_run_reached_engine;
+        let nothing_pending = fold.active_run_id.is_none() && fold.queued_inputs.is_empty();
+        let now = tokio::time::Instant::now();
+        if reached || nothing_pending || now >= until {
+            return;
+        }
+        match tokio::time::timeout_at(until.min(now + TICK), live.recv()).await {
+            Err(_) | Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                tokio::time::sleep_until(until.min(now + TICK)).await;
+            }
+        }
+    }
 }
 
 /// The thread's formatted contents for a regeneration, read in bounded pages while holding the
@@ -577,14 +612,8 @@ async fn generate_title(
     deadline_at: tokio::time::Instant,
 ) -> Outcome {
     let _ = host;
-    let reasoning_effort = selection
-        .options
-        .iter()
-        .flatten()
-        .find_map(|o| match &o.value {
-            ProviderOptionSelectionValue::Text(v) if o.id == "reasoningEffort" => Some(v.clone()),
-            _ => None,
-        });
+    let reasoning_effort =
+        crate::core::instructions::extract_reasoning_effort(selection.options.as_deref());
     let attempts = if initial { 3 } else { 1 };
     let mut answer = None;
     for attempt in 0..attempts {

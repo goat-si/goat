@@ -470,7 +470,8 @@ mod tests {
         assert!(Command::from_env_and_args(args(&["version", "--port", "1"])).is_err());
         assert!(matches!(
             Command::from_env_and_args(args(&["service", "activate", "--data-dir", "/tmp/x"])).unwrap(),
-            Command::ServiceActivate { data_dir } if data_dir == std::path::Path::new("/tmp/x")
+            // The data dir is made absolute (`C:\tmp\x` on Windows).
+            Command::ServiceActivate { data_dir } if data_dir == std::path::absolute("/tmp/x").unwrap()
         ));
         assert!(Command::from_env_and_args(args(&["service", "activate", "--no-start"])).is_err());
         assert!(matches!(
@@ -590,12 +591,8 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&keyring_path, std::fs::Permissions::from_mode(0o600))
-                .unwrap();
-        }
+        // Owner-only on every OS: a temp folder may let other accounts write (Windows ACL inheritance).
+        goat2_engine_api::private_fs::restrict_file(&keyring_path).unwrap();
 
         // Full signed update uses the pinned trusted keyring and applies atomically.
         let Command::Update(UpdateCommand::Signed(opts)) = Command::from_env_and_args([

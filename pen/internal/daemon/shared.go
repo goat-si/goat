@@ -161,7 +161,8 @@ func (d *Daemon) downloadRelay() string {
 }
 
 // setRelays saves a new relay list and reconnects the uplinks (op "relays"). An empty list
-// switches the node to direct / Tailscale-only mode without relay uplinks.
+// switches the node to direct / Tailscale-only mode without relay uplinks, and records that
+// choice (Config.RelaysOff) so a start with goat2-pen up --default-relays keeps it.
 func (d *Daemon) setRelays(list []string) (Status, error) {
 	list = CleanRelays(list)
 	if len(list) > 0 {
@@ -172,16 +173,21 @@ func (d *Daemon) setRelays(list []string) (Status, error) {
 	d.relaysMu.Lock() // orders the change with relay recovery's learners (relayrecovery.go)
 	d.cfgMu.Lock()
 	changed := !slices.Equal(d.cfg.RelayList(), list)
+	off := len(list) == 0
+	marked := d.cfg.RelaysOff != off
 	d.cfg.SetRelays(list)
+	d.cfg.RelaysOff = off
 	d.cfgMu.Unlock()
 	if changed {
 		d.forgetLearnedRelays()
 	}
 	d.relaysMu.Unlock()
-	if changed {
+	if changed || marked {
 		if err := d.saveConfig(); err != nil {
 			return Status{}, err
 		}
+	}
+	if changed {
 		d.startUplinks()
 	}
 	return d.status(), nil

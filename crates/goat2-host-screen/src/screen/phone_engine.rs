@@ -724,7 +724,9 @@ impl Goat2PhoneEngine {
                 .await;
             return map_receipt(receipt, true);
         };
-        // A host secret ref: resolved from this cell's store only after every device fence passed.
+        // A host secret ref: reserved in this cell's store for the whole device command, and handed
+        // to the engine only when it resolves the handle, after every device fence passed. A receipt
+        // that says nothing was sent puts the ref back; any other outcome spends it.
         if !secret_ref.is_well_formed() {
             return Err(invalid_arg(
                 "fillSecret takes the secretRef returned by a secret request.",
@@ -736,16 +738,55 @@ impl Goat2PhoneEngine {
         let Some(secrets) = ctx.secret_requests.clone() else {
             return Err(refusal("credential_unavailable"));
         };
-        let provider = Arc::new(HostSecretRefProvider {
-            secrets,
-            thread: ctx.thread.clone(),
-            secret_ref,
-        });
-        let receipt = self
-            .adapter
-            .act_with_secret_provider(Self::command_target(binding), command, provider)
+        let reply: std::sync::Mutex<Option<Result<PhoneReply, PhoneError>>> =
+            std::sync::Mutex::new(None);
+        let outcome = secrets
+            .use_device_secret(&secret_ref, &ctx.thread, |value| {
+                let reply_slot = &reply;
+                let secret_ref = &secret_ref;
+                async move {
+                    let Ok(value) = typeable_secret(value.expose()) else {
+                        *reply_slot.lock().unwrap() = Some(Err(refusal("invalid_argument")));
+                        return Ok::<_, std::convert::Infallible>(
+                            crate::secrets::LoginDelivery::None,
+                        );
+                    };
+                    let provider = Arc::new(HostSecretRefProvider {
+                        secret_ref: secret_ref.clone(),
+                        value: std::sync::Mutex::new(Some(value)),
+                    });
+                    let receipt = self
+                        .adapter
+                        .act_with_secret_provider(Self::command_target(binding), command, provider)
+                        .await;
+                    let delivery =
+                        if receipt.nothing_sent || receipt.effect == ActionEffect::NotSent {
+                            crate::secrets::LoginDelivery::None
+                        } else if receipt.verdict == CommandVerdict::Confirmed
+                            && receipt.effect == ActionEffect::Done
+                        {
+                            crate::secrets::LoginDelivery::Complete
+                        } else {
+                            crate::secrets::LoginDelivery::Uncertain
+                        };
+                    *reply_slot.lock().unwrap() = Some(map_receipt(receipt, true));
+                    Ok(delivery)
+                }
+            })
             .await;
-        map_receipt(receipt, true)
+        if let Some(reply) = reply.into_inner().unwrap() {
+            return reply;
+        }
+        use goat2_contracts::SecretRequestFailureReason as R;
+        match outcome {
+            Err(crate::secrets::UseError::Secret(err)) => Err(refusal(match err.reason {
+                R::OriginBound | R::LoginRef | R::CardRef => "secret_scope_mismatch",
+                R::RefUnavailable | R::RefExpired | R::InvalidRef => "secret_not_found",
+                _ => "secret_unavailable",
+            })),
+            // The fill closure always records its reply before returning.
+            Ok(_) | Err(crate::secrets::UseError::Fill(_)) => Err(refusal("secret_unavailable")),
+        }
     }
 
     async fn handle_claim_control(
@@ -1352,12 +1393,12 @@ fn refusal(raw: &str) -> PhoneError {
         .with_detail(token)
 }
 
-/// One call's view of a host secret ref: resolves only that ref, from the calling thread's
-/// project, once (website-bound, login and card refs refused), and keeps its error texts fixed.
+/// One call's view of a host secret ref the vault reserved for this fill: resolves only that ref,
+/// at most once, and keeps its error texts fixed. The vault already refused website-bound, login
+/// and card refs and settles the ref from the call's receipt.
 struct HostSecretRefProvider {
-    secrets: Arc<crate::secrets::SecretRequests>,
-    thread: ThreadId,
     secret_ref: crate::secrets::SecretRef,
+    value: std::sync::Mutex<Option<goat2_phone::SecretValue>>,
 }
 
 /// What a device fill accepts: 1..=8192 characters with no control characters.
@@ -1391,27 +1432,11 @@ impl goat2_phone::SecretProvider for HostSecretRefProvider {
                 "credential unavailable".to_owned(),
             ));
         }
-        use goat2_contracts::SecretRequestFailureReason as R;
-        match self
-            .secrets
-            .consume_for_device_if(&self.secret_ref, &self.thread, typeable_secret)
-            .await
-        {
-            Ok(value) => Ok(value),
-            Err(crate::secrets::UseError::Fill(())) => Err(AdapterError::InvalidArgument(
-                "stored secret cannot be typed".to_owned(),
-            )),
-            Err(crate::secrets::UseError::Secret(err)) => Err(match err.reason {
-                R::OriginBound | R::LoginRef | R::CardRef => AdapterError::SecretScopeMismatch {
-                    handle: handle.redacted_tag(),
-                    bundle: String::new(),
-                },
-                R::RefUnavailable | R::RefExpired | R::InvalidRef => {
-                    AdapterError::SecretNotFound("credential unavailable".to_owned())
-                }
-                _ => AdapterError::SecretUnavailable("credential store unavailable".to_owned()),
-            }),
-        }
+        self.value
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            .ok_or_else(|| AdapterError::SecretNotFound("credential unavailable".to_owned()))
     }
 }
 

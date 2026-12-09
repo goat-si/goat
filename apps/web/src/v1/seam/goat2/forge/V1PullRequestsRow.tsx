@@ -21,6 +21,7 @@ import {
   PullRequestStateGlyph,
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
+import { pullRequestCardClickProps } from "./pullRequestExternalClick.ts";
 import type {
   ListedPullRequest,
   PullRequestLabel,
@@ -202,7 +203,7 @@ export function V1PullRequestsRow({
         type="button"
         data-pulls-row-select=""
         aria-current={selected ? "true" : undefined}
-        onClick={() => onSelect(entry)}
+        {...pullRequestCardClickProps(summary.url, () => onSelect(entry))}
         onPointerEnter={() => onIntent?.(entry)}
         onPointerLeave={(event) => {
           if (event.currentTarget !== document.activeElement) onIntent?.(null);

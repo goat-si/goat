@@ -156,13 +156,13 @@ impl Service {
             "worktree.cleanup" => {
                 serde_json::from_value::<api::WorktreeCleanupArgs>(args.clone()).map(|_| ())
             }
-            // GOAT 2 reads projects on this machine only until Part 4 opens host routing.
-            "project.list" | "project.read" | "project.create" | "project.update"
-                if args.get("host").is_some() =>
-            {
+            // project.list and project.read reach another machine with host (its peer decides);
+            // creating and changing a project stay on this machine.
+            "project.create" | "project.update" if args.get("host").is_some() => {
                 return invalid(
                     e,
-                    "host is not supported: projects are read on this machine".into(),
+                    "host is not supported: projects are created and changed on their own machine"
+                        .into(),
                 );
             }
             "project.list" => {

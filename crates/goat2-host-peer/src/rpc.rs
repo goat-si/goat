@@ -406,11 +406,15 @@ pub enum PeerRpcBody {
         caller_thread_id: ThreadId,
         args: ThreadWaitArgs,
     },
-    /// Agent-origin `thread.stop` of a thread the caller launched on this peer
-    /// (`MESH_CAP_REMOTE_STOP`): stops its current run and sends it nothing.
+    /// Agent-origin `thread.stop` of a thread on this peer (`MESH_CAP_REMOTE_STOP`): stops its
+    /// current run and sends it nothing. Without `callerRuntimeMode` (an older sender) only a thread
+    /// the caller launched here; with it ([crate::peer::MESH_CAP_REMOTE_STOP_ANY] peers only) the
+    /// thread a remote send would reach: its launcher, or any thread not above that mode for a full peer.
     StopThread {
         caller_thread_id: ThreadId,
         thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_runtime_mode: Option<RuntimeMode>,
     },
     /// The launcher's cancel of a thread it launched on this peer (`MESH_CAP_REMOTE_CANCEL`): a
     /// running run ends interrupted with `reason` and `stoppedBy`, a start under way does not
@@ -444,18 +448,49 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         log_category: Option<String>,
     },
-    /// Agent-origin `thread.interrupt` of one run of a thread the caller launched on this peer
-    /// (`MESH_CAP_REMOTE_STOP`); another run, or none, is left alone.
+    /// Agent-origin `thread.interrupt` of a thread on this peer (`MESH_CAP_REMOTE_STOP`): `runId`
+    /// only (another run, or none, is left alone), or the active run when `runId` is absent. Who
+    /// may is decided as for [Self::StopThread]; an absent `runId` or a `callerRuntimeMode` is sent
+    /// only to a [crate::peer::MESH_CAP_REMOTE_STOP_ANY] peer, and a frame without a mode must name
+    /// its run.
     InterruptThread {
         caller_thread_id: ThreadId,
         thread_id: ThreadId,
-        run_id: RunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<RunId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
         /// An outside MCP client's runtime-mode ceiling: the peer refuses (atomically, in the
         /// thread's actor) when the thread's current mode is above it, as the local interrupt does.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ceiling: Option<RuntimeMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_runtime_mode: Option<RuntimeMode>,
+    },
+    /// Agent-origin `queue.list` or `queue.read` with `host` ([crate::peer::MESH_CAP_REMOTE_QUEUE]):
+    /// `args` are that path's MCP arguments without `host`, `threadId` required; the thread's
+    /// launcher, or a full peer for any thread, reads its queue.
+    QueueRead {
+        caller_thread_id: ThreadId,
+        path: String,
+        args: Value,
+    },
+    /// Agent-origin `queue.edit`, `queue.cancel`, `queue.reorder`, `queue.resume`,
+    /// `queue.promote_to_steer` or `queued_run.start` with `host` ([crate::peer::MESH_CAP_REMOTE_QUEUE]):
+    /// for the thread's launcher or, on a full peer, any thread not above `callerRuntimeMode`.
+    QueueWrite {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        path: String,
+        args: Value,
+    },
+    /// Agent-origin `project.list` or `project.read` with `host`
+    /// ([crate::peer::MESH_CAP_REMOTE_PROJECTS]): a full peer reads this machine's projects, redacted
+    /// here before the answer leaves. `args` are the path's MCP arguments without `host`.
+    ProjectRead {
+        caller_thread_id: ThreadId,
+        path: String,
+        args: Value,
     },
     /// Agent-origin `thread.organize` with `host` ([crate::peer::MESH_CAP_REMOTE_ORGANIZE]): the
     /// peer runs `input` (its `threadId` and `clientRequestId` set, `host` cleared) on its own
@@ -553,6 +588,8 @@ impl PeerRpcBody {
             | Self::ResendThread { .. }
             // A thread.organize on a thread of the peer (settle, pin, snooze, rename...): a write.
             | Self::OrganizeThread { .. }
+            // Edits, cancels, reorders, resumes, promotes or starts a thread's queued input there.
+            | Self::QueueWrite { .. }
             | Self::DecisionAnswer { .. }
             | Self::DeliverOriginReport { .. } => true,
             Self::ReadThread { .. }
@@ -561,6 +598,8 @@ impl PeerRpcBody {
             | Self::StatusThread { .. }
             // A reply wait only waits and reads the thread (Host::reply_wait_on): no write.
             | Self::WaitThread { .. }
+            | Self::QueueRead { .. }
+            | Self::ProjectRead { .. }
             | Self::DecisionList { .. }
             | Self::DecisionRead { .. }
             // Reads this machine's diagnostics snapshot (no rescans for another machine): no write.

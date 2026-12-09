@@ -15,7 +15,7 @@ const MAX_READS: usize = 4;
 const DEADLINE: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
-pub(super) struct DiskService {
+pub struct DiskService {
     reader: VolumeReader,
     slots: Arc<Semaphore>,
     deadline: Duration,
@@ -24,7 +24,7 @@ pub(super) struct DiskService {
 }
 
 impl DiskService {
-    pub(super) fn new(reader: Option<DiskReader>) -> Self {
+    pub fn new(reader: Option<DiskReader>) -> Self {
         let reader: VolumeReader = match reader {
             Some(read) => Arc::new(move |path| {
                 read(path).map(|(free, total)| {
@@ -46,7 +46,7 @@ impl DiskService {
         }
     }
 
-    pub(super) async fn read(&self, path: &Path) -> (u64, ResultValue) {
+    pub async fn read(&self, path: &Path) -> (u64, ResultValue) {
         let (sequence, mut receiver) = {
             let mut pending = self.pending.lock().expect("disk pending");
             if let Some((sequence, receiver)) = pending.get(path) {
@@ -132,10 +132,11 @@ mod tests {
         started_rx.await.unwrap();
         let second = service.read(Path::new("/volume"));
         tokio::pin!(second);
-        assert!(matches!(
-            futures_util::poll!(&mut second),
-            std::task::Poll::Pending
-        ));
+        let polled = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(second.as_mut(), cx))
+        })
+        .await;
+        assert!(matches!(polled, std::task::Poll::Pending));
         release_tx.send(()).unwrap();
         assert_eq!(
             first.await.unwrap().1,

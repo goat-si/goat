@@ -19,6 +19,7 @@ import {
   resolveThreadPullRequests,
   useForgePort,
 } from "../../goat2/forge/forgePort.ts";
+import { pullRequestCardClickProps } from "../../goat2/forge/pullRequestExternalClick.ts";
 
 type NormalizedPrState = "open" | "draft" | "merged" | "closed";
 
@@ -253,7 +254,9 @@ export function ThreadDetailsPrRows(props: ThreadDetailsPrRowsProps) {
         size="sm"
         data-thread-details-pr-row={String(row.number)}
         aria-label={ariaLabel}
-        onClick={(event) => openRow(row, event, isPrimary)}
+        {...(row.url
+          ? pullRequestCardClickProps<HTMLElement>(row.url, (event) => openRow(row, event, isPrimary))
+          : { onClick: (event: MouseEvent<HTMLElement>) => openRow(row, event, isPrimary) })}
       >
         <PrStateGlyph state={row.state} />
         <span className="min-w-0 flex-1 truncate text-left">

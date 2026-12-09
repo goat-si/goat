@@ -14,15 +14,15 @@
       "description": "Rust todo! and unimplemented! outside tests"
     },
     "unwired-stub-placeholders": {
-      "max": 41,
+      "max": 38,
       "description": "Unwired placeholder text and null snapshots"
     },
     "file-lines-over-1000": {
-      "max": 9,
+      "max": 4,
       "description": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)"
     },
     "non-null-assertions": {
-      "max": 313,
+      "max": 224,
       "description": "Non-null assertions (x!) outside tests (goat/code-budget)"
     },
     "casts-to-any": {
@@ -30,7 +30,7 @@
       "description": "Casts to any (x as any / <any>x) across authored files (goat/code-budget)"
     },
     "react-effect-hooks": {
-      "max": 194,
+      "max": 183,
       "description": "Unjustified React effect hooks in apps/web (goat/react-effect-budget)"
     },
     "manual-memo-directives": {
@@ -98,7 +98,7 @@
       "description": "OS prompt, window, focus, sound, sleep, background-item and non-loopback listen APIs beyond OS_SIDE_EFFECT_ALLOWLIST (docs/design/os-side-effects.md; scripts/lib/os-side-effects.ts)"
     },
     "prompt-budget": {
-      "max": 15677,
+      "max": 15562,
       "description": "Bytes of resident agent prompt text and tool listing: instructions.rs string literals, resident skill cores, goat_call Common paths list and the MCP tools listed to every engine with their contract schemas (scripts/lib/ratchets-prompt-budget.ts)"
     },
     "react-compiler-bailouts": {

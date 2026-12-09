@@ -37,6 +37,9 @@ impl Actor {
                 _ = tokio::time::sleep_until(deadline) => self.on_timer().await,
             }
             // A quiet session starts its idle clock (it is reset only by a host command).
+            // SB-04: first ask for background terminals on the quiet edge, so the busy flag the
+            // host reads never shows a quiet gap while one may run.
+            self.poll_terminals();
             if self.idle_deadline.is_none() {
                 self.arm_idle();
             }
@@ -93,6 +96,7 @@ impl Actor {
             take(Some(*at));
         }
         take(self.idle_deadline);
+        take(self.terminals.deadline());
         if let Some(Dispatch {
             phase: DispatchPhase::CompactWaiting { deadline: at, .. },
             ..
@@ -189,8 +193,15 @@ impl Actor {
 
     /// Nothing runs or waits. A native turn GOAT does not own keeps the process too: stopping
     /// it would kill that turn (v1 treats a working thread as busy, CodexTurnStartGuard.ts:78-105),
-    /// and so does a native subagent still working (v1 keeps background subagents alive).
+    /// and so does a native subagent still working (v1 keeps background subagents alive), and a
+    /// background terminal (SB-04, v1 codexThreadStatuses.ts terminalsRunning) or a list of them
+    /// still out.
     pub(super) fn is_quiet(&self) -> bool {
+        self.turns_quiet() && !self.terminals.holds()
+    }
+
+    /// [Self::is_quiet] without background terminals: what decides when they are asked for.
+    fn turns_quiet(&self) -> bool {
         self.owned.is_none()
             && self.dispatch.is_none()
             && self.pending.is_empty()
@@ -199,6 +210,38 @@ impl Actor {
             && !self.thread_active
             && self.native_running.is_none()
             && !self.subagents.any_active()
+    }
+
+    /// SB-04: sends the background terminal lists that are due ([terminal_watch::TerminalWatch::due]).
+    /// Each is an optional read with a short limit: no answer counts as running and never retires
+    /// the connection (which would end the terminals it protects).
+    pub(super) fn poll_terminals(&mut self) {
+        let quiet = self.turns_quiet();
+        let Some((generation, threads)) =
+            self.terminals
+                .due(quiet, &self.codex_thread, Instant::now())
+        else {
+            return;
+        };
+        let conn = self.conn.clone();
+        let internal = self.internal.clone();
+        tokio::spawn(async move {
+            let mut answers = Vec::with_capacity(threads.len());
+            for thread in threads {
+                let result = conn
+                    .optional_read(
+                        methods::THREAD_BACKGROUND_TERMINALS_LIST,
+                        &json!({ "threadId": thread }),
+                        terminal_watch::PROBE_LIMIT,
+                    )
+                    .await;
+                answers.push((thread, terminal_watch::terminals(&result)));
+            }
+            let _ = internal.send(Internal::TerminalsListed {
+                generation,
+                answers,
+            });
+        });
     }
 
     // ---- commands ----

@@ -167,6 +167,8 @@ pub(crate) struct PeerRpcClient {
     socket: WebSocketStream<PeerIo>,
     peer_node_id: String,
     peer_device_id: String,
+    /// What the peer's hello advertised ([PeerRpcClient::supports]).
+    capabilities: Vec<String>,
     peer_machine: MachineRef,
     peer_name: String,
     supports_lineage: bool,
@@ -340,6 +342,11 @@ pub(crate) fn caller_brain_stamp(
 }
 
 impl PeerRpcClient {
+    /// The peer advertised `capability` in its hello.
+    pub(crate) fn supports(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|c| c == capability)
+    }
+
     /// Stamps this stream's agent writes. A fenced stamp needs a peer that checks the fence again:
     /// an older peer is refused here, before anything is sent.
     pub(crate) async fn stamp(&mut self, stamp: BrainStamp) -> Result<(), SurfaceResult> {
@@ -422,6 +429,10 @@ mod remote_diagnostics_tests;
 
 mod remote_read;
 pub use remote_read::*;
+
+mod remote_queue;
+use remote_queue::{handle_remote_projects, handle_remote_queue};
+pub(crate) use remote_queue::{project_remote, queue_remote};
 
 mod remote_list;
 pub use remote_list::*;
@@ -520,6 +531,10 @@ mod unwatch_tests;
 #[cfg(test)]
 #[path = "remote_dispatch_cancel_pending_start_tests.rs"]
 mod cancel_pending_start_tests;
+
+#[cfg(test)]
+#[path = "remote_dispatch_symmetry_tests.rs"]
+mod symmetry_tests;
 
 /// Why this machine cannot run `selection`'s model, when its provider lists models and that one
 /// is not among them (slug or alias). A remote launch may carry the sender's own selection

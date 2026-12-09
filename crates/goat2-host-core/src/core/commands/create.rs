@@ -97,6 +97,10 @@ pub(crate) fn ask_send<T>(
 /// GOAT2_POOL=1), as [ask] sends it: the actor drops it unhandled if it takes it after that
 /// deadline, and runs it inside the deadline otherwise. Unchanged outside such a call.
 pub(crate) fn with_call_deadline(msg: Msg) -> Msg {
+    let msg = match goat2_host_ports::remote_symmetry::call_ceiling() {
+        Some(ceiling) => Msg::Ceiling(ceiling, Box::new(msg)),
+        None => msg,
+    };
     match goat2_host_ports::brain_deadline::call_brain_deadline() {
         Some(deadline) => Msg::Fenced(deadline, Box::new(msg)),
         None => msg,

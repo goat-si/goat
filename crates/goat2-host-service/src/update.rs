@@ -1,4 +1,5 @@
 //! Verified staging for host updates.
+pub mod activation;
 pub mod pq;
 pub mod release_source;
 mod server_archive;
@@ -60,6 +61,10 @@ pub struct Options {
     /// host writes the file only after the apply answered, so that answer leaves this host before the
     /// restart it reports.
     pub go_file: Option<PathBuf>,
+    /// `--fence-file <path>`: right before it stops or restarts a server the update commits to this
+    /// fence ([crate::service::updater_fence::commit]); when its host revoked it first (it stopped
+    /// waiting), nothing is stopped or restarted (#4768). Every detached updater a host starts passes it.
+    pub fence_file: Option<PathBuf>,
     /// `--allow-downgrade` / `--allow-channel-switch`: what this update may install beyond a
     /// same-channel release that is not older than the running build
     /// ([release_source::check_update_target]). Automatic and fleet updates never pass them.
@@ -70,17 +75,25 @@ pub struct Options {
     pub interrupt_running: bool,
 }
 
-impl Options {
-    pub fn parse(args: Vec<String>) -> Result<Self, String> {
-        #[cfg(not(windows))]
+/// The install prefix `update` uses without `--prefix`.
+pub fn default_prefix() -> Result<PathBuf, String> {
+    #[cfg(not(windows))]
+    {
         let home = crate::config::home_dir().ok_or("no HOME for the default prefix")?;
-        #[cfg(windows)]
-        let prefix = std::env::var_os("LOCALAPPDATA")
+        Ok(home.join(".local/share/goat2-host"))
+    }
+    #[cfg(windows)]
+    {
+        Ok(std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .ok_or("no LOCALAPPDATA for the default prefix")?
-            .join("goat2-host");
-        #[cfg(not(windows))]
-        let prefix = home.join(".local/share/goat2-host");
+            .join("goat2-host"))
+    }
+}
+
+impl Options {
+    pub fn parse(args: Vec<String>) -> Result<Self, String> {
+        let prefix = default_prefix()?;
         let mut o = Self {
             archive: None,
             sha256: None,
@@ -108,6 +121,7 @@ impl Options {
             interrupt_running: false,
             not_after_ms: None,
             go_file: None,
+            fence_file: None,
             target_policy: Default::default(),
         };
         let mut explicit_base = false;
@@ -129,6 +143,9 @@ impl Options {
                 }
                 "--go-file" => {
                     o.go_file = Some(args.next().ok_or("--go-file needs a value")?.into());
+                }
+                "--fence-file" => {
+                    o.fence_file = Some(args.next().ok_or("--fence-file needs a value")?.into());
                 }
                 "--archive" => {
                     o.archive = Some(args.next().ok_or("--archive needs a value")?.into())

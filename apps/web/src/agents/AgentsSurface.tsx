@@ -33,7 +33,12 @@ const STOP_RESULT_KEYS = {
 export function AgentsSurface({ projection, providers, bot = null, visible, onOpenThread, loadDetail, sendMessage, onOpenAgent, stopAgents, error, onRetryHistory, selectedAgentKey = null, selectionRevision }: AgentsSurfaceProps) {
   const t = useWebT()
   const [activeKey, setActiveKey] = useState<string | null>(selectedAgentKey)
-  useEffect(() => { setActiveKey(selectedAgentKey) }, [selectedAgentKey, selectionRevision])
+  // A new selection from outside (another key, or the same key picked again: a new revision) wins during render.
+  const [appliedSelection, setAppliedSelection] = useState({ key: selectedAgentKey, revision: selectionRevision })
+  if (appliedSelection.key !== selectedAgentKey || appliedSelection.revision !== selectionRevision) {
+    setAppliedSelection({ key: selectedAgentKey, revision: selectionRevision })
+    setActiveKey(selectedAgentKey)
+  }
   const [pending, setPending] = useState<Set<string>>(() => new Set())
   const pendingRef = useRef(new Set<string>())
   const [outcomes, setOutcomes] = useState<Map<string, { runId: string | null; result: StopResult }>>(() => new Map())

@@ -61,6 +61,18 @@ struct Inner {
     file: Mutex<Option<(fs::File, u64)>>,
     /// Ticker wake-ups so far ([StallRecorder::ticks]).
     ticks: AtomicU64,
+    /// Commands in flight ([StallRecorder::busy]); the ticker also runs while this is above 0.
+    busy: tokio::sync::watch::Sender<usize>,
+}
+
+/// One command in flight, from [StallRecorder::busy]; dropping it ends that command.
+#[must_use = "the command counts as busy only while the guard lives"]
+pub struct BusyGuard(tokio::sync::watch::Sender<usize>);
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n = n.saturating_sub(1));
+    }
 }
 
 impl StallRecorder {
@@ -82,6 +94,7 @@ impl StallRecorder {
                 max_bytes,
                 file: Mutex::new(Some((file, len))),
                 ticks: AtomicU64::new(0),
+                busy: tokio::sync::watch::channel(0).0,
             }),
         })
     }
@@ -194,20 +207,39 @@ impl StallRecorder {
         self.inner.ticks.load(Ordering::Relaxed)
     }
 
+    /// Count one command (a UI, phone, peer or MCP request) in flight until the guard drops, so
+    /// a runtime it blocks is recorded on a host with no runs too (SB-06).
+    pub fn busy(&self) -> BusyGuard {
+        self.inner.busy.send_modify(|n| *n += 1);
+        BusyGuard(self.inner.busy.clone())
+    }
+
     /// Spawn the event-loop ticker on the current runtime. It ticks only while `active` (the
-    /// host's admitted runs) is above 0: an idle host never wakes for it (P4-B, 0 Hz idle). Host
-    /// pressure reads these stalls to admit runs, and the first run's admission needs none.
+    /// host's admitted runs) or the commands in flight ([StallRecorder::busy]) are above 0: an
+    /// idle host never wakes for it (P4-B, SB-06: 0 Hz idle). Host pressure reads these stalls to
+    /// admit runs, and the first run's admission needs none.
     pub fn spawn_ticker_while(
         &self,
         mut active: tokio::sync::watch::Receiver<usize>,
     ) -> tokio::task::JoinHandle<()> {
         let rec = self.clone();
+        let mut busy = self.inner.busy.subscribe();
         tokio::spawn(async move {
-            // Ends with the host: its sender is gone.
-            while active.wait_for(|runs| *runs > 0).await.is_ok() {
+            // Ends with the host: its runs sender is gone (`busy`'s lives in `rec`).
+            loop {
+                if *active.borrow_and_update() == 0 && *busy.borrow_and_update() == 0 {
+                    tokio::select! {
+                        closed = active.changed() => if closed.is_err() { return },
+                        _ = busy.changed() => {}
+                    }
+                    continue;
+                }
                 // The runtime's clock (the real one outside paused tests).
                 let mut expected = tokio::time::Instant::now() + TICK;
-                while *active.borrow_and_update() > 0 && active.has_changed().is_ok() {
+                while *active.borrow_and_update() > 0 || *busy.borrow_and_update() > 0 {
+                    if active.has_changed().is_err() {
+                        return; // the host is gone, whatever its last counts were
+                    }
                     tokio::time::sleep_until(expected).await;
                     rec.inner.ticks.fetch_add(1, Ordering::Relaxed);
                     let now = tokio::time::Instant::now();
@@ -337,6 +369,75 @@ mod tests {
         );
         ticker.abort();
         assert!(!rec.path().exists() || fs::read_to_string(rec.path()).unwrap().is_empty());
+    }
+
+    /// SB-06: with no run, a command in flight wakes the ticker and a runtime it blocks is
+    /// recorded; once the last command ends the ticker parks again (0 wake-ups while idle).
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_command_in_flight_wakes_the_ticker_without_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        let (_runs, active) = tokio::sync::watch::channel(0usize);
+        let ticker = rec.spawn_ticker_while(active);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(rec.ticks(), 0, "idle: no ticker wake-ups");
+
+        let first = rec.busy();
+        let second = rec.busy();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let busy = rec.ticks();
+        assert!(busy >= 19, "a command wakes the ticker every 50 ms: {busy}");
+        drop(first);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(rec.ticks() >= busy + 19, "one command still in flight");
+
+        drop(second);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let stopped = rec.ticks();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(rec.ticks(), stopped, "idle again: the ticker parks");
+        ticker.abort();
+    }
+
+    /// SB-06: a command that blocks the runtime on a host with no run is recorded as an
+    /// event-loop stall (real clock: the ticker measures how late it wakes).
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_command_that_blocks_the_runtime_is_recorded_without_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        let start = Instant::now();
+        let (_runs, active) = tokio::sync::watch::channel(0usize);
+        let ticker = rec.spawn_ticker_while(active);
+        let guard = rec.busy();
+        // Let the ticker see the command and arm its timer, then block the only runtime thread.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        std::thread::sleep(Duration::from_millis(300));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        drop(guard);
+        ticker.abort();
+        assert!(
+            rec.longest_event_loop_stall_ms_since(start) >= 150,
+            "{}",
+            fs::read_to_string(rec.path()).unwrap()
+        );
+    }
+
+    /// The ticker ends with the host (its runs sender dropped) even while a run count or a
+    /// command is still above 0, instead of looping without an await (C-Gate P2).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_ticker_ends_when_the_host_is_gone_while_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        let (runs, active) = tokio::sync::watch::channel(1usize);
+        let ticker = rec.spawn_ticker_while(active);
+        let _command = rec.busy();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        drop(runs);
+        let ended = tokio::time::timeout(Duration::from_secs(2), ticker).await;
+        assert!(
+            ended.is_ok(),
+            "the ticker still runs after its host is gone"
+        );
     }
 
     #[test]

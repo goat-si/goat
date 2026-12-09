@@ -28,6 +28,15 @@ impl PenChannel {
         }
     }
 
+    /// The variable that makes `goat2-pen up` give a node with no relay this build's relays (its `--default-relays`).
+    /// A variable, so a goat2-pen from before it (one found on PATH) starts as before instead of refusing a flag.
+    pub fn default_relays_env(self) -> &'static str {
+        match self {
+            PenChannel::Release => "GOAT2_PEN_DEFAULT_RELAYS",
+            PenChannel::Dev => "GOAT2_DEV_PEN_DEFAULT_RELAYS",
+        }
+    }
+
     /// What the folder's `channel` file holds (state.go channelName).
     fn record(self) -> &'static str {
         match self {

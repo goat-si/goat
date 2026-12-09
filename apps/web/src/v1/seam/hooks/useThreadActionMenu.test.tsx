@@ -153,7 +153,7 @@ describe("useThreadActionMenu Command Palette actions & remote thread support", 
     expect(ids).toContain("archive");
     for (const item of menu!.items.filter((entry) => ["pin", "settle", "snooze", "rename", "regenerate-title", "auto-settle"].includes(entry.id))) {
       expect(item.disabled, item.id).toBe(true);
-      expect(item.detail).toBe(`${item.label} on Mac Studio isn't available yet · Local threads only for now`);
+      expect(item.detail).toBe(`${item.label} on Mac Studio needs a newer GOAT 2 on this machine`);
     }
     expect(menu!.items.find((item) => item.id === "mark-unread")?.disabled).not.toBe(true);
     // Archive and delete run on the thread's machine (HostClient sends them with it; remoteThreadOps.test.ts).
@@ -163,5 +163,44 @@ describe("useThreadActionMenu Command Palette actions & remote thread support", 
       for (const id of ["pin", "settle", "snooze:custom", "rename", "regenerate-title", "auto-settle:disabled"] as const) await menu?.run(id);
     });
     expect(commandSpy).not.toHaveBeenCalled();
+  });
+
+  it("says a remote action waits for host status while the flags are unknown, and not connected while the host is away", async () => {
+    const remoteCard = makeCard("t-remote-unknown", { machine: { nodeId: "node-mac-studio", name: "Mac Studio" } });
+    const remoteEnvId = EnvironmentId.make("peer:node-mac-studio");
+    const remoteIds = ["pin", "settle", "rename", "regenerate-title"];
+    async function menuFor(connect: "open" | "never") {
+      const world = demoWorld();
+      world.threads[remoteCard.id] = { card: remoteCard, lines: [] };
+      const client = new HostClient(new FakeHost(world, { connect }), { outbox: memoryStorage(), cache: null, demo: null });
+      vi.spyOn(client, "remoteThreadCommands").mockReturnValue(null);
+      vi.spyOn(client, "remoteSideChatFork").mockReturnValue(null);
+      if (connect === "never") vi.spyOn(client, "getSnapshot").mockReturnValue({ ...client.getSnapshot(), state: { ...client.getSnapshot().state, cards: { [remoteCard.id]: remoteCard } } } as never);
+      let readMenuRef: (() => ThreadActionMenuResult | null) | null = null;
+      function Harness() {
+        readMenuRef = useThreadActionMenu({ threadRef: scopeThreadRef(remoteEnvId, ThreadId.make(remoteCard.id)), projectCwd: "/remote/repo" }).readMenu;
+        return null;
+      }
+      await act(async () => {
+        root.render(createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(V1I18n, { children: createElement(Harness) }),
+        }));
+      });
+      // Wait on the condition (the card reached the menu), never a fixed time.
+      await vi.waitFor(() => expect(readMenuRef?.(), connect).not.toBeNull());
+      const menu = readMenuRef?.();
+      return menu!.items.filter((item) => remoteIds.includes(item.id));
+    }
+    for (const item of await menuFor("open")) {
+      expect(item.disabled, item.id).toBe(true);
+      expect(item.detail).toBe(`${item.label} on Mac Studio waits for GOAT 2 on this machine to report what it forwards`);
+    }
+    const away = await menuFor("never");
+    expect(away.length).toBeGreaterThan(0);
+    for (const item of away) {
+      expect(item.disabled, item.id).toBe(true);
+      expect(item.detail, item.id).toBe("Not connected to GOAT host.");
+    }
   });
 });

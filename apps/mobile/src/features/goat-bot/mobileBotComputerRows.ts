@@ -10,6 +10,7 @@ import { parseRemoteMachineKey } from "../fleet/threadMachine";
  * - checking: a connection is being made or retried, so its state is not known yet;
  * - saved: saved on this phone, with no connection open;
  * - offline: the last try could not reach it, or its fleet reports it offline;
+ * - switched_off: the computer that reports it has it switched Off (#4778), so nothing reaches it through there;
  * - error: the connection was refused or the server is not supported.
  */
 export type MobileBotComputerState =
@@ -18,6 +19,7 @@ export type MobileBotComputerState =
   | "checking"
   | "saved"
   | "offline"
+  | "switched_off"
   | "error";
 
 export interface MobileBotComputerRow {
@@ -48,7 +50,8 @@ const RANK: Readonly<Record<MobileBotComputerState, number>> = {
   checking: 2,
   saved: 3,
   offline: 4,
-  error: 5,
+  switched_off: 5,
+  error: 6,
 };
 
 function savedState(phase: EnvironmentConnectionPhase): MobileBotComputerState {
@@ -110,7 +113,9 @@ export function mobileBotComputerRows(input: {
           ? "checking"
           : member.status === "online"
             ? "online"
-            : "offline",
+            : member.status === "switched_off"
+              ? "switched_off"
+              : "offline",
       via: transport.label,
       home: false,
     });
@@ -138,6 +143,8 @@ export function mobileBotComputerStateText(
       return "Saved · not connected";
     case "offline":
       return "Offline";
+    case "switched_off":
+      return "Switched off";
     case "error":
       return "Can't connect";
   }

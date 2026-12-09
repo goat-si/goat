@@ -103,7 +103,9 @@ fn absolute_folders(path: Option<&str>) -> Vec<String> {
 /// (relative ones included) and in its own folders (`std_folders`: the host's program folder, the
 /// system folders and the host's PATH), and any hit there is std's, so a `.cmd` in an earlier
 /// folder never displaces an `.exe` std would have started. Otherwise the absolute PATH folders are
-/// searched with each PATHEXT extension and the first hit counts. A bare name with its own extension
+/// searched with each PATHEXT extension and the first hit counts; a `.ps1` hit (PATHEXT listing
+/// `.PS1` before `.CMD`) is read through the `.cmd` npm writes next to it, since Windows starts a
+/// `.ps1` only through PowerShell. A bare name with its own extension
 /// is std's. An absolute path std would start as `<path>.exe` is std's; otherwise an absolute
 /// `.cmd`/`.bat` is read as it is, and an absolute `.ps1` or extensionless path through the `.cmd`
 /// npm writes next to it. A relative or drive-relative program is left to std.
@@ -125,7 +127,12 @@ pub fn resolve(
         }
         let shim = match extension(program).as_deref() {
             Some(".CMD" | ".BAT") => program.to_owned(),
-            Some(".PS1") => format!("{}.cmd", &program[..program.len() - 4]),
+            Some(".PS1") => {
+                let stem = &program[..program.len() - 4];
+                [format!("{stem}.cmd"), format!("{stem}.CMD")]
+                    .into_iter()
+                    .find(|shim| (files.is_file)(Path::new(shim)))?
+            }
             None => format!("{program}.cmd"),
             _ => return None,
         };
@@ -169,6 +176,14 @@ pub fn resolve(
             return match extension(candidate).as_deref() {
                 Some(".COM") => Some(ShimLaunch::Program(PathBuf::from(hit))),
                 Some(".CMD" | ".BAT") => follow_cmd_shim(&hit, path, files),
+                Some(".PS1") => {
+                    // `.CMD` too, as the updater's path_hits looks (a case-sensitive folder).
+                    let stem = &hit[..hit.len() - 4];
+                    [format!("{stem}.cmd"), format!("{stem}.CMD")]
+                        .into_iter()
+                        .find(|shim| (files.is_file)(Path::new(shim)))
+                        .and_then(|shim| follow_cmd_shim(&shim, path, files))
+                }
                 _ => None,
             };
         }
@@ -501,5 +516,51 @@ mod tests {
                 r"node_modules\@google\gemini-cli\dist\index.js"
             ))]
         );
+    }
+
+    /// A PATHEXT listing .PS1 before .CMD makes a bare name find npm's `.ps1` first. Windows starts a
+    /// `.ps1` only through PowerShell, so it is followed through the npm `.cmd` beside it, as its full
+    /// path is; a `.ps1` without npm's `.cmd` beside it is left to std.
+    #[test]
+    fn a_ps1_first_pathext_follows_the_cmd_npm_wrote_beside_it() {
+        let resolve_with = |files: &BTreeMap<String, String>, pathext: &str| {
+            resolve(
+                "gemini",
+                Some(PATH),
+                Some(pathext),
+                &[],
+                &Files {
+                    read: &|p: &Path| files.get(p.to_str().unwrap()).cloned(),
+                    is_file: &|p: &Path| files.contains_key(p.to_str().unwrap()),
+                },
+            )
+        };
+        let ps1_first = ".PS1;.COM;.EXE;.BAT;.CMD";
+        let files = gemini_install();
+        assert_eq!(
+            resolve_with(&files, ps1_first),
+            node_launch(r"C:\Program Files\nodejs\node.exe")
+        );
+        let mut lone = files.clone();
+        lone.remove(&join(NPM, "gemini.cmd"));
+        assert_eq!(resolve_with(&lone, ps1_first), None);
+        // Only an upper-case `.CMD` beside it (a case-sensitive folder): that one is read.
+        let mut upper = lone.clone();
+        upper.insert(join(NPM, "gemini.CMD"), NODE_SHIM.to_owned());
+        assert_eq!(
+            resolve_with(&upper, ps1_first),
+            node_launch(r"C:\Program Files\nodejs\node.exe")
+        );
+        // Its full path reads the same `.CMD`.
+        assert_eq!(
+            run(&upper, &join(NPM, "gemini.ps1"), PATH),
+            node_launch(r"C:\Program Files\nodejs\node.exe")
+        );
+        let mut other = files;
+        other.insert(
+            join(NPM, "gemini.cmd"),
+            "@echo off\r\nnode %~dp0\\x.js %*\r\n".to_owned(),
+        );
+        assert_eq!(resolve_with(&other, ps1_first), None);
     }
 }

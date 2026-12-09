@@ -66,7 +66,8 @@ vi.mock("../updates/app-updates", () => ({
 
 describe("About update actions (#3810)", () => {
   it.each([
-    ["ios", "https://testflight.apple.com/join/4PXeSgXv"],
+    // GOAT 2's own TestFlight group; join/4PXeSgXv is GOAT 1's and must not come back.
+    ["ios", "https://testflight.apple.com/join/zJ5YWq8h"],
     ["android", "https://appdistribution.firebase.dev/i/b6f930a2e01c9f53"],
   ])(
     "checks updates and opens the %s beta destination, reporting link failures",
@@ -96,6 +97,7 @@ describe("About update actions (#3810)", () => {
       expect(mocks.check.mock.calls[1]?.[0].applyMode).toBe("immediate");
       await act(async () => button("Check beta builds")?.click());
       expect(mocks.openURL).toHaveBeenCalledWith(url);
+      expect(mocks.openURL).not.toHaveBeenCalledWith("https://testflight.apple.com/join/4PXeSgXv");
       expect(mocks.alert).toHaveBeenCalledWith("Could not open beta builds", url);
       await act(async () => root.unmount());
     },
