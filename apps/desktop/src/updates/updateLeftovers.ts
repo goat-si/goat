@@ -299,6 +299,39 @@ export async function sweepStaleStaging(updatesDir: string, deps: LeftoverDeps, 
   return removed;
 }
 
+/** Remove only updater-owned swap paths, and defer while any staging attempt may still own them. */
+export async function sweepSwapSiblings(targetPath: string, updatesDir: string): Promise<string[]> {
+  const stages = await readdir(updatesDir).catch(() => null);
+  if (stages === null) return [];
+  for (const name of stages) {
+    if (!name.startsWith(STAGING_PREFIX)) continue;
+    const dir = join(updatesDir, name);
+    // A helper can exist before its pid marker is written; any remaining stage may own a swap.
+    if (await stagingClaimed(dir) || await helperStillWaiting(dir)) return [];
+    return [];
+  }
+  // A claim can exist before its staging directory is created.
+  const updateRoots = await pathForms(updatesDir);
+  if ([...stagingInUse].some((dir) => updateRoots.some((root) => isInside(dir, root)))) return [];
+  const parent = dirname(targetPath);
+  const prefix = "." + basename(targetPath) + ".goat2-update-";
+  const names = await readdir(parent).catch(() => []);
+  const removed: string[] = [];
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !/^(?:new|old)-[a-f0-9]+$/u.test(name.slice(prefix.length))) continue;
+    const path = join(parent, name);
+    try {
+      const info = await lstat(path);
+      if (info.isSymbolicLink() || Date.now() - info.mtimeMs < STALE_STAGING_MS) continue;
+      await rm(path, { recursive: true, force: true });
+      removed.push(name);
+    } catch {
+      // Another attempt may have removed it already.
+    }
+  }
+  return removed;
+}
+
 export interface LeftoverSweepReport {
   /** Image paths detached because they came from the update cache or were mounted inside the updates folder. */
   readonly ejected: readonly string[];
@@ -307,6 +340,7 @@ export interface LeftoverSweepReport {
   /** Staging folders removed. */
   readonly removedStaging: readonly string[];
 }
+
 
 /**
  * Startup cleanup. macOS: detaches every image whose file is in the update cache (builds before the in-place updater

@@ -1010,6 +1010,7 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
     wsUrl: endpoint.wsUrl,
     token: endpoint.token,
     status: endpoint.status,
+    ...(endpoint.serviceVersion !== undefined ? { serviceVersion: endpoint.serviceVersion } : {}),
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
   };
 });
@@ -1985,7 +1986,6 @@ app.on("will-quit", (event) => {
     return;
   }
   desktopUpdaterBackend.clearQuittingForUpdate();
-  desktopPasskeyController.dispose();
   backgroundThrottling.releaseAll();
   cuaSafetyBridge.dispose();
   powerGuard.releaseAll();
@@ -2008,17 +2008,16 @@ app.on("will-quit", (event) => {
     // The tab relay first, so no host request reaches a tab while the browser closes.
     screenRelay.stop();
     const outcome = await Promise.race([
-      previewManager.destroy().then(
-        () => "closed" as const,
-        (error: unknown) => {
-          log(`browser close on quit failed: ${String(error)}`);
-          return "failed" as const;
-        },
-      ),
+      Promise.allSettled([previewManager.destroy(), desktopPasskeyController.dispose()]).then((results) => {
+        for (const result of results) {
+          if (result.status === "rejected") log(`browser or passkey close on quit failed: ${String(result.reason)}`);
+        }
+        return "closed" as const;
+      }),
       timedOut,
     ]);
     clearTimeout(timer);
-    if (outcome === "timeout") log(`browser close on quit took over ${PREVIEW_CLOSE_ON_QUIT_MS} ms; quitting anyway`);
+    if (outcome === "timeout") log(`browser or passkey close on quit took over ${PREVIEW_CLOSE_ON_QUIT_MS} ms; quitting anyway`);
     // Always asked, also when this quit comes from an update: an install still staging is waited for (exiting
     // mid-staging left its disk image attached in a staging folder), one already handed to its helper is not staged
     // again, and install-on-quit installs a downloaded update.
@@ -2095,7 +2094,8 @@ app.on("before-quit", (event) => {
     if (answer === "cancel") {
       log("quit: cancelled, work keeps running");
       quitting = false;
-      if (subsystemsInstalled) desktopUpdaterBackend.clearQuittingForUpdate();
+      // A swap helper may already wait for this app to exit: it must not swap under the app that keeps running.
+      if (subsystemsInstalled) await desktopUpdaterBackend.cancelHandOff();
       // A signal that arrived while the question was open does not decide a later quit.
       quitFromSignal = false;
       return;
@@ -2111,7 +2111,7 @@ app.on("before-quit", (event) => {
       };
       await (win ? dialog.showMessageBox(win, failed) : dialog.showMessageBox(failed));
       quitting = false;
-      if (subsystemsInstalled) desktopUpdaterBackend.clearQuittingForUpdate();
+      if (subsystemsInstalled) await desktopUpdaterBackend.cancelHandOff();
       quitFromSignal = false;
       return;
     }
