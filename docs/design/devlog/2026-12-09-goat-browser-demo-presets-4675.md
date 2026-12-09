@@ -54,6 +54,15 @@ their own fleet snapshot). P2 taken: presets need `?fake=`; ports and the Vite o
 
 - 2026-12-09: plan written.
 - 2026-12-09: implemented in 7523ef3702 (branch `goat2_4675_goat_browser_demo_presets`).
+- 2026-12-09: C-Gate review (codex `xai/grok-4.7` xhigh, round 1): PASS, no P0/P1. Fixed forward: `demoPresets.ts` in
+  `ENTRY_FORBIDDEN_MODULES`; README says `demo=` without `?fake=` errors only on the prototype demo (82aa295a98);
+  `demo=lan` turns the switch on (the default is unset, shown off, so it equalled `lan-off`) and `lan-relayless` sets it
+  on so its reason shows, with the unit and e2e tests asserting on and off (ea8a487e49).
+- Full `pnpm --filter @goat2/web test` on 7523ef3702 under load (UI mode and review running): 25 of 878 files failed on
+  timeouts; the 25 rerun alone with `--maxWorkers=3`: 27 files (unit + unit-compiled), 265 tests passed.
+
+NOT RUN: the full Web browser / Web & Desktop CI suites (manual batch lanes); GOAT tab checks of `fleet`,
+`identity-alerts` and `lan-relayless` (the last checked in headless Chromium only).
 
 ## Verification (observed 2026-12-09 on 7523ef3702's tree)
 
