@@ -46,7 +46,11 @@ else if (args[0] === "config") {
       const name = `src/file-${index}.ts`;
       files.push({ old_path: name, new_path: name, diff: "@@ -1 +1 @@\n-old\n+" + "x".repeat(config.diffBytes) + "\n" });
     }
-    process.stdout.write(JSON.stringify(files));
+    const text = JSON.stringify(files);
+    // invalidUtf8: page 2 of a split page carries one byte that is not UTF-8, inside a diff body.
+    const at = text.indexOf("xxxx") + 2;
+    if (config.invalidUtf8 && size < 30 && page === 2) process.stdout.write(Buffer.concat([Buffer.from(text.slice(0, at)), Buffer.from([0xff]), Buffer.from(text.slice(at))]));
+    else process.stdout.write(text);
   }
   else if (args[1].includes("/merge_requests/7/diffs?")) console.log(JSON.stringify([{ old_path: "src/a.ts", new_path: "src/a.ts", diff: "@@ -1 +1 @@\n-old\n+new\n" }]));
   else if (args[1].includes("/bridges")) console.log("[]");

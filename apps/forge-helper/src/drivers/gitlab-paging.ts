@@ -75,7 +75,8 @@ export function readSplitPage<E>(paged: PagedPath, read: PageRead<E>, budget = P
       bytes += Buffer.byteLength(stdout, "utf8");
       if (bytes > budget) return "too_large";
       let parsed: unknown;
-      try { parsed = JSON.parse(stdout.trim() || "[]"); } catch { return "invalid"; }
+      // GitLab answers a page past the end with an explicit []: empty output is never a short page.
+      try { parsed = JSON.parse(stdout); } catch { return "invalid"; }
       if (!Array.isArray(parsed) || parsed.length > size) return "invalid";
       items.push(...parsed);
       // A short sub-page is the end of the list: later sub-pages would be empty.

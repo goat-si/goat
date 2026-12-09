@@ -293,6 +293,15 @@ test("a reassembled GitLab page above the 16 MiB budget is refused, never trunca
   await assert.rejects(adapter.getPullRequestDiff!(key(f.repo), credential("synthetic-A"), signal()), code("payload_too_large"));
 });
 
+test("a GitLab sub-page with bytes that are not UTF-8 is refused", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  await f.configure({ mode: "pass", cliToken: "synthetic-cli", diffFiles: 45, diffBytes: 400_000, invalidUtf8: true });
+  await assert.rejects(adapter.getPullRequestDiff!(key(f.repo), credential("synthetic-A"), signal()), code("transport"));
+});
+
 test("missing CLI and failed activation remain unavailable", async (t) => {
   const f = await setup(t);
   const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) }); t.after(() => runtime.dispose());

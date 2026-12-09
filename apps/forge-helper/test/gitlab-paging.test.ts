@@ -62,9 +62,13 @@ test("a short sub-page ends the list without reading later sub-pages", async () 
 test("a malformed or oversized sub-page is invalid and a budget overrun is too_large", async () => {
   const paged = pagedPath(["api", "projects/x/notes?per_page=4&page=1"], undefined);
   assert.ok(paged);
-  for (const reply of ["{}", "not json", JSON.stringify([1, 2, 3])]) {
+  for (const reply of ["{}", "not json", "", "  \n", JSON.stringify([1, 2, 3])]) {
     assert.deepEqual(await Effect.runPromise(readSplitPage(paged, () => Effect.succeed(reply))), { kind: "invalid" }, reply);
   }
+  // A full first sub-page followed by empty output is malformed, never the end of the list.
+  const halves = (second: string) => (path: string) => Effect.succeed(path.includes("page=1") ? "[1,2]" : second);
+  for (const second of ["", " "]) assert.deepEqual(await Effect.runPromise(readSplitPage(paged, halves(second))), { kind: "invalid" });
+  assert.deepEqual(await Effect.runPromise(readSplitPage(paged, halves("[]"))), { kind: "ok", stdout: "[1,2]" });
   const { read } = source(4, () => false);
   assert.deepEqual(await Effect.runPromise(readSplitPage(paged, read, 6)), { kind: "too_large" });
   assert.deepEqual(await Effect.runPromise(readSplitPage(paged, () => Effect.succeed(null))), { kind: "too_large" });

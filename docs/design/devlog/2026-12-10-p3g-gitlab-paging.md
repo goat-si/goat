@@ -39,3 +39,14 @@ Base `73fb03a564` (origin/goat2). Read from code at that commit:
 Red first: the new adapter tests in `apps/forge-helper/test/v1/gitlab.test.ts` failed on the base (12 MB diff page
 gave `payload_too_large`; the single-file case made one call), then passed after the change. Unit tests in
 `apps/forge-helper/test/gitlab-paging.test.ts`. Gate results are listed in the pull request.
+
+## Review round 1 (Codex gpt-6.1-terra xhigh on `7e102178d3`): CHANGES
+
+- P1 fixed: empty or whitespace sub-page output was parsed as `[]` and ended the list early; now it is invalid
+  (`transport`). Unit test covers a full first half followed by empty output.
+- P2 fixed: a sub-page with invalid UTF-8 was joined as replacement characters; now refused. The adapter test
+  failed against the round-1 `gitlab.ts` and passes after.
+- P2 fixed: sub-page children share one deadline of twice the original read's timeout.
+- Docs: F1 names v1's 8 MiB diff page cap and that offsets can shift between requests, as in v1.
+
+NOT RUN: a test of the shared deadline (needs a fake that stalls past v1's diff timeout); live GitLab.

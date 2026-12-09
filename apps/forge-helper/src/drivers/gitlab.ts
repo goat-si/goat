@@ -365,20 +365,27 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
           return { exitCode: 0 as SourceControlHost.SourceControlProcessOutput["exitCode"], stdout: output, stderr: "", stdoutTruncated: false, stderrTruncated: false, stdoutInvalidUtf8: false, stderrInvalidUtf8: false };
         }
         const cap = Math.min(processInput.maxOutputBytes ?? RAW_LIMIT, RAW_LIMIT);
-        const launch = (args: readonly string[], maxOutputBytes: number) => hostProcess.run({ ...processInput, cwd: place.cwd, command: binary.path,
-          args: [...args, "--hostname", host], env, maxOutputBytes, outputMode: "error" });
+        const launch = (args: readonly string[], maxOutputBytes: number, timeoutMs = processInput.timeoutMs) => hostProcess.run({ ...processInput, cwd: place.cwd, command: binary.path,
+          args: [...args, "--hostname", host], env, maxOutputBytes, outputMode: "error", ...(timeoutMs === undefined ? {} : { timeoutMs }) });
         const overflow = (error: { readonly _tag: string; readonly stream?: unknown }) => error._tag === "VcsProcessOutputLimitError" && error.stream === "stdout";
         // A list page only a smaller page size can carry is read again as aligned sub-pages (P3G-PAGING).
         // A read v1 itself capped below RAW_LIMIT keeps v1's limit.
         const paged = cap === RAW_LIMIT && !pipeline ? pagedPath(input.args, input.stdin) : null;
+        // All sub-page children together get at most twice the original read's timeout.
+        const pagingDeadline = Date.now() + 2 * (processInput.timeoutMs ?? 30_000);
         const subPage = (path: string) => Effect.gen(function* () {
           const args = ["api", path];
           if (!validCommand(args, undefined, key, host, write) || (unbound && !literalApiPath(args))) return yield* refuse("unavailable");
+          const remaining = pagingDeadline - Date.now();
+          if (remaining <= 0) return yield* refuse("transport");
           yield* preLaunch;
-          return yield* launch(args, RAW_LIMIT).pipe(
-            Effect.map((result): string | null => result.stdout),
+          const result = yield* launch(args, RAW_LIMIT, Math.min(processInput.timeoutMs ?? 30_000, remaining)).pipe(
             Effect.catchIf(overflow, () => Effect.succeed(null)),
           );
+          if (result === null) return null;
+          // A joined page has no way to carry v1's invalid-UTF-8 flag, so such a sub-page is refused.
+          if (result.stdoutInvalidUtf8) return yield* refuse("transport");
+          return result.stdout;
         });
         const output = yield* launch(input.args, cap).pipe(Effect.catchIf(overflow, (error) => paged === null ? Effect.fail(error)
           : readSplitPage(paged, subPage).pipe(Effect.flatMap((split) => split.kind === "ok"
