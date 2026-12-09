@@ -420,6 +420,16 @@ func DialDirect(ctx context.Context, listenerURL, nodeID string) (Conn, error) {
 	return dialSocket(ctx, listenerURL, nodeID, noRedirect)
 }
 
+// DialDirectVia is DialDirect through dial: the listener URL's host is handed to dial as is and never resolved by the
+// system resolver (a MagicDNS name pinned by package magicdns). The client has the direct client's rules: no proxy, no
+// redirect, no idle pool, no relay entitlement token.
+func DialDirectVia(ctx context.Context, listenerURL, nodeID string, dial func(ctx context.Context, network, addr string) (net.Conn, error)) (Conn, error) {
+	if dial == nil {
+		return nil, errors.New("relay: DialDirectVia needs a dial function")
+	}
+	return dialSocket(ctx, listenerURL, nodeID, newDirectClient(dial))
+}
+
 func dialSocket(ctx context.Context, relayURL, nodeID string, client *http.Client) (Conn, error) {
 	u, err := wire.WebSocketURL(relayURL, "/v1/client/"+nodeID)
 	if err != nil {
