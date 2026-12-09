@@ -135,7 +135,7 @@ impl BekkoInferenceBackend for SlowInferenceBackend {
         self.inner.is_loaded()
     }
     fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, goat2_memory::MemoryError> {
-        std::thread::sleep(self.delay);
+        std::thread::sleep(self.delay); // discipline-allow: test-fixed-sleep simulated slow inference, moved unchanged from model_manager.rs
         self.inner.embed_batch(texts)
     }
 }

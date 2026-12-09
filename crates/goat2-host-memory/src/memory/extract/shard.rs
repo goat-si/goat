@@ -120,7 +120,7 @@ pub(super) fn resolve_shard_target(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason moved unchanged from extract.rs
 pub(super) fn collect_candidates(
     raw_text: &str,
     mode: CandidateMode,
@@ -187,7 +187,7 @@ pub(super) fn collect_candidates(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason moved unchanged from extract.rs
 pub(super) fn append_entries_to_shard(
     memory_root: &Path,
     shard_path: &str,

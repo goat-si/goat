@@ -17,7 +17,7 @@ impl TurnRecallBackend for SlowSemanticBackend {
     ) -> Pin<Box<dyn Future<Output = Result<MemorySearchResult, MemoryError>> + Send + 'a>> {
         let sleep_ms = self.sleep_ms;
         Box::pin(async move {
-            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
+            tokio::time::sleep(Duration::from_millis(sleep_ms)).await; // discipline-allow: test-fixed-sleep simulated slow backend, moved unchanged from recall.rs
             Ok(MemorySearchResult {
                 query: String::new(),
                 hits: Vec::new(),
