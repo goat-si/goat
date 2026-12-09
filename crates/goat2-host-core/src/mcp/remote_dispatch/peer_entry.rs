@@ -356,6 +356,17 @@ pub(super) fn route_peer_rpc_body<'a>(
         PeerRpcBody::UiProviderFlow { frame } => Box::pin(handle_peer_rpc_ui_provider_flow(
             host, peer, access, req_id, frame,
         )),
+        PeerRpcBody::PhoneCall {
+            caller_thread_id,
+            request,
+        } => Box::pin(remote_phone::handle_remote_phone(
+            host,
+            peer,
+            access,
+            req_id,
+            caller_thread_id,
+            request,
+        )),
         PeerRpcBody::UiAssetOpen { frame } => Box::pin(async move {
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(

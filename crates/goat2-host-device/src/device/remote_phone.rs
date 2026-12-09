@@ -52,6 +52,17 @@ impl DeviceService {
         Ok(())
     }
 
+    /// The booted simulator or emulator a remote `screen.phone({ host })` without a deviceId gets:
+    /// never a physical phone, whatever the owner's switch says.
+    pub async fn remote_default_virtual_device(&self) -> Option<String> {
+        let state = self.state().await;
+        state
+            .devices
+            .iter()
+            .find(|row| row.booted && looks_virtual(row))
+            .map(|row| row.id.clone())
+    }
+
     /// How a remote agent's call may treat `device_id` (an alias such as an AVD name resolves first).
     pub async fn remote_phone_class(&self, device_id: &str) -> RemoteDeviceClass {
         let state = self.state().await;

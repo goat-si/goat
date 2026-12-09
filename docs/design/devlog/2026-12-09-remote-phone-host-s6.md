@@ -88,3 +88,18 @@ access setting, its device pause / read-only / emergency stop, and a fail-closed
 
 Remote `phone.waitAuth` and `fillSecret` (refused); a Settings toggle for `remoteAgentPhysicalDevices` (S7 UI);
 revoking a remote caller's held lease at the moment of a lowering (each later call is refused instead).
+
+## A-gate (codex `xai/grok-4.7` xhigh, thread `thr_28ed8fffa9bb86379fb6704fb514e406`)
+
+Round 1 **FAIL**, four P1s, all folded into the build (no second plan round; the C-gate checks them in code):
+
+| # | Finding | Fold |
+|---|---|---|
+| P1-1 | `RemoteDispatch` alone admits `PeerRole::Worker` | `required_peer_rpc_capability(PhoneCall) = ControlThreads` (`goat2-host-peer/src/access.rs`), and the host-core handler asks `RemoteDispatch` **and** `ControlThreads`; two-host test for worker, voter and phone roles |
+| P1-2 | Targetless stop and `auto` bind skip the physical gate | Remote `emergencyStop` names its phone (`deviceId` required, `all` refused on the sender); the owner decides the target before its engine (`auto` = a booted simulator or emulator only, `remote_default_virtual_device`) and runs the physical / unknown gate for **every** method, stops included |
+| P1-3 | Live-access ticket checked after the engine, reads only | `admit` now runs after every await of the checks and immediately before the engine call (a lowering during the checks refuses with nothing sent, unit test); release / releaseHid / stop are not admitted (never `admit(Off)`) |
+| P1-4 | Effect / taint across the wire | The transport records whether the request was written: dial, handshake, missing `remote_dispatch.phone/1` or `live_access/1`, brain fence = `NotSent`; after the write every non-read method is `Unknown` (taint abort); an owner refusal frame (`ok: false`) is pre-run = `NotSent`; the owner's effect is copied as is |
+
+P2s taken: B's Phone Use skill switch (`skill_disabled`) checked on the owner; caller thread id bounded (`[A-Za-z0-9_.-]`, 1-128) under the `peer:<node>:` prefix; the owner's refusal **text** never becomes a sender string (fixed table by code; only `^[a-z][a-z0-9_]{1,63}$` tokens are interned, capped at 256); `is_agent_write` = control-level methods only, so a fenced-out bot can still stop or release; the owner switch is a local-bearer setter (`set_remote_agent_physical_devices`), not a `DeviceConfigureInput` field.
+P2s recorded, not changed: INV-4 is a wire proof for **secrets** (no fill method, no handle/secret key on any method); `phone.type` / `pressKey` / `waitFor` text is keystrokes the model already has, not a vault channel. Pre-existing: a thread launched on B with `LaunchThread` (RemoteDispatch) drives B's phones as a local thread, outside `remoteLiveAccess`; this slice does not change that path.
+Invariant 5 of the device plan ("agents never reach take/release/input") is about the person live-view surfaces; this slice is the agent route, gated by the same owner level.
