@@ -94,10 +94,10 @@ pub(super) struct HelperSession {
     /// every prompt, OpenCode 2 writes them to the session's instructions entry before every
     /// turn), so a `turn.start` the host passes no gate for goes through this one.
     pub(super) gate: Option<Arc<dyn SendGate>>,
-    /// P0-01.8: the factory's [EngineFactory::send_gate_support] for this driver.
+    /// P0-01.8: the factory's [EngineFactory::send_gate_support](goat2_engine_api::EngineFactory::send_gate_support) for this driver.
     pub(super) send_gate_support: bool,
     /// Some when the engine takes unread steers back if the helper dies (initialize answered
-    /// unreadSteersCancelledOnExit): accepted steers are recorded for [Translator::cancel_unread].
+    /// unreadSteersCancelledOnExit): accepted steers are recorded for [Translator::cancel_unread](super::translator::Translator::cancel_unread).
     pub(super) steers: Option<Arc<Mutex<SteerLedger>>>,
     /// Per-session Rust-side secret redactor applied to RPC replies, errors, logs, and events.
     pub(super) redaction: Arc<HelperRedaction>,

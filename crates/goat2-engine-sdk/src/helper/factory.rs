@@ -51,7 +51,7 @@ impl EngineFactory for HelperFactory {
     }
 
     /// P0-01.8: every helper engine is gated. OpenCode joined once the host could withdraw the
-    /// memory a live session keeps outside the gated writes ([HelperSession::withdraw_memory]):
+    /// memory a live session keeps outside the gated writes ([HelperSession::withdraw_memory](goat2_engine_api::EngineSession::withdraw_memory)):
     /// OpenCode 2 keeps the session's instructions in the server's `goat` instructions entry, which
     /// the server's own background work reads between a memory pause and the session restart.
     fn send_gate_support(&self) -> bool {

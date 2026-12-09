@@ -144,7 +144,7 @@ impl HelperLaunch {
     }
 }
 
-/// [EngineFactory] for one helper engine.
+/// [EngineFactory](goat2_engine_api::EngineFactory) for one helper engine.
 pub struct HelperFactory {
     engine: HelperEngine,
     driver: EngineDriver,
