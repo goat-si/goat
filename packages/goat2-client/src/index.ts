@@ -1,7 +1,8 @@
 // Public surface of @goat2/client. Each domain lists its named exports in a
 // sub-barrel under ./exports/; the modules below are re-exported whole.
-// A name must come from exactly one of these lines: a duplicate between two
-// `export *` sources is ambiguous and TypeScript rejects it (TS2308).
+// Export each name from one domain: two `export *` sources that bind the same
+// name to different declarations are ambiguous, and TypeScript rejects them
+// (TS2308).
 export * from "./exports/cards.ts";
 export * from "./exports/commands.ts";
 export * from "./exports/computerUse.ts";
