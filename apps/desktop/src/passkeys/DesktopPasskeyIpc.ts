@@ -38,7 +38,7 @@ export interface InstallDesktopPasskeyIpcOptions<TEvent extends PasskeyIpcEvent 
 export interface DesktopPasskeyIpcController {
   /** Sends the current passkey bridge status and active prompt snapshot to a newly loaded renderer. */
   syncTarget(target: PasskeyBroadcastTarget): void;
-  dispose(): void;
+  dispose(): Promise<void>;
 }
 
 const HANDLED_PASSKEY_CHANNELS = [
@@ -51,6 +51,7 @@ export function installDesktopPasskeyIpc<TEvent extends PasskeyIpcEvent = Passke
 ): DesktopPasskeyIpcController {
   const { ipcMain, bridge, isTrustedInvoke, getBroadcastTargets } = options;
   let disposed = false;
+  let disposal: Promise<void> | undefined;
 
   const assertTrusted = (event: TEvent): void => {
     if (!isTrustedInvoke(event)) {
@@ -105,17 +106,20 @@ export function installDesktopPasskeyIpc<TEvent extends PasskeyIpcEvent = Passke
       if (disposed) return;
       sendStateToTarget(target, bridge.getState());
     },
-    dispose(): void {
-      if (disposed) return;
+    dispose(): Promise<void> {
+      if (disposal) return disposal;
       disposed = true;
       unsubscribe();
       for (const channel of HANDLED_PASSKEY_CHANNELS) {
         ipcMain.removeHandler(channel);
       }
       options.onDispose?.();
-      void Promise.resolve(bridge.dispose()).catch((error: unknown) => {
-        options.log?.(`passkeys: bridge dispose failed: ${String(error)}`);
-      });
+      try {
+        disposal = Promise.resolve(bridge.dispose());
+      } catch (error) {
+        disposal = Promise.reject(error);
+      }
+      return disposal;
     },
   };
 }
