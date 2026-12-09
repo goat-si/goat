@@ -206,7 +206,7 @@
     "name": "goat_worktree_restore",
     "summary": "Restore a thread's cleaned-up or missing worktree",
     "description": "Bring back the worktree of the calling thread or a thread it owns after storage cleanup removed it (from its snapshot, else its branch, its pushed copy or the project base) at its recorded path, or start it fresh in a new managed worktree with mode:\"fresh\". Requires full-access runtime mode and a unique clientRequestId.",
-    "guide": "Read the thread's state first (worktree.inventory lists snapshots; a present worktree answers restoredFrom:\"present\" and changes nothing). The target thread must be idle: a busy thread, one with queued input or a workspace change in progress is refused busy, so restore a child thread before you continue it. snapshot_conflict means the branch moved since the snapshot: retry with mode:\"fresh\". Ignored files such as .env and node_modules are not in snapshots. Reuse clientRequestId for retries; the first outcome replays. Reconcile with worktree.status.",
+    "guide": "Read the thread's state first (worktree.inventory lists snapshots; a present worktree answers restoredFrom:\"present\" and changes nothing). The target thread must be idle: a busy thread, one with queued input or a workspace change in progress is refused busy, so restore a child thread before you continue it. snapshot_conflict means the branch moved since the snapshot: start it fresh with mode:\"fresh\" and a new clientRequestId. Ignored files such as .env and node_modules are not in snapshots. Reuse clientRequestId only to retry the same call; the first outcome replays. Reconcile with worktree.status.",
     "effect": "write",
     "capability": "worktree.create",
     "requires": "either",

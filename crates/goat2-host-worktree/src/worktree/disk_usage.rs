@@ -86,7 +86,7 @@ pub fn measure(root: &Path, limits: &Limits) -> Result<Usage, Incomplete> {
                 continue;
             }
             let path = entry.path();
-            if meta.is_dir() && !meta.file_type().is_symlink() {
+            if meta.is_dir() && !meta.file_type().is_symlink() && !is_reparse_point(&meta) {
                 usage.bytes = usage.bytes.saturating_add(allocated(&meta));
                 stack.push(path);
                 continue;
@@ -115,8 +115,22 @@ fn device_of(meta: &std::fs::Metadata) -> u64 {
 
 #[cfg(not(unix))]
 fn device_of(_meta: &std::fs::Metadata) -> u64 {
-    // Windows: a mount point or junction is a reparse point, which the walk never enters.
+    // Windows: a mount point or junction is a reparse point, which the walk never enters
+    // ([is_reparse_point]).
     0
+}
+
+/// A Windows reparse point (junction, mount point, symlink): never entered, as std may report a
+/// junction as a plain folder.
+#[cfg(windows)]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &std::fs::Metadata) -> bool {
+    false
 }
 
 #[cfg(unix)]

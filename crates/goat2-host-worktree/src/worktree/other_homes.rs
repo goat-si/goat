@@ -106,7 +106,11 @@ pub fn read(own_data_dir: &Path) -> OtherHomeBindings {
     let mut goat2_homes: Vec<PathBuf> = Vec::new();
     match std::fs::read_dir(base) {
         Ok(entries) => {
-            for entry in entries.flatten() {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    out.unreadable.push(base.into());
+                    continue;
+                };
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if name == ".goat2" || name.starts_with(".goat2-") {
@@ -217,6 +221,7 @@ fn read_goat2_home(home: &Path, out: &mut OtherHomeBindings) {
 }
 
 fn read_goat1_database(file: &Path, out: &mut OtherHomeBindings) {
+    const MAX_GOAT1_ROWS: usize = 100_000;
     use rusqlite::{Connection, OpenFlags};
     let read = || -> rusqlite::Result<Vec<String>> {
         let db = Connection::open_with_flags(
@@ -229,7 +234,12 @@ fn read_goat1_database(file: &Path, out: &mut OtherHomeBindings) {
              WHERE json_extract(payload_json, '$.worktreePath') IS NOT NULL",
         )?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-        rows.collect()
+        // GOAT 1 reads at most 100,000 rows (AuxiliarySqliteWorkerSource.ts); more fails closed.
+        let paths: Vec<String> = rows.take(MAX_GOAT1_ROWS + 1).collect::<Result<_, _>>()?;
+        if paths.len() > MAX_GOAT1_ROWS {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(paths)
     };
     match read() {
         Ok(paths) => {

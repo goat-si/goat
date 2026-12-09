@@ -3866,14 +3866,26 @@ mod removal_tests {
         rules
     }
 
-    fn merged_pr(number: u32, head: &str) -> goat2_contracts::PullRequestSummary {
-        serde_json::from_value(serde_json::json!({
-            "host": "github.com", "repository": "acme/repo", "number": number,
-            "url": format!("https://github.com/acme/repo/pull/{number}"), "state": "merged",
+    /// A linked pull request of `repo` from `head`, merged a minute from now (after the thread and
+    /// its HEAD commit), or open.
+    fn linked_pr(
+        number: u32,
+        repo: &str,
+        head: &str,
+        merged: bool,
+    ) -> goat2_contracts::PullRequestSummary {
+        let merged_at = (chrono::Utc::now() + chrono::Duration::minutes(1)).to_rfc3339();
+        let mut pr = serde_json::json!({
+            "host": "github.com", "repository": repo, "number": number,
+            "url": format!("https://github.com/{repo}/pull/{number}"),
+            "state": if merged { "merged" } else { "open" },
             "title": "t", "headBranch": head, "baseBranch": "main", "isDraft": false,
             "updatedAt": null, "syncedAt": "2026-12-09T00:00:00Z"
-        }))
-        .unwrap()
+        });
+        if merged {
+            pr["mergedAt"] = serde_json::json!(merged_at);
+        }
+        serde_json::from_value(pr).unwrap()
     }
 
     fn decision_for<'a>(
@@ -3886,8 +3898,10 @@ mod removal_tests {
             .unwrap_or_else(|| panic!("{} not planned: {decisions:?}", wt.display()))
     }
 
-    // P5-07 worktree_on_merge: a linked pull request from the worktree's branch that merged reaches
-    // a clean, idle worktree; one from another branch does not, and a dirty or live one stays.
+    // P5-07 worktree_on_merge: a linked pull request found from this worktree, from its branch, that
+    // merged reaches a clean, idle worktree. Another branch's, another checkout's (same branch name,
+    // other repository) or one with an open pull request of the same branch beside it does not; a
+    // dirty or live worktree stays, and so does one whose branch moved on after the merge.
     #[tokio::test]
     async fn worktree_on_merge_reaches_a_clean_idle_worktree_of_the_merged_branch() {
         use crate::worktree::cleanup_run::plan;
@@ -3902,14 +3916,27 @@ mod removal_tests {
         let before = plan(&host, &rules, now).await.unwrap();
         assert_eq!(decision_for(&before, &wt).remove, None, "{before:?}");
 
-        // A merged pull request of another branch is not this worktree's.
-        host.forge()
-            .link_thread_pr(tid.clone(), wt.clone(), merged_pr(6, "r/other"));
+        // A merged pull request of another branch, or of the same branch name found from another
+        // checkout, is not this worktree's.
+        let forge = host.forge();
+        forge.link_thread_pr(
+            tid.clone(),
+            wt.clone(),
+            linked_pr(5, "acme/repo", "r/other", true),
+        );
+        forge.link_thread_pr(
+            tid.clone(),
+            f.root.clone(),
+            linked_pr(6, "acme/other", "r/merged", true),
+        );
         let other = plan(&host, &rules, now).await.unwrap();
         assert_eq!(decision_for(&other, &wt).remove, None, "{other:?}");
 
-        host.forge()
-            .link_thread_pr(tid.clone(), wt.clone(), merged_pr(7, "r/merged"));
+        forge.link_thread_pr(
+            tid.clone(),
+            wt.clone(),
+            linked_pr(7, "acme/repo", "r/merged", true),
+        );
         let merged = plan(&host, &rules, now).await.unwrap();
         assert_eq!(
             decision_for(&merged, &wt).remove.as_deref(),
@@ -3937,6 +3964,49 @@ mod removal_tests {
         let d = decision_for(&live, &wt);
         assert_eq!(d.remove, None);
         assert_eq!(d.keep, "thread is running or has pending work");
+        host.inner
+            .runtime
+            .lock()
+            .unwrap()
+            .entry(tid.clone())
+            .or_default()
+            .session_alive = false;
+
+        // The branch moved on after the merge (a commit made after it): kept.
+        let late = goat2_host_testkit::git()
+            .args([
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@goat.invalid",
+                "commit",
+                "-q",
+            ])
+            .args(["--allow-empty", "-m", "after the merge"])
+            .env("GIT_COMMITTER_DATE", "2099-01-01T00:00:00Z")
+            .current_dir(&wt)
+            .output()
+            .unwrap();
+        assert!(late.status.success(), "{late:?}");
+        let moved = plan(&host, &rules, now).await.unwrap();
+        let d = decision_for(&moved, &wt);
+        assert_eq!(d.remove, None);
+        assert_eq!(d.keep, "has commits after pull request #7 merged");
+        sh(&wt, &["reset", "-q", "--hard", "HEAD~1"]);
+        assert!(
+            decision_for(&plan(&host, &rules, now).await.unwrap(), &wt)
+                .remove
+                .is_some()
+        );
+
+        // An open pull request of the same repository and branch: not shipped yet.
+        forge.link_thread_pr(
+            tid.clone(),
+            wt.clone(),
+            linked_pr(8, "acme/repo", "r/merged", false),
+        );
+        let open = plan(&host, &rules, now).await.unwrap();
+        assert_eq!(decision_for(&open, &wt).remove, None, "{open:?}");
         host.shutdown().await;
     }
 

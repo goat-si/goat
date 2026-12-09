@@ -1,0 +1,69 @@
+# Worktree P5-07: on-merge cleanup, measured bytes, other GOAT homes, worktree.restore
+
+## Goal
+Finish the four open Part 5 `P5-07` worktree items on `origin/goat2`:
+
+1. `worktree_on_merge`: a merged pull request reaches a clean, idle worktree under the cleanup rules, never a dirty, busy or other-home one.
+2. Real `bytes`: report entries, `bytesFreed` and inventory `sizeBytes` carry measured sizes, null only when unmeasured.
+3. `otherGoatHomes`: cleanup never removes a worktree another GOAT home on this machine binds.
+4. `worktree.restore`: an MCP tool (`goat_describe` / `goat_call`) over the existing `RestoreThreadWorkspace` command, with authorization and `clientRequestId` replay.
+
+## Baseline & Audit Evidence
+Base `origin/goat2` `fb44541de7`. Observed in the source at that commit:
+
+- `crates/goat2-host-core/src/worktree/cleanup_run.rs`: the header said `worktree_on_merge` "fails closed", there were no other-GOAT-home bindings, and `bytes` stayed null.
+- The inventory set `size_bytes: None`.
+- `docs/PROVENANCE.md` deferred v1 `otherGoatHomes.ts`.
+- No MCP path wrapped `RestoreThreadWorkspace`.
+
+The GOAT 1 references (origin/dev `905c3e48af9`) are `apps/server/src/otherGoatHomes.ts`, `storageCleanup.ts` (cleanWorktrees 600-760), `storageCleanupPullRequest.ts` and `storage/AuxiliarySqliteWorkerSource.ts` (the worktree-path query and its 100,000-row cap).
+
+## Decisions
+- **On merge.** `ForgeHost::merged_pr_for_worktree` (`crates/goat2-host-forge/src/forge/host/thread_links.rs`) accepts a linked pull request only when all of these hold:
+  - it was found from inside that worktree;
+  - its head is the worktree's branch;
+  - it merged after the thread began (`is_historical_pr_for_thread`);
+  - no link of the same repository and branch is still open.
+
+  Step 2 of the plan keeps the worktree when HEAD was committed after `mergedAt`. GOAT 1 compares the pull request's head SHA here; links carry no SHA, so the commit time stands in for it. The existing commit-saved and local-change checks still run.
+
+  `pr_sync.rs` `finish` wakes a cleanup pass (`request_sweep`) when a merged link is seen and the rule is on. Preview gating and the pre-move rechecks still apply.
+- **Bytes.** `crates/goat2-host-worktree/src/worktree/disk_usage.rs` does a bounded walk:
+  - It never follows a symlink and never enters a Windows reparse point.
+  - It skips other devices and counts a hard link once.
+  - On macOS it counts APFS private size, so clone-shared blocks are left out.
+  - Any bound or unreadable folder gives null.
+
+  Each cleanup entry is measured before removal (1M entries / 15 s), and `bytesFreed` sums the removed entries. The inventory shows remembered sizes and measures the rest within 1.5 s per call.
+- **Other homes.** `crates/goat2-host-worktree/src/worktree/other_homes.rs` reads the homes beside the data dir:
+  - GOAT 2 sibling data dirs (`.goat2`, `.goat2-*`): `worktrees/managed.json` and `threads/*/card.json` `workspace.worktreePath`.
+  - GOAT 1 homes (`.goat`, `.goat/desktop`, `.goat/desktop-nightly`, `.t3`, `GOAT_HOME`): `statev2.sqlite`, read-only, capped at 100,000 rows.
+
+  A home whose data exists but cannot be read keeps every worktree. The guard runs in plan step 1 and again in the pre-move recheck, as v1's `blockedSinceCheck` does. Because the base is the data dir's parent, a scratch test host only ever sees its own scratch siblings.
+- **Restore.** `worktree.restore` lives in `catalog/part5_ops.json`. Its arguments are `goat2-host-ports` `WorktreeRestoreArgs`; the router validation is in `goat2-host-mcp` and the handler in `goat2-host-core/src/mcp/part5_ops.rs`. It requires full access and a target that is the caller's own thread, a child or a thread it launched; outside clients are refused. It runs `Command::RestoreThreadWorkspace` keyed by `mcp_command_key`. GOAT 1 had no such MCP tool; this is a GOAT 2 addition.
+- **Ratchet.** `host-core-src-lines` had 21 lines of headroom, so new logic lives in `goat2-host-worktree` / `goat2-host-forge`. The pure folder-age and trash-expiry helpers moved verbatim from `cleanup_run.rs` to `goat2-host-worktree/src/worktree/cleanup_fs.rs`.
+
+## Verification
+Observed on the lane branch:
+
+- **Failing first.** With the production files from `origin/goat2` and the new tests:
+  - `worktree_on_merge_reaches_a_clean_idle_worktree_of_the_merged_branch` failed with keep "no rule applies";
+  - `a_worktree_another_goat_home_records_is_kept` failed with remove "no thread uses it";
+  - `a_removed_worktree_reports_its_measured_bytes` failed: no measured bytes;
+  - `mcp_part5_ops` `worktree_restore_brings_back_a_snapshotted_child_worktree_and_replays` failed with `unknown_path`.
+
+  All pass on the branch.
+- `goat2-host-worktree` lib 201/201, including the new `disk_usage` and `other_homes` units: symlink loop, hard link, mount bound, sibling records, thread cards, unreadable data, GOAT 1 database.
+- Host-core `worktree::` 92 passed, 1 ignored.
+- `goat2-host` integration: `mcp_part5_ops` 10, `worktree_restore` 13, `worktree_threads` 34, `inbox_frames` 7, `pr_card_state` 7, `restore_setup_race` 1.
+- `goat2-host-ports`, `goat2-host-mcp-catalog` and `goat2-host-mcp` lib pass.
+- `cargo fmt --check` and `cargo clippy ... --all-targets --locked -D warnings` are clean.
+- Review round 1: grok-4.7 returned CHANGES with one P1, the merge matcher ignoring checkout, repository and open links. Fixed red-first (the other-checkout and open-link cases in the test above). Its P2s were fixed in the same commit: the restore guide's key wording, Windows reparse points, the GOAT 1 row cap, and strict sibling listing.
+- `NOT RUN:` Windows and Linux runs of the new tests; load/flake proofs (no fake-child deadline tests were added).
+- `NOT RUN:` the full `goat2-engine-acp` suite. Its antigravity sign-in timing test `code_login_rejects_huge_no_newline_stdout_boundedly` failed under load in code this change does not touch; only the `GOAT_MCP_TOOL_NAMES` list changed there.
+
+## Open (fix forward, P2/P3)
+- A custom `GOAT2_DATA_DIR` whose parent is not the user's home sees no `~/.goat2*` / `~/.goat` homes. Reading the real home from every scratch host would break test isolation; this needs an explicit home option.
+- Link records carry no head SHA. Committer time after `mergedAt` stands in for GOAT 1's `headSha` equality.
+- Hard links shared with files outside the tree count fully. The size cache is keyed by path string.
+- Terminal bindings (v1 `hasTerminal`) are still not a cleanup keep.

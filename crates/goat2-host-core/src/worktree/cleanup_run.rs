@@ -621,18 +621,21 @@ pub(crate) async fn plan_facts(
                     Some(Reason::Rule(format!(
                         "beyond the most recent {k} worktrees"
                     )))
-                } else if let Some(n) = rules
+                } else if let Some(pr) = rules
                     .worktree_on_merge
-                    .then(|| host.forge().linked_thread_prs(&card.id))
-                    .and_then(|prs| {
-                        prs.into_iter().find(|l| {
-                            l.summary.state == goat2_contracts::PullRequestState::Merged
-                                && facts.entry.branch.as_deref() == Some(&l.summary.head_branch)
-                        })
+                    .then_some(facts.entry.branch.as_deref())
+                    .flatten()
+                    .and_then(|branch| {
+                        let created = card.created_at.as_ref().map(|t| t.0.as_str());
+                        let path = &facts.entry.path;
+                        host.forge()
+                            .merged_pr_for_worktree(&card.id, created, path, branch)
                     })
-                    .map(|l| l.summary.number)
                 {
-                    Some(Reason::Rule(format!("pull request #{n} was merged")))
+                    Some(Reason::Merged(
+                        pr.number,
+                        pr.merged_at.as_deref().and_then(ms_of),
+                    ))
                 } else if unchanged_applies {
                     // Plain `merge-base --is-ancestor` matches brand-new zero-commit worktrees
                     // branched from origin/<default>, so it belongs strictly to `worktree_unchanged`
@@ -709,6 +712,9 @@ enum Reason {
     Rule(String),
     /// `worktree_unchanged`: removed only when HEAD is in the default branch (step 2).
     Unchanged,
+    /// `worktree_on_merge` (P5-07): pull request #n merged at that time; removed only when HEAD was
+    /// committed by then (a branch that moved on after the merge keeps its worktree, step 2).
+    Merged(std::num::NonZeroU32, Option<i64>),
 }
 
 /// A worktree a rule reached, waiting for its git checks (step 2 of the plan).
@@ -739,6 +745,18 @@ impl PendingCheck<'_> {
         };
         let reason = match &self.reason {
             Reason::Rule(r) => r.clone(),
+            Reason::Merged(n, merged_at) => {
+                let head = facts.head.as_deref().unwrap_or("HEAD");
+                let args = ["show", "-s", "--format=%ct", head];
+                let at = super::remove_host::line(git, &facts.entry.path, &args, 10).await;
+                let at = at.and_then(|s| s.trim().parse::<i64>().ok());
+                match (at, merged_at) {
+                    (Some(at), Some(m)) if at * 1000 <= *m => {
+                        format!("pull request #{n} was merged")
+                    }
+                    _ => return keep(format!("has commits after pull request #{n} merged")),
+                }
+            }
             Reason::Unchanged => match integrated_with_default(git, repo, facts).await {
                 Some(true) => "no commits beyond the default branch".into(),
                 Some(false) => "no commits beyond the project branch".into(),
