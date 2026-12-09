@@ -29,46 +29,53 @@ Baseline `origin/goat2` 3676f7f336 (2026-12-09). Inferred from reading code at t
   `viewportWidth`. No desktop-side P3-08 defect found in scope.
 
 ## Decisions
-Line pins below are at f2d75dec37.
+Line pins below are at 18ab19383a.
 
-- Track held input in the CDP lease itself (`AutomationHeldInput.ts`, wired at `AutomationPorts.ts:597`), so
+- Track held input in the CDP lease itself (`AutomationHeldInput.ts`, wired at `AutomationPorts.ts:630`), so
   every caller (click, press_key, drag, set_value, future ops) is covered. On any lease end except a closed or
-  replaced page (`AutomationPorts.ts:630`), and for a press that lands after the lease ended mid-send
-  (`AutomationPorts.ts:619`), send `Input.cancelDragging`, `mouseReleased` at the press point (buttons 0) and
-  `keyUp` on the leased session, inside the agent input injection window (GOAT 1 parity above).
-- A2 fold (Grok 4.7 A-Gate P0): that injection window awaits a wake (and keys a focus probe) before sending, so the
-  release is kept per tab (`AutomationPorts.ts:177`) and a new lease waits for it, bounded at 1000 ms, at its start and
-  after superseding an older lease (`AutomationPorts.ts:572`, `AutomationPorts.ts:585`). Without this the release
-  could land after, and let go of, the next lease's press.
-- An intercepted HTML5 drop consumes the press before it is sent (`AutomationPorts.ts:733`, A-Gate P1): a takeover
+  replaced page (`AutomationPorts.ts:662`), and for a press that lands after the lease ended mid-send
+  (`AutomationPorts.ts:651`), send `Input.cancelDragging`, `mouseReleased` at the press point (buttons 0) and
+  `keyUp` on the leased session, inside the agent input injection window (GOAT 1 parity above). Focus emulation
+  stays on until that release went out, so CDP keys still reach the page.
+- Ordering (A-Gate P0, C-Gate P0, both Grok 4.7 xhigh): the injection window awaits a wake (and keys a focus probe)
+  before sending, and a press may still be in flight when its lease is superseded. Each tab keeps its pending
+  releases and its in-flight agent input sends (`AutomationPorts.ts:181`, flight begun at `AutomationPorts.ts:733`
+  and settled after `noteHeld`). A new lease waits for both, bounded at 1000 ms, at its start and after superseding
+  an older lease (`AutomationPorts.ts:604`, `AutomationPorts.ts:618`). A release outlived by the bound is fenced
+  into a no-op so it cannot let go of the next press; a failed wake still sends the release on the session.
+- An intercepted HTML5 drop consumes the press before it is sent (`AutomationPorts.ts:771`, A-Gate P1): a takeover
   while the drop is in flight sends no reset; a drop refused before sending puts the press back (or releases it when
   the lease ended).
-- A lease ended by a controller change refuses as `user_in_control`/`not_in_control` (`AutomationPorts.ts:622`);
+- A lease ended by a controller change refuses as `user_in_control`/`not_in_control` (`AutomationPorts.ts:654`);
   other end reasons keep `lease_lost` (existing `AutomationPorts.test.ts` I2 expectation unchanged).
 - Mid-sequence outcomes stay `unknown`/`lost_channel`: the press landed, so a refusal would claim nothing was sent.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_p3-09-escape-hidpi | Part 6 Browser Use lane | red d9b163a770, fix d1a626e509, A-Gate red 1720e45a85, fold f2d75dec37 | see PR (2026-12-09) |
+| goat2_p3-09-escape-hidpi | Part 6 Browser Use lane | red d9b163a770, fix d1a626e509, A-Gate red 1720e45a85 and fold f2d75dec37, C-Gate red e5a6d3f32c and fold 18ab19383a | see PR (2026-12-09) |
 
 ## Verification Proofs
 - Red first on d9b163a770: `node --test src/screen/ScreenTabHeldInputCancel.test.ts` (apps/desktop) -> 5 fail / 1 pass
   (no release sent; refusal said `lease_lost`). The intercepted-drop case fails with the consume line removed.
 - A-Gate red on 1720e45a85: the in-flight drop and release-ordering cases fail (reset after the drop; old release at
   index 13 after the next press at 9).
-- On f2d75dec37: same file 9/9 pass; `node --test 'src/**/*.test.ts'` (apps/desktop) 1259 pass, 0 fail, 1 skipped;
+- C-Gate red on e5a6d3f32c: the supersede-while-press-in-flight case fails (old release at 9 after the new press at 7).
+- On 18ab19383a: same file 10/10 pass; `node --test 'src/**/*.test.ts'` (apps/desktop) 1260 pass, 0 fail, 1 skipped;
   `pnpm typecheck` (apps/desktop) clean; `pnpm check:ratchets` exit 0; `python3 scripts/v1-lift.py --check` 0 problems;
   `node scripts/check-discipline.ts` 0 findings.
-- NOT RUN: live Electron run with a real person Escape on a Retina and a Windows 125%/150% display; Windows/Linux
-  desktop suites; full CI lane.
+- NOT RUN: a test for the 1000 ms timeout fence (covered by reading only, to keep real time out of the suite); live
+  Electron run with a real person Escape on a Retina and a Windows 125%/150% display; Windows/Linux desktop suites;
+  full CI lane.
 
 ## Open Gaps
-- P2 (A-Gate, fix forward): a takeover after the first `mouseMoved` of a click is reported unknown (true: an input
-  landed), so the host does not pause the cursor as Takeover; the next call is refused `user_in_control` and pauses it.
-- P2 (A-Gate, fix forward): `Input.setInterceptDrags` is turned off in a finally that can race a release; harmless.
+- P2 (A-Gate/C-Gate, fix forward): a takeover after the first `mouseMoved` of a click is reported unknown (true: an
+  input landed), so the host does not pause the cursor as Takeover; the next call is refused `user_in_control` and
+  pauses it.
+- P2 (fix forward): `runWithDragIntercept` turns `Input.setInterceptDrags` off in a finally without awaiting, which can
+  pass a reset's `cancelDragging`.
 - P3 (out of scope, `apps/desktop/src/preview/Screencast.ts`): the screenshot CSS width comes from the layout viewport
   `clientWidth`, which excludes a classic (non-overlay) scrollbar while the captured image includes it, so a resize to
-  CSS width can compress the image by the scrollbar width on Windows. Next: measure on a Windows 125% display.
+  CSS width can compress the image by the scrollbar width on Windows (inferred from reading code). Next: measure on a
+  Windows 125% display.
 - Waits between polls (`wait_for`, target timeouts) notice a takeover at the next poll, at most about 100 ms later.
-
