@@ -402,15 +402,25 @@ describe("NotificationSettingsScreen 4-way alert style, sound presets & persiste
     __resetSoundPresetAudioForTests();
 
     const { container } = renderSettings();
+    // Default "Chime" delegates to the bundled MP3 fallback (preferFallbackForDefault: true) to match runtime playback.
+    await selectOption(container, "Completed sound preset", "Chime");
+    scheduledFrequencies = [];
+    const defaultPreviewBtn = container.querySelector<HTMLButtonElement>('[data-sound-preview="completed"]');
+    expect(defaultPreviewBtn?.disabled).toBe(false);
+    await act(async () => {
+      defaultPreviewBtn?.click();
+    });
+    expect(scheduledFrequencies).toEqual([]);
+
+    // Non-default presets synthesize their distinct Web Audio frequency profiles.
     const seenCompleted = new Set<string>();
-    const presetLabels: ReadonlyArray<readonly ["chime" | "subtle" | "bell" | "ping", string]> = [
-      ["chime", "Chime"],
+    const synthPresetLabels: ReadonlyArray<readonly ["subtle" | "bell" | "ping", string]> = [
       ["subtle", "Subtle"],
       ["bell", "Bell"],
       ["ping", "Ping"],
     ];
 
-    for (const [presetId, label] of presetLabels) {
+    for (const [presetId, label] of synthPresetLabels) {
       await selectOption(container, "Completed sound preset", label);
       scheduledFrequencies = [];
       const previewBtn = container.querySelector<HTMLButtonElement>('[data-sound-preview="completed"]');
@@ -423,7 +433,7 @@ describe("NotificationSettingsScreen 4-way alert style, sound presets & persiste
       );
       seenCompleted.add(scheduledFrequencies.join(","));
     }
-    expect(seenCompleted.size).toBe(4);
+    expect(seenCompleted.size).toBe(3);
 
     // Selecting "None" for needs-input disables Preview and produces zero oscillators.
     await selectOption(container, "Needs input sound preset", "None");

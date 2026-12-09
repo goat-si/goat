@@ -1,6 +1,11 @@
 import { desktopText, desktopPluralId, setDesktopUiStrings, DESKTOP_TEXT_EN, localizeHostBlocked, type DesktopTextId } from "./i18n/desktopText.ts";
 import type { MacPermissionTarget } from "./permissions/MacPermissionHelper.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
+import {
+  applyWindowsAppUserModelId,
+  safeInstallDesktopTray,
+  syncWindowsStartMenuShortcutAumid,
+} from "./notifications/desktopPlatformIdentity.ts";
 import { openExternalUrlSafe } from "./shell/openExternal.ts";
 // GOAT 2 Electron shell (docs/structure/10_processes.md): main owns windows only. It attaches to this
 // machine's running goat2-host (host.json, one server per machine: PRD /lifecycle) or starts one as
@@ -244,6 +249,11 @@ function readBuildInfo(): BuildInfo {
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
 registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
 app.setName(RUNTIME_APP_NAME);
+applyWindowsAppUserModelId({
+  platform: process.platform,
+  identity: CHANNEL,
+  setAppUserModelId: (id) => app.setAppUserModelId(id),
+});
 app.setPath("userData", join(DATA_DIR, "desktop"));
 
 const versionLabel = `${build.branch} ${build.commit}${build.dirty ? "+dirty" : ""}`;
@@ -1916,9 +1926,20 @@ if (!app.requestSingleInstanceLock()) {
     for (const url of queuedStartupUrls) openIncomingUrl(url);
     for (const value of process.argv) openIncomingUrl(value);
     if (liveAppWindows().length === 0) createWindow();
+    syncWindowsStartMenuShortcutAumid({
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+      identity: CHANNEL,
+      execPath: process.execPath,
+      appDataDir: process.env.APPDATA,
+      existsSync,
+      readShortcutLink: (shortcutPath) => shell.readShortcutLink(shortcutPath),
+      writeShortcutLink: (shortcutPath, operation, options) => shell.writeShortcutLink(shortcutPath, operation, options),
+      log,
+    });
     // The first window is loading: the tray and the system-wake hooks are built while its renderer starts (SB-01). No
     // tray feed can come before this: it comes from the page over IPC, on a later turn.
-    desktopTray = lazy.installDesktopTray({ platform: process.platform, appName: DISPLAY_NAME,
+    desktopTray = safeInstallDesktopTray(process.platform, process.env, () => lazy.installDesktopTray({ platform: process.platform, appName: DISPLAY_NAME,
       createImage: () => nativeImage.createEmpty(), createTray: image => {
         const tray = new Tray(image);
         return { setContextMenu: menu => tray.setContextMenu(menu as Electron.Menu), setToolTip: text => tray.setToolTip(text),
@@ -1942,7 +1963,7 @@ if (!app.requestSingleInstanceLock()) {
           }
         },
         openApp: activateTrayWindow, newThread: () => pickTrayAction({ kind: 'new-thread' }), quit: () => app.quit() },
-    });
+    }), log) ?? undefined;
     app.once('will-quit', () => desktopTray?.destroy());
     const stopSystemWake = lazy.installDesktopSystemWake(
       powerMonitor,
