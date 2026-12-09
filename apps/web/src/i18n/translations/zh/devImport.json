@@ -1,8 +1,10 @@
 {
   "devImport.action": "从 GOAT 2 (Dev) 导入设置",
   "devImport.bannerDescription": "从 GOAT 2 (Dev) 复制你的提供方实例、设置、项目和已批准的设置脚本。现有文件、密钥、提供方登录、Pen 状态和线程都不会被改动。",
+  "devImport.dismissErrorFallback": "无法关闭导入提示。",
   "devImport.done": "完成",
   "devImport.eyebrow": "在这台设备上发现了 GOAT 2 (Dev)",
+  "devImport.importErrorFallback": "无法从 GOAT 2 (Dev) 导入设置。",
   "devImport.importing": "正在导入…",
   "devImport.item.approvedSetupScripts": "已批准的设置脚本",
   "devImport.item.projects": "项目",

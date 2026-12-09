@@ -383,10 +383,14 @@ type fcmSendBody struct {
 
 // fcmChannel maps a push kind to the Android notification channel the app creates for it.
 func fcmChannel(kind string) string {
-	if kind == PushKindNeedsYou {
+	switch kind {
+	case PushKindNeedsYou:
 		return "needs_you"
+	case PushKindTurnCompleted, PushKindTurnFailed:
+		return "turn_updates"
+	default:
+		return "bot_replies"
 	}
-	return "bot_replies"
 }
 
 // Send posts one notification. Error text names the HTTP status and FCM error code only.

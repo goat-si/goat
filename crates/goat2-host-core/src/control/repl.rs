@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use goat2_contracts::{
-    ScreenCellActionKind, ScreenRunMeta, ScreenRunStatus, ScreenTargetLabel, ThreadId, ThreadKind,
+    ScreenCellActionKind, ScreenRunMeta, ScreenRunStatus, ThreadId, ThreadKind,
     sanitize_screen_run_meta,
 };
 use goat2_host_kit::http_guard::HttpGuard;
@@ -542,37 +542,17 @@ async fn post_run(
         ScreenCellActionKind::Mixed | ScreenCellActionKind::Unknown(_) => "mixed",
     };
 
-    let scrubbed_targets: Vec<ScreenTargetLabel> = raw_targets
-        .into_iter()
-        .filter(|t| {
-            redact_host_text(&state.host, &t.label) == t.label
-                && t.bundle_id
-                    .as_deref()
-                    .is_none_or(|b| redact_host_text(&state.host, b) == b)
-                && t.tab_id
-                    .as_deref()
-                    .is_none_or(|id| redact_host_text(&state.host, id) == id)
-        })
-        .collect();
+    let mut scrubbed_targets = crate::screen::supervisor::scrub_screen_targets(raw_targets, |s| {
+        redact_host_text(&state.host, s)
+    });
+    crate::cua::desktop_apps::enrich_screen_target_app_icons(
+        &mut scrubbed_targets,
+        state.host.inner.files.assets(),
+        state.host.inner.opts.skills_home_dir.as_deref(),
+    );
 
-    let scrubbed_calls: Vec<_> = calls
-        .into_iter()
-        .map(|mut call| {
-            if call.subject.as_ref().is_some_and(|subject| {
-                redact_host_text(&state.host, &subject.label) != subject.label
-            }) {
-                call.subject = None;
-            }
-            if call
-                .error_code
-                .as_ref()
-                .is_some_and(|code| redact_host_text(&state.host, code) != *code)
-            {
-                call.error_code = None;
-            }
-            call
-        })
-        .collect();
+    let scrubbed_calls =
+        crate::screen::supervisor::scrub_screen_calls(calls, |s| redact_host_text(&state.host, s));
 
     let screen_run_meta = sanitize_screen_run_meta(&ScreenRunMeta {
         cell_id: Some(cell_id.clone()),

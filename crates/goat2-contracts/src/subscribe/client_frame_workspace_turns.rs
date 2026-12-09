@@ -215,6 +215,22 @@ macro_rules! client_frame_workspace_turns {
                 client_request_id: String,
                 app: crate::desktop_apps::NativeAppIconRef,
             },
+            /// Mint a private capability URL (`/api/assets/{token}/surface-icon.png`) for a cached
+            /// surface tool icon PNG identified by its 64-hex SHA-256 `iconHash` on a
+            /// `ScreenTargetLabel`. Strictly read-only, bounded lookup inside
+            /// `<dataDir>/cache/surface-icons/`, answered afresh (never replayed).
+            #[serde(deserialize_with = "closed_surface_icon_url")]
+            #[schemars(extend("additionalProperties" = false))]
+            SurfaceIconUrl {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 64, max = 64))]
+                icon_hash: String,
+            },
             /// Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one
             /// with `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`
             /// with `assetUrl`, the same shape and rules as `create_asset_url` (the host's one asset service,

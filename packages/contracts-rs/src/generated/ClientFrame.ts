@@ -18,6 +18,7 @@ import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
 import type { CleanupPreviewResponse } from "./CleanupPreviewResponse.ts";
 import type { ClientPreferencesPatch } from "./ClientPreferencesPatch.ts";
+import type { ClientSurfaceKind } from "./ClientSurfaceKind.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
 import type { ComposerContextRecord } from "./ComposerContextRecord.ts";
 import type { CursorNameLabel } from "./CursorNameLabel.ts";
@@ -37,6 +38,7 @@ import type { GitRefName } from "./GitRefName.ts";
 import type { GitStackedAction } from "./GitStackedAction.ts";
 import type { GoalControlAction } from "./GoalControlAction.ts";
 import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
+import type { HostNotificationSettings } from "./HostNotificationSettings.ts";
 import type { InheritedHistoryCursor } from "./InheritedHistoryCursor.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputModeKnown } from "./InputModeKnown.ts";
@@ -128,6 +130,7 @@ import type { SourceControlWritingStyle } from "./SourceControlWritingStyle.ts";
 import type { StartMode } from "./StartMode.ts";
 import type { StopAgentTarget } from "./StopAgentTarget.ts";
 import type { StorageCleanupSettingsPatch } from "./StorageCleanupSettingsPatch.ts";
+import type { SurfaceFaviconDataUrl } from "./SurfaceFaviconDataUrl.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadEnvModeKnown } from "./ThreadEnvModeKnown.ts";
@@ -311,6 +314,11 @@ cuaStrictInputGuards?: boolean,
  */
 enableAgentBrowserAccess?: boolean,
 /**
+ * Replaces [crate::HostSettings::blocked_browser_hosts] (whole list). Absent leaves it; null or an
+ * entry that is not a host name refuses the update. A person's setting.
+ */
+blockedBrowserHosts?: Array<string>,
+/**
  * Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.
  */
 showAgentCursor?: boolean,
@@ -420,9 +428,49 @@ remoteLiveAccess?: RemoteLiveAccessPatch,
  */
 pullRequestWatchPolicy?: PullRequestWatchPolicy,
 /**
+ * Sets [crate::HostSettings::notifications]. Absent leaves it unchanged; null is invalid.
+ */
+notifications?: HostNotificationSettings,
+/**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
-machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
+machine?: MachineRef, } | { "type": "set_client_presence",
+/**
+ * Monotonic sequence number per connection (`seq < last` dropped, `seq == last` refreshes TTL).
+ */
+seq: number,
+/**
+ * Surface kind reported by the client (host overrides to `Mobile` on phone sockets).
+ */
+deviceKind: ClientSurfaceKind,
+/**
+ * Whether the window/app currently holds focus.
+ */
+focused: boolean,
+/**
+ * Whether the window/app is currently visible (not minimized/backgrounded).
+ */
+visible: boolean,
+/**
+ * Current top-level UI mode (for example `"threads"`, `"inbox"`, `"bots"`, `"settings"`).
+ */
+mode?: string,
+/**
+ * Thread ids currently displayed on screen on this connection (capped on the host).
+ */
+activeThreadIds?: Array<string>,
+/**
+ * Currently selected inbox request id on this connection, if any.
+ */
+selectedInboxRequestId?: string,
+/**
+ * Whether voice capture is active on this connection.
+ */
+voiceActive: boolean,
+/**
+ * Whether OS banners are deliverable on this connection (permission granted and enabled).
+ */
+bannersDeliverable: boolean, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
 /**
  * Add or change this MCP server on another Pen-linked machine (only sent when
  * `host_status.remoteMcpEdit` is true): that machine stores it; the secret values travel
@@ -900,7 +948,7 @@ threadId: ThreadId,
 /**
  * The thread's machine; omitted for the current host.
  */
-machine?: MachineRef, relativePath: string, contents: string, expectedVersion?: string, textFormat?: WorkspaceTextFormat, } | { "type": "native_app_icon_url", reqId: string, clientRequestId: string, app: NativeAppIconRef, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, text: string, mode: InputModeKnown,
+machine?: MachineRef, relativePath: string, contents: string, expectedVersion?: string, textFormat?: WorkspaceTextFormat, } | { "type": "native_app_icon_url", reqId: string, clientRequestId: string, app: NativeAppIconRef, } | { "type": "surface_icon_url", reqId: string, clientRequestId: string, iconHash: string, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, text: string, mode: InputModeKnown,
 /**
  * Attachments to send with the text. One uploaded through `create_attachment_upload_url`
  * (C5-36) is named by `{type, id: attachmentId, name, mimeType, sizeBytes}`; `blob` may be
@@ -1148,7 +1196,7 @@ runtimeMode?: RuntimeMode,
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
  */
-machine?: MachineRef, } | { "type": "desktop_screen_attach", reqId: string, version: number, epoch: ScreenRelayEpoch, relayCredential: ScreenRelayCredential, machine?: ScreenRelayMachine, capabilities?: ScreenRelayCapabilities, } | { "type": "screen_tab_reply", id: ScreenRelayRequestId, outcome: ScreenTabOutcome, } | { "type": "permission_guide_reply", id: ScreenRelayRequestId, outcome: PermissionGuideOutcome, } | { "type": "screen_tab_event", threadKey: ScreenRelayThreadKey, tabRef: ScreenTabRef, kind: ScreenTabEventKind, controller?: ScreenTabController, title?: string, url?: string, reset?: ScreenTabReset, navPhase?: ScreenTabNavPhase, canGoBack?: boolean, canGoForward?: boolean, surfaceGeneration?: number, } | { "type": "subscribe_memory", subId: string,
+machine?: MachineRef, } | { "type": "desktop_screen_attach", reqId: string, version: number, epoch: ScreenRelayEpoch, relayCredential: ScreenRelayCredential, machine?: ScreenRelayMachine, capabilities?: ScreenRelayCapabilities, } | { "type": "screen_tab_reply", id: ScreenRelayRequestId, outcome: ScreenTabOutcome, } | { "type": "permission_guide_reply", id: ScreenRelayRequestId, outcome: PermissionGuideOutcome, } | { "type": "screen_tab_event", threadKey: ScreenRelayThreadKey, tabRef: ScreenTabRef, kind: ScreenTabEventKind, controller?: ScreenTabController, title?: string, url?: string, reset?: ScreenTabReset, navPhase?: ScreenTabNavPhase, canGoBack?: boolean, canGoForward?: boolean, surfaceGeneration?: number, } | { "type": "screen_tab_favicon", threadKey: ScreenRelayThreadKey, tabId: string, origin: string, dataUrl: SurfaceFaviconDataUrl, } | { "type": "subscribe_memory", subId: string,
 /**
  * Settings > Memory for another Pen-linked machine (only sent when
  * `host_status.remoteMemory`): that machine's memory store answers.
@@ -1257,7 +1305,7 @@ address: string,
 /**
  * This machine's name in the joined fleet; absent keeps its Pen name.
  */
-name?: string, } | { "type": "code_join_finish", reqId: string, clientRequestId: string, joinId: string, confirm: boolean, } | { "type": "lan_lease", reqId: string, clientRequestId: string, leaseId: string, release: boolean, } | { "type": "code_join_answer", reqId: string, clientRequestId: string, id: string, accept: boolean, } | { "type": "machine_invite_create", reqId: string, clientRequestId: string, } | { "type": "machine_join_invite", reqId: string, clientRequestId: string,
+name?: string, } | { "type": "code_join_finish", reqId: string, clientRequestId: string, joinId: string, confirm: boolean, } | { "type": "lan_lease", reqId: string, clientRequestId: string, leaseId: string, release: boolean, } | { "type": "code_join_answer", reqId: string, clientRequestId: string, id: string, accept: boolean, } | { "type": "account_join_answer", reqId: string, clientRequestId: string, id: string, accept: boolean, } | { "type": "machine_invite_create", reqId: string, clientRequestId: string, } | { "type": "machine_join_invite", reqId: string, clientRequestId: string,
 /**
  * Single-use Pen 2 invite token minted by the target machine.
  */

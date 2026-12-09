@@ -66,5 +66,6 @@
   "welcome.providers.setupAction": "Configurar",
   "welcome.providers.skip": "Omitir por ahora",
   "welcome.providers.title": "Conecta tus agentes",
-  "welcome.providers.unknown": "Estado desconocido"
+  "welcome.providers.unknown": "Estado desconocido",
+  "welcome.providers.zeroConnectedHint": "Aún no hay agentes conectados. Puedes omitir este paso e instalar o iniciar sesión en cualquier momento desde el selector de modelos o Configuración › Proveedores."
 }

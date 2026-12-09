@@ -48,8 +48,10 @@ impl Store {
         if let Err(e) = self.write_cache(&mut slot) {
             slot.stale = true;
             slot.cache_error = Some(e.to_string());
+            self.want_flush();
             return Err(e);
         }
+        self.want_flush();
         Ok(Some(self.with_counts(slot.card.clone())))
     }
 
@@ -152,6 +154,18 @@ impl Store {
     /// Number of indexed cards, without copying the snapshot.
     pub fn card_count(&self) -> usize {
         lock(&self.shared).cards.len()
+    }
+
+    /// Total open asks and resends across local cards, summed in place without cloning cards.
+    pub fn local_open_asks_count(&self) -> u32 {
+        lock(&self.shared)
+            .cards
+            .values()
+            .filter(|card| card.machine.is_none())
+            .fold(0u32, |acc, card| {
+                acc.saturating_add(card.open_asks)
+                    .saturating_add(card.open_resends.unwrap_or(0))
+            })
     }
 
     /// The newest `cardSeq` the store has numbered (the cursor `cards_after` would answer), read

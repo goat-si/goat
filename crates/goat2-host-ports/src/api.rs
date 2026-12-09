@@ -9,6 +9,7 @@
 
 pub use goat2_host_api::*;
 
+use crate::unshipped::Unshipped;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -169,6 +170,16 @@ pub trait WsHost: Send + Sync + 'static {
     fn disconnect_ui(&self, conn_id: u64) {
         let _ = conn_id;
     }
+    /// Record a fire-and-forget client surface presence heartbeat for `conn_id`.
+    /// When `is_phone` is true, the host forces `ClientSurfaceKind::Mobile`.
+    fn update_presence(
+        &self,
+        conn_id: u64,
+        is_phone: bool,
+        update: goat2_host_kit::presence_registry::PresenceUpdate,
+    ) {
+        let _ = (conn_id, is_phone, update);
+    }
     /// The `providers` list: the current value (`None` until the first probes finished) and
     /// every change.
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
@@ -192,7 +203,7 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_projects(
         &self,
     ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Err("this feed is not available yet".to_owned())
+        Err(Unshipped::Feed.message().to_owned())
     }
     fn watch_project_clones(
         &self,
@@ -662,6 +673,11 @@ pub trait WsHost: Send + Sync + 'static {
     /// Machines waiting to join through this one with a code: sent as `host_status.codeJoins` (the host wakes the
     /// status feed when the list changes).
     fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
+        Vec::new()
+    }
+    /// Machines waiting for owner approval to join this account's locked mesh: sent as
+    /// `host_status.accountJoinApprovals` to local desktop UI windows only (never phones).
+    fn account_join_approvals(&self) -> Vec<goat2_contracts::AccountJoinApprovalRequest> {
         Vec::new()
     }
     /// This host answers `tailnet_peers_list`: sent as `host_status.tailnetPeers`.

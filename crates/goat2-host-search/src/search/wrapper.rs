@@ -637,6 +637,10 @@ impl ThreadStore for SearchingStore {
     fn flush(&self) -> StoreResult<()> {
         self.inner.flush()
     }
+
+    fn set_flush_waker(&self, waker: crate::store::StoreFlushWaker) -> bool {
+        self.inner.set_flush_waker(waker)
+    }
 }
 
 /// One search on a blocking thread (the index reads SQLite), for every caller: the UI's

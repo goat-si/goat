@@ -98,10 +98,15 @@ function registerRemoteBrowserTab(tab: RemoteBrowserTab): void {
 /**
  * Watches the client's remote threads and opens each Browser tab the active run of their agents uses, once per tab for
  * this app session: a tab the person closed does not come back from a later cell on it. Local threads are left out
- * (their tabs reach this window through the desktop bridge). Scans only the lines a view gained since the last look.
- * Returns the unsubscribe.
+ * (their tabs reach this window through the desktop bridge) unless `includeHostThreads` is set: a window without the
+ * desktop bridge (hosted web over WS) gets the host's own threads' tabs the same way and shows the host's live view
+ * (Track 6A-3). Scans only the lines a view gained since the last look. Returns the unsubscribe.
  */
-export function watchRemoteBrowserTabs(client: Pick<HostClient, "getSnapshot" | "subscribe">): () => void {
+export function watchRemoteBrowserTabs(
+  client: Pick<HostClient, "getSnapshot" | "subscribe">,
+  options: { readonly includeHostThreads?: boolean } = {},
+): () => void {
+  const includeHostThreads = options.includeHostThreads === true;
   const seen = new Set<string>();
   const scanned = new Map<string, { readonly runId: string; readonly lines: Lines; readonly length: number }>();
   let lastCards: unknown;
@@ -122,7 +127,7 @@ export function watchRemoteBrowserTabs(client: Pick<HostClient, "getSnapshot" | 
     lastThreads = threads;
     const live = new Set<string>();
     for (const [threadKey, card] of Object.entries(cards)) {
-      if (!card?.machine || !card.activeRunId || card.archivedAt !== null || card.fenced) continue;
+      if (!card || (!card.machine && !includeHostThreads) || !card.activeRunId || card.archivedAt !== null || card.fenced) continue;
       const view = threads[threadKey];
       if (!view) continue;
       live.add(threadKey);

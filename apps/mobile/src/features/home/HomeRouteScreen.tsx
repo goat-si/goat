@@ -43,6 +43,9 @@ import { GoatBotModelAndroidMenu } from "../goat-bot/GoatBotModelAndroidMenu";
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
 import { WorkspaceTabHeaderAboveContext } from "../workspace/workspace-tab-header-context";
 import { openSettings } from "../settings/settings-navigation";
+import { selectHubEnvironmentId } from "../connection/hubEnvironment";
+import { useStoredHubEnvironment } from "../connection/useStoredHubEnvironment";
+import { OfflineHubRecoveryBanner } from "../connection/OfflineHubRecoveryBanner";
 import { useSelectWorkspaceTab } from "../workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 
@@ -77,6 +80,7 @@ export function HomeRouteScreen() {
   );
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();
+  const savedHub = useStoredHubEnvironment();
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
   const [localSearchQuery, setLocalSearchQuery] = useState("");
@@ -339,6 +343,24 @@ export function HomeRouteScreen() {
           />
         )}
         {tabHeaderAbove && Platform.OS === "android" ? null : homeHeader}
+        <OfflineHubRecoveryBanner
+          catalogReady={!catalogState.isLoadingConnections}
+          environments={workspaceEnvironments
+            .filter((env) => !env.isRelayManaged)
+            .map((env) => ({
+              environmentId: env.environmentId,
+              label: env.environmentLabel,
+              connectionState: env.connectionState,
+              isEnabled: env.isEnabled,
+            }))}
+          preferredHubId={selectHubEnvironmentId(
+            workspaceEnvironments.filter((env) => !env.isRelayManaged),
+            savedHub.storedHubId,
+          )}
+          onSwitchToMachine={setSelectedEnvironmentId}
+          onPromoteToHub={savedHub.setHubEnvironment}
+          onManageMachines={() => openSettings(navigation, "SettingsEnvironments")}
+        />
 
         <HomeScreen
           catalogState={catalogState}

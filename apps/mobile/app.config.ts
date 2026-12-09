@@ -26,6 +26,9 @@ const personalTeamBundleIdentifier = repoEnv.GOAT_IOS_PERSONAL_TEAM_BUNDLE_ID?.t
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
 const fromRepoRoot = (relativePath: string) => `../../${relativePath}`;
+// QR pairing (expo-camera) and composer Take Photo (expo-image-picker) share the iOS camera prompt.
+const CAMERA_PERMISSION =
+  "Allow GOAT 2 to use your camera to take photos for your messages and scan pairing QR codes.";
 // Android layers are rendered by scripts/export-android-icons.ts from the shared GOAT mark.
 // The wordmark sits inside the adaptive safe zone; the channel color is a full-bleed background.
 const androidAdaptiveForeground = "./assets/android-icon-foreground.png";
@@ -361,7 +364,7 @@ const config: ExpoConfig = {
     [
       "expo-camera",
       {
-        cameraPermission: "Allow GOAT 2 to access your camera so you can scan pairing QR codes.",
+        cameraPermission: CAMERA_PERMISSION,
         microphonePermission: false,
         barcodeScannerEnabled: true,
         recordAudioAndroid: false,
@@ -371,6 +374,8 @@ const config: ExpoConfig = {
       "expo-image-picker",
       {
         photosPermission: false,
+        // Take Photo in the composers; expo-camera writes the same NSCameraUsageDescription.
+        cameraPermission: CAMERA_PERMISSION,
         // Setting microphonePermission: false makes expo-image-picker emit
         // tools:node="remove" for android.permission.RECORD_AUDIO, breaking voice input.
         microphonePermission: "Allow GOAT 2 to use your microphone for voice input.",

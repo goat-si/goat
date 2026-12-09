@@ -20,6 +20,7 @@
   "app.errorBoundary.title": "出了点问题",
   "app.errorBoundary.tryAgain": "重试",
   "app.hostRefused": "主机未接受此请求。",
+  "app.hostStartMenuHint": "解决问题后，可通过应用菜单（GOAT › 启动主机）重试。",
   "app.loading": "正在加载…",
   "app.loadingBots": "正在加载机器人…",
   "app.reload": "重新加载"

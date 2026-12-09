@@ -230,7 +230,7 @@ pub fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
 /// std `output()` for a command whose stdio the caller left unset: its defaults (stdin null, stdout
 /// and stderr piped), spawned under the host's spawn lock (goat2_engine_api::spawn_guard), waited
 /// outside it.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn locked_output(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -468,18 +468,24 @@ pub fn process_gone(pid: u32) -> Option<bool> {
             return Some(std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
         }
         // Exited but not yet reaped by its parent (a zombie, state Z): it has exited.
-        let stat = locked_output(std::process::Command::new("ps").args([
-            "-o",
-            "stat=",
-            "-p",
-            &pid.to_string(),
-        ]))
-        .ok()?;
-        Some(
-            String::from_utf8_lossy(&stat.stdout)
-                .trim()
-                .starts_with('Z'),
-        )
+        // macOS and Linux read the state from the kernel (P4-B: no `ps` child per check).
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        return crate::process_identity::zombie(pid);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let stat = locked_output(std::process::Command::new("ps").args([
+                "-o",
+                "stat=",
+                "-p",
+                &pid.to_string(),
+            ]))
+            .ok()?;
+            Some(
+                String::from_utf8_lossy(&stat.stdout)
+                    .trim()
+                    .starts_with('Z'),
+            )
+        }
     }
     // Windows: open the pid; an invalid pid is gone, an opened handle tells whether it exited, and
     // access denied (another account's process) cannot be told.
@@ -508,6 +514,16 @@ pub fn process_gone(pid: u32) -> Option<bool> {
         let _ = pid;
         None
     }
+}
+
+/// Resident memory (bytes) summed per process group id, for the host's engine memory sampler:
+/// what `ps -A -o pgid=,rss=` adds up, read from the kernel on macOS and Linux (P4-B: no `ps`
+/// child per sample). `None` where the process table cannot be read (other platforms).
+pub fn group_rss_snapshot() -> Option<std::collections::HashMap<u32, u64>> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return crate::process_identity::group_rss();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    None
 }
 
 /// Identity of a process: its start time and executable, the text `ps -o lstart= -o comm=` prints

@@ -31,6 +31,15 @@ import {
 import { Goat2CommandError } from "./wire.ts";
 
 export const GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD = "goat2.inlineToolOutputImage" as const;
+export const GOAT2_SURFACE_ICON_URL_METHOD = "goat2.surfaceIconUrl" as const;
+
+export type Goat2SurfaceIconUrlResult =
+  | { readonly status: "ok"; readonly relativeUrl: string; readonly expiresAt: number }
+  | { readonly status: "unavailable" };
+
+export interface Goat2SurfaceIconUrlInput {
+  readonly iconHash: string;
+}
 
 export type Goat2InlineToolOutputImageResult =
   | { readonly status: "inline"; readonly dataUrl: string; readonly mimeType: string }
@@ -499,6 +508,27 @@ export function resolveGoat2InlineToolOutputImage(
   );
 }
 
+export function resolveGoat2SurfaceIconUrl(
+  wire: Goat2Wire,
+  input: Goat2SurfaceIconUrlInput,
+): Effect.Effect<Goat2SurfaceIconUrlResult, never> {
+  if (!/^[0-9a-f]{64}$/u.test(input.iconHash)) {
+    return Effect.succeed<Goat2SurfaceIconUrlResult>({ status: "unavailable" });
+  }
+  return wire
+    .command({ type: "surface_icon_url", iconHash: input.iconHash })
+    .pipe(
+      Effect.map((value): Goat2SurfaceIconUrlResult => {
+        const asset = value?.assetUrl;
+        if (!asset || typeof asset.relativeUrl !== "string" || typeof asset.expiresAt !== "number") {
+          return { status: "unavailable" };
+        }
+        return { status: "ok", relativeUrl: asset.relativeUrl, expiresAt: asset.expiresAt };
+      }),
+      Effect.catch(() => Effect.succeed<Goat2SurfaceIconUrlResult>({ status: "unavailable" })),
+    );
+}
+
 export const registerGoat2MediaMethods = () => ({
   [WS_METHODS.assetsCreateUrl]: (wire: Goat2Wire, input: unknown) =>
     createGoat2AssetUrl(wire, input as AssetCreateUrlInput),
@@ -506,4 +536,6 @@ export const registerGoat2MediaMethods = () => ({
     createGoat2AttachmentUploadUrl(wire, input as AttachmentCreateUploadUrlInput),
   [GOAT2_INLINE_TOOL_OUTPUT_IMAGE_METHOD]: (wire: Goat2Wire, input: unknown) =>
     resolveGoat2InlineToolOutputImage(wire, input as Goat2InlineToolOutputImageInput),
+  [GOAT2_SURFACE_ICON_URL_METHOD]: (wire: Goat2Wire, input: unknown) =>
+    resolveGoat2SurfaceIconUrl(wire, input as Goat2SurfaceIconUrlInput),
 });

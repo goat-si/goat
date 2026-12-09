@@ -94,6 +94,8 @@ function parseInnerCalls(raw: unknown): ReadonlyArray<CodeRunInnerCall> | undefi
   return parsed.length > 0 ? parsed : undefined;
 }
 
+const SURFACE_ICON_HASH_RE = /^[0-9a-f]{64}$/u;
+
 function parseScreenTargets(raw: unknown): Array<ScreenTargetLabel> | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const targets: ScreenTargetLabel[] = [];
@@ -103,10 +105,16 @@ function parseScreenTargets(raw: unknown): Array<ScreenTargetLabel> | undefined 
     const label = nonEmptyString(entry.label);
     if (kind === undefined || label === undefined) continue;
     const bundleId = nonEmptyString(entry.bundleId);
+    const tabId = nonEmptyString(entry.tabId);
+    const rawIconHash = nonEmptyString(entry.iconHash);
+    const iconHash =
+      rawIconHash !== undefined && SURFACE_ICON_HASH_RE.test(rawIconHash) ? rawIconHash : undefined;
     targets.push({
       kind,
       label,
       ...(bundleId !== undefined ? { bundleId } : {}),
+      ...(tabId !== undefined ? { tabId } : {}),
+      ...(iconHash !== undefined ? { iconHash } : {}),
     });
   }
   return targets.length > 0 ? targets : undefined;

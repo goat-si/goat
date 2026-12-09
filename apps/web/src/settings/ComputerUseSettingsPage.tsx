@@ -26,6 +26,7 @@ import {
 } from "./ComputerUsePlatformReadinessCard.tsx";
 import { ComputerUseRemoteNoticeCard } from "./ComputerUseRemoteNoticeCard.tsx";
 import { RemoteLiveAccessCard } from "./RemoteLiveAccessCard.tsx";
+import { AgentBrowserCard } from "./AgentBrowserCard.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { useScopedHostSettingsFeed } from "./scopedHostSettings.ts";
 import { SettingsScopeSentence } from "./settingsScope.tsx";
@@ -518,6 +519,19 @@ export function ComputerUseSettingsMain({
           isRemoteScope={isRemoteScope}
           isAllEnvironments={isAllEnvironments}
           machineLabel={targetLabel}
+          scopeGeneration={scopeGeneration}
+          currentScopeGeneration={() => scopeGenRef.current}
+          savePatch={savePatch}
+          onSaved={(apply) => setLiveSettings((current) => (current ? apply(current) : current))}
+        />
+
+        {/* Agent browser: agent access switch and blocked hosts, pushed live to both browsers (Track 6A-2). */}
+        <AgentBrowserCard
+          key={`agent-browser-${scopeGeneration}`}
+          hostSettings={hostSettings}
+          settingsStatus={settingsStatus}
+          unavailableReason={unavailableReason}
+          isAllEnvironments={isAllEnvironments}
           scopeGeneration={scopeGeneration}
           currentScopeGeneration={() => scopeGenRef.current}
           savePatch={savePatch}

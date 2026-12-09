@@ -154,6 +154,7 @@ export function makeHostDouble(options: Options = {}) {
         frame.type === "subscribe_inbox" ||
         frame.type === "subscribe_terminal" ||
         frame.type === "subscribe_providers" ||
+        frame.type === "subscribe_settings" ||
         frame.type === "subscribe_host_status" ||
         frame.type === "subscribe_usage" ||
         frame.type === "subscribe_memory" ||

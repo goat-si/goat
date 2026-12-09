@@ -52,6 +52,15 @@ pub struct Attention {
     pending: std::collections::HashSet<ThreadId>,
     pending_notify: std::sync::Arc<tokio::sync::Notify>,
     dirty: bool,
+    /// Wakes the writer when [Attention::dirty] is set (P4-B: it sleeps otherwise).
+    dirty_notify: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl Attention {
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.dirty_notify.notify_one();
+    }
 }
 
 fn path(host: &Host) -> PathBuf {
@@ -174,7 +183,7 @@ pub(crate) fn commit_timer_wake(host: &Host, thread: &ThreadId, actual_seq: u64,
     let read = a.read.get(thread).copied().unwrap_or(0);
     if a.acked_expired_snooze.remove(thread).as_deref() == Some(at) || read >= actual_seq {
         if a.wakes.remove(thread).is_some() {
-            a.dirty = true;
+            a.mark_dirty();
         }
         return false;
     }
@@ -185,7 +194,7 @@ pub(crate) fn commit_timer_wake(host: &Host, thread: &ThreadId, actual_seq: u64,
             at: at.to_owned(),
         },
     );
-    a.dirty = true;
+    a.mark_dirty();
     true
 }
 
@@ -219,7 +228,7 @@ pub(crate) fn forget(host: &Host, thread: &ThreadId) {
     a.pending.remove(thread);
     *a.generations.entry(thread.clone()).or_default() += 1;
     if removed_read || removed_wake {
-        a.dirty = true;
+        a.mark_dirty();
     }
 }
 
@@ -287,7 +296,7 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
         load(host, &mut a);
         if a.wakes.get(thread).is_some_and(|wake| seq >= wake.seq) {
             a.wakes.remove(thread);
-            a.dirty = true;
+            a.mark_dirty();
         }
     }
 }
@@ -401,11 +410,11 @@ pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<Thre
         let next = (*mark).max(seq.min(last));
         if next != *mark {
             *mark = next;
-            a.dirty = true;
+            a.mark_dirty();
         }
         if a.wakes.get(thread).is_some_and(|wake| next >= wake.seq) {
             a.wakes.remove(thread);
-            a.dirty = true;
+            a.mark_dirty();
         }
         if let Some(until) = card.snoozed_until.as_deref()
             && crate::thread_actions::rules::parse_ms(until)
@@ -415,10 +424,11 @@ pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<Thre
                 .insert(thread.clone(), until.to_owned());
             if a.wakes.get(thread).is_some_and(|wake| wake.at == until) {
                 a.wakes.remove(thread);
-                a.dirty = true;
+                a.mark_dirty();
             }
         }
     }
+    host.cancel_doorbell_thread_read(thread);
     Some(serve(host, card))
 }
 
@@ -469,16 +479,17 @@ pub(crate) fn flush(host: &Host) -> std::io::Result<()> {
 
 /// Start the batched writer.
 pub(crate) fn start(host: &Host) {
-    load(
-        host,
-        &mut host.inner.bot.state().attention.lock().expect("attention"),
-    );
+    let wake = {
+        let mut a = host.inner.bot.state().attention.lock().expect("attention");
+        load(host, &mut a);
+        a.dirty_notify.clone()
+    };
     start_snapshot_worker(host);
     let h = host.clone();
     let task = tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
-            tick.tick().await;
+            wake.notified().await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
             let h2 = h.clone();
             match tokio::task::spawn_blocking(move || flush(&h2)).await {
                 Ok(Err(err)) => {
@@ -489,7 +500,7 @@ pub(crate) fn start(host: &Host) {
                         .attention
                         .lock()
                         .expect("attention")
-                        .dirty = true;
+                        .mark_dirty();
                 }
                 Err(err) => tracing::warn!(%err, "ui-state flush task failed"),
                 Ok(Ok(())) => {}

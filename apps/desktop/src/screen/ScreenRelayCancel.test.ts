@@ -6,6 +6,9 @@ import { test } from "node:test";
 import type { AgentTabRef, AutomationPort, CdpLease } from "../preview/automation/AutomationPort.ts";
 import { createScreenRelay, type RelaySocket } from "./ScreenRelay.ts";
 
+/** The agent browser policy every request carries (Track 6A-2): access on, nothing blocked. */
+const OPEN_POLICY = { generation: 0, agentAccess: true, blockedBrowserHosts: [] };
+
 const EPOCH = "0123456789abcdef0123456789abcdef";
 const CREDENTIAL = "C".repeat(43);
 const id = (n: number) => `${EPOCH}.host0123456789abcdef-1:${n}`;
@@ -87,6 +90,7 @@ function attached(port: AutomationPort) {
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const typeText = (n: number) => ({
   type: "screen_tab_request",
+  browserPolicy: OPEN_POLICY,
   id: id(n),
   threadKey: "env:t",
   budgetMs: 5_000,

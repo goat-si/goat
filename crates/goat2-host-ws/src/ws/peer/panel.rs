@@ -2,6 +2,7 @@
 //! gated frame writer and the settings/provider frame handler.
 
 use super::*;
+use goat2_host_ports::unshipped::Unshipped;
 
 pub(super) async fn upgrade_panel_stream(
     State(app): State<PeerApp>,
@@ -335,7 +336,7 @@ pub(super) fn handle_peer_settings_stream_frame(
                     Some(sub_id),
                     None,
                     "not_available",
-                    "this feed is not available yet",
+                    Unshipped::Feed.message(),
                 ),
             }
         }

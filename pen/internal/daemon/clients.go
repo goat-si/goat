@@ -147,6 +147,9 @@ func (d *Daemon) verifySameAccountClientAssertion(remote []byte, a *login.Assert
 	if _, revoked := v.Revoked[a.A.SignPub]; revoked {
 		return "", false
 	}
+	if d.pending != nil && d.pending.isDenied(a.A.SignPub, d.now()) {
+		return "", false
+	}
 	return webAccountClientID(remote), true
 }
 

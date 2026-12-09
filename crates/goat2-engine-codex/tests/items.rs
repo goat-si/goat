@@ -1,3 +1,4 @@
+use goat2_contracts::UNRESOLVED_GOAT_CALL_TITLE;
 use goat2_engine_codex::{
     contract::ThreadId,
     items::{
@@ -371,14 +372,28 @@ fn nested_goat_calls_survive_screen_redaction_only_when_route_is_known_non_scree
     );
     assert_eq!(aliased["input"], json!({"path": "html.render"}));
     assert_eq!(aliased["outputMeta"], json!({"htmlRender": page}));
-    for arguments in [
-        json!({"path": "surface.call", "args": {"path": "screen.run", "args": {"code": "private"}}}),
-        json!({"path": "surface.call"}),
-        json!({"path": "surface.call", "args": {"path": "html.render", "name": "screen.run"}}),
+    // A screen target redacts as the screen tool; an unresolved dispatcher keeps its own name
+    // (#4773) and is redacted just as fail-closed.
+    for (arguments, tool_name, title) in [
+        (
+            json!({"path": "surface.call", "args": {"path": "screen.run", "args": {"code": "private"}}}),
+            "goat_screen_run",
+            "Screen tool",
+        ),
+        (
+            json!({"path": "surface.call"}),
+            "goat_call",
+            UNRESOLVED_GOAT_CALL_TITLE,
+        ),
+        (
+            json!({"path": "surface.call", "args": {"path": "html.render", "name": "screen.run"}}),
+            "goat_call",
+            UNRESOLVED_GOAT_CALL_TITLE,
+        ),
     ] {
         let redacted = run(arguments);
-        assert_eq!(redacted["toolName"], "goat_screen_run");
-        assert_eq!(redacted["title"], "Screen tool");
+        assert_eq!(redacted["toolName"], tool_name);
+        assert_eq!(redacted["title"], title);
         assert!(redacted.get("outputMeta").is_none());
         assert!(redacted["input"].is_null());
     }
@@ -542,15 +557,32 @@ fn goat_direct_goat_call_extracts_target_and_preserves_screen_and_secret_redacti
     assert_eq!(nested["outputMeta"], json!({"htmlRender": page}));
 
     // Screen targets and ambiguous/unresolved dispatchers on `goat-direct` are redacted fail-closed.
-    for arguments in [
-        json!({"path": "screen.run", "args": {"code": "private"}}),
-        json!({"path": "surface.call", "args": {"path": "screen.run", "args": {"code": "private"}}}),
-        json!({"path": "surface.call"}),
-        json!({"path": "html.render", "name": "screen.run"}),
+    // Unresolved ones keep the goat_call name with the unresolved title (#4773).
+    for (arguments, tool_name, title) in [
+        (
+            json!({"path": "screen.run", "args": {"code": "private"}}),
+            "goat_screen_run",
+            "Screen tool",
+        ),
+        (
+            json!({"path": "surface.call", "args": {"path": "screen.run", "args": {"code": "private"}}}),
+            "goat_screen_run",
+            "Screen tool",
+        ),
+        (
+            json!({"path": "surface.call"}),
+            "goat_call",
+            UNRESOLVED_GOAT_CALL_TITLE,
+        ),
+        (
+            json!({"path": "html.render", "name": "screen.run"}),
+            "goat_call",
+            UNRESOLVED_GOAT_CALL_TITLE,
+        ),
     ] {
         let redacted = run(arguments);
-        assert_eq!(redacted["toolName"], "goat_screen_run");
-        assert_eq!(redacted["title"], "Screen tool");
+        assert_eq!(redacted["toolName"], tool_name);
+        assert_eq!(redacted["title"], title);
         assert!(redacted.get("outputMeta").is_none());
         assert!(redacted["input"].is_null());
     }

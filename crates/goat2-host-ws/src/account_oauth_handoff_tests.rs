@@ -589,3 +589,112 @@ fn a_sign_out_between_take_and_restore_keeps_the_state_gone() {
     store.restore(again, generation, 10_000);
     assert!(store.take_by_nonce(&entry.nonce, 10_001).is_none());
 }
+
+#[test]
+fn direct_oauth_url_adds_select_account_prompt_only_for_google() {
+    use super::build_direct_oauth_url;
+    let google = build_direct_oauth_url(
+        DEFAULT_LOGIN_URL,
+        "google",
+        "ABCD-EFGH",
+        "http://127.0.0.1:4193",
+        "nonce123",
+    )
+    .expect("google url");
+    let parsed_g = url::Url::parse(&google).unwrap();
+    let params_g: HashMap<String, String> = parsed_g.query_pairs().into_owned().collect();
+    assert_eq!(
+        params_g.get("prompt").map(String::as_str),
+        Some("select_account")
+    );
+
+    let github = build_direct_oauth_url(
+        DEFAULT_LOGIN_URL,
+        "github",
+        "ABCD-EFGH",
+        "http://127.0.0.1:4193",
+        "nonce123",
+    )
+    .expect("github url");
+    let parsed_gh = url::Url::parse(&github).unwrap();
+    let params_gh: HashMap<String, String> = parsed_gh.query_pairs().into_owned().collect();
+    assert!(!params_gh.contains_key("prompt"));
+}
+
+#[tokio::test]
+async fn handoff_rejects_captive_portal_html_and_empty_200_responses() {
+    for (label, content_type, body) in [
+        (
+            "captive_html",
+            "text/html; charset=utf-8",
+            "<html><body>Wi-Fi Login</body></html>",
+        ),
+        ("empty_200", "application/json", ""),
+    ] {
+        let ct = content_type.to_owned();
+        let body_str = body.to_owned();
+        let app = Router::new().route(
+            "/v1/device/complete-handoff",
+            post(move || {
+                let ct = ct.clone();
+                let body_str = body_str.clone();
+                async move {
+                    (
+                        AxumStatus::OK,
+                        [(axum::http::header::CONTENT_TYPE, ct)],
+                        body_str,
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let auth_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let auth_base = format!("http://127.0.0.1:{}", addr.port());
+
+        let pen = Arc::new(RecordingPenClient {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            complete_notify: Arc::new(Notify::new()),
+            device_code: format!("dev-{label}"),
+            user_code: "CAPT-1234".to_owned(),
+        });
+        let (base, app_handle) = spawn_guarded_app(
+            pen,
+            AccountHttpEnv::for_test(false, false, auth_base),
+            "tok",
+        )
+        .await;
+        let http = test_http();
+        let start = http
+            .post(format!("{base}/api/account/login"))
+            .bearer_auth("tok")
+            .json(&json!({ "provider": "google", "localCallbackOrigin": base }))
+            .send()
+            .await
+            .unwrap();
+        let start_body: Value = start.json().await.unwrap();
+        assert_eq!(start_body["expiresInSec"], 600);
+        let direct_url = url::Url::parse(start_body["directOAuthUrl"].as_str().unwrap()).unwrap();
+        let state = direct_url
+            .query_pairs()
+            .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+            .unwrap();
+        let cb = http
+            .get(format!(
+                "{base}/api/account/oauth/callback?state={state}&handoff=g2h_captive_test"
+            ))
+            .header("sec-fetch-dest", "document")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            cb.status(),
+            reqwest::StatusCode::BAD_GATEWAY,
+            "expected 502 for {label}"
+        );
+        app_handle.abort();
+        auth_handle.abort();
+    }
+}

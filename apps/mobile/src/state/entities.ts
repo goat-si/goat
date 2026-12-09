@@ -56,6 +56,9 @@ const EMPTY_QUIET_THREAD_ATOM = Atom.make<EnvironmentThreadStructure | null>(nul
 const EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM = Atom.make<string | null>(null).pipe(
   Atom.withLabel("mobile-assistant-message-text:empty"),
 );
+const EMPTY_REASONING_TEXT_ATOM = Atom.make<string | null>(null).pipe(
+  Atom.withLabel("mobile-reasoning-text:empty"),
+);
 const EMPTY_THREAD_TITLES: ReadonlyMap<ThreadId, string> = new Map();
 const EMPTY_THREAD_TITLES_ATOM = Atom.make(EMPTY_THREAD_TITLES).pipe(
   Atom.withLabel("mobile-thread-titles:empty"),
@@ -220,6 +223,18 @@ export function useAssistantMessageText(
     ref === null || row === undefined
       ? EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
       : environmentThreadDetails.assistantMessageTextAtom(ref, row.sourceThreadId, row.item.id),
+  );
+}
+
+/** One reasoning row's live text, or null when the thread does not hold that row. */
+export function useReasoningText(
+  ref: ScopedThreadRef | null,
+  row: OrchestrationV2ProjectedTurnItem | undefined,
+): string | null {
+  return useAtomValue(
+    ref === null || row === undefined
+      ? EMPTY_REASONING_TEXT_ATOM
+      : environmentThreadDetails.reasoningTextAtom(ref, row.sourceThreadId, row.item.id),
   );
 }
 

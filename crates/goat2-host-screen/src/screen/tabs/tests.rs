@@ -5896,6 +5896,7 @@ impl crate::screen::browser_policy::BrowserPolicySource for Switch {
         crate::screen::browser_policy::BrowserPolicy {
             agent_access: self.0.load(std::sync::atomic::Ordering::SeqCst),
             skill_disabled: false,
+            blocked_hosts: Vec::new(),
         }
     }
 }
@@ -6244,3 +6245,38 @@ async fn tab_emulate_is_reset_when_the_cell_is_stopped() {
 
 #[path = "leapfrog_tests.rs"]
 mod leapfrog;
+
+// ---- Track 6A-2: blocked browser hosts at the tab dispatcher ----
+
+/// A blocked host (or its subdomain) is refused blocked_host before the port, nothing sent; the list is read live, so
+/// a person's change applies to the very next call, and an unlisted host still reaches the port.
+#[tokio::test]
+async fn blocked_browser_host_is_refused_before_the_port_and_read_live() {
+    let (tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings {
+        blocked_browser_hosts: vec!["localhost".to_owned()],
+        ..Default::default()
+    });
+    let port = CountingPort::new(None);
+    let s = Supervisor::with_app_engine(crate::screen::test_support::ensure_helper(), None)
+        .with_tab_port(Some(port.clone() as Arc<dyn TabPort>))
+        .with_browser_policy(Arc::new(
+            crate::screen::browser_policy::SettingsBrowserPolicy::new(rx),
+        ));
+    let blocked = cell(&s, "turn", "blocked", OPEN_AND_REPORT).await;
+    assert_eq!(
+        blocked.frame["value"],
+        json!(["blocked_host", true, false]),
+        "{}",
+        blocked.frame
+    );
+    assert_eq!(port.sends(), 0, "nothing may reach a browser");
+
+    tx.send_modify(|settings| settings.blocked_browser_hosts = vec!["example.com".to_owned()]);
+    let allowed = cell(&s, "turn", "allowed", OPEN_AND_REPORT).await;
+    assert_eq!(
+        allowed.frame["value"][0], "browser_unavailable",
+        "{}",
+        allowed.frame
+    );
+    assert_eq!(port.sends(), 1, "the list is read at each call");
+}

@@ -1,16 +1,40 @@
 // Cloud Sign-In Gate — Recessed Precision / Layered Neutral (7d0d8098a72 + goat2_design_prd_20261206.md).
 // Single-layer tactile card (KEYCAP-DEPTH-01), borderless canonical GOAT 2 emblem (ICON-SYSTEM-01),
 // flat borderless quiet escape hatch (NO 4), and WCAG 2.2 AA contrast in OLED Dark + Pure Carbon Light.
-import { useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import "./recessedOnboarding.css";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
-import { isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
+import { formatEarlyAccessInputChange, isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
+import { OnboardingDiagnosticsBanner } from "../settings/onboarding/OnboardingDiagnosticsBanner.tsx";
 import { StatusPill } from "../settings/projects/styles.tsx";
+import { AccountMeshJoinPanel } from "./AccountMeshJoinPanel.tsx";
+import {
+  ALERT_BOX,
+  BORDER,
+  CARD_STYLE,
+  CODE_INPUT_STYLE,
+  CODE_WELL,
+  COLUMN_STYLE,
+  COMPACT_BTN,
+  DANGER,
+  FONT,
+  INK,
+  MONO,
+  MUTED,
+  PRIMARY_BTN,
+  QUIET_BTN,
+  SECONDARY_BTN,
+  SHELL_STYLE,
+  SUBTLE_BOX,
+  SUCCESS_BOX,
+} from "./authGateStyles.ts";
 import { hasDesktopOpener, openInDesktopBrowser, startSignInFromTap } from "./signInTab.ts";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "@v1/solar";
 import {
+  cancelCloudMeshJoin,
   cancelCloudSignIn,
+  isBlockingMeshJoinState,
   refreshCloudAccountStatus,
   signOutCloudAccount,
   skipCloudAuthGateLocally,
@@ -49,146 +73,6 @@ export interface CloudAuthGateProps {
   /** Optional snapshot override for isolated unit tests or hosted auth state. */
   readonly snapshotOverride?: CloudAccountStoreSnapshot;
 }
-
-const FONT = '"SF Pro", system-ui, sans-serif';
-const MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-const INK = "var(--onb-fg-primary)";
-const MUTED = "var(--onb-fg-muted)";
-const BORDER = "var(--onb-border-subtle)";
-const BORDER_BEVEL = "var(--onb-border-bevel)";
-const WELL = "var(--onb-well)";
-const CODE_WELL = "var(--onb-code-well)";
-const BEVEL_INNER = "var(--onb-bevel-inner)";
-const DANGER = "var(--goat2-danger, #D83A3A)";
-const DANGER_BORDER = "var(--goat2-danger-border, #F2C9C9)";
-const READY_BORDER = "color-mix(in srgb, var(--goat2-status-ready, #1F9D55) 35%, var(--onb-border-subtle))";
-
-const SHELL_STYLE: CSSProperties = {
-  position: "fixed",
-  inset: 0,
-  zIndex: 60,
-  minHeight: "100dvh",
-  overflowY: "auto",
-  backgroundColor: WELL,
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  padding: 24,
-  boxSizing: "border-box",
-};
-
-const COLUMN_STYLE: CSSProperties = {
-  width: "100%",
-  maxWidth: 420,
-  boxSizing: "border-box",
-};
-
-const CARD_STYLE: CSSProperties = {
-  padding: 24,
-  display: "flex",
-  flexDirection: "column",
-  gap: 16,
-  boxSizing: "border-box",
-};
-
-const PRIMARY_BTN: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: 8,
-  width: "100%",
-  minHeight: 40,
-  padding: "8px 14px",
-  fontFamily: FONT,
-  fontSize: 13,
-  fontWeight: 500,
-  lineHeight: "18px",
-  cursor: "pointer",
-  boxSizing: "border-box",
-};
-
-const SECONDARY_BTN: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  gap: 8,
-  width: "100%",
-  minHeight: 40,
-  padding: "8px 14px",
-  fontFamily: FONT,
-  fontSize: 13,
-  fontWeight: 500,
-  lineHeight: "18px",
-  cursor: "pointer",
-  boxSizing: "border-box",
-};
-
-const COMPACT_BTN: CSSProperties = {
-  ...SECONDARY_BTN,
-  width: "auto",
-  minHeight: 34,
-  padding: "6px 12px",
-  fontSize: 12,
-};
-
-const QUIET_BTN: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  padding: "6px 12px",
-  minHeight: 36,
-  fontFamily: FONT,
-  fontSize: 13,
-  fontWeight: 500,
-  lineHeight: "18px",
-  cursor: "pointer",
-  boxSizing: "border-box",
-};
-
-const SUBTLE_BOX: CSSProperties = {
-  padding: 14,
-  display: "flex",
-  flexDirection: "column",
-  gap: 10,
-};
-
-const ALERT_BOX: CSSProperties = {
-  backgroundColor: CODE_WELL,
-  border: `1px solid ${DANGER_BORDER}`,
-  borderRadius: 10,
-  padding: "10px 12px",
-  color: DANGER,
-  fontFamily: FONT,
-  fontSize: 12,
-  lineHeight: "18px",
-};
-
-const SUCCESS_BOX: CSSProperties = {
-  backgroundColor: CODE_WELL,
-  border: `1px solid ${READY_BORDER}`,
-  borderRadius: 10,
-  padding: "10px 12px",
-  color: INK,
-  fontFamily: FONT,
-  fontSize: 12,
-  lineHeight: "18px",
-};
-
-const CODE_INPUT_STYLE: CSSProperties = {
-  width: "100%",
-  minHeight: 40,
-  padding: "8px 12px",
-  borderRadius: 10,
-  border: `1px solid ${BORDER_BEVEL}`,
-  backgroundColor: BEVEL_INNER,
-  color: INK,
-  fontFamily: MONO,
-  fontSize: 14,
-  fontVariantNumeric: "tabular-nums",
-  letterSpacing: "0.08em",
-  textTransform: "uppercase",
-  boxSizing: "border-box",
-};
 
 /** Canonical borderless GOAT 2 emblem (direction B2, @goat/shared/goatMark geometry, ICON-SYSTEM-01). */
 export function GoatEmblem({ size = 28 }: { readonly size?: number }) {
@@ -255,7 +139,8 @@ export function shouldShowCloudAuthGate(
 ): boolean {
   if (forceVisible) return true;
   if (snap.skippedLocal === true) return false;
-  if (snap.data === null) return false;
+  if (snap.data === null) return snap.phase === "error";
+  if (isBlockingMeshJoinState(snap.data.meshJoin?.state)) return true;
   if (!snap.data.authGateRequired) return false;
   if (!snap.data.authenticated) return true;
   return snap.data.earlyAccess?.tier === "waitlist" && snap.data.earlyAccess.relayAllowed === false;
@@ -385,6 +270,10 @@ export function CloudAuthGate({
     data?.authenticated === true &&
     data.account !== null &&
     (inviteSuccess || (data.earlyAccess?.tier === "waitlist" && data.earlyAccess.relayAllowed === false));
+  const activeMeshJoin =
+    snap.pendingLogin === null && !isWaitlistState && data?.meshJoin && isBlockingMeshJoinState(data.meshJoin.state)
+      ? data.meshJoin
+      : null;
 
   const bindDialogRef = (node: HTMLDivElement | null) => {
     dialogRef.current = node;
@@ -753,11 +642,7 @@ export function CloudAuthGate({
                             {tr("authGate.handoffConnectCta")}
                           </button>
                         </div>
-                        {handoffError ? (
-                          <div role="alert" data-auth-gate-handoff-error="" className="goat2-onb-copy" style={ALERT_BOX}>
-                            {handoffError}
-                          </div>
-                        ) : null}
+                        {handoffError ? <OnboardingDiagnosticsBanner error={handoffError} stage="auth" primaryDataAttr="data-auth-gate-handoff-error" preserveRawMessage /> : null}
                       </form>
                     ) : null}
                   </div>
@@ -851,16 +736,12 @@ export function CloudAuthGate({
                     placeholder={tr("settings.account.earlyAccessCodePlaceholder")}
                     value={inviteCode}
                     onChange={(e) => {
-                      setInviteCode(e.target.value.trim().toUpperCase().slice(0, 14));
+                      setInviteCode(formatEarlyAccessInputChange(e.target.value));
                       if (inviteError) setInviteError(null);
                     }}
                     style={CODE_INPUT_STYLE}
                   />
-                  {inviteError ? (
-                    <div role="alert" data-auth-gate-invite-error="" className="goat2-onb-copy" style={ALERT_BOX}>
-                      {inviteError}
-                    </div>
-                  ) : null}
+                  {inviteError ? <OnboardingDiagnosticsBanner error={inviteError} stage="auth" primaryDataAttr="data-auth-gate-invite-error" preserveRawMessage /> : null}
                   <button
                     type="submit"
                     className="goat2-onb-btn-primary"
@@ -877,8 +758,19 @@ export function CloudAuthGate({
             </div>
           ) : null}
 
+          {/* State: Automatic Pen 2 Mesh Join Progress (pending approval / waiting online / non-solo conflict / refused) */}
+          {activeMeshJoin !== null ? (
+            <AccountMeshJoinPanel
+              meshJoin={activeMeshJoin}
+              busy={snap.busyAction !== null}
+              onRetryStatus={() => void refreshCloudAccountStatus({ silent: false })}
+              onRetrySignIn={(provider) => handleStart(provider)}
+              onCancel={() => void cancelCloudMeshJoin()}
+            />
+          ) : null}
+
           {/* State: Unauthenticated (Google primary + GitHub status-aware secondary) */}
-          {snap.pendingLogin === null && !isWaitlistState && data !== null && !data.authenticated ? (
+          {snap.pendingLogin === null && activeMeshJoin === null && !isWaitlistState && data !== null && !data.authenticated ? (
             <div data-auth-gate-providers="" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <button
                 type="button"
@@ -921,11 +813,7 @@ export function CloudAuthGate({
                 ) : null}
               </div>
 
-              {loginError ? (
-                <div role="alert" data-auth-gate-login-error="" className="goat2-onb-copy" style={ALERT_BOX}>
-                  {loginError}
-                </div>
-              ) : null}
+              {loginError ? <OnboardingDiagnosticsBanner error={loginError} stage="auth" primaryDataAttr="data-auth-gate-login-error" preserveRawMessage /> : null}
             </div>
           ) : null}
 

@@ -658,6 +658,7 @@ mod tests {
                     label: "example.com".into(),
                     bundle_id: None,
                     tab_id: None,
+                    icon_hash: None,
                     extra: Default::default(),
                 }]),
                 error_code: None,

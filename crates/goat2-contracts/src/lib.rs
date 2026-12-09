@@ -12,10 +12,12 @@ mod open_enum;
 pub(crate) use open_enum::open_enum;
 
 pub mod account;
+pub mod account_join;
 pub mod appearance;
 pub mod artifact;
 pub mod attachment_upload;
 pub mod attention;
+pub mod blocked_browser_hosts;
 pub mod bot;
 pub mod browse;
 pub mod capabilities;
@@ -59,6 +61,7 @@ pub mod memory;
 pub mod memory_sync;
 pub mod model;
 pub mod model_policy;
+pub mod notifications;
 pub mod panel;
 pub mod peer;
 pub mod phone;
@@ -111,6 +114,7 @@ pub mod worktree_inventory;
 pub mod worktrees_directory;
 
 pub use account::*;
+pub use account_join::*;
 pub use appearance::*;
 pub use artifact::*;
 pub use attachment_upload::{
@@ -169,6 +173,7 @@ pub use memory::*;
 pub use memory_sync::*;
 pub use model::*;
 pub use model_policy::*;
+pub use notifications::*;
 pub use panel::*;
 pub use peer::*;
 pub use phone::{

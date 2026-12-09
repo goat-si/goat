@@ -26,6 +26,8 @@
 import { cancelRelayRequest, deadlineClock, settleRelayRequest, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
 import { diffObservations, scopeObservation, type Observation } from "../preview/automation/Observation.ts";
 import type { ScreenTabOutcome } from "./ScreenTabOps.ts";
+import { installAgentBrowserPolicy, parseAgentBrowserPolicy, resetAgentBrowserPolicyFloor } from "../preview/automation/browserPolicy.ts";
+import { closeDisallowedAgentTabs } from "./relayBrowserPolicy.ts";
 
 // The tab operations and their verification are loaded on the first relayed request, so app startup does not load
 // them (docs/design/devlog/2026-12-08-desktop-preload-startup-opt.md). A failed load is retried on the next request.
@@ -482,6 +484,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
   };
   /** This connection's ports, one per thread, with their event subscriptions. */
   const ports = new Map<string, { readonly port: AutomationPort; readonly off: () => void }>();
+  const sentFaviconByTab = new Map<string, string>();
 
   const closePorts = () => {
     for (const { port, off } of ports.values()) {
@@ -510,6 +513,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     activeGuideId = null;
     guideReplies.clear();
     guideFloor.clear();
+    sentFaviconByTab.clear();
     const old = socket;
     socket = null;
     attached = false;
@@ -565,6 +569,14 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       reply(refused(attached ? "params_not_allowed" : "not_authorized"));
       return;
     }
+    // Track 6A-2: every request carries the person's agent browser policy; one without a valid policy is refused and
+    // never replaces the installed one (an older generation is ignored, the installed newer one applies).
+    const policy = parseAgentBrowserPolicy(frame["browserPolicy"]);
+    if (policy === null) {
+      reply(refused("params_not_allowed"));
+      return;
+    }
+    installAgentBrowserPolicy(policy);
     const at = frame["deadlineAtMs"];
     const budgetMs = Number.isSafeInteger(budget) && (budget as number) > 0 ? (budget as number) : 0;
     const wallLeft = Number.isSafeInteger(at) ? (at as number) - now() : 0;
@@ -585,12 +597,37 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     const entry = { cancelled: false };
     serving.set(id, entry);
     const clock = () => (entry.cancelled ? Number.POSITIVE_INFINITY : monotonic());
-    void serveRequest(port, id, request as Record<string, unknown>, deadline, clock, deps.log).then((outcome) => {
+    const reqObj = request as Record<string, unknown>;
+    void serveRequest(port, id, reqObj, deadline, clock, deps.log).then((outcome) => {
       if (serving.get(id) === entry) {
         serving.delete(id);
         settleRelayRequest(id);
       }
       if (outcome.kind === "refused" && outcome.reason === "expired") rememberExpired(id);
+      if (outcome.kind === "ok" && attached && typeof port.readTabFavicon === "function") {
+        const ref = outcome.tabRef ?? (isTabRef(reqObj["tabRef"]) ? reqObj["tabRef"] : null);
+        const fav = ref ? port.readTabFavicon(ref) : null;
+        if (
+          ref &&
+          fav &&
+          fav.origin.length > 0 &&
+          fav.dataUrl.startsWith("data:image/png;base64,") &&
+          fav.dataUrl.length <= 12_288
+        ) {
+          const dedupeKey = `${fav.origin}\0${fav.dataUrl}`;
+          if (sentFaviconByTab.get(ref.tabId) !== dedupeKey) {
+            if (sentFaviconByTab.size >= 256) sentFaviconByTab.clear();
+            sentFaviconByTab.set(ref.tabId, dedupeKey);
+            send(own, {
+              type: "screen_tab_favicon",
+              threadKey,
+              tabId: ref.tabId,
+              origin: fav.origin,
+              dataUrl: fav.dataUrl,
+            });
+          }
+        }
+      }
       reply(outcome);
     });
   };
@@ -667,6 +704,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
         attachReqId = null;
         if (frame["ok"] === true) {
           attached = true;
+          resetAgentBrowserPolicyFloor();
           backoff = retry.min;
           deps.log("screen relay: attached to the host");
           return;
@@ -683,6 +721,13 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       case "screen_tab_request":
         onRequest(own, frame);
         return;
+      case "screen_browser_policy": {
+        const policy = attached ? parseAgentBrowserPolicy(frame["policy"]) : null;
+        if (policy !== null && installAgentBrowserPolicy(policy)) {
+          void closeDisallowedAgentTabs([...ports.values()].map((entry) => entry.port), policy, deps.log);
+        }
+        return;
+      }
       case "screen_tab_cancel": {
         const entry = attached && typeof frame["id"] === "string" ? serving.get(frame["id"]) : undefined;
         if (entry) cancelServing(frame["id"] as string, entry);
@@ -737,7 +782,8 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
         epoch: deps.automation.epoch,
         relayCredential: current.credential,
         machine: deps.machine.slice(0, 256) || "GOAT desktop",
-        ...(deps.permissionGuideAvailable ? { capabilities: ["permission_guide"] } : {}),
+        // blocked_browser_hosts: this desktop enforces the host's agent browser policy (Track 6A-2).
+        capabilities: deps.permissionGuideAvailable ? ["blocked_browser_hosts", "permission_guide"] : ["blocked_browser_hosts"],
       });
     };
     own.onmessage = (event) => onMessage(own, event.data);

@@ -66,5 +66,6 @@
   "welcome.providers.setupAction": "Configurar",
   "welcome.providers.skip": "Pular por enquanto",
   "welcome.providers.title": "Conecte seus agentes",
-  "welcome.providers.unknown": "Status desconhecido"
+  "welcome.providers.unknown": "Status desconhecido",
+  "welcome.providers.zeroConnectedHint": "Nenhum agente conectado ainda. Você pode pular por agora e instalar ou entrar a qualquer momento no seletor de modelos ou em Configurações › Provedores."
 }

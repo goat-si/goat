@@ -1,8 +1,10 @@
 {
   "devImport.action": "GOAT 2 (Dev) から設定をインポート",
   "devImport.bannerDescription": "GOAT 2 (Dev) からプロバイダーインスタンス、設定、プロジェクト、承認済みのセットアップスクリプトをコピーします。既存のファイル、シークレット、プロバイダーのログイン、Pen の状態、スレッドには一切手を加えません。",
+  "devImport.dismissErrorFallback": "インポートの案内を閉じられませんでした。",
   "devImport.done": "完了",
   "devImport.eyebrow": "このマシンで GOAT 2 (Dev) が見つかりました",
+  "devImport.importErrorFallback": "GOAT 2 (Dev) から設定をインポートできませんでした。",
   "devImport.importing": "インポート中…",
   "devImport.item.approvedSetupScripts": "承認済みのセットアップスクリプト",
   "devImport.item.projects": "プロジェクト",

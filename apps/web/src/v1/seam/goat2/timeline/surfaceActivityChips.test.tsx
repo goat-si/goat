@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ScreenRunMeta } from "@goat2/contracts-rs";
 import { ScreenRunInlineSummary, ScreenRunRowIcon } from "../../components/chat/ScreenRunInline.tsx";
 import { ScreenRunMetaStrip } from "../../components/chat/ScreenRunMetaStrip.tsx";
-import { deriveSurfaceActivity } from "./surfaceActivityChips.ts";
+import { deriveSurfaceActivity, primarySurfaceIconTarget } from "./surfaceActivityChips.ts";
 import { ToolRowDecorationsContext, type ToolRowDecoration } from "./toolRowDecorations.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -169,5 +169,26 @@ describe("surfaceActivityChips, ScreenRunInline, and expanded-only ScreenRunMeta
     expect(row.querySelectorAll("[data-screen-target-kind]")).toHaveLength(2);
     expect(row.querySelector("[data-screen-target-overflow]")?.textContent).toBe("+1");
     expect(row.querySelector("[data-screen-run-error]")?.textContent).toBe("target_closed");
+  });
+
+  it("derives primarySurfaceIconTarget with iconHash and bundleId, falling back to bespoke SVG without a host", () => {
+    const hash = "a".repeat(64);
+    const meta: ScreenRunMeta = {
+      status: "completed",
+      targets: [
+        { kind: "tab", label: "github.com", iconHash: hash },
+        { kind: "app", label: "Notes", bundleId: "com.apple.Notes", iconHash: "b".repeat(64) },
+      ],
+    };
+    expect(primarySurfaceIconTarget(meta)).toEqual({
+      surface: "computer",
+      iconHash: "b".repeat(64),
+      bundleId: "com.apple.Notes",
+      appName: "Notes",
+    });
+    // Without a connected host client, ScreenRunRowIcon renders the bespoke fallback immediately.
+    const row = renderInlineRow(meta);
+    expect(row.querySelector('[data-surface-icon="computer"]')).not.toBeNull();
+    expect(row.querySelector("[data-surface-real-icon]")).toBeNull();
   });
 });

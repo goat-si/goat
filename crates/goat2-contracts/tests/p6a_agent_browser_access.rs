@@ -57,3 +57,63 @@ fn update_settings_carries_enable_agent_browser_access() {
         "null is invalid, like the other person switches"
     );
 }
+
+#[test]
+fn a_screen_tab_request_always_carries_a_closed_browser_policy() {
+    let id = "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:1";
+    let frame = |policy: serde_json::Value| {
+        json!({"type":"screen_tab_request","id":id,"threadKey":"env:t","budgetMs":5000,"deadlineAtMs":1800000000000u64,
+               "request":{"op":"open","url":"https://example.com/"},"browserPolicy":policy})
+    };
+    let ok =
+        frame(json!({"generation":3,"agentAccess":false,"blockedBrowserHosts":["example.com"]}));
+    let parsed: goat2_contracts::subscribe::HostFrame = serde_json::from_value(ok.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), ok);
+    let mut missing = ok.clone();
+    missing.as_object_mut().unwrap().remove("browserPolicy");
+    assert!(serde_json::from_value::<goat2_contracts::subscribe::HostFrame>(missing).is_err());
+    let extra =
+        frame(json!({"generation":3,"agentAccess":true,"blockedBrowserHosts":[],"extra":1}));
+    assert!(serde_json::from_value::<goat2_contracts::subscribe::HostFrame>(extra).is_err());
+
+    let push = json!({"type":"screen_browser_policy","policy":{"generation":4,"agentAccess":true,"blockedBrowserHosts":[]}});
+    let parsed: goat2_contracts::subscribe::HostFrame =
+        serde_json::from_value(push.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), push);
+}
+
+#[test]
+fn blocked_browser_hosts_round_trip_and_bad_lists_are_refused() {
+    let file: HostSettingsFile = serde_json::from_value(
+        json!({"version": 1, "settings": {"blockedBrowserHosts": ["Example.COM", "example.com:443", "b.org"]}}),
+    )
+    .unwrap();
+    assert_eq!(
+        file.settings.blocked_browser_hosts,
+        vec!["example.com", "b.org"]
+    );
+    assert!(HostSettings::default().blocked_browser_hosts.is_empty());
+    let frame: ClientFrame = serde_json::from_value(json!({
+        "type": "update_settings", "reqId": "r1", "clientRequestId": "c1",
+        "blockedBrowserHosts": ["news.example.com"]
+    }))
+    .unwrap();
+    match frame {
+        ClientFrame::UpdateSettings {
+            blocked_browser_hosts,
+            ..
+        } => {
+            assert_eq!(
+                blocked_browser_hosts,
+                Some(vec!["news.example.com".to_owned()])
+            )
+        }
+        other => panic!("unexpected frame {other:?}"),
+    }
+    for bad in [json!(null), json!(["https://example.com/"]), json!(["a b"])] {
+        let refused = serde_json::from_value::<ClientFrame>(json!({
+            "type": "update_settings", "reqId": "r2", "clientRequestId": "c2", "blockedBrowserHosts": bad
+        }));
+        assert!(refused.is_err(), "{bad}");
+    }
+}

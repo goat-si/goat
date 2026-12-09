@@ -1,0 +1,564 @@
+use super::{
+    credentials::{self, CredError, PushCredentials},
+    sign::{
+        NotifyOptions, NotifyRouting, PushKind, PushSigner, build_notify_with_routing, node_id,
+        random_event_id,
+    },
+};
+use futures_util::future::BoxFuture;
+use goat2_contracts::{HostNotificationSettings, ThreadId, TurnCompleteNotificationMode};
+use goat2_host_kit::{
+    presence::{PresenceProbe, should_ring},
+    push::{
+        config::PushRelayConfig,
+        held_queue::{HeldKey, HeldQueue, HoldPushOutcome},
+        quiet_hours::is_muted_by_quiet_hours,
+    },
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+    sync::{Arc, Mutex, Weak},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::Notify;
+
+pub const MAX_BADGE_HINT: u32 = 1_000_000;
+const LONG_TURN_THRESHOLD_MS: u64 = 60_000;
+
+pub struct DoorbellEvent {
+    pub kind: PushKind,
+    pub thread_id: ThreadId,
+    pub bot_id: Option<String>,
+    pub request_id: Option<String>,
+    pub turn_duration_ms: Option<u64>,
+    pub from_held: bool,
+    pub enqueued_at: Instant,
+}
+impl DoorbellEvent {
+    pub fn new(kind: PushKind, thread_id: ThreadId, bot_id: Option<String>) -> Self {
+        Self {
+            kind,
+            thread_id,
+            bot_id,
+            request_id: None,
+            turn_duration_ms: None,
+            from_held: false,
+            enqueued_at: Instant::now(),
+        }
+    }
+}
+pub trait OutputGate: Send + Sync {
+    fn allowed<'a>(&'a self, thread: &'a ThreadId) -> BoxFuture<'a, bool>;
+    fn badge_hint(&self, _kind: PushKind) -> Option<u32> {
+        None
+    }
+    fn notification_settings(&self) -> HostNotificationSettings {
+        HostNotificationSettings::default()
+    }
+    fn bot_alerts_enabled(&self) -> bool {
+        true
+    }
+    fn has_active_desktop(&self) -> bool {
+        false
+    }
+    fn is_viewing_thread(&self, _thread: &ThreadId) -> bool {
+        false
+    }
+}
+pub trait CredentialSource: Send + Sync {
+    fn load(&self) -> Result<PushCredentials, CredError>;
+}
+pub struct PenCredentials {
+    pub pen_home: PathBuf,
+    pub account_override: Option<String>,
+}
+impl CredentialSource for PenCredentials {
+    fn load(&self) -> Result<PushCredentials, CredError> {
+        credentials::load(&self.pen_home, self.account_override.as_deref())
+    }
+}
+#[derive(Default, Clone, Copy, Debug)]
+pub struct DoorbellStats {
+    pub sent: u64,
+    pub skipped_gate: u64,
+    pub skipped_presence: u64,
+    pub skipped_quiet: u64,
+    pub skipped_creds: u64,
+    pub held_cancelled: u64,
+    pub held_flushed: u64,
+    pub dropped_overflow: u64,
+    pub failed: u64,
+}
+#[derive(Clone, Copy)]
+pub struct Timeouts {
+    pub connect: Duration,
+    pub total: Duration,
+    pub backoff_base: Duration,
+}
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(5),
+            total: Duration::from_secs(10),
+            backoff_base: Duration::from_secs(1),
+        }
+    }
+}
+const TOMBSTONE_TTL: Duration = Duration::from_secs(300);
+const TOMBSTONE_MAX: usize = 512;
+
+struct State {
+    queue: VecDeque<DoorbellEvent>,
+    held: HeldQueue<DoorbellEvent>,
+    run_started_at: HashMap<ThreadId, Instant>,
+    cancelled_requests: HashMap<(String, String), Instant>,
+    thread_read_at: HashMap<String, Instant>,
+    stats: DoorbellStats,
+}
+impl State {
+    fn prune_tombstones(&mut self, now: Instant) {
+        if self.cancelled_requests.len() >= TOMBSTONE_MAX {
+            self.cancelled_requests
+                .retain(|_, at| now.saturating_duration_since(*at) < TOMBSTONE_TTL);
+            if self.cancelled_requests.len() >= TOMBSTONE_MAX {
+                self.cancelled_requests.clear();
+            }
+        }
+        if self.thread_read_at.len() >= TOMBSTONE_MAX {
+            self.thread_read_at
+                .retain(|_, at| now.saturating_duration_since(*at) < TOMBSTONE_TTL);
+            if self.thread_read_at.len() >= TOMBSTONE_MAX {
+                self.thread_read_at.clear();
+            }
+        }
+    }
+    fn is_cancelled(&self, ev: &DoorbellEvent, now: Instant) -> bool {
+        if let Some(req_id) = ev.request_id.as_deref()
+            && self
+                .cancelled_requests
+                .get(&(ev.thread_id.as_str().to_owned(), req_id.to_owned()))
+                .is_some_and(|at| now.saturating_duration_since(*at) < TOMBSTONE_TTL)
+        {
+            return true;
+        }
+        ev.kind != PushKind::NeedsYou
+            && self
+                .thread_read_at
+                .get(ev.thread_id.as_str())
+                .is_some_and(|at| *at >= ev.enqueued_at)
+    }
+}
+struct Shared {
+    state: Mutex<State>,
+    notify: Arc<Notify>,
+}
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Duration {
+    Duration::from_secs(
+        headers
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(1)
+            .min(5),
+    )
+}
+pub struct Doorbell {
+    shared: Option<Arc<Shared>>,
+    #[cfg(any(test, feature = "test-support"))]
+    recorded: Option<Arc<Mutex<Vec<PushKind>>>>,
+}
+impl Drop for Doorbell {
+    fn drop(&mut self) {
+        if let Some(s) = &self.shared {
+            s.notify.notify_one();
+        }
+    }
+}
+impl Doorbell {
+    pub fn disabled() -> Self {
+        Self {
+            shared: None,
+            #[cfg(any(test, feature = "test-support"))]
+            recorded: None,
+        }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn recording(recorded: Arc<Mutex<Vec<PushKind>>>) -> Self {
+        Self {
+            shared: None,
+            recorded: Some(recorded),
+        }
+    }
+    pub fn spawn(
+        cfg: PushRelayConfig,
+        creds: Arc<dyn CredentialSource>,
+        gate: Arc<dyn OutputGate>,
+        presence: Arc<dyn PresenceProbe>,
+    ) -> Self {
+        Self::spawn_with(cfg, creds, gate, presence, Timeouts::default())
+    }
+    pub fn spawn_with(
+        cfg: PushRelayConfig,
+        creds: Arc<dyn CredentialSource>,
+        gate: Arc<dyn OutputGate>,
+        presence: Arc<dyn PresenceProbe>,
+        timeouts: Timeouts,
+    ) -> Self {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(timeouts.connect)
+            .timeout(timeouts.total)
+            .build()
+            .expect("push HTTP client");
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                queue: VecDeque::new(),
+                held: HeldQueue::new(),
+                run_started_at: HashMap::new(),
+                cancelled_requests: HashMap::new(),
+                thread_read_at: HashMap::new(),
+                stats: DoorbellStats::default(),
+            }),
+            notify: Arc::new(Notify::new()),
+        });
+        tokio::spawn(worker(
+            Arc::downgrade(&shared),
+            shared.notify.clone(),
+            WorkerCtx {
+                cfg,
+                creds,
+                gate,
+                presence,
+                client,
+                timeouts,
+            },
+        ));
+        Self {
+            shared: Some(shared),
+            #[cfg(any(test, feature = "test-support"))]
+            recorded: None,
+        }
+    }
+    pub fn ring(&self, ev: DoorbellEvent) {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(recorded) = &self.recorded {
+            recorded.lock().unwrap().push(ev.kind);
+            return;
+        }
+        let Some(shared) = &self.shared else { return };
+        let mut state = shared.state.lock().unwrap();
+        if state.queue.len() == 256 {
+            state.stats.dropped_overflow += 1;
+            if let Some(i) = state
+                .queue
+                .iter()
+                .position(|e| e.kind != PushKind::NeedsYou)
+            {
+                state.queue.remove(i);
+            } else {
+                return;
+            }
+        }
+        state.queue.push_back(ev);
+        drop(state);
+        shared.notify.notify_one();
+    }
+    pub fn cancel_request(&self, thread_id: &ThreadId, request_id: &str) {
+        let Some(shared) = &self.shared else { return };
+        let now = Instant::now();
+        let mut state = shared.state.lock().unwrap();
+        let mut removed = state.held.cancel_request(thread_id.as_str(), request_id);
+        let before = state.queue.len();
+        state.queue.retain(|e| {
+            !(e.thread_id == *thread_id && e.request_id.as_deref() == Some(request_id))
+        });
+        removed += before - state.queue.len();
+        state.prune_tombstones(now);
+        state
+            .cancelled_requests
+            .insert((thread_id.as_str().to_owned(), request_id.to_owned()), now);
+        state.stats.held_cancelled += removed as u64;
+    }
+    pub fn cancel_thread_read(&self, thread_id: &ThreadId) {
+        let Some(shared) = &self.shared else { return };
+        let now = Instant::now();
+        let mut state = shared.state.lock().unwrap();
+        let mut removed = state.held.cancel_thread_read(thread_id.as_str());
+        let before = state.queue.len();
+        state
+            .queue
+            .retain(|e| !(e.thread_id == *thread_id && e.kind != PushKind::NeedsYou));
+        removed += before - state.queue.len();
+        state.prune_tombstones(now);
+        state
+            .thread_read_at
+            .insert(thread_id.as_str().to_owned(), now);
+        state.stats.held_cancelled += removed as u64;
+    }
+    pub fn flush_held_on_away(&self) {
+        let Some(shared) = &self.shared else { return };
+        let mut state = shared.state.lock().unwrap();
+        let flushed = state.held.drain_all();
+        if flushed.is_empty() {
+            return;
+        }
+        state.stats.held_flushed += flushed.len() as u64;
+        for mut ev in flushed {
+            ev.from_held = true;
+            state.queue.push_back(ev);
+        }
+        drop(state);
+        shared.notify.notify_one();
+    }
+    pub fn note_run_started(&self, thread_id: &ThreadId) {
+        let Some(shared) = &self.shared else { return };
+        let mut state = shared.state.lock().unwrap();
+        if state.run_started_at.len() >= 1024 {
+            state.run_started_at.clear();
+        }
+        state
+            .run_started_at
+            .insert(thread_id.clone(), Instant::now());
+    }
+    pub fn take_run_duration_ms(&self, thread_id: &ThreadId) -> Option<u64> {
+        let shared = self.shared.as_ref()?;
+        let started = shared
+            .state
+            .lock()
+            .unwrap()
+            .run_started_at
+            .remove(thread_id)?;
+        u64::try_from(started.elapsed().as_millis()).ok()
+    }
+    pub fn stats(&self) -> DoorbellStats {
+        self.shared
+            .as_ref()
+            .map_or_else(DoorbellStats::default, |s| s.state.lock().unwrap().stats)
+    }
+}
+async fn probe_idle(presence: &Arc<dyn PresenceProbe>) -> Option<Duration> {
+    let probe = presence.clone();
+    tokio::time::timeout(
+        Duration::from_millis(750),
+        tokio::task::spawn_blocking(move || probe.idle_for()),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten()
+}
+struct WorkerCtx {
+    cfg: PushRelayConfig,
+    creds: Arc<dyn CredentialSource>,
+    gate: Arc<dyn OutputGate>,
+    presence: Arc<dyn PresenceProbe>,
+    client: reqwest::Client,
+    timeouts: Timeouts,
+}
+async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
+    let WorkerCtx {
+        cfg,
+        creds,
+        gate,
+        presence,
+        client,
+        timeouts,
+    } = ctx;
+    while let Some(s) = shared.upgrade() {
+        let (ev, next_deadline) = {
+            let mut state = s.state.lock().unwrap();
+            let due = state.held.drain_due(Instant::now());
+            if !due.is_empty() {
+                state.stats.held_flushed += due.len() as u64;
+                for mut item in due {
+                    item.from_held = true;
+                    state.queue.push_back(item);
+                }
+            }
+            let ev = match state
+                .queue
+                .iter()
+                .position(|e| e.kind == PushKind::NeedsYou)
+            {
+                Some(i) => state.queue.remove(i),
+                None => state.queue.pop_front(),
+            };
+            (ev, state.held.next_deadline())
+        };
+        let Some(ev) = ev else {
+            drop(s);
+            if let Some(deadline) = next_deadline {
+                tokio::select! {
+                    _ = notify.notified() => {}
+                    _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {}
+                }
+            } else {
+                notify.notified().await;
+            }
+            continue;
+        };
+        if !gate.allowed(&ev.thread_id).await {
+            s.state.lock().unwrap().stats.skipped_gate += 1;
+            continue;
+        }
+        {
+            let mut state = s.state.lock().unwrap();
+            if state.is_cancelled(&ev, Instant::now()) {
+                state.stats.held_cancelled += 1;
+                continue;
+            }
+        }
+        let settings = gate.notification_settings();
+        if ev.bot_id.is_some() && ev.kind != PushKind::NeedsYou && !gate.bot_alerts_enabled() {
+            s.state.lock().unwrap().stats.skipped_gate += 1;
+            continue;
+        }
+        if ev.kind == PushKind::TurnCompleted
+            && (settings.turn_complete_mode == TurnCompleteNotificationMode::Off
+                || (settings.turn_complete_mode == TurnCompleteNotificationMode::LongOnly
+                    && ev.turn_duration_ms.unwrap_or(0) < LONG_TURN_THRESHOLD_MS))
+        {
+            s.state.lock().unwrap().stats.skipped_quiet += 1;
+            continue;
+        }
+        if ev.kind == PushKind::TurnFailed
+            && settings.turn_complete_mode == TurnCompleteNotificationMode::Off
+        {
+            s.state.lock().unwrap().stats.skipped_quiet += 1;
+            continue;
+        }
+        if is_muted_by_quiet_hours(&settings, ev.kind, chrono::Utc::now()) {
+            s.state.lock().unwrap().stats.skipped_quiet += 1;
+            continue;
+        }
+        let away_window = if cfg.suppress_window.is_zero() {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(u64::from(settings.away_after_secs.max(5)))
+        };
+        let active_desktop = gate.has_active_desktop();
+        if !ev.from_held
+            && active_desktop
+            && settings.held_escalation_secs > 0
+            && ev.kind == PushKind::NeedsYou
+        {
+            // Verify OS is not locked/asleep/headless or HID-away before holding.
+            let idle = probe_idle(&presence).await;
+            if idle.is_some_and(|d| d < away_window) {
+                let mut state = s.state.lock().unwrap();
+                if state.is_cancelled(&ev, Instant::now()) {
+                    state.stats.held_cancelled += 1;
+                    continue;
+                }
+                let key = HeldKey {
+                    thread_id: ev.thread_id.as_str().to_owned(),
+                    request_id: ev.request_id.clone(),
+                    kind: ev.kind,
+                };
+                let outcome = state.held.push(
+                    key,
+                    ev,
+                    Instant::now(),
+                    Duration::from_secs(u64::from(settings.held_escalation_secs)),
+                );
+                if let HoldPushOutcome::FlushNow(mut oldest) = outcome {
+                    oldest.from_held = true;
+                    state.stats.held_flushed += 1;
+                    state.queue.push_back(oldest);
+                    drop(state);
+                    notify.notify_one();
+                }
+                continue;
+            }
+        } else if ev.kind != PushKind::NeedsYou
+            && (settings.phone_only_when_away || gate.is_viewing_thread(&ev.thread_id))
+        {
+            let idle = probe_idle(&presence).await;
+            if !should_ring(ev.kind, idle, away_window) {
+                s.state.lock().unwrap().stats.skipped_presence += 1;
+                continue;
+            }
+        }
+        {
+            let mut state = s.state.lock().unwrap();
+            if state.is_cancelled(&ev, Instant::now()) {
+                state.stats.held_cancelled += 1;
+                continue;
+            }
+        }
+        let source = creds.clone();
+        let credentials = match tokio::task::spawn_blocking(move || source.load()).await {
+            Ok(Ok(c)) => c,
+            result => {
+                let mut state = s.state.lock().unwrap();
+                state.stats.skipped_creds += 1;
+                if state.stats.skipped_creds.is_power_of_two() {
+                    tracing::warn!(kind = ?result.err().map(|_| "loader task failed").unwrap_or("credentials invalid"), count = state.stats.skipped_creds, "push credentials unavailable");
+                }
+                continue;
+            }
+        };
+        let event_id = random_event_id();
+        let routing = NotifyRouting {
+            thread_id: Some(ev.thread_id.as_str().to_owned()),
+            bot_id: ev.bot_id.clone(),
+            environment_id: Some(node_id(&credentials.signer.public_key())),
+        };
+        let badge = gate.badge_hint(ev.kind);
+        let mut success = false;
+        for attempt in 1..=3 {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .min(i64::MAX as u128) as i64;
+            let body = build_notify_with_routing(
+                &credentials.signer,
+                &credentials.account_id,
+                ev.kind,
+                &event_id,
+                NotifyOptions {
+                    ttl_sec: None,
+                    badge_hint: badge,
+                    ts_ms: now,
+                },
+                &routing,
+            );
+            let result = client
+                .post(format!("{}/v1/push/notify", cfg.base_url))
+                .bearer_auth(&credentials.token)
+                .json(&body)
+                .send()
+                .await;
+            let delay = match result {
+                Ok(response) if response.status().is_success() => {
+                    success = true;
+                    None
+                }
+                Ok(response) if response.status().as_u16() == 429 => {
+                    Some(retry_after(response.headers()))
+                }
+                Ok(response) if response.status().is_server_error() => {
+                    Some(timeouts.backoff_base * (1 << (attempt - 1)))
+                }
+                Ok(_) => None,
+                Err(_) => Some(timeouts.backoff_base * (1 << (attempt - 1))),
+            };
+            if attempt == 3 || delay.is_none() {
+                break;
+            }
+            tokio::time::sleep(delay.unwrap()).await;
+        }
+        let mut state = s.state.lock().unwrap();
+        if success {
+            state.stats.sent += 1
+        } else {
+            state.stats.failed += 1
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "doorbell_tests.rs"]
+mod tests;

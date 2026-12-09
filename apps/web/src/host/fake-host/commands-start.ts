@@ -21,7 +21,7 @@ export type StartCommandType =
   | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
   | "remove_global_skill" | "answer_secret_request" | "get_machine_new_thread_options" | "retry_thread"
   | "approve_worktree_script" | "change_thread_workspace" | "handoff_worktree" | "create_asset_url"
-  | "native_app_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "list_bot_notes"
+  | "native_app_icon_url" | "surface_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "list_bot_notes"
   | "write_bot_notes" | "work_stall_wait" | "work_stall_stop" | "list_bot_work" | "stop_computer_use"
   | "resume_computer_use" | "memory_list_files" | "memory_read_file" | "memory_write_file" | "memory_search"
   | "memory_forget" | "memory_sync_now" | "memory_compact" | "memory_rebuild_index" | "memory_dream_now"
@@ -282,6 +282,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         const instructions = frame.threadTitleInstructions?.trim();
         if (instructions !== undefined && instructions.length > 4096) return this.fail("invalid_request", "invalid client frame");
         if (frame.goatBotAlerts) this.settings = { ...this.settings, goatBotAlerts: frame.goatBotAlerts };
+        if (frame.notifications !== undefined) this.settings = { ...this.settings, notifications: frame.notifications };
         if (frame.newWorktreesStartFromOrigin !== undefined) this.settings = { ...this.settings, newWorktreesStartFromOrigin: frame.newWorktreesStartFromOrigin };
         if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
         if (frame.sourceControlWritingStyle !== undefined) this.settings = { ...this.settings, sourceControlWritingStyle: frame.sourceControlWritingStyle };
@@ -596,6 +597,23 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         const relativeUrl =
           matched.iconUrl ??
           "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        return this.ok({ assetUrl: { relativeUrl, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
+      }
+      case "surface_icon_url": {
+        const hash = frame.iconHash;
+        if (!/^[0-9a-f]{64}$/u.test(hash)) {
+          return this.fail("invalid_request", "Invalid surface icon hash.");
+        }
+        const FAKE_SURFACE_ICONS: Readonly<Record<string, string>> = {
+          d8fe6e1a7b6d7591dd05ee405d3e1d99156791578f03513f6bdfc938e63bbc43:
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAf0lEQVR42u3XwQ2AQAhE0S3Gi6ftv7q1Ag0MHxcNk3h13sEgjNFx5DjnsjzbinGIWoxAqHIJQZe7EFnlZoTlJXcJA9RiL6QmgCqXEaUBahrwn2+gBICcAw1In4bf/BeQ8yBtH3gF8ISIAsJ7YQSAbMYqALsPvAD8QrIC+oj15ALr2A6fqqklnwAAAABJRU5ErkJggg==",
+          "11a21a21cb89d372c3abb50c344cb04360c23498d12b792990d5b82f96f7a72b":
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAcUlEQVR42mNgwAI+HTL4TwvMQAjQymKiHEIvy7E6gt6WYzhiQB0wUJbDHTHqgFEHXFsq838gMcOfP7/+DyQedcCoAzAccOfeI5ri0SgYdcBoIhx1wGgixHAACAyY72FgwB0wEI7A2j8cUMvp4RBsdgEATaaL1GpKC8AAAAAASUVORK5CYII=",
+        };
+        const relativeUrl = FAKE_SURFACE_ICONS[hash];
+        if (!relativeUrl) {
+          return this.unavailable("attachment_not_found", "not_found", "Surface icon was not found.");
+        }
         return this.ok({ assetUrl: { relativeUrl, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
       }
       // P3-R serves this in the real host (McpApp rows); the demo host does not.

@@ -114,6 +114,8 @@ export function childThreadInputsTitle(
 
 const STREAMING_SHELL_IGNORED_KEYS: ReadonlySet<string> = new Set([
   "updatedAt",
+  "lastVisitedAt",
+  "latestAnswerExcerpt",
   "itemCount",
   "visibleItemCount",
   "latestVisibleMessage",
@@ -200,15 +202,24 @@ export function createEnvironmentThreadShellAtoms(input: {
     ).pipe(Atom.withLabel(`environment-threads:${environmentId}`)),
   );
 
-  const environmentThreadIndexAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get): ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> => {
+  const environmentThreadIndexAtom = Atom.family((environmentId: EnvironmentId) => {
+    let previous: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> = EMPTY_THREAD_INDEX;
+    return Atom.make((get): ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> => {
       const threads = get(environmentThreadsAtom(environmentId));
       if (threads.length === 0) {
-        return EMPTY_THREAD_INDEX;
+        previous = EMPTY_THREAD_INDEX;
+        return previous;
       }
-      return new Map(threads.map((thread) => [thread.id, thread] as const));
-    }).pipe(Atom.withLabel(`environment-thread-index:${environmentId}`)),
-  );
+      if (
+        previous.size === threads.length &&
+        threads.every((thread) => previous.get(thread.id) === thread)
+      ) {
+        return previous;
+      }
+      previous = new Map(threads.map((thread) => [thread.id, thread] as const));
+      return previous;
+    }).pipe(Atom.withLabel(`environment-thread-index:${environmentId}`));
+  });
 
   const pendingSubagentRequestsAtom = Atom.family((environmentId: EnvironmentId) => {
     let previous = EMPTY_SUBAGENT_REQUESTS;

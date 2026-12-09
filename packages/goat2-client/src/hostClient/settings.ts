@@ -3,7 +3,7 @@
 import { type HostStatus } from "../hostStatus.ts";
 import { type ArtifactsFeed } from "../artifactsFeed.ts";
 import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
-import type { MachineIdentity, MachineInvite, MachineJoinResult, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
+import type { MachineIdentity, MachineInvite, MachineJoinResult, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, AccountJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "../wire.ts";
 import type { ClientFrame, HostSettings, McpServerInput, ThreadId } from "@goat2/contracts-rs";
 import type { ClientAppearanceSettings, MachineRef } from "@goat2/contracts-rs";
@@ -274,6 +274,11 @@ export abstract class HostClientSettings extends HostClientWatches {
   /** Accept or decline a machine waiting in host_status.codeJoins (code_join_answer). */
   codeJoinAnswer(id: string, accept: boolean): Promise<{ readonly ok: true; readonly value: CodeJoinAnswer } | { readonly ok: false; readonly message: string }> {
     return this.machineCommand({ type: "code_join_answer", id, accept } as CommandBody, "codeJoinAnswer", HostClientSettings.NO_ANSWER);
+  }
+
+  /** Approve or deny a machine waiting in host_status.accountJoinApprovals (account_join_answer). */
+  accountJoinAnswer(id: string, accept: boolean): Promise<{ readonly ok: true; readonly value: AccountJoinAnswer } | { readonly ok: false; readonly message: string }> {
+    return this.machineCommand({ type: "account_join_answer", id, accept } as CommandBody, "accountJoinAnswer", HostClientSettings.NO_ANSWER);
   }
 
   /** Mint a single-use Pen 2 desktop-to-desktop invite token and OS install commands (machine_invite_create). */

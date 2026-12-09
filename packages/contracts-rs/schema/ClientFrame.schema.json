@@ -500,6 +500,15 @@
       },
       "type": "object"
     },
+    "ClientSurfaceKind": {
+      "description": "Client surface category carried by `ClientFrame::SetClientPresence`.\nPaired phone sockets are always forced to `Mobile` on the host regardless of the frame value.",
+      "enum": [
+        "desktop",
+        "web",
+        "mobile"
+      ],
+      "type": "string"
+    },
     "ClosedMachineRef": {
       "additionalProperties": false,
       "properties": {
@@ -1503,6 +1512,54 @@
         "off"
       ],
       "type": "string"
+    },
+    "HostNotificationSettings": {
+      "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
+      "properties": {
+        "awayAfterSecs": {
+          "default": 60,
+          "description": "Seconds of desktop HID inactivity before treating the person as away (`5..=3600`).",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 5,
+          "type": "integer"
+        },
+        "heldEscalationSecs": {
+          "default": 30,
+          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding).",
+          "format": "uint32",
+          "maximum": 300,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "muteExemptNeedsYou": {
+          "default": true,
+          "description": "When `true` (default), `needs_you` asks bypass quiet hours.",
+          "type": "boolean"
+        },
+        "phoneOnlyWhenAway": {
+          "default": true,
+          "description": "Only send non-urgent mobile pushes when the person is away from desktop (default `true`).",
+          "type": "boolean"
+        },
+        "quietHours": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuietHoursSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional quiet hours window evaluated across host doorbell and desktop notifier."
+        },
+        "turnCompleteMode": {
+          "$ref": "#/$defs/TurnCompleteNotificationMode",
+          "default": "unfocused",
+          "description": "Policy for finished-turn notifications across desktop and mobile."
+        }
+      },
+      "type": "object"
     },
     "InheritedHistoryCursor": {
       "additionalProperties": false,
@@ -4242,6 +4299,34 @@
       ],
       "type": "string"
     },
+    "QuietHoursSettings": {
+      "description": "Optional wall-clock quiet hours window.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Whether quiet hours suppression is active.",
+          "type": "boolean"
+        },
+        "end": {
+          "default": "08:00",
+          "description": "End wall-clock time in 24-hour `HH:MM` format (for example `\"08:00\"`).\nWhen `start == end`, quiet hours fail open (inactive).",
+          "type": "string"
+        },
+        "start": {
+          "default": "22:00",
+          "description": "Start wall-clock time in 24-hour `HH:MM` format (for example `\"22:00\"`).",
+          "type": "string"
+        },
+        "timezone": {
+          "description": "IANA timezone (for example `\"America/New_York\"`), `\"UTC\"`, `±HH:MM`, or `\"local\"` / `None`\nfor the host's local timezone. Invalid values fail open (inactive).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "RemoteCardCursor": {
       "additionalProperties": false,
       "description": "Where the client stands in one remote machine's cards (R-D). Opaque to the client: the host numbers each\nmachine's cards in its own projection, so `cardSeq` keeps rising when that machine's store changes epoch\n(the host sends that as card_changed / card_removed), and `epoch` changes only when the host's\nprojection of the machine starts over (a host restart), which makes an older cursor unservable. So\nafter a host restart every `includeRemote` subscription gets one machine-scoped `cards_reset` per machine\non its next resubscribe (unless the host keeps its projection on disk): expected, not an error.",
@@ -4878,7 +4963,9 @@
             "unsupported_op",
             "version_unsupported",
             "not_authorized",
-            "expired"
+            "expired",
+            "blocked_host",
+            "blocked_hosts_unsupported"
           ],
           "type": "string"
         },
@@ -5555,6 +5642,12 @@
       },
       "type": "object"
     },
+    "SurfaceFaviconDataUrl": {
+      "description": "Bounded PNG `data:image/png;base64,...` favicon sent over the desktop screen relay side channel.\nCustom `Debug` always redacts raw bytes so image payloads never enter trace/debug logs.",
+      "maxLength": 12288,
+      "minLength": 23,
+      "type": "string"
+    },
     "TerminalCursor": {
       "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
       "properties": {
@@ -5645,6 +5738,31 @@
         {
           "const": "all",
           "description": "Every thread.",
+          "type": "string"
+        }
+      ]
+    },
+    "TurnCompleteNotificationMode": {
+      "description": "When finished turns notify across surfaces.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Never notify for turn completions.",
+          "type": "string"
+        },
+        {
+          "const": "unfocused",
+          "description": "Notify when the person is unfocused or away from the thread (default).",
+          "type": "string"
+        },
+        {
+          "const": "long_only",
+          "description": "Notify only for long-running turns (>= 60 s) when unfocused or away.",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "Notify for finished turns on any thread not currently open on screen.",
           "type": "string"
         }
       ]
@@ -7449,6 +7567,13 @@
           "description": "Sets [crate::HostSettings::automatic_server_updates]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
           "type": "boolean"
         },
+        "blockedBrowserHosts": {
+          "description": "Replaces [crate::HostSettings::blocked_browser_hosts] (whole list). Absent leaves it; null or an\nentry that is not a host name refuses the update. A person's setting.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7573,6 +7698,10 @@
           "description": "Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;\nnull is invalid.",
           "type": "boolean"
         },
+        "notifications": {
+          "$ref": "#/$defs/HostNotificationSettings",
+          "description": "Sets [crate::HostSettings::notifications]. Absent leaves it unchanged; null is invalid."
+        },
         "providerOrder": {
           "description": "Sets [crate::HostSettings::provider_order] (goat-si/goat#4257): at most\n[crate::MAX_PROVIDER_ORDER] provider instance ids, each listed once; `[]` returns to the\nbuilt-in order. Absent leaves it; null is invalid. A person's setting: this frame is the\nonly way to change it.",
           "items": {
@@ -7657,6 +7786,73 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Fire-and-forget client surface presence heartbeat used by the host presence registry\nand held-event escalation policy. Paired phone sockets are forced to `Mobile` on the host.",
+      "properties": {
+        "activeThreadIds": {
+          "description": "Thread ids currently displayed on screen on this connection (capped on the host).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bannersDeliverable": {
+          "default": false,
+          "description": "Whether OS banners are deliverable on this connection (permission granted and enabled).",
+          "type": "boolean"
+        },
+        "deviceKind": {
+          "$ref": "#/$defs/ClientSurfaceKind",
+          "description": "Surface kind reported by the client (host overrides to `Mobile` on phone sockets)."
+        },
+        "focused": {
+          "description": "Whether the window/app currently holds focus.",
+          "type": "boolean"
+        },
+        "mode": {
+          "description": "Current top-level UI mode (for example `\"threads\"`, `\"inbox\"`, `\"bots\"`, `\"settings\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selectedInboxRequestId": {
+          "description": "Currently selected inbox request id on this connection, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "description": "Monotonic sequence number per connection (`seq < last` dropped, `seq == last` refreshes TTL).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "set_client_presence",
+          "type": "string"
+        },
+        "visible": {
+          "description": "Whether the window/app is currently visible (not minimized/backgrounded).",
+          "type": "boolean"
+        },
+        "voiceActive": {
+          "default": false,
+          "description": "Whether voice capture is active on this connection.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "seq",
+        "deviceKind",
+        "focused",
+        "visible"
       ],
       "type": "object"
     },
@@ -12017,6 +12213,38 @@
     },
     {
       "additionalProperties": false,
+      "description": "Mint a private capability URL (`/api/assets/{token}/surface-icon.png`) for a cached\nsurface tool icon PNG identified by its 64-hex SHA-256 `iconHash` on a\n`ScreenTargetLabel`. Strictly read-only, bounded lookup inside\n`<dataDir>/cache/surface-icons/`, answered afresh (never replayed).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "iconHash": {
+          "maxLength": 64,
+          "minLength": 64,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "surface_icon_url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "iconHash"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one\nwith `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`\nwith `assetUrl`, the same shape and rules as `create_asset_url` (the host's one asset service,\nshared with P3-R). A read: answered afresh, never replayed. A refused file carries its v1\n`ProjectFileFailure` reason; a host without an asset service answers `not_available`.",
       "properties": {
         "clientRequestId": {
@@ -14438,6 +14666,40 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Side-channel desktop relay frame reporting a captured PNG favicon for a bound tab\nand page origin. Bounded to <= 12 KiB, redacted in `Debug`, live-only, and never\nreturned to screen cells or logged on turn items.",
+      "properties": {
+        "dataUrl": {
+          "$ref": "#/$defs/SurfaceFaviconDataUrl"
+        },
+        "origin": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "tabId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadKey": {
+          "$ref": "#/$defs/ScreenRelayThreadKey"
+        },
+        "type": {
+          "const": "screen_tab_favicon",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "threadKey",
+        "tabId",
+        "origin",
+        "dataUrl"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Subscribe to live memory subsystem and Pen memory sync status snapshots.",
       "properties": {
         "machine": {
@@ -15877,6 +16139,43 @@
         },
         "type": {
           "const": "code_join_answer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "id",
+        "accept"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Approve or deny a machine signed into the same GOAT account waiting in\n`host_status.accountJoinApprovals` on a locked Pen 2 mesh. Local UI socket only.",
+      "properties": {
+        "accept": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 64,
+          "minLength": 8,
+          "pattern": "^[0-9A-Fa-f ]{8,64}$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "account_join_answer",
           "type": "string"
         }
       },

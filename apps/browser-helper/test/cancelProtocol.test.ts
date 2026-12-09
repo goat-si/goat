@@ -3,7 +3,7 @@ import { createProtocolHandlers } from "../src/main.ts";
 import { evaluateExpressionWithTermination } from "../src/pageAdapter.ts";
 import { StdioProtocolServer, type ProtocolResponse } from "../src/protocol.ts";
 import { runWithSubframeSettleRetry, ScreenshotRedactionError } from "../src/screenshotRedaction.ts";
-import { createManager, type FakePage } from "./fakeBrowserFixture.ts";
+import { createManager, OPEN_POLICY, type FakePage } from "./fakeBrowserFixture.ts";
 
 function createWiredCancelServer() {
   const { manager, harness } = createManager();
@@ -40,6 +40,7 @@ async function openTestTab(
     id: wireId,
     method: "tab_request",
     params: {
+      browserPolicy: OPEN_POLICY,
       id: requestId,
       threadKey,
       request: { op: "open", url: "https://example.test/" },
@@ -86,6 +87,7 @@ describe("browser-helper cancel protocol", () => {
         id: 2,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-click-active",
           threadKey: "env:t1",
           request: { op: "click", tabRef, target: { kind: "point", point: { x: 10, y: 10 } } },
@@ -98,6 +100,7 @@ describe("browser-helper cancel protocol", () => {
         id: 3,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-queued-press",
           threadKey: "env:t1",
           request: { op: "press_key", tabRef, key: "Enter" },
@@ -128,6 +131,7 @@ describe("browser-helper cancel protocol", () => {
         id: 4,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-after-queued-cancel",
           threadKey: "env:t1",
           request: { op: "press_key", tabRef, key: "Tab" },
@@ -158,6 +162,7 @@ describe("browser-helper cancel protocol", () => {
         id: 2,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-long-wait",
           threadKey: "env:t1",
           budgetMs: 25_000,
@@ -209,6 +214,7 @@ describe("browser-helper cancel protocol", () => {
         id: 2,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-setval-cancel",
           threadKey: "env:t1",
           request: {
@@ -243,6 +249,7 @@ describe("browser-helper cancel protocol", () => {
         id: 3,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-receipt-check",
           threadKey: "env:t1",
           request: { op: "receipt", requestId: "req-setval-cancel" },
@@ -260,6 +267,7 @@ describe("browser-helper cancel protocol", () => {
         id: 4,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-blocked-by-latch",
           threadKey: "env:t1",
           request: { op: "press_key", tabRef, key: "Enter" },
@@ -276,6 +284,7 @@ describe("browser-helper cancel protocol", () => {
         id: 5,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-clear-latch",
           threadKey: "env:t1",
           request: { op: "status", tabRef },
@@ -291,6 +300,7 @@ describe("browser-helper cancel protocol", () => {
         id: 6,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-after-clear-latch",
           threadKey: "env:t1",
           request: { op: "press_key", tabRef, key: "Enter" },
@@ -330,6 +340,7 @@ describe("browser-helper cancel protocol", () => {
         id: 2,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-drag-cancel",
           threadKey: "env:t1",
           request: {
@@ -406,6 +417,7 @@ describe("browser-helper cancel protocol", () => {
         id: 2,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "req-eval-cancel",
           threadKey: "env:t1",
           budgetMs: 25_000,
@@ -482,6 +494,7 @@ describe("browser-helper cancel protocol", () => {
             id: 9,
             method: "tab_request",
             params: {
+              browserPolicy: OPEN_POLICY,
               id: "req-open-before-goto",
               threadKey: "env:t1",
               budgetMs: 25_000,
@@ -566,6 +579,7 @@ describe("browser-helper cancel protocol", () => {
             id: 10,
             method: "tab_request",
             params: {
+              browserPolicy: OPEN_POLICY,
               id: "req-open-hang-goto",
               threadKey: "env:t1",
               budgetMs: 25_000,
@@ -637,6 +651,7 @@ describe("browser-helper cancel protocol", () => {
         id: 10,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "shared-req-id",
           threadKey: "env:t1",
           budgetMs: 25_000,
@@ -647,6 +662,7 @@ describe("browser-helper cancel protocol", () => {
         id: 11,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "shared-req-id",
           threadKey: "env:t2",
           budgetMs: 25_000,
@@ -688,6 +704,7 @@ describe("browser-helper cancel protocol", () => {
         id: 12,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "shared-req-id-2",
           threadKey: "env:t1",
           budgetMs: 25_000,
@@ -698,6 +715,7 @@ describe("browser-helper cancel protocol", () => {
         id: 13,
         method: "tab_request",
         params: {
+          browserPolicy: OPEN_POLICY,
           id: "shared-req-id-2",
           threadKey: "env:t2",
           budgetMs: 25_000,

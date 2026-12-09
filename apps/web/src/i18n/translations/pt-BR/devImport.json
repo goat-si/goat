@@ -1,8 +1,10 @@
 {
   "devImport.action": "Importar configurações do GOAT 2 (Dev)",
   "devImport.bannerDescription": "Copie suas instâncias de provedor, configurações, projetos e scripts de configuração aprovados do GOAT 2 (Dev). Arquivos existentes, segredos, logins de provedores, o estado do Pen e as conversas nunca são alterados.",
+  "devImport.dismissErrorFallback": "Não foi possível dispensar a oferta de importação.",
   "devImport.done": "Feito",
   "devImport.eyebrow": "GOAT 2 (Dev) encontrado nesta máquina",
+  "devImport.importErrorFallback": "Não foi possível importar as configurações do GOAT 2 (Dev).",
   "devImport.importing": "Importando…",
   "devImport.item.approvedSetupScripts": "Scripts de configuração aprovados",
   "devImport.item.projects": "Projetos",
