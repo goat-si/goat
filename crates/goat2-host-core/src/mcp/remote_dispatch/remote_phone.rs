@@ -83,6 +83,7 @@ impl RemotePhoneTransport for PeerPhoneTransport {
             return Err(match reason {
                 Some(
                     "not_allowed"
+                    | "too_many_requests"
                     | "bad_frame"
                     | "invalid_request"
                     | "brain_fence_mismatch"
