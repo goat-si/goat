@@ -108,6 +108,8 @@ type Fixture = {
   /** Hidden without a Home link: the bot's observation closure, or work its own record names. */
   exception?: string[];
 };
+/** Hidden by its own record or lineage, with or without a Home link (web #4739: a bot's coding work too). */
+const own = (...keys: string[]) => ({ hidden: keys, exception: keys });
 const workerTask = task("task", { worker: { environmentId: source, threadId: "worker" } });
 const matching = (id: string, kind: "coding" | "chore" = "coding") =>
   shell(id, { env: remote, from: caller, fromEnv: source, via: "ssh_thread_launch", kind });
@@ -129,7 +131,8 @@ const fixtures: Fixture[] = [
     rows: [],
     historyRows: [task("old-task"), coding("old", "old-task")],
     threads: [shell("old", { from: caller })],
-    hidden: [],
+    // Off Home's current list, the bot's launch record still keeps it out of Threads (search finds it).
+    ...own(key(source, "old")),
   },
   ...(["chore", "coding"] as const).map((kind) => ({
     name: `remote ${kind} matching provenance`,
@@ -152,21 +155,22 @@ const fixtures: Fixture[] = [
     rows: [task()],
     remote: [launch("missing")],
     threads: [shell("missing", { env: remote, from: caller, via: "ssh_thread_launch" })],
-    hidden: [],
+    ...own(key(remote, "missing")),
   },
   {
     name: "remote destination disconnected",
     rows: [task()],
     remote: [launch("offline")],
     threads: [matching("offline")],
-    hidden: [],
+    ...own(key(remote, "offline")),
     offline: true,
   },
   {
     name: "equal ids in two environments",
     rows: [task(), coding("same")],
     threads: [shell("same"), shell("same", { env: remote, from: caller, via: "thread_launch" })],
-    hidden: [key(source, "same")],
+    hidden: [key(source, "same"), key(remote, "same")],
+    exception: [key(remote, "same")],
   },
   {
     name: "more than 20 history-only launches",
@@ -176,7 +180,7 @@ const fixtures: Fixture[] = [
       ...Array.from({ length: 25 }, (_, i) => coding(`old-${i}`, "old-task")),
     ],
     threads: Array.from({ length: 25 }, (_, i) => shell(`old-${i}`, { from: caller })),
-    hidden: [],
+    ...own(...Array.from({ length: 25 }, (_, i) => key(source, `old-${i}`))),
   },
   {
     name: "released remote outside current list",
@@ -194,7 +198,7 @@ const fixtures: Fixture[] = [
       }),
     ],
     threads: [matching("released")],
-    hidden: [],
+    ...own(key(remote, "released")),
   },
   {
     name: "retired task leaves current list",
@@ -251,8 +255,8 @@ const fixtures: Fixture[] = [
       shell("delegate", { from: caller, via: "delegate_task" }),
       shell("launched", { from: "delegate" }),
     ],
-    hidden: [key(source, "delegate")],
-    exception: [key(source, "delegate")],
+    // What a bot's delegated child launches is the bot's work, as web walks a launcher.
+    ...own(key(source, "delegate"), key(source, "launched")),
   },
   {
     name: "linked delegated child's top-level launch",
@@ -275,13 +279,13 @@ const fixtures: Fixture[] = [
     exception: [key(source, "delegate"), key(source, "sub")],
   },
   {
-    name: "older server keeps chore-only behavior",
+    name: "older server: rows list chores only, the launch record hides coding too",
     rows: [task(), coding("chore", "task", source, "chore"), coding("code")],
     threads: [
       shell("chore", { from: caller, kind: "chore" }),
       shell("code", { from: caller, kind: "coding" }),
     ],
-    hidden: [key(source, "chore")],
+    hidden: [key(source, "chore"), key(source, "code")],
     legacy: true,
   },
 ];
@@ -375,12 +379,12 @@ describe("Home and Threads two-way visibility", () => {
           )
         )
           expect(hidden.has(key(link.environmentId, link.threadId))).toBe(true);
-    // Home's link alone hides remote coding; a chore leaves by its own record either way.
+    // Remote coding leaves by its own launch record as a chore does, with or without Home's link (web #4739).
     if (fixture.name === "remote coding matching provenance")
       expect(
         goatBotObservationThreadKeys({ threads: fixture.threads, homeWork: [] }).has(
           fixture.hidden[0] ?? "",
         ),
-      ).toBe(false);
+      ).toBe(true);
   });
 });

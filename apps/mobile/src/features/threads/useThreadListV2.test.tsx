@@ -160,7 +160,8 @@ async function renderList(searchQuery = "") {
 }
 
 describe("mobile thread list with GOAT Bot threads", () => {
-  it("excludes a folded coding thread until its hold expires", async () => {
+  // Web #4739's leak: once the fold's hold ended, a bot's finished coding thread showed up in Threads.
+  it("keeps a bot's coding thread out of the list after its run ends and the fold's hold expires", async () => {
     vi.useFakeTimers();
     try {
       await using list = await renderList();
@@ -171,7 +172,23 @@ describe("mobile thread list with GOAT Bot threads", () => {
       list.publishShells([{ ...running, source: { ...running.source, activeRunId: null } }]);
       expect(list.read().ids).not.toContain("coding");
       act(() => vi.advanceTimersByTime(2500));
-      expect(list.read().ids).toContain("coding");
+      expect(list.read().ids).not.toContain("coding");
+      expect(list.read().ids).toContain("mine");
+    } finally { vi.useRealTimers(); }
+  });
+  it("lists a bot's coding thread once the fold lets it go while this device shows GOAT Bot threads", async () => {
+    vi.useFakeTimers();
+    try {
+      await using list = await renderList();
+      await list.showBotThreads(true);
+      const mine = threads.find((entry) => entry.id === "mine")!;
+      const running = { ...mine, source: { ...mine.source, botWorkKind: "coding", activeRunId: "run" as never } };
+      list.publishShells([running]);
+      expect(list.read().ids).not.toContain("mine");
+      list.publishShells([{ ...running, source: { ...running.source, activeRunId: null } }]);
+      expect(list.read().ids).not.toContain("mine");
+      act(() => vi.advanceTimersByTime(2500));
+      expect(list.read().ids).toContain("mine");
     } finally { vi.useRealTimers(); }
   });
   it("leaves a folded coding thread to the fold even while this device shows GOAT Bot threads", async () => {
@@ -184,10 +201,10 @@ describe("mobile thread list with GOAT Bot threads", () => {
     list.publishShells([running]);
     expect(list.read().ids).not.toContain("mine");
   });
-  it("lists no GOAT Bot observation threads, in any shelf, and keeps work the bot launched", async () => {
+  it("lists no GOAT Bot threads, in any shelf, work the bot launched included", async () => {
     await using list = await renderList();
     expect(list.read()).toEqual({
-      ids: ["coding", "mine", "settled-mine"],
+      ids: ["mine", "settled-mine"],
       launchGroups: [],
       snoozedCount: 0,
       settledCount: 1,
@@ -216,7 +233,7 @@ describe("mobile thread list with GOAT Bot threads", () => {
       settledCount: 2,
     });
     await list.showBotThreads(false);
-    expect(list.read().ids).toEqual(["coding", "mine", "settled-mine"]);
+    expect(list.read().ids).toEqual(["mine", "settled-mine"]);
   });
 });
 

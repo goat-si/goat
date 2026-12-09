@@ -38,6 +38,7 @@ export has no `.git`, so its identity rests on how it was made, not on a runtime
 | [inbox.md](inbox.md) | needs-you inbox (docs/structure/71): what counts, feed, bell and badges |
 | [cursor.md](cursor.md) | agent cursor (Part 3): phases, enable/disable, surface ordering |
 | [thread-actions.md](thread-actions.md) | thread actions (Part 5, P5-T): settle, unsettle, auto-settle, snooze |
+| [bot-work-list-visibility.md](bot-work-list-visibility.md) | bot work in thread lists: GOAT 2 hides all bot-dispatched work, coding included, while bot threads are hidden |
 | [mesh-30.md](mesh-30.md) | 30-machine window-return and reconnect gate (PRD perf.md #14): fake host, runner, gates for lane F |
 | [answer-line-breaks.md](answer-line-breaks.md) | assistant answers keep single line breaks: a deliberate GOAT 2 difference from v1 (owner 2026-11-30) |
 | [placement-refusal.md](placement-refusal.md) | a full or cordoned target fences the refused key and the attempt settles not started, and the placement key carries no sender so a resend after failover finds the first row: a deliberate GOAT 2 difference from v1 (owner 2026-11-30) |
