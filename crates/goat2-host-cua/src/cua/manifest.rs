@@ -392,6 +392,14 @@ const PROTECTED_EXECUTABLES: &[&str] = &[
     "bitwarden.exe",
     "keepass.exe",
     "keepassxc.exe",
+    // Windows and Linux settings apps, kept out of reach like macOS System Settings
+    // (com.apple.systempreferences above)
+    "systemsettings.exe",
+    "control.exe",
+    "gnome-control-center",
+    "systemsettings",
+    "systemsettings5",
+    "systemsettings6",
     // Linux polkit, keyring, kwallet & credential prompters
     "polkit",
     "polkitd",
@@ -442,7 +450,7 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
     // v1 EXCLUDED_NAME + Windows/Linux security & credential tools: any non-letter/digit character
     // bounds a word (regex has no lookbehind).
     static EXCLUDED_NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)(1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|nordpass|proton[ ._-]?pass|keychain access|passwords|system settings|system preferences|loginwindow|securityagent|coreauthd|screen time|windows security|windows defender|credential manager|registry editor|task manager|user account control|sechealthui|polkit|gnome[ ._-]?keyring|kwallet|gcr[ ._-]?prompter|seahorse|pinentry)").expect("valid regex")
+        regex::Regex::new(r"(?i)(1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|nordpass|proton[ ._-]?pass|keychain access|passwords|system settings|system preferences|loginwindow|securityagent|coreauthd|screen time|windows security|windows defender|credential manager|registry editor|task manager|user account control|sechealthui|polkit|gnome[ ._-]?keyring|kwallet|gcr[ ._-]?prompter|seahorse|pinentry|org\.gnome\.settings|gnome[ ._-]?control[ ._-]?center)").expect("valid regex")
     });
     [id, app.name.as_deref().unwrap_or("")].iter().any(|s| {
         EXCLUDED_NAME.find_iter(s).any(|m| {
@@ -1006,6 +1014,35 @@ mod tests {
             }),
             "no Windows path as BundleId and no excluded Windows tools admitted: {admitted:?}"
         );
+    }
+
+    /// The OS settings apps stay out of reach on Windows and Linux as System Settings does on
+    /// macOS, in every form the @ picker and the driver name them.
+    #[test]
+    fn windows_and_linux_settings_apps_are_excluded_like_macos_system_settings() {
+        for app in [
+            "com.apple.systempreferences",
+            "org.gnome.Settings",
+            "gnome-control-center",
+            "/usr/bin/gnome-control-center",
+            "systemsettings",
+            "systemsettings5",
+            r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe",
+            "control.exe",
+        ] {
+            assert!(is_excluded_application(app), "{app} must be excluded");
+        }
+        for app in [
+            "org.gnome.TextEditor",
+            "org.gnome.SettingsDaemon.Extra",
+            r"C:\Windows\System32\notepad.exe",
+            "Settings Sync Helper",
+        ] {
+            assert!(
+                !is_excluded_application(app),
+                "{app} must stay controllable"
+            );
+        }
     }
 
     #[test]
