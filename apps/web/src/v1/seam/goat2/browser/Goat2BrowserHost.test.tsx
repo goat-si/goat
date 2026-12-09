@@ -51,7 +51,7 @@ const {
 const { HostProvider } = await import("../../../../host/HostProvider.tsx");
 const { emptyState, emptyThread } = await import("../../../../host/store.ts");
 const { useShownBrowserTabs } = await import("./shownBrowserTabs.ts");
-const { readBrowserTabPoster, rememberBrowserTabPoster } = await import("./browserTabPosters.ts");
+const { forgetBrowserTabPoster, readBrowserTabPoster, rememberBrowserTabPoster } = await import("./browserTabPosters.ts");
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -198,6 +198,8 @@ it("closing a hibernated browser tab forgets its poster and warm-set entries, an
     await act(async () => root.unmount());
     container.remove();
     useShownBrowserTabs.setState({ shown: new Set(), requests: new Map(), hibernated: new Set() });
+    forgetBrowserTabPoster(closedId);
+    forgetBrowserTabPoster(keptId);
   }
 });
 

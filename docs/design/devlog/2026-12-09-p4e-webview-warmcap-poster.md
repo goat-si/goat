@@ -131,3 +131,48 @@ Baseline `origin/goat2` fa78adffd9. Branch `goat2_p4e-gpu-webview-paging`.
   failed on the baseline (`overflow-y: scroll`, expected `hidden`); its overflow half passes on the baseline too,
   so it is a valid guard. `Goat2BrowserHost.test.tsx` close test passes on the baseline (no bug) and fails when
   `forgetBrowserTabPoster` is removed from `forgetShown`.
+- Green on b61f4d54e2 (observed now): `pnpm --filter @goat2/web typecheck` and `pnpm --filter @goat2/desktop typecheck`
+  exit 0; `pnpm check:ratchets` pass; `python3 scripts/v1-lift.py --check` 0 problems;
+  `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings; `apps/web` unit `src/v1/seam/goat2/browser`,
+  `src/v1/browser`, `src/v1/seam/goat2/sidebar`: 49 files, 346 tests pass; browser project
+  `src/v1/seam/goat2/sidebar` and `src/v1/seam/goat2/perf/threadsScreen*`: 7 files, 21 tests pass.
+
+### Timeline breakdown (A-Gate round 1 asked for it; observed now on b61f4d54e2, same probe)
+
+| Timeline change (one CSS rule each) | GPU shared images | Raster tiles | Layers (drawing) |
+|---|---:|---:|---:|
+| none | 74 | 50 | 19 (14) |
+| timeline hidden | 52 | 36 | 11 (8) |
+| animations and transitions off | 74 | 50 | 19 (14) |
+| sticky and fixed made relative | 75 | 50 | 19 (14) |
+| will-change off | 74 | 50 | 19 (14) |
+| transforms off | 75 | 50 | 19 (14) |
+| contain / content-visibility off | 76 | 50 | 19 (14) |
+| opacity forced to 1 | 73 | 50 | 19 (14) |
+| filters off | 74 | 50 | 19 (14) |
+| clip-path off | 73 | 50 | 19 (14) |
+| masks off | 68 | 44 | 17 (13) |
+
+The only mask is GOAT 2's 40 px bottom fade on the timeline scroller (`apps/web/src/v1/seam/v1-entry.css`,
+`[data-goat2-timeline-root] .messages-timeline-scroll`, from d4751eb9fb). A mask on a composited scroller makes Chrome
+draw it through an offscreen surface: 6 shared images and 2 layers. Replacing it with a gradient overlay in the canvas
+colour looks the same over a plain canvas but no longer fades the scrollbar or content with its own background, so it
+is a visual change and left to the owner. The rest of the timeline (about 16) is its live scrollport while it streams.
+
+What remains on the threads screen against a blank page (48): the timeline scrollport and its fade (about 22), the six
+running sidebar spinners (12, one composited layer each), the sidebar scrollport. None of it goes without changing
+what the screen shows.
+
+NOT RUN: live macOS `vmmap` IOSurface region count on this head (DevToolsSecurity disabled on the lane Mac; `vmmap`
+hangs on every process from a GOAT shell). The brief's 63 -> <=40 regions is therefore not verified, and on the
+proxy above it is not reached: Chrome shared images are not `vmmap` regions (blank page 48 against 25), so no
+region number is claimed. NOT RUN: packaged Electron app; desktop tests (no desktop code changed); Rust (none changed);
+full CI.
+
+## Open Gaps (Wave 2)
+
+1. GPU surfaces 63 -> <=40 `vmmap` regions: open. Owner options: run `vmmap` on this head from a shell with developer
+   tools access; decide on the timeline's bottom fade (mask, 6 shared images) and on the running sidebar spinners
+   (12).
+2. Phone launch groups: "+N more" still lists every child (`launchFold.ts:350` showAll), in a per-row virtualized list,
+   so the mount stays bounded; the list model is not paged.
