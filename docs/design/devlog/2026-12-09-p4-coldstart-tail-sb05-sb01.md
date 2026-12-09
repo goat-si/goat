@@ -43,7 +43,24 @@ Baseline `origin/goat2` at `3676f7f336` (2026-12-09).
 | `goat2_p4_coldstart_tail` | Part 4 cold-start tail lane | web scenes chunk, desktop post-paint gate | see PR |
 
 ## Verification Proofs
-Pending.
+On the branch (observed, this Mac):
+
+- Failing first (commit `3db793b6ea`, tests only, sources at base): `src/test/entryIsolation.test.ts` fails with
+  `main.tsx -> scenes.ts`; `apps/desktop/src/mainPostPaint.test.ts` fails 4 of 4. (`app/afterFirstPaint.test.ts` fails
+  only because the module did not exist yet; it is not counted as a fail-before proof.)
+- `pnpm --filter @goat2/web build`: entry chunk `index-*.js` 10,122,357 -> 10,119,713 bytes (-2,644 B); new chunk
+  `scenes-*.js` 2,838 bytes; `demoHost-*.js` unchanged at 276,582 bytes. The large SB-05 cut (11,291,357 -> 10,003,035)
+  is #4700's.
+- `node --test 'src/**/*.test.ts'` in apps/desktop: 1260 tests, 1259 pass, 0 fail, 1 skipped.
+- `pnpm --filter @goat2/web test`: 877 files, 6189 pass, 1 skipped, 1 failed: `timelineEmbeds.test.tsx` timed out at 5 s
+  under the full-suite load (untouched by this change); alone it passes 16/16, three runs in a row.
+- `pnpm --filter @goat2/desktop typecheck`, `pnpm --filter @goat2/web typecheck`, `pnpm check:ratchets`: exit 0.
+  `python3 scripts/v1-lift.py --check`: 0 problems. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Playwright (dev server) `e2e/inspector.spec.ts e2e/liveoutput.spec.ts e2e/minimap.spec.ts` (`?fake=v1-inspector`,
+  `v1-live-output`, `v1-minimap`: scene UI state now loaded on demand): 4 passed.
+
+NOT RUN: a packaged app start (ademark A1 before/after needs a release build on a clean machine); the Electron dev
+app by hand; the rest of the Playwright e2e suite; Windows and Linux desktop runs; Rust (no Rust change).
 
 ## Open Gaps
 - `V1ThreadDetailsPopover` and `V1CommandPalette` stay in the entry (P4-C open gap).
