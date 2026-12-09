@@ -7,7 +7,7 @@
 //! publishes the waiting machines in `host_status.codeJoins`; `code_join_answer` is Pen's `join.code.answer`.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -16,6 +16,7 @@ use goat2_contracts::{
     CodeJoinAnswer, CodeJoinAnswerState, CodeJoinOutcome, CodeJoinRequest, CodeJoinResult,
     CodeJoinStarted, MAX_CODE_JOINS,
 };
+use goat2_fleet::naming::TailscaleRead;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
@@ -114,6 +115,99 @@ pub fn outcome_of(line: &Value) -> CodeJoinResult {
     }
 }
 
+/// The code join rendezvous label (Pen contract v1.17 "Code join", through a relay; option C): the tailnet's MagicDNS
+/// suffix and the joined machine's Tailscale IPv4, as "tail1234.ts.net/100.101.1.2". Both machines compute it from
+/// their own `tailscale status`: the joined machine from its own name and address (own_rendezvous), the new machine
+/// from its own name and the peer it picked (rendezvous_toward). None without a MagicDNS name: a Tailscale IPv4 alone
+/// is reused across tailnets, so it never names a rendezvous by itself.
+pub fn rendezvous_label(magic_dns: Option<&str>, ipv4: Ipv4Addr) -> Option<String> {
+    let name = magic_dns?.trim().trim_end_matches('.').to_ascii_lowercase();
+    let (_, suffix) = name.split_once('.')?;
+    let ok = suffix.contains('.')
+        && suffix.len() <= 200
+        && suffix
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
+    ok.then(|| format!("{suffix}/{ipv4}"))
+}
+
+/// This machine's rendezvous label (the machine joined through).
+pub fn own_rendezvous(read: &TailscaleRead) -> Option<String> {
+    let ip = read.self_ipv4.as_deref()?.parse().ok()?;
+    rendezvous_label(read.magic_dns.as_deref(), ip)
+}
+
+/// The rendezvous label of the tailnet peer at address (the new machine): that peer's Tailscale IPv4, also when the
+/// address picked is its IPv6.
+pub fn rendezvous_toward(read: &TailscaleRead, address: IpAddr) -> Option<String> {
+    let ip = match address {
+        IpAddr::V4(v4) => v4,
+        IpAddr::V6(_) => read
+            .peers
+            .iter()
+            .find(|d| d.ips.contains(&address))?
+            .ips
+            .iter()
+            .find_map(|ip| match ip {
+                IpAddr::V4(v4) => Some(*v4),
+                IpAddr::V6(_) => None,
+            })?,
+    };
+    rendezvous_label(read.magic_dns.as_deref(), ip)
+}
+
+/// rendezvous_toward with this computer's `tailscale status` (read off the async runtime).
+pub async fn rendezvous_for(
+    probes: Arc<dyn crate::identity::IdentityProbes>,
+    address: IpAddr,
+) -> Option<String> {
+    let read = tokio::task::spawn_blocking(move || probes.tailscale())
+        .await
+        .ok()?;
+    rendezvous_toward(&read, address)
+}
+
+/// One pass of the host's code join rendezvous (option C, TS-3) for Pen's lan reconcile loop: opens or renews it with
+/// this computer's label while an Add a machine lease is live and closes it once after the last one ends
+/// (LanSwitch::rendezvous_due). Returns how soon the loop must come back to renew it.
+pub async fn keep_rendezvous(
+    node: &goat2_mesh::pen::PenNode,
+    switch: &goat2_host_kit::lan_switch::LanSwitch,
+) -> Duration {
+    use goat2_host_kit::lan_switch::{RENDEZVOUS_REFRESH, RendezvousStep};
+    let now = Instant::now();
+    match switch.rendezvous_due(now) {
+        RendezvousStep::Open => {
+            // Sent or not, the next try waits RENDEZVOUS_REFRESH: no MagicDNS name, or an older Pen, does not spin.
+            let probes: Arc<dyn crate::identity::IdentityProbes> =
+                Arc::new(crate::identity::SystemProbes);
+            let read = tokio::task::spawn_blocking(move || probes.tailscale())
+                .await
+                .ok();
+            match read.as_ref().and_then(own_rendezvous) {
+                Some(label) => {
+                    if let Err(err) = goat2_mesh::pen::set_code_join_relay(node, Some(&label)).await
+                    {
+                        tracing::debug!(%err, "join.code.relay open failed; retrying later");
+                    }
+                }
+                None => tracing::debug!("no Tailscale MagicDNS name: no code join through a relay"),
+            }
+        }
+        RendezvousStep::Close => {
+            if let Err(err) = goat2_mesh::pen::set_code_join_relay(node, None).await {
+                tracing::debug!(%err, "join.code.relay close failed; Pen ends it after 10 minutes");
+            }
+        }
+        RendezvousStep::Keep => {}
+    }
+    if switch.lease_active(now) {
+        RENDEZVOUS_REFRESH
+    } else {
+        Duration::MAX
+    }
+}
+
 /// The waiting machines in a `code-joins` line, soonest to expire first, at most [MAX_CODE_JOINS]. Pen's
 /// `expiresAt` is milliseconds; a request that does not read is left out.
 pub fn requests_of(line: &Value) -> Vec<CodeJoinRequest> {
@@ -143,12 +237,14 @@ pub fn requests_of(line: &Value) -> Vec<CodeJoinRequest> {
 }
 
 impl CodeJoins {
-    /// `code_join_start`: Pen's `join.code` toward `address` on the channel's direct port; the code it answers.
+    /// `code_join_start`: Pen's `join.code` toward `address` on the channel's direct port; the code it answers. With
+    /// `rendezvous` (rendezvous_toward) Pen meets the other machine on a relay when the address does not answer.
     pub async fn start(
         self: &Arc<Self>,
         data_dir: &Path,
         address: IpAddr,
         name: Option<String>,
+        rendezvous: Option<String>,
     ) -> Result<CodeJoinStarted, CodeJoinError> {
         self.prune();
         let node = goat2_host_peer::pen::pen_node(data_dir);
@@ -164,6 +260,9 @@ impl CodeJoins {
             json!({"op": "join.code", "address": SocketAddr::new(address, port).to_string()});
         if let Some(name) = name {
             request["name"] = json!(name);
+        }
+        if let Some(label) = rendezvous {
+            request["rendezvous"] = json!(label);
         }
         let mut line = serde_json::to_vec(&request).expect("json");
         line.push(b'\n');

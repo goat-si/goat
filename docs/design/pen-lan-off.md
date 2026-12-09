@@ -221,3 +221,36 @@ the same tailnet went through a relay. TS-1 splits the switch into three modes (
 - mDNS browsing with LAN off: no. Discovery traffic is itself a Local Network trigger on macOS 15+. Outbound dials (and
   Windows) use the signed address records peers publish when their LAN is on; a LAN-only peer that nobody publishes is
   not found, which is the cost of rule 1.
+
+## Stage TS-3: Windows tailnet behind `tailscale serve`, and code join through a relay (option C)
+
+Windows stays relay only in the sense of rule 3: Pen never listens beyond loopback there. TS-3 adds two ways to reach a
+Windows machine anyway, without a firewall prompt:
+
+- **Tailnet mode on Windows** (Pen contract v1.17, feature `direct.serve/1`). Pen listens on `127.0.0.1:<direct port>`
+  (the backend listener) and asks Tailscale to forward that TCP port on its Tailscale addresses to it
+  (`tailscale serve --bg --tcp=<port> tcp://127.0.0.1:<port>`, started without a console window). Backend listeners and
+  advertised endpoints stay separate: the `addrs` record and phone candidates carry the Tailscale addresses the route
+  covers, never the loopback backend. Protect existing, reject new: Pen reads `tailscale serve status --json` first, adds
+  its route only to a port where Tailscale serves nothing, uses exactly its own forward as it is, and leaves anything
+  else on that port (another forward, HTTP or HTTPS, a web handler, a Funnel, a foreground serve) untouched, closes the
+  backend and reports `failed` with a `directError` that says so. The route Pen added is named in
+  `tailscale-serve.json` before it is added and removed on a switch away from tailnet, at the end of the run, or at the
+  next start (unless that start is in tailnet), each time only while Tailscale still holds exactly that route; a
+  matching route the file does not name is the person's and is never removed. Every minute Pen reads the route again.
+  The host now honors a `tailnet` setting on Windows (`desired`, `spawn_value`, `host_status.lanConnections.mode`).
+- **Code join through a relay** (option C, feature `join.code.relay/1`). An Add a machine lease now also opens Pen's
+  code join rendezvous on every platform (Windows included, where the lease opens nothing else): the host sends
+  `join.code.relay` with its label when the first lease is taken, renews it every minute and closes it when the last
+  lease ends (Pen also ends it 10 minutes after the last call). The label is the tailnet's MagicDNS suffix and the
+  machine's Tailscale IPv4 (`tail1234.ts.net/100.101.1.2`); the new machine's host computes the same label for the peer
+  it picked (also from its IPv6) and passes it with `join.code`. Pen tries the address first; when it does not answer
+  it opens client sockets to the rendezvous's nodeId on its relays, reads the node's nodeId and Noise key from the first
+  message, and runs the unchanged code join session there: the same six-digit code from the handshake hash, the same
+  accept on the joined machine and confirm on the new one, the same checks. The rendezvous admits `join-code` sessions
+  only. The label is no secret; whoever takes the rendezvous can only show a code that does not match the other screen
+  (the same exposure as `/v1/node` on the direct listener) or keep it busy. A relay that requires an entitlement refuses
+  the rendezvous uplink of a machine without an account, so option C needs a relay both machines use without one (the
+  build's allowlist relays today).
+
+Not in TS-3: the Settings and Add a machine copy for these cases (TS-2), mobile (TS-4).

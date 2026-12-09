@@ -137,7 +137,12 @@ async fn the_new_machine_starts_confirms_and_joins_on_the_channels_port() {
     let (dir, seen) = scripted_pen(script);
     let joins = Arc::new(CodeJoins::default());
     let started = joins
-        .start(dir.path(), ip("100.64.0.20"), Some("office-mac".into()))
+        .start(
+            dir.path(),
+            ip("100.64.0.20"),
+            Some("office-mac".into()),
+            Some("tail1234.ts.net/100.64.0.20".into()),
+        )
         .await
         .unwrap();
     assert_eq!(started.code, "042917");
@@ -150,7 +155,7 @@ async fn the_new_machine_starts_confirms_and_joins_on_the_channels_port() {
     assert_eq!(
         seen.lock().unwrap().clone(),
         vec![
-            json!({"op": "join.code", "address": "100.64.0.20:47021", "name": "office-mac"}),
+            json!({"op": "join.code", "address": "100.64.0.20:47021", "name": "office-mac", "rendezvous": "tail1234.ts.net/100.64.0.20"}),
             json!({"op": "confirm"}),
         ]
     );
@@ -179,14 +184,14 @@ async fn a_mismatch_cancels_and_pen_refusals_come_back_as_errors() {
     let (dir, seen) = scripted_pen(script);
     let joins = Arc::new(CodeJoins::default());
     let started = joins
-        .start(dir.path(), ip("100.64.0.20"), None)
+        .start(dir.path(), ip("100.64.0.20"), None, None)
         .await
         .unwrap();
     let r = joins.finish(&started.join_id, false).await.unwrap();
     assert_eq!(r.outcome, CodeJoinOutcome::Cancelled);
     assert!(seen.lock().unwrap().contains(&json!({"op": "cancel"})));
     let refused = joins
-        .start(dir.path(), ip("100.64.0.99"), None)
+        .start(dir.path(), ip("100.64.0.99"), None, None)
         .await
         .unwrap_err();
     assert!(matches!(refused, CodeJoinError::Invalid(t) if t.contains("already in a mesh")));
@@ -197,7 +202,7 @@ async fn without_pen_nothing_starts() {
     let dir = tempfile::tempdir().unwrap();
     let joins = Arc::new(CodeJoins::default());
     assert!(matches!(
-        joins.start(dir.path(), ip("100.64.0.20"), None).await,
+        joins.start(dir.path(), ip("100.64.0.20"), None, None).await,
         Err(CodeJoinError::Unavailable(_))
     ));
 }
@@ -270,7 +275,7 @@ async fn a_confirmed_join_can_be_cancelled_while_it_waits() {
     let (dir, _seen) = scripted_pen(script);
     let joins = Arc::new(CodeJoins::default());
     let started = joins
-        .start(dir.path(), ip("100.64.0.20"), None)
+        .start(dir.path(), ip("100.64.0.20"), None, None)
         .await
         .unwrap();
     let waiting = {
@@ -304,5 +309,48 @@ async fn a_confirmed_join_can_be_cancelled_while_it_waits() {
     assert_eq!(
         joins.finish(&started.join_id, false).await.unwrap_err(),
         CodeJoinError::UnknownJoin
+    );
+}
+
+// TS-3 option C: both machines derive the same rendezvous label from their own tailscale status, the new machine also
+// when it picked the peer's IPv6; without a MagicDNS name (an IPv4 alone is reused across tailnets) there is none.
+#[test]
+fn both_machines_derive_the_same_rendezvous_label() {
+    use goat2_fleet::naming::{TailnetDevice, TailscaleRead};
+    let mut joined = TailscaleRead::missing();
+    joined.self_ipv4 = Some("100.101.1.2".into());
+    joined.magic_dns = Some("win-box.tail1234.ts.net".into());
+    let mut joiner = TailscaleRead::missing();
+    joiner.magic_dns = Some("Office-Mac.Tail1234.ts.net.".into());
+    joiner.peers = vec![TailnetDevice {
+        host_name: "win-box".into(),
+        ips: vec![
+            "100.101.1.2".parse().unwrap(),
+            "fd7a:115c:a1e0::2".parse().unwrap(),
+        ],
+        online: true,
+        os: "windows".into(),
+    }];
+    let want = Some("tail1234.ts.net/100.101.1.2".to_owned());
+    assert_eq!(own_rendezvous(&joined), want);
+    assert_eq!(rendezvous_toward(&joiner, ip("100.101.1.2")), want);
+    assert_eq!(
+        rendezvous_toward(&joiner, "fd7a:115c:a1e0::2".parse().unwrap()),
+        want
+    );
+    assert_eq!(
+        rendezvous_toward(&joiner, "fd7a:115c:a1e0::9".parse().unwrap()),
+        None,
+        "an IPv6 of no known peer"
+    );
+    joiner.magic_dns = None;
+    assert_eq!(rendezvous_toward(&joiner, ip("100.101.1.2")), None);
+    assert_eq!(
+        rendezvous_label(Some("single-label"), "100.64.0.1".parse().unwrap()),
+        None
+    );
+    assert_eq!(
+        rendezvous_label(Some("a.b c.ts.net"), "100.64.0.1".parse().unwrap()),
+        None
     );
 }
