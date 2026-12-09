@@ -52,7 +52,23 @@ pub enum CodeJoinError {
     Refused(CodeJoinRefusal),
 }
 
-/// This host's code joins, both sides.
+impl CodeJoinError {
+    /// Converts this join error into a host WS `CommandError`.
+    pub fn into_command_error(self) -> goat2_contracts::CommandError {
+        use goat2_host_api::Reason;
+        match self {
+            Self::Invalid(m) => goat2_host_api::command_error(Reason::InvalidRequest, m),
+            Self::Unavailable(m) => goat2_host_api::command_error(Reason::NotAvailable, m),
+            Self::Refused(r) => r.command_error(),
+            Self::UnknownJoin => goat2_host_api::command_error(
+                Reason::InvalidRequest,
+                "No code join with that id is waiting here (it ended or was abandoned).",
+            ),
+        }
+    }
+}
+
+/// This host's code joins, both sides (and account-join approvals watching Pen's `pending.watch`).
 #[derive(Default)]
 pub struct CodeJoins {
     started: Mutex<HashMap<String, Started>>,
@@ -60,6 +76,7 @@ pub struct CodeJoins {
     confirmed: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     waiting: Mutex<Vec<CodeJoinRequest>>,
     watcher: OnceLock<()>,
+    account_joins: Arc<crate::account_join::AccountJoins>,
 }
 
 fn pen_text(v: &Value) -> Option<String> {
@@ -252,6 +269,62 @@ pub fn requests_of(line: &Value) -> Vec<CodeJoinRequest> {
 }
 
 impl CodeJoins {
+    /// Parses `address`, resolves any Tailscale rendezvous, and runs `start`.
+    pub async fn start_value(
+        self: &Arc<Self>,
+        data_dir: &Path,
+        probes: Arc<dyn crate::identity::IdentityProbes>,
+        address: &str,
+        name: Option<String>,
+    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+        let target = goat2_host_api::code_join_address::parse_code_join_address(address)
+            .map_err(|r| r.command_error())?;
+        let rendezvous = rendezvous_for(probes, &target).await;
+        let started = self
+            .start(data_dir, target, name, rendezvous)
+            .await
+            .map_err(CodeJoinError::into_command_error)?;
+        Ok(goat2_contracts::CommandValue {
+            code_join_started: Some(Box::new(started)),
+            ..goat2_contracts::CommandValue::default()
+        })
+    }
+
+    /// Runs `code_join_answer` and wraps the result as a `CommandValue`.
+    pub async fn answer_value(
+        &self,
+        data_dir: &Path,
+        id: &str,
+        accept: bool,
+    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+        let answer = self
+            .answer(data_dir, id, accept)
+            .await
+            .map_err(CodeJoinError::into_command_error)?;
+        Ok(goat2_contracts::CommandValue {
+            code_join_answer: Some(Box::new(answer)),
+            ..goat2_contracts::CommandValue::default()
+        })
+    }
+
+    /// Runs `account_join_answer` and wraps the result as a `CommandValue`.
+    pub async fn account_join_answer_value(
+        &self,
+        data_dir: &Path,
+        id: &str,
+        accept: bool,
+    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+        let answer = self
+            .account_joins
+            .answer(data_dir, id, accept)
+            .await
+            .map_err(CodeJoinError::into_command_error)?;
+        Ok(goat2_contracts::CommandValue {
+            account_join_answer: Some(Box::new(answer)),
+            ..goat2_contracts::CommandValue::default()
+        })
+    }
+
     /// `code_join_start`: Pen's `join.code` toward target (an IP on the channel's direct port, or a MagicDNS name
     /// and its port once Pen's `status` lists join.code.magicdns/1); the code it answers. With `rendezvous`
     /// (rendezvous_toward) Pen meets the other machine on a relay when the address does not answer.
@@ -464,6 +537,11 @@ impl CodeJoins {
         }
         *cur = next;
         true
+    }
+
+    /// Pending account-join approval state (watching Pen's `pending.watch`).
+    pub fn account_joins(&self) -> &Arc<crate::account_join::AccountJoins> {
+        &self.account_joins
     }
 
     /// `code_join_answer`: Pen's `join.code.answer`.

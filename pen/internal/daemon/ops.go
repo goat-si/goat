@@ -303,6 +303,11 @@ func (d *Daemon) replaceMesh(store *mesh.Store, relays []string, name string) er
 	d.store = store
 	d.invites = invites
 	d.meshMu.Unlock()
+	if d.pending != nil {
+		if _, err := d.pending.clearAll(); err != nil {
+			d.opt.Logf("replaceMesh clear pending: %v", err)
+		}
+	}
 	d.relaysMu.Lock() // orders the change with relay recovery's learners (relayrecovery.go)
 	d.cfgMu.Lock()
 	changed := relays != nil && !slices.Equal(d.cfg.RelayList(), relays)

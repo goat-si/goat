@@ -2,6 +2,9 @@
 export type * from "./AbsoluteWorktreePath.ts";
 export type * from "./AccountAuthStatus.ts";
 export type * from "./AccountIdentity.ts";
+export type * from "./AccountJoinAnswer.ts";
+export type * from "./AccountJoinAnswerState.ts";
+export type * from "./AccountJoinApprovalRequest.ts";
 export type * from "./AccountProvider.ts";
 export type * from "./AccountState.ts";
 export type * from "./AcpRegistryDistribution.ts";

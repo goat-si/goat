@@ -1790,6 +1790,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::CodeJoinStart { .. }
         | ClientFrame::CodeJoinFinish { .. }
         | ClientFrame::CodeJoinAnswer { .. }
+        // Approving or denying a machine joining this account's locked mesh stays on a local desktop UI.
+        | ClientFrame::AccountJoinAnswer { .. }
         // Minting or redeeming a desktop-to-desktop Pen 2 invite token happens at this computer only.
         | ClientFrame::MachineInviteCreate { .. }
         | ClientFrame::MachineJoinInvite { .. }
@@ -3523,6 +3525,28 @@ mod mobile_live_view_mode_tests {
                 .iter()
                 .all(|cap| !cap.contains("preview") && !cap.contains("live_view"))
         );
+    }
+
+    #[test]
+    fn account_join_answer_is_strictly_local_ui_only() {
+        let approve = frame(json!({
+            "type": "account_join_answer",
+            "reqId": "r-acct-1",
+            "clientRequestId": "c-acct-1",
+            "id": "8D65 E213",
+            "accept": true
+        }));
+        let deny = frame(json!({
+            "type": "account_join_answer",
+            "reqId": "r-acct-2",
+            "clientRequestId": "c-acct-2",
+            "id": "8D65 E213",
+            "accept": false
+        }));
+        assert_eq!(phone_frame_policy(&approve), PhoneFramePolicy::LocalUiOnly);
+        assert_eq!(phone_frame_policy(&deny), PhoneFramePolicy::LocalUiOnly);
+        assert!(!phone_frame_allowed(&approve));
+        assert!(!phone_frame_allowed(&deny));
     }
 
     #[test]
