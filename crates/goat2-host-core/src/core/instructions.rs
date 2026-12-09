@@ -78,7 +78,9 @@ fn child_work_rule(
 ) -> Option<String> {
     // Without thread.launch, a listed thread.start rule wins over the task-only one.
     let task = task && (launch || !start);
-    let covered = models_target == Some(if task { "task.create" } else { "thread.start" });
+    // A rule naming both paths is never covered: the Models rule names one.
+    let covered = !(task && launch && start)
+        && models_target == Some(if task { "task.create" } else { "thread.start" });
     let lead = match (task, launch, start) {
         (true, true, true) => "`task.create` (or local `thread.start`) delegates bounded slices",
         (true, _, _) => "`task.create` delegates bounded slices here",

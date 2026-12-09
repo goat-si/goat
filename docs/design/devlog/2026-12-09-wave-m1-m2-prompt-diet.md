@@ -64,7 +64,7 @@ Baseline `origin/goat2` at `fa78adffd9` (2026-12-09).
   |---|---|---|---|---|
   | minimal | 983 | 983 | 212 -> 212 | 214 -> 214 |
   | codex | 5356 | 5195 (-3.0%) | 1359 -> 1314 | 1357 -> 1311 |
-  | claude-code-mode | 5638 | 5448 (-3.4%) | 1461 -> 1407 | 1458 -> 1403 |
+  | claude-code-mode | 5638 | 5477 (-2.9%) | 1461 -> 1416 | 1458 -> 1412 |
   | antigravity | 5570 | 5409 (-2.9%) | 1407 -> 1362 | 1406 -> 1360 |
   | bot | 5207 | 5041 (-3.2%) | 1317 -> 1275 | 1315 -> 1273 |
   | goat_describe tool | 903 | 851 | 223 -> 211 | |
@@ -90,5 +90,18 @@ reading `topic:"all"` (covered by the HTTP grant test with the antigravity drive
 on another OS.
 
 ## Review
-Pending: Grok 4.7 xhigh, one round (plan audit and code review together; the plan audit did not run
-before the build).
+Grok 4.7 xhigh, one round at `d4c2628b80` (plan audit and code review together; the plan audit did
+not run before the build).
+
+- P1 (fixed): with native subagents off and `task.create`, `thread.launch` and `thread.start` all
+  listed, the Child work rule names local `thread.start` beside `task.create`, but the dedup dropped
+  its `target` clause though the Models rule names only `task.create` (the claude-code-mode
+  profile). Red first: `child_work_keeps_target_options_for_a_path_the_models_rule_does_not_name`
+  failed on the rendered rule; a rule naming both paths now keeps the clause. claude-code-mode is
+  5477 B (was 5448 B with the gap).
+- P3 (noted): `refuse_screen_topic_over_cap` names the remaining topics without measuring them;
+  the largest (`tab`) is about 7.1 KB on the wire, under 8,192 B. P3: the phone core and the
+  `goat_describe` ranking parenthetical are cuts with every prohibition kept; project schema
+  compaction confirmed lossless; the 59 B of test-only literals in the ratchet drop accepted.
+- GOAT 1 (`packages/v1/provider-core/src/server/orchestrationInstructions.ts:27`) names only
+  `task.create` for target options; its pull-request block never listed action verbs.

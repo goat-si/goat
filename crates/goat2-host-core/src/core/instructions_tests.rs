@@ -458,6 +458,35 @@ fn native_subagents_disabled_adjusts_child_work_rule() {
     assert!(disabled.contains("`target:{providerInstanceId, model, options}` on `task.create`"));
 }
 
+/// Wave M1 review P1: the Child work rule leaves out its `target` clause only when the Models
+/// rule covers every path the rule names; a rule naming local `thread.start` beside
+/// `task.create` keeps it.
+#[test]
+fn child_work_keeps_target_options_for_a_path_the_models_rule_does_not_name() {
+    let rule_of = |text: &str| -> String {
+        text.lines()
+            .find(|l| l.starts_with("- Child work:"))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let all = orchestration_with_options(|_| true, false);
+    let rule = rule_of(&all);
+    assert!(rule.contains("(or local `thread.start`)"), "{rule}");
+    assert!(rule.contains("set/verify `target` options"), "{rule}");
+    // Only task.create (no thread.start): the Models rule covers it.
+    let task_only = |p: &str| matches!(p, "task.create" | "thread.launch" | "provider.list");
+    let rule = rule_of(&orchestration_with_options(task_only, false));
+    assert!(!rule.contains("`target` options"), "{rule}");
+    // Only thread.start: the Models rule names thread.start.
+    let start_only = |p: &str| matches!(p, "thread.start" | "provider.list");
+    let rule = rule_of(&orchestration_with_options(start_only, false));
+    assert!(!rule.contains("`target` options"), "{rule}");
+    // No provider.list: no Models rule, so the clause stays.
+    let no_models = |p: &str| p != "provider.list";
+    let rule = rule_of(&orchestration_with_options(no_models, false));
+    assert!(rule.contains("set/verify `target` options"), "{rule}");
+}
+
 #[test]
 fn optional_v1_rule_gating_toggles_cleanly() {
     // Models: switches to `thread.start` when `task.create` is unlisted.
