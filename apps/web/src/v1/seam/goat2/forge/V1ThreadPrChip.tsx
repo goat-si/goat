@@ -498,7 +498,7 @@ export function V1ThreadPrChip({
                             setSelectedKeyEntry({ scope: currentScope, key: itemKey })
                           }
                           onKeyDown={(event) => handleSwitcherKeyDown(event, index)}
-                          {...pullRequestCardClickProps(pr.url, () => openPickedPullRequest(pr))}
+                          {...pullRequestCardClickProps(pr.url, () => openPickedPullRequest(pr), () => setPopoverOpen(false))}
                           className={cn(
                             "flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                             isSelected ? "bg-accent/70" : "hover:bg-accent/40",
