@@ -327,6 +327,7 @@ pub(super) async fn handle_remote_cancel(
         "status": outcome.status,
         "stoppedRunId": outcome.stopped_run_id,
         "descendants": descendants.len(),
+        "childrenStopped": descendants,
     }))
 }
 

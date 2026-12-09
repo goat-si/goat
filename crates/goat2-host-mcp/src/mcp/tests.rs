@@ -4605,7 +4605,7 @@ async fn interrupt_validates_authorizes_and_replays_before_dispatch() {
     assert_eq!(
         invoke(json!({"threadId":"child", "runId":"run-1", "clientRequestId":"key", "stopCascade":true}))
             .await["error"]["reason"],
-        "not_available"
+        "invalid_params"
     );
     assert!(host.routes.lock().unwrap().is_empty());
     let first = invoke(args.clone()).await;

@@ -3,7 +3,6 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
-use goat2_host_ports::unshipped::Unshipped;
 
 /// Remote `thread.send` routed over Pen 2.
 pub async fn thread_send_remote(
@@ -369,9 +368,6 @@ pub async fn thread_interrupt_remote(
     peer_host: &str,
     args: crate::api::ThreadInterruptArgs,
 ) -> SurfaceResult {
-    if args.stop_cascade {
-        return Unshipped::StopCascade.surface();
-    }
     // An outside MCP client carries its runtime-mode ceiling to the owning machine, which checks it
     // against the thread's current mode in the thread's actor (local: interrupt_thread_with_ceiling).
     let ceiling = match crate::core::mcp_ops::outside_client_for_caller(caller) {
@@ -388,6 +384,14 @@ pub async fn thread_interrupt_remote(
             }
         },
     };
+    if args.stop_cascade {
+        if ceiling.is_some() {
+            // The owning machine's cancel takes no client ceiling; task.cancel is for threads too.
+            let m = "stopCascade with host is for GOAT threads; interrupt without it.";
+            return SurfaceResult::err(ErrorCode::PermissionDenied, "capability_denied", m, false);
+        }
+        return stop_cascade_remote(host, caller, peer_host, args).await;
+    }
     let body = PeerRpcBody::InterruptThread {
         caller_thread_id: caller.thread_id.clone(),
         thread_id: args.thread_id,
@@ -397,6 +401,73 @@ pub async fn thread_interrupt_remote(
         caller_runtime_mode: None,
     };
     stop_remote(host, caller, peer_host, body).await
+}
+
+/// `thread.interrupt` with `stopCascade` on this machine, as GOAT 1 stops a whole thread
+/// (`OrchestratorMcpService.ts:3615-3651` @ 916b5ccc1b2): cancelled as `task.cancel` does (run
+/// ended, start withdrawn, queue held), then the threads it started or launched here.
+pub(crate) async fn stop_cascade_here(
+    host: &Host,
+    id: &ThreadId,
+    reason: Option<String>,
+) -> SurfaceResult {
+    let outcome = match host.cancel_task(id, reason.clone(), None).await {
+        Ok(outcome) => outcome,
+        Err(r) => {
+            let e = crate::api::command_error(r.code, r.message);
+            return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
+        }
+    };
+    let descendants = descendants_here(host, id);
+    for child in &descendants {
+        let _ = host.cancel_task(child, reason.clone(), None).await;
+    }
+    SurfaceResult::ok(json!({
+        "threadId": id, "runId": outcome.stopped_run_id, "status": outcome.status,
+        "stopCascade": true, "childrenStopped": descendants,
+    }))
+}
+
+/// `thread.interrupt` with `stopCascade` and `host`: the owning machine cancels the thread and
+/// its own threads there ([task_cancel_remote]). A machine without remote cancel gets the plain
+/// interrupt and the answer says `stopCascade: false` (GOAT 1 `ChannelRemoteWorkers.ts:2683-2700`).
+async fn stop_cascade_remote(
+    host: &Host,
+    caller: &Caller,
+    peer_host: &str,
+    args: crate::api::ThreadInterruptArgs,
+) -> SurfaceResult {
+    let (id, reason) = (args.thread_id, args.reason);
+    match task_cancel_remote(host, caller, peer_host, id.clone(), reason.clone()).await {
+        RemoteCancelOutcome::Answered(SurfaceResult::Ok { value, .. }) => {
+            let mut out = json!({
+                "threadId": id, "runId": value["stoppedRunId"], "status": value["status"],
+                "stopCascade": true, "host": value["host"],
+            });
+            if let Some(children) = value.get("childrenStopped") {
+                out["childrenStopped"] = children.clone();
+            }
+            SurfaceResult::ok(out)
+        }
+        RemoteCancelOutcome::NotSent(SurfaceResult::Error { error })
+            if error.reason == "remote_outdated" =>
+        {
+            tracing::warn!(target: "goat2_host_core::mcp::remote_dispatch", peer = %peer_host, "this peer cannot cancel remote work; interrupting the thread's run only");
+            let caller_thread_id = caller.thread_id.clone();
+            let body = PeerRpcBody::InterruptThread {
+                caller_thread_id,
+                thread_id: id,
+                run_id: None,
+                reason,
+                ceiling: None,
+                caller_runtime_mode: None,
+            };
+            stop_remote(host, caller, peer_host, body).await
+        }
+        RemoteCancelOutcome::Answered(r)
+        | RemoteCancelOutcome::NotSent(r)
+        | RemoteCancelOutcome::Unknown(r) => r,
+    }
 }
 
 /// What one remote cancel attempt did ([cancel_dispatched]).
