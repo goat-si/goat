@@ -1400,6 +1400,8 @@ impl Phones {
         };
 
         let _change = self.change.lock().await;
+        // Verify daemon account/mesh/acctGen epoch BEFORE mutating memory or phones.json so
+        // no tentative unverified grant is ever visible to concurrent readers or disk crash recovery.
         if !verify_epoch().await {
             return Err(AccountAdmitError::EpochChanged);
         }
@@ -1429,15 +1431,6 @@ impl Phones {
             *self.list.lock().unwrap_or_else(|p| p.into_inner()) = previous;
             tracing::warn!(%e, "approved OAuth phone could not be saved; not added");
             return Err(AccountAdmitError::NotSaved);
-        }
-        // Re-verify account/mesh epoch BEFORE pushing live `service.clients` to Pen.
-        if !verify_epoch().await {
-            *self.list.lock().unwrap_or_else(|p| p.into_inner()) = previous;
-            if let Err(e) = self.save() {
-                tracing::error!(%e, "failed to roll back phones.json after epoch change");
-                return Err(AccountAdmitError::RollbackFailed);
-            }
-            return Err(AccountAdmitError::EpochChanged);
         }
         self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
         self.feed.send_replace(self.rows());

@@ -87,6 +87,45 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
     await register(targetOf(completed, environmentId, identity.label));
     return completed;
   };
+  /**
+   * Atomically persists a completed machine record in one serialized write and registers it ONLY if
+   * `isSessionCurrent()` still holds; if sign-out races the write, removes the record before registering.
+   */
+  const putCompletedMachine = async (
+    machine: PenMachine,
+    identity: { environmentId: string; label: string },
+    isSessionCurrent?: () => boolean,
+  ) => {
+    const environmentId = Schema.decodeUnknownSync(EnvironmentId)(identity.environmentId);
+    if (!identity.label.trim()) throw new Error("Pen machine label is empty");
+    if (isSessionCurrent && !isSessionCurrent()) return undefined;
+    const completed = await write(async () => {
+      if (isSessionCurrent && !isSessionCurrent()) return undefined;
+      const existing = await read(machine.nodeId);
+      const merged = { ...(existing ?? {}), ...machine };
+      const { refusedAt: _refused, ...rest } = merged;
+      const next: PenMachine = {
+        ...rest,
+        relays: await filter(merged.relays, penMachineDirect(merged)),
+        environmentId,
+        label: identity.label,
+      };
+      if (isSessionCurrent && !isSessionCurrent()) return undefined;
+      await items.set(machine.nodeId, JSON.stringify(next));
+      if (isSessionCurrent && !isSessionCurrent()) {
+        if (!existing) {
+          await items.remove(machine.nodeId);
+        } else {
+          await items.set(machine.nodeId, JSON.stringify(existing));
+        }
+        return undefined;
+      }
+      return next;
+    });
+    if (!completed || (isSessionCurrent && !isSessionCurrent())) return undefined;
+    await register(targetOf(completed, environmentId, identity.label));
+    return completed;
+  };
   const targetOf = (machine: PenMachine, environmentId: string, label: string) => {
     const direct = penMachineDirect(machine);
     return new Goat2PenConnectionTarget({
@@ -118,5 +157,5 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
     if (!machine) throw new Error("Pen machine is unavailable");
     await items.set(nodeId, JSON.stringify({ ...machine, refusedAt: at }));
   });
-  return { list, load: read, put, completeMachineIdentity, markRefused, setManualDirect };
+  return { list, load: read, put, completeMachineIdentity, putCompletedMachine, markRefused, setManualDirect };
 }

@@ -53,6 +53,7 @@ type PhoneAccountAdmitAnswer struct {
 	ID         string `json:"id"`
 	State      string `json:"state"`
 	MeshID     string `json:"meshId,omitempty"`
+	AcctGen    uint64 `json:"acctGen"`
 	AccountID  string `json:"accountId,omitempty"`
 	DeviceName string `json:"deviceName,omitempty"`
 	Platform   string `json:"platform,omitempty"`
@@ -415,6 +416,7 @@ func (d *Daemon) answerPhoneAccountAdmit(id string, accept bool) (PhoneAccountAd
 		ID:         entry.ID,
 		State:      "approved",
 		MeshID:     entry.MeshID,
+		AcctGen:    entry.JoinGen,
 		AccountID:  entry.AccountID,
 		DeviceName: entry.DeviceName,
 		Platform:   entry.Platform,

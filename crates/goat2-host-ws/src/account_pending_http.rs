@@ -450,6 +450,7 @@ async fn post_phone_admit_action(
         return r;
     };
     let approved_mesh_id = clean_str(pen_reply.get("meshId"), 128);
+    let approved_acct_gen = pen_reply.get("acctGen").and_then(Value::as_u64);
     let approved_account_id = clean_str(pen_reply.get("accountId"), 128);
     let device_name =
         clean_str(pen_reply.get("deviceName"), 64).unwrap_or_else(|| "Phone".to_owned());
@@ -471,6 +472,7 @@ async fn post_phone_admit_action(
     let check_daemon_epoch = || {
         let client = state.client.clone();
         let expected_mesh = approved_mesh_id.clone();
+        let expected_gen = approved_acct_gen;
         let expected_acct = approved_account_id.clone();
         async move {
             match client
@@ -487,15 +489,18 @@ async fn post_phone_admit_action(
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     let post_mesh = clean_str(post_status.get("meshId"), 128);
+                    let post_gen = post_status.get("acctGen").and_then(Value::as_u64);
                     let post_acct = clean_str(post_status.get("accountId"), 128)
                         .or_else(|| clean_str(post_status.get("sub"), 128));
                     let mesh_ok = expected_mesh
                         .as_deref()
                         .is_none_or(|m| post_mesh.as_deref() == Some(m));
+                    // Compare monotonic acctGen to prevent ABA (logout + same-account re-sign-in).
+                    let gen_ok = expected_gen.is_none_or(|g| post_gen == Some(g));
                     let acct_ok = expected_acct
                         .as_deref()
                         .is_none_or(|a| post_acct.as_deref() == Some(a));
-                    post_signed_in && !post_deleting && mesh_ok && acct_ok
+                    post_signed_in && !post_deleting && mesh_ok && gen_ok && acct_ok
                 }
                 Err(_) => false,
             }

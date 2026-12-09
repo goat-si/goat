@@ -162,6 +162,8 @@ export function createMobileCloudSessionController(deps?: {
   // Any stale or failed-stop room IDs remain tracked here so a stale stop failure NEVER
   // overwrites a newer live `activeRoomId` and every unstopped room is retried on next stop/signOut.
   const pendingStopRoomIds = new Set<string>();
+  let pendingStopRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingStopRetryCount = 0;
   let roomSubs: Array<{ remove(): void }> = [];
   let appStateSub: { remove(): void } | null = null;
   // Monotonic generations:
@@ -197,19 +199,47 @@ export function createMobileCloudSessionController(deps?: {
     }
   };
 
+  const clearPendingStopRetry = () => {
+    if (pendingStopRetryTimer !== null) {
+      clearTimeout(pendingStopRetryTimer);
+      pendingStopRetryTimer = null;
+    }
+    pendingStopRetryCount = 0;
+  };
+
+  const schedulePendingRoomStopRetry = () => {
+    if (pendingStopRoomIds.size === 0 || pendingStopRetryTimer !== null || pendingStopRetryCount >= 5) {
+      return;
+    }
+    const delayMs = Math.min(8000, 500 * 2 ** pendingStopRetryCount);
+    pendingStopRetryCount += 1;
+    pendingStopRetryTimer = setTimeout(() => {
+      pendingStopRetryTimer = null;
+      void stopAccountRoom().then((err) => {
+        if (err && pendingStopRoomIds.size > 0) {
+          schedulePendingRoomStopRetry();
+        }
+      });
+    }, delayMs);
+  };
+
   const stopAccountRoom = async (): Promise<string | null> => {
     const toStop = new Set<string>(pendingStopRoomIds);
     if (activeRoomId) {
       toStop.add(activeRoomId);
     }
     cleanupRoomListeners();
-    if (toStop.size === 0) return null;
+    if (toStop.size === 0) {
+      clearPendingStopRetry();
+      return null;
+    }
     let firstError: string | null = null;
     let bridge: MobileAccountRoomBridge;
     try {
       bridge = await loadBridge();
     } catch (err: unknown) {
       for (const id of toStop) pendingStopRoomIds.add(id);
+      schedulePendingRoomStopRetry();
       return sanitizeMobileAuthError(err, "Failed to stop account room cleanly.");
     }
     for (const roomId of toStop) {
@@ -225,6 +255,11 @@ export function createMobileCloudSessionController(deps?: {
           firstError = sanitizeMobileAuthError(err, "Failed to stop account room cleanly.");
         }
       }
+    }
+    if (pendingStopRoomIds.size === 0) {
+      clearPendingStopRetry();
+    } else {
+      schedulePendingRoomStopRetry();
     }
     return firstError;
   };
@@ -303,8 +338,9 @@ export function createMobileCloudSessionController(deps?: {
       try {
         await bridge.stopAccountRoom(roomId);
       } catch (err: unknown) {
-        // Track unstopped room in pendingStopRoomIds without overwriting any newer live activeRoomId!
+        // Track unstopped room in pendingStopRoomIds and schedule bounded retry without overwriting activeRoomId!
         pendingStopRoomIds.add(roomId);
+        schedulePendingRoomStopRetry();
         emit({
           ...snapshot,
           error: sanitizeMobileAuthError(err, "Failed to close superseded account room."),

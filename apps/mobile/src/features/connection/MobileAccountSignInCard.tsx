@@ -52,12 +52,12 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
   const [cachedAssertionJson, setCachedAssertionJson] = useState<string | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const approvalPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cancelledRef = useRef(false);
+  const signInFlowGenRef = useRef(0);
 
   useEffect(() => {
     void mobileCloudSession.restore().catch(() => undefined);
     return () => {
-      cancelledRef.current = true;
+      signInFlowGenRef.current += 1;
       if (pollTimerRef.current) {
         clearTimeout(pollTimerRef.current);
         pollTimerRef.current = null;
@@ -109,11 +109,13 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
               timeoutMs: 4000,
             });
             if (res.status !== 200 || !res.roomKey) return null;
-            // Verify room key belongs to the active signed-in account & mesh (fail closed).
-            if (res.accountId && snap.account?.accountId && res.accountId !== snap.account.accountId) {
+            // Fail-closed: require explicit non-empty accountId (and meshId when session has one) to match!
+            const expectedAccountId = snap.account?.accountId?.trim() ?? "";
+            if (!expectedAccountId || !res.accountId || res.accountId !== expectedAccountId) {
               throw new Error("Machine account did not match signed-in account.");
             }
-            if (res.meshId && snap.account?.meshId && res.meshId !== snap.account.meshId) {
+            const expectedMeshId = snap.account?.meshId?.trim() ?? "";
+            if (expectedMeshId && (!res.meshId || res.meshId !== expectedMeshId)) {
               throw new Error("Machine mesh did not match signed-in mesh.");
             }
             return {
@@ -169,15 +171,15 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
   };
 
   const handleCancelSignIn = () => {
-    cancelledRef.current = true;
+    signInFlowGenRef.current += 1;
     stopPolling();
     mobileCloudSession.setError("");
   };
 
-  const startSignedTokenPolling = (started: MobileDeviceLoginStart, noiseKey: string) => {
+  const startSignedTokenPolling = (started: MobileDeviceLoginStart, noiseKey: string, flowGen: number) => {
     let intervalMs = Math.max(2000, started.intervalSec * 1000);
     const pollStep = async () => {
-      if (cancelledRef.current) return;
+      if (signInFlowGenRef.current !== flowGen) return;
       if (Date.now() >= started.expiresAtMs) {
         stopPolling();
         mobileCloudSession.setError(gt("Sign-in timed out. Try again."));
@@ -188,7 +190,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
           noiseKey,
           deviceCode: started.deviceCode,
         });
-        if (cancelledRef.current) return;
+        if (signInFlowGenRef.current !== flowGen) return;
         if (outcome.pending) {
           // RFC 8628 slow_down: back off by +5 seconds (capped at 30s).
           if (outcome.slowDown) {
@@ -211,7 +213,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
         });
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       } catch (err: unknown) {
-        if (cancelledRef.current) return;
+        if (signInFlowGenRef.current !== flowGen) return;
         stopPolling();
         mobileCloudSession.setError(sanitizeMobileAuthError(err));
       }
@@ -221,7 +223,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
 
   const handleGoogleSignIn = async () => {
     if (props.disabled) return;
-    cancelledRef.current = false;
+    const flowGen = ++signInFlowGenRef.current;
     stopPolling();
     mobileCloudSession.setSigningIn();
     try {
@@ -231,12 +233,13 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
         mobileCloudSession.ensurePhoneIdentity(),
         createMobilePkceSession(),
       ]);
+      if (signInFlowGenRef.current !== flowGen) return;
       const started = await startSignedMobileDeviceLogin({
         noiseKey,
         provider: "google",
         deviceName,
       });
-      if (cancelledRef.current) return;
+      if (signInFlowGenRef.current !== flowGen) return;
       setActiveDeviceLogin(started);
       const redirectUri = buildMobileOAuthRedirectUri(activeAppScheme());
       const authUrl = buildDirectPkceOAuthUrl({
@@ -249,7 +252,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
       // Fail-closed: NEVER poll `/v1/device/token` before the system browser returns a verified
       // allowlisted callback matching `pkce.state` AND handoff redemption succeeds.
       const browserResult = await openSystemAuthBrowser(authUrl, redirectUri);
-      if (cancelledRef.current) return;
+      if (signInFlowGenRef.current !== flowGen) return;
       if (browserResult.type !== "success" || !("url" in browserResult) || typeof browserResult.url !== "string") {
         stopPolling();
         mobileCloudSession.setError(gt("Sign-in was cancelled before verification completed."));
@@ -267,9 +270,10 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
         handoffCode: verified.code,
         codeVerifier: pkce.codeVerifier,
       });
-      if (cancelledRef.current) return;
-      startSignedTokenPolling(started, noiseKey);
+      if (signInFlowGenRef.current !== flowGen) return;
+      startSignedTokenPolling(started, noiseKey, flowGen);
     } catch (err: unknown) {
+      if (signInFlowGenRef.current !== flowGen) return;
       stopPolling();
       mobileCloudSession.setError(sanitizeMobileAuthError(err));
     }

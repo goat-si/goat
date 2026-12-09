@@ -1176,6 +1176,7 @@ type AccountStatus struct {
 	Bound       bool                    `json:"bound"`
 	SignedIn    bool                    `json:"signedIn"`
 	MeshID      string                  `json:"meshId,omitempty"`
+	AcctGen     uint64                  `json:"acctGen"`
 	AccountID   string                  `json:"accountId,omitempty"`
 	Sub         string                  `json:"sub,omitempty"`
 	LoginURL    string                  `json:"loginUrl,omitempty"`
@@ -1293,8 +1294,12 @@ func decodeEntitlementEarlyAccess(rawJWT string) *AccountEarlyAccess {
 func (d *Daemon) AccountStatus() AccountStatus {
 	v := d.view()
 	intent, hasIntent, _ := d.loadDeleteIntent()
+	d.acctSave.Lock()
+	acctGen := d.acctGen
+	d.acctSave.Unlock()
 	out := AccountStatus{
 		MeshID:   v.MeshID,
+		AcctGen:  acctGen,
 		Deleting: d.isAccountDeleting() || hasIntent,
 		Uplink:   d.uplinkState(),
 	}

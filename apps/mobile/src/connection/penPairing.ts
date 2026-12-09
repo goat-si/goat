@@ -564,20 +564,20 @@ export function createPenPairing(options: PenPairingOptions) {
           phoneKeyRef: params.phoneKeyRef,
         });
         if (params.isSessionCurrent && !params.isSessionCurrent()) return;
-        const existing = await machines.load(params.nodeId);
-        if (params.isSessionCurrent && !params.isSessionCurrent()) return;
-        await machines.put({
-          ...(existing ?? {}),
-          nodeId: params.nodeId,
-          noisePub: params.noisePub,
-          relays,
-          phoneKeyRef: params.phoneKeyRef,
-          pairedAt: existing?.pairedAt ?? options.clock.now(),
-        });
-        await machines.completeMachineIdentity(params.nodeId, {
-          environmentId: hello.environmentId,
-          label: hello.label?.trim() || params.fallbackLabel,
-        });
+        await machines.putCompletedMachine(
+          {
+            nodeId: params.nodeId,
+            noisePub: params.noisePub,
+            relays,
+            phoneKeyRef: params.phoneKeyRef,
+            pairedAt: options.clock.now(),
+          },
+          {
+            environmentId: hello.environmentId,
+            label: hello.label?.trim() || params.fallbackLabel,
+          },
+          params.isSessionCurrent,
+        );
       } finally {
         pairingBusy.delete(options.storage);
       }
