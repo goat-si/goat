@@ -3,7 +3,7 @@ import { useLatestRef } from "../../../../lib/useLatest";
 // Renders an interactive sandboxed MCP App iframe with strict URL sanitization, loading skeleton,
 // unavailable/error fallback with retry, and fullscreen toggle with Escape key exit.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
 import { isKnownTurnItem, type JsonValue, type McpAppRequestBody } from "@goat2/contracts-rs";
 import {
@@ -270,16 +270,19 @@ export function McpAppFrame(props: McpAppFrameProps) {
     }
   }
 
-  const subscribeThreadLines = (listener: () => void) =>
-    hostClient && typeof hostClient.subscribe === "function"
-      ? hostClient.subscribe(listener)
-      : NO_UNSUBSCRIBE;
-  const getThreadLinesSnapshot = () => {
+  const subscribeThreadLines = useCallback(
+    (listener: () => void) =>
+      hostClient && typeof hostClient.subscribe === "function"
+        ? hostClient.subscribe(listener)
+        : NO_UNSUBSCRIBE,
+    [hostClient],
+  );
+  const getThreadLinesSnapshot = useCallback(() => {
     if (!hostClient || !props.threadId || typeof hostClient.getSnapshot !== "function") {
       return EMPTY_LINES;
     }
     return hostClient.getSnapshot().state.threads[props.threadId]?.lines ?? EMPTY_LINES;
-  };
+  }, [hostClient, props.threadId]);
   const threadLines = useSyncExternalStore(
     subscribeThreadLines,
     getThreadLinesSnapshot,
