@@ -55,6 +55,7 @@ export const TERMINAL_INPUT_OVERFLOW =
   ": input dropped: the terminal core is not keeping up; type or paste it again";
 
 export const PHONE_WIRE_PROTOCOL_VERSION = 1;
+export const PHONE_WIRE_MIN_PROTOCOL_VERSION = 1;
 // WS_MAX_CLIENT_MESSAGE_BYTES in crates/goat2-contracts/src/limits.rs is not generated in TS.
 export const CLIENT_FRAME_MAX_BYTES = 8 * 1024 * 1024;
 // The host emits a ping every 30s (goat2-contracts/src/limits.rs PING_INTERVAL_SECS) and waits

@@ -4,6 +4,7 @@
 import {
   HOST_TYPES,
   PHONE_WIRE_PROTOCOL_VERSION,
+  PHONE_WIRE_MIN_PROTOCOL_VERSION,
   decodePhoneHello,
   exceedsHostFrameLimit,
   type DecodedPhoneHello,
@@ -38,15 +39,14 @@ export function parseInboundFrame(data: unknown): InboundFrameParse {
   return { ok: true, frame: raw as RawHostFrame };
 }
 
-export type PhoneHelloRefusal = "not_phone_hello" | "unsupported_version";
+export type PhoneHelloRefusal = "not_phone_hello" | "server_too_old" | "server_too_new";
 
 export type PhoneHelloAcceptance =
   | { readonly ok: true; readonly hello: DecodedPhoneHello }
   | { readonly ok: false; readonly reason: PhoneHelloRefusal };
 
 /**
- * The phone router's first frame, accepted only as a valid phone_hello whose minProtocolVersion this client speaks
- * (a host that needs a newer phone is refused as unsupported_version, so the phone can say "update the app").
+ * Accept the phone router's first frame only when its protocol range overlaps the client's range.
  */
 export function acceptPhoneHello(
   raw: unknown,
@@ -54,7 +54,8 @@ export function acceptPhoneHello(
 ): PhoneHelloAcceptance {
   const hello = decodePhoneHello(raw);
   if (!hello) return { ok: false, reason: "not_phone_hello" };
-  if (hello.hello.minProtocolVersion > clientProtocolVersion) return { ok: false, reason: "unsupported_version" };
+  if (hello.hello.protocolVersion < PHONE_WIRE_MIN_PROTOCOL_VERSION) return { ok: false, reason: "server_too_old" };
+  if (hello.hello.minProtocolVersion > clientProtocolVersion) return { ok: false, reason: "server_too_new" };
   return { ok: true, hello };
 }
 

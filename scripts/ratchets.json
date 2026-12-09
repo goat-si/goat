@@ -2,7 +2,7 @@
   "baselineCommit": "8a536f23a4a",
   "ratchets": {
     "rust-file-lines-over-1000": {
-      "max": 227,
+      "max": 224,
       "description": "Production Rust files exceeding 1000 lines"
     },
     "rust-file-lines-over-5000": {
@@ -126,11 +126,11 @@
       "description": "Fields of struct Inner declared pub (not pub(crate)): the facade reads Host methods (PART_HOT_W4.md A0)"
     },
     "host-core-internal-deps": {
-      "max": 36,
+      "max": 35,
       "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md §3)"
     },
     "host-core-src-lines": {
-      "max": 168771,
+      "max": 164019,
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)"
     },
     "forge-helper-v1-files": {

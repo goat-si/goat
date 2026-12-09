@@ -23,6 +23,13 @@ describe("host endpoint", () => {
     assert.equal(hostEndpointOf({ phase: "ready", announce: { wsUrl: "" }, token: "t1" }), NO_HOST_ENDPOINT);
   });
 
+  it("publishes and clears the attached service version", () => {
+    const service = hostEndpointOf({ phase: "ready", announce: { ...announce, serviceVersion: "1.2.0" }, token: "t1" });
+    assert.equal(service.serviceVersion, "1.2.0");
+    assert.ok(!sameHostEndpoint(service, hostEndpointOf({ phase: "ready", announce, token: "t1" })));
+    assert.equal(hostEndpointOf({ phase: "restarting", announce: { ...announce, serviceVersion: "1.2.0" }, token: "t1" }).serviceVersion, undefined);
+  });
+
   it("compares address, token and status", () => {
     const endpoint = hostEndpointOf({ phase: "ready", announce, token: "t1" });
     assert.ok(sameHostEndpoint(endpoint, { wsUrl: announce.wsUrl, token: "t1", status: "ready" }));

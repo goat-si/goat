@@ -156,7 +156,7 @@ export interface PasskeyBridgeConnection {
 }
 
 export interface MacNativePasskeyExecutor {
-  probe?(): Promise<boolean>;
+  probe?(signal?: AbortSignal): Promise<boolean>;
   status(): PasskeyBackendStatus;
   execute(request: MacPasskeyBridgeRequest, signal: AbortSignal): Promise<MacPasskeyBridgeResponse>;
 }
