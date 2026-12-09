@@ -23,9 +23,12 @@ before the host socket connects, and a message submitted early or during an endp
 ## Decisions
 - `createHostFromLocation` returns null for fake/demo locations; `loadHostFromLocation` and `main.tsx` import
   `host/demoHost.ts` dynamically for them. Real hosts still render synchronously in the first task.
-- Deferred surfaces use `deferredSurface` (`v1/seam/goat2/deferredSurface.ts`): own Suspense with a null fallback (no caller
-  needs a boundary), `preloadDeferredSurfaces` after the first frame (idle callback), and each instance keeps the element
-  type it mounted with, so the chunk arriving never remounts a visible subtree.
+- Deferred surfaces use `deferredSurface` (`v1/seam/goat2/deferredSurface.ts`): the chunk loads into component state (no
+  `React.lazy`, whose rejected import is cached), nothing renders until it is there, and `preloadDeferredSurfaces` fetches
+  every chunk once the page is idle after the first frame. A failed fetch is fetched again on retry. Fleet, Inbox and
+  Settings throw a failure to their screen's boundary (they mount only on their own route); the right panel, which every
+  thread view mounts even when closed, shows `RightPanelLoadFailed` (nothing while closed, an alert with Try again while
+  open), so a missing panel chunk never takes the thread down (review round 1 P1).
 - Right-panel controls moved to `rightPanel/rightPanelControls.ts`; `V1ThreadRightPanel.tsx` re-exports them for callers
   and tests that import them from there.
 - `SwitchableTransport` wraps the WebSocket transport: per-generation fencing of state, frame and refusal callbacks;
@@ -39,17 +42,23 @@ before the host socket connects, and a message submitted early or during an endp
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_part4_p4c_web_entry_split_outbox` | Part 4 Wave 1 P4-C lane | web entry split, SwitchableTransport | see PR (2026-12-09) |
+| `goat2_part4_p4c_web_entry_split_outbox` | Part 4 Wave 1 P4-C lane | web entry split, SwitchableTransport | `b5615233c0` reviewed (2026-12-09) |
 
 ## Verification Proofs
-- `pnpm --filter @goat2/web build`: entry chunk 11,291,357 -> 10,001,071 bytes (3,949 -> 3,667 modules); new chunks
+- `pnpm --filter @goat2/web build`: entry chunk 11,291,357 -> 10,003,035 bytes (3,949 -> 3,668 modules); new chunks
   `demoHost`, `V1ThreadRightPanel`, `FleetScreen`, `InboxScreen`, `GeneralSettingsScreen`, `StorageSettingsScreen`.
 - Failing first: with the source changes stashed, `src/test/entryIsolation.test.ts` fails listing
   `main.tsx -> host/HostProvider.tsx -> host/fakeHost.ts ...`, `hostSelection.test.ts` fails, and the production build exits 1
   with "Entry chunk holds modules that must load on demand".
-- `src/host/switchableTransport.test.ts` (6 tests): offline draft flushed once after open; a write the socket refused held and
+- `src/v1/seam/goat2/deferredSurface.test.tsx` (3 tests): a failed chunk shows the failed view in place and Retry loads it
+  (fails on the first, `React.lazy` implementation); without a failed view the error reaches the boundary and is not cached.
+- `src/host/switchableTransport.test.ts` (7 tests, the seventh: a held copy is never written after a newer copy went out): offline draft flushed once after open; a write the socket refused held and
   written once after reconnect; generation fencing; refusal clears the endpoint cache first; duplicate clientRequestId
   written once; double submit under HostClient reaches the host once.
+- Independent review (`xai/grok-4.7`, read-only): round 1 one P1 (deferred right panel chunk failure reached the route
+  boundary), fixed in `b5615233c0`; P2 duplicate held frame and P3 blank demo page fixed in the same commit.
+- `pnpm --filter @goat2/web test` (unit, 832 files) on `ccc481f6e6`: 14 failures, all in 5 files that render deferred
+  surfaces synchronously; they now preload them (`beforeAll(loadDeferredSurfaces)`) and pass (61/61).
 - `pnpm --filter @goat2/web typecheck`, `pnpm check:ratchets` (exit 0), `node scripts/check-discipline.ts origin/goat2 HEAD`.
 - NOT RUN: Playwright e2e and browser-project vitest (`test:browser`) on cc-03; the disk preflight refuses at 35 GB free
   and no browser runtime is set up there. Demo mode is covered by `hostSelection.test.ts` (`?fake=` loads the FakeHost).
