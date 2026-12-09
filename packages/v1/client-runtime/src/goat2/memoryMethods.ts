@@ -1,4 +1,5 @@
 import type { CommandValue, MemoryStatusSnapshot } from "@goat2/contracts-rs";
+import { MEMORY_DEFAULT_SEMANTIC_MODEL_ID } from "@goat2/client";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import type { CommandBody } from "./frames.ts";
@@ -32,7 +33,7 @@ export function decodeGoat2MemoryStatus(status: MemoryStatusSnapshot): MemorySta
     ...status,
     memoryRootPath: status.memoryRootPath ?? "",
     semantic: status.semantic ?? {
-      enabled: false, state: "not_downloaded", modelId: "hotchpotch/bekko-embedding-v1-a8m",
+      enabled: false, state: "not_downloaded", modelId: MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
       indexedChunks: 0, staleFiles: 0, ramBytes: 0,
     },
     episodicRetention: status.episodicRetention ?? "90d",

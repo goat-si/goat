@@ -7,6 +7,7 @@ import {
   type ProviderApprovalDecision,
   type ProviderRequestKind,
 } from "@goat/contracts";
+import { approvalRequestKind, trimNonEmpty } from "@goat2/client";
 import { isKnownTurnItem, type TurnItem } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -27,13 +28,6 @@ const ITEM_STATUSES: ReadonlySet<string> = new Set<OrchestrationV2TurnItemStatus
   "failed",
   "cancelled",
   "interrupted",
-]);
-const REQUEST_KINDS: ReadonlySet<string> = new Set<ProviderRequestKind>([
-  "command",
-  "file-read",
-  "file-change",
-  "mcp-elicitation",
-  "permission",
 ]);
 const DECISIONS: ReadonlySet<string> = new Set<ProviderApprovalDecision>([
   "accept",
@@ -83,12 +77,8 @@ const parseDate = (v: string | null | undefined): DateTime.Utc | null => {
     return null;
   }
 };
-const optStr = (v: string | null | undefined): string | undefined => {
-  const s = typeof v === "string" ? v.trim() : "";
-  return s.length > 0 ? s : undefined;
-};
-const nonBlank = (v: string | null | undefined, fb: string): string => optStr(v) ?? fb;
-const optNull = (v: string | null | undefined): string | null => optStr(v) ?? null;
+const nonBlank = (v: string | null | undefined, fb: string): string => trimNonEmpty(v) ?? fb;
+const optNull = (v: string | null | undefined): string | null => trimNonEmpty(v) ?? null;
 const nonNeg = (v: unknown, fb = 0): number =>
   typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : fb;
 const optNonNeg = (v: unknown): number | undefined =>
@@ -98,7 +88,7 @@ const posInt = (v: unknown, fb = 1): number =>
 const optPosInt = (v: unknown): number | undefined =>
   typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : undefined;
 const slug = (v: string | null | undefined, fb: string): string => {
-  const s = optStr(v) ?? "";
+  const s = trimNonEmpty(v) ?? "";
   return s.length > 0 && s.length <= 64 && SLUG_RE.test(s) ? s : fb;
 };
 const clampStatus = (
@@ -106,8 +96,6 @@ const clampStatus = (
   fb: OrchestrationV2TurnItemStatus = "completed",
 ): OrchestrationV2TurnItemStatus =>
   s !== undefined && ITEM_STATUSES.has(s) ? (s as OrchestrationV2TurnItemStatus) : fb;
-const clampReqKind = (k: string | undefined): ProviderRequestKind =>
-  k !== undefined && REQUEST_KINDS.has(k) ? (k as ProviderRequestKind) : "permission";
 
 const sanitizeAttachments = (items: ReadonlyArray<unknown> | undefined): Array<ChatAttachment> => {
   if (!Array.isArray(items)) return [];
@@ -141,7 +129,7 @@ const sanitizeNativeRef = (ref: TurnItem["nativeItemRef"]) => {
     driver,
     nativeId: optNull(ref.nativeId),
     strength,
-    fingerprint: optStr(ref.fingerprint),
+    fingerprint: trimNonEmpty(ref.fingerprint),
     ordinal: optNonNeg(ref.ordinal),
   });
 };
@@ -153,11 +141,11 @@ const sanitizeCmdActions = (
   const out: Array<Record<string, unknown>> = [];
   for (const a of actions) {
     if (out.length >= 16) break;
-    const path = optStr(a.path)?.slice(0, 4096);
+    const path = trimNonEmpty(a.path)?.slice(0, 4096);
     if (a.type === "read" && path !== undefined) out.push({ type: "read", path });
     else if (a.type === "list") out.push(compact({ type: "list", path }));
     else if (a.type === "search") {
-      out.push(compact({ type: "search", query: optStr(a.query)?.slice(0, 1024), path }));
+      out.push(compact({ type: "search", query: trimNonEmpty(a.query)?.slice(0, 1024), path }));
     }
   }
   return out;
@@ -167,8 +155,8 @@ const sanitizeCmdActions = (
 export function projectTurnItem(item: TurnItem): OrchestrationV2TurnItem | null {
   if (!isKnownTurnItem(item)) return null;
   const updatedAt = parseDate(item.updatedAt);
-  const id = optStr(item.id);
-  const threadId = optStr(item.threadId);
+  const id = trimNonEmpty(item.id);
+  const threadId = trimNonEmpty(item.threadId);
   if (updatedAt === null || id === undefined || threadId === undefined) return null;
 
   const base = {
@@ -194,7 +182,7 @@ export function projectTurnItem(item: TurnItem): OrchestrationV2TurnItem | null 
       body = compact({
         type: "user_message",
         messageId: nonBlank(item.messageId, id),
-        senderThreadId: optStr(item.senderThreadId),
+        senderThreadId: trimNonEmpty(item.senderThreadId),
         createdBy: ACTORS.has(item.createdBy) ? item.createdBy : "user",
         creationSource: SOURCES.has(item.creationSource) ? item.creationSource : "web",
         inputIntent: INTENTS.has(item.inputIntent) ? item.inputIntent : "turn_start",
@@ -270,7 +258,7 @@ export function projectTurnItem(item: TurnItem): OrchestrationV2TurnItem | null 
       body = compact({
         type: "approval_request",
         requestId: nonBlank(item.requestId, id),
-        requestKind: clampReqKind(item.requestKind),
+        requestKind: approvalRequestKind(item.requestKind ?? ""),
         prompt: item.prompt,
         reason: item.reason,
         options: item.options
@@ -279,7 +267,7 @@ export function projectTurnItem(item: TurnItem): OrchestrationV2TurnItem | null 
             compact({
               decision: o.decision,
               label: nonBlank(o.label, o.decision),
-              warning: optStr(o.warning),
+              warning: trimNonEmpty(o.warning),
             }),
           ),
       });
@@ -298,9 +286,9 @@ export function projectTurnItem(item: TurnItem): OrchestrationV2TurnItem | null 
           compact({
             operation: nonBlank(c.operation, "modify"),
             path: nonBlank(c.path, fileName),
-            oldPath: optStr(c.oldPath),
-            fileType: optStr(c.fileType),
-            mimeType: optStr(c.mimeType),
+            oldPath: trimNonEmpty(c.oldPath),
+            fileType: trimNonEmpty(c.fileType),
+            mimeType: trimNonEmpty(c.mimeType),
           }),
         ),
       });
@@ -322,7 +310,7 @@ export function projectTurnItem(item: TurnItem): OrchestrationV2TurnItem | null 
         type: "web_search",
         patterns: item.patterns,
         results: item.results?.map((r) =>
-          compact({ title: r.title, url: optStr(r.url), snippet: r.snippet }),
+          compact({ title: r.title, url: trimNonEmpty(r.url), snippet: r.snippet }),
         ),
       });
       break;
@@ -379,7 +367,7 @@ export function projectTurnItem(item: TurnItem): OrchestrationV2TurnItem | null 
         // find them there, as on the web (projectThread.ts). It stays marked omitted: detail reads still fetch it.
         output: item.output ?? (item.outputOmitted === true ? item.outputMeta : undefined),
         outputOmitted: item.outputOmitted,
-        toolSummary: optStr(item.toolSummary),
+        toolSummary: trimNonEmpty(item.toolSummary),
       });
       break;
     case "compaction":
@@ -397,7 +385,7 @@ export function projectTurnItem(item: TurnItem): OrchestrationV2TurnItem | null 
         type: "handoff",
         contextHandoffId: hid,
         fromProviderThreadIds: [],
-        toProviderThreadId: optStr(item.providerThreadId) ?? hid,
+        toProviderThreadId: trimNonEmpty(item.providerThreadId) ?? hid,
         fromProviderInstanceIds: item.fromProviderInstanceIds.map((p) => slug(p, "unknown")),
         toProviderInstanceId: slug(item.toProviderInstanceId, "unknown"),
         fromModelSelections: item.fromModelSelections?.map((ms) => sanitizeModel(ms)),
