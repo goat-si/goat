@@ -39,13 +39,19 @@ found two more duplicate paths:
 - Request cards get a durable ledger: table `slack_cards` in the Slack `state.sqlite`
   (`SlackConversationStore`). A card is claimed before its post (as the outbox claims a row before its send).
   Posted cards keep channel, ts, text and question, so after a restart the card is taken back, never posted
-  again, and settling it still clears its buttons. A post with an unknown outcome stays claimed (never
-  reposted). A post that surely never left releases its claim (retried, as before). A scan drops the records
-  of its thread's closed requests; records older than 30 days go.
+  again, and settling it still clears its buttons. The record is written before the card is kept in memory.
+  A post with an unknown outcome stays claimed (never reposted). A post that surely never left releases its
+  claim (retried, as before); a definite refusal, or a request without a card, releases it too, so a restart
+  tries again. A scan drops the records of its thread's closed requests and clears the buttons of posted
+  cards this host had not claimed since it started (requests closed while it was down); records older than
+  30 days go.
 - Pure card logic moved from host-core into `goat2-host-channels` (`AgentState` card claims,
   `cards::card_message`, `cards::refused_scope`, `cards::card_retry_delay`): host-core is net −6 lines.
 - Cross-machine failover still starts without the previous holder's card records (the store is local, like
   the outbox).
+- C-Gate (Codex `gpt-6.1-terra` xhigh, `74e8ac9ea0`): APPROVE, no P0/P1. Fixed before the PR: definite
+  non-delivery no longer suppressed after a restart; cards closed while the host was down settled; the
+  restart test's wait made exact (record before memory). Left as known limits below.
 
 ## Active Branches/SHAs
 
@@ -68,4 +74,10 @@ found two more duplicate paths:
 1. Outbound files (`files.uploadV2`): needs an owner decision on the producer (which files a bot may send,
    from which roots, size and type limits) before the transport is built.
 2. Card records across a cross-machine failover: needs a replicated store or reading the previous holder's.
+3. P2: a request that closes between the scan that spawned its card claim and that claim (after a restart
+   whose record a later scan already dropped) gets one extra card, which the existing closed-in-flight path
+   settles at once. Serializing the durable claim with the scan would close it.
+4. P3: the closed-card prune runs inline on the serialized scan (one local SQLite write); moving it to a
+   blocking worker must keep scan order.
+5. P2, accepted earlier: a stream chunk Slack received without a confirmation may repeat once (`d464fc75f3c`).
 

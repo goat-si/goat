@@ -403,25 +403,34 @@ impl AgentState {
 
     /// Forgets the card claims and retry counts of the thread's requests no longer `open`, here
     /// and in the durable records. Called by the thread's scans, one at a time, so a newer claim
-    /// is never dropped by an older read.
+    /// is never dropped by an older read. Returns the requests whose posted card this host never
+    /// claimed since it started (closed while it was down): their cards are put back here so the
+    /// caller can clear their buttons.
     pub fn retain_open_cards(
         &self,
         store: &SlackConversationStore,
         thread_id: &str,
         open: &[String],
-    ) {
-        {
-            let mut inner = self.lock();
-            inner
-                .carded
-                .retain(|id, thread| thread != thread_id || open.contains(id));
-            inner
-                .card_attempts
-                .retain(|id, (thread, _)| thread != thread_id || open.contains(id));
-        }
-        if let Err(err) = store.retain_cards(thread_id, open) {
+    ) -> Vec<String> {
+        let closed = store.retain_cards(thread_id, open).unwrap_or_else(|err| {
             tracing::warn!(thread = %thread_id, %err, "Slack card records of closed requests kept");
+            Vec::new()
+        });
+        let mut inner = self.lock();
+        let mut unsettled = Vec::new();
+        for (request_id, card) in closed {
+            if !inner.carded.contains_key(&request_id) && !inner.cards.contains_key(&request_id) {
+                inner.cards.insert(request_id.clone(), card.into());
+                unsettled.push(request_id);
+            }
         }
+        inner
+            .carded
+            .retain(|id, thread| thread != thread_id || open.contains(id));
+        inner
+            .card_attempts
+            .retain(|id, (thread, _)| thread != thread_id || open.contains(id));
+        unsettled
     }
 
     /// Claims a request's card in memory: false when this host already has it (posted, or on its
@@ -474,7 +483,8 @@ impl AgentState {
         }
     }
 
-    /// Slack confirmed the card: kept here (for its buttons) and in its durable record.
+    /// Slack confirmed the card: recorded durably first, then kept here (for its buttons), so a
+    /// card this host shows is always one a restart takes back.
     pub async fn card_posted(
         self: Arc<Self>,
         store: Arc<SlackConversationStore>,
@@ -482,14 +492,27 @@ impl AgentState {
         request_id: String,
         card: Card,
     ) {
-        {
-            let mut inner = self.lock();
-            inner.cards.insert(request_id.clone(), card.clone());
-            inner.card_attempts.remove(&request_id);
-        }
-        let record = move || store.card_posted(&thread_id, &request_id, &(&card).into());
+        let (request, posted) = (request_id.clone(), SlackPostedCard::from(&card));
+        let record = move || store.card_posted(&thread_id, &request, &posted);
         if let Ok(Err(err)) = tokio::task::spawn_blocking(record).await {
             tracing::warn!(%err, "Slack card record not updated");
+        }
+        let mut inner = self.lock();
+        inner.cards.insert(request_id.clone(), card);
+        inner.card_attempts.remove(&request_id);
+    }
+
+    /// Nothing reached Slack and nothing is retried now (Slack refused it for good, or the request
+    /// has no card): the durable claim goes, so a restart tries again as before the records.
+    pub async fn card_refused(
+        self: Arc<Self>,
+        store: Arc<SlackConversationStore>,
+        thread_id: String,
+        request_id: String,
+    ) {
+        let release = move || store.release_card(&thread_id, &request_id);
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(release).await {
+            tracing::warn!(%err, "Slack card claim not released");
         }
     }
 
@@ -599,6 +622,35 @@ pub fn event_conversation_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After a restart, a closed request's posted card that this host never claimed again comes
+    /// back to be settled; one this host claimed (and so settles itself) does not.
+    #[test]
+    fn cards_of_requests_closed_while_down_come_back_to_be_settled() {
+        let store = SlackConversationStore::open_in_memory().unwrap();
+        let card = |ts: &str| SlackPostedCard {
+            channel_id: "C0123456789".into(),
+            ts: ts.into(),
+            text: "Restart the worker?".into(),
+            question: None,
+        };
+        for (request, ts) in [("req_down", "1.1"), ("req_live", "1.2")] {
+            store.claim_card("thr_a", request, 1_000).unwrap();
+            store.card_posted("thr_a", request, &card(ts)).unwrap();
+        }
+        store.claim_card("thr_a", "req_unknown", 1_000).unwrap();
+        let agent = AgentState::default();
+        assert!(agent.claim_card("req_live", "thr_a"));
+
+        let unsettled = agent.retain_open_cards(&store, "thr_a", &[]);
+        assert_eq!(unsettled, vec!["req_down".to_owned()]);
+        assert_eq!(agent.card("req_down").map(|c| c.ts), Some("1.1".into()));
+        assert!(agent.card("req_live").is_none());
+        assert!(
+            agent.retain_open_cards(&store, "thr_a", &[]).is_empty(),
+            "the records went"
+        );
+    }
 
     #[test]
     fn a_result_that_drops_a_repeated_ack_is_the_streamed_texts_tail() {

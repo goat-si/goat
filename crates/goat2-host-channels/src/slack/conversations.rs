@@ -349,30 +349,54 @@ impl SlackConversationStore {
         Ok(claim)
     }
 
-    /// Drops the thread's card records of requests no longer `open` (a scan's read of the fold).
+    /// Drops the thread's card records of requests no longer `open` (a scan's read of the fold)
+    /// and returns the posted cards among them, so their buttons can be cleared.
     pub fn retain_cards(
         &self,
         thread_id: &str,
         open: &[String],
-    ) -> Result<(), SlackConversationError> {
+    ) -> Result<Vec<(String, SlackPostedCard)>, SlackConversationError> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let closed: Vec<String> = {
-            let mut stmt = tx.prepare("SELECT request_id FROM slack_cards WHERE thread_id = ?1")?;
-            let ids = stmt.query_map(params![thread_id], |row| row.get::<_, String>(0))?;
-            ids.collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .filter(|id| !open.contains(id))
-                .collect()
+        let rows = {
+            let mut stmt = tx.prepare(
+                "SELECT request_id, channel_id, ts, text, question_json FROM slack_cards
+                 WHERE thread_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![thread_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
         };
-        for id in closed {
+        let mut posted = Vec::new();
+        for (id, channel_id, ts, text, question) in rows {
+            if open.contains(&id) {
+                continue;
+            }
             tx.execute(
                 "DELETE FROM slack_cards WHERE thread_id = ?1 AND request_id = ?2",
                 params![thread_id, id],
             )?;
+            if let (Some(channel_id), Some(ts)) = (channel_id, ts) {
+                let question = question.and_then(|q| serde_json::from_str(&q).ok());
+                let text = text.unwrap_or_default();
+                let card = SlackPostedCard {
+                    channel_id,
+                    ts,
+                    text,
+                    question,
+                };
+                posted.push((id, card));
+            }
         }
         tx.commit()?;
-        Ok(())
+        Ok(posted)
     }
 
     /// Records the card Slack confirmed for a claimed request.

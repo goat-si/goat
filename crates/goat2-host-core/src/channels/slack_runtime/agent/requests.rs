@@ -69,7 +69,8 @@ pub(super) const ITEM_SEARCH_PAGES: usize = 50;
 
 /// Posts a card for each open request of the conversation that has none yet: one opened now, one
 /// whose earlier post surely never reached Slack; one still open after a restart has its durable
-/// record and is not posted again. `filed` holds the waiting items the scan read.
+/// record and is not posted again, and one that closed while the host was down loses its buttons.
+/// `filed` holds the waiting items the scan read.
 pub(crate) fn reconcile_cards(
     host: &Host,
     rt: &Arc<SlackRuntime>,
@@ -80,7 +81,9 @@ pub(crate) fn reconcile_cards(
 ) {
     let ids: Vec<String> = open.iter().map(|r| r.request_id.to_string()).collect();
     let thread = &conversation.thread_id;
-    rt.agent.retain_open_cards(&rt.conversations, thread, &ids);
+    for id in rt.agent.retain_open_cards(&rt.conversations, thread, &ids) {
+        request_resolved(rt, &conversation.connection_id, lease_seq, &id);
+    }
     for request in open {
         if matches!(
             request.kind,
@@ -185,8 +188,9 @@ pub(super) fn request_opened(
                     super::flow::scan_thread(&rescan_host, &rescan_rt, &id).await;
                 });
             }
-            // Slack refused it for good, the outcome is unknown (never posted twice), or the
-            // request needs GOAT to answer it.
+            // Nothing reached Slack and nothing is retried now: a restart may try again.
+            CardPost::Refused => agent.card_refused(store, tid, request_id).await,
+            // The outcome is unknown: never posted twice, after a restart either.
             CardPost::Settled => {}
         }
     });
@@ -215,6 +219,7 @@ pub(super) async fn request_open(
 pub(crate) enum CardPost {
     Posted(Card),
     NotSent { retry_after_ms: Option<u64> },
+    Refused,
     Settled,
 }
 
@@ -250,7 +255,7 @@ pub(crate) async fn post_card(
             });
     }
     let Some((text, buttons, question)) = card_of(host, thread_id, request, filed.as_ref()) else {
-        return CardPost::Settled;
+        return CardPost::Refused;
     };
     let (blocks, fallback) = card_message(request, &text, &buttons);
     let params = |text: String, username: Option<&str>| {
@@ -306,6 +311,7 @@ pub(crate) async fn post_card(
             Some("retryable") => CardPost::NotSent {
                 retry_after_ms: answer.get("retryAfterMs").and_then(Value::as_u64),
             },
+            Some("permanent") => CardPost::Refused,
             outcome => {
                 tracing::debug!(connection = %connection_id, ?outcome, "Slack request card not posted");
                 CardPost::Settled
