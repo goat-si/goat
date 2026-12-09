@@ -155,6 +155,9 @@ struct Running {
 /// process group while tokio has not reaped the leader (`Child::id` is None once it has, and
 /// then the group id may no longer be ours).
 fn end_tree(child: &Child, tree: &goat2_engine_api::spawn_guard::ProcessTree) {
+    // Windows ends the job alone: the child's id names no process group there.
+    #[cfg(not(unix))]
+    let _ = child;
     #[cfg(unix)]
     if let Some(pgid) = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok())
         && pgid > 1

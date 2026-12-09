@@ -616,7 +616,7 @@ func (d *Daemon) setDirect(mode string) (DirectSetResult, error) {
 		d.closeDirectLocked()
 	}
 	d.setMode(mode)
-	if len(d.backendListeners()) > 0 && (before == 0 || prev != mode) {
+	if before == 0 && len(d.backendListeners()) > 0 {
 		d.forgetRelayWinners()
 	}
 	// Withdraw or republish the signed addresses now, not on the periodic pass (one pending check at a time), and
