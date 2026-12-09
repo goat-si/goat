@@ -31,3 +31,8 @@ Head of `goat2_fix_pr_list_hover_tile_flicker` on 2026-12-09, Linux:
   `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
 - NOT RUN: the macOS Electron app itself (this lane machine is Linux); the fix removes the layer the recording points
   to, and the owner's next Dev build confirms it on macOS.
+
+## Review
+One read-only review (codex, xai/grok-4.7): no P0/P1. P2: the plain opacity 0/1 toggle may still cross Chromium's
+opacity compositing threshold; kept, since `invisible` would drop keyboard focus. If macOS still flashes, reveal the
+pill with background, border and color only. P3 fixed: the test's alpha probe now fails closed on an unparsed color.
