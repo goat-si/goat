@@ -66,6 +66,12 @@ const PRIMARY_SEARCH_TIME_BUDGET_MS: u64 = 60;
 const SEMANTIC_RECALL_MIN_SCORE: i64 = 2_000;
 /// `ABSOLUTE_COSINE_GATE` (0.42) in basis points (`0..=10_000`) so `RecalledChunk` stays `Eq`.
 const ABSOLUTE_COSINE_GATE_BPS: u32 = 4_200;
+/// Stricter semantic cosine floor (0.50) for pure-semantic episodic chunks (zero lexical overlap).
+const ABSOLUTE_EPISODIC_COSINE_GATE_BPS: u32 = 5_000;
+/// Maximum characters for a first-turn generic/meta turn to qualify for zero-overhead recall skip.
+const META_TURN_SKIP_MAX_CHARS: usize = 48;
+/// Maximum substantive tokens for a first-turn generic/meta turn to qualify for skip.
+const META_TURN_SKIP_MAX_TERMS: usize = 5;
 
 fn cosine_to_bps(cosine: f32) -> Option<u32> {
     if !cosine.is_finite() || cosine <= 0.0 {
@@ -128,15 +134,219 @@ const LOW_SIGNAL_FILLER: &[&str] = &[
 /// single-word overlap (prevents false-positive recall on unrelated prompts sharing common words
 /// like "build", "test", "file", "check", "rules").
 const GENERIC_COMMON_TERMS: &[&str] = &[
-    "build", "builds", "test", "tests", "testing", "check", "checks", "file", "files", "code",
-    "run", "runs", "running", "rule", "rules", "note", "notes", "work", "working", "make", "fix",
-    "update", "change", "changes", "use", "uses", "using", "step", "steps", "data", "time", "list",
-    "show", "help", "need", "want", "like", "just", "more", "only", "also", "some", "next", "last",
-    "same", "new", "old", "add", "set", "get", "keep", "always", "never", "status", "error",
-    "errors", "issue", "issues", "project", "projects", "thread", "threads", "system", "config",
-    "default", "option", "options", "value", "values", "state", "mode", "type", "name", "path",
-    "line", "lines", "text", "message", "messages", "turn", "turns", "session", "sessions",
-    "agent", "agents", "bot", "bots", "user", "memory", "memories",
+    "build",
+    "builds",
+    "test",
+    "tests",
+    "testing",
+    "check",
+    "checks",
+    "file",
+    "files",
+    "code",
+    "run",
+    "runs",
+    "running",
+    "rule",
+    "rules",
+    "note",
+    "notes",
+    "work",
+    "working",
+    "make",
+    "fix",
+    "update",
+    "change",
+    "changes",
+    "use",
+    "uses",
+    "using",
+    "step",
+    "steps",
+    "data",
+    "time",
+    "list",
+    "show",
+    "help",
+    "need",
+    "want",
+    "like",
+    "just",
+    "more",
+    "only",
+    "also",
+    "some",
+    "next",
+    "last",
+    "same",
+    "new",
+    "old",
+    "add",
+    "set",
+    "get",
+    "keep",
+    "always",
+    "never",
+    "status",
+    "error",
+    "errors",
+    "issue",
+    "issues",
+    "project",
+    "projects",
+    "thread",
+    "threads",
+    "system",
+    "config",
+    "default",
+    "option",
+    "options",
+    "value",
+    "values",
+    "state",
+    "mode",
+    "type",
+    "name",
+    "path",
+    "line",
+    "lines",
+    "text",
+    "message",
+    "messages",
+    "turn",
+    "turns",
+    "session",
+    "sessions",
+    "agent",
+    "agents",
+    "bot",
+    "bots",
+    "user",
+    "memory",
+    "memories",
+    "result",
+    "results",
+    "diff",
+    "review",
+    "verify",
+    "output",
+    "summary",
+    "summarize",
+    "happened",
+    "everything",
+    "updates",
+    "going",
+    "ready",
+    "almost",
+    "left",
+    "again",
+    "now",
+    "yet",
+    "try",
+    "doing",
+    "thing",
+    "things",
+    "look",
+    "looks",
+];
+
+/// Generic common Korean dev/status/meta vocabulary that MUST NOT clear the relevance gate on its
+/// own or count as a high-signal proper noun (preserves real 2-char Korean names like "병준",
+/// "로마", and domain nouns like "배포", "결제", "인증").
+const GENERIC_COMMON_TERMS_KO: &[&str] = &[
+    "상태",
+    "상황",
+    "확인",
+    "진행",
+    "작업",
+    "테스트",
+    "빌드",
+    "수정",
+    "변경",
+    "사항",
+    "파일",
+    "코드",
+    "에러",
+    "오류",
+    "문제",
+    "메모리",
+    "세션",
+    "스레드",
+    "에이전트",
+    "지금",
+    "여기",
+    "이거",
+    "그거",
+    "저거",
+    "다시",
+    "한번",
+    "잠깐",
+    "잠깐만",
+    "완료",
+    "결과",
+    "내용",
+    "부분",
+    "경우",
+    "방식",
+    "이유",
+    "방법",
+    "정도",
+    "기준",
+    "기본",
+    "전체",
+    "현재",
+    "최근",
+    "다음",
+    "단계",
+    "이전",
+    "관련",
+    "사용",
+    "실행",
+    "처리",
+    "설정",
+    "출력",
+    "입력",
+    "요청",
+    "응답",
+    "시작",
+    "종료",
+    "체크",
+    "리뷰",
+    "머지",
+    "푸시",
+    "커밋",
+    "브랜치",
+    "이슈",
+    "문서",
+    "설명",
+    "질문",
+    "답변",
+    "요약",
+    "정리",
+    "어때",
+    "어떻게",
+    "뭐야",
+    "뭐하고",
+    "됐어",
+    "끝났어",
+    "되고",
+    "있어",
+    "없어",
+    "해줘",
+    "해봐",
+    "알려줘",
+    "보여줘",
+    "진행해",
+    "계속",
+    "확인해",
+    "체크해",
+    "실행해",
+    "정리해",
+    "요약해",
+    "알려",
+    "보여",
+    "봐줘",
+    "돌려",
 ];
 
 /// Role headers / control markers stripped at line starts inside recalled snippets (§2 #3, §4.2).
@@ -561,7 +771,16 @@ fn pick_top_signal_terms(substantive: &[String], max_terms: usize) -> Vec<String
 }
 
 fn is_generic_common_term(term: &str) -> bool {
-    GENERIC_COMMON_TERMS.contains(&term)
+    if GENERIC_COMMON_TERMS.contains(&term) || GENERIC_COMMON_TERMS_KO.contains(&term) {
+        return true;
+    }
+    if term.chars().any(is_hangul_syllable) {
+        let stemmed = goat2_memory::search::strip_hangul_suffix(term);
+        if GENERIC_COMMON_TERMS_KO.contains(&stemmed.as_str()) {
+            return true;
+        }
+    }
+    false
 }
 
 fn term_signal_priority(term: &str) -> u8 {
@@ -930,6 +1149,17 @@ pub fn should_skip_recall(req: &TurnRecallRequest) -> bool {
         return true;
     }
 
+    // Short meta/status/chatter turn guard (applies on ALL turns including turn 0): skip with
+    // zero disk/embedding overhead when the message is short, contains no entities, and every
+    // substantive token is generic/meta vocabulary (e.g. "지금 상태 어때?", "what's the status?").
+    if trimmed.chars().count() <= META_TURN_SKIP_MAX_CHARS
+        && substantive.len() <= META_TURN_SKIP_MAX_TERMS
+        && !contains_likely_entity(trimmed, &substantive)
+        && substantive.iter().all(|t| is_generic_common_term(t))
+    {
+        return true;
+    }
+
     // Short low-signal follow-up guard (§4.2 #1): < 4 substantive tokens AND no entities AND
     // session already received recall on a prior turn.
     if req.prior_recall_turns > 0
@@ -988,10 +1218,9 @@ fn contains_likely_entity(raw: &str, substantive: &[String]) -> bool {
     }) {
         return true;
     }
-    if substantive
-        .iter()
-        .any(|t| t.chars().any(is_hangul_syllable) && t.chars().count() >= 2)
-    {
+    if substantive.iter().any(|t| {
+        t.chars().any(is_hangul_syllable) && t.chars().count() >= 2 && !is_generic_common_term(t)
+    }) {
         return true;
     }
     for (idx, word) in raw.split_whitespace().enumerate() {
@@ -1489,11 +1718,17 @@ pub fn passes_absolute_relevance_gate(
         return false;
     }
 
-    // Pure semantic Bekko hits (or hybrid hits with strong standalone Bekko cosine >= 0.42)
-    // intentionally match synonyms, paraphrases, and cross-lingual queries with zero lexical
-    // token overlap. Let them clear the gate when they pass the semantic similarity floor.
+    // Pure semantic Bekko hits (or hybrid hits with strong standalone Bekko cosine >= 0.42 on
+    // topic/L1/bot pages, or >= 0.50 on episodic logs) intentionally match synonyms, paraphrases,
+    // and cross-lingual queries with zero lexical token overlap.
+    let is_episodic_path = chunk.path.starts_with("episodic/") || chunk.path.contains("/episodic/");
+    let semantic_floor_bps = if is_episodic_path {
+        ABSOLUTE_EPISODIC_COSINE_GATE_BPS
+    } else {
+        ABSOLUTE_COSINE_GATE_BPS
+    };
     let passes_semantic_gate = match chunk.semantic_cosine_bps {
-        Some(bps) => bps >= ABSOLUTE_COSINE_GATE_BPS,
+        Some(bps) => bps >= semantic_floor_bps,
         None => {
             chunk.match_kind == MemoryMatchKind::Semantic
                 && chunk.score >= SEMANTIC_RECALL_MIN_SCORE
@@ -2541,5 +2776,208 @@ mod tests {
         assert!(out.rendered_block.contains("bots/isolated-bot/MEMORY.md"));
         assert!(!out.rendered_block.contains("projects/alpha.md"));
         assert!(!out.rendered_block.contains("[Shared"));
+    }
+
+    #[tokio::test]
+    async fn red_first_unrelated_and_short_meta_queries_50_inject_zero_recalled_memories() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false).unwrap();
+
+        fs::create_dir_all(svc.memory_root().join("projects")).unwrap();
+        fs::create_dir_all(svc.memory_root().join("episodic/2026-12-08")).unwrap();
+        fs::write(
+            svc.memory_root().join("projects/goat2.md"),
+            "---\nid: 01JMETA0000000000000000001\n---\n\n## Current\n\
+             <!-- fact:deploy observed:2026-12-08 src:user -->\n\
+             - GOAT2 배포 상태 확인 작업은 mac-studio에서 테스트 빌드 후 진행합니다.\n\
+             <!-- fact:person observed:2026-12-08 src:user -->\n\
+             - 병준 팀장은 로마 출장 중이며 연락처는 사내 디렉터리에 있습니다.\n",
+        )
+        .unwrap();
+        fs::write(
+            svc.memory_root().join("episodic/2026-12-08/dev.md"),
+            "# Episodic Log — 2026-12-08 (device: dev)\n\n\
+             ## 10:00 UTC · thread:t1\n\
+             <!-- e:01JMETA0000000000000000002 src:user observed:2026-12-08 scope:shared -->\n\
+             - 코드 수정 후 파일 변경 내용 확인 및 테스트 실행 완료.\n",
+        )
+        .unwrap();
+        svc.rebuild_index().await.unwrap();
+
+        let now = DateTime::parse_from_rfc3339("2026-12-09T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let unrelated_50 = [
+            "지금 상태 어때?",
+            "어떻게 됐어?",
+            "다 됐어?",
+            "확인해줘",
+            "진행 상황 어때?",
+            "작업 끝났어?",
+            "테스트 됐어?",
+            "빌드 어때?",
+            "수정 완료?",
+            "변경 사항 알려줘",
+            "코드 확인해봐",
+            "파일 보여줘",
+            "에러 있어?",
+            "문제 없어?",
+            "계속 진행해",
+            "한번 더 해봐",
+            "잠깐만 확인",
+            "결과 어때?",
+            "지금 뭐하고 있어?",
+            "잘 되고 있어?",
+            "다시 실행해줘",
+            "정리해줘",
+            "요약해줘",
+            "다음 단계 진행해",
+            "체크해봐",
+            "what's the status?",
+            "how is it going?",
+            "are we done?",
+            "any updates?",
+            "check the status",
+            "looks good continue",
+            "please check this",
+            "try running again",
+            "show me the result",
+            "fix the error",
+            "check the build",
+            "run tests now",
+            "update the file",
+            "summarize changes",
+            "what happened next?",
+            "is everything ok?",
+            "sounds good keep going",
+            "can you check?",
+            "done yet?",
+            "almost ready?",
+            "check code changes",
+            "review this diff",
+            "verify output",
+            "any issues left?",
+            "let's proceed",
+        ];
+        assert_eq!(unrelated_50.len(), 50);
+
+        let mut false_positives = Vec::new();
+        for q in unrelated_50 {
+            let mut dedup = HashSet::new();
+            let req = base_request(q); // turn 0 (prior_recall_turns == 0)
+            if let Some(out) = recall_for_turn_with_backend(
+                svc.as_ref(),
+                &req,
+                &mut dedup,
+                now,
+                NON_DEADLINE_TEST_BUDGET,
+            )
+            .await
+            {
+                false_positives.push((q, out.rendered_block));
+            }
+        }
+        assert!(
+            false_positives.is_empty(),
+            "expected 0/50 false-positive recalls on meta/status/unrelated turns, got {}: {:?}",
+            false_positives.len(),
+            false_positives
+        );
+
+        // Positive guardrails: 2-char Korean names & entity+status MUST still recall!
+        for positive in [
+            "병준 연락처 알려줘",
+            "로마 출장 일정",
+            "GOAT2 배포 상태 어때?",
+        ] {
+            let mut dedup = HashSet::new();
+            let req = base_request(positive);
+            let out = recall_for_turn_with_backend(
+                svc.as_ref(),
+                &req,
+                &mut dedup,
+                now,
+                NON_DEADLINE_TEST_BUDGET,
+            )
+            .await;
+            assert!(
+                out.is_some(),
+                "positive recall guardrail must still recall for query: {positive}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn positive_recall_guardrails_preserve_crosslingual_042_050_and_gate_weak_episodic() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("memory");
+        fs::create_dir_all(root.join("concepts")).unwrap();
+        fs::create_dir_all(root.join("episodic/2026-12-08")).unwrap();
+        fs::write(
+            root.join("concepts/deploy.md"),
+            "---\nid: 01JG0000000000000000000001\n---\n\n## Current\n\
+             <!-- fact:deploy observed:2026-12-08 src:user -->\n\
+             - Production canary ships via immutable Nix bundles in Tokyo.\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("episodic/2026-12-08/dev.md"),
+            "# Episodic Log — 2026-12-08 (device: dev)\n\n\
+             ## 10:00 UTC · thread:t1\n\
+             <!-- e:01JG0000000000000000000002 src:user observed:2026-12-08 scope:shared -->\n\
+             - Routine deployment check noted without changes.\n",
+        )
+        .unwrap();
+
+        let backend = SemanticTestBackend {
+            root,
+            hits: vec![
+                // Topic page cross-lingual semantic hit in [0.42, 0.50) -> MUST PASS!
+                RecallSearchHit {
+                    hit: MemorySearchHit {
+                        path: "concepts/deploy.md".to_owned(),
+                        kind: MemoryFileKind::Concept,
+                        line: 7,
+                        end_line: 7,
+                        excerpt: "Production canary ships via immutable Nix bundles in Tokyo."
+                            .to_owned(),
+                        match_kind: MemoryMatchKind::Semantic,
+                        score: 18_000,
+                        revision: "sha256:t1".to_owned(),
+                        updated_at: "2026-12-08T00:00:00Z".to_owned(),
+                    },
+                    semantic_cosine_bps: cosine_to_bps(0.45),
+                },
+                // Episodic pure-semantic hit below 0.50 (at 0.45) -> MUST BE DROPPED!
+                RecallSearchHit {
+                    hit: MemorySearchHit {
+                        path: "episodic/2026-12-08/dev.md".to_owned(),
+                        kind: MemoryFileKind::Episodic,
+                        line: 5,
+                        end_line: 5,
+                        excerpt: "Routine deployment check noted without changes.".to_owned(),
+                        match_kind: MemoryMatchKind::Semantic,
+                        score: 15_000,
+                        revision: "sha256:e1".to_owned(),
+                        updated_at: "2026-12-08T00:00:00Z".to_owned(),
+                    },
+                    semantic_cosine_bps: cosine_to_bps(0.45),
+                },
+            ],
+        };
+
+        let now = DateTime::parse_from_rfc3339("2026-12-09T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut dedup = HashSet::new();
+        let req = base_request("도쿄 카나리 배포 방식은?");
+        let out =
+            recall_for_turn_with_backend(&backend, &req, &mut dedup, now, NON_DEADLINE_TEST_BUDGET)
+                .await
+                .expect("topic cross-lingual semantic hit at 0.45 must survive");
+        assert_eq!(out.chunks.len(), 1);
+        assert_eq!(out.chunks[0].path, "concepts/deploy.md");
+        assert!(!out.rendered_block.contains("Routine deployment check"));
     }
 }
