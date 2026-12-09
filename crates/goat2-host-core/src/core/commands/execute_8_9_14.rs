@@ -199,6 +199,7 @@ pub(super) async fn execute_9(
             computer_use_enabled,
             cua_strict_input_guards,
             enable_agent_browser_access,
+            blocked_browser_hosts,
             show_agent_cursor,
             cursor_name_label,
             cursor_window_border,
@@ -417,10 +418,12 @@ pub(super) async fn execute_9(
                     if let Some(on) = cua_strict_input_guards {
                         s.cua_strict_input_guards = on;
                     }
-                    // Agent browser access (person-only; default true). Enforced live by the
-                    // screen tab gate (screen::browser_policy), so no restart is needed.
+                    // Person-only; enforced live by the tab gate and both browsers' egress guards (Track 6A-2).
                     if let Some(on) = enable_agent_browser_access {
                         s.enable_agent_browser_access = on;
+                    }
+                    if let Some(hosts) = blocked_browser_hosts {
+                        s.blocked_browser_hosts = hosts;
                     }
                     if let Some(on) = show_agent_cursor {
                         s.show_agent_cursor = on;

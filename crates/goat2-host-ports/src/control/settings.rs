@@ -42,7 +42,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 19] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 26] = [
+pub const PERSON_ONLY_KEYS: [&str; 27] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
@@ -55,6 +55,7 @@ pub const PERSON_ONLY_KEYS: [&str; 26] = [
     "enableAgentThemeWrites",
     "cuaStrictInputGuards",
     "enableAgentBrowserAccess",
+    "blockedBrowserHosts",
     "showAgentCursor",
     "cursorNameLabel",
     "cursorWindowBorder",
@@ -71,12 +72,13 @@ pub const PERSON_ONLY_KEYS: [&str; 26] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 45] = [
+pub const ALL_KNOWN_KEYS: [&str; 46] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
     "cuaStrictInputGuards",
     "enableAgentBrowserAccess",
+    "blockedBrowserHosts",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
     "sourceControlWritingStyle",
@@ -129,7 +131,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 45] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 46] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -311,6 +313,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 45] = [
         description: "Allow agents to use browser tabs on this machine (off refuses every agent tab call).",
     },
     SettingDescriptor {
+        key: "blockedBrowserHosts",
+        value_type: "array",
+        agent_writable: false,
+        description: "Hosts agent browser tabs may never reach, each with its subdomains (bare host names; [] clears).",
+    },
+    SettingDescriptor {
         key: "showAgentCursor",
         value_type: "boolean",
         agent_writable: false,
@@ -433,6 +441,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "enableAgentThemeWrites" => "Agent theme write permission is person-only.",
         "cuaStrictInputGuards" => "A person chooses whether input guards restrict agents.",
         "enableAgentBrowserAccess" => "A person chooses whether agents may use the browser.",
+        "blockedBrowserHosts" => "A person chooses which browser hosts agents may not use.",
         "showAgentCursor" => "Agent cursor overlay visibility is person-only.",
         "cursorNameLabel" => "Agent cursor badge display mode is person-only.",
         "cursorWindowBorder" => "Controlled window border highlight is person-only.",
@@ -551,6 +560,15 @@ pub fn parse_remote_live_access(
 
 pub fn parse_provider_order(key: &str, value: &Value) -> Result<Vec<String>, Box<SurfaceError>> {
     goat2_contracts::provider_order::clean(parse_string_list(key, value)?)
+        .map_err(|_| invalid_value_error(key))
+}
+
+/// `blockedBrowserHosts` (Track 6A-2): bare host names, normalized; any entry that is not a host refuses the value.
+pub fn parse_blocked_browser_hosts(
+    key: &str,
+    value: &Value,
+) -> Result<Vec<String>, Box<SurfaceError>> {
+    goat2_contracts::blocked_browser_hosts::clean(parse_string_list(key, value)?)
         .map_err(|_| invalid_value_error(key))
 }
 
@@ -1028,6 +1046,7 @@ pub fn build_update_frame(
         computer_use_enabled,
         cua_strict_input_guards: None,
         enable_agent_browser_access: None,
+        blocked_browser_hosts: None,
         show_agent_cursor: None,
         cursor_name_label: None,
         cursor_window_border: None,
@@ -1185,6 +1204,10 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_provider_order(key, value)?;
             Ok(())
         }
+        "blockedBrowserHosts" => {
+            parse_blocked_browser_hosts(key, value)?;
+            Ok(())
+        }
         "remoteLiveAccess" => {
             parse_remote_live_access(key, value)?;
             Ok(())
@@ -1314,6 +1337,7 @@ pub fn build_human_update_frame(
     let mut enable_agent_theme_writes = None;
     let mut disabled_built_in_skills = None;
     let mut provider_order = None;
+    let mut blocked_browser_hosts = None;
     let mut remote_live_access = None;
 
     for (key, value) in patch {
@@ -1454,6 +1478,9 @@ pub fn build_human_update_frame(
             "providerOrder" => {
                 provider_order = Some(parse_provider_order(key, value)?);
             }
+            "blockedBrowserHosts" => {
+                blocked_browser_hosts = Some(parse_blocked_browser_hosts(key, value)?);
+            }
             _ => unreachable!(
                 "validate_human_patch enforces known settings and mcpServers rejected above"
             ),
@@ -1479,6 +1506,7 @@ pub fn build_human_update_frame(
         computer_use_enabled,
         cua_strict_input_guards,
         enable_agent_browser_access,
+        blocked_browser_hosts,
         show_agent_cursor,
         cursor_name_label,
         cursor_window_border,
@@ -1699,6 +1727,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "worktreeCleanup"
             | "snoozePresets"
             | "providerOrder"
+            | "blockedBrowserHosts"
             | "mcpServers" => {
                 serde_json::from_str::<Value>(raw).map_err(|_| invalid_value_error(key))?
             }

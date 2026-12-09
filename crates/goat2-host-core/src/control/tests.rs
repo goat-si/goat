@@ -2118,6 +2118,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             provider_order,
             remote_live_access: _,
             machine: _,
+            blocked_browser_hosts: _,
         } => {
             assert_eq!(req_id, "human-req-1");
             assert_eq!(client_request_id, "human-crid-1");

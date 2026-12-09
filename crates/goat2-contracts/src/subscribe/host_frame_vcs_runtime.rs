@@ -200,6 +200,17 @@ macro_rules! host_frame_vcs_runtime {
                 #[schemars(with = "u64", range(max = 9007199254740991u64))]
                 deadline_at_ms: u64,
                 request: crate::screen_relay::ScreenTabRequest,
+                /// The person's agent browser policy when the host wrote this frame (Track 6A-2). The desktop
+                /// installs it before serving unless it already holds a newer generation; a frame whose policy is
+                /// missing or malformed is refused params_not_allowed and never replaces the installed policy.
+                browser_policy: crate::screen_relay::ScreenBrowserPolicy,
+            },
+            /// The person's agent browser policy changed, or a desktop just attached (Track 6A-2). Live only, never
+            /// logged or replayed; sent only to an attachment that listed "blocked_browser_hosts". The desktop
+            /// installs it into its agent egress guard at once (a lower generation than the installed one is
+            /// ignored; the floor resets on each attach), then closes agent tabs the policy no longer allows. No reply.
+            ScreenBrowserPolicy {
+                policy: crate::screen_relay::ScreenBrowserPolicy,
             },
             /// The cell that sent the [HostFrame::ScreenTabRequest] with this id stopped waiting for it
             /// (Stop, private mode, the cell ended), so its action must not start now. Live only, never

@@ -165,6 +165,12 @@ cuaStrictInputGuards?: boolean,
  */
 enableAgentBrowserAccess?: boolean,
 /**
+ * Hosts agent browser tabs may never reach, each blocking itself and its subdomains (v1 `blockedBrowserHosts`;
+ * [crate::blocked_browser_hosts]). A person's setting, enforced on every request in both the desktop and the
+ * headless browser egress guards; an entry that does not normalize is dropped when read.
+ */
+blockedBrowserHosts?: Array<string>,
+/**
  * Whether the agent cursor overlay is shown during screen automation (default true).
  */
 showAgentCursor?: boolean,

@@ -16,6 +16,7 @@ pub mod appearance;
 pub mod artifact;
 pub mod attachment_upload;
 pub mod attention;
+pub mod blocked_browser_hosts;
 pub mod bot;
 pub mod browse;
 pub mod capabilities;

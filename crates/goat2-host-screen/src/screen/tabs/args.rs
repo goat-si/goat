@@ -76,6 +76,12 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "The person controls this tab; wait until they hand it back, then observe it again."
         }
         "tab_closed" => "The tab is closed; open a new one with screen.openTab({url}).",
+        "blocked_host" => {
+            "A person blocked this browser host for agents; do not try another address for it. Ask the person, who can remove it from Blocked browser hosts in Settings."
+        }
+        "blocked_hosts_unsupported" => {
+            "This computer's browser cannot enforce the blocked hosts a person set; nothing was sent. Ask the person to update the GOAT app, or to clear Blocked browser hosts in Settings."
+        }
         "user_edited_field" => {
             "The person may have changed this field while you waited; nothing was sent. Read it (tab.read or observe) and target it by ref, then write again with a new call only if it should still change."
         }

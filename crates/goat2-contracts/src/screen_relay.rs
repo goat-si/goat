@@ -1514,6 +1514,10 @@ crate::open_enum! {
         VersionUnsupported => "version_unsupported",
         NotAuthorized => "not_authorized",
         Expired => "expired",
+        /// The URL, or the page the tab is on, is a blocked browser host (Track 6A-2).
+        BlockedHost => "blocked_host",
+        /// Blocked browser hosts are set but the attached browser cannot enforce them (Track 6A-2).
+        BlockedHostsUnsupported => "blocked_hosts_unsupported",
     }
 }
 
@@ -1908,5 +1912,32 @@ mod tests {
             )
             .is_err()
         );
+    }
+}
+
+/// The person's agent browser policy (Track 6A-2), as the host sends it to the desktop relay and the headless
+/// browser-helper: on every tab request and on its own whenever it changes. Both browsers enforce it in their agent
+/// egress guards on every request an agent page makes (navigation, redirect, subresource, WebSocket, popup).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenBrowserPolicy {
+    /// Grows by one with each change within one host start; a browser ignores a policy older than the one it holds
+    /// (the floor resets when the desktop attaches or the helper starts).
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub generation: u64,
+    /// Agents may use browser tabs (HostSettings::enable_agent_browser_access and the browser skill). False: every
+    /// agent request is refused and agent tabs are closed.
+    pub agent_access: bool,
+    /// Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains.
+    #[schemars(length(max = 256))]
+    pub blocked_browser_hosts: Vec<String>,
+}
+
+impl ScreenBrowserPolicy {
+    /// Whether the policy restricts agents at all (an older browser that cannot enforce it must not keep agent tabs).
+    pub fn is_restrictive(&self) -> bool {
+        !self.agent_access || !self.blocked_browser_hosts.is_empty()
     }
 }
