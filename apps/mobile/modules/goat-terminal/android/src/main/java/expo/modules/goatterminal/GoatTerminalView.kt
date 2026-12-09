@@ -344,7 +344,9 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       paletteColors,
     )
     fedBuffer = ""
-    streamedOutput?.let { output -> feedOutput(output.data) }
+    // A replay repeats old device queries (DA, DSR, OSC colors); answering them would type the
+    // replies into the live shell, so a fresh terminal replays without replies, as on the web.
+    streamedOutput?.let { output -> feedOutput(output.data, replay = true) }
   }
 
   private fun recreateTerminal() {
@@ -378,7 +380,9 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     }
     val suffix = initialBuffer.substring(fedBuffer.length)
     if (suffix.isNotEmpty()) {
-      emitResponse(GhosttyBridge.nativeFeed(terminalHandle, suffix.toByteArray(Charsets.UTF_8)))
+      val response = GhosttyBridge.nativeFeed(terminalHandle, suffix.toByteArray(Charsets.UTF_8))
+      // The first feed of a fresh terminal is a replay; only continuations answer queries.
+      if (fedBuffer.isNotEmpty()) emitResponse(response)
       // New output invalidates an active selection (matches the web drawer);
       // otherwise the copy toolbar drifts out of sync with the grid.
       if (terminalCanvas.hasActiveSelection()) {
@@ -404,9 +408,10 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     }
   }
 
-  private fun feedOutput(data: ByteArray) {
+  private fun feedOutput(data: ByteArray, replay: Boolean = false) {
     if (terminalHandle == 0L || data.isEmpty()) return
-    emitResponse(GhosttyBridge.nativeFeed(terminalHandle, data))
+    val response = GhosttyBridge.nativeFeed(terminalHandle, data)
+    if (!replay) emitResponse(response)
     if (terminalCanvas.hasActiveSelection()) {
       GhosttyBridge.nativeClearSelection(terminalHandle)
       terminalCanvas.resetSelectionState()

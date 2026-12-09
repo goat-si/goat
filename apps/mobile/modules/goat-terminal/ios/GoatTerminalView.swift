@@ -567,13 +567,16 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
     surface = createdSurface
     ghostty_app_set_color_scheme(createdApp, appearance.ghosttyColorScheme)
     ghostty_surface_set_color_scheme(createdSurface, appearance.ghosttyColorScheme)
-    setupWriteCallback()
     resizeSurface()
+    // A replay repeats old device queries (DA, DSR, OSC colors); answering them would type the
+    // replies into the live shell. Feed and write-callback changes run in order on the surface's
+    // I/O thread, so a replay fed before the callback is set gets no replies, as on the web.
     if let streamedOutput {
       feedData(streamedOutput.data)
     } else if !hasPendingBuffer {
       feedBuffer(initialBuffer)
     }
+    setupWriteCallback()
   }
 
   private func resetSurface() {
