@@ -134,6 +134,8 @@ export const REMOTE_THREAD_OPS = {
   list_computer_use_apps: { remote: "owner", since: "remoteComputerUse", what: "Listing computer use apps of" }, list_desktop_apps: no("Listing desktop apps for"),
   revoke_computer_use_app: { remote: "owner", since: "remoteComputerUse", what: "Revoking computer use apps of" }, rescan_global_skills: { remote: "owner", since: "remoteSkills", what: "Reading the skills of" },
   memory_search: { remote: "owner", since: "remoteMemory", what: "Searching memory of" },
+  // W4-1: a thread or subtree scope reads this host's index and cards; /mesh/search carries no thread ids.
+  search_threads: no("Searching the chat history of"),
 } as const satisfies { readonly [T in ThreadScopedFrameType]: OpFor<T> };
 
 /** Frames that can carry the machine but that the host still refuses for another machine (see the entries' comments). */

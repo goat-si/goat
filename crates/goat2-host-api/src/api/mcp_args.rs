@@ -662,6 +662,27 @@ pub struct ThreadSearchArgs {
     pub detail: Option<ListDetail>,
     #[serde(default)]
     pub host: Option<String>,
+    /// `thread`, `subtree`, `project` or `all` (W4-1); absent keeps `projectId` / `allProjects`.
+    #[serde(default)]
+    pub scope: Option<goat2_contracts::ThreadSearchScope>,
+    /// The thread a `thread` or `subtree` scope starts at; the caller's own thread when absent.
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    /// Only messages written at or after this time (RFC 3339 or `YYYY-MM-DD` UTC).
+    #[serde(default)]
+    pub since: Option<String>,
+    /// Only messages written before this time (a bare date covers that whole day).
+    #[serde(default)]
+    pub until: Option<String>,
+    /// `user` or `assistant` (tool output is not indexed).
+    #[serde(default)]
+    pub role: Option<String>,
+    /// Hits kept per thread (1..=20); 5 for a `thread` / `subtree` scope, else 1.
+    #[serde(default)]
+    pub hits_per_thread: Option<u32>,
+    /// Neighbouring messages per hit on each side (0..=3); 1 for a `thread` / `subtree` scope.
+    #[serde(default)]
+    pub context: Option<u32>,
 }
 
 /// `thread.unwatch` / `goat_thread_unwatch`.

@@ -9,13 +9,15 @@ use std::sync::Arc;
 use goat2_contracts::limits::CARD_TITLE_MAX_CHARS;
 use goat2_contracts::{
     ClientFrame, CommandValue, HostFrame, ProjectId, RunId, SearchSnippet, THREAD_SEARCH_HOSTS_MAX,
-    THREAD_SEARCH_LIMIT_MAX, ThreadKind, ThreadSearchHit, ThreadSearchProgress,
-    ThreadSearchResults,
+    THREAD_SEARCH_LIMIT_MAX, ThreadId, ThreadKind, ThreadSearchContextLine, ThreadSearchHit,
+    ThreadSearchHitContext, ThreadSearchProgress, ThreadSearchResults, ThreadSearchRole,
+    ThreadSearchScope,
 };
 use serde_json::Value;
 
 use super::federated::{PeerSearchClient, search_with_peers};
-use super::{SearchIndex, SearchMatch, SearchRequest, SearchResults};
+use super::scope::{subtree_thread_ids, time_bound};
+use super::{ContextMessage, MessageRole, SearchIndex, SearchMatch, SearchRequest, SearchResults};
 use crate::api::{Reason, WsHost, command_error};
 
 /// v1 `buildSearchSnippet` length (SearchSnippet), in UTF-16 units.
@@ -28,6 +30,11 @@ pub struct Taken {
     key: String,
     args: Value,
     pub request: SearchRequest,
+    /// The frame's `scope` and `threadId`, resolved against the host's cards in [serve].
+    scope: Option<ThreadSearchScope>,
+    thread_id: Option<ThreadId>,
+    since: Option<String>,
+    until: Option<String>,
 }
 
 /// The frame's request, or the frame back when it is not `search_threads`.
@@ -53,11 +60,15 @@ pub fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
             limit,
             offset,
             hosts,
-        } => Ok(Taken {
-            req_id,
-            key: client_request_id,
-            args,
-            request: request(
+            scope,
+            thread_id,
+            since,
+            until,
+            roles,
+            hits_per_thread,
+            context_messages,
+        } => {
+            let mut request = request(
                 query.0,
                 project_ids,
                 include_archived,
@@ -67,8 +78,29 @@ pub fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
                 limit,
                 offset,
                 hosts,
-            ),
-        }),
+            );
+            request.roles = roles.map(|roles| {
+                roles
+                    .into_iter()
+                    .map(|role| match role {
+                        ThreadSearchRole::User => MessageRole::User,
+                        ThreadSearchRole::Assistant => MessageRole::Assistant,
+                    })
+                    .collect()
+            });
+            request.hits_per_thread = hits_per_thread.unwrap_or(1) as usize;
+            request.context = context_messages.unwrap_or(0) as usize;
+            Ok(Taken {
+                req_id,
+                key: client_request_id,
+                args,
+                request,
+                scope,
+                thread_id,
+                since,
+                until,
+            })
+        }
         other => Err(other),
     }
 }
@@ -100,9 +132,20 @@ fn request(
 }
 
 /// Reserve the frame's key, then search: the `command_result` for one `search_threads` frame.
-pub async fn serve(host: &dyn WsHost, taken: Taken) -> HostFrame {
+pub async fn serve(host: &dyn WsHost, mut taken: Taken) -> HostFrame {
     if let Err(error) = host.reserve_read(&taken.key, taken.args).await {
         return HostFrame::command_err(taken.req_id, error);
+    }
+    let scoped = apply_scope(
+        &mut taken.request,
+        taken.scope,
+        taken.thread_id,
+        taken.since,
+        taken.until,
+        &|| host.store().cards(),
+    );
+    if let Err(message) = scoped {
+        return HostFrame::command_err(taken.req_id, command_error(Reason::InvalidParams, message));
     }
     reply_with_peers(
         host.search_index(),
@@ -111,6 +154,62 @@ pub async fn serve(host: &dyn WsHost, taken: Taken) -> HostFrame {
         taken.request,
     )
     .await
+}
+
+/// The frame's W4-1 fields onto `request`: a `thread` or `subtree` scope becomes the thread ids
+/// (from `cards`), `project` needs `projectIds`, `all` takes none, and `since` / `until` become
+/// message time bounds. Err is the `invalid_params` message.
+pub(crate) fn apply_scope(
+    request: &mut SearchRequest,
+    scope: Option<ThreadSearchScope>,
+    thread_id: Option<ThreadId>,
+    since: Option<String>,
+    until: Option<String>,
+    cards: &dyn Fn() -> Vec<goat2_contracts::ThreadCard>,
+) -> Result<(), &'static str> {
+    let bound = |raw: Option<String>, until: bool| match raw {
+        None => Ok(None),
+        Some(raw) => time_bound(&raw, until)
+            .map(Some)
+            .ok_or("since and until take an RFC 3339 time or a YYYY-MM-DD date"),
+    };
+    request.message_after = bound(since, false)?;
+    request.message_before = bound(until, true)?;
+    if let (Some(after), Some(before)) = (&request.message_after, &request.message_before)
+        && after >= before
+    {
+        return Err("since must be before until");
+    }
+    match scope {
+        Some(scope @ (ThreadSearchScope::Thread | ThreadSearchScope::Subtree)) => {
+            let Some(root) = thread_id else {
+                return Err("scope thread and subtree need threadId");
+            };
+            if request.project_ids.is_some() || request.hosts.is_some() {
+                return Err("scope thread and subtree take no projectIds or hosts");
+            }
+            let cards = cards();
+            if !cards.iter().any(|c| c.id == root) {
+                return Err("no such thread on this machine");
+            }
+            request.thread_ids = Some(if scope == ThreadSearchScope::Thread {
+                vec![root]
+            } else {
+                subtree_thread_ids(&cards, &root).thread_ids
+            });
+        }
+        _ if thread_id.is_some() => return Err("threadId needs scope thread or subtree"),
+        Some(ThreadSearchScope::Project)
+            if request.project_ids.as_ref().is_none_or(Vec::is_empty) =>
+        {
+            return Err("scope project needs projectIds");
+        }
+        Some(ThreadSearchScope::All) if request.project_ids.is_some() => {
+            return Err("scope all takes no projectIds");
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Search `index` (None: this host serves no search) and answer.
@@ -256,6 +355,7 @@ pub(crate) fn results_wire(results: SearchResults) -> ThreadSearchResults {
                 .take(THREAD_SEARCH_HOSTS_MAX)
                 .collect()
         }),
+        local_only: results.local_only.then_some(true),
     }
 }
 
@@ -296,6 +396,22 @@ pub(super) fn hit_wire(m: SearchMatch) -> ThreadSearchHit {
             .filter(|n| !n.is_empty()),
         kind: m.kind,
         side_chat: m.side_chat,
+        context: m.context.map(|context| ThreadSearchHitContext {
+            before: context.before.into_iter().map(context_line).collect(),
+            after: context.after.into_iter().map(context_line).collect(),
+        }),
+    }
+}
+
+fn context_line(m: ContextMessage) -> ThreadSearchContextLine {
+    ThreadSearchContextLine {
+        message_id: m.message_id,
+        role: match m.role {
+            MessageRole::User => ThreadSearchRole::User,
+            MessageRole::Assistant => ThreadSearchRole::Assistant,
+        },
+        created_at: m.created_at,
+        text: m.text,
     }
 }
 

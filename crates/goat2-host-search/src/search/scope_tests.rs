@@ -94,7 +94,11 @@ fn a_thread_search_reads_only_that_thread_and_keeps_several_hits_newest_first() 
     let other = w.thread("other", "unrelated", Some("p"));
     w.say(&mine, "kittiwake first sighting", None);
     w.say(&other, "kittiwake elsewhere", None);
-    w.say(&mine, "kittiwake second sighting", Some("noted the kittiwake twice"));
+    w.say(
+        &mine,
+        "kittiwake second sighting",
+        Some("noted the kittiwake twice"),
+    );
 
     // Today's search: one best hit per thread across every thread.
     assert_eq!(w.search(req("kittiwake")).len(), 2);
@@ -263,7 +267,11 @@ fn since_and_until_bound_the_message_time_and_leave_titles_out() {
 fn a_role_filter_keeps_only_that_side_of_the_conversation() {
     let mut w = World::new();
     let id = w.thread("roles", "gannet", None);
-    w.say(&id, "where is the gannet colony", Some("the gannet colony is north"));
+    w.say(
+        &id,
+        "where is the gannet colony",
+        Some("the gannet colony is north"),
+    );
     let answers = w.search(SearchRequest {
         roles: Some(vec![MessageRole::Assistant]),
         hits_per_thread: 5,
@@ -298,7 +306,10 @@ fn context_returns_the_neighbouring_messages_oldest_first() {
     let line = |m: &super::ContextMessage| (m.role, m.text.clone());
     assert_eq!(
         ctx.before.iter().map(line).collect::<Vec<_>>(),
-        vec![(MessageRole::Assistant, "beta answer with a break".to_owned())]
+        vec![(
+            MessageRole::Assistant,
+            "beta answer with a break".to_owned()
+        )]
     );
     assert_eq!(
         ctx.after.iter().map(line).collect::<Vec<_>>(),
@@ -310,11 +321,17 @@ fn context_returns_the_neighbouring_messages_oldest_first() {
     });
     let ctx = two[0].context.clone().unwrap();
     assert_eq!(
-        ctx.before.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+        ctx.before
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>(),
         vec!["alpha question", "beta answer with a break"]
     );
     assert_eq!(
-        ctx.after.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+        ctx.after
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>(),
         vec!["gamma reply", "delta follow up"]
     );
     // No context unless asked.

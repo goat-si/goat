@@ -56,6 +56,9 @@ import { openGuestShareDialog } from "../../../../components/chat/guestShareDial
 import { toastManager } from "../../../../components/ui/toast";
 import { PullRequestGlyph } from "../../../../components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "../../../../components/pullRequest/pullRequestListPreferences";
+import { useWebT } from "../../../../../i18n/index.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
+import { openHistorySearch } from "../../historySearch/historySearch.ts";
 import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";
@@ -127,6 +130,7 @@ type PaletteActionItemsInput = Pick<
 >;
 
 export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
+  const tr = useWebT();
   const {
     activeDraftThread,
     activeThread,
@@ -257,6 +261,19 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
     usePreviewFindAvailable(routeThreadRef),
     gt("Find in browser page"),
   );
+  // W4-1: exact words in past messages, by thread, subtree, project or everywhere.
+  actionItems.push({
+    kind: "action",
+    value: "action:search-chat-history",
+    searchTerms: ["search", "history", "messages", "chat", "find", "subtree", "sha"],
+    title: tr("search.history.paletteAction"),
+    icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
+    run: () =>
+      openHistorySearch({
+        threadId: activeThread?.environmentId === GOAT2_ENVIRONMENT_ID ? activeThread.id : null,
+        projectId: null,
+      }),
+  });
   const promptLinkTarget = paletteRouteTarget
     ? paletteRouteTarget.kind === "server"
       ? paletteRouteTarget.threadRef

@@ -212,7 +212,11 @@ fn word_matches(
             let key = if several {
                 (hit.row.rowid, hit.row.thread.card_seq, id.clone())
             } else {
-                (hit.row.thread.updated_us, hit.row.thread.card_seq, id.clone())
+                (
+                    hit.row.thread.updated_us,
+                    hit.row.thread.card_seq,
+                    id.clone(),
+                )
             };
             let source = if hit.row.role == "user" {
                 ThreadSearchSource::User

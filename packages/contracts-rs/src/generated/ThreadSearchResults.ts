@@ -8,7 +8,8 @@ import type { UnavailableSearchHost } from "./UnavailableSearchHost.ts";
  */
 export type ThreadSearchResults = {
 /**
- * Newest first (the thread's last update), one per thread, this page only.
+ * This page only. Without `hitsPerThread`: one per thread, newest thread first (its last
+ * update). With it: up to that many per thread, newest message first.
  */
 matches: Array<ThreadSearchHit>,
 /**
@@ -35,4 +36,9 @@ indexComplete: boolean, indexProgress?: ThreadSearchProgress,
 /**
  * Remote machines that could not answer this federated search; absent when all hosts answered.
  */
-unavailableHosts?: Array<UnavailableSearchHost>, };
+unavailableHosts?: Array<UnavailableSearchHost>,
+/**
+ * Present and `true` when connected machines were not asked: a `thread` / `subtree` scope,
+ * a time or role filter, `hitsPerThread` or `contextMessages` reads this machine's index only.
+ */
+localOnly?: boolean, };

@@ -34,9 +34,9 @@ pub mod scope;
 mod wrapper;
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod scope_tests;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
