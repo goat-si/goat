@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { app, dialog, Menu, nativeImage, shell, Tray, type BrowserWindow } from "electron";
 import type { DesktopChannelIdentity } from "./app/desktopChannel.ts";
-import { restartAttachedHost } from "./app/restartAttachedHost.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import {
@@ -124,7 +123,10 @@ export function beginDesktopHostStart(input: {
   const restartHost = () => {
     const win = mainWindow();
     if (supervisor.state.mode === "attached") {
-      void restartAttachedHost(win, { dataDir: DATA_DIR, ownerId: hostEnv.GOAT2_APP_OWNER_ID ?? "", supervisor });
+      // Its own chunk (the boot chunk has a byte budget): only this menu command reaches it.
+      void import("./app/restartAttachedHost.ts").then(({ restartAttachedHost }) =>
+        restartAttachedHost(win, { dataDir: DATA_DIR, ownerId: hostEnv.GOAT2_APP_OWNER_ID ?? "", supervisor }),
+      );
       return;
     }
     const options = {

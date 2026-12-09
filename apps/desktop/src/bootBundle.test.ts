@@ -44,6 +44,10 @@ describe("desktop boot bundle", async () => {
       "tray/stopComputerUse.ts",
       "tray/trayMenuPayload.ts",
       "shell/fileDrag.ts",
+      // Reached only through an ended host's cleanup (hostSupervisor.ts loads it with import()).
+      "hostEngineGroups.ts",
+      // Reached only through the Restart GOAT host command on an attached host (mainReady.ts).
+      "app/restartAttachedHost.ts",
     ]) {
       assert.equal(boot.modules.has(lazy), false, lazy + " is in the boot chunk again");
     }
