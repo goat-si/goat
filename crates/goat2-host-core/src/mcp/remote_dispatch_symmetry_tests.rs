@@ -124,6 +124,25 @@ async fn queued(host: &Host, thread: &ThreadId) -> Vec<String> {
         )
         .await
         .unwrap();
+        if i == 0 {
+            // The first input's run must have started before the follow-ups queue behind it, or
+            // the queue would still hold it too (bounded wait, as a loaded machine needs).
+            let started = std::time::Instant::now();
+            while host
+                .inner
+                .store
+                .fold(thread)
+                .unwrap()
+                .active_run_input_ids
+                .is_empty()
+            {
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(10),
+                    "run started"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
     }
     let fold = host.inner.store.fold(thread).unwrap();
     fold.queued_inputs
