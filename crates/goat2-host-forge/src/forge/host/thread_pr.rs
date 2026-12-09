@@ -4,7 +4,8 @@ use super::*;
 
 impl ForgeHost {
     /// Read a thread's linked PR(s) (for the PR chip and multi-PR list), optionally discovering or
-    /// refreshing them in place without overwriting siblings.
+    /// refreshing them in place without overwriting siblings. `pull_requests` is newest link first;
+    /// the stored links stay in link order, which the primary lookups below read from the end.
     pub async fn thread_pull_request(
         &self,
         thread_id: &ThreadId,
@@ -178,8 +179,11 @@ impl ForgeHost {
                 .unwrap_or(refreshed.len() - 1);
             let primary_summary = refreshed[primary_idx].0.clone();
             let primary_detail = refreshed[primary_idx].1.clone();
-            let pull_requests: Vec<PullRequestSummary> =
-                refreshed.into_iter().map(|(summary, _)| summary).collect();
+            let pull_requests: Vec<PullRequestSummary> = refreshed
+                .into_iter()
+                .rev()
+                .map(|(summary, _)| summary)
+                .collect();
             return Ok(ThreadPullRequestStatus {
                 pull_request: Some(primary_summary),
                 detail: primary_detail,
@@ -199,7 +203,7 @@ impl ForgeHost {
             .summary
             .clone();
         let pull_requests: Vec<PullRequestSummary> =
-            linked.into_iter().map(|l| l.summary).collect();
+            linked.into_iter().rev().map(|l| l.summary).collect();
         Ok(ThreadPullRequestStatus {
             pull_request: Some(primary),
             detail: None,

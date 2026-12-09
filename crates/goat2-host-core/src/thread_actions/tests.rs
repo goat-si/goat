@@ -2404,6 +2404,43 @@ mod promote_and_delete_receipt_tests {
         host.shutdown().await;
     }
 
+    /// The card's linked pull requests are newest first and the wire cap drops the oldest: a 33rd link sits at
+    /// index 0 and the first link falls off (devlog 2026-12-09-pr-card-modifier-click-external-browser).
+    #[tokio::test]
+    async fn card_pull_requests_are_newest_first_and_cap_drops_the_oldest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let root = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let host = open_quiet_host(&data, &root);
+        let tid = create_worktree_thread(&host, "thr-newest-first", &root, &wt, "feat/newest");
+        let max = goat2_contracts::limits::CARD_PULL_REQUESTS_MAX as u32;
+        for n in 1..=max + 1 {
+            host.forge().link_thread_pr(
+                tid.clone(),
+                wt.clone(),
+                make_pr_summary(n, goat2_contracts::PullRequestState::Open, None),
+            );
+        }
+
+        let served = host.with_fence(host.inner.store.card(&tid).unwrap());
+        let numbers: Vec<u32> = served
+            .pull_requests
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|pr| pr.number.get())
+            .collect();
+        let expected: Vec<u32> = (2..=max + 1).rev().collect();
+        assert_eq!(
+            numbers, expected,
+            "newest link first, oldest dropped by the cap"
+        );
+        host.shutdown().await;
+    }
+
     #[tokio::test]
     async fn auto_settle_honors_open_sibling_and_watch_beyond_wire_cap_32() {
         let tmp = tempfile::tempdir().unwrap();

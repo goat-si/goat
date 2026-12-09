@@ -1,6 +1,12 @@
 // Pure pull request identity and thread-status helpers shared by the ForgePort and its consumers
 // (moved out of forgePort.ts, which re-exports them, to keep that file under the code-size budget).
-import type { PullRequestDetail, PullRequestRef, PullRequestSummary, ThreadPullRequestStatus } from "@goat2/contracts-rs";
+import type {
+  PullRequestDetail,
+  PullRequestRef,
+  PullRequestSummary,
+  ThreadCardPullRequest,
+  ThreadPullRequestStatus,
+} from "@goat2/contracts-rs";
 
 export function pullRequestKey(ref: PullRequestRef): string {
   return `${ref.host.toLowerCase()}/${ref.repository.toLowerCase()}#${ref.number}`;
@@ -8,6 +14,32 @@ export function pullRequestKey(ref: PullRequestRef): string {
 
 export function summaryToRef(summary: PullRequestSummary): PullRequestRef {
   return { host: summary.host, repository: summary.repository, number: summary.number };
+}
+
+/**
+ * A thread card's linked pull requests as a thread status, newest link first, with the newest open one as primary
+ * (the host's primary rule). Current hosts already send the card newest first; an older host sends link order, so the
+ * list is sorted by `linkedAt` when every entry has one and kept as sent otherwise.
+ */
+export function threadCardPullRequestStatus(
+  cardPullRequests: ReadonlyArray<ThreadCardPullRequest> | undefined,
+): Pick<ThreadPullRequestStatus, "pullRequest" | "pullRequests"> {
+  const summaries: PullRequestSummary[] = (cardPullRequests ?? []).map((pr) => ({
+    ...pr,
+    updatedAt: pr.updatedAt ?? null,
+    syncedAt: pr.updatedAt ?? "",
+  }));
+  const linkedAt = (cardPullRequests ?? []).map((pr) => (pr.linkedAt ? Date.parse(pr.linkedAt) : Number.NaN));
+  const ordered = linkedAt.every((time) => Number.isFinite(time))
+    ? summaries
+        .map((summary, index) => ({ summary, time: linkedAt[index] ?? 0, index }))
+        .sort((left, right) => right.time - left.time || right.index - left.index)
+        .map((entry) => entry.summary)
+    : summaries;
+  return {
+    pullRequest: ordered.find((pr) => pr.state === "open") ?? ordered[0] ?? null,
+    pullRequests: ordered,
+  };
 }
 
 /**

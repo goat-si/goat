@@ -65,4 +65,38 @@ Windows and Linux, and middle-click everywhere. A plain click keeps opening the 
   `pullRequestExternalClick.test.tsx` (red first: 20 system-browser cases failed on all five surfaces before wiring) and
   `V1ThreadPrRows.browser.test.tsx` (tooltip hint visible, screenshot). Tooltip hint key
   `threadPr.systemBrowserClickHint` in all 9 locales.
+- C (codex `xai/grok-4.7` xhigh, round 1 on `e6bb3e56a0`): no P0/P1. P2 fixed forward: middle-button `mousedown` default
+  is prevented (Windows autoscroll, Linux primary paste). P3 fixed: tests assert exactly one external open.
+
+## Owner addition: linked pull requests newest first
+
+Symptom: "Linked pull requests (32)" listed #4242 at the top and #4365 at the bottom, and PRs linked after the 32nd
+(#4790-#4792) did not appear at all.
+
+Cause: `crates/goat2-host-forge/src/forge/host/thread_links.rs` appends links in link order, and
+`crates/goat2-host-core/src/core/card_overlay.rs` projected the card from the front, capped at
+`CARD_PULL_REQUESTS_MAX` (32): the card held the oldest 32 and dropped every newer link. `thread_pull_request`
+(`crates/goat2-host-forge/src/forge/host/thread_pr.rs`) listed links oldest first too. The web details card took the card's
+first entry as the current PR.
+
+Fix:
+
+- Host: both wire projections walk the links backwards. The card reverses before the cap, so the oldest fall off and a
+  new link always shows. `thread_pull_request` lists newest link first. The stored order stays link order: the primary
+  lookups (`primary_linked_pr`, `rposition`, `vcs_status.rs`) read from its end. Settlement reads "any open / any
+  watched", which does not depend on order. Mobile and the v1 client pick the current PR by timestamps.
+- Web: `threadCardPullRequestStatus` (`forgeThreadPullRequests.ts`) orders a card newest first by `linkedAt` (so a card
+  from an older host is fixed too) and makes the newest open PR the primary, the host's rule. `V1ThreadPrChip` (rows,
+  chip and switcher) uses it. `V1PullRequestsSurface`, `ThreadDetailsPrRows` and the right panel keep the host's
+  `thread_pull_request` order.
+- Contract doc comments are unchanged (they generate TS and JSON schema); the order is documented in host code.
+
+Proof (red first):
+
+- `cargo test -p goat2-host-forge --lib thread_pull_request_lists_linked_prs_newest_first`: before `[4242, 4300, 4365]`,
+  after passes; crate 482 passed. Two older tests that asserted link order were updated to newest first.
+- `cargo test -p goat2-host-core --lib card_pull_requests_are_newest_first_and_cap_drops_the_oldest`: before the card held
+  `[1..32]` with #33 dropped; after `[33..2]`.
+- `apps/web` `linkedPullRequestOrder.test.tsx`: on the old chip the rows and chip showed #4242 first (2 failed); after, 6
+  passed. `linkedPullRequestOrder.browser.test.tsx` captures before and after.
 

@@ -2328,14 +2328,15 @@ async fn multi_pr_git_status_matching_thread_pull_request_refresh_and_cwd_invali
         .unwrap();
     let prs = status.pull_requests.expect("pull_requests present");
     assert_eq!(prs.len(), 4);
-    assert_eq!(prs[0].number.get(), 1);
-    assert_eq!(prs[0].title, "PR 1 Fresh");
-    assert_eq!(prs[1].number.get(), 3);
-    assert_eq!(prs[1].title, "PR 3 Merged");
-    assert_eq!(prs[2].number.get(), 4);
-    assert_eq!(prs[2].title, "PR 4 Cached Stale");
-    assert_eq!(prs[3].number.get(), 2);
-    assert_eq!(prs[3].title, "PR 2 Fresh");
+    // Newest link first (links were made in the order #1, #3, #4, #2).
+    assert_eq!(prs[0].number.get(), 2);
+    assert_eq!(prs[0].title, "PR 2 Fresh");
+    assert_eq!(prs[1].number.get(), 4);
+    assert_eq!(prs[1].title, "PR 4 Cached Stale");
+    assert_eq!(prs[2].number.get(), 3);
+    assert_eq!(prs[2].title, "PR 3 Merged");
+    assert_eq!(prs[3].number.get(), 1);
+    assert_eq!(prs[3].title, "PR 1 Fresh");
     // Primary is PR #2 (most recent open PR), with its detail attached.
     assert_eq!(status.pull_request.as_ref().unwrap().number.get(), 2);
     assert_eq!(
@@ -2754,10 +2755,10 @@ async fn thread_pull_request_discovers_additional_open_prs_even_when_siblings_ar
         .unwrap();
     let prs = status.pull_requests.expect("pull_requests present");
     let nums: Vec<u32> = prs.iter().map(|p| p.number.get()).collect();
-    assert_eq!(nums, vec![1, 2, 3, 4]);
-    assert_eq!(prs[0].additions, Some(42));
-    assert_eq!(prs[2].title, "Stack PR Main Fresh");
-    assert_eq!(prs[3].title, "Stack PR Release Fresh");
+    assert_eq!(nums, vec![4, 3, 2, 1], "newest link first");
+    assert_eq!(prs[3].additions, Some(42));
+    assert_eq!(prs[1].title, "Stack PR Main Fresh");
+    assert_eq!(prs[0].title, "Stack PR Release Fresh");
     assert_eq!(status.pull_request.as_ref().unwrap().number.get(), 4);
 
     // 2. git_status on a branch that only has a merged linked PR still discovers a newly opened PR.
@@ -2914,11 +2915,11 @@ async fn thread_pull_request_fetches_linked_prs_with_bounded_concurrency_and_sta
     let prs = status.pull_requests.expect("pull_requests present");
     assert_eq!(prs.len(), total_prs as usize);
     for (idx, pr) in prs.iter().enumerate() {
-        let num = (idx + 1) as u32;
+        let num = total_prs - idx as u32;
         assert_eq!(
             pr.number.get(),
             num,
-            "original link order must be preserved"
+            "linked pull requests are listed newest link first"
         );
         if num == 4 || num == 7 {
             assert_eq!(pr.title, format!("PR {num} Cached"));
@@ -3625,4 +3626,48 @@ async fn a_cancelled_git_init_keeps_the_repository_lock_until_its_git_is_gone() 
         !alive,
         "the next write got the lock while git {pid} was still there"
     );
+}
+
+/// The thread's linked pull requests reach clients newest first (most recently linked at index 0), while
+/// the primary stays the newest open one (devlog 2026-12-09-pr-card-modifier-click-external-browser).
+#[tokio::test]
+async fn thread_pull_request_lists_linked_prs_newest_first() {
+    use super::host::{ForgeHost, ForgeHostConfig};
+    use goat2_contracts::ThreadId;
+
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let cwd = repo.path().to_path_buf();
+    let tid = ThreadId::new("th-newest-first");
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig::default()),
+        None,
+    );
+    for (number, state) in [
+        (4242, PullRequestState::Merged),
+        (4300, PullRequestState::Open),
+        (4365, PullRequestState::Merged),
+    ] {
+        forge.link_thread_pr(
+            tid.clone(),
+            cwd.clone(),
+            make_pr_summary(
+                number,
+                &format!("feat/{number}"),
+                state,
+                &format!("PR {number}"),
+            ),
+        );
+    }
+
+    let status = forge.thread_pull_request(&tid, None, false).await.unwrap();
+    let numbers: Vec<u32> = status
+        .pull_requests
+        .expect("pull_requests present")
+        .iter()
+        .map(|pr| pr.number.get())
+        .collect();
+    assert_eq!(numbers, vec![4365, 4300, 4242]);
+    assert_eq!(status.pull_request.map(|pr| pr.number.get()), Some(4300));
 }

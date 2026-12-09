@@ -153,6 +153,7 @@ describe("PR cards open the system browser on Cmd/Ctrl/middle click", () => {
   // A system-browser click opens only the external URL; an ignored click opens nothing; any other opens the app view.
   function expectOutcome(opened: ReadonlyArray<unknown>, outcome: Outcome, url: string, event: MouseEvent) {
     if (outcome === "system") {
+      expect(external.open).toHaveBeenCalledTimes(1);
       expect(external.open).toHaveBeenCalledWith(url);
       expect(event.defaultPrevented).toBe(true);
     } else {

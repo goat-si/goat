@@ -25,6 +25,7 @@ import {
   summaryToRef,
   useForgePort,
 } from "./forgePort.ts";
+import { threadCardPullRequestStatus } from "./forgeThreadPullRequests.ts";
 import {
   deriveChecksState,
   deriveWorstPullRequestStatus,
@@ -150,7 +151,7 @@ export function V1ThreadPrChip({
     workspaceBranch ?? (gitStatusBranch.scope === currentScope ? gitStatusBranch.branch : null);
   const rawPullRequests = scopeMatches
     ? !popoverOpen && card
-      ? (card.pullRequests ?? []).map((pr) => ({ ...pr, updatedAt: pr.updatedAt ?? null, syncedAt: pr.updatedAt ?? "" }))
+      ? resolveThreadPullRequests(threadCardPullRequestStatus(card.pullRequests))
       : prEntry.pullRequests
     : [];
   const linkedPullRequests =
@@ -194,9 +195,7 @@ export function V1ThreadPrChip({
         cardPrRef.current = card.pullRequests;
         setDetailsByKey({});
       }
-      const pullRequests = (card.pullRequests ?? []).map((pr) => ({
-        ...pr, updatedAt: pr.updatedAt ?? null, syncedAt: pr.updatedAt ?? "",
-      }));
+      const pullRequests = resolveThreadPullRequests(threadCardPullRequestStatus(card.pullRequests));
       setPrEntry({ scope: currentScope, pullRequests });
       return;
     }

@@ -77,7 +77,8 @@ export function openPullRequestInSystemBrowserOnClick(
 
 /**
  * Click handlers for a PR card: a plain click runs openInApp; Cmd/Ctrl+click and middle-click open the system browser
- * and then run onSystemBrowser (a popover closes itself there).
+ * and then run onSystemBrowser (a popover closes itself there). The middle-button mousedown default is prevented so
+ * Windows autoscroll and Linux primary-selection paste do not arm under the card.
  */
 export function pullRequestCardClickProps<T extends HTMLElement>(
   url: string,
@@ -91,6 +92,9 @@ export function pullRequestCardClickProps<T extends HTMLElement>(
     },
     onAuxClick: (event: MouseEvent<T>) => {
       if (event.button === 1) openPullRequestInSystemBrowserOnClick(event, url, onSystemBrowser);
+    },
+    onMouseDown: (event: MouseEvent<T>) => {
+      if (event.button === 1) event.preventDefault();
     },
   };
 }
