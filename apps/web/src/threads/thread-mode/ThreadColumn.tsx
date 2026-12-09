@@ -545,9 +545,11 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     },
   });
   // Close Prompt Stash menu automatically whenever a composer trigger popover opens so both never compete.
-  useEffect(() => {
+  const [prevTriggersOpen, setPrevTriggersOpen] = useState(triggers.open);
+  if (prevTriggersOpen !== triggers.open) {
+    setPrevTriggersOpen(triggers.open);
     if (triggers.open) composer.setStashMenuOpen(false);
-  }, [triggers.open, composer.setStashMenuOpen]);
+  }
   const runningPrimary = running && !sideChat.composerTextIsLocal(draft, sideChatAvailable);
   const { toMain } = useMainComposerBridge({ card, sideChatOf, dock, modelPending, snap, followUp, draft, inputRef, locale, editing, composer, remoteThreadContextSupported, setError, mounted });
   const macPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);
@@ -592,7 +594,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       {card && view?.subscriptionError ? (
         <div role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, margin: 16, padding: "10px 14px", borderRadius: 10, border: "1px solid var(--goat2-danger-border)", backgroundColor: "var(--goat2-surface-subtle)", color: "var(--goat2-ink)", fontSize: 13, lineHeight: "18px" }}>
           <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{view.subscriptionError}</span>
-          <button type="button" className="goat2-btn goat2-btn--sm" onClick={() => client.retryThreadView(viewId!)}>
+          <button type="button" className="goat2-btn goat2-btn--sm" onClick={() => { if (viewId !== null) client.retryThreadView(viewId); }}>
             {webT("status.action.retry", undefined, locale)}
           </button>
         </div>
@@ -616,7 +618,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: (selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey) } : {})}
             cwd={effectiveThreadCwd(card) ?? undefined} isCompacting={compaction.compacting} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null} awaitingRequestId={dock.activeRequestId}
-            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ? localizeHostError(view.pageError, locale) : null, onLoadOlder: () => client.readOlder(viewId!) }}
+            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ? localizeHostError(view.pageError, locale) : null, onLoadOlder: () => { if (viewId !== null) client.readOlder(viewId); } }}
             pending={pending}
             firstSeen={fenced ? undefined : view.firstSeen}
             starting={!fenced && !prepFailed && (thread.starting.length > 0 || hasActiveOutbox)}

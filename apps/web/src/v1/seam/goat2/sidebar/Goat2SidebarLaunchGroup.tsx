@@ -101,8 +101,9 @@ export function sortLaunchGroupChildren<T extends LaunchFoldThread>(
   const rankOf = (thread: T) => LAUNCH_DOT_RANK[dotStateByKey.get(keyOf(thread)) ?? "finished"];
   let alreadySorted = true;
   for (let i = 1; i < children.length; i++) {
-    const prev = children[i - 1]!;
-    const curr = children[i]!;
+    const prev = children[i - 1];
+    const curr = children[i];
+    if (prev === undefined || curr === undefined) continue;
     const cmp =
       rankOf(prev) - rankOf(curr) ||
       threadLastPromptAt(curr) - threadLastPromptAt(prev) ||

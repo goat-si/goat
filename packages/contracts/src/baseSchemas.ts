@@ -180,7 +180,7 @@ export const ForwardCompatibleUnion = <
   } as Record<Tag, Schema.String>).pipe(
     Schema.decodeTo(Schema.instanceOf(UnknownUnionMember<Tag>), {
       decode: SchemaGetter.transform(
-        (raw: Record<string, string>) => new UnknownUnionMember(tag, raw[tag]!),
+        (raw: Record<string, string>) => new UnknownUnionMember(tag, raw[tag] ?? ""),
       ),
       encode: SchemaGetter.forbidden(() => `Unknown ${tag} values are never sent.`),
     }),

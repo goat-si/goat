@@ -76,7 +76,8 @@ function readOutput(output: string): string {
   const envelope = header[1] === "directory"
     ? /^<entries>\r?\n([\s\S]*?)\r?\n<\/entries>(?=\r?\n|$)/.exec(body)
     : /^<content>(?:\r?\n)?([\s\S]*?)\r?\n<\/content>(?=\r?\n|$)/.exec(body);
-  return envelope ? envelope[1]! + body.slice(envelope[0].length) : output;
+  const inner = envelope?.[1];
+  return envelope && inner !== undefined ? inner + body.slice(envelope[0].length) : output;
 }
 
 function dynamicOutput(output: string, content: unknown): JsonValue {
@@ -84,7 +85,9 @@ function dynamicOutput(output: string, content: unknown): JsonValue {
   const images = content.flatMap((part) => {
     if (!record(part) || part.type !== "file" || typeof part.uri !== "string") return [];
     const match = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(part.uri);
-    return match ? [{ type: "image", mimeType: match[1]!, data: match[2]! }] : [];
+    const mimeType = match?.[1];
+    const data = match?.[2];
+    return mimeType !== undefined && data !== undefined ? [{ type: "image", mimeType, data }] : [];
   }).slice(0, 8);
   return images.length ? [...(output ? [{ type: "text", text: output }] : []), ...images] : output;
 }

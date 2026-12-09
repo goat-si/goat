@@ -24,36 +24,9 @@ import { admitLeaseCall, AUTOMATION_PORT_VERSION, CDP_ALLOWED_EVENTS, createBoun
 import { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AgentTabRenderer, type AutomationTabSource } from "./AutomationPortsContract.ts";
 import { CONSOLE_KINDS, consoleText, cut, LOG_TIMESTAMP_THRESHOLD_MS, MAX_TRACKED_REQUESTS, type LogCollector } from "./AutomationPortLogs.ts";
 
-export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
+import type { AgentTab } from "./AutomationAgentTab.ts";
 
-interface AgentTab extends AgentScopeFields {
-  readonly threadKey: string;
-  readonly tabId: string;
-  logs?: LogCollector | undefined;
-  logsStarting?: boolean;
-  /** The renderer created the desktop tab (any state seen). */
-  seen: boolean;
-  generation: number;
-  surfaceGeneration: number;
-  controller: AutomationController;
-  /** Whether a paired-person remote live-view takeover lease currently holds this tab. */
-  remoteHumanTakeover?: boolean;
-  /** True when the current local human episode came from an incidental click/key (recovers after 750ms idle). */
-  incidentalHumanGesture?: boolean;
-  /** Whether the live desktop input indicator is in a human episode. */
-  humanInputActive: boolean;
-  webContentsId: number | null;
-  url: string | null;
-  authorizedLoopbackOrigin: string | null;
-  inFlightAgentNavOrigin: string | null;
-  closed: boolean;
-  kept: boolean;
-  keptReason?: string;
-  isPopup?: boolean;
-  openerTabId?: string;
-  adopted?: boolean;
-  hidden?: boolean;
-}
+export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
 
 export type AutomationPorts = ReturnType<typeof createAutomationPorts>;
 

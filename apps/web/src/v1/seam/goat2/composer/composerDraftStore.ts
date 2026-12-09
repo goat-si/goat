@@ -1,7 +1,6 @@
 import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
 // Per-thread and new-thread persistent composer draft store (localStorage-backed, bounded, quota-safe).
 // Adapted from GOAT v1 apps/web/src/composerDraftStore.ts & composerDraftPersistStorage.ts (@916b5ccc1b2, MIT).
-import { useCallback } from "react";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { create } from "zustand";
 import {
@@ -347,41 +346,26 @@ export function useComposerDraft(key: string | null) {
   const entry = useComposerDraftStoreInternal((state) =>
     key === null ? EMPTY_COMPOSER_DRAFT : state.byKey[key] ?? EMPTY_COMPOSER_DRAFT,
   );
-  const setText = useCallback(
-    (update: string | ((current: string) => string)) => {
+  const setText = (update: string | ((current: string) => string)) => {
       if (key !== null) setComposerDraftText(key, update);
-    },
-    [key],
-  );
-  const setDraft = useCallback(
-    (next: {
+    };
+  const setDraft = (next: {
       readonly text: string;
       readonly largePastes?: ReadonlyArray<LargePasteChip>;
       readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
     }) => {
       if (key !== null) setComposerDraft(key, next);
-    },
-    [key],
-  );
-  const addLargePaste = useCallback(
-    (chip: LargePasteChip) => {
+    };
+  const addLargePaste = (chip: LargePasteChip) => {
       if (key !== null) addComposerLargePaste(key, chip);
-    },
-    [key],
-  );
-  const removeLargePaste = useCallback(
-    (chipId: string) => {
+    };
+  const removeLargePaste = (chipId: string) => {
       if (key !== null) removeComposerLargePaste(key, chipId);
-    },
-    [key],
-  );
-  const expandLargePaste = useCallback(
-    (chipId: string) => (key !== null ? expandComposerLargePaste(key, chipId) : null),
-    [key],
-  );
-  const clear = useCallback(() => {
+    };
+  const expandLargePaste = (chipId: string) => (key !== null ? expandComposerLargePaste(key, chipId) : null);
+  const clear = () => {
     if (key !== null) clearComposerDraft(key);
-  }, [key]);
+  };
 
   return {
     text: entry.text,

@@ -5046,6 +5046,40 @@ async fn antigravity_grant_applies_tighter_mcp_result_cap_over_http() {
     }
 }
 
+/// screen.run topic "all" (the 22 KB v1 cell API) never fits Antigravity's 8 KiB tool-result cap:
+/// it is refused with the topics that do fit instead of a truncated preview, and engines with the
+/// default cap still get it whole.
+#[tokio::test]
+async fn screen_topic_all_over_the_caller_cap_names_the_topics_that_fit() {
+    let (url, _host) = serve().await;
+    let args = json!({"path": "screen.run", "detail": "full", "topic": "all"});
+    let agy = call(&url, "antigravity", "goat_describe", args.clone()).await;
+    assert!(agy.get("truncated").is_none(), "{agy}");
+    assert_eq!(agy["status"], "error", "{agy}");
+    assert_eq!(agy["error"]["reason"], "invalid_params", "{agy}");
+    let message = agy["error"]["message"].as_str().unwrap_or_default();
+    for topic in ["core", "tab", "app", "phone", "errors"] {
+        assert!(message.contains(topic), "{message}");
+    }
+    for topic in ["core", "tab", "app", "phone", "errors"] {
+        let res = call(
+            &url,
+            "antigravity",
+            "goat_describe",
+            json!({"path": "screen.run", "detail": "full", "topic": topic}),
+        )
+        .await;
+        assert_eq!(res["status"], "ok", "{topic}: {res}");
+        assert!(res.get("truncated").is_none(), "{topic} truncated");
+    }
+    let default = call(&url, "good", "goat_describe", args).await;
+    assert_eq!(default["status"], "ok", "{default}");
+    assert_eq!(
+        default["value"]["entry"]["guide"],
+        goat2_host_mcp_catalog::SCREEN_TARGET_API
+    );
+}
+
 #[tokio::test]
 async fn control_plane_paths_are_discoverable_via_describe() {
     let (url, _) = serve().await;

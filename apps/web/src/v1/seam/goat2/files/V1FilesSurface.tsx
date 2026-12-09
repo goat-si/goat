@@ -186,7 +186,6 @@ export function V1FilesSurface({
   // The effect forgets the folder on unmount.
   setGoat2FilesClient(client);
   registerFilesThread(threadRef.threadId, cwd);
-  useEffect(() => setGoat2FilesClient(client), [client]);
   useEffect(
     () => registerFilesThread(threadRef.threadId, cwd),
     [threadRef.threadId, cwd],
@@ -217,14 +216,6 @@ export function V1FilesSurface({
       setSelected({ path: initialPath, line: initialLine ?? null, revealId: initialRevealId ?? 1 });
     }
   }
-  useEffect(() => {
-    const element = rootRef.current;
-    if (!element) return;
-    // Only crossing the fold width re-renders; dragging the panel edge otherwise costs nothing here.
-    return observeResize(element, ([entry]) => {
-      if (entry) setNarrow(entry.contentRect.width < FILES_TREE_FOLD_BELOW);
-    });
-  }, []);
   const treeOpen = choice === null ? !narrow : choice === "open";
   // The tree toggle is the last control of the Files header row (owner 2026-12-07): in the tree's header while the
   // tree is open, in the file header while it is hidden. Toggling moves it, so focus follows it to its new place.
@@ -398,12 +389,24 @@ export function V1FilesSurface({
   // viewer must read the same registry, as the terminal, browser and details surfaces do. Without it an edit never
   // reached the viewer: each key looked like a change on disk and reset the editor, and in Markdown the editor
   // detached while it highlighted again, dropping focus after one key (Dev S14 f1 on 9c54a0d).
+  // Only crossing the fold width re-renders; dragging the panel edge otherwise costs nothing here.
+  const attachRoot = (element: HTMLDivElement | null) => {
+    rootRef.current = element;
+    if (element === null) return;
+    const stop = observeResize(element, ([entry]) => {
+      if (entry) setNarrow(entry.contentRect.width < FILES_TREE_FOLD_BELOW);
+    });
+    return () => {
+      if (rootRef.current === element) rootRef.current = null;
+      stop();
+    };
+  };
   return (
     <AppAtomRegistryProvider>
     <TimelineThreadContext.Provider value={threadRef.threadId}>
     <ThreadComposerHandleProvider threadId={threadRef.threadId}>
     <div
-      ref={rootRef}
+      ref={attachRoot}
       data-files-surface
       tabIndex={-1}
       className="flex min-h-0 min-w-0 flex-1 flex-row outline-none"
@@ -416,7 +419,7 @@ export function V1FilesSurface({
           <HintTooltip label={selected?.path}>
             <span
               className="min-w-0 flex-1 truncate text-sm text-foreground"
-              data-files-drag-handle={selectedDragPath && canDragFile ? selected!.path : undefined}
+              data-files-drag-handle={selected && selectedDragPath && canDragFile ? selected.path : undefined}
               draggable={Boolean(selectedDragPath && canDragFile)}
               onDragStart={handleSelectedFileDragStart}
             >

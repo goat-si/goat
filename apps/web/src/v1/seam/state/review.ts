@@ -44,6 +44,7 @@ type PatchInput = {
 
 let host: HostClient | null = null;
 const hostListeners = new Set<() => void>();
+let hostGeneration = 0;
 /** Reads that failed (no connection, or it dropped before the answer): retried when the connection opens again. */
 const failedReads = new Set<() => void>();
 
@@ -58,6 +59,7 @@ export function retryFailedReviewReads() {
 /** The Changes tab installs the app's host client while it is shown (as the terminal seam does). */
 export function installReviewHost(client: HostClient) {
   host = client;
+  hostGeneration += 1;
   for (const cb of hostListeners) cb();
   return () => {
     if (host === client) host = null;
@@ -333,14 +335,16 @@ export function useGoat2BranchRefs(
   const [data, setData] = useState<VcsListRefsResult | null>(null);
   const key = input ? JSON.stringify({ ...input, threadId: effectiveThreadId ?? null }) : null;
   // A host installed after the panel mounted reads the refs then (the list atoms wait for it the same way; review r1).
-  const [hostEpoch, setHostEpoch] = useState(0);
-  useEffect(() => {
-    const onHost = () => setHostEpoch((epoch) => epoch + 1);
-    hostListeners.add(onHost);
-    return () => {
-      hostListeners.delete(onHost);
-    };
-  }, []);
+  const hostEpoch = useSyncExternalStore(
+    (onHost) => {
+      hostListeners.add(onHost);
+      return () => {
+        hostListeners.delete(onHost);
+      };
+    },
+    () => hostGeneration,
+    () => hostGeneration,
+  );
   useEffect(() => {
     if (!input || !host) {
       setData(null);

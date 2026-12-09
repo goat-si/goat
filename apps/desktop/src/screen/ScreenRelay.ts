@@ -657,10 +657,12 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     }
     guideReplies.set(id, result);
     if (guideReplies.size > 64) {
-      const oldest = guideReplies.keys().next().value!;
-      guideReplies.delete(oldest);
-      const oldParts = idParts(oldest);
-      if (oldParts) guideFloor.set(oldParts.client, Math.max(guideFloor.get(oldParts.client) ?? 0, oldParts.seq));
+      const oldest = guideReplies.keys().next();
+      if (!oldest.done) {
+        guideReplies.delete(oldest.value);
+        const oldParts = idParts(oldest.value);
+        if (oldParts) guideFloor.set(oldParts.client, Math.max(guideFloor.get(oldParts.client) ?? 0, oldParts.seq));
+      }
     }
     void result.then(reply);
   };
