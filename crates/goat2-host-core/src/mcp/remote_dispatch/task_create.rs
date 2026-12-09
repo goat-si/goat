@@ -238,7 +238,10 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             return refused;
         }
         let model_selection = match &sent {
-            Some(sent) => sent.pin_selection(host, model_selection),
+            Some(sent) => match sent.pin_selection(host, model_selection) {
+                Ok(selection) => selection,
+                Err(refused) => return refused,
+            },
             None => model_selection,
         };
         let result = launch_on_remote_peer(

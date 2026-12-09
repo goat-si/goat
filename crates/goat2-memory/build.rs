@@ -8,14 +8,26 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=CC");
     let macos = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
     let static_ort = std::env::var_os("CARGO_FEATURE_SEMANTIC_ONNX").is_some()
         && std::env::var_os("CARGO_FEATURE_SEMANTIC_ONNX_DYNAMIC").is_none();
     if !macos || !static_ort {
         return;
     }
-    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_owned());
+    // The target's C compiler, as cc-rs picks it: CC_<target>, CC_<target_with_underscores>, CC, cc.
+    let target = std::env::var("TARGET").unwrap_or_default();
+    let names = [
+        format!("CC_{target}"),
+        format!("CC_{}", target.replace('-', "_")),
+        "CC".to_owned(),
+    ];
+    for name in &names {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let cc = names
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .unwrap_or_else(|| "cc".to_owned());
     let archive = Command::new(&cc)
         .arg("-print-file-name=libclang_rt.osx.a")
         .output()

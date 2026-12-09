@@ -620,23 +620,45 @@ fn a_keyed_remote_launch_resends_its_first_selection() {
     };
     let first = attempt();
     assert_eq!(
-        first.pin_selection(&host, Some(effort("xhigh"))),
+        first.pin_selection(&host, Some(effort("xhigh"))).unwrap(),
         Some(effort("xhigh"))
     );
     drop(first);
     let retry = attempt();
     assert_eq!(
-        retry.pin_selection(&host, Some(effort("low"))),
+        retry.pin_selection(&host, Some(effort("low"))).unwrap(),
         Some(effort("xhigh")),
         "the retry sends the first attempt's selection"
     );
-    assert_eq!(retry.pin_selection(&host, None), Some(effort("xhigh")));
+    assert_eq!(
+        retry.pin_selection(&host, None).unwrap(),
+        Some(effort("xhigh"))
+    );
     // Unkeyed-equivalent: no reservation, nothing pinned.
     let other = SentLaunch::check(&host, &caller, Some("key-2"), "fp".into())
         .unwrap()
         .unwrap();
     assert_eq!(
-        other.pin_selection(&host, Some(effort("low"))),
+        other.pin_selection(&host, Some(effort("low"))).unwrap(),
         Some(effort("low"))
+    );
+    drop(other);
+    // Review r2: a pin that cannot be written is taken back and the launch is refused, so a
+    // restart never loses a pin a sent launch relied on.
+    let unwritable = SentLaunch::check(&host, &caller, Some("key-3"), "fp".into())
+        .unwrap()
+        .unwrap();
+    unwritable.reserve(&host).unwrap();
+    std::fs::create_dir_all(dir.path().join("remote-dispatch").join("state.json.tmp")).unwrap();
+    let refused = unwritable
+        .pin_selection(&host, Some(effort("low")))
+        .unwrap_err();
+    assert_eq!(reason(Box::new(refused)), "not_available");
+    let state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
+    let pending = &state.persisted.launch_receipts["sent:thr_origin:key-3"];
+    assert!(
+        pending.response.get("modelSelection").is_none(),
+        "{:?}",
+        pending.response
     );
 }

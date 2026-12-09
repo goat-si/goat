@@ -207,7 +207,10 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             return refused;
         }
         let forwarded_model_selection = match &sent {
-            Some(sent) => sent.pin_selection(host, forwarded_model_selection),
+            Some(sent) => match sent.pin_selection(host, forwarded_model_selection) {
+                Ok(selection) => selection,
+                Err(refused) => return refused,
+            },
             None => forwarded_model_selection,
         };
         let result = launch_on_remote_peer(
