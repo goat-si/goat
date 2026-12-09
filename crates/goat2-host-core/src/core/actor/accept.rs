@@ -750,7 +750,8 @@ impl Actor {
             let title_candidate = accepted.from.is_human()
                 && !automatic
                 && !accepted.client_request_id.starts_with(CONTINUATION_PREFIX)
-                && crate::thread_actions::title::never_used(&card);
+                && (crate::thread_actions::title::never_used(&card)
+                    || crate::thread_actions::title::trivial_seed(&card));
             // An agent run's send to its own thread (MCP thread.send_attachments): this actor ends
             // that run, so checking it here, before the write, is exact.
             if input
