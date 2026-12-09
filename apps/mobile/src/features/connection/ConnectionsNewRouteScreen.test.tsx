@@ -299,7 +299,7 @@ type Params = NonNullable<Parameters<typeof ConnectionsNewRouteScreen>[0]["route
 type Result = AsyncResult.AsyncResult<EnvironmentId, Error>;
 const failure = (message: string): Result => AsyncResult.failure(Cause.fail(new Error(message)));
 
-function setup(params: Params = { intent: "change-hub" }, dev = false) {
+function setup(params: Params = { intent: "change-hub" }, dev = false, appVariant = "production") {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("__DEV__", dev);
   vi.clearAllMocks();
@@ -310,7 +310,7 @@ function setup(params: Params = { intent: "change-hub" }, dev = false) {
   harness.onBarcodeScanned = null;
   harness.clipboardText = "";
   harness.isDevice = true;
-  harness.appVariant = "production";
+  harness.appVariant = appVariant;
   harness.notificationStatus = "enabled";
   harness.appStateListeners.clear();
   harness.backHandlers.clear();
@@ -998,6 +998,24 @@ it("honors params.pen from goat2://pair?pen=<payload> in production, dials into 
 
   act(() => emitView?.({ tag: "code", code: "619402" }));
   expect(screen.container.textContent).toContain("619 402");
+});
+
+it("dials params.pen from goat2-dev://pair?pen=<payload> as a dev link in the development build", async () => {
+  const pairFn = vi.fn(() => Promise.withResolvers<{ tag: "paired"; deviceId: string | null }>().promise);
+  using screen = setup({ intent: "add-server" }, false, "development");
+  harness.createMobilePenPairing.mockImplementationOnce(async () => ({ pair: pairFn, identified: vi.fn(async () => "completed" as const) }));
+
+  // The router hands over only the payload; the link it came on was the development scheme.
+  const penToken = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-";
+  await act(async () => {
+    screen.rerender({ intent: "add-server", pen: penToken });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(screen.container.textContent).not.toContain("Pairing failed");
+  expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
+  expect(pairFn).toHaveBeenCalledWith(`goat2-dev://pair?pen=${penToken}`);
 });
 
 it("shows a calm error without dialing when params.pen is malformed", async () => {
