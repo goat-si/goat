@@ -45,4 +45,13 @@ with web imports unchanged:
 - `apps/web` `vitest run src/host`: 88 files, 554 tests passed.
 - `pnpm check:ratchets`: exit 0, `goat2-client-impure-imports 0/0`.
 - `python3 scripts/v1-lift.py --check`: 0 problems.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings (at `f83c5f85ad`).
+
+## C-gate review
+- Codex `gpt-6.1-terra` xhigh on `f83c5f85ad`: PASS, no P0/P1/P2. Moved code matches the originals apart from the
+  type imports; every export is kept; the protected paths are unchanged.
+- Open (follow-up, outside this move-only slice): GOAT 1 `packages/client-runtime/src/state/pullRequests.ts:261`
+  at `916b5ccc1b2` also keeps a per-linked-thread refresh subscription with a 10-second polling fallback; GOAT 2's
+  feed relies on host epochs only.
+- NOT RUN: live app checks (no UI or runtime behaviour change).
 
