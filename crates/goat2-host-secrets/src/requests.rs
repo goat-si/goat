@@ -468,6 +468,8 @@ enum Reserved {
     Login,
     Card,
     Code,
+    Secret,
+    Device,
 }
 
 /// Where a fill goes: the ref, the thread filling, and the page's origin.
@@ -950,44 +952,6 @@ impl SecretRequests {
         self.consume_ref(secret_ref, &scope, Some(origin))
     }
 
-    /// Like [Self::consume_for_origin], but validates the stored secret under the lock before
-    /// deleting the one-use ref. If `validate` returns `Err`, the ref remains intact.
-    pub async fn consume_for_origin_if<T, E>(
-        &self,
-        secret_ref: &SecretRef,
-        thread_id: &ThreadId,
-        origin: &str,
-        validate: impl FnOnce(&str) -> Result<T, E>,
-    ) -> Result<T, UseError<E>> {
-        let scope = self
-            .ledger
-            .scope(thread_id)
-            .await
-            .map_err(|_| SecretRequestError::new(Reason::LoadFailed))?;
-        let _span = tracing::info_span!("SecretRequests.consumeForOriginIf").entered();
-        let _guard = self.lock();
-        let stored = self.read_ref(secret_ref, &scope, false)?;
-        if stored.card_thread_id.is_some() {
-            return Err(SecretRequestError::new(Reason::CardRef).into());
-        }
-        if stored.login_thread_id.is_some() {
-            return Err(SecretRequestError::new(Reason::LoginRef).into());
-        }
-        match stored.origin.as_deref() {
-            None => return Err(SecretRequestError::new(Reason::OriginRequired).into()),
-            Some(saved) if saved != origin => {
-                return Err(SecretRequestError::new(Reason::OriginMismatch).into());
-            }
-            Some(_) => {}
-        }
-        let validated = validate(&stored.value).map_err(UseError::Fill)?;
-        let name = secret_ref
-            .store_name()
-            .ok_or_else(|| SecretRequestError::new(Reason::InvalidRef))?;
-        self.remove_used(&name)?;
-        Ok(validated)
-    }
-
     /// A plain ref's value for a device fill (a phone's secure field), once, in the thread's scope.
     /// Website-bound, login and card refs are refused: they belong to a site's sign-in, never to an
     /// app on a device. `validate` runs under the lock before removal; if it fails, the ref stays.
@@ -1036,6 +1000,11 @@ impl SecretRequests {
             .filter(|stored| stored.scope == scope && stored.unconfirmed.is_none())
             .ok_or(Reason::RefUnavailable)?;
         if !for_code && stored.login_consumed == Some(true) {
+            return Err(Reason::RefUnavailable.into());
+        }
+        // A ref a fill holds right now is not handed out again: the fill either spends it or,
+        // when nothing was delivered, puts it back.
+        if !for_code && stored.login_in_flight == Some(true) {
             return Err(Reason::RefUnavailable.into());
         }
         if !for_code && (self.now)() - stored.saved_at > SECRET_REF_TTL_MS {
@@ -1097,6 +1066,55 @@ impl SecretRequests {
             target,
             Reserved::Login,
             |stored| serde_json::from_str::<LoginItem>(&stored.value).ok(),
+            fill,
+        )
+        .await
+    }
+
+    /// A plain sign-in ref's value for a fill on its own origin, reserved like a login item: a
+    /// fill that delivered nothing (refused before typing) puts the ref back so it still works on
+    /// its site; any other outcome, or a failed or dropped fill, spends it. GOAT 1's
+    /// `consumeForOrigin` (:415-432) spent the ref before the fill, so a refusal lost it.
+    pub async fn use_secret<F, Fut, E>(
+        &self,
+        target: FillTarget<'_>,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(SecretValue) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        self.use_reserved(
+            target,
+            Reserved::Secret,
+            |stored| Some(SecretValue(stored.value.clone())),
+            fill,
+        )
+        .await
+    }
+
+    /// A plain ref's value for a device fill (a phone's secure field), reserved like
+    /// [Self::use_secret]: website-bound, login and card refs are refused and kept; a fill that
+    /// delivered nothing (refused before typing) puts the ref back; any other outcome, or a failed
+    /// or dropped fill, spends it.
+    pub async fn use_device_secret<F, Fut, E>(
+        &self,
+        secret_ref: &SecretRef,
+        thread_id: &ThreadId,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(SecretValue) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        self.use_reserved(
+            FillTarget {
+                secret_ref,
+                thread_id,
+                origin: "",
+            },
+            Reserved::Device,
+            |stored| Some(SecretValue(stored.value.clone())),
             fill,
         )
         .await
@@ -1176,9 +1194,27 @@ impl SecretRequests {
         let (stored, item) = {
             let _guard = self.lock();
             let stored = self.read_ref(target.secret_ref, &scope, kind == Reserved::Code)?;
+            if matches!(kind, Reserved::Secret | Reserved::Device) {
+                // Same order as [Self::consume_ref] and [Self::consume_for_device_if]; the scope
+                // was checked by read_ref.
+                if stored.card_thread_id.is_some() {
+                    return Err(SecretRequestError::new(Reason::CardRef).into());
+                }
+                if stored.login_thread_id.is_some() {
+                    return Err(SecretRequestError::new(Reason::LoginRef).into());
+                }
+                if kind == Reserved::Secret && stored.origin.is_none() {
+                    return Err(SecretRequestError::new(Reason::OriginRequired).into());
+                }
+                if kind == Reserved::Device && stored.origin.is_some() {
+                    return Err(SecretRequestError::new(Reason::OriginBound).into());
+                }
+            }
             let owner = match kind {
                 Reserved::Card => stored.card_thread_id.as_deref(),
                 Reserved::Login | Reserved::Code => stored.login_thread_id.as_deref(),
+                // Plain refs are bound to their scope (read_ref), not to one thread (v1 :371).
+                Reserved::Secret | Reserved::Device => Some(target.thread_id.as_str()),
             };
             if owner != Some(target.thread_id.as_str())
                 || stored.login_in_flight == Some(true)
@@ -1187,7 +1223,8 @@ impl SecretRequests {
             {
                 return Err(SecretRequestError::new(Reason::RefUnavailable).into());
             }
-            if stored.origin.as_deref() != Some(target.origin) {
+            // A device ref has no origin (checked above); every other kind fills only its own.
+            if kind != Reserved::Device && stored.origin.as_deref() != Some(target.origin) {
                 return Err(SecretRequestError::new(Reason::OriginMismatch).into());
             }
             if kind == Reserved::Code
@@ -1359,6 +1396,17 @@ impl SecretRequests {
         };
         // Only a regular file the first call wrote counts (never a link or a directory there).
         if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+            // A fill holding this ref decides it; the file is not handed out alongside it. A row
+            // that cannot be read or decoded counts as held (fail closed).
+            let held = match self.store.get(&name) {
+                Ok(None) => false,
+                Ok(Some(bytes)) => serde_json::from_slice::<StoredSecret>(&bytes)
+                    .map_or(true, |stored| stored.login_in_flight == Some(true)),
+                Err(_) => true,
+            };
+            if held {
+                return Err(Reason::RefUnavailable.into());
+            }
             return remove_stored(file);
         }
         // The stored value goes only after the file is complete, so a failed write can retry.
