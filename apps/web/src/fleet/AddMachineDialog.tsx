@@ -81,7 +81,8 @@ export interface AddMachineFleet {
 /** A host name compared loosely: case, spaces, dots and punctuation aside ("Jun's Mini" and "juns-mini" match), and
  * only the first label of a MagicDNS name ("studio.tail1234.ts.net" is "studio"). */
 function nameKey(name: string): string {
-  return name.trim().toLowerCase().split(".")[0]!.replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
+  const [label = ""] = name.trim().toLowerCase().split(".");
+  return label.replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
 }
 
 /** The fleet member a tailnet device is, by name. tailnet_peers_list leaves out devices holding an address a member

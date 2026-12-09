@@ -291,7 +291,8 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
     if (step === 0 || locked) return;
     event.preventDefault();
     const index = DIRECT_MODES.indexOf(from);
-    const next = DIRECT_MODES[(index + step + DIRECT_MODES.length) % DIRECT_MODES.length]!;
+    const next = DIRECT_MODES[(index + step + DIRECT_MODES.length) % DIRECT_MODES.length];
+    if (next === undefined) return;
     optionRefs.current[next]?.focus();
     void choose(next);
   };
