@@ -50,8 +50,22 @@ Baseline `origin/goat2` at `2d63fffcb1` (2026-12-09).
   `three_voters_on_disk_fail_over_and_the_old_leader_rejoins_with_every_committed_entry`.
 - Mutation check: with the host's `DiskLogStore::open` swapped for `MemLogStore::default()`, the
   failover test fails at "the restarted voter re-applies its log from disk"; reverted after.
-- `cargo test -p goat2-host-core --lib fleet_snapshot_carries_the_control_record`: passes.
-- Remaining gate results are listed in the PR body.
+- `cargo test -p goat2-host-core --lib -- control:: bot::pool`: 83 passed, including
+  `fleet_snapshot_carries_the_control_record_while_it_runs`.
+- `cargo test -p goat2-contracts`, `-p goat2-control` (105 unit, 22 turmoil failover), `-p goat2-fleet`
+  (99), `-p goat2-host-ws` (257): all pass. The failover test passed 10 of 10 sequential runs.
+- `cargo clippy` on goat2-control, -fleet, -contracts, -host-core, -host, -host-mesh, -host-ws
+  (`--all-targets -D warnings`), `cargo fmt --check`, `pnpm check:ratchets`,
+  `node scripts/check-discipline.ts origin/goat2 HEAD`, `pnpm -r typecheck` and the web fleet/Home
+  vitest files (25 files, 185 tests): clean.
+- Review (Codex xai/grok-4.7, read-only): no P0/P1. Its P2 (serde refused a `home.voterCount` that
+  disagrees with its ids while the schema and the web accept it, so one odd Home would drop the whole
+  snapshot) is fixed: the count is bounded, not tied to the ids.
+- Unrelated and already broken: `goat2-host-mesh`
+  `pen_dial::tests::a_short_write_can_be_followed_by_shutdown_at_once` hangs on this Mac when run
+  alone (pure UnixStream pair, no code this change touches); the rest of the crate's lib tests pass
+  with it skipped (187 passed).
+- NOT RUN: full CI workflow `lane=full`; Windows and Linux runs of the new tests.
 
 ## Open Gaps
 - The fleet feed wakes on host status changes, so a leader change shows up on the next host status
