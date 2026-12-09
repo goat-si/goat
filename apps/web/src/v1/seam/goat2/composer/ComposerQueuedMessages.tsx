@@ -14,6 +14,12 @@ import { Button } from "../../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import type { HostClient } from "../../../../host/client.ts";
 import { useWebT } from "../../../../i18n/index.ts";
+import { remoteReportPreview } from "@goat/client-runtime/remote-reports";
+import {
+  parseRemoteReports,
+  REMOTE_REPORT_STATUS_TONE,
+  remoteReportStatusLabel,
+} from "../../components/chat/RemoteReportsCard.tsx";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 
 export type QueuedCommand = Parameters<HostClient["command"]>[0];
@@ -212,12 +218,29 @@ export function ComposerQueuedMessages({
             {queued.map((q, index) => {
               const preview = displayText ? displayText(q.text) : q.text;
               if (q.source.kind === "child") {
+                // A queued report from a launched thread reads as its reports, never the frame written for the agent.
+                const reports = parseRemoteReports(q.text)?.reports ?? null;
+                const first = reports?.[0];
                 return (
                   <li key={q.inputId} data-queued-row-kind="child" className="relative rounded-sm">
                     <ComposerBanner.Row>
-                      <ComposerBanner.Icon />
+                      <ComposerBanner.Icon>
+                        {first ? (
+                          <span aria-hidden className={cn("size-1.5 rounded-full", REMOTE_REPORT_STATUS_TONE[first.status].dot)} />
+                        ) : null}
+                      </ComposerBanner.Icon>
                       <ComposerBanner.Content className="text-muted-foreground">
-                        <span className="min-w-0 flex-1 truncate">{preview}</span>
+                        <span className="min-w-0 flex-1 truncate" data-queued-remote-report={reports ? "" : undefined}>
+                          {reports
+                            ? reports
+                                .map((report) =>
+                                  [report.machine, remoteReportStatusLabel(webT, report), remoteReportPreview(report.body, 90)]
+                                    .filter((part) => part)
+                                    .join(" · "),
+                                )
+                                .join("  ·  ")
+                            : preview}
+                        </span>
                       </ComposerBanner.Content>
                     </ComposerBanner.Row>
                   </li>

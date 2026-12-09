@@ -44,4 +44,8 @@ export {
   subscribeRemoteSideChatForkCapability,
   setRemoteSideChatForkCapability,
   clearRemoteSideChatForkCapability,
+  remoteThreadCommandsCapability,
+  subscribeRemoteThreadCommandsCapability,
+  setRemoteThreadCommandsCapability,
+  clearRemoteThreadCommandsCapability,
 } from "./remotePanelCapability.ts";

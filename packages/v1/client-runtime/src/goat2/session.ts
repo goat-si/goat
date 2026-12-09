@@ -3,8 +3,10 @@ import { machineInterestSinkFromTransport } from "@goat2/client";
 import {
   clearRemotePanelCapability,
   clearRemoteSideChatForkCapability,
+  clearRemoteThreadCommandsCapability,
   setRemotePanelCapability,
   setRemoteSideChatForkCapability,
+  setRemoteThreadCommandsCapability,
 } from "./remotePanelCapability.ts";
 import {
   AuthDiagnosticsReadScope,
@@ -1004,11 +1006,13 @@ export const makeGoat2RpcSession = (
           yield* Effect.addFinalizer(() => Effect.sync(() => clearGitTextGeneration(hello.environmentId, gitTextOwner)));
           yield* Effect.addFinalizer(() => Effect.sync(() => clearRemotePanelCapability(hello.environmentId, wire)));
           yield* Effect.addFinalizer(() => Effect.sync(() => clearRemoteSideChatForkCapability(hello.environmentId, wire)));
+          yield* Effect.addFinalizer(() => Effect.sync(() => clearRemoteThreadCommandsCapability(hello.environmentId, wire)));
           yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(
             Stream.runForEach((frame) => Effect.sync(() => {
               if (frame.type !== "host_status") return;
               setRemotePanelCapability(hello.environmentId, wire, frame.remotePanels === true);
               setRemoteSideChatForkCapability(hello.environmentId, wire, frame.remoteSideChatFork === true);
+              setRemoteThreadCommandsCapability(hello.environmentId, wire, frame.remoteThreadCommands === true);
               setGitPullCapability(hello.environmentId, owner, frame.gitPull === true);
               setGitTextGeneration(hello.environmentId, gitTextOwner, frame.gitTextGeneration === true);
             })),

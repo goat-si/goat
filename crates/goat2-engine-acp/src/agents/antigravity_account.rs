@@ -185,6 +185,8 @@ struct Profile {
     requeued_gone: bool,
     /// Last Antigravity auth config applied to this profile; a change clears cached account state.
     auth_config: Option<super::antigravity_auth::AntigravityAuthConfig>,
+    /// Whether the most recent handshake advertised `promptCapabilities.embeddedContext`.
+    prompt_embedded_context: bool,
 }
 
 impl Profile {
@@ -546,6 +548,26 @@ impl AntigravityAccounts {
         agent_version: Option<&str>,
         can_logout: bool,
     ) {
+        self.session_started_with_capabilities(
+            profile,
+            setup,
+            resumed,
+            agent_version,
+            can_logout,
+            false,
+        );
+    }
+
+    /// [Self::session_started_with_logout] also recording `promptCapabilities.embeddedContext`.
+    pub fn session_started_with_capabilities(
+        &self,
+        profile: &Path,
+        setup: &SessionSetup,
+        resumed: bool,
+        agent_version: Option<&str>,
+        can_logout: bool,
+        prompt_embedded_context: bool,
+    ) {
         let authoritative = !resumed;
         self.with(profile, |p| {
             if authoritative && let Some(slug) = session_model_slug(setup) {
@@ -567,23 +589,27 @@ impl AntigravityAccounts {
                 Some(ObservedAccount::SignedIn { version, .. }) => version.clone(),
                 _ => None,
             };
-            let models = build_models(
+            let effective_version = agent_version
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .or(previous_version);
+            p.prompt_embedded_context = prompt_embedded_context;
+            let models = build_models_with_runtime(
                 &setup.config_options,
                 setup.models.as_ref(),
                 &p.thinking,
                 p.default_model.as_deref(),
                 authoritative,
+                effective_version.as_deref(),
+                p.prompt_embedded_context,
             );
             // A new session proves its commands again. The engine replays early advertisements
             // after this point, so a provider/version change cannot inherit stale capabilities.
             p.slash_commands.clear();
             p.account = Some(ObservedAccount::SignedIn {
                 models,
-                version: agent_version
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_owned)
-                    .or(previous_version),
+                version: effective_version,
                 can_logout,
             });
         });
@@ -594,17 +620,20 @@ impl AntigravityAccounts {
     /// profile's remembered default model, and immediately refresh the signed-in model list.
     pub fn observe_catalog_thinking(&self, profile: &Path, options: &[Value]) {
         self.with(profile, |p| {
-            if !matches!(p.account, Some(ObservedAccount::SignedIn { .. })) {
-                return;
-            }
+            let observed_version = match &p.account {
+                Some(ObservedAccount::SignedIn { version, .. }) => version.clone(),
+                _ => return,
+            };
             let meta_covered = observe_meta_thinking_levels(&mut p.thinking, options, None, true);
             observe_thinking_levels(&mut p.thinking, options, &meta_covered, true);
-            let next = build_models(
+            let next = build_models_with_runtime(
                 options,
                 None,
                 &p.thinking,
                 p.default_model.as_deref(),
                 false,
+                observed_version.as_deref(),
+                p.prompt_embedded_context,
             );
             if let Some(ObservedAccount::SignedIn { models, .. }) = &mut p.account {
                 *models = next;
@@ -616,14 +645,20 @@ impl AntigravityAccounts {
     /// the session's list while the account is signed in.
     pub fn config_options_updated(&self, profile: &Path, options: &[Value]) {
         self.with(profile, |p| {
+            let observed_version = match &p.account {
+                Some(ObservedAccount::SignedIn { version, .. }) => version.clone(),
+                _ => None,
+            };
             let meta_covered = observe_meta_thinking_levels(&mut p.thinking, options, None, false);
             observe_thinking_levels(&mut p.thinking, options, &meta_covered, false);
-            let next = build_models(
+            let next = build_models_with_runtime(
                 options,
                 None,
                 &p.thinking,
                 p.default_model.as_deref(),
                 false,
+                observed_version.as_deref(),
+                p.prompt_embedded_context,
             );
             if let Some(ObservedAccount::SignedIn { models, .. }) = &mut p.account {
                 *models = next;
@@ -1063,6 +1098,28 @@ pub fn build_models(
     default_model: Option<&str>,
     authoritative: bool,
 ) -> Vec<ServerProviderModel> {
+    build_models_with_runtime(
+        config_options,
+        session_models,
+        thinking,
+        default_model,
+        authoritative,
+        None,
+        false,
+    )
+}
+
+/// Build the Antigravity model catalog with runtime-honest video input capabilities derived from
+/// the handshake's `agent_version` and `prompt_embedded_context`.
+pub fn build_models_with_runtime(
+    config_options: &[Value],
+    session_models: Option<&ModelState>,
+    thinking: &ThinkingLevels,
+    default_model: Option<&str>,
+    authoritative: bool,
+    agent_version: Option<&str>,
+    prompt_embedded_context: bool,
+) -> Vec<ServerProviderModel> {
     let config = model_option(config_options);
     let current = match config {
         Some(c) if is_select(c) => str_of(c, "currentValue").map(str::to_owned),
@@ -1115,6 +1172,13 @@ pub fn build_models(
             thinking.get(&value).and_then(Option::as_ref)
         };
         let is_default = default.as_deref() == Some(value.as_str());
+        let mut capabilities = thinking_capabilities(observed);
+        capabilities.video_input = super::antigravity_prompt::video_input_capabilities(
+            agent_version,
+            prompt_embedded_context,
+            Some((value.as_str(), Some(shown.as_str()))),
+            cfg!(windows),
+        );
         out.push(ServerProviderModel {
             slug: value,
             name: shown,
@@ -1126,7 +1190,7 @@ pub fn build_models(
             is_default: is_default.then_some(true),
             is_legacy: None,
             supports_text_generation: None,
-            capabilities: Some(thinking_capabilities(observed)),
+            capabilities: Some(capabilities),
         });
     }
     out
@@ -2001,5 +2065,88 @@ mod tests {
             panic!("expected SignedIn");
         };
         assert_eq!(version, None);
+    }
+
+    #[test]
+    fn video_input_capabilities_survive_catalog_and_live_config_refreshes() {
+        let accounts = AntigravityAccounts::default();
+        let profile = Path::new("/antigravity-video-caps");
+        let model_opt = json!({
+            "id": "model",
+            "type": "select",
+            "currentValue": "gemini-4-neon",
+            "options": [
+                {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                {"value": "claude-sonnet", "name": "Claude Sonnet"},
+            ]
+        });
+        let setup = SessionSetup {
+            config_options: vec![model_opt.clone()],
+            ..SessionSetup::default()
+        };
+        accounts.session_started_with_capabilities(
+            profile,
+            &setup,
+            false,
+            Some("1.6.0"),
+            true,
+            true,
+        );
+        let assert_video_caps = |label: &str| {
+            let Some(ObservedAccount::SignedIn { models, .. }) = accounts.observed(profile) else {
+                panic!("{label}: expected SignedIn");
+            };
+            let gemini = models.iter().find(|m| m.slug == "gemini-4-neon").unwrap();
+            let claude = models.iter().find(|m| m.slug == "claude-sonnet").unwrap();
+            let video = gemini
+                .capabilities
+                .as_ref()
+                .and_then(|c| c.video_input.as_ref())
+                .unwrap_or_else(|| panic!("{label}: gemini must keep video_input"));
+            assert_eq!(
+                video.max_bytes,
+                super::super::antigravity_prompt::ANTIGRAVITY_MAX_VIDEO_ATTACHMENT_BYTES
+            );
+            assert_eq!(
+                video.max_total_bytes,
+                super::super::antigravity_prompt::ANTIGRAVITY_MAX_TOTAL_INLINE_MEDIA_BYTES
+            );
+            assert!(video.mime_types.contains(&"video/mp4".to_owned()));
+            assert!(video.mime_types.contains(&"video/quicktime".to_owned()));
+            assert!(
+                claude
+                    .capabilities
+                    .as_ref()
+                    .and_then(|c| c.video_input.as_ref())
+                    .is_none(),
+                "{label}: claude must not advertise video_input"
+            );
+        };
+        assert_video_caps("after session_started_with_capabilities");
+        accounts.observe_catalog_thinking(profile, std::slice::from_ref(&model_opt));
+        assert_video_caps("after observe_catalog_thinking");
+        accounts.config_options_updated(profile, std::slice::from_ref(&model_opt));
+        assert_video_caps("after config_options_updated");
+
+        // Runtime without embeddedContext must advertise None honestly.
+        let profile_no_embed = Path::new("/antigravity-no-embed");
+        accounts.session_started_with_capabilities(
+            profile_no_embed,
+            &setup,
+            false,
+            Some("1.6.0"),
+            true,
+            false,
+        );
+        let Some(ObservedAccount::SignedIn { models, .. }) = accounts.observed(profile_no_embed)
+        else {
+            panic!("expected SignedIn");
+        };
+        assert!(models.iter().all(|m| {
+            m.capabilities
+                .as_ref()
+                .and_then(|c| c.video_input.as_ref())
+                .is_none()
+        }));
     }
 }
