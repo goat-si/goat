@@ -2,8 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { makeProviderRuntime, requestCredential } from "../../src/drivers/runtime.ts";
+import { makeProviderRuntime, requestCredential, type ProviderRuntime } from "../../src/drivers/runtime.ts";
+import type * as EffectType from "effect/Effect";
 import { driver } from "../../../../packages/v1/source-control-forgejo/src/server/driver.ts";
+import { settingsWith } from "../support/fakes.ts";
 
 test("Forgejo comment writes do not replay a redirected request", async () => {
   const { createForgejoAdapter } = await import("../../src/drivers/forgejo.ts");
@@ -34,7 +36,7 @@ test("real Forgejo summary sends only the admitted credential to the admitted ho
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const address = server.address(); assert.ok(address && typeof address !== "string");
   const origin = `http://127.0.0.1:${address.port}`;
-  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} }) as any });
+  const runtime = makeProviderRuntime({ get: () => settingsWith() });
   try {
     const instance = await runtime.build(driver.make);
     const credential = { provider: "forgejo", origin, account: "test", sourceFingerprint: "one", value: "synthetic-one" };
@@ -74,7 +76,7 @@ test("Forgejo adapter isolates accounts and rotation, maps errors, enforces redi
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const address = server.address(); assert.ok(address && typeof address !== "string");
   const origin = `http://127.0.0.1:${address.port}`;
-  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} }) as any });
+  const runtime = makeProviderRuntime({ get: () => settingsWith() });
   const snapshot = (value: string) => ({ provider: "forgejo", origin, account: "account", sourceFingerprint: value, value });
   const key = { cwd: "/", host: new URL(origin).host, repository: "acme/web", number: 7 };
   const signal = new AbortController().signal;
@@ -115,11 +117,14 @@ test("Forgejo forwards rate limits and provider-reported retry deadlines", async
   const retryAt = Date.now() + 120_000;
   const failure = { reason: "rate-limited", retryAt };
   const fail = () => Effect.fail(failure);
-  const runtime = {
-    build: async () => ({ pullRequests: { getChangeRequestSummary: fail, getChangeRequest: fail, getViewer: fail } }),
-    run: async (effect: any) => Effect.runPromise(effect),
+  const fakeDriver = { pullRequests: { getChangeRequestSummary: fail, getChangeRequest: fail, getViewer: fail } };
+  // Both runtime.build calls (the driver and ForgejoCli) get the fake driver; the adapter reads only its pullRequests.
+  const runtime: ProviderRuntime = {
+    build: async <A>() => fakeDriver as A,
+    // The failing operations need none of the runtime's services.
+    run: async <A, E>(effect: EffectType.Effect<A, E, unknown>) => Effect.runPromise(effect as EffectType.Effect<A, E>),
     dispose: async () => {},
-  } as any;
+  };
   const adapter = await createForgejoAdapter(runtime);
   const credential = { provider: "forgejo", origin: "https://forge.example.test", account: "alice", sourceFingerprint: "synthetic", value: "synthetic-token" };
   const key = { cwd: "/", host: "forge.example.test", repository: "acme/web", number: 7 };

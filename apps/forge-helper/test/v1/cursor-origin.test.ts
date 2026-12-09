@@ -6,8 +6,9 @@ import path from "node:path";
 import { makeProviderRuntime, requestCredential } from "../../src/drivers/runtime.ts";
 import { createCursorOriginAdapter } from "../../src/drivers/cursor-origin.ts";
 import { driver } from "../../../../packages/v1/source-control-cursor-origin/src/server/driver.ts";
+import { portOf, settingsWith } from "../support/fakes.ts";
 
-const listen = (server: Server) => new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as any).port}`)));
+const listen = (server: Server) => new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${portOf(server)}`)));
 const close = (server: Server) => new Promise<void>((resolve, reject) => { server.close((error) => error ? reject(error) : resolve()); server.closeAllConnections(); });
 const snapshot = (value: string) => ({ provider: "cursor-origin", origin: "https://origin.cursor.com", account: "same", sourceFingerprint: value, value });
 const key = { cwd: process.cwd(), host: "origin.cursor.com", repository: "acme/repo", number: 7 };
@@ -64,7 +65,7 @@ test("Origin actual driver isolates leases, never invokes unbound CLI and refuse
   const log = path.join(scratch, `origin-commands-${process.pid}.log`);
   process.env.FORGE_ORIGIN_TEST_LOG = log;
   process.env.PATH = `${path.resolve("test/v1/fixtures/cursor-origin")}:${originalPath}`;
-  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as any) });
+  const runtime = makeProviderRuntime({ get: () => settingsWith() });
   try {
     const adapter = await createCursorOriginAdapter(runtime);
     const signal = new AbortController().signal;

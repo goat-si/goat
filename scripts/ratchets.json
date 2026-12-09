@@ -26,7 +26,7 @@
       "description": "Non-null assertions (x!) outside tests (goat/code-budget)"
     },
     "casts-to-any": {
-      "max": 29,
+      "max": 0,
       "description": "Casts to any (x as any / <any>x) across authored files (goat/code-budget)"
     },
     "react-effect-hooks": {

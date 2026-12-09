@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { makeProviderRuntime } from "../../src/drivers/runtime.ts";
 import { createBitbucketAdapter } from "../../src/drivers/bitbucket.ts";
 import { createV1Driver, parseV1Settings } from "../../src/drivers/registry.ts";
+import { settingsWith } from "../support/fakes.ts";
 
 const snapshot = (account: string, fingerprint = account) => ({ provider: "bitbucket", origin: "https://bitbucket.org", account, sourceFingerprint: fingerprint, secretKind: "accessToken" as const, value: "synthetic-secret" });
 const key = { cwd: "/", host: "bitbucket.org", repository: "acme/web", number: 7 };
@@ -22,7 +23,7 @@ test("Bitbucket exports and restores a credential-scoped 429 pause across helper
     return Response.json({ values: [] });
   }) as typeof globalThis.fetch;
   const makeDriver = () => {
-    const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as any) });
+    const runtime = makeProviderRuntime({ get: () => settingsWith() });
     return createV1Driver(parseV1Settings(undefined), { runtime, factories: { bitbucket: createBitbucketAdapter } });
   };
   const first = makeDriver();
@@ -58,7 +59,7 @@ test("Bitbucket exports its fallback backoff when 429 has no Retry-After", async
     assert.equal(new URL(input instanceof Request ? input.url : String(input)).origin, "https://api.bitbucket.org");
     calls++; return new Response("synthetic-private", { status: 429 });
   }) as typeof globalThis.fetch;
-  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as any) });
+  const runtime = makeProviderRuntime({ get: () => settingsWith() });
   const driver = createV1Driver(parseV1Settings(undefined), { runtime, factories: { bitbucket: createBitbucketAdapter } });
   const alice = snapshot("alice");
   try {

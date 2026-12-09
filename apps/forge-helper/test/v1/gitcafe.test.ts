@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { makeProviderRuntime } from "../../src/drivers/runtime.ts";
 import { createGitCafeAdapter } from "../../src/drivers/gitcafe.ts";
+import { portOf, settingsWith } from "../support/fakes.ts";
 
-const listen = (server: Server) => new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as any).port}`)));
+const listen = (server: Server) => new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${portOf(server)}`)));
 const close = (server: Server) => new Promise<void>((resolve, reject) => { server.close((error) => error ? reject(error) : resolve()); server.closeAllConnections(); });
 const snapshot = (value: string) => ({ provider: "gitcafe", origin: "https://git.cafe", account: "same", sourceFingerprint: value, value });
 const key = { cwd: process.cwd(), host: "git.cafe", repository: "acme/repo", number: 7 };
@@ -47,7 +48,7 @@ test("GitCafe actual driver uses only the admitted snapshot for status, summary 
     return realFetch(new Request(`${sourceUrl}${url.pathname}${url.search}`, request), { redirect: "manual" });
   }) as typeof fetch;
   const previous = process.env.CAFE_TOKEN; process.env.CAFE_TOKEN = "synthetic-ambient";
-  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: { gitcafe: { token: "synthetic-saved-ambient" } } } as any) });
+  const runtime = makeProviderRuntime({ get: () => settingsWith({ gitcafe: { token: "synthetic-saved-ambient" } }) });
   try {
     const adapter = await createGitCafeAdapter(runtime); const signal = new AbortController().signal;
     const [statusA, statusB] = await Promise.all([adapter.status({ credential: snapshot("synthetic-A") }, signal), adapter.status({ credential: snapshot("synthetic-B") }, signal)]);

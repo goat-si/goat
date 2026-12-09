@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { makeProviderRuntime } from "../../src/drivers/runtime.ts";
 import { driver } from "../../../../packages/v1/source-control-bitbucket/src/server/driver.ts";
+import { settingsWith } from "../support/fakes.ts";
 
 test("Bitbucket real driver refuses ambient environment tokens without an admitted snapshot", async () => {
   const auth: string[] = [];
@@ -12,7 +13,7 @@ test("Bitbucket real driver refuses ambient environment tokens without an admitt
   const address = server.address(); assert.ok(address && typeof address !== "string");
   process.env.GOAT_BITBUCKET_API_BASE_URL = `http://127.0.0.1:${address.port}/2.0`;
   process.env.GOAT_BITBUCKET_ACCESS_TOKEN = "synthetic-ambient";
-  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} }) as any });
+  const runtime = makeProviderRuntime({ get: () => settingsWith() });
   try {
     const instance = await runtime.build(driver.make);
     await assert.rejects(runtime.run(instance.pullRequests!.getChangeRequest({ cwd: "/", repository: "acme/web", host: `127.0.0.1:${address.port}`, number: 7 }), { signal: new AbortController().signal }));

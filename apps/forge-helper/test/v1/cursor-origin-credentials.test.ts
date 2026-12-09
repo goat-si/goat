@@ -6,11 +6,13 @@ import * as Schema from "effect/Schema";
 import { SourceControlHost } from "../../../../packages/v1/source-control-core/src/server/SourceControlHost.ts";
 import { makeHost, HostRequestContext } from "../../src/host/index.ts";
 import * as OriginCli from "../../../../packages/v1/source-control-cursor-origin/src/server/OriginCli.ts";
+import { processSucceeded, settingsWith } from "../support/fakes.ts";
+import type { SourceControlProcessInput } from "../../../../packages/v1/source-control-core/src/server/SourceControlHost.ts";
 
 test("Origin API sends its admitted credential without reading the ambient CLI token", async () => {
   const commands: string[] = []; const sent: string[] = [];
-  const base = makeHost({ get: () => ({ sourceControlHosts: {} } as any) });
-  const host = { ...base, process: { run: (input: any) => { commands.push(input.args.join(" ")); return Effect.succeed({ exitCode: 0, stdout: "synthetic-ambient", stderr: "", stdoutTruncated: false, stderrTruncated: false }); } } } as any;
+  const base = makeHost({ get: () => settingsWith() });
+  const host = SourceControlHost.of({ ...base, process: { run: (input: SourceControlProcessInput) => { commands.push(input.args.join(" ")); return processSucceeded("synthetic-ambient"); } } });
   const http = HttpClient.make((request) => {
     sent.push(request.headers.authorization ?? "");
     return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}", { status: 200 })));
