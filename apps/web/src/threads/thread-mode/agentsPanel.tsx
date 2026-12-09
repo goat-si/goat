@@ -33,6 +33,7 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
     recovery.start();
     return () => { recoveryRef.current = null; recovery.close(); };
   }, [client, threadId]);
+  // Kept by hand: AgentDetail's load effect depends on it (a new identity would reload the agent's activity).
   const loadDetail = useCallback<LoadAgentDetail>(async (agent, signal, onUpdate) => {
     if (agent.origin === "provider_native") {
       return loadNativeAgentDetail(client, threadId, agent, signal, onUpdate, "Native activity is unavailable for this agent");
@@ -82,6 +83,7 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
 export function NativeAgentView({ initial, client, onParent, providers }: { initial: AgentEntry; client: HostClient; onParent: () => void; providers: readonly import("@goat2/contracts-rs").ServerProviderEntry[] }) {
   const projection = useAgents(client, initial.parentThreadId);
   const agent = projection.entries.find(entry => entry.key === initial.key) ?? initial;
+  // Kept by hand: AgentDetail's load effect depends on it, as loadDetail above.
   const load = useCallback<LoadAgentDetail>(async (entry, signal, onUpdate) => {
     return loadNativeAgentDetail(client, entry.parentThreadId, entry, signal, onUpdate, "Transcript is not available for this agent");
   }, [client]);

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { webT } from "../i18n/index.ts";
 import type { LogLine } from "../host/wire.ts";
 import { useClient, useHostSelector, useThreadView } from "../host/HostProvider.tsx";
@@ -105,7 +105,7 @@ export function useManualCompaction(input: {
 
   const supported = providerSupportsManualCompaction(provider);
   const compacting = pending !== null;
-  const onCompact = useCallback(() => {
+  const onCompact = () => {
     if (!supported || !threadId || disabledReason || pending) return;
     setError(null);
     const entry = client.sendMessage({ threadId, ...(machine ? { machine } : {}) }, "/compact", "followup");
@@ -113,7 +113,7 @@ export function useManualCompaction(input: {
     window.setTimeout(() => {
       setTimedOutIds((current) => new Set(current).add(entry.clientRequestId));
     }, MANUAL_COMPACTION_START_TIMEOUT_MS);
-  }, [client, disabledReason, machine, pending, supported, threadId]);
+  };
 
   return {
     onCompact: supported ? onCompact : undefined,

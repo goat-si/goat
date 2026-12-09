@@ -172,6 +172,8 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   if (invite !== null && (scanned || left === null)) setInvite(null);
   // A QR still on screen and not yet scanned is cancelled on the host when the person presses Cancel or leaves the page.
   const openInviteRef = useLatestRef<string | null>(invite !== null && !scanned && left !== null ? invite.inviteId : null);
+  // Kept by hand: the unmount effect below depends on it, and a new identity would cancel the shown QR on a re-render
+  // wherever React Compiler does not run (the plain unit test project).
   const cancelInvite = useCallback(() => {
     // Leaving the page also abandons a wait for Pen's listener (the unmount cleanup below runs this).
     offerWait.current?.abort();

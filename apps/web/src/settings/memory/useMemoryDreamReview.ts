@@ -28,6 +28,7 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
   const [error, setError] = useState<string | null>(null);
   const requestSeq = useRef(0);
 
+  // Kept by hand: the memory status subscription below depends on it (a new identity would resubscribe).
   const reload = useCallback(async () => {
     const seq = ++requestSeq.current;
     const outcome = await memoryDreamPending(client, transport);
@@ -47,7 +48,7 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
     if (feed.state === "ready") void reload();
   }), [client, reload]);
 
-  const resolve = useCallback(async (approve: boolean) => {
+  const resolve = async (approve: boolean) => {
     const expectedRunId = proposal?.runId;
     if (!expectedRunId) {
       setError(webT("settings.memory.dreamReview.noLongerPending"));
@@ -71,7 +72,7 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
     await reload();
     setResolving(false);
     return true;
-  }, [client, proposal?.runId, reload, transport, webT]);
+  };
 
   return { proposal, loading, resolving, error, reload, resolve };
 }
