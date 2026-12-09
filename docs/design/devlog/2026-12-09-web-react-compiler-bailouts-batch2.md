@@ -41,22 +41,16 @@ latest-value refs read from ordinary event handlers.
 
 Rewrite rules:
 
-- **try/finally** (HandoffCard, SecretRequestCard, ThreadAutomationsPanel, UserVideoAttachment, SidebarOpenSubagent,
-  SidebarThreadUndoNotice, WorktreeTableSection#Inventory, MergeBackControl, ComputerUseAppsSection,
+- **try/finally and throw inside try** (HandoffCard, SecretRequestCard, ThreadAutomationsPanel, UserVideoAttachment,
+  SidebarOpenSubagent, SidebarThreadUndoNotice, WorktreeTableSection#Inventory, MergeBackControl, ComputerUseAppsSection,
   RemoteWorktreeRemove, DeviceAuthModal, DeviceSettingsControls, PublishRepositoryDialog, InitializeGitRow,
   LocalGitActionsControl, V1ThreadPrChip, useGitHubPullRequestSearch, SetupRefusalPrompt, useForkPaletteItems,
-  usePrDiscussion, usePrPeople, V1UsageScreen): every site is an async function. Its `try {B} catch {C} finally {F}`
-  becomes `return withCleanup(async () => { try {B} catch {C} }, () => {F})` (or `x = await withCleanup(...)` when code
-  follows). `withCleanup` (new `apps/web/src/lib/withCleanup.ts`) is a plain module function holding a real
-  `try { return await run(); } finally { cleanup(); }`, so the compiler never sees the `finally` and its semantics stay
-  exact: return expressions are evaluated before cleanup, a throwing `catch` still runs cleanup and rethrows, a throwing
-  cleanup wins, cleanup runs once. The one timing difference: cleanup runs one microtask after the body settles, still
-  before any caller awaiting the handler resumes. The only guard this touches synchronously is
-  ComputerUseAppsSection's `inFlightRevokeByThreadRef`, read once at the start of a click-started revoke
-  (`ComputerUseAppsSection.tsx:638`); no click can land between two microtasks. A unit test pins every path
-  (success, rejection, early return, throwing return expression, throwing catch, throwing cleanup, caller ordering).
-- **throw inside try** (usePrDiscussion, usePrPeople, V1UsageScreen): `throw x` becomes `raise(x)` (new
-  `apps/web/src/lib/raise.ts`, `function raise(error: unknown): never { throw error; }`). Same exception, same catch.
+  usePrDiscussion, usePrPeople, V1UsageScreen): the async handler that holds the `try/finally` (or the `throw`) moves,
+  statement for statement, into a module-level function in the same file; the values it closed over (props, state,
+  setters, refs) become one argument object the component's handler passes at call time. The same code runs in the same
+  microtask order, so guards such as `useForkPaletteItems`' `inFlightRef` and ComputerUseAppsSection's
+  `inFlightRevokeByThreadRef` clear exactly when they do today (plan audit round 2, P1). Module functions are not
+  components or hooks, so the compiler leaves them alone. The first-round `withCleanup` helper is dropped.
 - **react-hooks suppression on an effect** (FileChangeInlineDiff, TurnArtifactCard, useComposerTriggers, Navigate,
   usePaginatedBranches, useProjectPathSearch, useGoat2BranchRefs): remove the comment, keep the deps array byte for byte;
   the compiled output is checked to pass the same deps array.
@@ -81,7 +75,16 @@ taken only if they pass the same checks.
 `node scripts/check-discipline.ts origin/goat2 HEAD`. Tests through the compiler (audit P1): every unit test file next
 to a touched file runs twice, once in the `unit` project and once under a scratch config (outside the repo) that adds
 `react({ compiler: true })` like the browser project; the `browser` project (compiler on) runs every
-`*.browser.test.tsx` next to a touched file. `withCleanup` gets its own unit test.
+`*.browser.test.tsx` next to a touched file. Every converted function also gets a test that runs its changed path through the compiler (plan audit round 2, P1):
+existing browser tests where they cover it, otherwise a new `*.browser.test.tsx` under `src/v1/seam/` so CI keeps running
+it; the `useForkPaletteItems` guard gets an interleaving test (a queued microtask sees the guard at the same point).
+45 or fewer remaining bailouts stays the completion gate.
+
+## Audit
+
+Plan audit (codex gpt-6.1-terra xhigh): round 1 FAIL (cleanup reordering, mutable render reads, uncompiled tests),
+round 2 FAIL (helper shifted cleanup by a microtask; coverage tied to existing tests). Both rounds' P1s are answered in
+the rules above; the C-gate review checks them on the diff.
 
 ## Active Branches/SHAs
 
