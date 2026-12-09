@@ -11,6 +11,13 @@ export {
   type ReconnectBackoffController,
   type ReconnectBackoffOptions,
 } from "./backoff.ts";
+export {
+  extractBrowserTabIdFromCursorTargetId,
+  extractRuntimeTabId,
+  isBrowserTabCursorTargetId,
+  isDesktopComputerUseCursor,
+  selectPrimaryDesktopAgentCursor,
+} from "./agentCursor.ts";
 export { approvalRequestKind, type ApprovalRequestKind } from "./approvalKind.ts";
 export { askAnswer } from "./askAnswer.ts";
 export {
@@ -299,6 +306,7 @@ export {
   type PhoneHelloRefusal,
   type RawHostFrame,
 } from "./handshake.ts";
+export { HostStatusFeed, type HostStatus, type HostStatusEvent } from "./hostStatus.ts";
 export {
   apply,
   appendStream as hostAppendStream,
@@ -540,6 +548,7 @@ export {
   trimNonEmpty,
   type DroppedProviderFields,
 } from "./providerSanitize.ts";
+export { PullRequestRefreshesFeedController, type PullRequestRefreshesFeed } from "./pullRequestRefreshes.ts";
 export {
   normalizePullRequestCheckStatus,
   normalizePullRequestChecksState,
@@ -740,6 +749,17 @@ export {
   type VcsRequestType,
   type VcsWaiter,
 } from "./threadCommands.ts";
+export {
+  EFFECTIVE_CWD_CAPABILITY,
+  LEGACY_WORKTREE_UPDATE_REASON,
+  WORKTREE_PREPARATION_FAILED_REASON,
+  WORKTREE_PREPARING_REASON,
+  effectiveThreadCwd,
+  effectiveWritableThreadCwd,
+  isLegacyWorktreeCard,
+  isWorktreeCardNotReady,
+  worktreeNotReadyReason,
+} from "./threadCwd.ts";
 export {
   FINISHED_OUTPUTS_KEPT,
   appendStream,
