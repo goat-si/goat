@@ -5,8 +5,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::DirectMode;
-use goat2_host_kit::lan_switch::LanSwitch;
+use goat2_host_kit::lan_switch::{LanSwitch, needs_set};
 use goat2_host_kit::settings::SettingsStore;
 use goat2_mesh::pen::{PenChannel, PenNode, Snapshot, set_direct};
 
@@ -99,19 +98,6 @@ impl LanParts {
             }
         }
     }
-}
-
-/// Whether Pen's listeners differ from want. A Pen v1.16 reports its mode (have_mode), and only a different mode is
-/// sent again: a tailnet mode with no Tailscale address yet, or a failed open, is Pen's to retry (its tailnet watcher)
-/// or waits for a change, so a taken port does not spin. An older Pen reports its listener only (have: "off",
-/// "failed" or its address): it knows lan and off, and tailnet is off for it.
-fn needs_set(want: DirectMode, have: &str, have_mode: Option<DirectMode>) -> bool {
-    if let Some(mode) = have_mode {
-        return mode != want;
-    }
-    let want = want == DirectMode::Lan;
-    let open = have != "off" && have != "failed";
-    want != open && !(want && have == "failed")
 }
 
 /// Keeps Pen's listener where the switch wants it for one run of the Pen service; ends when its task is aborted.
@@ -235,7 +221,7 @@ mod tests {
         assert_eq!(lan.settings.get().lan_connections, Some(true));
         assert_eq!(
             lan.switch
-                .status(Some(DirectMode::Lan), Instant::now())
+                .status(Some(goat2_contracts::DirectMode::Lan), Instant::now())
                 .reason
                 .as_deref(),
             Some("relayless")
@@ -266,52 +252,17 @@ mod tests {
         assert_eq!(win.settings.get().lan_connections, Some(false));
     }
 
-    #[test]
-    fn only_a_real_difference_asks_pen_to_change() {
-        use DirectMode::{Lan, Off, Tailnet};
-        // A Pen older than v1.16: lan and off only, tailnet is off for it.
-        assert!(needs_set(Lan, "off", None));
-        assert!(!needs_set(Lan, "[::]:47021", None));
-        assert!(
-            !needs_set(Lan, "failed", None),
-            "a failed open waits for the next change"
-        );
-        assert!(needs_set(Off, "[::]:47021", None));
-        assert!(!needs_set(Off, "off", None));
-        assert!(!needs_set(Off, "failed", None));
-        assert!(needs_set(Tailnet, "[::]:47021", None));
-        assert!(
-            !needs_set(Tailnet, "off", None),
-            "an older Pen cannot do tailnet and stays off"
-        );
-        // A Pen v1.16 reports its mode: only a different mode is sent.
-        assert!(needs_set(Tailnet, "off", Some(Off)));
-        assert!(needs_set(Lan, "100.101.1.2:47021", Some(Tailnet)));
-        assert!(needs_set(Tailnet, "[::]:47021", Some(Lan)));
-        assert!(
-            !needs_set(Tailnet, "failed", Some(Tailnet)),
-            "tailnet without a Tailscale address is Pen's watcher's to retry"
-        );
-        assert!(!needs_set(Lan, "[::]:47021", Some(Lan)));
-        assert!(!needs_set(Off, "off", Some(Off)));
-    }
-
-    // A person's tailnet mode starts Pen with GOAT2_PEN_DIRECT=tailnet and counts as decided: Pen's advice never
-    // replaces it.
+    // A tailnet setting starts Pen with GOAT2_PEN_DIRECT=tailnet and is decided: Pen's advice never replaces it.
     #[test]
     fn a_tailnet_setting_starts_pen_in_tailnet_mode() {
+        use goat2_contracts::DirectMode::Tailnet;
         let (_dir, lan) = parts(false);
-        lan.settings
-            .update(|s| s.set_direct_mode(DirectMode::Tailnet))
-            .unwrap();
-        assert_eq!(
-            lan.spawn_env(PenChannel::Release),
-            ("GOAT2_PEN_DIRECT".into(), "tailnet".into())
-        );
+        lan.settings.update(|s| s.set_direct_mode(Tailnet)).unwrap();
+        let want = ("GOAT2_PEN_DIRECT".into(), "tailnet".into());
+        assert_eq!(lan.spawn_env(PenChannel::Release), want);
         lan.observe(&snapshot(Some("100.101.1.2:47021"), Some("lan")));
-        let s = lan.settings.get();
-        assert_eq!(s.direct_mode_setting(), Some(DirectMode::Tailnet));
-        assert_eq!(s.lan_connections, Some(false));
+        assert_eq!(lan.settings.get().direct_mode_setting(), Some(Tailnet));
+        assert_eq!(lan.settings.get().lan_connections, Some(false));
         assert!(!lan.settle_fresh_install(false));
     }
 }

@@ -247,9 +247,52 @@ fn is_direct_keyword(v: &str) -> bool {
     )
 }
 
+/// Whether Pen's listeners differ from want. A Pen v1.16 reports its mode (have_mode), and only a different mode is
+/// sent again: a tailnet mode with no Tailscale address yet, or a failed open, is Pen's to retry (its tailnet watcher)
+/// or waits for a change, so a taken port does not spin. An older Pen reports its listener only (have: "off",
+/// "failed" or its address): it knows lan and off, and tailnet is off for it.
+pub fn needs_set(want: DirectMode, have: &str, have_mode: Option<DirectMode>) -> bool {
+    if let Some(mode) = have_mode {
+        return mode != want;
+    }
+    let want = want == DirectMode::Lan;
+    let open = have != "off" && have != "failed";
+    want != open && !(want && have == "failed")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_real_difference_asks_pen_to_change() {
+        use DirectMode::{Lan, Off, Tailnet};
+        // A Pen older than v1.16: lan and off only, tailnet is off for it.
+        assert!(needs_set(Lan, "off", None));
+        assert!(!needs_set(Lan, "[::]:47021", None));
+        assert!(
+            !needs_set(Lan, "failed", None),
+            "a failed open waits for the next change"
+        );
+        assert!(needs_set(Off, "[::]:47021", None));
+        assert!(!needs_set(Off, "off", None));
+        assert!(!needs_set(Off, "failed", None));
+        assert!(needs_set(Tailnet, "[::]:47021", None));
+        assert!(
+            !needs_set(Tailnet, "off", None),
+            "an older Pen cannot do tailnet and stays off"
+        );
+        // A Pen v1.16 reports its mode: only a different mode is sent.
+        assert!(needs_set(Tailnet, "off", Some(Off)));
+        assert!(needs_set(Lan, "100.101.1.2:47021", Some(Tailnet)));
+        assert!(needs_set(Tailnet, "[::]:47021", Some(Lan)));
+        assert!(
+            !needs_set(Tailnet, "failed", Some(Tailnet)),
+            "tailnet without a Tailscale address is Pen's watcher's to retry"
+        );
+        assert!(!needs_set(Lan, "[::]:47021", Some(Lan)));
+        assert!(!needs_set(Off, "off", Some(Off)));
+    }
 
     #[test]
     fn desired_follows_platform_lease_and_setting() {
