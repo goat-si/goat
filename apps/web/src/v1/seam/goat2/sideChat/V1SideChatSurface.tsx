@@ -23,6 +23,7 @@ import { useSideChatStore } from "../../../components/sideChat/sideChatStore";
 import { V1Boundary } from "../../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { cardShell } from "../sidebar/cardShell";
+import { useLocalNodeId } from "../../state/fleetSnapshot";
 import { threadKey } from "../../../../host/threadIdentity";
 
 const PARENT_TONE_CLASSES: Record<SideChatParentTone, { text: string; dot: string }> = {
@@ -63,6 +64,8 @@ export function V1SideChatSurface({
 }) {
   const t = useWebT();
   const card = cards[threadId];
+  // The main thread's status as the sidebar shows it: another machine's task never holds it (cardShell localNodeId).
+  const localNodeId = useLocalNodeId();
   // The main thread by its key (machine-scoped on another machine), as sideChatPort.ts keys its side chats.
   const parentKey = scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadKey(parent.id, parent.machine))));
 
@@ -72,7 +75,7 @@ export function V1SideChatSurface({
   }, [parentKey, threadId]);
 
   const ready = card !== undefined;
-  const parentShell = cardShell(parent, cards);
+  const parentShell = cardShell(parent, cards, localNodeId);
   const parentStatus = sideChatParentStatus(parentShell ?? IDLE_PARENT);
   const parentTone = PARENT_TONE_CLASSES[parentStatus.tone];
   const statusKey = PARENT_STATUS_KEYS[parentStatus.label];

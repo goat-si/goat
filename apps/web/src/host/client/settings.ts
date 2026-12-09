@@ -6,11 +6,11 @@ import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
 import type { MachineIdentity, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import type { ClientFrame, CommandBody, CommandResult, HostSettings, McpServerInput, ThreadId } from "../wire.ts";
 import type { ClientAppearanceSettings, MachineRef } from "@goat2/contracts-rs";
-import { FLEET_COMMAND_TIMEOUT_MS, MACHINE_COMMAND_TIMEOUT_MS, appearanceUpdateValue, awaitHostAnswer, commandTimeoutFor, commandValue, composerSkillsBody, fleetUpdateApplyBody, fleetUpdateCheckBody, forwardReadKind, notifyListeners, openCodexSyncBody, parseAppearanceRead, parsedAnswer, patchMcpServerBody, refusedAnswer, rescanGlobalSkillsBody, sshHostPrepareBody, type CommandValueAnswer, type FleetCommandType, type ForwardReadType, type RescanGlobalSkillsOptions } from "@goat2/client";
+import { FLEET_COMMAND_TIMEOUT_MS, MACHINE_COMMAND_TIMEOUT_MS, awaitHostAnswer, commandValueAnswer, commandTimeoutFor, composerSkillsBody, fleetUpdateApplyBody, fleetUpdateCheckBody, forwardReadKind, notifyListeners, openCodexSyncBody, parseAppearanceRead, parseAppearanceUpdate, parsedAnswer, patchMcpServerBody, refusedAnswer, rescanGlobalSkillsBody, sshHostPrepareBody, type FleetCommandType, type ForwardReadType, type RescanGlobalSkillsOptions, type ValueAnswer } from "@goat2/client";
 import type { PhonesFeed } from "../phones.ts";
 import type { MemoryStatusFeed } from "../memory.ts";
 import type { WelcomeSettingsPatch } from "../../onboarding/welcomeSettings.ts";
-import { isUnsupportedCommandError, parseComposerSkillCatalog, parseComputerUseTargets, type ComposerSkillCatalogAnswer, type ComputerUseTargetsAnswer } from "../composerCatalogRpc.ts";
+import { parseComposerSkillCatalog, parseComputerUseTargets, type ComposerSkillCatalogAnswer, type ComputerUseTargetsAnswer } from "../composerCatalogRpc.ts";
 import { parseFleetUpdateApplyResult, parseFleetUpdateCheckResult, parseOpenCodexSyncResult, parseSshHostPrepareResult, type FleetUpdateApplyAnswer, type FleetUpdateApplyInput, type FleetUpdateCheckAnswer, type FleetUpdateCheckInput, type OpenCodexSyncAnswer, type OpenCodexSyncInput, type SshHostPrepareAnswer, type SshHostPrepareInput } from "../fleetUpdateRpc.ts";
 import { type AppearanceSettingsPatch, type AppearanceReadAnswer, type AppearanceUpdateAnswer, newId } from "./shared.ts";
 import { HostClientState } from "./state.ts";
@@ -136,7 +136,7 @@ export abstract class HostClientSettings extends HostClientWatches {
    * Gracefully reports `{ ok: false, unsupported: true }` when connected to a host without WS appearance commands. */
   async readAppearance(clientRequestId = newId()): Promise<AppearanceReadAnswer> {
     const result = await this.forwardReadCommand({ type: "read_appearance" }, clientRequestId);
-    if (!result.ok) return refusedAnswer(result.error, isUnsupportedCommandError);
+    if (!result.ok) return refusedAnswer(result.error);
     const value = parseAppearanceRead(result.value);
     return value ? { ok: true, value } : { ok: false, unsupported: true };
   }
@@ -144,8 +144,8 @@ export abstract class HostClientSettings extends HostClientWatches {
   /** Persists client appearance settings (`themeMode`, `themeId`, `customThemes`) on the host when supported. */
   async updateAppearance(patch: AppearanceSettingsPatch, clientRequestId = newId()): Promise<AppearanceUpdateAnswer> {
     const result = await this.forwardReadCommand({ type: "update_appearance", ...patch }, clientRequestId);
-    if (!result.ok) return refusedAnswer(result.error, isUnsupportedCommandError);
-    const value = appearanceUpdateValue(result.value);
+    if (!result.ok) return refusedAnswer(result.error);
+    const value = parseAppearanceUpdate(result.value);
     return { ok: true, ...(value ? { value } : {}) };
   }
 
@@ -162,7 +162,7 @@ export abstract class HostClientSettings extends HostClientWatches {
     const target = input.threadId ? this.resolveThreadTarget(input.threadId, input.machine ?? undefined) : null;
     if (target?.machine && this.remoteSkillsSupported !== true) return { ok: false, unsupported: true };
     const result = await this.forwardReadCommand(composerSkillsBody(input, target), clientRequestId);
-    if (!result.ok) return refusedAnswer(result.error, isUnsupportedCommandError);
+    if (!result.ok) return refusedAnswer(result.error);
     const value = parseComposerSkillCatalog(result.value, target?.machine ? undefined : input.cwd);
     return value ? { ok: true, value } : { ok: false, unsupported: true };
   }
@@ -173,7 +173,7 @@ export abstract class HostClientSettings extends HostClientWatches {
    */
   async listComputerUseTargets(input: { readonly threadId?: string | null } = {}, clientRequestId = newId()): Promise<ComputerUseTargetsAnswer> {
     const result = await this.forwardReadCommand({ type: "list_desktop_apps", ...(input.threadId ? { threadId: input.threadId } : {}) }, clientRequestId);
-    if (!result.ok) return refusedAnswer(result.error, isUnsupportedCommandError);
+    if (!result.ok) return refusedAnswer(result.error);
     const value = parseComputerUseTargets(result.value);
     return value ? { ok: true, value } : { ok: false, unsupported: true };
   }
@@ -190,30 +190,30 @@ export abstract class HostClientSettings extends HostClientWatches {
   /** Check for app, server, and runtime updates across the fleet (`fleet_update_check`). */
   async fleetUpdateCheck(input: FleetUpdateCheckInput = {}, clientRequestId = newId()): Promise<FleetUpdateCheckAnswer> {
     const result = await this.forwardFleetUpdateCommand(fleetUpdateCheckBody(input), clientRequestId);
-    return parsedAnswer(result, parseFleetUpdateCheckResult, "fleet_update_check", isUnsupportedCommandError);
+    return parsedAnswer(result, parseFleetUpdateCheckResult, "fleet_update_check");
   }
 
   /** Apply selected app, server, and runtime updates across the fleet (`fleet_update_apply`). */
   async fleetUpdateApply(input: FleetUpdateApplyInput, clientRequestId = newId()): Promise<FleetUpdateApplyAnswer> {
     const result = await this.forwardFleetUpdateCommand(fleetUpdateApplyBody(input), clientRequestId);
-    return parsedAnswer(result, parseFleetUpdateApplyResult, "fleet_update_apply", isUnsupportedCommandError);
+    return parsedAnswer(result, parseFleetUpdateApplyResult, "fleet_update_apply");
   }
 
   /** Sync OpenCodex models and credentials from Home to child hosts (`opencodex_sync`). */
   async openCodexSync(input: OpenCodexSyncInput = {}, clientRequestId = newId()): Promise<OpenCodexSyncAnswer> {
     const result = await this.forwardFleetUpdateCommand(openCodexSyncBody(input), clientRequestId);
-    return parsedAnswer(result, parseOpenCodexSyncResult, "opencodex_sync", isUnsupportedCommandError);
+    return parsedAnswer(result, parseOpenCodexSyncResult, "opencodex_sync");
   }
 
   /** Install and verify the GOAT server on an SSH host (`ssh_host_prepare`). */
   async sshHostPrepare(input: SshHostPrepareInput, clientRequestId = newId()): Promise<SshHostPrepareAnswer> {
     const result = await this.forwardFleetUpdateCommand(sshHostPrepareBody(input), clientRequestId);
-    return parsedAnswer(result, parseSshHostPrepareResult, "ssh_host_prepare", isUnsupportedCommandError);
+    return parsedAnswer(result, parseSshHostPrepareResult, "ssh_host_prepare");
   }
 
   /** A machine command's keyed value (sshHosts, identity, ...) or the host's message. */
-  private async machineCommand<T>(body: CommandBody, key: string, fallback: string, options: { readonly timeoutMs?: number; readonly readOnly?: boolean; readonly retainWhileConnected?: boolean } = {}): Promise<CommandValueAnswer<T>> {
-    return commandValue<T>(await this.command(body, newId(), options), key, fallback);
+  private async machineCommand<T>(body: CommandBody, key: string, fallback: string, options: { readonly timeoutMs?: number; readonly readOnly?: boolean; readonly retainWhileConnected?: boolean } = {}): Promise<ValueAnswer<T>> {
+    return commandValueAnswer<T>(await this.command(body, newId(), options), key, fallback);
   }
   private static readonly NO_ANSWER = "The host did not answer.";
 

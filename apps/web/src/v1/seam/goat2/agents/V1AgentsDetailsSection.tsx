@@ -117,8 +117,9 @@ function readDelegatedFrom(card: ThreadCard): CardLaunchedBy | null {
   return raw;
 }
 
-function isChildOfCard(candidate: ThreadCard, parentThreadId: string, parentCard: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): boolean {
-  return matchesThreadParent(candidate, parentThreadId, cards, { parentCard, matchMode: "direct_or_delegated" });
+// localNodeId: a child whose launcher another machine names (its card missing) is never listed under a same-id thread here.
+function isChildOfCard(candidate: ThreadCard, parentThreadId: string, parentCard: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, localNodeId: string | null): boolean {
+  return matchesThreadParent(candidate, parentThreadId, cards, { parentCard, matchMode: "direct_or_delegated", localNodeId });
 }
 
 function peerLabelOf(card: ThreadCard): string | null {
@@ -130,8 +131,8 @@ function peerLabelOf(card: ThreadCard): string | null {
 
 // GOAT 1 1:1 (launchFold.ts:74-95, threadLaunchState.ts:55-85): only a top-level thread whose launchedBy names this
 // thread is "Launched"; a child with card.parent is a task.create subagent and counts under the agents rows instead.
-function isLaunchedThreadOf(candidate: ThreadCard, parentThreadId: string, parentCard: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): boolean {
-  return candidate.archivedAt === null && matchesThreadParent(candidate, parentThreadId, cards, { parentCard, matchMode: "launched_non_delegated" });
+function isLaunchedThreadOf(candidate: ThreadCard, parentThreadId: string, parentCard: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, localNodeId: string | null): boolean {
+  return candidate.archivedAt === null && matchesThreadParent(candidate, parentThreadId, cards, { parentCard, matchMode: "launched_non_delegated", localNodeId });
 }
 
 function cardLineageStatus(card: ThreadCard): string {
@@ -636,7 +637,7 @@ export function V1AgentsDetailsSection({
   }
 
   const launchedRows: LaunchedRow[] = Object.values(cards)
-    .filter((candidate) => isLaunchedThreadOf(candidate, threadId, card, cards))
+    .filter((candidate) => isLaunchedThreadOf(candidate, threadId, card, cards, localNodeId))
     .map((candidate) => ({
       threadId: threadKey(candidate.id, candidate.machine),
       title: candidate.title || candidate.id,
@@ -660,7 +661,7 @@ export function V1AgentsDetailsSection({
   for (const child of Object.values(cards)) {
     const childKey = threadKey(child.id, child.machine);
     if (
-      isChildOfCard(child, threadId, card, cards) &&
+      isChildOfCard(child, threadId, card, cards, localNodeId) &&
       !launchedIds.has(childKey) &&
       !projectedChildIds.has(childKey)
     ) {

@@ -14,7 +14,7 @@ mod snapshot;
 pub use control::{
     ControlError, DirectSetAnswer, InviteWas, OpError, Registration, RegistrationEvent,
     ReportError, TrafficReport, connect, register, register_on, relay_bytes_24h, report_traffic,
-    set_direct, taken_list_answer,
+    set_code_join_relay, set_direct, taken_list_answer,
 };
 pub use dial::{
     DirectClass, OpenError, PATH_LINE_CAP, PathWatch, PenPath, READY_DEADLINE, ServiceStream,

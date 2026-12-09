@@ -4701,6 +4701,11 @@ impl ForgeBackend for PerPrMockBackend {
 #[tokio::test]
 async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
     let (_repo_dir, _bare, work) = init_repo_with_origin();
+    // Check out the PR branch before the host starts. The forge service turns on the PR sync
+    // reactor, which reads this worktree's git status in the background (thread start, the
+    // discovery invalidation of the refresh below). A plain git_status request shares a scan
+    // already in flight, so a checkout made while one runs can come back as the old branch.
+    run_git(&work, &["checkout", "-b", "feat/pr-101"]);
     let data = tempfile::tempdir().unwrap();
 
     let mut d1 = sample_detail(PullRequestChecksState::Passing, "success");
@@ -4779,7 +4784,6 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
     assert_eq!(list[1]["title"], "PR 202 Live");
 
     // 2. git_status matches the linked PR for the currently checked-out branch (`feat/pr-101`).
-    run_git(&work, &["checkout", "-b", "feat/pr-101"]);
     send_json(
         &mut ws,
         json!({
@@ -4794,8 +4798,11 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
     .await;
     let gs = recv_until(&mut ws, |v| v["reqId"] == "gs-101").await;
     assert_eq!(gs["ok"], true, "{gs}");
-    assert_eq!(gs["value"]["gitStatus"]["pr"]["number"], 101);
-    assert_eq!(gs["value"]["gitStatus"]["pr"]["title"], "PR 101 Live");
+    assert_eq!(gs["value"]["gitStatus"]["pr"]["number"], 101, "{gs}");
+    assert_eq!(
+        gs["value"]["gitStatus"]["pr"]["title"], "PR 101 Live",
+        "{gs}"
+    );
 
     host.shutdown().await;
     server.abort();

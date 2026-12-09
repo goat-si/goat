@@ -59,10 +59,12 @@ export function inboxShellIds(cards: Readonly<Record<string, { readonly id: stri
   return wanted;
 }
 const threadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> => {
-  const cards = get(inboxSourceAtom).cards;
+  const source = get(inboxSourceAtom);
+  const cards = source.cards;
   const shells: EnvironmentThreadShell[] = [];
   for (const id of inboxShellIds(cards)) {
-    const shell = cardShell(cards[id]!, cards);
+    // The inbox's own node id (Goat2InboxSource.localNodeId), as its feed resolves "Asked by" launchers.
+    const shell = cardShell(cards[id]!, cards, source.localNodeId);
     if (shell) shells.push(shell);
   }
   return shells;

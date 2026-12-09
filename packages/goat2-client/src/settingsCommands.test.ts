@@ -1,22 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { ClientFrame, CommandError } from "@goat2/contracts-rs";
+import { noAnswerResult, notConnectedResult } from "./commandAnswer.ts";
 import {
   FLEET_COMMAND_TIMEOUT_MS,
-  NO_ANSWER_ERROR,
-  NOT_CONNECTED_ERROR,
-  appearanceUpdateValue,
   awaitHostAnswer,
   commandTimeoutFor,
-  commandValue,
   composerSkillsBody,
   fleetUpdateApplyBody,
   fleetUpdateCheckBody,
   forwardReadKind,
   openCodexSyncBody,
-  parseAppearanceRead,
   parsedAnswer,
   patchMcpServerBody,
-  refusedAnswer,
   rescanGlobalSkillsBody,
   sshHostPrepareBody,
   type PendingAnswerPort,
@@ -53,13 +48,12 @@ function fakePort(open = true) {
 const ok = (reqId: string, value: unknown): CommandResult => ({ type: "command_result", reqId, ok: true, value } as unknown as CommandResult);
 const failed = (error: CommandError): CommandResult => ({ type: "command_result", reqId: "r", ok: false, error });
 const unknownCommand: CommandError = { code: "unavailable", reason: "unknown_command", message: "unknown command", retryable: false };
-const isUnsupported = (error: CommandError | undefined) => error?.reason === "unknown_command";
 
 describe("awaitHostAnswer", () => {
   it("answers not connected without sending while the socket is closed", async () => {
     const { port } = fakePort(false);
     const result = await awaitHostAnswer(port, { frame: (reqId) => ({ type: "identity_read", reqId } as unknown as ClientFrame), timeoutMs: 10 });
-    expect(result).toEqual({ type: "command_result", reqId: "req-1", ok: false, error: NOT_CONNECTED_ERROR });
+    expect(result).toEqual(notConnectedResult("req-1"));
     expect(port.sent).toEqual([]);
   });
 
@@ -90,7 +84,7 @@ describe("awaitHostAnswer", () => {
     const { port, timers } = fakePort();
     const answer = awaitHostAnswer(port, { frame: (reqId) => ({ type: "x", reqId } as unknown as ClientFrame), timeoutMs: 10 });
     timers.fireAll();
-    await expect(answer).resolves.toMatchObject({ ok: false, error: NO_ANSWER_ERROR });
+    await expect(answer).resolves.toEqual(noAnswerResult("req-1"));
   });
 
   it("ignores its timer after someone else settled the request", async () => {
@@ -120,47 +114,18 @@ describe("timeouts and routing", () => {
   });
 });
 
-describe("answers", () => {
-  it("marks a refusal unsupported only when the predicate says so", () => {
-    expect(refusedAnswer(unknownCommand, isUnsupported)).toEqual({ ok: false, unsupported: true, error: unknownCommand });
-    expect(refusedAnswer(undefined, isUnsupported)).toEqual({ ok: false, unsupported: false });
-  });
-
+describe("parsedAnswer", () => {
   it("parses a successful answer and reports a parse error for an unexpected value", () => {
     const parse = (v: unknown) => (typeof v === "number" ? v : null);
-    expect(parsedAnswer(ok("r", 3), parse, "fleet_update_check", isUnsupported)).toEqual({ ok: true, value: 3 });
-    expect(parsedAnswer(ok("r", "x"), parse, "fleet_update_check", isUnsupported)).toEqual({
+    expect(parsedAnswer(ok("r", 3), parse, "fleet_update_check")).toEqual({ ok: true, value: 3 });
+    expect(parsedAnswer(ok("r", "x"), parse, "fleet_update_check")).toEqual({
       ok: false,
       unsupported: false,
       error: { code: "internal", reason: "parse_error", message: "Host returned an unexpected fleet_update_check response.", retryable: false },
     });
-    expect(parsedAnswer(failed(unknownCommand), parse, "fleet_update_check", isUnsupported)).toEqual({ ok: false, unsupported: true, error: unknownCommand });
+    expect(parsedAnswer(failed(unknownCommand), parse, "fleet_update_check")).toEqual({ ok: false, unsupported: true, error: unknownCommand });
   });
 
-  it("extracts a keyed command value or the host's message", () => {
-    expect(commandValue(ok("r", { identity: { ownerName: "A" } }), "identity", "fallback")).toEqual({ ok: true, value: { ownerName: "A" } });
-    expect(commandValue(ok("r", {}), "identity", "fallback")).toEqual({ ok: false, message: "fallback", retryable: false });
-    const retry: CommandError = { code: "unavailable", reason: "x", message: "later", retryable: true };
-    expect(commandValue(failed(retry), "identity", "fallback")).toEqual({ ok: false, message: "later", retryable: true });
-  });
-});
-
-describe("appearance", () => {
-  it("reads nested or bare appearance with defaults and the legacy activeThemeId", () => {
-    expect(parseAppearanceRead({ appearance: { themeMode: "dark", themeId: "t" } })).toEqual({ themeMode: "dark", themeId: "t", customThemes: [] });
-    expect(parseAppearanceRead({ activeThemeId: "legacy", customThemes: [{ id: "c" }], machineColor: { hue: 1 } })).toEqual({
-      themeMode: "system", themeId: "legacy", customThemes: [{ id: "c" }], machineColor: { hue: 1 },
-    });
-    expect(parseAppearanceRead({ appearance: null, themeMode: "dark" })).toEqual({ themeMode: "dark", customThemes: [] });
-    expect(parseAppearanceRead([])).toBeNull();
-    expect(parseAppearanceRead(undefined)).toBeNull();
-  });
-
-  it("returns the saved appearance only when it is an object", () => {
-    expect(appearanceUpdateValue({ appearance: { themeMode: "light" } })).toEqual({ themeMode: "light" });
-    expect(appearanceUpdateValue({ appearance: [] })).toBeUndefined();
-    expect(appearanceUpdateValue(undefined)).toBeUndefined();
-  });
 });
 
 describe("command bodies", () => {

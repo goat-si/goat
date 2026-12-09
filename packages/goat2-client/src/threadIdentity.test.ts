@@ -4,6 +4,7 @@ import {
   REMOTE_MACHINE_ID_PREFIX,
   decodeRemoteMachineThreadId,
   encodeRemoteMachineThreadId,
+  matchesThreadParent,
   resolveLauncherOwnerKey,
   resolveLauncherOwnerNode,
   resolveThreadOpenKey,
@@ -100,5 +101,28 @@ describe("resolveLauncherOwnerKey with this machine's node id", () => {
     const ref = { threadId: "launcher", environmentId: "pen-node-of-peer" };
     expect(resolveLauncherOwnerKey({}, ref, cards, "this-mac")).toBe(threadKey("launcher", peer));
     expect(resolveLauncherOwnerKey({}, { threadId: "launcher", environmentId: "peer" }, cards, "this-mac")).toBe(threadKey("launcher", peer));
+  });
+});
+
+describe("matchesThreadParent with this machine's node id", () => {
+  const peer = { nodeId: "peer", name: "Peer" };
+  type Card = { id: string; archivedAt: null; machine?: typeof peer | null; parent: null; launchedBy?: { threadId: string; environmentId: string | null; kind: string; via?: string } };
+  const localParent: Card = { id: "shared", archivedAt: null, machine: null, parent: null };
+  // A task the thread "shared" on another machine ("studio", whose card this map does not hold) delegated to the peer.
+  const delegated: Card = { id: "child", archivedAt: null, machine: peer, parent: null, launchedBy: { threadId: "shared", environmentId: "studio", kind: "launch", via: "delegate_task" } };
+  const launched: Card = { id: "launched", archivedAt: null, machine: peer, parent: null, launchedBy: { threadId: "shared", environmentId: "studio", kind: "launch" } };
+  const cards: Record<string, Card> = { shared: localParent, [threadKey("child", peer)]: delegated, [threadKey("launched", peer)]: launched };
+
+  it("never lists another machine's delegated or launched child under the same-id local thread", () => {
+    for (const matchMode of ["direct_or_delegated", "any"] as const) {
+      expect(matchesThreadParent(delegated, "shared", cards, { parentCard: localParent, matchMode, localNodeId: "this-mac" })).toBe(false);
+      expect(matchesThreadParent(delegated, "shared", cards, { parentCard: localParent, matchMode, localNodeId: null })).toBe(false);
+    }
+    expect(matchesThreadParent(launched, "shared", cards, { parentCard: localParent, matchMode: "launched_non_delegated", localNodeId: "this-mac" })).toBe(false);
+  });
+
+  it("still lists a child this machine delegated, named by its own node id", () => {
+    const mine: Card = { ...delegated, launchedBy: { ...delegated.launchedBy!, environmentId: "this-mac" } };
+    expect(matchesThreadParent(mine, "shared", { ...cards, [threadKey("child", peer)]: mine }, { parentCard: localParent, localNodeId: "this-mac" })).toBe(true);
   });
 });

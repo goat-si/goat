@@ -19,7 +19,7 @@ impl CuaAppEngine {
         if let Some(data_dir) = &self.data_dir {
             DriverLaunch::resolve_for_host(data_dir, data_dir.join("cua"), busy).await
         } else {
-            (self.launch.clone(), None)
+            (self.boot_launch(), None)
         }
     }
 
@@ -61,7 +61,7 @@ impl CuaAppEngine {
             crate::cua::status::resolve_launch_for(data_dir, crate::cua::driver::is_helper_busy())
                 .await
         } else {
-            (self.probe.clone(), None)
+            (self.boot_probe(), None)
         }
     }
 

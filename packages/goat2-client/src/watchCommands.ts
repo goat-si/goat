@@ -17,6 +17,7 @@ import type {
   ThreadId,
   VcsStatusUpdateKind,
 } from "@goat2/contracts-rs";
+import type { ThreadTarget } from "./threadCommands.ts";
 import type { CommandResult, FrameOf } from "./wire.ts";
 
 type BodyOf<T extends ClientFrame["type"]> = Omit<FrameOf<ClientFrame, T>, "reqId" | "clientRequestId">;
@@ -108,11 +109,6 @@ export interface LiveViewTargetInput {
   readonly machine?: MachineRef | null;
   readonly surface: PreviewFrameSurface;
   readonly tabId?: ScreenRelayTabId;
-}
-/** A thread key resolved to the raw card id and, for a thread on another machine, that machine. */
-export interface ThreadTarget {
-  readonly threadId: string;
-  readonly machine?: MachineRef;
 }
 
 const scopeFields = (scope: PanelScope): PanelScope => ({

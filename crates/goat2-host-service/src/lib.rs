@@ -11,6 +11,8 @@
 pub mod config;
 pub mod decommission;
 pub mod host_process;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod process_identity;
 pub mod service;
 pub mod ssh;
 pub mod update;

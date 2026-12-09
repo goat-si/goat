@@ -6,7 +6,7 @@ import { type EnvironmentId, OrchestrationProjectShell, type ProjectId, type Pro
 import * as Schema from "effect/Schema";
 import { findThreadCard, resolveLauncherOwnerKey, threadKey } from "../../../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
-import { useLocalNodeId } from "./fleetSnapshot.ts";
+import { readLocalNodeId, useLocalNodeId } from "./fleetSnapshot.ts";
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, subscribeNewThreadDraft, useListedProjects, useNewThreadDraft } from "../goat2/newThreadDraft";
 import { InNewThreadHero } from "../goat2/inNewThreadHero";
@@ -423,7 +423,7 @@ export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadSh
   });
   if (!lookup || activeRef === null) return null;
   const card = cardForRef(lookup, activeRef);
-  return card ? cardShell(card, lookup) : null;
+  return card ? cardShell(card, lookup, localNodeId) : null;
 }
 
 const READ_NULL_SHELL = () => null;
@@ -487,7 +487,7 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
     ) {
       return prev.shell;
     }
-    const decoded = cardShell(card, lookupCardsFor(card, cards, localNodeId));
+    const decoded = cardShell(card, lookupCardsFor(card, cards, localNodeId), localNodeId);
     // The sidebar shell cache ignores host-only fields. Publish a new snapshot when the
     // effective cwd changes even if the decoded v1 shell itself is otherwise identical.
     const shell = decoded !== null && prev?.shell === decoded && prev.key?.effectiveCwd !== key.effectiveCwd
@@ -500,11 +500,14 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
 }
 
 export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | null {
-  const cards = getActiveHostClient()?.getSnapshot().state.cards ?? currentPalettePort()?.cards();
+  const client = getActiveHostClient();
+  const cards = client?.getSnapshot().state.cards ?? currentPalettePort()?.cards();
   if (!cards) return null;
   const card = cardForRef(cards, ref);
   if (!card || !matchesRefEnvironment(ref, card)) return null;
-  return cardShell(card, cards);
+  // As useThreadShell: this machine's node id from the host's fleet (null until known: a launcher another machine names
+  // never resolves to a same-id local thread); a palette port without a host keeps the older inference.
+  return cardShell(card, cards, client ? readLocalNodeId(client) : undefined);
 }
 
 /** Lane F (new-thread brief, BranchToolbar): v1 useProject over GOAT 2's listed projects (and remote draft projects when

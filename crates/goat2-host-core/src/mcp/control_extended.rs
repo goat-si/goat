@@ -1553,13 +1553,14 @@ mod tests {
 
     #[test]
     fn settings_schema_matches_host_settings_and_control_allowlist() {
-        // worktreeCleanup uses skip_serializing_if = "Option::is_none", so populate it so
-        // serde_json::to_value emits every HostSettings field name.
+        // worktreeCleanup, cliProxyEndpoint, lanConnections and directMode use
+        // skip_serializing_if = "Option::is_none", so populate them so serde_json::to_value
+        // emits every HostSettings field name.
         let settings = goat2_contracts::HostSettings {
             worktree_cleanup: Some(goat2_contracts::WorktreeCleanup::Off),
             cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
             lan_connections: Some(false),
-            direct_mode: None,
+            direct_mode: Some(goat2_contracts::DirectMode::Off),
             ..goat2_contracts::HostSettings::default()
         };
         let serialized = serde_json::to_value(&settings).expect("serialize HostSettings");
