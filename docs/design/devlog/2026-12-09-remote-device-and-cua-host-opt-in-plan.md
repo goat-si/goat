@@ -8,8 +8,11 @@ Class: **C4** (remote control of screens and phones, permissions, wire contracts
 1. A thread on another machine shows that machine's devices (simulators, emulators, physical phones) **live, and
    a person can steer them**, from Desktop, Web and Mobile. The dead end "Live video and control stay there; open this
    thread on <machine>" (\`apps/web/src/i18n/translations/en/deviceUi.json:53\`) goes away.
-2. **Each host opts in explicitly** before its devices and its Computer Use desktop (#4146) can be watched or
-   controlled from another machine over Pen 2.
+2. **Default is allow all (owner, 2026-12-09, "기본은 전부 허용이야"): opt-out, not opt-in.** On a trusted Pen 2 host
+   (full Peer, ControlThreads) a person elsewhere can watch and steer its devices, its Computer Use desktop (#4146) and
+   its GOAT browser tabs by default. A person on that host can opt **out** or revoke at any time, per surface, and the
+   revocation takes effect at once. Lock fail-closed, blockSensitiveApps, per-device emergency stop, OS grants, per-app
+   admission, auditing, privacy (Pause/Private/Stop) and Pen 2 peer trust stay enforced.
 3. Also: the Settings > Devices OFF->ON footgun, physical **USB** phones \`allowControl\` default ON (with every
    existing guard kept), and a parity audit of remote Browser / Desktop live view and control against the same opt-in
    and the same Pen 2 frame/input transport.
@@ -29,8 +32,9 @@ Class: **C4** (remote control of screens and phones, permissions, wire contracts
 | Owner command | \`crates/goat2-host-core/src/core/commands/device_settings.rs:86-98\` | Runs the relay. |
 
 **Finding F1 (security, existing):** \`phoneInput\` is live on goat2: any full Peer with ControlThreads can drive a
-physical iPhone as operator, with no opt-in on the phone's host. No UI sends it yet, so nobody uses it; the opt-in gate
-(S2) must cover it before S5 makes it reachable.
+physical iPhone as operator, and the phone's host has no way to say no. Default-on is the owner's choice, but the
+host's opt-out (S2) must cover this path before S5 makes it reachable, and viewers must not use it on an owner that
+cannot enforce the opt-out (A-gate R1 #1).
 
 ### 2.2 Browser / Desktop live view across Pen 2 (the transport to reuse)
 
@@ -46,8 +50,13 @@ physical iPhone as operator, with no opt-in on the phone's host. No UI sends it 
 | Mobile (paired phone socket) | \`crates/goat2-host-ws/src/ws/phone.rs:95-137\` \`MobileLiveView\` from env \`GOAT2_MOBILE_LIVE_VIEW\` (default \`BrowserView\`; \`Full\` admits desktop and take control); policy :1366-1369 \`orchestration:operate\`. Mobile device previews (\`apps/mobile/src/features/devices/*\`) use the connected host's hub only. |
 
 **Finding F2 (policy gap, existing):** remote Desktop (computer use) and Browser live view and takeover already
-cross Pen 2 under ControlThreads trust alone, with no per-host opt-in. #4146 asks for one. Mobile's only gate is a
-process env var.
+cross Pen 2 under ControlThreads trust alone, and a host has no switch to refuse them. #4146 asks for per-host
+authority. Mobile's only gate is a process env var whose unset default (\`BrowserView\`) blocks desktop and takeover
+(\`phone.rs:81-137\`). Paired phones reach each host directly (1 hop) and drive its devices through that host's own
+HTTP/media routes (\`apps/mobile/src/features/devices/PhysicalIosDevicePreview.tsx:57,81\` \`/api/device/physical-ios/*/screenshot|act\`
+through \`penAwareFetch\`; \`DeviceStreamWebView.tsx:60-78\` hub stream with media tickets,
+\`crates/goat2-host-device/src/device/media_tickets.rs\`); \`DeviceSettings\` is \`LocalUiOnly\` on the phone socket
+(\`phone.rs:1148\`).
 
 ### 2.3 Settings and agent access
 
@@ -82,49 +91,57 @@ full-access agent can flip it through \`environment.settings_update\` (\`crates/
 The issue asks for a per-host opt-in, a defined remote authority, a migration that keeps existing authorized
 installs, and revocation.
 
-## 3. Decisions (owner sign-off needed on D1-D4; D5-D7 are proposed defaults)
+## 3. Decisions (owner decided 2026-12-09: default allow all, person opt-out)
 
-- **D1 Opt-in model.** New persisted host setting \`remoteLiveAccess\` (in \`HostSettings\`), one level per surface:
+- **D1 Opt-out model.** New persisted host setting \`remoteLiveAccess\` (in \`HostSettings\`), one level per surface,
+  **all default \`control\`** for fresh and existing installs (missing field reads \`control\`, like the other
+  default-true host settings):
 
-  | key | values | default (fresh install) | default (existing install, migration) |
+  | key | values | default | covers |
   |---|---|---|---|
-  | \`devices\` | \`off\` / \`view\` / \`control\` | \`off\` | \`off\` (nothing reached it from a UI before) |
-  | \`desktop\` (Computer Use) | \`off\` / \`view\` / \`control\` | \`off\` | **owner picks**: \`off\` (fail closed, #4146) or \`control\` (keep today's behaviour) |
-  | \`browser\` (GOAT browser tabs) | \`off\` / \`view\` / \`control\` | \`control\` | \`control\` (today's behaviour; a person's tab is lower risk than the whole desktop) |
+  | \`devices\` | \`off\` / \`view\` / \`control\` | \`control\` | simulators, emulators, physical phones (remote Device tab, paired phones' device routes, \`phoneFrame\`/\`phoneInput\`) |
+  | \`desktop\` | \`off\` / \`view\` / \`control\` | \`control\` | Computer Use live view and takeover (\`surface: desktop\`) |
+  | \`browser\` | \`off\` / \`view\` / \`control\` | \`control\` | GOAT browser live view and takeover (\`surface: browser\`) |
 
-  Recommendation: desktop \`off\` on both (matches #4146; the person turns it on once per host and sees why).
-  \`view\` admits \`SubscribePreviewFrames\` / \`phoneFrame\`; \`control\` also admits take/release/input and
-  \`phoneInput\`. The level is checked on the **owning host**, never on the viewer's host.
-- **D2 Who may change it.** Raising a level (\`off\`->\`view\`->\`control\`) is **person-origin only**: the host's
-  own UI, or a full-Peer remote Settings page (\`ManageSettings\` + ControlThreads, new capability
-  \`ui_remote_settings.live_access/1\`). **Agents never**: \`environment.settings_update\` / MCP refuse the key for
-  every caller including full-access, and it is not agent-accessible. Workers, voters and phones (Phone role) cannot
-  raise it. **Lowering is allowed from any person-origin surface** (including a paired phone with \`settings:write\`)
-  and takes effect at once (S2 revocation). This follows the 2026-12-07 "Remote machines" rule (remote by default under
-  the same trust as starting a thread there); the alternative, local-only raise, would block headless servers (Mac
-  mini) and needs that rule's written reason.
-- **D3 #4146 \`computer_use_enabled\`.** Same authority as D2 for **turning it on** (person-origin only, agents
-  refused), migration keeps existing \`true\` values; fresh **server** (headless) installs default \`false\`, desktop
-  app installs keep \`true\` (Lane MF data point). Owner confirms the server/desktop split.
-- **D4 Mobile env.** \`GOAT2_MOBILE_LIVE_VIEW\` becomes an upper bound for development (\`off\` still wins); the
-  persisted \`remoteLiveAccess\` decides for paired phones too (a paired phone is "remote" to the host). Default
-  behaviour today (browser view only) is kept by \`browser: control\` + \`desktop: off\` only if paired phones keep
-  needing \`orchestration:operate\` for control.
+  \`view\` admits \`SubscribePreviewFrames\` / \`phoneFrame\` / device screenshots; \`control\` also admits
+  take/release/input, \`phoneInput\` and device actions. Checked on the **owning host** only. Peer trust is still
+  required first (full Peer + ControlThreads; Worker/Voter/Phone-role peers never). The setting governs **remote**
+  callers (Pen peers and paired phones); the host's own local UI is not affected.
+- **D2 Who may change it.** Lowering (opt out / revoke) is allowed from any person-origin surface: the host's own UI,
+  a paired phone with \`settings:write\`, or a full Peer's remote Settings page; it applies at once (S2). Raising it back
+  is **person-origin only**: the host's own UI or a full Peer's remote Settings page (ManageSettings + ControlThreads,
+  \`ui_remote_settings.live_access/1\`). **Agents never change it** (MCP \`environment.settings_update\` refuses the key for
+  every caller, full-access included). Matches the 2026-12-07 "Remote machines" rule.
+- **D3 #4146 \`computer_use_enabled\`.** Stays default \`true\` everywhere (servers included); existing values kept.
+  The new piece is authority: **agents cannot turn it on** (refused \`person_required\`; turning it off stays allowed);
+  a person can turn it on locally or from a full Peer's remote Settings. Remote desktop view/control is governed by
+  \`remoteLiveAccess.desktop\` (D1); \`computer_use_enabled = false\` also ends remote desktop live view (nothing to show).
+  #4146's Input Monitoring prompt is already handled by Lane MF; out of scope here.
+- **D4 Mobile.** Production default follows \`remoteLiveAccess\`: with the default \`control\`, a paired phone gets device,
+  desktop and browser view and takeover (scope \`orchestration:operate\` for control, as today, \`phone.rs:1366-1369\`).
+  \`GOAT2_MOBILE_LIVE_VIEW\` stops being the production gate: unset means "follow the setting"; \`off\` / \`browser\`
+  remain **development overrides that only narrow**. Phones stay 1-hop: a phone sees a host's devices by connecting
+  to that host; it never pivots through one host to another (keeps \`phone.rs:1140-1152\`).
 - **D5 Transport.** Continuous device video rides the existing preview path (\`subscribe_preview_frames\` on
-  \`/mesh/panel_stream\`) with a new surface \`device\`, so viewer caps, latest-only slots, gate-cancel, keepalive,
-  takeover leases and revocation are shared. The one-shot \`phoneFrame\` stays as the fallback for an owner that
-  advertises \`phone_relay/1\` but not \`device_preview/1\` (polled at 1 fps max, only while visible).
-- **D6 Person vs agent on a device.** A person's take-control on a device pauses that device's agent session the
-  way the local Device panel's takeover does (wait-auth/paused state published in \`DeviceServiceState\`); release
-  restores it. Person input never needs the device's \`allowControl\` (that grant is for agents) but always needs
-  \`remoteLiveAccess.devices == control\` on the owner and passes the lock/secure gates.
+  \`/mesh/panel_stream\` and the phone socket) with a new surface \`device\`, sharing viewer caps, latest-only slots,
+  gate-cancel, keepalive, takeover leases and revocation. The one-shot \`phoneFrame\`/\`phoneInput\` is used **only** on an
+  owner that also advertises \`ui_remote_settings.live_access/1\` (it proves the owner enforces the opt-out); an owner
+  with only \`phone_relay/1\` gets \`remote_outdated\` ("update <machine> to watch its devices from here") (A-gate R1 #1).
+- **D6 Person vs agent on a device.** A person's take-control pauses that device's agent session as the local
+  Device panel's takeover does; release restores it. Person input never needs the device's \`allowControl\` (an
+  agent grant) but needs \`remoteLiveAccess.devices == control\` and passes lock/secure/blockSensitiveApps gates.
 - **D7 USB default ON.** Physical phones on **USB** start with agent \`allowControl = true\`; Wi-Fi transports stay
-  read-only until granted. A person's Disable/Revoke is **persisted** (\`device/config.json\`) so a restart, a
-  replug or a re-discovery never turns it back on.
+  read-only until granted. A person's Disable/Revoke is **persisted** so restart, replug or re-discovery never turns
+  it back on. Agent device access (\`enableAgentDeviceAccess\`) stays default \`true\` (\`config.rs:24-54\`, unchanged).
+- **D8 Rollout switch.** AGENTS.md: "Features split across lanes ship behind a switch until the last piece lands".
+  The new device surface is advertised (\`device_preview/1\`, host status \`remoteDevicePreview\`) only when the build
+  flag \`remote_device_live\` is on; it is turned on in the PR that lands the last of S2, S3, S4 and S5. S2 (opt-out
+  enforcement for the surfaces already live) ships first and is not behind the switch.
 
 ## 4. Security invariants (every slice keeps these; reviewers check each)
 
-1. **Owner decides.** Every remote view/control request is admitted on the owning host by
+1. **Owner decides.** Every remote view/control request (Pen peer panel stream, \`UiSettings\` device relay, and every
+   paired-phone socket frame, device HTTP route, hub media ticket and hub WebSocket) is admitted on the owning host by
    \`remoteLiveAccess[surface]\` **and** the existing peer trust (\`panel_peer_allowed\`: ControlThreads + Pen-proved
    device id; \`UiSettings\` also ManageSettings). A viewer-side flag never grants anything.
 2. **Revocation is immediate.** Lowering a level, revoking a peer, losing ControlThreads, device support OFF, the
@@ -147,8 +164,14 @@ installs, and revocation.
    secret filter (as #4633 :4); no device names beyond what \`DeviceSummary\` already sends; logs carry no frames.
 8. **Older peers fail closed:** \`remote_outdated\` before dialing a peer without the capability; an older owner
    never receives \`surface: "device"\` or the new input variant.
-9. **Persisted state fails closed:** unreadable \`settings.json\` -> \`remoteLiveAccess\` all \`off\`; unreadable
-   revoke list -> every physical phone read-only.
+9. **Persisted state fails closed:** a \`settings.json\` that exists but cannot be parsed -> \`remoteLiveAccess\` all \`off\`
+   (a missing field still reads \`control\`, the owner default); unreadable revoke list -> every physical phone read-only.
+10. **Old receivers are not surprised.** New \`NoPicture\` reasons and \`surface: device\` are sent only to receivers that
+   advertised they understand them (viewer hello capability \`preview_no_picture/2\`; phone hello capability); older
+   receivers get the nearest existing reason (\`RemoteAccessOff\` -> \`Stopped\`, \`DeviceLocked\`/\`SecureScreen\` -> \`Private\`).
+11. **Revoke wins races.** Device control grants, discovery auto-grants and revokes are serialised per stable device
+   identity; a revoke first invalidates control in memory (epoch bump, leases revoked, HID released), then persists; a
+   failed write keeps the device disabled and reports the error.
 
 ## 5. Contract and protocol changes
 
@@ -156,7 +179,7 @@ All additive, behind capabilities, closed (\`deny_unknown_fields\`), with golden
 
 1. \`crates/goat2-contracts/src/settings.rs\`: \`HostSettings.remote_live_access: RemoteLiveAccess
    {devices, desktop, browser: RemoteLiveLevel}\` (\`RemoteLiveLevel = off|view|control\`), serde defaults per D1,
-   \`HostSettingsPatch\` field; validator refuses agent callers (S2).
+   default \`control\` for each, \`HostSettingsPatch\` field; validator refuses agent callers (S2).
 2. \`crates/goat2-contracts/src/preview_frames.rs\`: \`PreviewFrameSurface::Device\`; new \`PreviewDeviceTarget
    {hostId?: string(1..256), deviceId: string(1..256)}\`; \`SubscribePreviewFrames\`, \`LiveViewTakeControl\`,
    \`LiveViewReleaseControl\`, \`LiveViewInput\` gain optional \`device: PreviewDeviceTarget\` (required iff
@@ -170,12 +193,30 @@ All additive, behind capabilities, closed (\`deny_unknown_fields\`), with golden
    RemoteLiveAccess\` (this host's own levels, for its Settings page). Per-peer levels reach the viewer through the
    owner's answer (\`NoPicture RemoteAccessOff\` / \`not_allowed reason=remote_live_access_off\`), so the UI can say
    "Turn on remote control in <machine>'s Settings".
-5. Phone socket (\`ws/phone.rs\`): \`MobileLiveView\` capabilities add \`device_preview_frames\` /
-   \`device_live_view_control\` when the persisted level allows.
+5. Phone socket (\`ws/phone.rs\`): \`MobileLiveView\` capabilities follow the persisted level (D4) and add
+   \`device_preview_frames\` / \`device_live_view_control\`; phone policy for \`SubscribePreviewFrames{surface: device}\`
+   = \`orchestration:read\`, device take/release/input = \`orchestration:operate\`; \`DeviceSettings\` without \`machine\`
+   \`{kind: state}\` becomes \`orchestration:read\` (lists that host's devices); setup changes stay \`LocalUiOnly\`.
+6. Old-receiver mapping (§4.10): hello capability \`preview_no_picture/2\` for web/desktop hosts and phones.
 
 ## 6. Slices (parallel where marked)
 
-Dependency graph: **S1** -> {S2, S3, S4, S7, S8} in parallel -> {S5, S6, S9} -> S10. S11, S12 and S13 are independent of S1.
+Dependency graph (A-gate R1 #8): **S1** -> **S2** (enforcement) and, in parallel, S3, S4. S5 and S8 need S2+S3+S4.
+S6, S7 and S10 need S2. S9 needs S5+S6. S11, S12, S13 need nothing and can start now. The device surface stays
+behind \`remote_device_live\` (D8) until S2, S3, S4 and S5 have all landed.
+
+\`\`\`mermaid
+flowchart LR
+  S1 --> S2 & S3 & S4
+  S2 --> S5 & S6 & S7 & S8 & S10
+  S3 --> S5 & S8
+  S4 --> S5 & S8
+  S5 --> S9
+  S6 --> S9
+  S11
+  S12
+  S13
+\`\`\`
 
 | Slice | Title | Class | Files (main) | Depends |
 |---|---|---|---|---|
@@ -183,12 +224,12 @@ Dependency graph: **S1** -> {S2, S3, S4, S7, S8} in parallel -> {S5, S6, S9} -> 
 | S2 | Owner-side opt-in enforcement + revocation (all surfaces, incl. existing \`phoneFrame\`/\`phoneInput\`) | C4 | \`goat2-host-ws\` peer/panel_stream.rs, peer/mod.rs, live_view_control.rs, phone.rs; \`goat2-host-core\` core/commands/device_settings.rs, ws/remote_settings.rs, control (settings_update deny) | S1 |
 | S3 | Device live frames hub + takeover on the owner | C4 | new \`goat2-host-device/src/device/live_frames.rs\`, phone_relay.rs (shared gates), mod.rs (pause/resume on person takeover); \`goat2-host-ws\` preview.rs, panel_stream.rs (device surface) | S1 |
 | S4 | Home host relay for the device surface | C3 | \`goat2-host-ws\` remote_panel/stream.rs (subscribe/take/release/input with \`device\`, \`remote_outdated\`), feeds_status.rs (\`remoteDevicePreview\`) | S1 |
-| S5 | Web remote Device tab live + control | C3 | \`apps/web/.../device/RemoteDeviceView.tsx\` (+ new \`RemoteDeviceLive.tsx\`), \`preview-sessions/livePictureSource.ts\` (device target), \`host/client/watches.ts\`, i18n 7 locales | S3, S4 |
+| S5 | Web remote Device tab live + control | C3 | \`apps/web/.../device/RemoteDeviceView.tsx\` (+ new \`RemoteDeviceLive.tsx\`), \`preview-sessions/livePictureSource.ts\` (device target), \`host/client/watches.ts\`, i18n 7 locales | S2, S3, S4 |
 | S6 | Web remote Browser/Desktop take-control parity | C3 | \`PreviewSessionPicture.tsx:246-252\` (\`machine\` on \`liveControlTarget\`), \`RemoteBrowserLiveView.tsx\` (take/release/input), \`packages/v1/client-runtime/src/goat2/liveViewMethods.ts\` | S2 |
 | S7 | Settings UI: "Remote access from other machines" (local + remote host) | C3 | new \`apps/web/.../settings/RemoteLiveAccessSection.tsx\` used by Devices and Computer use pages; remote write through \`ui_remote_settings.live_access/1\` | S1, S2 |
-| S8 | Mobile: remote device + desktop live/control | C3 | \`packages/goat2-client\` (watchCommands.ts, remoteCaps.ts, hostStatusFlags.ts), \`apps/mobile/src/features/devices/\` (new \`RemoteDevicePreview.tsx\`), \`features/browser/useGoat2LiveView.ts\` (device surface) | S3, S4 |
+| S8 | Mobile: device + desktop live/control under the host policy | C3 | \`crates/goat2-host-ws/src/ws/phone.rs\` (D4 defaults, scopes), \`packages/goat2-client\` (watchCommands.ts, remoteCaps.ts, hostStatusFlags.ts), \`apps/mobile/src/features/devices/*\`, \`features/browser/useGoat2LiveView.ts\` | S2, S3, S4 |
 | S9 | Remote "why" surfaces | C2 | RemoteDeviceView/Browser/Desktop show \`remote_live_access_off\` with the machine name and a link to that machine's Settings page | S5, S6 |
-| S10 | #4146: computer use enable authority + server default | C4 | \`goat2-contracts\` settings.rs (server default), \`goat2-host-core\` control (deny agent raise), migration test | S2 |
+| S10 | #4146: computer use enable authority (agents cannot turn it on) | C4 | \`goat2-host-core\` control (deny agent raise), remote settings write path, tests | S2 |
 | S11 | Settings > Devices footgun | C2 | \`DeviceSettingsScreen.tsx:479,571\`, \`devicesSettingsPage.test.tsx\` | - |
 | S12 | Physical USB phones \`allowControl\` default ON + persisted revoke | C4 | \`goat2-host-device\` config.rs, physical_ios/mod.rs:343-346,530-537,1417-1452, device/mod.rs:196-206,1750-1810,3406-3418, android_routes.rs | - |
 | S13 | Projectless-thread \`device_access_disabled\` fix | C2 | \`goat2-host-core/src/mcp/device_dispatch.rs:54-72,174-182,212-224\` | - |
@@ -207,12 +248,20 @@ Dependency graph: **S1** -> {S2, S3, S4, S7, S8} in parallel -> {S5, S6, S9} -> 
   \`PhoneInput\` Control, refusal reason \`remote_live_access_off\`).
 - Watch \`HostSettings\` changes in the panel stream loop (beside \`members.changed()\` :96): a lowered level drops the
   affected subs, writes \`NoPicture RemoteAccessOff\`, calls \`revoke_all_thread_tokens\` / \`revoke_and_rotate\`.
-- Phone socket: \`MobileLiveView::admits\` (:123-137) also consults the persisted level (D4).
+- Paired phones (A-gate R1 #2): enforce the same level on **every** phone path to devices, not only socket frames:
+  \`MobileLiveView::admits\` (:123-137); the device HTTP routes a phone reaches through Pen (\`/api/device/physical-ios/{udid}/screenshot\`,
+  \`/act\`, \`/input\` WS, \`/api/device/*\` reads, \`/api/device-hub/*\` stream and input sockets) via one middleware that
+  classifies the caller (local UI bearer = local, Pen-proxied phone or peer = remote) and checks \`devices\`
+  view/control; media ticket minting (\`device/media_tickets.rs\`) checks it too and tickets are revoked when the level
+  drops (open hub sockets for remote callers are closed). Inventory the routes in the PR description from the router,
+  and add one bypass test per route (level \`off\` -> 403 \`remote_live_access_off\`; \`view\` -> actions 403).
 - \`environment.settings_update\` (control) refuses \`remoteLiveAccess\` for agent callers; \`ui_remote_settings\` admits it
   only with \`live_access/1\`, ManageSettings + ControlThreads, person-origin.
 - Tests (two-host, \`crates/goat2-host/tests/remote_live_access.rs\`): each surface x each level x
   {subscribe, take, input, phoneFrame, phoneInput}; lowering mid-stream ends the stream and lease (proves HID
-  release); agent caller cannot raise; worker/voter/phone cannot raise; unreadable settings -> off.
+  release); agent caller cannot raise; worker/voter/phone cannot raise; corrupt settings -> off, missing field ->
+  control; an owner with only \`phone_relay/1\` is refused \`remote_outdated\` by the viewer's host (A-gate R1 #1, test
+  with an old relay-capable fake owner); old receivers get mapped \`NoPicture\` reasons (§4.10).
 
 ### S3 Device live frames + takeover on the owner (C4)
 - \`DeviceLiveFrames\` hub: one capture task per \`(hostId, deviceId)\` while >= 1 viewer; per-source interval floor
@@ -258,7 +307,10 @@ Dependency graph: **S1** -> {S2, S3, S4, S7, S8} in parallel -> {S5, S6, S9} -> 
   reachable; lowering applies at once.
 
 ### S8 Mobile (C3, PR boots \`GOAT Dev iPhone\` and attaches a simulator screenshot per AGENTS.md §8)
-- goat2-client: \`watchPreviewFrames\` accepts \`device\` + \`machine\`; caps from host status.
+- Host: \`MobileLiveView\` default = follow \`remoteLiveAccess\` (D4), env only narrows; phone policy rows of §5.5;
+  a packaged-default end-to-end test (\`crates/goat2-host/tests/phone_live_view.rs\`, no env set): device view, take
+  control, input, and desktop takeover succeed; level lowered -> stream ends, lease released (A-gate R1 #5).
+- goat2-client: \`watchPreviewFrames\` accepts \`surface: device\` + \`device\` (no \`machine\`: phones stay 1-hop); caps from hello.
 - \`RemoteDevicePreview.tsx\` mirrors \`PhysicalIosDevicePreview\` UX with frames from the preview feed; take control
   through \`liveViewControlQueue.ts\`.
 
@@ -267,17 +319,19 @@ Dependency graph: **S1** -> {S2, S3, S4, S7, S8} in parallel -> {S5, S6, S9} -> 
   on in <machine>'s Settings > <page>." with a link that opens that machine's Settings page (remote settings exists).
 
 ### S10 #4146 (C4)
-- Server installs (no desktop app, \`GOAT2_SERVER\`/headless detection already used by the CUA driver path) default
-  \`computer_use_enabled = false\` **only when settings.json has no value**; existing files keep their value.
-- Agent callers cannot set \`computer_use_enabled: true\` (refused \`person_required\`); setting it false stays allowed.
-- Tests: migration (absent -> server false / desktop true; explicit true kept), agent raise refused, person raise allowed.
+- \`computer_use_enabled\` stays default \`true\` (owner 2026-12-09); no migration.
+- Agent callers cannot set \`computer_use_enabled: true\` (refused \`person_required\`); setting it false stays allowed;
+  a person can set it from the host's UI or a full Peer's remote Settings.
+- \`computer_use_enabled = false\` ends remote desktop live view and takeover at once (S2 revocation hook).
+- Tests: agent raise refused (full-access included), agent lower allowed, person raise allowed locally and remotely.
 
 ### S11 Settings > Devices footgun (C2)
 - \`DeviceSettingsScreen.tsx:479\`: OFF sends only \`{enableDeviceSupport:false}\` (host already denies agents while
   support is off, \`device/mod.rs:906-909\`), so ON restores the person's prior agent setting. Existing installs where
   OFF already cleared it: ON shows the agent row inline with a one-tap "Allow agents too" when \`agentAccessEnabled\` is
   false.
-- Move \`agent-device-access\` (:571) directly under \`device-support\` (:477-479), above platform rows.
+- Move \`agent-device-access\` (:571) directly under \`device-support\` (:477-479), above platform rows; when agent
+  access is off, the row says what agents get (\`device_access_disabled\`) so the cause is visible above the fold.
 - Test: OFF->ON keeps agent access; row order; no \`enableAgentDeviceAccess\` in the OFF request.
 
 ### S12 Physical USB phones allowControl default ON (C4)
@@ -286,16 +340,26 @@ Dependency graph: **S1** -> {S2, S3, S4, S7, S8} in parallel -> {S5, S6, S9} -> 
 - iOS: on discovery, a USB device (\`wifi_host.is_none()\`) not in the revoked set gets \`allow_control = true\` via
   \`set_control_mode\`; Wi-Fi stays false. Android: a USB transport (serial not \`host:port\`) not revoked gets a grant on
   discovery with its hardware serial; Wi-Fi stays read-only.
-- Disable/Revoke writes the key before revoking leases (persist first, then act); Enable removes it.
+- Revoke (A-gate R1 #4): under a per-device-identity mutex shared with discovery auto-grant and Enable, first
+  invalidate in memory (\`allow_control = false\`, epoch bump, leases revoked, HID released, Android grant removed),
+  then persist the key; a failed write keeps the device disabled in memory and returns \`settings_failed\`. Discovery
+  auto-grant re-reads the revoked set and the generation inside the same mutex, so a revoke that landed first always
+  wins. Enable removes the key, then grants.
 - Unchanged: lock fail-closed, blockSensitiveApps, per-device pause, emergency stop (which also does not clear
   \`allowControl\`, matching today), agent device access setting still required.
 - Tests: fresh USB iPhone/Android -> allowControl true; Wi-Fi -> false; revoke survives restart and replug; corrupt
-  config -> all read-only; emergency stop still halts.
+  config -> all read-only; emergency stop still halts; failed revoke write keeps the device disabled; a discovery pass
+  racing a revoke never re-grants; Android identity change (same adb serial, new hardware serial) starts read-only.
 
-### S13 Projectless threads (C2)
-- \`resolve_caller_project == None\` -> use the host default (\`agent_access_allowed_for(None)\`), not a hard refusal;
-  archived cards stay refused with a distinct reason \`thread_archived\`. Message text names the real cause.
-- Test: projectless thread allowed when the host default is on, refused when off; archived refused.
+### S13 Projectless threads (C4 after A-gate R1 #3: an authorization decision)
+- Replace \`resolve_caller_project -> Option<String>\` with an outcome: \`Project(id)\` | \`VerifiedProjectless\` (active
+  card, no \`project_id\`) | \`Archived\` | \`UnknownCaller\` (no card) | \`MissingProject\` (card names a project the store
+  does not have) | \`LookupFailed\` (project store error).
+- Only \`Project(id)\` (its override or the host default) and \`VerifiedProjectless\` (host default) can be allowed.
+  \`Archived\` -> \`thread_archived\`; \`UnknownCaller\` / \`MissingProject\` / \`LookupFailed\` -> refused with their own reason
+  and message (never the "turn the switch on" text). Applied at all three sites (\`device_dispatch.rs:54-72\`,
+  \`:174-182\`, \`:212-224\`).
+- Tests: every outcome x host default on/off x project override allow/deny, at all three sites.
 
 ## 7. Verification floor (per slice, before its PR)
 
@@ -303,9 +367,35 @@ Dependency graph: **S1** -> {S2, S3, S4, S7, S8} in parallel -> {S5, S6, S9} -> 
   \`--test remote_live_access\`, \`--test remote_thread_view\`, \`--test phone_live_view\`), \`cargo fmt --check\`,
   \`cargo clippy -p <crates>\`. Contracts: bless + plain run.
 - TS: \`pnpm -r typecheck\`, \`pnpm check:ratchets\`, affected vitest suites; web/mobile UI with screenshots.
-- Live: one two-machine mesh run (Mac with simulator + USB iPhone, Linux/Mac viewer): view, take, input, lock the
-  iPhone mid-stream (picture withheld), lower the level mid-stream (stream ends, HID released). Record in this devlog.
+- Live: one two-machine mesh run (Mac with simulator + USB iPhone, Linux/Mac viewer) and one paired-phone run on a
+  packaged default install: view, take, input, lock the iPhone mid-stream (picture withheld), opt out mid-stream
+  (stream ends, HID released, phone's device routes refused). Record in this devlog.
 
 ## 8. Audit (A-gate)
 
-(filled after the Terra xhigh audit rounds)
+### Owner decision folded in (2026-12-09, after the draft)
+
+"기본은 전부 허용이야": default allow all, person opt-out. D1 (all surfaces default \`control\`), D3 (computer use
+stays default on; only agent raise is refused), D4 (mobile follows the setting, env only narrows) were rewritten.
+USB \`allowControl\` and agent device access default ON were already in the draft (D7).
+
+### Round 1 (codex gpt-6.1-terra xhigh, thread thr_ffa3c63193493671dd25266b64b3a690): BLOCK, 6 P1 + 2 P2
+
+| # | Sev | Finding | Fold |
+|---|---|---|---|
+| 1 | P1 | One-shot fallback on a \`phone_relay/1\`-only owner bypasses the host policy (operator iOS input) | D5: one-shot only with \`live_access/1\`; else \`remote_outdated\`; S2 test with an old relay-capable owner |
+| 2 | P1 | Paired-phone device HTTP/media/hub routes are outside \`MobileLiveView::admits\` | F2 inventory; §4.1; S2 middleware on every device route + ticket minting + socket close on revoke, bypass test per route |
+| 3 | P1 | Projectless fallback would also admit missing card/project and lookup errors | S13 rewritten with six outcomes, only verified projectless uses the host default; tests at all three sites |
+| 4 | P1 | USB revoke persisted before invalidating; discovery race | §4.11; S12 revoke invalidates first, then persists, serialised per identity with discovery; failure keeps disabled |
+| 5 | P1 | Mobile cannot reach control under the env default; \`DeviceSettings\` LocalUiOnly on phone | D4 production default follows the setting; §5.5 phone scopes; S8 packaged-default e2e test |
+| 6 | P1 | Browser default contradicted opt-in | Resolved by the owner decision: every surface default \`control\`, opt-out per host |
+| 7 | P2 | New \`NoPicture\` reasons reach old viewers/phones | §4.10 + §5.6: capability-gated, mapped to existing reasons for old receivers |
+| 8 | P2 | Slice graph let UI ship before enforcement | Graph rewritten (S5, S8 need S2); D8 rollout switch \`remote_device_live\` |
+
+GOAT 1 note from R1: v1 resolves device hub media through fresh scoped WebSocket tickets
+(\`packages/v1/client-runtime/src/state/deviceHubAccess.ts:1\`); S2 checks the level at ticket minting and revokes
+tickets on opt-out, so that path is covered.
+
+### Round 2
+
+(pending)
