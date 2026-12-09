@@ -70,9 +70,8 @@ async fn a_healthy_start_reports_operational_on_health() {
 #[tokio::test]
 async fn a_failed_recovery_keeps_the_listener_serving_reads_and_refusing_writes() {
     let dir = tempfile::tempdir().unwrap();
-    // A first start makes the main bot and its thread.
+    // A first start makes the main bot and its thread (its shutdown waits for that recovery).
     let first = goat2_host::server::start(cfg(dir.path())).await.unwrap();
-    health_once(first.ready.port, "operational").await;
     first.shutdown().await;
     std::fs::remove_dir_all(dir.path().join("bots")).unwrap();
     std::fs::write(dir.path().join("bots"), b"not a folder").unwrap();
