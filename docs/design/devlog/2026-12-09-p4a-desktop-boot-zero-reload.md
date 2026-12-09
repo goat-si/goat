@@ -41,10 +41,10 @@ No P0. Fixed:
 
 - P1: a rebind dropped the old socket without a "closed" state, so HostClient skipped its disconnect cleanup (outbox
   "sending" never turned unconfirmed, retained commands such as delete_thread never settled). setEndpoint now reports
-  "closed" before it waits or reconnects; \`transport.test.ts\` puts a HostClient on the transport and checks a retained
+  "closed" before it waits or reconnects; `transport.test.ts` puts a HostClient on the transport and checks a retained
   command settles.
 - P1: the composer microphone probed once before the host was up and stayed "unavailable". ComposerVoiceButton and
-  VoiceSettingsPage probe again on every endpoint change; \`ComposerVoiceButton.test.tsx\` covers it.
+  VoiceSettingsPage probe again on every endpoint change; `ComposerVoiceButton.test.tsx` covers it.
 - P2: the supervisor's first phase "stopped" read as "down" (offline) while the host start waited for the login shell;
   it is pending now.
 
@@ -52,7 +52,7 @@ Kept, by decision: a new desktop shell with an older web bundle (only possible w
 dist) stays offline, because the shell no longer reloads. Packaged apps ship both halves together.
 
 GOAT 1 comparison (reported by the reviewer): v1 creates its main window only after the backend is ready and shows a
-small connecting splash until then (\`apps/desktop/src/window/DesktopWindow.ts\` at \`916b5ccc1b2\`), and reads the bearer
+small connecting splash until then (`apps/desktop/src/window/DesktopWindow.ts` at `916b5ccc1b2`), and reads the bearer
 token live over IPC. This slice loads the real page at once and binds the token live instead.
 
 ## Active Branches/SHAs
