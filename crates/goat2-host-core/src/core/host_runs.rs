@@ -257,6 +257,17 @@ impl Host {
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
     ) -> Result<actor::CancelTaskOutcome, actor::Refusal> {
+        self.cancel_task_with(id, reason, stopped_by, false).await
+    }
+
+    /// [Self::cancel_task]; `hold` holds the queue without a stopper too (stopCascade).
+    pub(crate) async fn cancel_task_with(
+        &self,
+        id: &ThreadId,
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+        hold: bool,
+    ) -> Result<actor::CancelTaskOutcome, actor::Refusal> {
         let cause = StartStopCause::Cancel {
             reason: reason.clone(),
             stopped_by: stopped_by.clone(),
@@ -265,6 +276,7 @@ impl Host {
         let follow_up = Msg::CancelTask {
             reason: reason.clone(),
             stopped_by: stopped_by.clone(),
+            hold,
             reply,
         };
         let cancelled = |run_id| actor::CancelTaskOutcome {
@@ -281,6 +293,7 @@ impl Host {
         let message = Msg::CancelTask {
             reason,
             stopped_by,
+            hold,
             reply,
         };
         let answer = self.ask_through(id, &slot, message).await;

@@ -255,6 +255,7 @@ pub(crate) async fn assert_nothing_left(host: &Host, thread: &ThreadId) {
         ask(host, thread, |reply| Msg::CancelTask {
             reason: None,
             stopped_by: None,
+            hold: false,
             reply,
         }),
     )

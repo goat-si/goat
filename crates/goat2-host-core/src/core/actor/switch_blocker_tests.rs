@@ -366,6 +366,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
         .send(Msg::CancelTask {
             reason: Some("cancel pending goal".into()),
             stopped_by: None,
+            hold: false,
             reply: cancel_tx,
         })
         .unwrap();

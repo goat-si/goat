@@ -1388,8 +1388,8 @@ impl Service {
             {
                 return invalid(e, "invalid interrupt arguments".into());
             }
-            if decoded.stop_cascade {
-                return Unshipped::StopCascade.surface();
+            if decoded.stop_cascade && decoded.run_id.is_some() {
+                return invalid(e, api::STOP_CASCADE_WITH_RUN_ID.into());
             }
             if let Err(error) = self
                 .host

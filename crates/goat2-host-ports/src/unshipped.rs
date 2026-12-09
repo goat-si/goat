@@ -24,8 +24,6 @@ pub enum Unshipped {
     CheckpointFork,
     /// `thread.merge_back` from a checkpoint source point.
     CheckpointMergeBack,
-    /// `thread.interrupt` with `stopCascade: true`.
-    StopCascade,
     /// `attachment.send` to a thread other than the caller's.
     CrossThreadAttachment,
     /// `reportDelivery: "inbox"` on a launch.
@@ -56,7 +54,6 @@ impl Unshipped {
             }
             Self::CheckpointFork => "checkpoint fork is not available yet",
             Self::CheckpointMergeBack => "checkpoint merge-back is not available yet",
-            Self::StopCascade => "stopCascade is not available yet",
             Self::CrossThreadAttachment => {
                 "Attachments can be sent only to the calling thread; other threads are not available yet"
             }
@@ -87,12 +84,12 @@ mod tests {
 
     #[test]
     fn a_refusal_is_unavailable_not_available_and_never_retryable() {
-        let SurfaceResult::Error { error } = Unshipped::StopCascade.surface() else {
+        let SurfaceResult::Error { error } = Unshipped::CheckpointFork.surface() else {
             panic!("an unshipped option is refused");
         };
         assert_eq!(error.code, ErrorCode::Unavailable);
         assert_eq!(error.reason, "not_available");
-        assert_eq!(error.message, "stopCascade is not available yet");
+        assert_eq!(error.message, "checkpoint fork is not available yet");
         assert!(!error.retryable);
         assert!(error.details.is_none());
     }

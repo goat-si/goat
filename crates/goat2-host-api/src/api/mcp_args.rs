@@ -547,6 +547,10 @@ pub struct ThreadInterruptArgs {
     pub client_request_id: String,
 }
 
+/// The refusal of `runId` with `stopCascade: true`, which stops the whole thread (GOAT 1
+/// `OrchestratorMcpService.ts:3616-3620` @ 916b5ccc1b2).
+pub const STOP_CASCADE_WITH_RUN_ID: &str = "stopCascade stops the whole thread; omit runId.";
+
 /// `thread.stop`: stop the thread's current run without sending it anything.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

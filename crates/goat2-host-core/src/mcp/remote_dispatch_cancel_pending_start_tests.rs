@@ -173,6 +173,7 @@ async fn peer_cancel_answers_while_the_named_threads_engine_start_is_held() {
             "status": "cancelled",
             "stoppedRunId": run,
             "descendants": 0,
+            "childrenStopped": [],
         })
     );
 

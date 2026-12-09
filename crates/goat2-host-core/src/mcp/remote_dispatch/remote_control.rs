@@ -3,7 +3,6 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
-use goat2_host_ports::unshipped::Unshipped;
 
 /// Remote `thread.send` routed over Pen 2.
 pub async fn thread_send_remote(
@@ -370,7 +369,7 @@ pub async fn thread_interrupt_remote(
     args: crate::api::ThreadInterruptArgs,
 ) -> SurfaceResult {
     if args.stop_cascade {
-        return Unshipped::StopCascade.surface();
+        return stop_cascade_remote(host, caller, peer_host, args).await;
     }
     // An outside MCP client carries its runtime-mode ceiling to the owning machine, which checks it
     // against the thread's current mode in the thread's actor (local: interrupt_thread_with_ceiling).
@@ -397,6 +396,114 @@ pub async fn thread_interrupt_remote(
         caller_runtime_mode: None,
     };
     stop_remote(host, caller, peer_host, body).await
+}
+
+/// `thread.interrupt` with `stopCascade` on this machine, as GOAT 1 stops a whole thread
+/// (`OrchestratorMcpService.ts:3615-3651` @ 916b5ccc1b2): cancelled as `task.cancel` does (run
+/// ended, start withdrawn, queue held), then the threads it started or launched here.
+pub(crate) async fn stop_cascade_here(
+    host: &Host,
+    id: &ThreadId,
+    reason: Option<String>,
+) -> SurfaceResult {
+    let outcome = match cancel_and_hold(host, id, reason.clone(), None).await {
+        Ok(outcome) => outcome,
+        Err(r) => {
+            let e = crate::api::command_error(r.code, r.message);
+            return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
+        }
+    };
+    let (stopped, failed) = cancel_descendants(host, id, &reason, None).await;
+    let mut out = json!({
+        "threadId": id, "runId": outcome.stopped_run_id, "stopCascade": true,
+        "status": cascade_status(outcome.stopped_run_id.is_some()), "childrenStopped": stopped,
+    });
+    if !failed.is_empty() {
+        out["childrenNotStopped"] = json!(failed);
+    }
+    SurfaceResult::ok(out)
+}
+
+/// GOAT 1's statuses for a whole-thread stop (`OrchestratorMcpService.ts:3647-3650`).
+fn cascade_status(stopped_a_run: bool) -> &'static str {
+    if stopped_a_run {
+        "interrupt_requested"
+    } else {
+        "no_active_run"
+    }
+}
+
+/// [Host::cancel_task] with the queue held, as a Stop holds it: a plain cancel holds a running
+/// thread's queue only for a named stopper.
+pub(super) async fn cancel_and_hold(
+    host: &Host,
+    id: &ThreadId,
+    reason: Option<String>,
+    stopped_by: Option<goat2_contracts::StoppedBy>,
+) -> Result<crate::core::actor::CancelTaskOutcome, crate::core::actor::Refusal> {
+    host.cancel_task_with(id, reason, stopped_by, true).await
+}
+
+/// [cancel_and_hold] for each thread `root` started or launched here: (stopped, not stopped).
+pub(super) async fn cancel_descendants(
+    host: &Host,
+    root: &ThreadId,
+    reason: &Option<String>,
+    stopped_by: Option<goat2_contracts::StoppedBy>,
+) -> (Vec<ThreadId>, Vec<ThreadId>) {
+    let (mut stopped, mut failed) = (Vec::new(), Vec::new());
+    for child in descendants_here(host, root) {
+        match cancel_and_hold(host, &child, reason.clone(), stopped_by.clone()).await {
+            Ok(_) => stopped.push(child),
+            Err(_) => failed.push(child),
+        }
+    }
+    (stopped, failed)
+}
+
+/// `thread.interrupt` with `stopCascade` and `host`: the owning machine cancels the thread and
+/// its own threads there ([task_cancel_remote]). A machine without remote cancel gets the plain
+/// interrupt and the answer says `stopCascade: false` (GOAT 1 `ChannelRemoteWorkers.ts:2683-2700`).
+async fn stop_cascade_remote(
+    host: &Host,
+    caller: &Caller,
+    peer_host: &str,
+    args: crate::api::ThreadInterruptArgs,
+) -> SurfaceResult {
+    let (id, reason) = (args.thread_id, args.reason);
+    match task_cancel_remote(host, caller, peer_host, id.clone(), reason.clone()).await {
+        RemoteCancelOutcome::Answered(SurfaceResult::Ok { value, .. }) => {
+            let stopped_a_run = !value["stoppedRunId"].is_null();
+            let mut out = json!({
+                "threadId": id, "runId": value["stoppedRunId"], "status": cascade_status(stopped_a_run),
+                "stopCascade": true, "host": value["host"],
+            });
+            for key in ["childrenStopped", "childrenNotStopped"] {
+                if let Some(children) = value.get(key) {
+                    out[key] = children.clone();
+                }
+            }
+            SurfaceResult::ok(out)
+        }
+        RemoteCancelOutcome::NotSent(SurfaceResult::Error { error })
+            if error.reason == "remote_outdated" =>
+        {
+            tracing::warn!(target: "goat2_host_core::mcp::remote_dispatch", peer = %peer_host, "this peer cannot cancel remote work; interrupting the thread's run only");
+            let caller_thread_id = caller.thread_id.clone();
+            let body = PeerRpcBody::InterruptThread {
+                caller_thread_id,
+                thread_id: id,
+                run_id: None,
+                reason,
+                ceiling: None,
+                caller_runtime_mode: None,
+            };
+            stop_remote(host, caller, peer_host, body).await
+        }
+        RemoteCancelOutcome::Answered(r)
+        | RemoteCancelOutcome::NotSent(r)
+        | RemoteCancelOutcome::Unknown(r) => r,
+    }
 }
 
 /// What one remote cancel attempt did ([cancel_dispatched]).

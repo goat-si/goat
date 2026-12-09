@@ -1,7 +1,6 @@
 //! thread.read, thread.wait and thread interrupts: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
-use goat2_host_ports::unshipped::Unshipped;
 
 impl Host {
     /// The [McpHost::thread_read] effect.
@@ -386,6 +385,15 @@ impl Host {
         caller: &Caller,
         args: crate::api::ThreadInterruptArgs,
     ) -> SurfaceResult {
+        if args.stop_cascade && args.run_id.is_some() {
+            let m = crate::api::STOP_CASCADE_WITH_RUN_ID;
+            return err(ErrorCode::InvalidRequest, "invalid_params", m);
+        }
+        if args.stop_cascade && outside_client_for_caller(caller).is_some() {
+            // A cancel takes no client ceiling into the thread's actor, as an interrupt does.
+            let m = "stopCascade is for GOAT threads; interrupt without it.";
+            return err(ErrorCode::PermissionDenied, "capability_denied", m);
+        }
         match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
             Ok(Some(peer_host)) => {
                 return crate::mcp::remote_dispatch::thread_interrupt_remote(
@@ -399,9 +407,6 @@ impl Host {
         if let Err(error) = self.authorize_thread_interrupt(caller, &args).await {
             return error.into();
         }
-        if args.stop_cascade {
-            return Unshipped::StopCascade.surface();
-        }
         // Held across the interrupt as thread_stop holds it across Msg::Stop: a call whose run
         // has ended (or was fenced by a person's Stop) interrupts nothing (lane E P2).
         let _fenced = match self.fence(caller).await {
@@ -410,6 +415,10 @@ impl Host {
         };
         if let Err(error) = self.authorize_thread_interrupt(caller, &args).await {
             return error.into();
+        }
+        if args.stop_cascade {
+            let id = &args.thread_id;
+            return crate::mcp::remote_dispatch::stop_cascade_here(self, id, args.reason).await;
         }
         let id = args.thread_id.clone();
         let input = crate::api::InterruptArgs {

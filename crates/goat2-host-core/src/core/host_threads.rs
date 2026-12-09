@@ -312,7 +312,7 @@ impl Host {
             .insert(id.clone());
     }
 
-    pub(crate) fn is_queue_held(&self, id: &ThreadId) -> bool {
+    pub fn is_queue_held(&self, id: &ThreadId) -> bool {
         self.inner
             .held_queues
             .lock()

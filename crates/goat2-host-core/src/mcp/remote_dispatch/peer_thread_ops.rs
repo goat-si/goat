@@ -282,10 +282,7 @@ pub(super) async fn handle_remote_cancel(
     };
     // Never queued behind a start in flight (`begin_run` awaiting the engine): that start is
     // cancelled out of band and the actor's part follows unawaited (Host::cancel_task).
-    let outcome = match host
-        .cancel_task(&card.id, reason.clone(), stopped_by.clone())
-        .await
-    {
+    let outcome = match cancel_and_hold(host, &card.id, reason.clone(), stopped_by.clone()).await {
         Ok(outcome) => outcome,
         Err(r) => {
             let e = crate::api::command_error(r.code, r.message);
@@ -307,11 +304,8 @@ pub(super) async fn handle_remote_cancel(
     }
     // Its own work on this machine goes too: the threads it started or launched here, and theirs
     // (GOAT 1 asks for stopCascade, ChannelRemoteWorkers.ts:2673-2686).
-    let descendants = descendants_here(host, &card.id);
-    for child in &descendants {
-        let _ = host
-            .cancel_task(child, reason.clone(), stopped_by.clone())
-            .await;
+    let (stopped, failed) = cancel_descendants(host, &card.id, &reason, stopped_by.clone()).await;
+    for child in &stopped {
         if stopped_by == Some(goat2_contracts::StoppedBy::CapabilitiesChanged)
             && let Err(r) = host
                 .stop_for_capability_change(child, capability_reason())
@@ -321,13 +315,18 @@ pub(super) async fn handle_remote_cancel(
             return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
         }
     }
-    SurfaceResult::ok(json!({
+    let mut out = json!({
         "threadId": card.id,
         "cancelled": outcome.cancelled,
         "status": outcome.status,
         "stoppedRunId": outcome.stopped_run_id,
-        "descendants": descendants.len(),
-    }))
+        "descendants": stopped.len() + failed.len(),
+        "childrenStopped": stopped,
+    });
+    if !failed.is_empty() {
+        out["childrenNotStopped"] = json!(failed);
+    }
+    SurfaceResult::ok(out)
 }
 
 /// Threads on this machine that `root` started (local children) or launched here, and theirs,

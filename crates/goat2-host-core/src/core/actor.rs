@@ -775,6 +775,8 @@ pub enum Msg {
         /// Recorded as `run.finished` `stoppedBy` on a running run; a typed host cancel
         /// (`tools_changed`) also holds the queue, like a Stop. None for MCP `task.cancel`.
         stopped_by: Option<goat2_contracts::StoppedBy>,
+        /// Hold the queue without a stopper too (`thread.interrupt` stopCascade).
+        hold: bool,
         reply: Reply<CancelTaskOutcome>,
     },
     ResumeQueue(Reply<()>),

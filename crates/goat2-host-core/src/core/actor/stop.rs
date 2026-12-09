@@ -358,14 +358,16 @@ impl Actor {
         &mut self,
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
+        hold: bool,
     ) -> BoxFuture<'_, Result<CancelTaskOutcome, Refusal>> {
-        Box::pin(self.cancel_task_inner(reason, stopped_by))
+        Box::pin(self.cancel_task_inner(reason, stopped_by, hold))
     }
 
     pub(super) async fn cancel_task_inner(
         &mut self,
         reason: Option<String>,
         stopped_by: Option<goat2_contracts::StoppedBy>,
+        hold: bool,
     ) -> Result<CancelTaskOutcome, Refusal> {
         if matches!(self.phase, Phase::Running(_)) {
             self.stop_screen().await?;
@@ -443,7 +445,7 @@ impl Actor {
                     }));
                 }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
-                if stopped_by.is_some() {
+                if stopped_by.is_some() || hold {
                     self.set_held(true);
                 }
                 self.stop_wait_children(&run_id);
