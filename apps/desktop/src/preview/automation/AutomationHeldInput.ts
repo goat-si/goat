@@ -127,3 +127,75 @@ export async function releaseHeldAgentInput(
   await Promise.allSettled(calls);
 }
 
+
+/** An agent input send on its way to the page; outlived once a new lease stopped waiting for it. */
+export type InputFlight = { readonly done: Promise<void>; outlived: boolean };
+
+/**
+ * P3-09, per tab across a port set: held-input releases still on their way to the page, agent input sends still in
+ * flight (a press that lands after its lease ended is released then), and what outlived presses left held while a newer
+ * lease was live. A new lease waits for the first two, bounded, so neither can let go of its own press; a release
+ * outlived by the bound is fenced (made a no-op), and input the bound outlived is released by the live lease when it ends.
+ */
+export function createHeldInputTracker(waitMs: number = HELD_RELEASE_WAIT_MS) {
+  const pendingReleases = new Map<string, { readonly done: Promise<void>; readonly fences: ReadonlyArray<{ stale: boolean }> }>();
+  const inFlight = new Map<string, Set<InputFlight>>();
+  const deferred = new Map<string, HeldInputSnapshot[]>();
+  const settlesInTime = async (pending: Promise<unknown>): Promise<boolean> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([pending.then(() => true), new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), waitMs)))]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  return {
+    /** Whether a release or an input send of the tab is still on its way. */
+    busy: (tabId: string): boolean => pendingReleases.has(tabId) || inFlight.has(tabId),
+    trackRelease(tabId: string, fence: { stale: boolean }, sent: Promise<unknown>): void {
+      const prev = pendingReleases.get(tabId);
+      const entry = { done: Promise.all([prev?.done, sent]).then(() => undefined), fences: [...(prev?.fences ?? []), fence] };
+      pendingReleases.set(tabId, entry);
+      void entry.done.then(() => {
+        if (pendingReleases.get(tabId) === entry) pendingReleases.delete(tabId);
+      });
+    },
+    beginFlight(tabId: string): { readonly flight: InputFlight; readonly land: () => void } {
+      let land: () => void = () => undefined;
+      const flight: InputFlight = { done: new Promise<void>((resolve) => (land = resolve)), outlived: false };
+      const set = inFlight.get(tabId) ?? new Set<InputFlight>();
+      set.add(flight);
+      inFlight.set(tabId, set);
+      return {
+        flight,
+        land: () => {
+          set.delete(flight);
+          if (set.size === 0 && inFlight.get(tabId) === set) inFlight.delete(tabId);
+          land();
+        },
+      };
+    },
+    /**
+     * Waits for the tab's in-flight agent input, then for the releases it and earlier leases started. Input the bound
+     * outlived is marked so: the next lease presses next, and a release of that input landing later would let go of it.
+     */
+    async awaitSettled(tabId: string): Promise<void> {
+      const flights = [...(inFlight.get(tabId) ?? [])];
+      if (flights.length > 0 && !(await settlesInTime(Promise.all(flights.map((f) => f.done))))) {
+        for (const flight of flights) flight.outlived = true;
+      }
+      const pending = pendingReleases.get(tabId);
+      if (!pending || (await settlesInTime(pending.done))) return;
+      for (const fence of pending.fences) fence.stale = true;
+      if (pendingReleases.get(tabId) === pending) pendingReleases.delete(tabId);
+    },
+    defer(tabId: string, snapshot: HeldInputSnapshot): void {
+      deferred.set(tabId, [...(deferred.get(tabId) ?? []), snapshot]);
+    },
+    takeDeferred(tabId: string): HeldInputSnapshot[] {
+      const taken = deferred.get(tabId) ?? [];
+      deferred.delete(tabId);
+      return taken;
+    },
+  };
+}

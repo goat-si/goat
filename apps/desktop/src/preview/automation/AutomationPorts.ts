@@ -16,7 +16,7 @@ import { agentProfileRefusal, createLeapfrogActions, landAgentTabInProfile, rend
 import { createNetworkRecorder } from "./AutomationNetworkRecorder.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
-import { createHeldAgentInput, HELD_RELEASE_WAIT_MS, mergeHeldInput, NOT_DISPATCHED, releaseHeldAgentInput, type HeldInputSnapshot } from "./AutomationHeldInput.ts";
+import { createHeldAgentInput, createHeldInputTracker, mergeHeldInput, NOT_DISPATCHED, releaseHeldAgentInput, type HeldInputSnapshot, type InputFlight } from "./AutomationHeldInput.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { attachAdoptedPopupLifecycle, createAutomationPopupActions, scrubPopupObservationDraft, syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
@@ -153,65 +153,8 @@ export function createAutomationPorts(deps: {
   };
   /** Every live lease of every port, so destroy() can end them (review P3 on 6f21f94). */
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
-  /**
-   * P3-09: per tab, held-input releases still on their way to the page, and agent input sends still in flight (a press
-   * that lands after its lease ended is released then). A new lease waits for both, bounded, so neither can let go of
-   * its own press; a release outlived by the bound is fenced (made a no-op) instead.
-   */
-  const pendingReleases = new Map<string, { readonly done: Promise<void>; readonly fences: ReadonlyArray<{ stale: boolean }> }>();
-  /** An agent input send on its way to the page; outlived once a new lease stopped waiting for it. */
-  type InputFlight = { readonly done: Promise<void>; outlived: boolean };
-  const inFlightInput = new Map<string, Set<InputFlight>>();
-  /**
-   * Per tab, what outlived presses left held while a newer lease was live. Releasing it then would let go of that lease's
-   * own button or key, so the live lease takes it over and lets go of it when it ends.
-   */
-  const deferredReleases = new Map<string, HeldInputSnapshot[]>();
-  const settlesInTime = async (pending: Promise<unknown>): Promise<boolean> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([pending.then(() => true), new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), HELD_RELEASE_WAIT_MS)))]);
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
-  };
-  const trackRelease = (tabId: string, fence: { stale: boolean }, sent: Promise<unknown>) => {
-    const prev = pendingReleases.get(tabId);
-    const entry = { done: Promise.all([prev?.done, sent]).then(() => undefined), fences: [...(prev?.fences ?? []), fence] };
-    pendingReleases.set(tabId, entry);
-    void entry.done.then(() => {
-      if (pendingReleases.get(tabId) === entry) pendingReleases.delete(tabId);
-    });
-  };
-  const beginInputFlight = (tabId: string): { readonly flight: InputFlight; readonly land: () => void } => {
-    let land: () => void = () => undefined;
-    const flight: InputFlight = { done: new Promise<void>((resolve) => (land = resolve)), outlived: false };
-    const set = inFlightInput.get(tabId) ?? new Set<InputFlight>();
-    set.add(flight);
-    inFlightInput.set(tabId, set);
-    return {
-      flight,
-      land: () => {
-        set.delete(flight);
-        if (set.size === 0 && inFlightInput.get(tabId) === set) inFlightInput.delete(tabId);
-        land();
-      },
-    };
-  };
-  /**
-   * Waits for the tab's in-flight agent input, then for the releases it and earlier leases started. Input the bound
-   * outlived is marked so: the next lease presses next, and a release of that input landing later would let go of it.
-   */
-  const awaitHeldInputSettled = async (tabId: string): Promise<void> => {
-    const flights = [...(inFlightInput.get(tabId) ?? [])];
-    if (flights.length > 0 && !(await settlesInTime(Promise.all(flights.map((f) => f.done))))) {
-      for (const flight of flights) flight.outlived = true;
-    }
-    const pending = pendingReleases.get(tabId);
-    if (!pending || (await settlesInTime(pending.done))) return;
-    for (const fence of pending.fences) fence.stale = true;
-    if (pendingReleases.get(tabId) === pending) pendingReleases.delete(tabId);
-  };
+  /** P3-09: held-input releases, in-flight agent input and outlived presses per tab (AutomationHeldInput.ts). */
+  const heldInput = createHeldInputTracker();
   /** Per-popup navigation listener cleanups keyed by popup runtime tabId. */
   const popupCleanups = new Map<string, () => void>();
   const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
@@ -602,7 +545,7 @@ export function createAutomationPorts(deps: {
         );
       },
       async cdp(ref) {
-        await awaitHeldInputSettled(ref.tabId);
+        await heldInput.awaitSettled(ref.tabId);
         const checked = live(ref);
         if ("kind" in checked) return checked;
         const session = await deps.tabs.cdp(ref.tabId);
@@ -614,9 +557,9 @@ export function createAutomationPorts(deps: {
         // One live lease per tab and port: a new one ends the previous (its listeners come off the shared debugger).
         const superseded = [...leases.values()].filter((lease) => lease.tabId === ref.tabId);
         for (const lease of superseded) lease.end("lease_lost");
-        if (superseded.length > 0 || pendingReleases.has(ref.tabId) || inFlightInput.has(ref.tabId)) {
+        if (superseded.length > 0 || heldInput.busy(ref.tabId)) {
           // The superseded lease may hold input or still be sending a press: let go of it before this lease's input.
-          await awaitHeldInputSettled(ref.tabId);
+          await heldInput.awaitSettled(ref.tabId);
           const afterRelease = live(ref);
           if ("kind" in afterRelease) return afterRelease;
           for (const lease of [...leases.values()]) if (lease.tabId === ref.tabId) lease.end("lease_lost");
@@ -636,7 +579,7 @@ export function createAutomationPorts(deps: {
           // A press a newer lease stopped waiting for landed after that lease's own input: while it is live, releasing now
           // would let go of its button, so it lets go of both when it ends.
           if (outlived && [...leases.values()].some((lease) => lease.tabId === ref.tabId)) {
-            deferredReleases.set(ref.tabId, [...(deferredReleases.get(ref.tabId) ?? []), snapshot]);
+            heldInput.defer(ref.tabId, snapshot);
             return null;
           }
           const direct = deps.tabs.dispatchDirectInput;
@@ -649,7 +592,7 @@ export function createAutomationPorts(deps: {
           const inject = deps.tabs.withAgentInputInjection;
           // A wake that fails (the page stayed frozen) never ran the release: send it on the session anyway.
           const sent = (inject ? inject(ref.tabId, run, { kind: "any" }).catch(() => run()) : run()).catch(() => undefined);
-          trackRelease(ref.tabId, fence, sent);
+          heldInput.trackRelease(ref.tabId, fence, sent);
           return sent;
         };
         /** Notes an input step; one that landed after the lease ended (the person took over mid-send) is let go at once. */
@@ -666,9 +609,7 @@ export function createAutomationPorts(deps: {
           if (!leaseLive) return;
           leaseLive = false;
           endedBy = reason;
-          const deferred = deferredReleases.get(ref.tabId) ?? [];
-          deferredReleases.delete(ref.tabId);
-          const releasing = releaseHeld(mergeHeldInput([held.take(), ...deferred]));
+          const releasing = releaseHeld(mergeHeldInput([held.take(), ...heldInput.takeDeferred(ref.tabId)]));
           if (focusEmulated) {
             focusEmulated = false;
             // Keys released through CDP need the page focused: keep emulation until the release went out.
@@ -739,7 +680,7 @@ export function createAutomationPorts(deps: {
             const guardBlocked = collabGuards.checkMutationAllowed(ref.tabId, { allowDialogAnswer: method === "Page.handleJavaScriptDialog" });
             if (guardBlocked) return threadLedger().settle(requestId as string, guardBlocked) as AutomationRefusal;
             // Until this send settles (and noteHeld ran), a new lease on the tab waits: a press landing late is released first.
-            const inFlight = beginInputFlight(ref.tabId); if (tab) tab.lastEffectAt = now();
+            const inFlight = heldInput.beginFlight(ref.tabId); if (tab) tab.lastEffectAt = now();
             try {
               if (method === "Page.handleJavaScriptDialog" && deps.tabs.answerJavaScriptDialog) {
                 const answered = deps.tabs.answerJavaScriptDialog(ref.tabId, {
