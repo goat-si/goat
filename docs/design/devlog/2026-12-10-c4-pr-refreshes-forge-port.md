@@ -46,6 +46,12 @@ The right-panel Pull Requests list (`V1PullRequestsSurface`), the PR detail surf
   per reference). v1 also forces a checks read when the last fresh detail is over 15 s old (`CHECKS_FRESH_MS`); GOAT 2
   keeps the `subscribe_pull_request` check polling for an open detail instead.
 
+## Check (C gate, same Grok reviewer, `21f1d135ba`): PASS
+- Both A-gate P1s confirmed closed; no new P0/P1.
+- Fix-forward taken before the PR: the GitHub-wide search flight key and the label read carry the epoch, so neither joins
+  a pre-move flight nor refills the cleared label cache.
+- Fix-forward left: the two P2s above.
+
 ## Verification Proofs
 - `vitest run --project unit src/v1/seam/goat2/forge src/v1/seam/state src/v1/seam/goat2/changes src/host/pullRequestRefreshes.test.ts`:
   58 files, 415 passed.

@@ -630,7 +630,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const key = JSON.stringify([machineNodeId ?? null, input]);
-      return coalesced(`pull_request_search:${key}`, async () => {
+      return coalesced(`pull_request_search:${key}:e${refreshEpoch}`, async () => {
         const result = await client.pullRequestSearch(input);
         if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
         if (!result.value?.pullRequestSearch) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_search" }));
@@ -691,14 +691,14 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const cached = readFreshLru(labelCache, key);
       if (cached !== undefined) return cached;
       const generation = timelineGeneration.get(key) ?? 0;
-      const epoch = prWriteEpoch;
-      return coalesced(`pull_request_labels:${key}:${epoch}:${generation}`, async () => {
+      const epoch = prWriteEpoch, moved = refreshEpoch;
+      return coalesced(`pull_request_labels:${key}:${epoch}:${generation}:e${moved}`, async () => {
         const result = await client.pullRequestLabelCandidates({ ...input, input: {} });
         if (!result.ok || !result.value?.pullRequestLabelCandidates) return [];
         const applied = result.value.pullRequestLabelCandidates.candidates
           .filter((candidate) => candidate.isApplied)
           .map((candidate) => ({ name: candidate.name, color: candidate.color }));
-        if (prWriteEpoch === epoch && (timelineGeneration.get(key) ?? 0) === generation) {
+        if (prWriteEpoch === epoch && moved === refreshEpoch && (timelineGeneration.get(key) ?? 0) === generation) {
           writeLru(labelCache, key, applied, 256);
         }
         return applied;
