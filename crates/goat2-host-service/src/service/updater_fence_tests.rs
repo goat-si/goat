@@ -285,6 +285,8 @@ fn user_manager_answers_for_test(bus: bool, answers: bool) -> bool {
     crate::service::auto_update::user_manager_answers(bus, || answers)
 }
 
+/// systemd units take POSIX paths; `/data/auto-update.log` is not absolute on Windows (no drive).
+#[cfg(unix)]
 #[test]
 fn the_transient_unit_logs_to_the_update_log_and_inherits_proxies_by_name_only() {
     let argv = vec!["/opt/goat2-host".to_owned(), "update".to_owned()];

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-pub(super) fn next_delay(active: bool, hard_hold: bool) -> Duration {
+pub fn next_delay(active: bool, hard_hold: bool) -> Duration {
     Duration::from_secs(if hard_hold {
         30
     } else if active {
@@ -11,7 +11,7 @@ pub(super) fn next_delay(active: bool, hard_hold: bool) -> Duration {
 }
 
 /// Align maintenance to the shared five-second grid, always after the current read.
-pub(super) fn next_deadline(
+pub fn next_deadline(
     origin: tokio::time::Instant,
     now: tokio::time::Instant,
     active: bool,

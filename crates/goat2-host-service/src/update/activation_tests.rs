@@ -2,6 +2,7 @@
 //! next one, and version GC never removes what a launcher, a service or this process still names.
 
 use super::*;
+#[cfg(unix)]
 use std::time::{Duration, SystemTime};
 
 struct Prefix {
@@ -184,6 +185,7 @@ fn a_journal_whose_updater_still_runs_is_left_alone_until_it_is_stale() {
     );
 }
 
+#[cfg(unix)] // only the unix tests age files
 fn age(path: &Path, by: Duration) {
     let when = SystemTime::now() - by;
     fs::File::open(path).unwrap().set_modified(when).unwrap();

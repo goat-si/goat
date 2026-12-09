@@ -54,7 +54,7 @@ impl Now {
     pub fn read() -> Self {
         Self {
             at: Instant::now(),
-            wall_ms: crate::thread_actions::now_ms(),
+            wall_ms: crate::thread_rules::now_ms(),
         }
     }
 }
@@ -114,7 +114,7 @@ pub struct ProviderWatch {
 const PENDING_RECHECK: Duration = Duration::from_secs(30);
 
 fn iso(ms: i64) -> IsoDateTime {
-    IsoDateTime(crate::thread_actions::format_ms(ms))
+    IsoDateTime(crate::thread_rules::format_ms(ms))
 }
 
 fn ms(d: Duration) -> i64 {

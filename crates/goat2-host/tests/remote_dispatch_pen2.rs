@@ -5717,17 +5717,29 @@ async fn agent_stops_and_interrupts_its_remote_thread_without_queueing_input() {
         RuntimeMode::Auto,
     )
     .await;
-    let (_, other) =
-        create_active_thread(&a.host, &a.fake, "stop-other", "Other", RuntimeMode::Auto).await;
+    // Another thread of the calling machine, below the remote thread's runtime mode: a full peer
+    // reaches threads it did not launch only up to its own mode (owner directive 2026-12-09).
+    let (_, other) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "stop-other",
+        "Other",
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
 
     // thread.stop with host: the run ends there and no input is queued.
     let (tid, run) = remote_launch_running(&a, &b, &coord, "remote-stop-1").await;
     let inputs = accepted_inputs(&b.host, &tid);
     let stop: ThreadStopArgs =
         serde_json::from_value(serde_json::json!({"threadId": tid, "host": "peer-b"})).unwrap();
-    // A thread the caller did not launch is refused on the owning machine.
+    // A thread above the caller's runtime mode is refused on the owning machine.
     let refused = surface_error(a.host.thread_stop(&other, stop.clone()).await);
     assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert_eq!(
+        refused.reason, "runtime_mode_escalation_denied",
+        "{refused:?}"
+    );
     assert_eq!(
         b.host.store().card(&tid).unwrap().active_run_id.as_ref(),
         Some(&run)
@@ -5757,6 +5769,10 @@ async fn agent_stops_and_interrupts_its_remote_thread_without_queueing_input() {
     .unwrap();
     let refused = surface_error(a.host.thread_interrupt(&other, interrupt.clone()).await);
     assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert_eq!(
+        refused.reason, "runtime_mode_escalation_denied",
+        "{refused:?}"
+    );
     let interrupted = unwrap_ok(a.host.thread_interrupt(&coord, interrupt.clone()).await);
     assert_eq!(interrupted["status"], "interrupted", "{interrupted}");
     assert_eq!(interrupted["host"], "peer-b", "{interrupted}");
@@ -5892,9 +5908,10 @@ async fn remote_interrupt_enforces_the_carried_ceiling_on_the_owning_machine() {
         body: PeerRpcBody::InterruptThread {
             caller_thread_id: coord_id.clone(),
             thread_id: tid.clone(),
-            run_id: run.clone(),
+            run_id: Some(run.clone()),
             reason: None,
             ceiling,
+            caller_runtime_mode: None,
         },
     };
     let refused = WsHost::handle_peer_rpc_with_access(

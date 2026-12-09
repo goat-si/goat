@@ -564,11 +564,11 @@
     "name": "goat_queue_promote_to_steer",
     "summary": "Promote a pending queued input to steer the active run",
     "description": "Promote a pending queued follow-up input on this thread or an owned child thread to steer into the currently running turn. Requires threads.launch capability (blocked in approval-required runtime mode), queuedRunId, and a unique clientRequestId.",
-    "guide": "Use queue.list to find pending queuedRunId values, then call queue.promote_to_steer to deliver one immediately as a steer into the active turn. Requires threads.launch capability and is refused in approval-required runtime mode. Reconcile with queue.list.",
+    "guide": "Use queue.list to find pending queuedRunId values, then call queue.promote_to_steer to deliver one immediately as a steer into the active turn. Requires threads.launch capability and is refused in approval-required runtime mode. Reconcile with queue.list. With host, threadId names a thread on that machine: the one this thread launched there, or any thread there whose runtime mode is not above yours (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read the queue with queue.list and host before trying again.",
     "effect": "write",
     "capability": "threads.launch",
     "requires": "thread",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "queue.list",
@@ -580,6 +580,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": {
           "type": "string",
           "minLength": 1

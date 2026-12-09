@@ -1163,9 +1163,10 @@ fn placement_here(bus_env: Option<&super::systemd::ManagerEnv>) -> UpdaterPlacem
         which("systemd-run").is_some(),
         || {
             let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok();
-            let mut bound = vec![std::process::id()];
             #[cfg(unix)]
-            bound.push(std::os::unix::process::parent_id());
+            let bound = vec![std::process::id(), std::os::unix::process::parent_id()];
+            #[cfg(not(unix))]
+            let bound = vec![std::process::id()];
             containment(cgroup.as_deref(), &bound, |unit, user| {
                 unit_main_pid(unit, user.then_some(bus_env).flatten())
             })
