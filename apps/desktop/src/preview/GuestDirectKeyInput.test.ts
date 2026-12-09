@@ -200,6 +200,11 @@ describe("dispatchGuestDirectInput admission", () => {
       sendInputEvent: (event: Electron.InputEvent) => {
         sent.push(event);
       },
+      insertText: async () => undefined,
+      selectAll: () => undefined,
+      undo: () => undefined,
+      redo: () => undefined,
+      delete: () => undefined,
     };
     let answerProbe: () => void = () => undefined;
     let admitted = true;

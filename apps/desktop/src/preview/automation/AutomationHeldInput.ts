@@ -141,6 +141,8 @@ export function createHeldInputTracker(waitMs: number = HELD_RELEASE_WAIT_MS) {
   const pendingReleases = new Map<string, { readonly done: Promise<void>; readonly fences: ReadonlyArray<{ stale: boolean }> }>();
   const inFlight = new Map<string, Set<InputFlight>>();
   const deferred = new Map<string, HeldInputSnapshot[]>();
+  /** Live CDP leases per tab across every port (a reconnect leaves the old port's sends in flight). */
+  const liveLeases = new Map<string, number>();
   const settlesInTime = async (pending: Promise<unknown>): Promise<boolean> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -150,6 +152,19 @@ export function createHeldInputTracker(waitMs: number = HELD_RELEASE_WAIT_MS) {
     }
   };
   return {
+    /** Counts a live lease on the tab until the returned function runs (once). */
+    openLease(tabId: string): () => void {
+      liveLeases.set(tabId, (liveLeases.get(tabId) ?? 0) + 1);
+      let open = true;
+      return () => {
+        if (!open) return;
+        open = false;
+        const left = (liveLeases.get(tabId) ?? 1) - 1;
+        if (left > 0) liveLeases.set(tabId, left);
+        else liveLeases.delete(tabId);
+      };
+    },
+    hasLiveLease: (tabId: string): boolean => liveLeases.has(tabId),
     /** Whether a release or an input send of the tab is still on its way. */
     busy: (tabId: string): boolean => pendingReleases.has(tabId) || inFlight.has(tabId),
     trackRelease(tabId: string, fence: { stale: boolean }, sent: Promise<unknown>): void {

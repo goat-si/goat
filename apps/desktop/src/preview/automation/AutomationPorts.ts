@@ -578,7 +578,7 @@ export function createAutomationPorts(deps: {
           if (snapshot === null || endedBy === "tab_closed" || endedBy === "stale_generation") return null;
           // A press a newer lease stopped waiting for landed after that lease's own input: while it is live, releasing now
           // would let go of its button, so it lets go of both when it ends.
-          if (outlived && [...leases.values()].some((lease) => lease.tabId === ref.tabId)) {
+          if (outlived && heldInput.hasLiveLease(ref.tabId)) {
             heldInput.defer(ref.tabId, snapshot);
             return null;
           }
@@ -617,11 +617,13 @@ export function createAutomationPorts(deps: {
             else releaseLeaseFocusEmulation(session, focusClaim);
           }
           leases.delete(leaseId);
+          closeSharedLease();
           allLeases.delete(endLease);
           for (const off of offs.splice(0)) off();
           if (reason !== null) for (const listener of [...own]) listener({ kind: "lease_lost", ref, leaseId, reason });
         };
         leases.set(leaseId, { tabId: ref.tabId, end: endLease });
+        const closeSharedLease = heldInput.openLease(ref.tabId);
         allLeases.add(endLease);
         offs.push(
           session.onDetach(() => endLease("lease_lost")),
@@ -693,10 +695,13 @@ export function createAutomationPorts(deps: {
               }
               const inputOpts = agentInputOptionsForCdp(method, cdpParams);
               const innerSend = async (): Promise<unknown> => {
-                // The injection window may have waited for a wake: input of a lease that ended meanwhile (the person took
-                // over, a newer lease stopped waiting) must not reach the page at all.
-                if (!(leaseLive && !disposed && !destroyed)) throw NOT_DISPATCHED;
-                return (method === "Input.dispatchKeyEvent" || method === "Input.insertText") && deps.tabs.dispatchDirectInput && await deps.tabs.dispatchDirectInput(ref.tabId, method, cdpParams) ? {} : session.send(method, cdpParams, rawFrameId);
+                // The injection wake and the direct path's focus probe wait: input of a lease that ended meanwhile (the
+                // person took over, a newer lease stopped waiting) must not reach the page, checked right before each send.
+                const admit = () => { if (!(leaseLive && !disposed && !destroyed)) throw NOT_DISPATCHED; };
+                admit();
+                if ((method === "Input.dispatchKeyEvent" || method === "Input.insertText") && deps.tabs.dispatchDirectInput && await deps.tabs.dispatchDirectInput(ref.tabId, method, cdpParams, admit)) return {};
+                admit();
+                return session.send(method, cdpParams, rawFrameId);
               };
               const runSend = () => raceCdpSendWithDialog(deps.tabs, ref.tabId, method, innerSend);
               const raw = inputOpts !== null && deps.tabs.withAgentInputInjection ? await deps.tabs.withAgentInputInjection(ref.tabId, runSend, inputOpts) : await runSend();
