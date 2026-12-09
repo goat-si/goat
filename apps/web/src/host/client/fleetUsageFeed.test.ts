@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ClientFrame, FleetMachineUsage, HostFrame } from "@goat2/contracts-rs";
 import { HostStatusFeed } from "../hostStatus.ts";
-import { FleetUsageFeedController, type FleetUsageFeed } from "./fleetUsageFeed.ts";
+import { FleetUsageFeedController, type FleetUsageFeed } from "@goat2/client";
 
 const usage = (nodeId: string, state: FleetMachineUsage["state"], usedPercent: number, lastSeenAt?: string): FleetMachineUsage => ({
   machine: { nodeId, name: nodeId.toUpperCase() },

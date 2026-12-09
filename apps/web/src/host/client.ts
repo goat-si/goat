@@ -1,6 +1,6 @@
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
-// Its layer chain is the shared host client core (@goat2/client hostClient/); ./client/ keeps the browser platform,
-// the localStorage cache and the re-exports. This file is the public entry point and re-exports the public API.
+// Its layer chain is the shared host client core (@goat2/client hostClient/); ./client/ keeps the browser platform
+// and the localStorage cache. This file is the public entry point and re-exports the public API.
 export type { RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
 export type { ComposerSkillCatalogAnswer, ComputerUseTargetsAnswer } from "./composerCatalogRpc.ts";
 export type {
@@ -25,9 +25,12 @@ export type {
   SshHostPrepareInput,
   SshHostPrepareResult,
 } from "./fleetUpdateRpc.ts";
-export type { MachineProjectsFeed, MachineProjectsState } from "./client/remoteProjectsFeed.ts";
-export type { AttentionBatch, AttentionWatcher } from "./client/attentionFeed.ts";
+// The shared types, constants and feed controllers live in @goat2/client (clientSharedTypes.ts and the feeds).
 export type {
+  MachineProjectsFeed,
+  MachineProjectsState,
+  AttentionBatch,
+  AttentionWatcher,
   WorkspaceFileScope,
   ProjectsFeed,
   ProjectClonesFeed,
@@ -55,7 +58,7 @@ export type {
   VcsBranchUpdateEvent,
   PreviewFrameSubscribeInput,
   LiveViewTargetInput,
-} from "./client/shared.ts";
+} from "@goat2/client";
 export {
   MAX_INBOX_PARTS,
   MAX_INBOX_ITEMS,
@@ -68,7 +71,7 @@ export {
   CLOSED_THREADS_KEPT,
   TOOL_OUTPUT_BATCH_MS,
   WORKSPACE_WATCH_DIRS_MAX,
-} from "./client/shared.ts";
+} from "@goat2/client";
 export {
   LOCAL_STORAGE_CACHE_DEBOUNCE_MS,
   CACHE_CARDS_MAX,
