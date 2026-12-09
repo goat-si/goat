@@ -266,13 +266,11 @@ pub fn orchestration_for_session(
     }
 
     // The Models rule's path: it says to pass and verify `target` there, so child work need not.
-    let models_target =
-        (listed("provider.list") && (has_task_create || has_thread_start)).then(|| {
-            if has_task_create {
-                "task.create"
-            } else {
-                "thread.start"
-            }
+    let models_target = (listed("provider.list") && (has_task_create || has_thread_start))
+        .then_some(if has_task_create {
+            "task.create"
+        } else {
+            "thread.start"
         });
 
     if is_bot {
