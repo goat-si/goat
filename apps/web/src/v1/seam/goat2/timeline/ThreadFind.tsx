@@ -5,7 +5,7 @@ import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import type { InlineSkill } from "../../../../../../../packages/v1/shared/src/inlineSkills.ts";
 import { searchableMessageSegments, searchablePlanSegments } from "@goat/shared/threadFindText";
-import { countThreadSearchOccurrences } from "@goat/shared/threadSearch";
+import { countThreadSearchOccurrences } from "./threadSearchOccurrences";
 import { ThreadFindBar } from "../../../components/chat/ThreadFindBar.tsx";
 import { Button } from "../../../components/ui/button";
 import { TextSearchIcon } from "../../../components/solar";
