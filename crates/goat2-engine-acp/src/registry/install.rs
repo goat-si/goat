@@ -11,7 +11,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -41,10 +41,10 @@ pub const MAX_PACKAGE_MANIFEST_BYTES: u64 = 1024 * 1024;
 pub const ARCHIVE_REQUEST_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 pub const PACKAGE_INSTALL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 pub const PACKAGE_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
-/// v1 `AcpRegistrySupport.ts:468-471`.
-pub const INSTALL_LOCK_RETRY_COUNT: usize = 300;
-pub const INSTALL_LOCK_RETRY_DELAY: Duration = Duration::from_millis(100);
-pub const INSTALL_LOCK_STALE: Duration = Duration::from_secs(5 * 60);
+/// How long an install waits for another install of the same agent (#4769): the other one's
+/// download or package install plus its checks. v1 (`AcpRegistrySupport.ts:468-471`) waited 30 s and
+/// took over a lock untouched for 5 minutes, which a 20 minute download could still hold.
+pub const INSTALL_LOCK_WAIT: Duration = Duration::from_secs(22 * 60);
 pub const PREPARED_BINARY_RESERVATION: Duration = Duration::from_secs(30);
 
 /// v1 `AcpRegistrySupport.ts:209-217` `AcpRegistryError`: a reason and the user-facing detail.
@@ -595,12 +595,18 @@ impl Drop for TempDir {
     }
 }
 
-/// Removes an install lock (v1 `Effect.ensuring(fileSystem.remove(lockPath))`).
-struct LockGuard(PathBuf);
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+/// The real program behind Volta's `npm`: it installs into Volta's own toolchain and ignores
+/// `--prefix`, so GOAT's managed prefix would stay empty (#4769).
+fn is_volta_shim(manager: &Path) -> bool {
+    std::fs::canonicalize(manager)
+        .ok()
+        .and_then(|real| real.file_name().map(|n| n.to_string_lossy().to_lowercase()))
+        .is_some_and(|name| name == "volta-shim" || name == "volta-shim.exe")
+}
+
+/// A uv package name without its `[extras]`: `uv tool list` names the distribution alone.
+fn without_extras(name: &str) -> &str {
+    name.split_once('[').map_or(name, |(base, _)| base).trim()
 }
 
 /// Paths of one binary install (v1 `binaryPaths`).
@@ -631,6 +637,17 @@ impl Installer {
     }
     fn package_receipts_directory(&self) -> PathBuf {
         self.registry_directory().join("package-installs")
+    }
+    /// The install lock for `key` (an install root, or an agent's package): kept out of install
+    /// trees, and never deleted (the OS releases it, #4769).
+    pub(crate) fn install_lock_path(&self, key: &str) -> PathBuf {
+        let digest: String = Sha256::digest(key.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        self.registry_directory()
+            .join("install-locks")
+            .join(format!("{}.lock", &digest[..32]))
     }
     /// v1 `AcpRegistrySupport.ts:513-514`.
     pub fn agent_install_root(&self, agent: &Agent) -> PathBuf {
@@ -723,13 +740,19 @@ impl Installer {
             &receipt.manager_path,
         );
         let write = || -> io::Result<()> {
-            let temporary = PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
+            // Unique per write: two installs in one host process must never share a temp file.
+            let temporary = PathBuf::from(format!(
+                "{}.{}.tmp",
+                path.display(),
+                uuid::Uuid::new_v4().simple()
+            ));
             std::fs::create_dir_all(self.package_receipts_directory())?;
-            let _ = std::fs::remove_file(&temporary);
             let text = serde_json::to_string(receipt).map_err(io::Error::other)?;
             std::fs::write(&temporary, format!("{text}\n"))?;
-            let _ = std::fs::remove_file(&path);
-            std::fs::rename(&temporary, &path)
+            // rename replaces the receipt atomically (on Windows too, MoveFileEx REPLACE_EXISTING).
+            std::fs::rename(&temporary, &path).inspect_err(|_| {
+                let _ = std::fs::remove_file(&temporary);
+            })
         };
         write().map_err(|_| {
             RegistryError::new(
@@ -867,6 +890,7 @@ impl Installer {
         env: &Environment,
     ) -> Result<Option<PackageInstallReceipt>, RegistryError> {
         let identity = parse_uvx_package_spec(package_spec);
+        let name = without_extras(&identity.name);
         let label = "uv";
         let listed = run_command(
             manager,
@@ -876,7 +900,7 @@ impl Installer {
         .await?;
         let separators = regex::Regex::new(r"[._-]+").expect("static regex");
         let normalize = |s: &str| separators.replace_all(&s.to_lowercase(), "-").into_owned();
-        let wanted = normalize(&identity.name);
+        let wanted = normalize(name);
         let line = regex::Regex::new(r"^(\S+) v(\S+)(?:\s|$)").expect("static regex");
         let installed = listed.split('\n').any(|l| {
             let l = l.strip_suffix('\r').unwrap_or(l);
@@ -895,7 +919,7 @@ impl Installer {
         let bin_directory = Self::parse_package_manager_path(label, &dir_out)?;
         let mut bin_env = env.clone();
         bin_env.insert("PATH".into(), bin_directory.to_string_lossy().into_owned());
-        let executable = package_command_candidates(&agent.id, &identity.name)
+        let executable = package_command_candidates(&agent.id, name)
             .iter()
             .find_map(|c| self.resolve_executable(c, &bin_env));
         Ok(executable.map(|executable| PackageInstallReceipt {
@@ -932,6 +956,34 @@ impl Installer {
             ));
         };
         let manager = manager_path.to_string_lossy().into_owned();
+        if kind == PackageKind::Npx && is_volta_shim(&manager_path) {
+            return Err(RegistryError::new(
+                Reason::RunnerUnavailable,
+                format!(
+                    "ACP Registry agent {} needs a real npm: the npm on PATH is Volta's shim, which installs into Volta's own toolchain and ignores GOAT's managed prefix. Put a real npm first on PATH.",
+                    agent.id
+                ),
+            ));
+        }
+        let receipt = self
+            .read_package_receipt(agent, kind, package_spec, &manager)
+            .await;
+        if kind == PackageKind::Npx
+            && let Some(receipt) = receipt.clone()
+        {
+            return Ok(receipt);
+        }
+        // One install of this agent's package at a time, across its versions (they share the
+        // receipt) and across GOAT processes.
+        let lock = self.install_lock_path(&format!("package\0{}\0{}", agent.id, kind.as_str()));
+        let _lock = Self::acquire_install_lock(&lock).await.or_registry(
+            Reason::InstallFailed,
+            format!(
+                "Could not acquire install lock for ACP Registry agent {}.",
+                agent.id
+            ),
+        )?;
+        // Another install may have finished while this one waited.
         let receipt = self
             .read_package_receipt(agent, kind, package_spec, &manager)
             .await;
@@ -1047,34 +1099,22 @@ impl Installer {
         Ok(installed)
     }
 
-    /// v1 `AcpRegistrySupport.ts:1153-1178`: an exclusive lock file; a lock untouched for five
-    /// minutes is stale and removed.
-    async fn acquire_install_lock(lock: &Path) -> Result<(), Fault> {
-        for _ in 0..INSTALL_LOCK_RETRY_COUNT {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(lock)
-            {
-                Ok(_) => return Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.into()),
-            }
-            let modified = std::fs::metadata(lock).and_then(|m| m.modified()).ok();
-            if modified
-                .and_then(|m| SystemTime::now().duration_since(m).ok())
-                .is_some_and(|age| age > INSTALL_LOCK_STALE)
-            {
-                let _ = std::fs::remove_file(lock);
-                continue;
-            }
-            tokio::time::sleep(INSTALL_LOCK_RETRY_DELAY).await;
+    /// v1 `AcpRegistrySupport.ts:1153-1178` took an exclusive lock file and removed one untouched
+    /// for five minutes; a download may run 20. Here the OS lock is held for as long as the
+    /// install runs and released when it ends, however it ends (#4769).
+    async fn acquire_install_lock(
+        lock: &Path,
+    ) -> Result<goat2_engine_api::install_lock::InstallLock, Fault> {
+        use goat2_engine_api::install_lock::{InstallLockError, acquire};
+        match acquire(lock, INSTALL_LOCK_WAIT).await {
+            Ok(held) => Ok(held),
+            Err(InstallLockError::TimedOut(_)) => Err(RegistryError::new(
+                Reason::InstallFailed,
+                lock_timeout_message(lock, &crate::stderr::home_directories()),
+            )
+            .into()),
+            Err(InstallLockError::Io { .. }) => Err(Fault::Other),
         }
-        Err(RegistryError::new(
-            Reason::InstallFailed,
-            lock_timeout_message(lock, &crate::stderr::home_directories()),
-        )
-        .into())
     }
 
     /// v1 `AcpRegistrySupport.ts:1180-1207`: the command's real path is inside the install root
@@ -1194,15 +1234,14 @@ impl Installer {
                 format!("Could not create ACP Registry cache for {}.", agent.id),
             )
         })?;
-        let lock = PathBuf::from(format!("{}.lock", paths.install_root.display()));
-        Self::acquire_install_lock(&lock).await.or_registry(
+        let lock = self.install_lock_path(&format!("binary\0{}", paths.install_root.display()));
+        let _lock = Self::acquire_install_lock(&lock).await.or_registry(
             Reason::InstallFailed,
             format!(
                 "Could not acquire install lock for ACP Registry agent {}.",
                 agent.id
             ),
         )?;
-        let _lock = LockGuard(lock);
         self.install_locked(agent, target, &paths, &parent)
             .await
             .or_registry(
@@ -1918,3 +1957,7 @@ mod windows_tree_tests {
         assert!(!survived, "the script outlived the install");
     }
 }
+
+#[cfg(test)]
+#[path = "install_lock_tests.rs"]
+mod lock_tests;

@@ -160,7 +160,7 @@ fn run(
 #[cfg(unix)]
 #[tokio::test]
 async fn a_finished_installer_is_checked_and_succeeds() {
-    let installs = Arc::new(RecipeInstalls::default());
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(None));
     let (first, mut rx) = run(
         &installs,
         "echo installing; exit 0",
@@ -180,7 +180,7 @@ async fn a_finished_installer_is_checked_and_succeeds() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_missing_prerequisite_fails_with_its_name_and_no_raw_output() {
-    let installs = Arc::new(RecipeInstalls::default());
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(None));
     let (_, mut rx) = run(
         &installs,
         "echo private-output-7c2; printf 'GOAT2_MISSING\\tcurl\\n'; exit 90",
@@ -200,7 +200,7 @@ async fn cancel_kills_the_installer_and_reports_cancelled() {
     let ready = dir.path().join("ready");
     let child_pid = dir.path().join("child.pid");
     let work_file = dir.path().join("work");
-    let installs = Arc::new(RecipeInstalls::default());
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(None));
     // The installer starts a grandchild (as a vendor script does), writes into its private folder
     // (its first argument) and proves it started.
     let body = format!(
@@ -251,7 +251,7 @@ async fn cancel_kills_the_installer_and_reports_cancelled() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_installer_past_its_deadline_is_stopped_and_fails() {
-    let installs = Arc::new(RecipeInstalls::default());
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(None));
     let (_, mut rx) = run(&installs, "sleep 60", Duration::from_millis(300));
     let failed = next_phase(&mut rx).await;
     assert_eq!(failed.phase, ProviderInstallPhase::Failed);
@@ -266,7 +266,7 @@ async fn an_installer_past_its_deadline_is_stopped_and_fails() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_installer_that_fills_stderr_while_stdout_stays_open_still_finishes() {
-    let installs = Arc::new(RecipeInstalls::default());
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(None));
     // 1 MB on stderr, far more than a pipe holds, while the shell keeps stdout open.
     let (_, mut rx) = run(
         &installs,
@@ -302,7 +302,7 @@ async fn a_failed_download_never_runs_the_installer_and_fails() {
     let recipe = recipe_for("claudeAgent").expect("claude recipe");
     let body =
         format!("PATH='{}':DOLLARPATH\n{}", bin.display(), script(recipe)).replace("DOLLAR", "$");
-    let installs = Arc::new(RecipeInstalls::default());
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(None));
     let (_, mut rx) = run(&installs, &body, Duration::from_secs(60));
     let failed = next_phase(&mut rx).await;
     assert_eq!(failed.phase, ProviderInstallPhase::Failed, "{failed:?}");
@@ -417,7 +417,7 @@ async fn a_normal_end_leaves_nothing_running() {
         left.display(),
         left.display()
     );
-    let installs = Arc::new(RecipeInstalls::default());
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(None));
     let (_, mut rx) = run(&installs, &body, Duration::from_secs(60));
     let done = end(&mut rx).await;
     assert_eq!(done.phase, ProviderInstallPhase::Succeeded, "{done:?}");
@@ -440,7 +440,7 @@ async fn a_normal_end_leaves_nothing_running() {
 async fn npm_installs_take_turns_and_a_waiting_one_can_be_cancelled() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path().display();
-    let installs = Arc::new(RecipeInstalls::default());
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(None));
     let first_body = format!(
         "echo $$ > '{d}/a.pid'\ni=0; while [ ! -e '{d}/go' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done\nexit 0"
     );
@@ -470,11 +470,32 @@ async fn npm_installs_take_turns_and_a_waiting_one_can_be_cancelled() {
     assert_eq!(end(&mut v).await.phase, ProviderInstallPhase::Succeeded);
 }
 
+/// #4769: an npm install waits for the machine's npm lock while another GOAT (here another handle
+/// of the lock file) installs or updates with npm, and runs once it is released.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_npm_install_waits_for_the_machines_npm_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().display();
+    let lock = dir.path().join("locks/npm-global.lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let other = std::fs::File::create(&lock).unwrap();
+    other.lock().unwrap();
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(Some(lock.clone())));
+    let (_, mut rx) = run_recipe(&installs, &NPM_RECIPE, &format!("touch '{d}/ran'"), None);
+    let waiting = next_phase(&mut rx).await;
+    assert_eq!(waiting.message.as_deref(), Some(WAITING), "{waiting:?}");
+    assert!(!dir.path().join("ran").exists(), "it waits for the lock");
+    other.unlock().unwrap();
+    assert_eq!(end(&mut rx).await.phase, ProviderInstallPhase::Succeeded);
+    assert!(dir.path().join("ran").exists());
+}
+
 /// A cancel that comes after the end (a late click, a Pen 2 retry) is answered with the end.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_finished_install_answers_how_it_ended() {
-    let installs = Arc::new(RecipeInstalls::default());
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(None));
     let (first, mut rx) = run(&installs, "exit 0", Duration::from_secs(60));
     let done = end(&mut rx).await;
     let op = first.operation_id.as_deref().unwrap();
@@ -552,7 +573,7 @@ async fn npm_repairs_into_the_given_prefix_and_installs_as_before_without_one() 
     let recipe = recipe_for("codex").unwrap();
     let body =
         format!("PATH='{}':DOLLARPATH\n{}", bin.display(), script(recipe)).replace("DOLLAR", "$");
-    let installs = Arc::new(RecipeInstalls::default());
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(None));
     let odd = dir.path().join("it's a prefix; $(x)");
     let (_, mut rx) = run_recipe(&installs, recipe, &body, Some(odd.clone()));
     end(&mut rx).await;
