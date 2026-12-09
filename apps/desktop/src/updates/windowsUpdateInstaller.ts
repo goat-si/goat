@@ -320,7 +320,13 @@ try {
   # or "setup.exe /S" would update (or freshly install into) another folder.
   $registered = Get-RegisteredDir
   $runningDir = [IO.Path]::GetDirectoryName($CurrentExe)
-  if ($registered -ne '' -and -not [string]::Equals($registered.TrimEnd('\'), $runningDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+  $registeredOk = ($registered -eq '') -or [string]::Equals($registered.TrimEnd('\'), $runningDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
+  # An exit-7 recovery killed after it moved the app back still names the missing "<folder>.update-old": the installer
+  # adopts the folder GOAT runs from (windows-nsis-script.ts goat2_recover_adopt).
+  if (-not $registeredOk -and [string]::Equals($registered.TrimEnd('\'), $runningDir.TrimEnd('\') + '.update-old', [StringComparison]::OrdinalIgnoreCase) -and -not (Test-Path -LiteralPath $registered)) {
+    $registeredOk = $true
+  }
+  if (-not $registeredOk) {
     Write-Log "the installer would update $registered, not $runningDir; installed app left unchanged"
     Write-Result -HelperExitCode 7 -Reason 'helper-error' -Detail ('Windows lists GOAT as installed in ' + $registered + ', not in ' + $runningDir)
     Start-Previous

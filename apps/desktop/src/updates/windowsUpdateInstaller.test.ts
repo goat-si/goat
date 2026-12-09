@@ -520,6 +520,9 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     const signature = script.indexOf("Get-AuthenticodeSignature -LiteralPath $CurrentExe");
     assert.ok(location > 0 && location < install && signature > location && signature < install);
     assert.match(script, /\[string\]::Equals\(\$registered\.TrimEnd\('\\'\), \$runningDir\.TrimEnd\('\\'\), \[StringComparison\]::OrdinalIgnoreCase\)/u);
+    // The one other registered folder allowed: the missing "<running>.update-old" an interrupted recovery left, which
+    // the installer adopts.
+    assert.match(script, /\$runningDir\.TrimEnd\('\\'\) \+ '\.update-old', \[StringComparison\]::OrdinalIgnoreCase\) -and -not \(Test-Path -LiteralPath \$registered\)/u);
     // Only a Valid current signature requires a Valid installer; any trusted signer passes (certificate renewal).
     assert.match(script, /if \(\$null -ne \$currentSignature -and \$currentSignature\.Status -eq 'Valid'\) \{/u);
     assert.match(script, /if \(\$setupStatus -ne 'Valid'\) \{/u);
