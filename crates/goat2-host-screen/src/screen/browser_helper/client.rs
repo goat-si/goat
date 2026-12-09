@@ -165,7 +165,7 @@ impl Drop for PendingGuard<'_> {
 
 pub(super) type SpawnedGeneration = (
     Arc<Generation>,
-    Child,
+    (Child, goat2_engine_api::spawn_guard::ProcessTree),
     ChildStdin,
     ChildStdout,
     mpsc::Receiver<OutboundFrame>,

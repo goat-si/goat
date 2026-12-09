@@ -9,6 +9,10 @@ mod projects;
 
 pub use projects::*;
 
+// The host-side OS sandbox hook the project scripts run under (Wave B, out of goat2-host-core,
+// which re-exports it at `goat2_host_core::sandbox`).
+pub mod sandbox;
+
 // The old in-crate paths `crate::worktree::...` and `crate::files::...` keep resolving.
 #[cfg(unix)]
 pub(crate) use goat2_host_assets::files;
