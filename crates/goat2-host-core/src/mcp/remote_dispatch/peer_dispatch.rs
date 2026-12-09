@@ -330,6 +330,7 @@ pub(super) async fn handle_peer_rpc_body(
         PeerRpcBody::FleetUpdateApply {
             server_ids,
             runtime_ids,
+            force,
         } => {
             // Another machine's Update dialog applies this machine's own updates: full peers only (checked again
             // here for callers without the stream gate). The answer is returned before a server update here
@@ -347,7 +348,7 @@ pub(super) async fn handle_peer_rpc_body(
             }
             let result = host
                 .fleet_updater()
-                .member_apply(server_ids, runtime_ids)
+                .member_apply(server_ids, runtime_ids, force)
                 .await;
             match serde_json::to_value(&result) {
                 Ok(value) => SurfaceResult::ok(value),

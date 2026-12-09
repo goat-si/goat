@@ -1313,6 +1313,12 @@ async fn run_workflow_disabled_on_1_4_2_to_1_4_5() {
             Some(&expected),
             "{version}: {meta}"
         );
+        // GOAT's own MCP server is loaded eagerly (agy's lazy `call_mcp_tool` drops its schemas).
+        assert_eq!(
+            meta.pointer("/antigravity/eagerMcpServers"),
+            Some(&json!(["goat"])),
+            "{version}: {meta}"
+        );
         run.handle.session.shutdown().await;
     }
 }

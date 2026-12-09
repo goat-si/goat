@@ -26,6 +26,7 @@ import {
   WINDOWS_HELPER_LOG_FILENAME,
   WINDOWS_HELPER_RESULT_FILENAME,
   WINDOWS_HELPER_SCRIPT_FILENAME,
+  WINDOWS_INSTALL_HELPER_SCRIPT,
   type WindowsInstallIdentity,
 } from "../../apps/desktop/src/updates/windowsUpdateInstaller.ts";
 import { UpdateDiagnostic } from "../../apps/desktop/src/updates/UpdateDiagnostic.ts";
@@ -280,10 +281,13 @@ async function main(): Promise<void> {
     const runHelper = async (setupPath: string, waitPids: number[], waitSeconds: number) => {
       const readyPath = join(updatesDir, "e2e.ready");
       await rm(readyPath, { force: true });
+      // startWindowsUpdateInstall removes its own per-start script once the helper answered (#4764): write one here.
+      const scriptPath = join(updatesDir, WINDOWS_HELPER_SCRIPT_FILENAME);
+      await writeFile(scriptPath, "\uFEFF" + WINDOWS_INSTALL_HELPER_SCRIPT.replaceAll("\n", "\r\n"), "utf8");
       const exit = run(
         powershell,
         buildWindowsHelperArgs({
-          scriptPath: join(updatesDir, WINDOWS_HELPER_SCRIPT_FILENAME),
+          scriptPath,
           setupPath,
           waitPids,
           identity: IDENTITY,

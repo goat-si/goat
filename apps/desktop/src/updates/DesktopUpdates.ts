@@ -79,7 +79,7 @@ export class DesktopUpdates {
   private retainedDiagnostic: { value: string; render: () => string } | null = null;
   constructor(options: DesktopUpdatesOptions) {
     this.options = options;
-    const noticeIds = ["updateInstallTranslocated", "updateInstallReadOnly", "updateInstallNeedsAdmin"] as const;
+    const noticeIds = ["updateInstallTranslocated", "updateInstallReadOnly", "updateInstallNeedsAdmin", "updateInstallWindowsCustomFolder"] as const;
     const noticeId = noticeIds.find((id) => DESKTOP_TEXT_EN[id] === options.installationNotice);
     this.state = {
       ...initialState(options.currentVersion, options.channel),

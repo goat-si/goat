@@ -64,6 +64,10 @@ pub struct Options {
     /// same-channel release that is not older than the running build
     /// ([release_source::check_update_target]). Automatic and fleet updates never pass them.
     pub target_policy: release_source::TargetPolicy,
+    /// `--interrupt-running` (with `--restart-unmanaged`): restart the unmanaged server even while
+    /// threads are working on it. Only a person's explicit "Force update now" passes it (#4750);
+    /// without it the restart waits for no working thread.
+    pub interrupt_running: bool,
 }
 
 impl Options {
@@ -101,6 +105,7 @@ impl Options {
             yes: false,
             stage_only: false,
             restart_unmanaged: false,
+            interrupt_running: false,
             not_after_ms: None,
             go_file: None,
             target_policy: Default::default(),
@@ -114,6 +119,7 @@ impl Options {
                 "--allow-downgrade" => o.target_policy.allow_downgrade = true,
                 "--allow-channel-switch" => o.target_policy.allow_channel_switch = true,
                 "--restart-unmanaged" => o.restart_unmanaged = true,
+                "--interrupt-running" => o.interrupt_running = true,
                 "--not-after-ms" => {
                     let raw = args.next().ok_or("--not-after-ms needs a value")?;
                     o.not_after_ms = Some(
@@ -168,6 +174,9 @@ impl Options {
         }
         if o.restart_unmanaged && !o.yes {
             return Err("--restart-unmanaged needs --yes".into());
+        }
+        if o.interrupt_running && !o.restart_unmanaged {
+            return Err("--interrupt-running needs --restart-unmanaged".into());
         }
         if o.archive.is_some() && explicit_base {
             return Err("choose --archive or --base-url".into());

@@ -5,4 +5,9 @@ import type { OpenCodexRole } from "./OpenCodexRole.ts";
 /**
  * One row in `fleet_update_check.runtimes`.
  */
-export type FleetRuntimeUpdateEntry = { id: string, host: string, machineLabel: string, runtime: string, kind: FleetRuntimeKind, openCodexRole: OpenCodexRole | null, currentVersion?: string, availableVersion?: string, updateAvailable: boolean, selectable: boolean, reason?: string, };
+export type FleetRuntimeUpdateEntry = { id: string, host: string, machineLabel: string, runtime: string, kind: FleetRuntimeKind, openCodexRole: OpenCodexRole | null, currentVersion?: string, availableVersion?: string, updateAvailable: boolean, selectable: boolean, reason?: string,
+/**
+ * Set when the update moves this runtime off a renamed npm package (#4751): the package it
+ * leaves (`@mariozechner/pi-coding-agent`); the dialog offers "Migrate & update".
+ */
+migrateFrom?: string, };

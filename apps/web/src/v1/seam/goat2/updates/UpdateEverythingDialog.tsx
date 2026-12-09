@@ -33,6 +33,7 @@ import {
 } from "./UpdateEverythingRows.tsx";
 import { DesktopAppRow } from "./DesktopAppRow.tsx";
 import { AutoUpdateSwitches } from "./AutoUpdateParts.tsx";
+import { ForceUpdateConfirm, WaitingUpdatesBanner, type ForceRequest } from "./ForceUpdateNow.tsx";
 import { MachineCheckNotices, useFleetHostNotice } from "./MachineCheckNotices.tsx";
 import { OpenCodexSyncStrip, type OpenCodexSyncState } from "./OpenCodexSyncStrip.tsx";
 import {
@@ -118,6 +119,8 @@ export function UpdateEverythingDialog({
   const [applyUnknownOutcome, setApplyUnknownOutcome] = useState<boolean>(false);
   const [orderEnforced, setOrderEnforced] = useState<boolean>(false);
   const [syncState, setSyncState] = useState<OpenCodexSyncState>({ status: "idle" });
+  // A Force update now waiting for the person's confirmation (#4750).
+  const [forceRequest, setForceRequest] = useState<ForceRequest | null>(null);
   // Machines opened on the Runtimes tab; every machine starts closed.
   const [expandedMachines, setExpandedMachines] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -348,7 +351,7 @@ export function UpdateEverythingDialog({
     });
   };
 
-  const applyItemIds = async (idsToApply: ReadonlySet<string>, tab: FleetUpdateTab) => {
+  const applyItemIds = async (idsToApply: ReadonlySet<string>, tab: FleetUpdateTab, force = false) => {
     const currentCheck = checkRef.current;
     if (!client || !currentCheck || idsToApply.size === 0 || applyingRef.current) return;
     const hubNeedsUpdate = isHubUpdatePending(currentCheck, rowProgressRef.current, desktopAppNeedsUpdate);
@@ -378,7 +381,7 @@ export function UpdateEverythingDialog({
 
     let answer: Awaited<ReturnType<typeof client.fleetUpdateApply>>;
     try {
-      answer = await client.fleetUpdateApply(payload);
+      answer = await client.fleetUpdateApply(force ? { ...payload, force: true } : payload);
     } catch (cause) {
       const message = (cause instanceof Error && cause.message) || t("fleetUpdates.dialog.applyError");
       setApplyError(message);
@@ -438,6 +441,9 @@ export function UpdateEverythingDialog({
           status: "succeeded",
           ...(entry.updatedVersion !== undefined ? { version: entry.updatedVersion } : {}),
         };
+      } else if (entry.waiting !== undefined) {
+        // Threads work on its machine: the row stays selected, and Force update now runs it.
+        nextProgress[id] = { status: "waiting", waiting: entry.waiting, error: entry.error ?? null };
       } else if (entry.ok && entry.status === "skipped") {
         settledIds.add(id);
         nextProgress[id] = { status: "skipped" };
@@ -477,6 +483,24 @@ export function UpdateEverythingDialog({
       return next;
     });
     void applyItemIds(new Set([id]), tab);
+  };
+
+  // #4750: rows that waited for their machine's threads, on this tab, and the machines they are on.
+  const runtimeRowIds = new Set((check?.runtimes ?? []).map((item) => item.id));
+  const waitingIdsOn = (tab: FleetUpdateTab): string[] =>
+    Object.entries(rowProgress)
+      .filter(([id, progress]) => progress.status === "waiting" && (tab === "runtimes") === runtimeRowIds.has(id))
+      .map(([id]) => id);
+  const forceRequestFor = (ids: ReadonlyArray<string>): ForceRequest => {
+    const names = new Map<string, string>();
+    for (const item of [...(check?.runtimes ?? []), ...(check?.appAndServers ?? [])]) {
+      if (ids.includes(item.id)) names.set(item.hostId, item.hostName);
+    }
+    return { ids, machines: [...names.values()] };
+  };
+  const handleForceConfirmed = (request: ForceRequest) => {
+    setForceRequest(null);
+    void applyItemIds(new Set(request.ids), activeTab, true);
   };
 
   const handlePrepareSshHost = async (item: FleetAppOrServerUpdateItem) => {
@@ -831,6 +855,8 @@ export function UpdateEverythingDialog({
                       onToggleExpanded={handleToggleMachine}
                       onToggleMany={handleToggleMany}
                       onRetryMachine={(host) => void runCheck({ force: true, hosts: [host] })}
+                      waitingIds={rows.filter((item) => rowProgress[item.id]?.status === "waiting").map((item) => item.id)}
+                      onForce={(ids) => setForceRequest(forceRequestFor(ids))}
                     >
                       {rows.map((item) => (
                         <RuntimeRow
@@ -872,6 +898,12 @@ export function UpdateEverythingDialog({
               />
             </div>
           )}
+
+          <WaitingUpdatesBanner
+            request={forceRequestFor(waitingIdsOn(activeTab))}
+            disabled={isApplying}
+            onForce={setForceRequest}
+          />
 
           {checkError && check !== null ? (
             <div
@@ -958,6 +990,11 @@ export function UpdateEverythingDialog({
           </div>
         </DialogFooter>
       </DialogPopup>
+      <ForceUpdateConfirm
+        request={forceRequest}
+        onCancel={() => setForceRequest(null)}
+        onConfirm={handleForceConfirmed}
+      />
     </Dialog>
   );
 }

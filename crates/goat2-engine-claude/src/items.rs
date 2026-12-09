@@ -1874,6 +1874,13 @@ mod nested_target_tests {
                 goat2_contracts::is_screen_tool_call(tool_name.as_deref(), &input),
                 screen
             );
+            // Every fail-closed row is redacted; an unresolved route is named as a goat_call.
+            let expected_title =
+                if goat2_contracts::is_unresolved_goat_call(tool_name.as_deref(), &input) {
+                    goat2_contracts::UNRESOLVED_GOAT_CALL_TITLE
+                } else {
+                    "Screen tool"
+                };
             let mut item: goat2_contracts::TurnItem = serde_json::from_value(json!({
                 "id":"item", "threadId":"thread", "ordinal":1, "status":"running",
                 "title":"provider title", "updatedAt":"2026-11-30T00:00:00Z",
@@ -1881,7 +1888,7 @@ mod nested_target_tests {
             }))
             .unwrap();
             item.redact_screen_tool();
-            assert_eq!(item.title.as_deref() == Some("Screen tool"), screen);
+            assert_eq!(item.title.as_deref() == Some(expected_title), screen);
         }
     }
 }

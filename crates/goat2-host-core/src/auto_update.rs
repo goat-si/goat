@@ -127,6 +127,34 @@ pub(crate) fn hold_new_work(host: &Host) -> Option<Box<dyn Send + Sync>> {
     idle.then(|| Box::new(hold) as Box<dyn Send + Sync>)
 }
 
+/// The Update dialog's applies wait for idle machines like automatic updates (#4750), with the same hold and reads.
+#[async_trait::async_trait]
+impl crate::service::fleet_updater::ActivityReader for HostAdapter {
+    fn hold_local(&self) -> Option<Box<dyn Send + Sync>> {
+        hold_new_work(&self.host()?)
+    }
+    fn local_busy(&self) -> Option<u32> {
+        AutoUpdateHost::busy_threads(self)
+    }
+    async fn machine_busy(&self, target_id: &str) -> Option<u32> {
+        AutoUpdateHost::machine_busy(self, target_id).await
+    }
+}
+
+pub(crate) fn fleet_activity(
+    host: &Host,
+) -> Arc<dyn crate::service::fleet_updater::ActivityReader> {
+    let (inner, data_dir) = (
+        Arc::downgrade(&host.inner),
+        host.inner.opts.data_dir.clone(),
+    );
+    Arc::new(HostAdapter {
+        inner,
+        data_dir,
+        service: false,
+    })
+}
+
 /// Creates this host's runner (once) and returns it; `service` is true when the host runs as
 /// the background service and may replace its own server.
 pub fn runner(host: &Host, service: bool) -> Arc<AutoUpdateRunner> {

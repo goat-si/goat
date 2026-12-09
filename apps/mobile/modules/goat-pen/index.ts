@@ -220,6 +220,10 @@ export interface PostSealedSleepEnvelopeOptions {
 
 type Subscription = { remove(): void };
 interface NativeSocketOptions extends NodeOptions { path: string }
+/** The phone's network path as the native monitor sees it (iOS NWPathMonitor, Android network callbacks, VPN included). */
+export interface NetworkPathEvent { summary: string; satisfied: boolean }
+/** A socket's winning path: a direct session, one a relay carries, or "" while unknown. */
+export type SocketPathKind = "direct" | "relay" | "";
 interface NativeAccountRoomPresenceEvent { roomId: string; snapshotJson: string }
 
 interface NativePen {
@@ -274,6 +278,13 @@ interface NativePen {
   addListener(event: "onAccountRoomPresence", listener: (value: NativeAccountRoomPresenceEvent) => void): Subscription;
   addListener(event: "onAccountRoomState", listener: (value: AccountRoomStateEvent) => void): Subscription;
   addListener(event: "onAccountRoomError", listener: (value: AccountRoomErrorEvent) => void): Subscription;
+  addListener(event: "onNetworkPathChanged", listener: (value: NetworkPathEvent) => void): Subscription;
+  // Part 8 TS-4; absent on a native build older than this JS (the callers treat that as unknown).
+  socketPath?(id: string): Promise<string>;
+  localTailnet?(): Promise<boolean>;
+  forgetRelayWinners?(): Promise<void>;
+  forgetNodeRelayWinner?(nodeId: string): Promise<void>;
+  networkPathSummary?(): Promise<string | null>;
 }
 const native = requireNativeModule<NativePen>("GoatPen");
 
@@ -449,6 +460,33 @@ export function forgetDirectAddrs(nodeId: string): Promise<void> {
 }
 /** Drops every node's direct addresses (sign-out or reset). */
 export function clearDirectAddrs(): Promise<void> { return native.clearDirectAddrs(); }
+/** The winning path of an open socket ("" when unknown, also on a native build without it). */
+export async function socketPath(id: string): Promise<SocketPathKind> {
+  if (typeof native.socketPath !== "function") return "";
+  const path = await native.socketPath(id);
+  return path === "direct" || path === "relay" ? path : "";
+}
+/** Whether an interface of this phone holds a Tailscale address; null when the native build cannot tell. A hint only. */
+export async function localTailnet(): Promise<boolean | null> {
+  return typeof native.localTailnet === "function" ? native.localTailnet() : null;
+}
+/** After a network path change: every node's direct candidates get their head start again; MagicDNS names resolve anew. */
+export function forgetRelayWinners(): Promise<void> {
+  return typeof native.forgetRelayWinners === "function" ? native.forgetRelayWinners() : Promise.resolve();
+}
+/** The person asked to try one machine's direct path again. */
+export function forgetNodeRelayWinner(nodeId: string): Promise<void> {
+  if (typeof nodeId !== "string" || !nodeId) throw new TypeError("nodeId is required");
+  return typeof native.forgetNodeRelayWinner === "function" ? native.forgetNodeRelayWinner(nodeId) : Promise.resolve();
+}
+/** The latest native path summary, or null before the first path or on a build without the monitor. */
+export async function networkPathSummary(): Promise<string | null> {
+  return typeof native.networkPathSummary === "function" ? ((await native.networkPathSummary()) ?? null) : null;
+}
+/** Native path changes (VPN and Tailscale included). */
+export function addNetworkPathListener(listener: (event: NetworkPathEvent) => void): Subscription {
+  return native.addListener("onNetworkPathChanged", listener);
+}
 export function pair(options: PairOptions) { checkNode(options); checkKey(options.inviteSecret, 32); return open(options.requestId, () => native.pair(options)); }
 export function pairRequest(id: string, method: "GET" | "POST", path: string, body: string, timeoutMs: number) {
   checkTimeout(timeoutMs);

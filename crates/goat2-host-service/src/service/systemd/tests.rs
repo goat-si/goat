@@ -49,14 +49,134 @@ struct Fake {
     rollback_action: Mutex<Option<String>>,
     boundary: Mutex<Option<(String, String)>>,
     systemd_version: Mutex<u32>,
+    /// What the manager reports for RestartKillSignal when the unit does not set it: 15 on the
+    /// observed systemd 255 (KillSignal fallback); 0 models a manager that reports its default.
+    unset_restart_kill_signal: Mutex<i32>,
+    /// A property the manager leaves out of GetAll although its version has it.
+    drop_property: Mutex<Option<String>>,
+    /// Time each manager command takes.
+    latency: Mutex<Duration>,
 }
-impl ManagerRunner for Fake {
-    fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError> {
+impl Fake {
+    /// The loaded service as one `GetAll` dict, built from the per-property answers below,
+    /// without the properties this fake systemd version predates.
+    fn get_all(&self) -> Result<Output, RunError> {
+        let path = self.fragment.lock().unwrap().clone();
+        let present = *self.loaded_without_file.lock().unwrap() || Path::new(&path).exists();
+        let get = |key: &str| -> Value {
+            let out = self
+                .answer(
+                    "busctl",
+                    &[
+                        "--user",
+                        "--json=short",
+                        "get-property",
+                        "org.freedesktop.systemd1",
+                        "/unit",
+                        "org.freedesktop.systemd1.Service",
+                        key,
+                    ],
+                )
+                .unwrap();
+            serde_json::from_str(&out.stdout).unwrap()
+        };
+        let mut props = serde_json::Map::new();
+        for (key, _) in EMPTY_ARRAY_PROPERTIES {
+            props.insert((*key).into(), get(key));
+        }
+        if present {
+            for key in ["ExecStart", "ExecStartEx"] {
+                props.insert(key.into(), get(key));
+            }
+            if Path::new(&path).exists() {
+                props.insert("Environment".into(), get("Environment"));
+            }
+        }
+        let mut args = vec!["--user", "show", "--all"];
+        for key in EMPTY_SCALAR_PROPERTIES
+            .iter()
+            .copied()
+            .chain(FIXED_PROCESS_PROPERTIES.iter().map(|(key, _)| *key))
+            .chain(["WorkingDirectory"])
+        {
+            args.extend(["-p", key]);
+        }
+        let text = self.answer("systemctl", &args)?.stdout;
+        for line in text.lines() {
+            let (key, value) = line.split_once('=').unwrap();
+            let typed = match FIXED_PROCESS_PROPERTIES
+                .iter()
+                .find(|(name, _)| *name == key)
+            {
+                Some((_, Fixed::Bool(_))) => json!({"type": "b", "data": value == "yes"}),
+                Some((_, Fixed::I32(_))) => {
+                    json!({"type": "i", "data": value.parse::<i32>().unwrap()})
+                }
+                Some((_, Fixed::U64(_))) if key == "RestartUSec" => {
+                    json!({"type": "t", "data": value.trim_end_matches('s').parse::<u64>().unwrap() * 1_000_000})
+                }
+                Some((_, Fixed::U64(_))) => {
+                    json!({"type": "t", "data": value.parse::<u64>().unwrap()})
+                }
+                _ => json!({"type": "s", "data": value}),
+            };
+            props.insert(key.into(), typed);
+        }
+        let sets_restart_kill = std::fs::read_to_string(&path)
+            .is_ok_and(|body| body.lines().any(|line| line == "RestartKillSignal=SIGTERM"));
+        let overridden = self
+            .property_override
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(key, _)| key == "RestartKillSignal");
+        if !sets_restart_kill && !overridden {
+            props.insert(
+                "RestartKillSignal".into(),
+                json!({"type": "i", "data": *self.unset_restart_kill_signal.lock().unwrap()}),
+            );
+        }
+        let version = *self.systemd_version.lock().unwrap();
+        props.retain(|key, _| introduced(key) <= version);
+        if let Some(key) = self.drop_property.lock().unwrap().as_deref() {
+            props.remove(key);
+        }
+        Ok(Output {
+            stdout: json!({"type": "a{sv}", "data": [props]}).to_string(),
+        })
+    }
+}
+impl Fake {
+    fn run_recorded(
+        &self,
+        program: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<Output, RunError> {
         assert!(timeout <= Duration::from_secs(10));
         self.calls
             .lock()
             .unwrap()
             .push(format!("{program} {}", args.join(" ")));
+        std::thread::sleep(*self.latency.lock().unwrap());
+        if program == "busctl" && args.contains(&"GetAll") {
+            return self.get_all();
+        }
+        if args.contains(&"FragmentPath") && args.contains(&"DropInPaths") {
+            let unit = *args.last().unwrap();
+            let mut stdout = String::new();
+            for key in ["FragmentPath", "DropInPaths"] {
+                stdout += &self
+                    .answer("systemctl", &["--user", "show", "-p", key, unit])?
+                    .stdout;
+            }
+            return Ok(Output { stdout });
+        }
+        self.answer(program, args)
+    }
+}
+impl Fake {
+    fn answer(&self, program: &str, args: &[&str]) -> Result<Output, RunError> {
         // Like systemd before 230 (CentOS 7's 219): no --value.
         if args.contains(&"--value") {
             return Err(RunError::Failed(format!(
@@ -96,7 +216,15 @@ impl ManagerRunner for Fake {
                 props.insert((*key).to_owned(), String::new());
             }
             for (key, value) in FIXED_PROCESS_PROPERTIES {
-                props.insert((*key).to_owned(), (*value).to_owned());
+                // As systemctl show prints the typed value.
+                let text = match value {
+                    Fixed::Str(v) => (*v).to_owned(),
+                    Fixed::Bool(v) => if *v { "yes" } else { "no" }.to_owned(),
+                    Fixed::U64(v) if *key == "RestartUSec" => format!("{}s", v / 1_000_000),
+                    Fixed::U64(v) => v.to_string(),
+                    Fixed::I32(v) => v.to_string(),
+                };
+                props.insert((*key).to_owned(), text);
             }
             props.insert(
                 "WorkingDirectory".into(),
@@ -301,6 +429,11 @@ impl ManagerRunner for Fake {
         };
         Ok(Output { stdout })
     }
+}
+impl ManagerRunner for Fake {
+    fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError> {
+        Fake::run_recorded(self, program, args, timeout)
+    }
     fn before_boundary(&self, operation: &str, unit: &Path) {
         if operation == "rollback_exchange"
             && let Some(action) = self.rollback_action.lock().unwrap().take()
@@ -374,6 +507,9 @@ fn fake(pid: u32, linger: bool) -> Fake {
         rollback_action: Mutex::new(None),
         boundary: Mutex::new(None),
         systemd_version: Mutex::new(255),
+        unset_restart_kill_signal: Mutex::new(15),
+        drop_property: Mutex::new(None),
+        latency: Mutex::new(Duration::ZERO),
     }
 }
 fn spec(dir: &Path) -> Spec {
@@ -396,6 +532,7 @@ fn ctx<'a>(runner: &'a Fake, root: &'a Path, dir: &'a Path) -> Context<'a> {
         unit_path: root.join(format!("{}.service", unit_base(dir))),
         unit: format!("{}.service", unit_base(dir)),
         user: "test".into(),
+        cache: Cache::default(),
     }
 }
 struct UpdateFake {
@@ -482,6 +619,7 @@ impl ManagerRunner for UpdateFake {
     }
     fn stop_host(&self, _: &Path, pid: u32, _: Duration) -> Result<Value, String> {
         self.stop_calls.lock().unwrap().push(pid);
+        self.base.calls.lock().unwrap().push("STOP_HOST".into());
         let failure = self.stop_failure.lock().unwrap().take();
         if failure != Some("still-running") {
             *self.pid.lock().unwrap() = 0;
@@ -1049,6 +1187,7 @@ fn finding_9_timeout_is_propagated_and_command_deadline_is_enforced() {
         unit_path: f.path().join("unit"),
         unit: "unit".into(),
         user: "test".into(),
+        cache: Cache::default(),
     };
     assert!(
         c.run("systemctl", &["--user", "show-environment"])
@@ -1201,21 +1340,16 @@ fn systemd255_omitted_empty_exec_and_unprintable_struct_array_are_verified_typed
     assert!(!text.contains("ExecStartPre="));
     assert!(!text.contains("EnvironmentFiles="));
     assert!(text.contains("RootImageOptions=[unprintable]"));
+    r.calls.lock().unwrap().clear();
     c.verify_loaded().unwrap();
+    // The typed values come from one D-Bus GetAll per verification, never from systemctl text.
     let calls = r.calls.lock().unwrap();
-    for name in ["ExecStartPre", "EnvironmentFiles", "RootImageOptions"] {
-        assert!(
-            calls
-                .iter()
-                .any(|call| call.starts_with("busctl ") && call.ends_with(name)),
-            "{name}"
-        );
-    }
+    assert!(calls.iter().any(|call| call.starts_with("busctl ")
+        && call.ends_with("GetAll s org.freedesktop.systemd1.Service")));
     assert!(
         calls
             .iter()
-            .filter(|call| call.contains("--all") && !call.contains("ExecStartPre"))
-            .all(|call| !call.contains("RootImageOptions"))
+            .all(|call| !call.contains("get-property") && !call.contains("--all"))
     );
 }
 #[test]
@@ -2312,4 +2446,169 @@ fn the_unit_folder_is_one_the_user_manager_reads() {
     assert_eq!(report["installed"], Value::Null);
     assert_eq!(report["running"], false);
     assert_eq!(report["problems"], json!(["user-manager-unavailable"]));
+}
+
+/// #4765: every supported manager version runs every command, including the S4b migration. The
+/// fake leaves out of GetAll each property its version predates (dates from the D-Bus sources).
+#[test]
+fn issue4765_every_supported_systemd_version_runs_every_command() {
+    for version in [240, 241, 243, 244, 245, 247, 248, 249, 250, 252, 255] {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(41, true);
+        *r.systemd_version.lock().unwrap() = version;
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        let run = |command: ServiceCommand| {
+            execute(
+                &r,
+                command,
+                &dir,
+                f.path(),
+                Path::new("/opt/goat2-host"),
+                "test",
+                "/usr/bin:/bin",
+            )
+        };
+        assert_eq!(
+            run(ServiceCommand::Status).unwrap()["registeredExe"],
+            "/opt/goat2-host",
+            "{version}"
+        );
+        *r.host.lock().unwrap() =
+            Some(json!({"running":true, "owner":"service", "pid":41, "dataDir":dir}));
+        run(ServiceCommand::Restart).unwrap_or_else(|e| panic!("{version}: {e}"));
+        run(ServiceCommand::Install {
+            no_start: false,
+            allow_dev_binary: true,
+        })
+        .unwrap_or_else(|e| panic!("{version}: {e}"));
+        run(ServiceCommand::Uninstall).unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert!(!c.unit_path.exists());
+
+        let f = fixture();
+        let dir = f.path().join("data");
+        let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+        *u.base.systemd_version.lock().unwrap() = version;
+        update_with(&u, &dir, f.path(), &prefix, &exe, "new", "test")
+            .unwrap_or_else(|e| panic!("{version}: {e}"));
+    }
+}
+
+/// #4765: an S4b unit (no RestartKillSignal= line) migrates on a manager that reports the unset
+/// RestartKillSignal as 0; a current unit that loaded 0 is still refused.
+#[test]
+fn issue4765_s4b_unit_with_unset_restart_kill_signal_migrates() {
+    for version in [244, 249, 255] {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+        *u.base.systemd_version.lock().unwrap() = version;
+        *u.base.unset_restart_kill_signal.lock().unwrap() = 0;
+        let path = ctx(&u.base, f.path(), &dir).unit_path;
+        let mut old_spec = spec(&dir);
+        old_spec.exe = prefix.join("versions/old/goat2-host");
+        std::fs::write(&path, render_unit_s4b(&old_spec).unwrap()).unwrap();
+        update_with(&u, &dir, f.path(), &prefix, &exe, "new", "test")
+            .unwrap_or_else(|e| panic!("{version}: {e}"));
+        let mut new_spec = old_spec.clone();
+        new_spec.exe = exe.clone();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            render_unit(&new_spec).unwrap()
+        );
+
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        *r.systemd_version.lock().unwrap() = version;
+        *r.unset_restart_kill_signal.lock().unwrap() = 0;
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.property_override.lock().unwrap() = Some(("RestartKillSignal".into(), "0".into()));
+        assert!(
+            c.verify_loaded().unwrap_err().contains("RestartKillSignal"),
+            "{version}"
+        );
+    }
+}
+
+/// #4765: only an older manager may leave a property out; a new one that omits it is refused.
+#[test]
+fn issue4765_a_property_missing_on_a_manager_that_has_it_is_refused() {
+    for (version, key) in [
+        (255, "ExecSearchPath"),
+        (249, "ManagedOOMPreference"),
+        (244, "RestartKillSignal"),
+        (243, "ExecStartEx"),
+        (240, "KillMode"),
+    ] {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        *r.systemd_version.lock().unwrap() = version;
+        *r.drop_property.lock().unwrap() = Some(key.into());
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        assert!(
+            c.verify_loaded().unwrap_err().contains(key),
+            "{version} {key}"
+        );
+    }
+}
+
+/// #4765: after the host is asked to stop, systemd's RestartSec=5 timer runs; the manager job is
+/// stopped after at most 3 manager calls, well inside it even at 200 ms per call.
+#[test]
+fn issue4765_update_stops_the_manager_job_within_three_calls_of_the_host_stop() {
+    let f = fixture();
+    let dir = f.path().join("data");
+    let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+    *u.base.latency.lock().unwrap() = Duration::from_millis(200);
+    update_with(&u, &dir, f.path(), &prefix, &exe, "new", "test").unwrap();
+    let calls = u.base.calls.lock().unwrap();
+    let stop = calls.iter().position(|c| c == "STOP_HOST").unwrap();
+    let manager_stop = calls
+        .iter()
+        .position(|c| c.starts_with("systemctl --user stop "))
+        .unwrap();
+    let between = &calls[stop + 1..manager_stop];
+    assert!(between.len() <= 3, "{between:?}");
+    assert!(between.len() as u32 * 200 < 5_000);
+}
+
+/// #4765: an activation planned against one version refuses, before stopping anything, a service
+/// that another update switched in the meantime.
+#[test]
+fn issue4765_update_planned_against_another_version_changes_nothing() {
+    let f = fixture();
+    let dir = f.path().join("data");
+    let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+    let path = ctx(&u.base, f.path(), &dir).unit_path;
+    let before = std::fs::read(&path).unwrap();
+    let error = update_checked(
+        &u,
+        &dir,
+        f.path(),
+        &prefix,
+        &exe,
+        "new",
+        "test",
+        Some("older"),
+    )
+    .unwrap_err();
+    assert!(error.contains("not older as planned"), "{error}");
+    assert!(u.stop_calls.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    update_checked(
+        &u,
+        &dir,
+        f.path(),
+        &prefix,
+        &exe,
+        "new",
+        "test",
+        Some("old"),
+    )
+    .unwrap();
 }

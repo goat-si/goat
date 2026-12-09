@@ -63,6 +63,8 @@ export interface FleetRuntimeUpdateItem {
   readonly updateCommand?: string | null;
   readonly status?: FleetRuntimeUpdateStatus;
   readonly error?: string | null;
+  /** The renamed npm package this update moves off (#4751); the row offers "Migrate & update". */
+  readonly migrateFrom?: string;
 }
 
 export interface FleetUpdateCheckInput {
@@ -119,6 +121,14 @@ export interface FleetUpdateApplyTarget {
 export interface FleetUpdateApplyInput {
   readonly serverIds: ReadonlyArray<string>;
   readonly runtimeIds: ReadonlyArray<string>;
+  /** A person's confirmed "Force update now" (#4750): run even while threads work on those machines. */
+  readonly force?: boolean;
+}
+
+/** Why an item waited instead of running (#4750): threads work on its machine, or that could not be read. */
+export interface FleetUpdateApplyWaiting {
+  readonly reason: "busy" | "activity_unknown" | (string & {});
+  readonly busyThreads?: number;
 }
 
 export interface FleetUpdateApplyItemResult {
@@ -129,6 +139,8 @@ export interface FleetUpdateApplyItemResult {
   readonly previousVersion?: string | null;
   readonly updatedVersion?: string | null;
   readonly error?: string | null;
+  /** Set when the item waited for an idle machine; "Force update now" runs it. */
+  readonly waiting?: FleetUpdateApplyWaiting;
 }
 
 export interface FleetUpdateApplyResult {
@@ -289,6 +301,7 @@ function parseRuntimeItem(value: unknown): FleetRuntimeUpdateItem | null {
   const targetVersion = nullableString(value["targetVersion"]) ?? nullableString(value["availableVersion"]);
   const updateCommand = nullableString(value["updateCommand"]);
   const error = nullableString(value["error"]) ?? (value["reason"] === "up_to_date" ? undefined : nullableString(value["reason"]));
+  const migrateFrom = nonEmptyString(value["migrateFrom"]);
   const status = typeof value["updateAvailable"] === "boolean"
     ? value["reason"] === "up_to_date" ? "up_to_date" : value["selectable"] === false ? "error" : value["updateAvailable"] ? "update_available" : "up_to_date"
     : parseRuntimeStatus(value["status"], error);
@@ -308,6 +321,7 @@ function parseRuntimeItem(value: unknown): FleetRuntimeUpdateItem | null {
     ...(updateCommand !== undefined ? { updateCommand } : {}),
     ...(status !== undefined ? { status } : {}),
     ...(error !== undefined ? { error } : {}),
+    ...(migrateFrom !== undefined ? { migrateFrom } : {}),
   };
 }
 
@@ -404,8 +418,11 @@ function parseApplyItemResult(value: unknown): FleetUpdateApplyItemResult | null
   const rawStatus = value["status"];
   const rawOk = typeof value["ok"] === "boolean" ? value["ok"] : undefined;
   const hostError = nullableString(value["error"]);
+  const waiting = parseApplyWaiting(value["waiting"]);
   const status: "succeeded" | "failed" | "skipped" =
-    rawStatus === "succeeded" || rawStatus === "failed" || rawStatus === "skipped"
+    waiting !== undefined && rawStatus === "skipped"
+      ? "skipped"
+      : rawStatus === "succeeded" || rawStatus === "failed" || rawStatus === "skipped"
       ? rawStatus === "skipped" && hostError && rawOk === undefined
         ? "failed"
         : rawStatus
@@ -429,6 +446,18 @@ function parseApplyItemResult(value: unknown): FleetUpdateApplyItemResult | null
     ...(previousVersion !== undefined ? { previousVersion } : {}),
     ...(updatedVersion !== undefined ? { updatedVersion } : {}),
     ...(error !== undefined ? { error } : {}),
+    ...(waiting !== undefined ? { waiting } : {}),
+  };
+}
+
+function parseApplyWaiting(value: unknown): FleetUpdateApplyWaiting | undefined {
+  if (!isRecord(value)) return undefined;
+  const reason = nonEmptyString(value["reason"]);
+  if (reason === undefined) return undefined;
+  const threads = value["busyThreads"];
+  return {
+    reason,
+    ...(typeof threads === "number" && Number.isInteger(threads) && threads > 0 ? { busyThreads: threads } : {}),
   };
 }
 

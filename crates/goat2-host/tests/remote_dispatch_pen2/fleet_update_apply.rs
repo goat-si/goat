@@ -117,6 +117,7 @@ impl FleetBackend for WindowsOwner {
             available_version: Some("0.2.0".into()),
             selectable: true,
             reason: None,
+            migrate_from: None,
         }])
     }
     async fn apply_server_update(
@@ -152,7 +153,7 @@ impl FleetBackend for WindowsOwner {
     async fn sync_opencodex(&self, _: &FleetTarget, _: OpenCodexRole) -> Result<u32, String> {
         Err("unused".into())
     }
-    async fn start_staged_server_update(&self) -> Result<(), String> {
+    async fn start_staged_server_update(&self, _interrupt_running: bool) -> Result<(), String> {
         self.events.lock().unwrap().push("restart".into());
         Ok(())
     }
@@ -191,6 +192,7 @@ async fn apply(host: &Host, key: &str) -> FleetUpdateApplyResult {
             client_request_id: key.into(),
             server_ids: vec!["peer-b:server".into()],
             runtime_ids: vec!["peer-b:codex".into()],
+            force: None,
         })
         .await
         .expect("fleet_update_apply")

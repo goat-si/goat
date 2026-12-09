@@ -1,0 +1,150 @@
+import { describe, expect, it, vi } from "vite-plus/test";
+import { DIRECT_RE_RACE_DEBOUNCE_MS } from "@goat2/client";
+
+import { startMobileDirectReRace, type MobileDirectReRaceDeps } from "./directReRace";
+
+function fakes() {
+  let now = 0;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  let id = 0;
+  let pathListener: ((event: { summary: string; satisfied: boolean }) => void) | null = null;
+  let networkListener: ((state: { type: string; isConnected: boolean | null }) => void) | null = null;
+  let activeListener: (() => void) | null = null;
+  const state = { summary: "satisfied|wifi|wifi:en0", tailnet: false as boolean | null, type: "WIFI", connected: true as boolean | null };
+  const calls: string[] = [];
+  const deps: MobileDirectReRaceDeps = {
+    pen: {
+      addNetworkPathListener: (listener) => {
+        pathListener = listener;
+        return { remove: () => void (pathListener = null) };
+      },
+      networkPathSummary: async () => state.summary,
+      localTailnet: async () => state.tailnet,
+      forgetRelayWinners: async () => void calls.push("forget"),
+    },
+    network: {
+      current: async () => ({ type: state.type, isConnected: state.connected }),
+      listen: (listener) => {
+        networkListener = listener;
+        return { remove: () => void (networkListener = null) };
+      },
+    },
+    onForeground: (listener) => {
+      activeListener = listener;
+      return { remove: () => void (activeListener = null) };
+    },
+    onRun: () => void calls.push("wakeup"),
+    timers: {
+      setTimeout: (fn, ms) => {
+        timers.set(++id, { at: now + ms, fn });
+        return id;
+      },
+      clearTimeout: (handle) => void timers.delete(handle as number),
+    },
+    now: () => now,
+  };
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const advance = async (ms: number) => {
+    const end = now + ms;
+    await flush();
+    for (;;) {
+      const due = [...timers.entries()].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      timers.delete(due[0]);
+      now = due[1].at;
+      due[1].fn();
+      await flush();
+    }
+    now = end;
+    await flush();
+  };
+  return {
+    deps,
+    state,
+    calls,
+    advance,
+    path: (summary: string, satisfied = true) => {
+      state.summary = summary;
+      pathListener?.({ summary, satisfied });
+    },
+    network: () => networkListener?.({ type: state.type, isConnected: state.connected }),
+    foreground: () => activeListener?.(),
+    listening: () => ({ path: pathListener !== null, network: networkListener !== null, active: activeListener !== null }),
+  };
+}
+
+describe("startMobileDirectReRace (Part 8 TS-4)", () => {
+  it("re-races once after Tailscale comes up on the same Wi-Fi: forget relay winners, then the wakeup", async () => {
+    const f = fakes();
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(10_000);
+    expect(f.calls).toEqual([]);
+    f.state.tailnet = true;
+    f.path("satisfied|wifi,other|other:utun4,wifi:en0");
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+    race.dispose();
+  });
+
+  it("sees a VPN toggled while the app was away when it comes back, without a native event", async () => {
+    const f = fakes();
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(0);
+    f.state.tailnet = true;
+    f.foreground();
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+    f.foreground();
+    await f.advance(10_000);
+    expect(f.calls).toHaveLength(2);
+    race.dispose();
+  });
+
+  it("holds while offline and settles a flapping path into one run", async () => {
+    const f = fakes();
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(0);
+    f.state.connected = false;
+    f.network();
+    f.path("unsatisfied||", false);
+    await f.advance(10_000);
+    expect(f.calls).toEqual([]);
+    f.state.connected = true;
+    f.state.type = "CELLULAR";
+    for (let i = 0; i < 5; i++) {
+      f.path(i % 2 === 0 ? "satisfied|cellular|cellular:pdp_ip0" : "satisfied|cellular,other|cellular:pdp_ip0,other:utun4");
+      f.network();
+      await f.advance(200);
+    }
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+    race.dispose();
+  });
+
+  it("stops listening and does nothing after dispose", async () => {
+    const f = fakes();
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(0);
+    f.path("satisfied|wifi,other|other:utun4,wifi:en0");
+    race.dispose();
+    expect(f.listening()).toEqual({ path: false, network: false, active: false });
+    await f.advance(60_000);
+    expect(f.calls).toEqual([]);
+  });
+
+  it("a native build without the monitor still re-races on Tailscale seen at foreground", async () => {
+    const f = fakes();
+    f.deps.pen.addNetworkPathListener = vi.fn(() => {
+      throw new Error("no native event");
+    });
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(0);
+    f.state.tailnet = true;
+    f.foreground();
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+    race.dispose();
+  });
+});

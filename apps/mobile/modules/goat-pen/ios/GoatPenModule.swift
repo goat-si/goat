@@ -90,6 +90,7 @@ public class GoatPenModule: Module {
   private var mediaProxy: PenbridgeMediaProxy?
   private var destroyed = false
   private let lanDiscovery = PenLANDiscovery()
+  private let networkPath = PenNetworkPath()
 
   // Inbound frame coalescing (2 ms window, 64 frames, 256 KiB); only touched on `batchQueue`.
   private lazy var batcher = InboundBatcher<String, String>(
@@ -177,13 +178,33 @@ public class GoatPenModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("GoatPen")
-    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError")
+    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged")
     OnCreate {
       // Caches is not backed up and may be purged by the system: the entries are only hints.
       if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
         PenbridgeSetDirectAddrCacheFile(caches.appendingPathComponent("goat-pen-direct-addrs.json").path)
       }
       self.lanDiscovery.startIfUsedBefore()
+      // Part 8 TS-4: VPN and Tailscale changes for the direct-versus-relay re-race (JS debounces and bounds it).
+      self.networkPath.start { [weak self] summary, satisfied in
+        self?.emitAccountRoomEvent("onNetworkPathChanged", payload: ["summary": summary, "satisfied": satisfied])
+      }
+    }
+    AsyncFunction("networkPathSummary") { () -> String? in
+      self.networkPath.current()
+    }
+    AsyncFunction("localTailnet") { () -> Bool in
+      PenbridgeLocalTailnet()
+    }
+    AsyncFunction("forgetRelayWinners") { () in
+      PenbridgeForgetRelayWinners()
+    }
+    AsyncFunction("forgetNodeRelayWinner") { (nodeId: String) in
+      PenbridgeForgetNodeRelayWinner(nodeId)
+    }
+    AsyncFunction("socketPath") { (id: String) -> String in
+      self.lock.lock(); let socket = self.sockets[id]; self.lock.unlock()
+      return socket?.path() ?? ""
     }
     AsyncFunction("allowedRelays") { () -> [String] in
       MobileAllowedRelays().split(separator: "\n").map(String.init)
@@ -760,6 +781,7 @@ public class GoatPenModule: Module {
       let proxy = self.mediaProxy; self.mediaProxy = nil
       self.lock.unlock()
       self.lanDiscovery.stop()
+      self.networkPath.stop()
       self.batchQueue.async { self.batcher.reset() }
       for op in opens { op.cancel() }
       self.ioQueue.async {

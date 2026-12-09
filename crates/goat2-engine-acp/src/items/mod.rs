@@ -77,6 +77,10 @@ pub struct ToolState {
     pub is_screen: bool,
     /// Once identified, later partial updates cannot lose Universal Code Mode (`goat_run`) identity.
     pub is_code_run: bool,
+    /// A GOAT dispatcher (`goat_call`) whose target did not resolve
+    /// ([goat2_contracts::is_unresolved_goat_call]). Latched like [Self::is_screen] and handled
+    /// as fail closed as a screen call (redacted, never an ordinary approval), but named honestly.
+    pub is_unresolved_goat_call: bool,
     /// Validated single-line cell `title` from `rawInput` (before bounding/redaction).
     pub cell_title: Option<String>,
     pub started_ms: i64,
@@ -193,9 +197,13 @@ impl ToolState {
             {
                 screen_candidates.push(Some(title));
             }
-            self.is_screen |= screen_candidates
-                .into_iter()
-                .any(|name| goat2_contracts::is_screen_tool_call(name, input));
+            for name in screen_candidates {
+                if goat2_contracts::is_unresolved_goat_call(name, input) {
+                    self.is_unresolved_goat_call = true;
+                } else if goat2_contracts::is_screen_tool_call(name, input) {
+                    self.is_screen = true;
+                }
+            }
             if (self.is_screen || self.is_code_run) && self.cell_title.is_none() {
                 self.cell_title = goat2_contracts::extract_safe_cell_title(input);
             }
@@ -220,10 +228,13 @@ impl ToolState {
         if let Some(call) = crate::mcp_tool::fallback_mcp_call(self) {
             let fallback_code_run =
                 goat2_contracts::is_code_run_tool_call(Some(&call.tool_name()), &call.arguments);
-            let fallback_screen =
-                goat2_contracts::is_screen_tool_call(Some(&call.tool_name()), &call.arguments);
+            let fallback_unresolved =
+                goat2_contracts::is_unresolved_goat_call(Some(&call.tool_name()), &call.arguments);
+            let fallback_screen = !fallback_unresolved
+                && goat2_contracts::is_screen_tool_call(Some(&call.tool_name()), &call.arguments);
             self.is_code_run |= fallback_code_run;
             self.is_screen |= fallback_screen;
+            self.is_unresolved_goat_call |= fallback_unresolved;
             if (fallback_code_run || fallback_screen) && self.cell_title.is_none() {
                 self.cell_title = goat2_contracts::extract_safe_cell_title(&call.arguments);
             }

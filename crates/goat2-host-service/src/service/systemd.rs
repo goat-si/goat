@@ -17,7 +17,7 @@ use unit_file::*;
 
 pub(super) use manager::bad_binary;
 pub(crate) use manager::{ManagerEnv, property_value, user_manager_env};
-pub use update::update;
+pub use update::{update, update_expecting};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceCommand {

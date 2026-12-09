@@ -49,7 +49,7 @@ pub(crate) fn fixture_tools(root: &Path) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     for tool in [
         "sh", "head", "awk", "sed", "grep", "tr", "realpath", "readlink", "cat", "cut", "uname",
-        "sleep",
+        "sleep", "mktemp", "mkdir", "chmod", "rm", "ln", "mv", "ls", "wc",
     ] {
         if let Some(found) = ["/bin", "/usr/bin"]
             .iter()
@@ -503,12 +503,10 @@ fn an_npm_cli_updates_with_the_npm_and_prefix_that_installed_it() {
     m.record(&[&prefix.join("bin")], &[]);
     let rows = installs(&m.probe());
     let codex = row(&rows, "codex");
-    assert_eq!(
-        codex.kind,
-        InstallKind::NpmGlobal {
-            prefix: prefix.display().to_string(),
-            package: "@openai/codex"
-        }
+    assert!(
+        matches!(&codex.kind, InstallKind::NpmGlobal { prefix: p, package: "@openai/codex", .. } if *p == prefix.display().to_string()),
+        "{:?}",
+        codex.kind
     );
     let update = update_command(codex, &m.login_path(), "0.168.0", None).unwrap();
     assert_eq!(m.run(&update.script).0, 0);
@@ -521,9 +519,11 @@ fn an_npm_cli_updates_with_the_npm_and_prefix_that_installed_it() {
     );
 }
 
+/// #4746: a user ~/.npmrc prefix= makes `<prefix>/bin/npm prefix -g` report another folder; the
+/// update still goes to the prefix the binary lives in, because it passes --prefix explicitly.
 #[cfg(unix)]
 #[test]
-fn an_npm_prefix_whose_npm_reports_another_prefix_is_refused() {
+fn an_npm_prefix_whose_npm_reports_another_prefix_updates_in_place_with_explicit_prefix() {
     let m = Machine::new();
     let elsewhere = m.root.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
@@ -535,9 +535,272 @@ fn an_npm_prefix_whose_npm_reports_another_prefix_is_refused() {
         Some(&elsewhere),
     );
     m.record(&[&prefix.join("bin")], &[]);
-    match &row(&installs(&m.probe()), "codex").kind {
-        InstallKind::Refused(why) => assert!(why.contains("will not guess"), "{why}"),
+    let rows = installs(&m.probe());
+    let update = update_command(row(&rows, "codex"), &m.login_path(), "0.168.0", None).unwrap();
+    assert_eq!(m.run(&update.script).0, 0);
+    assert_eq!(
+        m.log(),
+        format!(
+            "node-npm install -g --prefix {p} --allow-scripts=@openai/codex @openai/codex@0.168.0 PATH1={p}/bin\n",
+            p = prefix.display()
+        )
+    );
+}
+
+/// #4746: `npm install -g --prefix ~/.local` leaves no ~/.local/bin/npm; the npm on the login PATH
+/// updates that prefix with --prefix when this user can write it, and is refused when not.
+#[cfg(unix)]
+#[test]
+fn a_prefix_without_its_own_npm_updates_with_the_path_npm_when_writable() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Machine::new();
+    let prefix = m.npm_prefix("dot-local", "@openai/codex", "codex", "0.167.0", None);
+    std::fs::remove_file(prefix.join("bin/npm")).unwrap();
+    let sys = m.root.join("usr-bin");
+    exe(
+        &sys.join("npm"),
+        &format!("#!/bin/sh\necho \"path-npm $*\" >> '{}'\n", m.log.display()),
+    );
+    m.record(&[&prefix.join("bin"), &sys], &[]);
+    let rows = installs(&m.probe());
+    let codex = row(&rows, "codex");
+    let update = update_command(codex, &m.login_path(), "0.168.0", None).unwrap();
+    assert!(update.label.contains("login PATH"), "{}", update.label);
+    assert_eq!(m.run(&update.script).0, 0);
+    assert_eq!(
+        m.log(),
+        format!(
+            "path-npm install -g --prefix {} --allow-scripts=@openai/codex @openai/codex@0.168.0\n",
+            prefix.display()
+        )
+    );
+
+    let modules = prefix.join("lib/node_modules");
+    std::fs::set_permissions(&modules, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = row(&installs(&m.probe()), "codex").kind.clone();
+    std::fs::set_permissions(&modules, std::fs::Permissions::from_mode(0o755)).unwrap();
+    match refused {
+        InstallKind::Refused(why) => assert!(why.contains("cannot write"), "{why}"),
         other => panic!("{other:?}"),
+    }
+}
+
+/// A Bun global package (`~/.bun/install/global/node_modules/<pkg>`, #4747) with a fake bun that
+/// logs and, like bun, refuses to link over an existing file in `$BUN_INSTALL/bin` (EEXIST)
+/// unless `fail` is set, when it fails without linking.
+#[cfg(unix)]
+fn fake_bun(m: &Machine, fail: bool) {
+    let global = m.home.join(".bun/install/global/node_modules/opencode-ai");
+    exe(
+        &m.home.join(".bun/bin/bun"),
+        &format!(
+            "#!/bin/sh\necho \"bun $* BUN_INSTALL=$BUN_INSTALL\" >> '{log}'\n\
+             {fail}\
+             if [ -e \"$BUN_INSTALL/bin/opencode\" ] || [ -L \"$BUN_INSTALL/bin/opencode\" ]; then\n\
+               t=$(readlink \"$BUN_INSTALL/bin/opencode\")\n\
+               case \"$t\" in ../install/global/*) ;; *) echo 'error: failed to link opencode-ai: EEXIST' >&2; exit 1 ;; esac\n\
+             fi\n\
+             mkdir -p '{global}/bin'\n\
+             printf '#!/bin/sh\\necho 1.0.2\\n' > '{global}/bin/opencode'; chmod 755 '{global}/bin/opencode'\n\
+             printf '{{\"name\":\"opencode-ai\",\"version\":\"1.0.2\"}}' > '{global}/package.json'\n\
+             rm -f \"$BUN_INSTALL/bin/opencode\"; ln -s ../install/global/node_modules/opencode-ai/bin/opencode \"$BUN_INSTALL/bin/opencode\"\n",
+            log = m.log.display(),
+            global = global.display(),
+            fail = if fail { "exit 7\n" } else { "" },
+        ),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bun_global_install_updates_with_bun_add() {
+    let m = Machine::new();
+    let entry = m
+        .home
+        .join(".bun/install/global/node_modules/opencode-ai/bin/opencode");
+    exe(&entry, &cli("bun-opencode", "1.0.1", &m.log));
+    std::fs::write(
+        m.home
+            .join(".bun/install/global/node_modules/opencode-ai/package.json"),
+        "{\n  \"name\": \"opencode-ai\",\n  \"version\": \"1.0.1\"\n}\n",
+    )
+    .unwrap();
+    let bun_bin = m.home.join(".bun/bin");
+    std::fs::create_dir_all(&bun_bin).unwrap();
+    std::os::unix::fs::symlink(
+        "../install/global/node_modules/opencode-ai/bin/opencode",
+        bun_bin.join("opencode"),
+    )
+    .unwrap();
+    fake_bun(&m, false);
+    m.record(&[&bun_bin], &[]);
+    let rows = installs(&m.probe());
+    let opencode = row(&rows, "opencode");
+    let update = update_command(opencode, &m.login_path(), "1.0.2", None).unwrap();
+    let (code, _, err) = m.run(&update.script);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        m.log(),
+        format!(
+            "bun add -g opencode-ai@latest BUN_INSTALL={}\n",
+            m.home.join(".bun").display()
+        )
+    );
+}
+
+/// #4747: the legacy `~/.bun/bin/opencode -> ../../node_modules/opencode-ai/...` link makes
+/// `bun add -g` fail with EEXIST; GOAT moves it aside for the update and puts it back when bun fails.
+#[cfg(unix)]
+#[test]
+fn a_legacy_bun_link_is_relinked_and_restored_when_bun_fails() {
+    for fail in [false, true] {
+        let m = Machine::new();
+        let entry = m.home.join("node_modules/opencode-ai/bin/opencode");
+        exe(&entry, &cli("legacy-opencode", "1.0.1", &m.log));
+        std::fs::write(
+            m.home.join("node_modules/opencode-ai/package.json"),
+            "{\"name\":\"opencode-ai\",\"version\":\"1.0.1\"}",
+        )
+        .unwrap();
+        let bun_bin = m.home.join(".bun/bin");
+        std::fs::create_dir_all(&bun_bin).unwrap();
+        let legacy = "../../node_modules/opencode-ai/bin/opencode";
+        std::os::unix::fs::symlink(legacy, bun_bin.join("opencode")).unwrap();
+        fake_bun(&m, fail);
+        m.record(&[&bun_bin], &[]);
+        let rows = installs(&m.probe());
+        let opencode = row(&rows, "opencode");
+        let update = update_command(opencode, &m.login_path(), "1.0.2", None)
+            .unwrap_or_else(|why| panic!("{why}"));
+        let (code, _, err) = m.run(&update.script);
+        let now = std::fs::read_link(bun_bin.join("opencode")).unwrap();
+        let leftovers: Vec<_> = std::fs::read_dir(&bun_bin)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains("goat-aside"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        if fail {
+            assert_eq!(code, 7, "{err}");
+            assert_eq!(now, Path::new(legacy));
+        } else {
+            assert_eq!(code, 0, "{err}");
+            assert_eq!(
+                now,
+                Path::new("../install/global/node_modules/opencode-ai/bin/opencode")
+            );
+        }
+    }
+}
+
+/// #4749: the Cursor IDE launcher (`~/.local/bin/cursor` without the IDE) is no runtime row; the
+/// standalone agent CLI (`agent`, or only `cursor-agent` on older installs) is, and updates itself.
+#[cfg(unix)]
+#[test]
+fn cursor_is_the_standalone_agent_cli_never_the_ide_launcher() {
+    let m = Machine::new();
+    let local_bin = m.home.join(".local/bin");
+    exe(
+        &local_bin.join("cursor"),
+        "#!/bin/sh\necho \"Error: No Cursor IDE installation found. Use 'cursor agent' or 'agent' to run the agent.\"\nexit 1\n",
+    );
+    m.record(&[&local_bin], &[]);
+    assert!(
+        installs(&m.probe()).iter().all(|r| r.row != "cursor"),
+        "the IDE launcher became a row"
+    );
+
+    let agent = m
+        .home
+        .join(".local/share/cursor-agent/versions/2026.12.04-3564be9/cursor-agent");
+    exe(&agent, &cli("cursor-agent", "2026.12.04-3564be9", &m.log));
+    link(&agent, &local_bin.join("cursor-agent"));
+    let rows = installs(&m.probe());
+    let cursor = row(&rows, "cursor");
+    assert_eq!(
+        cursor.command,
+        local_bin.join("cursor-agent").display().to_string()
+    );
+    assert_eq!(cursor.version_text, "2026.12.04-3564be9");
+    assert_eq!(cursor.refusal(), None);
+
+    link(&agent, &local_bin.join("agent"));
+    let rows = installs(&m.probe());
+    let cursor = row(&rows, "cursor");
+    assert_eq!(
+        cursor.command,
+        local_bin.join("agent").display().to_string()
+    );
+    let update = update_command(cursor, &m.login_path(), "2026.12.05-aaaaaaa", None).unwrap();
+    assert_eq!(m.run(&update.script).0, 0);
+    assert!(m.log().starts_with("cursor-agent update "), "{}", m.log());
+}
+
+/// #4748: Claude Code's native update through a dead loopback proxy from its settings fails; one
+/// retry with an empty, temporary CLAUDE_CONFIG_DIR and no proxy variables gets through, and the
+/// person's ~/.claude is left as it was.
+#[cfg(unix)]
+#[test]
+fn a_claude_update_refused_by_a_loopback_proxy_retries_direct_with_a_scratch_config() {
+    let m = Machine::new();
+    let settings = m.home.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let original = "{\"env\":{\"HTTPS_PROXY\":\"http://127.0.0.1:10200\"}}";
+    std::fs::write(&settings, original).unwrap();
+    let native = m.home.join(".local/share/claude/versions/2.0.0");
+    exe(
+        &native,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.0.0 (Claude Code)'; exit 0; fi\n\
+             if [ -z \"$CLAUDE_CONFIG_DIR\" ] || [ -n \"$HTTPS_PROXY\" ]; then\n\
+               echo 'Failed to fetch version from https://downloads.claude.ai/claude-code-releases/latest after 3 attempt(s): connect ECONNREFUSED 127.0.0.1:10200' >&2; exit 1\n\
+             fi\n\
+             echo \"claude $* config-files=$(ls -A \"$CLAUDE_CONFIG_DIR\" | wc -l | tr -d ' ')\" >> '{}'\n",
+            m.log.display()
+        ),
+    );
+    let local_bin = m.home.join(".local/bin");
+    link(&native, &local_bin.join("claude"));
+    m.record(&[&local_bin], &[]);
+    let rows = installs(&m.probe());
+    let claude = row(&rows, "claude");
+    let update = update_command(claude, &m.login_path(), "2.0.1", None).unwrap();
+    let (code, _, err) = m.run(&update.script);
+    assert_eq!(code, 1);
+    assert_eq!(loopback_refused(&err).as_deref(), Some("127.0.0.1:10200"));
+    let retry = claude_direct_retry(claude, &m.login_path()).unwrap();
+    let scratch = m.root.join("tmp");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(&retry.script)
+        .env("HOME", &m.home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("TMPDIR", &scratch)
+        .env("HTTPS_PROXY", "http://127.0.0.1:10200")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(m.log(), "claude update config-files=0\n");
+    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
+}
+
+#[test]
+fn only_a_refused_loopback_proxy_counts() {
+    for (text, want) in [
+        (
+            "connect ECONNREFUSED 127.0.0.1:10200",
+            Some("127.0.0.1:10200"),
+        ),
+        ("connect ECONNREFUSED 127.8.0.3:80.", Some("127.8.0.3:80")),
+        ("ECONNREFUSED localhost:8080", Some("localhost:8080")),
+        ("ECONNREFUSED [::1]:3128", Some("[::1]:3128")),
+        ("ECONNREFUSED ::1:3128", Some("::1:3128")),
+        ("connect ECONNREFUSED 10.0.0.5:3128", None),
+        ("ETIMEDOUT 127.0.0.1:10200", None),
+    ] {
+        assert_eq!(loopback_refused(text).as_deref(), want, "{text}");
     }
 }
 
@@ -809,7 +1072,8 @@ fn the_desktop_shim_cli_path_is_unquoted() {
 }
 
 /// Pi updates in the package the provider installer puts in (`@earendil-works/pi-coding-agent`);
-/// an install of the deprecated `@mariozechner/pi-coding-agent` is refused with how to move off it.
+/// an install of the deprecated `@mariozechner/pi-coding-agent` moves to it in the same prefix with
+/// the same npm (#4751), and gets the old package back when the new one fails to install.
 #[cfg(unix)]
 #[test]
 fn pi_updates_in_its_maintained_package_and_names_the_deprecated_one() {
@@ -822,26 +1086,67 @@ fn pi_updates_in_its_maintained_package_and_names_the_deprecated_one() {
         None,
     );
     m.record(&[&prefix.join("bin")], &[]);
-    assert_eq!(
+    assert!(matches!(
         row(&installs(&m.probe()), "pi").kind,
         InstallKind::NpmGlobal {
-            prefix: prefix.display().to_string(),
-            package: "@earendil-works/pi-coding-agent"
+            package: "@earendil-works/pi-coding-agent",
+            ..
         }
-    );
+    ));
 
-    let m = Machine::new();
-    let prefix = m.npm_prefix("nvm-v22", DEPRECATED_PI_PACKAGE, "pi", "0.73.1", None);
-    m.record(&[&prefix.join("bin")], &[]);
-    match &row(&installs(&m.probe()), "pi").kind {
-        InstallKind::Refused(why) => {
-            assert!(
-                why.contains("deprecated")
-                    && why.contains("npm uninstall -g @mariozechner/pi-coding-agent"),
-                "{why}"
-            )
+    for fail in [false, true] {
+        let m = Machine::new();
+        let prefix = m.npm_prefix("nvm-v22", DEPRECATED_PI_PACKAGE, "pi", "0.73.1", None);
+        if fail {
+            exe(
+                &prefix.join("bin/npm"),
+                &format!(
+                    "#!/bin/sh\nif [ \"$1 $2\" = \"prefix -g\" ]; then echo '{}'; exit 0; fi\n\
+                     echo \"npm $*\" >> '{}'\n\
+                     case \"$*\" in *@earendil-works/pi-coding-agent@*) exit 9 ;; esac\n",
+                    prefix.display(),
+                    m.log.display()
+                ),
+            );
         }
-        other => panic!("{other:?}"),
+        m.record(&[&prefix.join("bin")], &[]);
+        let rows = installs(&m.probe());
+        let pi = row(&rows, "pi");
+        let update = update_command(pi, &m.login_path(), "1.8.0", None)
+            .unwrap_or_else(|why| panic!("{why}"));
+        assert!(
+            update
+                .label
+                .contains("npm uninstall -g @mariozechner/pi-coding-agent"),
+            "{}",
+            update.label
+        );
+        let (code, _, err) = m.run(&update.script);
+        let p = prefix.display();
+        if fail {
+            assert_eq!(code, 9, "{err}");
+            assert!(
+                err.contains("putting @mariozechner/pi-coding-agent@0.73.1 back"),
+                "{err}"
+            );
+            assert_eq!(
+                m.log(),
+                format!(
+                    "npm uninstall -g --prefix {p} @mariozechner/pi-coding-agent\n\
+                     npm install -g --prefix {p} --allow-scripts=@earendil-works/pi-coding-agent @earendil-works/pi-coding-agent@1.8.0\n\
+                     npm install -g --prefix {p} @mariozechner/pi-coding-agent@0.73.1\n"
+                )
+            );
+        } else {
+            assert_eq!(code, 0, "{err}");
+            assert_eq!(
+                m.log(),
+                format!(
+                    "nvm-v22-npm uninstall -g --prefix {p} @mariozechner/pi-coding-agent PATH1={p}/bin\n\
+                     nvm-v22-npm install -g --prefix {p} --allow-scripts=@earendil-works/pi-coding-agent @earendil-works/pi-coding-agent@1.8.0 PATH1={p}/bin\n"
+                )
+            );
+        }
     }
     assert_eq!(
         crate::service::fleet_latest::latest_version_source("pi"),

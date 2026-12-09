@@ -3058,6 +3058,64 @@ async fn approvals_without_a_trustworthy_identity_are_refused() {
 }
 
 #[tokio::test]
+async fn agy_lazy_goat_call_without_a_path_is_refused_as_a_goat_call_not_a_screen_call() {
+    // agy 1.5.27 calls GOAT lazily through call_mcp_tool; the model left out goat_call's path.
+    let dir = tempfile::tempdir().unwrap();
+    let source = "SOURCE_CANARY_unresolved";
+    let call = serde_json::json!({"toolCallId":"c-agy", "title":"call_mcp_tool", "kind":"execute",
+        "rawInput":{"ServerName":"goat", "ToolName":"goat_call",
+            "Arguments":{"limit":15, "threadId":"thr_x", "code":source}}});
+    let mut started = call.clone();
+    started["sessionUpdate"] = serde_json::json!("tool_call");
+    let steps = [tool_update(started), permission_step(call)];
+    let events = identity_turn(dir.path(), &steps, RequestOutcome::Accept, |_| true).await;
+    assert!(approvals(&events).is_empty(), "{:?}", approvals(&events));
+    let notices: Vec<String> = completed(&events)
+        .into_iter()
+        .filter_map(|b| match b {
+            TurnItemBody::SystemNotice { message, .. }
+                if message.starts_with("GOAT refused a tool approval") =>
+            {
+                Some(message)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].contains("a goat_call whose target path is missing or conflicting"),
+        "{notices:?}"
+    );
+    assert!(!notices[0].contains("screen"), "{notices:?}");
+    assert!(answer_text(&events).contains("\"optionId\":\"reject\""));
+    let rows: Vec<(Option<String>, Option<String>, Value)> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. } => {
+                match &item.body {
+                    TurnItemBody::DynamicTool {
+                        tool_name, input, ..
+                    } => Some((item.title.clone(), tool_name.clone(), input.clone())),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!rows.is_empty(), "the call shows a row");
+    for (title, tool_name, input) in &rows {
+        assert_eq!(tool_name.as_deref(), Some("goat_call"), "{rows:?}");
+        assert_eq!(
+            title.as_deref(),
+            Some(goat2_contracts::UNRESOLVED_GOAT_CALL_TITLE),
+            "{rows:?}"
+        );
+        assert_eq!(input, &Value::Null, "{rows:?}");
+    }
+    assert!(!format!("{events:?}").contains(source));
+}
+
+#[tokio::test]
 async fn an_accept_after_the_call_changed_tools_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let read = serde_json::json!({"toolCallId":"c1", "title":"mcp__goat__goat_thread_read", "kind":"execute"});

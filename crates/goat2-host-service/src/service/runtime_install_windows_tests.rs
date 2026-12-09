@@ -12,6 +12,7 @@ fn cand(runtime: &str, command: &str, real: &str, npm: Option<NpmFacts>) -> Cand
         version_text: "0.170.0".to_owned(),
         npm,
         desktop_cli: None,
+        bun: None,
         windows: true,
     }
 }
@@ -26,6 +27,8 @@ fn npm(reported: &str, found: bool) -> NpmFacts {
         node: found.then(|| r"C:\Program Files\nodejs\node.exe".to_owned()),
         npm_cli: found
             .then(|| r"C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js".to_owned()),
+        path_npm: None,
+        writable: false,
     }
 }
 
@@ -70,17 +73,35 @@ fn an_npm_shim_with_its_own_npm_is_an_npm_install() {
     );
 }
 
+/// #4746: an npm whose own global prefix is elsewhere (a user .npmrc prefix=) still updates this
+/// prefix, because the update names it with --prefix; only no npm at all is refused.
 #[test]
-fn an_npm_install_without_its_own_npm_is_refused_with_the_reason() {
+fn an_npm_reporting_another_prefix_updates_this_one_and_no_npm_is_refused() {
     let shim = format!(r"{PREFIX}\codex.cmd");
     let other = cand("codex", &shim, &shim, Some(npm(r"C:\nvm\v22", true)));
-    let InstallKind::Refused(why) = classify("codex", &other) else {
-        panic!("refused")
-    };
+    let kind = classify("codex", &other);
     assert!(
-        why.contains(r"reports its global prefix as C:\nvm\v22"),
-        "{why}"
+        matches!(&kind, InstallKind::WindowsNpm { prefix, .. } if prefix == PREFIX),
+        "{kind:?}"
     );
+    let install = RuntimeInstall {
+        row: "codex".into(),
+        runtime: "codex".into(),
+        command: shim.clone(),
+        real: shim.clone(),
+        version_text: "0.170.0".into(),
+        kind,
+        shadowed: Vec::new(),
+        first_on_path: true,
+    };
+    let update = update_command(&install, r"C:\Windows", "0.171.0").unwrap();
+    let args: Vec<String> = update
+        .args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let at = args.iter().position(|a| a == "--prefix").expect("--prefix");
+    assert_eq!(args[at + 1], PREFIX);
     let none = cand("codex", &shim, &shim, Some(npm("", false)));
     let InstallKind::Refused(why) = classify("codex", &none) else {
         panic!("refused")

@@ -29,11 +29,27 @@ pub const RUNTIME_PROGRAMS: &[(&str, &str)] = &[
     ("codex", "codex"),
     ("claude", "claude"),
     ("agy", "agy"),
-    ("cursor", "cursor"),
+    // Cursor's standalone CLI (`agent`, older installs only `cursor-agent`, install_recipes.rs), never
+    // the Cursor IDE launcher `cursor` (#4749).
+    ("cursor", "agent"),
     ("opencode", "opencode"),
     ("pi", "pi"),
     (OPENCODEX, "ocx"),
 ];
+
+/// Every program name a runtime's CLI answers to, in lookup order: [RUNTIME_PROGRAMS]'s program
+/// first. Cursor's installer links `agent` and `cursor-agent` to the same binary; older installs
+/// have only `cursor-agent` (GOAT 1 provider-cursor, install_recipes.rs `aliases`).
+#[must_use]
+pub(crate) fn program_aliases(runtime: &str) -> &'static [&'static str] {
+    if runtime == "cursor" {
+        return &["agent", "cursor-agent"];
+    }
+    RUNTIME_PROGRAMS
+        .iter()
+        .find(|(r, _)| *r == runtime)
+        .map_or(&[], |(_, program)| std::slice::from_ref(program))
+}
 
 pub const OPENCODEX: &str = "opencodex";
 /// The OpenCodex Desktop app when a machine also has an OpenCodex CLI package install.
@@ -211,7 +227,7 @@ dd=$(\"$gh\" status </dev/null 2>/dev/null | sed -n 's/.*\"dataDir\":\"\\([^\"\\
     };
     let programs: String = RUNTIME_PROGRAMS
         .iter()
-        .map(|(runtime, program)| format!("{runtime}:{program} "))
+        .map(|(runtime, _)| format!("{runtime}:{} ", program_aliases(runtime).join(",")))
         .collect();
     format!(
         "LC_ALL=C; export LC_ALL\n\
@@ -241,21 +257,45 @@ emit() {{\n\
   real=$(resolve \"$cmd\") || real=\n\
   v=\n\
   base=${{cmd##*/}}\n\
-  if [ \"$base\" = \"$prog\" ] && [ -x \"$cmd\" ]; then\n\
-    v=$(\"$cmd\" --version </dev/null 2>&1 | head -n 1 | tr '\\t\\r\\n' '   ')\n\
-  fi\n\
+  case \",$prog,\" in\n\
+    *\",$base,\"*) [ -x \"$cmd\" ] && v=$(\"$cmd\" --version </dev/null 2>&1 | head -n 1 | tr '\\t\\r\\n' '   ') ;;\n\
+  esac\n\
   printf 'CAND\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$rt\" \"$src\" \"$cmd\" \"$real\" \"$v\"\n\
   case \"$real\" in\n\
     */lib/node_modules/*)\n\
       pre=${{real%%/lib/node_modules/*}}\n\
-      npm_ok=0; rep=\n\
+      npm_ok=0; rep=; w=0\n\
       if [ -x \"$pre/bin/npm\" ]; then\n\
         npm_ok=1\n\
         rep=$(PATH=\"$pre/bin:$PATH\" \"$pre/bin/npm\" prefix -g </dev/null 2>/dev/null | head -n 1)\n\
         rep_real=$(resolve \"$rep\") && rep=$rep_real\n\
       fi\n\
-      printf 'NPM\\t%s\\t%s\\t%s\\t%s\\n' \"$cmd\" \"$pre\" \"$npm_ok\" \"$rep\" ;;\n\
+      path_npm=$(command -v npm 2>/dev/null || true)\n\
+      case \"$path_npm\" in /*) [ -x \"$path_npm\" ] || path_npm= ;; *) path_npm= ;; esac\n\
+      [ -d \"$pre/lib/node_modules\" ] && [ -w \"$pre/lib/node_modules\" ] && [ -w \"$pre/bin\" ] && w=1\n\
+      printf 'NPM\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$cmd\" \"$pre\" \"$npm_ok\" \"$rep\" \"$path_npm\" \"$w\" ;;\n\
   esac\n\
+  bdir=${{cmd%/*}}; broot=${{bdir%/*}}; isbun=0\n\
+  if [ \"${{bdir##*/}}\" = bin ]; then\n\
+    case \"$broot\" in */.bun) isbun=1 ;; esac\n\
+    if [ -n \"${{BUN_INSTALL:-}}\" ] && [ \"$broot\" = \"${{BUN_INSTALL%/}}\" ]; then isbun=1; fi\n\
+  fi\n\
+  if [ \"$isbun\" = 1 ] && [ -n \"$real\" ]; then\n\
+    bun=\n\
+    if [ -x \"$broot/bin/bun\" ]; then bun=\"$broot/bin/bun\"; else bun=$(command -v bun 2>/dev/null || true); fi\n\
+    broot_real=$(resolve \"$broot\") || broot_real=\n\
+    lnk=\n\
+    [ -L \"$cmd\" ] && lnk=$(readlink \"$cmd\" 2>/dev/null)\n\
+    pj=\n\
+    case \"$real\" in\n\
+      */node_modules/*)\n\
+        nm=${{real%/node_modules/*}}/node_modules; rest=${{real##*/node_modules/}}\n\
+        seg1=${{rest%%/*}}; r2=${{rest#*/}}; seg2=${{r2%%/*}}\n\
+        case \"$seg1\" in @*) pdir=\"$nm/$seg1/$seg2\" ;; *) pdir=\"$nm/$seg1\" ;; esac\n\
+        pj=$(tr ',' '\\n' < \"$pdir/package.json\" 2>/dev/null | sed -n 's/^[[:space:]{{]*\"name\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' | head -n 1) ;;\n\
+    esac\n\
+    printf 'BUN\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$cmd\" \"$broot\" \"$broot_real\" \"$bun\" \"$lnk\" \"$pj\"\n\
+  fi\n\
   if [ -n \"$real\" ] && head -c 4096 \"$real\" 2>/dev/null | head -n 2 | grep -qx '{DESKTOP_SHIM_MARKER}'; then\n\
     cli=$(head -c 16384 \"$real\" | sed -n 's/^_ocx_cli=//p' | head -n 1)\n\
     printf 'SHIM\\t%s\\t%s\\n' \"$cmd\" \"$cli\"\n\
@@ -269,9 +309,13 @@ if [ -n \"$login_path\" ]; then\n\
   done\n\
 fi\n\
 for pair in {programs}; do\n\
-  rt=${{pair%%:*}}; prog=${{pair#*:}}\n\
-  p=$(command -v \"$prog\" 2>/dev/null || true)\n\
-  emit \"$rt\" path \"$p\" \"$prog\"\n\
+  rt=${{pair%%:*}}; progs=${{pair#*:}}; p=; prog=\n\
+  for a in $(printf '%s' \"$progs\" | tr ',' ' '); do\n\
+    p=$(command -v \"$a\" 2>/dev/null || true)\n\
+    case \"$p\" in /*) prog=$a; break ;; esac\n\
+    p=\n\
+  done\n\
+  emit \"$rt\" path \"$p\" \"$progs\"\n\
   if [ -n \"$p\" ]; then\n\
     set -f; old_ifs=$IFS; IFS=:\n\
     for d in $PATH; do\n\
@@ -331,6 +375,26 @@ pub struct NpmFacts {
     /// `npm.cmd`); None on POSIX, where `<prefix>/bin/npm` is the npm.
     pub node: Option<String>,
     pub npm_cli: Option<String>,
+    /// POSIX: the npm first on the login PATH (absolute), for a prefix without its own
+    /// `bin/npm` (#4746: `npm install -g --prefix ~/.local` with the system npm).
+    pub path_npm: Option<String>,
+    /// POSIX: whether this user may write `<prefix>/lib/node_modules` and `<prefix>/bin`.
+    pub writable: bool,
+}
+
+/// A binary in a Bun global bin folder (`<root>/bin`, `<root>` = `$BUN_INSTALL` or `~/.bun`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BunFacts {
+    /// `<root>` as the command names it (what `BUN_INSTALL` is set to for the update).
+    pub root: String,
+    /// `<root>` resolved, to compare with the binary's real path.
+    pub root_real: String,
+    /// The bun that updates it: `<root>/bin/bun`, else bun on the login PATH; empty when none.
+    pub bun: String,
+    /// The command's symlink target as written (`readlink`), empty when it is no symlink.
+    pub link: String,
+    /// The `name` in the package.json of the package the real path sits in.
+    pub package_name: String,
 }
 
 /// One binary the probe found, with what is known about it.
@@ -345,6 +409,8 @@ pub struct Candidate {
     pub npm: Option<NpmFacts>,
     /// The bundled CLI an OpenCodex Desktop shim runs.
     pub desktop_cli: Option<String>,
+    /// Set when the command sits in a Bun global bin folder.
+    pub bun: Option<BunFacts>,
     /// Found by the Windows probe (runtime_install_windows), classified by its rules.
     pub windows: bool,
 }
@@ -401,10 +467,17 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                     version_text: version.trim().to_owned(),
                     npm: None,
                     desktop_cli: None,
+                    bun: None,
                     windows: false,
                 });
             }
-            ["NPM", command, prefix, npm_ok, reported] => {
+            ["NPM", command, prefix, npm_ok, reported, rest @ ..] if rest.len() <= 2 => {
+                let path_npm = rest
+                    .first()
+                    .map(|p| p.trim())
+                    .filter(|p| p.starts_with('/'))
+                    .map(str::to_owned);
+                let writable = rest.get(1).is_some_and(|w| w.trim() == "1");
                 for cand in facts
                     .candidates
                     .iter_mut()
@@ -416,6 +489,23 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                         reported_prefix: (*reported).trim().to_owned(),
                         node: None,
                         npm_cli: None,
+                        path_npm: path_npm.clone(),
+                        writable,
+                    });
+                }
+            }
+            ["BUN", command, root, root_real, bun, link, package_name] => {
+                for cand in facts
+                    .candidates
+                    .iter_mut()
+                    .filter(|c| c.command == *command)
+                {
+                    cand.bun.get_or_insert(BunFacts {
+                        root: (*root).to_owned(),
+                        root_real: (*root_real).trim().to_owned(),
+                        bun: (*bun).trim().to_owned(),
+                        link: (*link).to_owned(),
+                        package_name: (*package_name).trim().to_owned(),
                     });
                 }
             }
@@ -479,10 +569,32 @@ fn unquote_sh(raw: &str) -> Option<String> {
 /// How an install is updated, or why GOAT will not update it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallKind {
-    /// A global npm package: updated by the npm at `<prefix>/bin/npm`, with that prefix's node.
+    /// A global npm package: updated by `npm` (the prefix's own `<prefix>/bin/npm`, else the npm on
+    /// the login PATH when the prefix is writable) with an explicit `--prefix <prefix>`, so a user
+    /// `~/.npmrc` `prefix=` never sends the install somewhere else (#4746).
     NpmGlobal {
         prefix: String,
         package: &'static str,
+        npm: String,
+    },
+    /// A global npm package published under a new name: `from` is uninstalled and `to` installed
+    /// in the same prefix with the same npm (#4751, `@mariozechner/pi-coding-agent` ->
+    /// `@earendil-works/pi-coding-agent`).
+    NpmMigrate {
+        prefix: String,
+        npm: String,
+        from: &'static str,
+        to: &'static str,
+    },
+    /// A Bun global package (`bun add -g`): updated by `bun` with `BUN_INSTALL=<root>` (#4747).
+    /// `relink` is (command, its link target) for the legacy `<root>/bin/<tool>` ->
+    /// `../../node_modules/<package>/...` link, which bun cannot replace (EEXIST): it is moved aside
+    /// for the update and put back when bun fails.
+    BunGlobal {
+        root: String,
+        bun: String,
+        package: &'static str,
+        relink: Option<(String, String)>,
     },
     /// A global npm package on Windows: updated by running `node` with `npm_cli` (the npm whose
     /// `prefix -g` is `prefix`), no shell (runtime_install_windows).
@@ -506,6 +618,10 @@ pub enum InstallKind {
     },
     /// The OpenCodex Desktop app owns this install; only its own updater updates it.
     OpenCodexDesktop,
+    /// An OpenCodex Desktop install whose own `ocx` answered `update --desktop --check --json`:
+    /// GOAT runs its headless updater (`ocx update --desktop --json`, OpenCodex 2.100.4+ on a
+    /// Windows MSI install) instead of leaving it to the app.
+    OpenCodexDesktopHeadless,
     /// GOAT does not update this install; the reason says who does.
     Refused(String),
 }
@@ -637,30 +753,130 @@ fn managed_elsewhere(name: &str, command: &str, real: &str) -> Option<String> {
     None
 }
 
-fn npm_kind(name: &str, cand: &Candidate, package: &'static str) -> Option<InstallKind> {
-    let prefix = npm_global_prefix(&cand.real, package)?;
-    let refused = |why: String| Some(InstallKind::Refused(why));
+/// The npm that installs into `prefix` with an explicit `--prefix`: the prefix's own
+/// `<prefix>/bin/npm` (whatever `npm prefix -g` reports, since a user `~/.npmrc` `prefix=` is
+/// overridden by `--prefix`), else, with `path_npm_ok`, the npm on the login PATH when this user
+/// may write the prefix (#4746). Err is the refusal.
+fn npm_for_prefix(
+    name: &str,
+    cand: &Candidate,
+    prefix: &str,
+    path_npm_ok: bool,
+) -> Result<String, String> {
     let Some(npm) = cand.npm.as_ref().filter(|n| n.prefix == prefix) else {
-        return refused(format!(
+        return Err(format!(
             "{name} is an npm package under {prefix}, but GOAT could not check that prefix's npm."
         ));
     };
-    if !npm.npm_present {
-        return refused(format!(
-            "{name} is an npm package under {prefix}, but {prefix}/bin/npm is missing, so GOAT cannot update it with the npm that installed it."
-        ));
-    }
-    if npm.reported_prefix != prefix {
+    // OpenCodex (strict, no PATH npm) runs `npm` itself without GOAT's `--prefix`, so its prefix's
+    // npm must also report that prefix.
+    if npm.npm_present && !path_npm_ok && npm.reported_prefix != prefix {
         let reported = if npm.reported_prefix.is_empty() {
             "nothing"
         } else {
             npm.reported_prefix.as_str()
         };
-        return refused(format!(
+        return Err(format!(
             "{name} is an npm package under {prefix}, but {prefix}/bin/npm reports its global prefix as {reported}; GOAT will not guess which npm owns it."
         ));
     }
-    Some(InstallKind::NpmGlobal { prefix, package })
+    if npm.npm_present {
+        return Ok(format!("{prefix}/bin/npm"));
+    }
+    let missing =
+        format!("{name} is an npm package under {prefix}, but {prefix}/bin/npm is missing");
+    match npm.path_npm.as_deref() {
+        Some(path_npm) if path_npm_ok && npm.writable => Ok(path_npm.to_owned()),
+        Some(path_npm) if path_npm_ok => Err(format!(
+            "{missing} and this user cannot write {prefix}, so the npm on the login PATH ({path_npm}) cannot install there."
+        )),
+        _ if path_npm_ok => Err(format!(
+            "{missing} and no npm is on the login PATH, so GOAT has no npm to update it with."
+        )),
+        _ => Err(format!(
+            "{missing}, so GOAT cannot update it with the npm that installed it."
+        )),
+    }
+}
+
+fn npm_kind(name: &str, cand: &Candidate, package: &'static str) -> Option<InstallKind> {
+    let prefix = npm_global_prefix(&cand.real, package)?;
+    Some(match npm_for_prefix(name, cand, &prefix, true) {
+        Ok(npm) => InstallKind::NpmGlobal {
+            prefix,
+            package,
+            npm,
+        },
+        Err(why) => InstallKind::Refused(why),
+    })
+}
+
+/// A Bun global install of `package` (#4747): the real path inside
+/// `<root>/install/global/node_modules/<package>/`, or the legacy link
+/// `<root>/bin/<tool>` -> `../../node_modules/<package>/...` (or that folder written absolute),
+/// whose package.json names `package`. None when the command is no Bun-owned copy of `package`.
+fn bun_kind(name: &str, cand: &Candidate, package: &'static str) -> Option<InstallKind> {
+    let bun = cand.bun.as_ref()?;
+    let root_real = bun.root_real.trim_end_matches('/');
+    if root_real.is_empty() {
+        return None;
+    }
+    let in_global = cand.real.starts_with(&format!(
+        "{root_real}/install/global/node_modules/{package}/"
+    ));
+    let legacy_dir = root_real
+        .rsplit_once('/')
+        .map(|(parent, _)| format!("{parent}/node_modules/{package}/"));
+    let legacy = !in_global
+        && legacy_dir.as_deref().is_some_and(|dir| {
+            cand.real.starts_with(dir)
+                && (bun
+                    .link
+                    .starts_with(&format!("../../node_modules/{package}/"))
+                    || bun.link.starts_with(dir))
+        });
+    if !in_global && !legacy {
+        return None;
+    }
+    let refused = |why: String| Some(InstallKind::Refused(why));
+    if bun.package_name != package {
+        return refused(format!(
+            "{name} at {} sits in a Bun folder whose package.json does not name {package}, so GOAT will not update it.",
+            cand.command
+        ));
+    }
+    if bun.bun.is_empty() {
+        return refused(format!(
+            "{name} at {} was installed with bun, but GOAT found no bun in {}/bin or on the login PATH.",
+            cand.command, bun.root
+        ));
+    }
+    Some(InstallKind::BunGlobal {
+        root: bun.root.clone(),
+        bun: bun.bun.clone(),
+        package,
+        relink: legacy.then(|| (cand.command.clone(), bun.link.clone())),
+    })
+}
+
+/// The Cursor IDE's `cursor` launcher (a shell script or `cursor.cmd` in the IDE's
+/// `resources/app/bin`, or `~/.local/bin/cursor` left without an IDE) is not the standalone Cursor
+/// Agent CLI GOAT's Cursor provider runs, so it never becomes a runtime row (#4749).
+#[must_use]
+pub fn is_cursor_ide_launcher(cand: &Candidate) -> bool {
+    let base = cand
+        .command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let stem = base.split('.').next().unwrap_or("");
+    let real = cand.real.replace('\\', "/").to_ascii_lowercase();
+    stem == "cursor"
+        || real.contains("/resources/app/bin/")
+        || cand
+            .version_text
+            .contains("No Cursor IDE installation found")
 }
 
 /// The install kind of one candidate binary, decided from its resolved real path.
@@ -685,14 +901,25 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
             "agy is not installed as a CLI here: Antigravity runs GOAT's own managed ACP runtime. Install the standalone agy CLI to update it directly.".into(),
         );
     }
-    if runtime == "pi" && npm_global_prefix(real, DEPRECATED_PI_PACKAGE).is_some() {
-        return InstallKind::Refused(format!(
-            "pi at {} comes from {DEPRECATED_PI_PACKAGE}, which is deprecated and gets no updates. Remove it (npm uninstall -g {DEPRECATED_PI_PACKAGE}), then install Pi again from Settings > Providers.",
-            cand.command
-        ));
+    if runtime == "pi"
+        && let Some(prefix) = npm_global_prefix(real, DEPRECATED_PI_PACKAGE)
+    {
+        // #4751: moved to the maintained package in the same prefix, with the same npm.
+        return match npm_for_prefix(name, cand, &prefix, true) {
+            Ok(npm) => InstallKind::NpmMigrate {
+                prefix,
+                npm,
+                from: DEPRECATED_PI_PACKAGE,
+                to: npm_package("pi").unwrap_or(DEPRECATED_PI_PACKAGE),
+            },
+            Err(why) => InstallKind::Refused(format!(
+                "pi at {} comes from {DEPRECATED_PI_PACKAGE}, which is deprecated and gets no updates, and GOAT cannot move it: {why}",
+                cand.command
+            )),
+        };
     }
     if let Some(package) = npm_package(runtime)
-        && let Some(kind) = npm_kind(name, cand, package)
+        && let Some(kind) = npm_kind(name, cand, package).or_else(|| bun_kind(name, cand, package))
     {
         return kind;
     }
@@ -727,6 +954,10 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         }
         // Google's installer puts agy in ~/.local/bin and replaces it on `agy update`.
         "agy" if base == "agy" && real.contains("/.local/bin/") => InstallKind::native(&["update"]),
+        // Cursor's installer (https://cursor.com/install) unpacks into
+        // ~/.local/share/cursor-agent/versions/<v>/ and links agent and cursor-agent to it;
+        // `agent update` installs the latest release the same way (#4749).
+        "cursor" if real.contains("/cursor-agent/versions/") => InstallKind::native(&["update"]),
         "agy" if base != "agy" => InstallKind::Refused(format!(
             "agy is not installed as a CLI here: Antigravity runs {}.",
             cand.command
@@ -750,13 +981,14 @@ fn classify_opencodex(cand: &Candidate) -> InstallKind {
         return InstallKind::OpenCodexDesktop;
     }
     let real = cand.real.as_str();
-    if let Some(kind) = npm_kind("OpenCodex", cand, OPENCODEX_PACKAGE) {
-        return match kind {
-            InstallKind::NpmGlobal { prefix, .. } => InstallKind::OpenCodexPackage {
+    // OpenCodex's own `ocx update` runs the npm of its prefix, so that npm must be there.
+    if let Some(prefix) = npm_global_prefix(real, OPENCODEX_PACKAGE) {
+        return match npm_for_prefix("OpenCodex", cand, &prefix, false) {
+            Ok(_) => InstallKind::OpenCodexPackage {
                 installer: "npm",
                 npm_prefix: Some(prefix),
             },
-            refused => refused,
+            Err(why) => InstallKind::Refused(why),
         };
     }
     let package = format!("/node_modules/{OPENCODEX_PACKAGE}/");
@@ -875,10 +1107,11 @@ pub fn installs(facts: &ProbeFacts) -> Vec<RuntimeInstall> {
     let mut out = Vec::new();
     for (runtime, _) in RUNTIME_PROGRAMS {
         let of = |source: Source| {
-            facts
-                .candidates
-                .iter()
-                .find(|c| c.runtime == *runtime && c.source == source)
+            facts.candidates.iter().find(|c| {
+                c.runtime == *runtime
+                    && c.source == source
+                    && !(c.runtime == "cursor" && is_cursor_ide_launcher(c))
+            })
         };
         if *runtime != OPENCODEX {
             if let Some(cand) = of(Source::Provider).or_else(|| of(Source::Path)) {
@@ -989,10 +1222,12 @@ fn path_line(first: Option<&str>, login_path: &str) -> String {
 fn bin_dir(kind: &InstallKind) -> Option<String> {
     match kind {
         InstallKind::NpmGlobal { prefix, .. }
+        | InstallKind::NpmMigrate { prefix, .. }
         | InstallKind::OpenCodexPackage {
             npm_prefix: Some(prefix),
             ..
         } => Some(format!("{prefix}/bin")),
+        InstallKind::BunGlobal { root, .. } => Some(format!("{root}/bin")),
         _ => None,
     }
 }
@@ -1035,19 +1270,55 @@ pub fn update_command(
     let name = program_of(&install.runtime).unwrap_or(&install.runtime);
     let path = path_line(bin_dir(&install.kind).as_deref(), login_path);
     match &install.kind {
-        InstallKind::NpmGlobal { prefix, package } => {
+        InstallKind::NpmGlobal {
+            prefix,
+            package,
+            npm,
+        } => {
             let spec = format!("{package}@{version}");
             Ok(UpdateCommand {
-                label: format!("npm install -g {spec} (the npm in {prefix})"),
+                label: npm_label(
+                    &format!("npm install -g --prefix {prefix} {spec}"),
+                    prefix,
+                    npm,
+                ),
                 script: format!(
                     "{path}exec {} install -g --prefix {} {} {}\n",
-                    sh_quote(&format!("{prefix}/bin/npm")),
+                    sh_quote(npm),
                     sh_quote(prefix),
                     sh_quote(&format!("--allow-scripts={package}")),
                     sh_quote(&spec),
                 ),
             })
         }
+        InstallKind::NpmMigrate {
+            prefix,
+            npm,
+            from,
+            to,
+        } => Ok(UpdateCommand {
+            label: npm_label(
+                &format!(
+                    "npm uninstall -g {from} && npm install -g --prefix {prefix} {to}@{version}"
+                ),
+                prefix,
+                npm,
+            ),
+            script: migrate_script(&path, npm, prefix, from, to, version, &install.version_text),
+        }),
+        InstallKind::BunGlobal {
+            root,
+            bun,
+            package,
+            relink,
+        } => Ok(UpdateCommand {
+            label: format!("bun add -g {package}@latest (BUN_INSTALL={root})"),
+            script: bun_script(&path, root, bun, package, relink.as_ref()),
+        }),
+        InstallKind::OpenCodexDesktopHeadless => Ok(UpdateCommand {
+            label: "ocx update --desktop --json (OpenCodex Desktop)".to_owned(),
+            script: desktop_headless_command(install, login_path, false),
+        }),
         InstallKind::SelfUpdating { args, codex_home } => Ok(UpdateCommand {
             label: format!("{name} {}", args.join(" ")),
             script: format!(
@@ -1094,6 +1365,214 @@ pub fn version_command(install: &RuntimeInstall, login_path: &str) -> String {
         "{}exec {} --version </dev/null 2>&1\n",
         path_line(bin_dir(&install.kind).as_deref(), login_path),
         sh_quote(&install.command)
+    )
+}
+
+fn npm_label(action: &str, prefix: &str, npm: &str) -> String {
+    if npm == format!("{prefix}/bin/npm") {
+        format!("{action} (the npm in {prefix})")
+    } else {
+        format!("{action} (the npm on the login PATH, {npm})")
+    }
+}
+
+/// #4751: uninstall the renamed package, install its successor in the same prefix, and put the old
+/// one back (at the version it had) when the install fails. npm has no transaction across two
+/// packages, so every outcome is said on stderr and the exit code is the failing step's.
+fn migrate_script(
+    path: &str,
+    npm: &str,
+    prefix: &str,
+    from: &str,
+    to: &str,
+    version: &str,
+    old_version_text: &str,
+) -> String {
+    let old = version_triple(old_version_text)
+        .map(|[a, b, c]| format!("{from}@{a}.{b}.{c}"))
+        .unwrap_or_else(|| from.to_owned());
+    let spec = format!("{to}@{version}");
+    format!(
+        "{path}npm={npm}; pre={prefix}\n\
+if \"$npm\" uninstall -g --prefix \"$pre\" {from_q}; then :; else\n\
+  st=$?\n\
+  echo \"GOAT: npm uninstall -g {from} failed (exit $st); nothing new was installed, and {from} may be partly removed. Check again.\" >&2\n\
+  exit \"$st\"\n\
+fi\n\
+\"$npm\" install -g --prefix \"$pre\" {allow} {spec_q} && exit 0\n\
+st=$?\n\
+echo \"GOAT: installing {spec} failed (exit $st); putting {old} back.\" >&2\n\
+if \"$npm\" install -g --prefix \"$pre\" {old_q} >&2; then\n\
+  echo \"GOAT: {old} is installed again.\" >&2\n\
+else\n\
+  echo \"GOAT: reinstalling {old} failed too; neither package is installed in $pre now.\" >&2\n\
+fi\n\
+exit \"$st\"\n",
+        npm = sh_quote(npm),
+        prefix = sh_quote(prefix),
+        from_q = sh_quote(from),
+        allow = sh_quote(&format!("--allow-scripts={to}")),
+        spec_q = sh_quote(&spec),
+        old_q = sh_quote(&old),
+    )
+}
+
+/// #4747: `bun add -g <package>@latest` (GOAT 1 maintenanceResolver.ts:462-474 keeps `@latest`:
+/// bun refuses an exact pin inside its minimumReleaseAge). A legacy link bun cannot replace (EEXIST)
+/// is moved aside first, only while it still points where the check saw it, and put back when bun
+/// fails or does not link the command again.
+fn bun_script(
+    path: &str,
+    root: &str,
+    bun: &str,
+    package: &str,
+    relink: Option<&(String, String)>,
+) -> String {
+    let head = format!("{path}BUN_INSTALL={}; export BUN_INSTALL\n", sh_quote(root));
+    let add = format!(
+        "{} add -g {}",
+        sh_quote(bun),
+        sh_quote(&format!("{package}@latest"))
+    );
+    let Some((link, target)) = relink else {
+        return format!("{head}exec {add} </dev/null\n");
+    };
+    format!(
+        "{head}link={link}; want={target}\n\
+if [ ! -L \"$link\" ] || [ \"$(readlink \"$link\")\" != \"$want\" ]; then\n\
+  echo \"GOAT: $link changed since the check; check again.\" >&2\n\
+  exit 1\n\
+fi\n\
+aside=\"$link.goat-aside.$$\"\n\
+mv \"$link\" \"$aside\" || exit 1\n\
+trap 'if [ ! -e \"$link\" ] && [ ! -L \"$link\" ]; then mv \"$aside\" \"$link\"; fi; exit 143' HUP INT TERM\n\
+{add} </dev/null\n\
+st=$?\n\
+trap - HUP INT TERM\n\
+if [ -e \"$link\" ] || [ -L \"$link\" ]; then\n\
+  if [ \"$st\" -eq 0 ]; then rm -f \"$aside\"; exit 0; fi\n\
+  echo \"GOAT: bun add failed (exit $st) after linking $link; the old link is kept at $aside.\" >&2\n\
+  exit \"$st\"\n\
+fi\n\
+mv \"$aside\" \"$link\"\n\
+if [ \"$st\" -eq 0 ]; then\n\
+  echo \"GOAT: bun add finished but did not link $link; the old link was put back.\" >&2\n\
+  exit 1\n\
+fi\n\
+exit \"$st\"\n",
+        link = sh_quote(link),
+        target = sh_quote(target),
+    )
+}
+
+/// The loopback proxy address a failed command could not connect to (`connect ECONNREFUSED
+/// 127.0.0.1:10200`): any 127.0.0.0/8 address, `localhost`, `::1` or `[::1]` (#4748).
+#[must_use]
+pub fn loopback_refused(output: &str) -> Option<String> {
+    output.match_indices("ECONNREFUSED").find_map(|(at, word)| {
+        let token = output[at + word.len()..]
+            .split_whitespace()
+            .next()?
+            .trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')' | '\'' | '"'))
+            .trim_end_matches('.');
+        let host = if let Some(rest) = token.strip_prefix('[') {
+            rest.split(']').next()?
+        } else if token.matches(':').count() > 1 {
+            token.rsplit_once(':').map_or(token, |(host, _)| host)
+        } else {
+            token.split(':').next()?
+        };
+        let host = host.to_ascii_lowercase();
+        let loopback = host == "localhost"
+            || host == "::1"
+            || host
+                .parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        loopback.then(|| token.to_owned())
+    })
+}
+
+/// Claude Code reads `env.HTTPS_PROXY` from `~/.claude/settings.json` itself, so a dead loopback
+/// proxy there fails `claude update` whatever GOAT's environment says (#4748). This retry runs the
+/// same native update once with a fresh, empty `CLAUDE_CONFIG_DIR` (removed afterwards) and no
+/// proxy variables; the person's `~/.claude` is never read or written. None for any other install.
+#[must_use]
+pub fn claude_direct_retry(install: &RuntimeInstall, login_path: &str) -> Option<UpdateCommand> {
+    if install.runtime != "claude" || !matches!(install.kind, InstallKind::SelfUpdating { .. }) {
+        return None;
+    }
+    Some(UpdateCommand {
+        label: "claude update (again, without the proxy in its settings)".to_owned(),
+        script: format!(
+            "{}cfg=$(mktemp -d \"${{TMPDIR:-/tmp}}/goat-claude-update.XXXXXX\") || exit 1\n\
+trap 'rm -rf \"$cfg\"' EXIT\n\
+CLAUDE_CONFIG_DIR=$cfg; export CLAUDE_CONFIG_DIR\n\
+unset HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy\n\
+{} update </dev/null\n",
+            path_line(None, login_path),
+            sh_quote(&install.command)
+        ),
+    })
+}
+
+/// What a Claude update that failed through a refused loopback proxy says, with the direct
+/// retry's own failure (#4748).
+#[must_use]
+pub fn claude_proxy_failure(address: &str, retry_failure: &str) -> String {
+    format!(
+        "Claude Code could not reach its download server: the proxy at {address} refused the connection. Claude Code also reads HTTPS_PROXY from the env block of ~/.claude/settings.json, so check that proxy there (GOAT does not change that file). A retry without the proxy failed too: {retry_failure}"
+    )
+}
+
+/// The one result object `ocx update --desktop [--check] --json` prints (OpenCodex 2.100.4+,
+/// src/desktop-update/headless.ts `ocx.desktop.headless-update/1`). Exit codes: 0 done or up to date;
+/// 1 nothing installed; 2 installed but the old runtime still serves; 3 uncertain; 64 usage (also
+/// what an OpenCodex without a headless Desktop updater on this OS answers).
+pub const DESKTOP_HEADLESS_SCHEMA: &str = "ocx.desktop.headless-update/1";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopHeadless {
+    pub outcome: String,
+    pub installed_version: String,
+    pub target_version: Option<String>,
+    pub message: String,
+}
+
+/// Reads the last `ocx.desktop.headless-update/1` object on stdout.
+#[must_use]
+pub fn parse_desktop_headless(stdout: &str) -> Option<DesktopHeadless> {
+    let value = stdout
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok())
+        .find(|v| {
+            v.get("schema").and_then(serde_json::Value::as_str) == Some(DESKTOP_HEADLESS_SCHEMA)
+        })?;
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    Some(DesktopHeadless {
+        outcome: text("outcome")?,
+        installed_version: text("installedVersion").unwrap_or_default(),
+        target_version: text("targetVersion"),
+        message: text("message").unwrap_or_default(),
+    })
+}
+
+/// `<ocx> update --desktop [--check] --json` under the login PATH, for an OpenCodex Desktop
+/// install's own `ocx`.
+#[must_use]
+pub fn desktop_headless_command(install: &RuntimeInstall, login_path: &str, check: bool) -> String {
+    format!(
+        "{}exec {} update --desktop{} --json </dev/null\n",
+        path_line(None, login_path),
+        sh_quote(&install.command),
+        if check { " --check" } else { "" }
     )
 }
 

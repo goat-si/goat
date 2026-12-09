@@ -9,12 +9,16 @@ import {
   assertDefaultInstallFolder,
   clampWindowsWaitSeconds,
   inspectWindowsUpdateFolder,
+  parseWindowsLauncherLine,
+  quoteWindowsArguments,
   readWindowsInstallResult,
   resolveWindowsInstallIdentity,
   resolveWindowsPowerShell,
+  startIndependentWindowsHelper,
   startWindowsUpdateInstall,
   WINDOWS_HELPER_RESULT_FILENAME,
-  WINDOWS_HELPER_SCRIPT_FILENAME,
+  WINDOWS_HELPER_LAUNCHER_SCRIPT,
+  WINDOWS_HELPER_SPAWNER_SOURCE,
   WINDOWS_INSTALL_HELPER_SCRIPT,
   WINDOWS_UPDATE_FOLDER_MARKER,
   WINDOWS_UPDATE_FOLDER_MARKER_TEXT,
@@ -44,23 +48,26 @@ function valueAfter(args: readonly string[], flag: string): string {
 }
 
 interface FakeHelper extends WindowsInstallDeps {
-  readonly spawns: Array<{ file: string; args: readonly string[]; env: NodeJS.ProcessEnv }>;
+  readonly spawns: Array<{ file: string; args: readonly string[]; env: NodeJS.ProcessEnv; script: string }>;
   readonly kills: number[];
 }
 
 /** A fake runner standing in for powershell.exe: it can write the ready marker the way the script does. */
-function fakeHelper(behavior: "ready" | "silent" | "stale-marker" | "spawn-fails", pid = 4711): FakeHelper {
+function fakeHelper(behavior: "ready" | "silent" | "stale-marker" | "spawn-fails" | "busy", pid = 4711): FakeHelper {
   const spawns: FakeHelper["spawns"] = [];
   const kills: number[] = [];
   return {
     spawns,
     kills,
+    isHelperLockHeld: async () => false,
     async spawnDetached(file, args, env) {
       if (behavior === "spawn-fails") throw new Error("spawn EACCES");
-      spawns.push({ file, args: [...args], env });
+      // What PowerShell parses: the script file as it is when the helper starts.
+      spawns.push({ file, args: [...args], env, script: await readFile(valueAfter(args, "-File"), "utf8") });
       const readyPath = valueAfter(args, "-ReadyPath");
       if (behavior === "ready") await writeFile(readyPath, String(pid));
       if (behavior === "stale-marker") await writeFile(readyPath, "999");
+      if (behavior === "busy") await writeFile(readyPath, "busy " + String(pid));
       return pid;
     },
     killProcess(killed) {
@@ -187,10 +194,55 @@ describe("startWindowsUpdateInstall", () => {
     assert.equal(spawn.env, req.env);
     assert.deepEqual(helper.kills, []);
     // The script on disk is the constant, as UTF-8 with BOM and CRLF line ends for Windows PowerShell 5.1.
-    const script = await readFile(join(req.updatesDir, WINDOWS_HELPER_SCRIPT_FILENAME), "utf8");
-    assert.equal(script, "\uFEFF" + WINDOWS_INSTALL_HELPER_SCRIPT.replaceAll("\n", "\r\n"));
-    assert.equal(valueAfter(spawn.args, "-File"), join(req.updatesDir, WINDOWS_HELPER_SCRIPT_FILENAME));
-    assert.deepEqual((await readdir(req.updatesDir)).filter((name) => name.endsWith(".ready")), []);
+    assert.equal(spawn.script, "\uFEFF" + WINDOWS_INSTALL_HELPER_SCRIPT.replaceAll("\n", "\r\n"));
+    // #4764: this start's own script, removed once the helper answered (PowerShell parsed it by then).
+    assert.match(valueAfter(spawn.args, "-File"), /[\\/]install-helper-[0-9a-f]{12}\.ps1$/u);
+    assert.equal(valueAfter(spawn.args, "-Activation"), "foreground");
+    assert.deepEqual((await readdir(req.updatesDir)).filter((name) => name.endsWith(".ready") || name.endsWith(".ps1")), []);
+  });
+
+  it("#4764: two starts never share or rewrite a helper script", async () => {
+    const dir = await updatesDir();
+    const first = fakeHelper("ready", 11);
+    const second = fakeHelper("ready", 12);
+    await Promise.all([
+      startWindowsUpdateInstall(await request({ updatesDir: dir }), first),
+      startWindowsUpdateInstall(await request({ updatesDir: dir }), second),
+    ]);
+    const scripts = [valueAfter(first.spawns[0]!.args, "-File"), valueAfter(second.spawns[0]!.args, "-File")];
+    assert.notEqual(scripts[0], scripts[1]);
+    for (const helper of [first, second]) assert.equal(helper.spawns[0]!.script, "\uFEFF" + WINDOWS_INSTALL_HELPER_SCRIPT.replaceAll("\n", "\r\n"));
+  });
+
+  it("#4764: refuses before anything starts while another helper holds the lock, so GOAT does not quit", async () => {
+    const req = await request();
+    const checked: string[] = [];
+    const helper: FakeHelper = {
+      ...fakeHelper("ready"),
+      isHelperLockHeld: async (lockPath) => {
+        checked.push(lockPath);
+        return true;
+      },
+    };
+    await assert.rejects(startWindowsUpdateInstall(req, helper), /another update is already being installed/u);
+    assert.deepEqual(checked, [join(req.updatesDir, "install-helper.lock")]);
+    assert.equal(helper.spawns.length, 0);
+  });
+
+  it("#4764: a helper that finds the lock taken answers busy at once; GOAT stays open and removes the script", async () => {
+    // A helper GOAT did not see answer would end in "did not start" after the ready timeout instead.
+    const req = await request();
+    const helper = fakeHelper("busy");
+    await assert.rejects(startWindowsUpdateInstall(req, helper), /another update is already being installed/u);
+    assert.deepEqual(helper.kills, [], "the busy helper exits on its own");
+    assert.deepEqual((await readdir(req.updatesDir)).filter((name) => name.endsWith(".ready") || name.endsWith(".ps1")), []);
+  });
+
+  it("#4764: an automatic install relaunches the new version in the background", async () => {
+    const helper = fakeHelper("ready");
+    await startWindowsUpdateInstall(await request({ relaunchInBackground: true }), helper);
+    assert.equal(valueAfter(helper.spawns[0]!.args, "-Activation"), "background");
+    assert.match(WINDOWS_INSTALL_HELPER_SCRIPT, /if \(\$Activation -eq 'background'\) \{ \$info\.Arguments = '--goat2-background-relaunch' \}/u);
   });
 
   it("waits only for the app when it owns no host", async () => {
@@ -231,6 +283,55 @@ describe("startWindowsUpdateInstall", () => {
     const identity = resolveWindowsInstallIdentity("si.goat.goat2.nightly", NIGHTLY_EXE);
     // Windows paths compare without regard to case or a trailing separator.
     assertDefaultInstallFolder(NIGHTLY_EXE.toUpperCase(), identity, { LOCALAPPDATA: "c:\\users\\jane doe (work)\\appdata\\local\\" });
+  });
+
+  it("#4764: an 8.3 LOCALAPPDATA matches the long install path", () => {
+    const identity = resolveWindowsInstallIdentity("si.goat.goat2.nightly", NIGHTLY_EXE);
+    const short = "C:\\Users\\JANEDO~1\\AppData\\Local";
+    const probes = {
+      realpath: (path: string) => {
+        if (!path.startsWith(short)) return path;
+        return "C:\\Users\\Jane Doe (Work)\\AppData\\Local" + path.slice(short.length);
+      },
+      exists: () => true,
+    };
+    assert.throws(() => assertDefaultInstallFolder(NIGHTLY_EXE, identity, { LOCALAPPDATA: short }, { realpath: (p) => p, exists: () => true }), /not in its default folder/u);
+    assert.deepEqual(assertDefaultInstallFolder(NIGHTLY_EXE, identity, { LOCALAPPDATA: short }, probes), { defaultDir: NIGHTLY_DIR, recovering: false });
+  });
+
+  it("#4764: hands the helper GOAT's own path in long form, so it matches the InstallLocation NSIS wrote", async () => {
+    const shortExe = "C:\\Users\\JANEDO~1\\AppData\\Local\\Programs\\GOAT2(~1\\GOAT2(~1.EXE";
+    const probes = { realpath: (path: string) => (path === shortExe ? NIGHTLY_EXE : path === "C:\\Users\\JANEDO~1\\AppData\\Local\\Programs\\GOAT2(~1" ? NIGHTLY_DIR : path), exists: () => true };
+    const helper: FakeHelper = { ...fakeHelper("ready"), paths: probes };
+    await startWindowsUpdateInstall(await request({ execPath: shortExe }), helper);
+    assert.equal(valueAfter(helper.spawns[0]!.args, "-CurrentExe"), NIGHTLY_EXE);
+  });
+
+  it("#4764: updates from '<default>.update-old' only while the default folder is gone (installer exit 7 recovery)", async () => {
+    const identity = resolveWindowsInstallIdentity("si.goat.goat2.nightly", NIGHTLY_EXE);
+    const env = { LOCALAPPDATA: "C:\\Users\\Jane Doe (Work)\\AppData\\Local" };
+    const strandedExe = NIGHTLY_DIR + ".update-old\\GOAT 2 (Nightly).exe";
+    const gone = { realpath: (p: string) => p, exists: (p: string) => p !== NIGHTLY_DIR };
+    assert.deepEqual(assertDefaultInstallFolder(strandedExe, identity, env, gone), { defaultDir: NIGHTLY_DIR, recovering: true });
+    assert.throws(() => assertDefaultInstallFolder(strandedExe, identity, env, { realpath: (p) => p, exists: () => true }), /not in its default folder/u);
+    assert.throws(() => assertDefaultInstallFolder(NIGHTLY_DIR + ".update-new\\GOAT 2 (Nightly).exe", identity, env, gone), /not in its default folder/u);
+    // The start checks the folders beside the default one, never the running install itself.
+    const asked: string[] = [];
+    const helper: FakeHelper = {
+      ...fakeHelper("ready"),
+      paths: gone,
+      inspectUpdateFolder: async (folder) => {
+        asked.push(folder);
+        return "missing";
+      },
+    };
+    await startWindowsUpdateInstall(await request({ execPath: strandedExe }), helper);
+    assert.deepEqual(asked, [NIGHTLY_DIR + ".update-new"]);
+    assert.equal(valueAfter(helper.spawns[0]!.args, "-CurrentExe"), strandedExe);
+    // A foreign folder where the installer would put the new version stops it before GOAT quits.
+    const foreign: FakeHelper = { ...fakeHelper("ready"), paths: gone, inspectUpdateFolder: async () => "foreign" };
+    await assert.rejects(startWindowsUpdateInstall(await request({ execPath: strandedExe }), foreign), UpdateDiagnostic);
+    assert.equal(foreign.spawns.length, 0);
   });
 
   it("refuses anything but the .exe installer and a build that is not an installed release", async () => {
@@ -375,13 +476,14 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     assert.ok(record > 0 && record < failure.indexOf("Start-Previous"), "the result is written before the previous app starts and reads it");
     // The folder each exit code's message names, in the order the installer checks them (exit 6).
     assert.match(script, /if \(\$Code -eq 6\) \{\s+foreach \(\$suffix in @\('\.update-new', '\.update-old'\)\)/u);
-    assert.match(script, /\$Code -eq 7\) \{\s+\$folder = \$base \+ '\.update-old'/u);
+    // Exit 7 names where the old app stays registered (a failed recovery leaves it there too).
+    assert.match(script, /\$Code -eq 7\) \{[^}]+Get-RegisteredDir[\s\S]+?\$folder = \$registered \} else \{ \$folder = \$base \+ '\.update-old' \}/u);
     assert.match(script, /\$Code -eq 8\) \{\s+\$folder = \$base\s/u);
   });
 
   it("records a result for every exit after GOAT quit, before it starts the previous version (no silent failure)", () => {
     const script = WINDOWS_INSTALL_HELPER_SCRIPT;
-    const expected: Array<[number, string]> = [[2, "blocked"], [3, "setup-missing"], [4, "installer-timeout"], [5, "installer"], [6, "installed-missing"], [9, "helper-error"]];
+    const expected: Array<[number, string]> = [[2, "blocked"], [3, "setup-missing"], [4, "installer-timeout"], [5, "installer"], [6, "installed-missing"], [7, "helper-error"], [8, "helper-error"], [9, "helper-error"]];
     for (const [code, reason] of expected) {
       const exit = new RegExp("^\\s*exit " + code + "\\s*$", "mu").exec(script);
       assert.ok(exit, "exit " + code);
@@ -399,6 +501,97 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     assert.ok(script.indexOf("$installDir = ''") > 0 && script.indexOf("$installDir = ''") < script.indexOf("$installDir = Get-InstallDir"));
     // Detail and blocker are cut to one short line before they are written.
     assert.match(script, /function Format-Line/u);
+  });
+
+  it("#4764: takes the lock before the ready marker, and answers busy instead of waiting behind another helper", () => {
+    const script = WINDOWS_INSTALL_HELPER_SCRIPT;
+    const lock = script.indexOf("$lock = Open-Lock");
+    const busy = script.indexOf("[IO.File]::WriteAllText($ReadyPath, 'busy ' + [string]$PID)");
+    const ready = script.indexOf("[IO.File]::WriteAllText($ReadyPath, [string]$PID)");
+    assert.ok(lock > 0 && lock < busy && busy < ready, "lock, then busy answer, then the ready marker");
+    assert.match(script.slice(busy, ready), /^\s*exit 12\s*$/mu);
+    assert.equal(script.match(/Open-Lock/gu)?.length, 2, "the lock is opened once (no wait loop behind another helper)");
+  });
+
+  it("#4764: runs setup.exe only for the registered install GOAT ran from, and keeps a signed install signed", () => {
+    const script = WINDOWS_INSTALL_HELPER_SCRIPT;
+    const install = script.indexOf("running the installer silently");
+    const location = script.indexOf("$registered = Get-RegisteredDir\n  $runningDir");
+    const signature = script.indexOf("Get-AuthenticodeSignature -LiteralPath $CurrentExe");
+    assert.ok(location > 0 && location < install && signature > location && signature < install);
+    assert.match(script, /\[string\]::Equals\(\$registered\.TrimEnd\('\\'\), \$runningDir\.TrimEnd\('\\'\), \[StringComparison\]::OrdinalIgnoreCase\)/u);
+    // The one other registered folder allowed: the missing "<running>.update-old" an interrupted recovery left, which
+    // the installer adopts.
+    assert.match(script, /\$runningDir\.TrimEnd\('\\'\) \+ '\.update-old', \[StringComparison\]::OrdinalIgnoreCase\) -and -not \(Test-Path -LiteralPath \$registered\)/u);
+    // Only a Valid current signature requires a Valid installer; any trusted signer passes (certificate renewal).
+    assert.match(script, /if \(\$null -ne \$currentSignature -and \$currentSignature\.Status -eq 'Valid'\) \{/u);
+    assert.match(script, /if \(\$setupStatus -ne 'Valid'\) \{/u);
+    assert.doesNotMatch(script, /SignerCertificate/u);
+  });
+});
+
+describe("the Windows helper launcher (#4764)", () => {
+  it("starts the helper on NUL handles outside every job, never with pipes it leaves unread", () => {
+    assert.doesNotMatch(WINDOWS_HELPER_LAUNCHER_SCRIPT + WINDOWS_HELPER_SPAWNER_SOURCE, /RedirectStandard|Diagnostics\.Process/u);
+    // The launcher source carries no data and no double quote (PowerShell 5.1 re-parses quotes in -Command).
+    assert.doesNotMatch(WINDOWS_HELPER_LAUNCHER_SCRIPT, /"/u);
+    for (const piece of [
+      'CreateFileW("NUL"',
+      "PROC_THREAD_ATTRIBUTE_HANDLE_LIST",
+      "STARTF_USESTDHANDLES",
+      "CREATE_NO_WINDOW",
+      "CREATE_NEW_PROCESS_GROUP",
+      "flags | CREATE_BREAKAWAY_FROM_JOB",
+      "if (error != ERROR_ACCESS_DENIED) throw",
+      "IsProcessInJob(pi.hProcess, IntPtr.Zero, out inJob) || inJob",
+    ]) {
+      assert.ok(WINDOWS_HELPER_SPAWNER_SOURCE.includes(piece), "missing " + piece);
+    }
+    // The helper stays suspended until it is known to be free of every job (also after a breakaway that worked: nested
+    // jobs can keep it), and is ended otherwise.
+    const check = WINDOWS_HELPER_SPAWNER_SOURCE.indexOf("IsProcessInJob(pi.hProcess");
+    assert.ok(WINDOWS_HELPER_SPAWNER_SOURCE.indexOf("CREATE_SUSPENDED |") > 0 && check < WINDOWS_HELPER_SPAWNER_SOURCE.indexOf("ResumeThread(pi.hThread)"));
+    assert.doesNotMatch(WINDOWS_HELPER_SPAWNER_SOURCE, /brokeAway/u);
+    assert.ok(check > WINDOWS_HELPER_SPAWNER_SOURCE.lastIndexOf("flags, IntPtr.Zero, workingDirectory"), "checked after both starts, not only the fallback");
+  });
+
+  it("reads the helper pid or the launcher's reason", () => {
+    assert.deepEqual(parseWindowsLauncherLine("pid 4242\r"), { pid: 4242 });
+    assert.deepEqual(parseWindowsLauncherLine("error Windows keeps the update helper in the job GOAT runs in"), { error: "Windows keeps the update helper in the job GOAT runs in" });
+    assert.deepEqual(parseWindowsLauncherLine("4242"), { error: "invalid update helper PID" });
+    assert.deepEqual(parseWindowsLauncherLine("pid 0"), { error: "invalid update helper PID" });
+  });
+
+  it("quotes each argument for CommandLineToArgvW", () => {
+    assert.equal(quoteWindowsArguments(["C:\\a b\\", 'say "hi"', "x"]), '"C:\\a b\\\\" "say \\"hi\\"" "x"');
+  });
+
+  it("hands program, arguments and spawner through the environment and resolves with the pid", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { PassThrough } = await import("node:stream");
+    const calls: Array<{ file: string; args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
+    const fakeSpawn = (answer: string) =>
+      ((file: string, args: readonly string[], options: { env: NodeJS.ProcessEnv }) => {
+        const child = Object.assign(new EventEmitter(), { stdout: new PassThrough() });
+        calls.push({ file, args, env: options.env });
+        setImmediate(() => {
+          child.stdout.write(answer);
+          child.emit("close", 0);
+        });
+        return child;
+      }) as unknown as Parameters<typeof startIndependentWindowsHelper>[3];
+    const env = { SystemRoot: "C:\\Windows" };
+    assert.equal(await startIndependentWindowsHelper("C:\\p s.exe", ["-File", "C:\\x y.ps1"], env, fakeSpawn("pid 77\r\n")), 77);
+    assert.equal(calls[0]!.file, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    assert.deepEqual(calls[0]!.args, ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_HELPER_LAUNCHER_SCRIPT]);
+    assert.equal(calls[0]!.env["GOAT_UPDATE_PROGRAM"], "C:\\p s.exe");
+    assert.equal(calls[0]!.env["GOAT_UPDATE_ARGUMENTS"], '"-File" "C:\\x y.ps1"');
+    assert.equal(calls[0]!.env["GOAT_UPDATE_SPAWNER"], WINDOWS_HELPER_SPAWNER_SOURCE);
+    await assert.rejects(
+      startIndependentWindowsHelper("C:\\p.exe", [], env, fakeSpawn("error Windows keeps the update helper in the job GOAT runs in\r\n")),
+      /could not start the update helper: Windows keeps the update helper in the job GOAT runs in/u,
+    );
+    await assert.rejects(startIndependentWindowsHelper("C:\\p.exe", [], env, fakeSpawn("")), /without reporting an update helper PID/u);
   });
 });
 

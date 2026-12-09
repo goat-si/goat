@@ -693,6 +693,13 @@ pub struct TerminalService {
     /// not been through [Self::adopt_core] yet: the next caller that may start a core does that,
     /// once, while nobody else holds the connection. Read and written under [Self::connection].
     adoption_pending: AtomicBool,
+    /// When this service started: a core that answers and is older than this ran before this host
+    /// (an update or another host started it). See [Self::adopt_core].
+    started: std::time::Instant,
+    /// When this host last restarted the core because it refused a holder (#4756), read and
+    /// written under [Self::connection]: at most one such restart per [Self::holder_restart_window].
+    holder_restart_at: Mutex<Option<std::time::Instant>>,
+    holder_restart_window: Duration,
 }
 
 /// The thread store's write gate (`Store::with_thread_write_gate`, goat2_win_store_write_gate
@@ -718,7 +725,7 @@ pub struct UnderPath {
 }
 type OpenCell = Arc<tokio::sync::OnceCell<Result<TerminalInfo, TerminalError>>>;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct OpenOptions {
     argv: Vec<String>,
     labels: BTreeMap<String, String>,
@@ -756,7 +763,16 @@ impl TerminalService {
             thread_gate: std::sync::OnceLock::new(),
             older_core_restart_tried: AtomicBool::new(false),
             adoption_pending: AtomicBool::new(false),
+            started: std::time::Instant::now(),
+            holder_restart_at: Mutex::new(None),
+            holder_restart_window: HOLDER_RESTART_WINDOW,
         }
+    }
+
+    /// Sets how long after a restart for a refused holder the next one waits (tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_holder_restart_window(&mut self, window: Duration) {
+        self.holder_restart_window = window;
     }
 
     /// Starts a stopped core from the data dir's stable copy of `hc_program` (tests; a host
@@ -877,6 +893,17 @@ impl TerminalService {
                 None => return Ok(None),
             },
         };
+        self.install_connection(&mut connection, client)
+            .await
+            .map(Some)
+    }
+
+    /// Sets a new core connection up (diagnostics, the label watcher) and caches it.
+    async fn install_connection(
+        &self,
+        connection: &mut Option<HcClient>,
+        client: HcClient,
+    ) -> Result<HcClient, HcError> {
         self.record_daemon_diagnostics(&client);
         // Follow label changes before anything is attached on this connection.
         let reply = client
@@ -901,7 +928,7 @@ impl TerminalService {
             Arc::clone(&self.finished),
         ));
         *connection = Some(client.clone());
-        Ok(Some(client))
+        Ok(client)
     }
 
     /// A new connection to the core: the one that answers (checked by [Self::adopt_core] for a
@@ -917,8 +944,10 @@ impl TerminalService {
             // (`try_existing_client`) run under short timeouts and must never start the core.
             // The next caller that may start one checks this connection.
             Ok((client, _)) => {
-                self.adoption_pending
-                    .store(client.version_status().is_older(), Ordering::SeqCst);
+                self.adoption_pending.store(
+                    !self.older_core_restart_tried.load(Ordering::SeqCst),
+                    Ordering::SeqCst,
+                );
                 Ok(Some(client))
             }
             Err(HcError::Unavailable(first)) => {
@@ -939,14 +968,16 @@ impl TerminalService {
         }
     }
 
-    /// A core that answered on the socket, for a caller that may start a core. When it runs an
-    /// older `hc` than this host's (an app update left the previous release's core running), no
-    /// terminal runs in it, and this host has not tried yet since it started, the core moves to
-    /// this host's `hc` with `hc server restart`, and a new connection is returned (`true`: set it
-    /// up again). Otherwise the same connection is returned (`false`); when the restart fails
-    /// the core is kept (a new connection to it) and its version drift stays in
-    /// [Self::daemon_diagnostics]. A count that fails or times out keeps the core and uses up the
-    /// attempt, so a core that hangs on it is asked once per host start.
+    /// A core that answered on the socket, for a caller that may start a core. It moves to this
+    /// host's `hc` with `hc server restart` (a new connection is returned, `true`: set it up
+    /// again) when this host has not tried yet since it started, no terminal runs in it, and
+    /// either it runs an older `hc` than this host's (an app update left the previous release's
+    /// core running), or it started before this host, is not newer, and has no current holder
+    /// (#4756: the next open must start a holder from the core's file, and after an update that
+    /// file is another build, which the core refuses). Otherwise the same connection is returned
+    /// (`false`); when the restart fails the core is kept (a new connection to it) and its
+    /// version drift stays in [Self::daemon_diagnostics]. A count that fails or times out keeps the
+    /// core and uses up the attempt, so a core that hangs on it is asked once per host start.
     ///
     /// `server restart` (hc 0.1.22, measured from a 0.1.21 core) keeps running programs in their
     /// holder and finished terminals in the core, so a terminal opened by another client between
@@ -957,8 +988,22 @@ impl TerminalService {
         let Some(program) = self.config.hc_program.as_deref() else {
             return Ok((client, false));
         };
-        if !status.is_older() || self.older_core_restart_tried.load(Ordering::SeqCst) {
+        if self.older_core_restart_tried.load(Ordering::SeqCst) {
             return Ok((client, false));
+        }
+        if !status.is_older() {
+            if !status.is_not_newer() {
+                return Ok((client, false));
+            }
+            match self.predates_host_without_holder(&client).await {
+                Ok(true) => {}
+                Ok(false) => return Ok((client, false)),
+                Err(error) => {
+                    self.older_core_restart_tried.store(true, Ordering::SeqCst);
+                    tracing::warn!(%error, "keeping herdr-core (hc): could not read its status");
+                    return Ok((client, false));
+                }
+            }
         }
         let running = status.running_version().unwrap_or("unknown").to_owned();
         match running_terminals(&client).await {
@@ -968,7 +1013,7 @@ impl TerminalService {
                     running_version = %running,
                     expected_version = super::HC_PINNED_VERSION,
                     running_terminals,
-                    "keeping the older herdr-core (hc) while terminals run in it"
+                    "keeping herdr-core (hc) on its own hc while terminals run in it"
                 );
                 return Ok((client, false));
             }
@@ -977,7 +1022,7 @@ impl TerminalService {
                 tracing::warn!(
                     running_version = %running,
                     %error,
-                    "keeping the older herdr-core (hc): could not count its running terminals"
+                    "keeping herdr-core (hc) on its own hc: could not count its running terminals"
                 );
                 return Ok((client, false));
             }
@@ -988,28 +1033,104 @@ impl TerminalService {
             running_version = %running,
             expected_version = super::HC_PINNED_VERSION,
             program = %program.display(),
-            "restarting the older herdr-core (hc) on this host's hc: no terminal runs in it"
+            "restarting herdr-core (hc) on this host's hc: no terminal runs in it"
         );
         // The restart ends this connection; only this call holds it (a fresh connection, or the
         // cached one once nobody else held it).
         drop(client);
-        if let Err(error) = run_core_command(&program, "restart").await {
-            tracing::warn!(%error, "herdr-core (hc) restart failed; keeping the running core");
-        }
-        let client = match connect_after_start(&self.config.socket).await {
-            Ok(client) => client,
-            // The restart stopped the core and did not bring one up: start it as for a stopped core.
-            Err(HcError::Unavailable(error)) => {
-                tracing::warn!(%error, "no herdr-core (hc) answered after the restart; starting it");
-                start_core(&program).await?;
-                connect_after_start(&self.config.socket).await?
-            }
-            Err(error) => return Err(error),
-        };
+        let client = self.restart_core(&program).await?;
         if let Some(warning) = client.version_status().warning_message() {
             tracing::warn!(%warning, "herdr-core (hc) is still not this host's version after one restart; keeping it");
         }
         Ok((client, true))
+    }
+
+    /// Whether the core started before this host and has no current holder (`server.status`
+    /// `uptime_ms` and `holder`; either missing reads as no).
+    async fn predates_host_without_holder(&self, client: &HcClient) -> Result<bool, HcError> {
+        let status = client
+            .call_within("server.status", json!({}), COUNT_TIMEOUT)
+            .await?;
+        let uptime = status.get("uptime_ms").and_then(Value::as_u64);
+        let host_age = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok(uptime.is_some_and(|uptime| uptime > host_age)
+            && status.get("holder").is_some_and(Value::is_null))
+    }
+
+    /// `hc server restart` from `program`, then a connection to the core that answers (one
+    /// started from `program` when the restart left none).
+    async fn restart_core(&self, program: &Path) -> Result<HcClient, HcError> {
+        if let Err(error) = run_core_command(program, "restart").await {
+            tracing::warn!(%error, "herdr-core (hc) restart failed; keeping the running core");
+        }
+        match connect_after_start(&self.config.socket).await {
+            Ok(client) => Ok(client),
+            // The restart stopped the core and did not bring one up: start it as for a stopped core.
+            Err(HcError::Unavailable(error)) => {
+                tracing::warn!(%error, "no herdr-core (hc) answered after the restart; starting it");
+                start_core(program).await?;
+                connect_after_start(&self.config.socket).await
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `terminal.run` on `used` was refused because the core has no holder of its own build
+    /// (#4756, [is_holder_refusal]): the core restarts onto this host's `hc` (`hc server
+    /// restart`, herdr-core's own hand-over: running programs stay in their holder) and the
+    /// caller may run once more (`true`). Single flight under [Self::connection]: when the cached
+    /// connection is no longer `used`, another caller already restarted or reconnected, and the
+    /// caller only runs again on the new one. At most one restart per
+    /// [Self::holder_restart_window]: inside it the refusal stands (`false`). The restart is
+    /// done whatever version the core runs: it cannot open anything in this state (a newer
+    /// channel's host moves it back by the older-core rule).
+    async fn recover_refused_holder(&self, used: &HcClient) -> Result<bool, HcError> {
+        let mut connection = self.connection.lock().await;
+        if connection
+            .as_ref()
+            .is_some_and(|cached| !cached.is_closed() && !cached.same_connection(used))
+        {
+            return Ok(true);
+        }
+        let Some(program) = self.config.hc_program.as_deref() else {
+            return Ok(false);
+        };
+        let previous = {
+            let mut last = self
+                .holder_restart_at
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if last.is_some_and(|at| at.elapsed() < self.holder_restart_window) {
+                return Ok(false);
+            }
+            last.replace(std::time::Instant::now())
+        };
+        // A caller dropped before the restart was done (its open was cancelled) leaves the window as
+        // it was, so the next refused open restarts again instead of waiting out the window.
+        struct Unfinished<'a>(
+            &'a Mutex<Option<std::time::Instant>>,
+            Option<std::time::Instant>,
+            bool,
+        );
+        impl Drop for Unfinished<'_> {
+            fn drop(&mut self) {
+                if !self.2 {
+                    *self.0.lock().unwrap_or_else(|p| p.into_inner()) = self.1;
+                }
+            }
+        }
+        let mut unfinished = Unfinished(&self.holder_restart_at, previous, false);
+        connection.take();
+        let program = self.program_to_start(program).await;
+        tracing::warn!(
+            program = %program.display(),
+            "herdr-core (hc) refused a holder of another build (its hc file was replaced); restarting it on this host's hc"
+        );
+        let client = self.restart_core(&program).await?;
+        unfinished.2 = true;
+        self.adoption_pending.store(false, Ordering::SeqCst);
+        self.install_connection(&mut connection, client).await?;
+        Ok(true)
     }
 
     /// The `hc` that starts a stopped core: the data dir's stable copy when [Self::stable_hc]
@@ -1111,8 +1232,30 @@ impl TerminalService {
         thread_id: &str,
         cwd: &str,
         (cols, rows): (u16, u16),
-        mut options: OpenOptions,
+        options: OpenOptions,
     ) -> Result<TerminalInfo, TerminalError> {
+        self.open_with_beside(thread_id, cwd, (cols, rows), options, |_| {
+            Ok(std::future::ready(Ok(())))
+        })
+        .await
+    }
+
+    /// [Self::open_with], with `beside` run next to each `terminal.run` attempt (the TUI relay):
+    /// it may change the attempt's options, and a failure fails the attempt. An attempt that hc
+    /// refused for want of a holder of its build ([is_holder_refusal]) is run once more after
+    /// [Self::recover_refused_holder]; that refusal comes before hc creates anything.
+    async fn open_with_beside<F, Fut>(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+        (cols, rows): (u16, u16),
+        mut options: OpenOptions,
+        mut beside: F,
+    ) -> Result<TerminalInfo, TerminalError>
+    where
+        F: FnMut(&mut OpenOptions) -> Result<Fut, TerminalError>,
+        Fut: std::future::Future<Output = Result<(), TerminalError>>,
+    {
         // Held until the terminal exists, so a restore or removal listing this folder's terminals
         // afterwards sees it (GOAT 1 #3690).
         let _folder = match self.open_guard.get() {
@@ -1123,7 +1266,34 @@ impl TerminalService {
             (LABEL_THREAD.to_owned(), thread_id.to_owned()),
             (LABEL_DATA.to_owned(), self.owner.data_label.to_string()),
         ]);
-        let client = self.client().await?;
+        let mut client = self.client().await?;
+        let mut recovered = false;
+        loop {
+            let mut attempt = options.clone();
+            let side = beside(&mut attempt)?;
+            let result = tokio::try_join!(self.run_once(&client, cwd, (cols, rows), attempt), side);
+            match result {
+                Err(error)
+                    if !recovered
+                        && is_holder_refusal(&error)
+                        && self.recover_refused_holder(&client).await? =>
+                {
+                    recovered = true;
+                    client = self.client().await?;
+                }
+                result => return result.map(|(info, ())| info),
+            }
+        }
+    }
+
+    /// One `terminal.run` on `client`, then the attach.
+    async fn run_once(
+        &self,
+        client: &HcClient,
+        cwd: &str,
+        (cols, rows): (u16, u16),
+        options: OpenOptions,
+    ) -> Result<TerminalInfo, TerminalError> {
         brain_holds()?;
         let record = client
             .call(
@@ -1242,7 +1412,6 @@ impl TerminalService {
             let shown = serde_json::to_string(&launch.display_args)
                 .map_err(|_| TerminalError::Tui("start"))?;
             self.client().await?;
-            let relay = Relay::bind().map_err(|_| TerminalError::Tui("start"))?;
             let options = OpenOptions {
                 argv,
                 labels: [
@@ -1250,24 +1419,29 @@ impl TerminalService {
                     (LABEL_TUI_ARGS.to_owned(), shown),
                 ]
                 .into(),
-                env: [(
-                    LAUNCH_SOCKET.to_owned(),
-                    relay.socket.to_string_lossy().into_owned(),
-                )]
-                .into(),
+                env: BTreeMap::new(),
             };
             // Always establish the fence before asking hc to spawn. If delivery is uncertain,
             // the next admission confirms the terminal state with hc before releasing the fence.
             self.create_tui_marker(thread_id)
                 .map_err(|_| TerminalError::Tui("reserve"))?;
-            let (info, ()) =
-                tokio::try_join!(self.open_with(thread_id, cwd, size, options), async {
+            // A relay per attempt, bound when the attempt starts: its handshake deadline never runs
+            // across a core restart (a refused attempt drops its relay; the launcher never ran).
+            self.open_with_beside(thread_id, cwd, size, options, |attempt| {
+                let relay = Relay::bind().map_err(|_| TerminalError::Tui("start"))?;
+                attempt.env.insert(
+                    LAUNCH_SOCKET.to_owned(),
+                    relay.socket.to_string_lossy().into_owned(),
+                );
+                let (args, env) = (launch.args.clone(), launch.env.clone());
+                Ok(async move {
                     relay
-                        .send(launch.args, launch.env)
+                        .send(args, env)
                         .await
                         .map_err(|_| TerminalError::Tui("start"))
-                })?;
-            Ok(info)
+                })
+            })
+            .await
         }
     }
 
@@ -2685,6 +2859,20 @@ async fn stable_program(program: &Path, _data_dir: &Path) -> PathBuf {
 
 /// Each call of [running_terminals] gives up after this long (it runs under the connection lock).
 const COUNT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// After a restart for a refused holder, the next one waits this long (see
+/// [TerminalService::recover_refused_holder]).
+const HOLDER_RESTART_WINDOW: Duration = Duration::from_secs(30);
+
+/// hc refused `terminal.run` because none of its holders is of the core's own build (herdr-core
+/// v0.1.22 `runtime/holders.rs` `take_over`: "holder build .. is not current for core build ..").
+/// The core remembers its build when it starts (the file identity of its `hc` on macOS and
+/// Windows, the ELF build id on Linux) and starts each holder from the same path, so once an update
+/// replaced that file it refuses every new holder (#4756). hc refuses before it creates a record.
+fn is_holder_refusal(error: &TerminalError) -> bool {
+    matches!(error, TerminalError::Core(HcError::Rpc { message, .. })
+        if message.contains("is not current for core build"))
+}
 
 /// How many terminals run in the core, anyone's: the larger of hc's `server.status` `live`
 /// count, the terminals its holders keep (programs a previous core handed over) and the live

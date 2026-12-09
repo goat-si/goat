@@ -17,13 +17,17 @@ export type RowProgressStatus =
   | "succeeded"
   | "failed"
   | "skipped"
-  | "unknown_outcome";
+  | "unknown_outcome"
+  /** Not run because threads work on its machine (#4750); still selectable, and Force update now runs it. */
+  | "waiting";
 
 export interface RowProgressState {
   readonly status: RowProgressStatus;
   readonly error?: string | null;
   readonly stage?: string | null;
   readonly version?: string | null;
+  /** Why a waiting row waits: busy (with its thread count when known) or activity unknown. */
+  readonly waiting?: { readonly reason: string; readonly busyThreads?: number };
 }
 
 export type RowProgressMap = Readonly<Record<string, RowProgressState>>;

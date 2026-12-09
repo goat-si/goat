@@ -6,7 +6,8 @@
 //!   `--desktop`, so it exited 64 and every OpenCodex row read "Could not check".)
 //! - Antigravity (`agy`): Google's CLI manifest per platform, as GOAT 1 reads it
 //!   (apps/server/src/provider/antigravityCliRelease.ts:16 and :99 @ origin/dev).
-//! - Cursor publishes no version feed.
+//! - Cursor (`agent`): the release its installer script (https://cursor.com/install) downloads, the
+//!   same one `agent update` installs (#4749).
 
 /// Why a runtime row has no latest version; the wire `reason` the Update dialog words plainly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,7 @@ pub const DEFAULT_OPENCODEX_LATEST_URL: &str =
     "https://github.com/lidge-jun/opencodex/releases/latest/download/latest.json";
 pub const DEFAULT_AGY_MANIFEST_BASE_URL: &str =
     "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
+pub const DEFAULT_CURSOR_INSTALL_URL: &str = "https://cursor.com/install";
 
 /// The feed a runtime's latest version comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,7 @@ pub enum LatestVersionSource {
     Npm(&'static str),
     OpenCodexRelease,
     AgyManifest,
+    CursorInstaller,
     None,
 }
 
@@ -53,6 +56,7 @@ pub fn latest_version_source(runtime: &str) -> LatestVersionSource {
         "pi" => LatestVersionSource::Npm("@earendil-works/pi-coding-agent"),
         "opencodex" => LatestVersionSource::OpenCodexRelease,
         "agy" => LatestVersionSource::AgyManifest,
+        "cursor" => LatestVersionSource::CursorInstaller,
         _ => LatestVersionSource::None,
     }
 }
@@ -131,6 +135,30 @@ fn plain_release_version(raw: Option<&str>) -> Option<String> {
             .is_some_and(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()))
     }) && parts.next().is_none();
     ok.then(|| version.to_owned())
+}
+
+/// The release Cursor's installer script downloads (`downloads.cursor.com/lab/<version>/...`,
+/// a version such as `2026.12.04-3564be9`); None unless every mention names the same one.
+#[must_use]
+pub fn parse_cursor_install_script(body: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(body).ok()?;
+    let marker = "downloads.cursor.com/lab/";
+    let mut found: Option<&str> = None;
+    for (at, _) in text.match_indices(marker) {
+        let version = text[at + marker.len()..].split('/').next()?;
+        let (date, build) = version.split_once('-')?;
+        let date_ok = date.split('.').count() == 3
+            && date
+                .split('.')
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        let build_ok =
+            (6..=40).contains(&build.len()) && build.bytes().all(|b| b.is_ascii_hexdigit());
+        if !date_ok || !build_ok || found.is_some_and(|f| f != version) {
+            return None;
+        }
+        found = Some(version);
+    }
+    found.map(str::to_owned)
 }
 
 /// The version in OpenCodex's release `latest.json`; previews never count as an update.

@@ -156,6 +156,9 @@ type Socket struct {
 
 	closeOnce sync.Once
 	closeErr  error
+
+	// path is the winning path kind of the Pen session under the socket (path.go).
+	path socketPath
 }
 
 func (s *Socket) localClose() (bool, int, string) {
@@ -275,6 +278,7 @@ func (o *Op) OpenSocket(id *mobile.Identity, node *mobile.Node, service, path st
 		if err != nil {
 			return openResult{err: err}
 		}
+		socket.setPath(stream.Path())
 		return openResult{value: socket, close: func() { socket.closeNow() }}
 	})
 	if err != nil {

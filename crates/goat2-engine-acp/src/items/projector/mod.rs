@@ -187,7 +187,10 @@ impl TurnProjector {
     fn scrubbed_body(&self, state: &ToolState, body: TurnItemBody) -> TurnItemBody {
         let mut body = body;
         if matches!(body, TurnItemBody::DynamicTool { .. })
-            && (state.is_screen || state.is_code_run || crate::mcp_tool::mcp_call(state).is_some())
+            && (state.is_screen
+                || state.is_unresolved_goat_call
+                || state.is_code_run
+                || crate::mcp_tool::mcp_call(state).is_some())
         {
             self.redaction.scrub_mcp_body(&mut body);
         }
@@ -597,6 +600,8 @@ impl TurnProjector {
                 .scrub_safe_cell_title(state.cell_title.as_deref())
                 .or_else(|| self.redaction.scrub_safe_cell_title(from_meta))
                 .or_else(|| Some("Screen tool".into()))
+        } else if state.is_unresolved_goat_call {
+            Some(goat2_contracts::UNRESOLVED_GOAT_CALL_TITLE.into())
         } else if state.is_code_run {
             self.redaction
                 .scrub_safe_cell_title(state.cell_title.as_deref())
@@ -628,6 +633,7 @@ impl TurnProjector {
         // code-run rows keep their own output rules (screen output is never kept).
         if state.is_terminal()
             && !state.is_screen
+            && !state.is_unresolved_goat_call
             && !state.is_code_run
             && let TurnItemBody::DynamicTool {
                 output,

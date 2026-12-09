@@ -1,4 +1,5 @@
 import { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import { MAX_MANUAL_DIRECT_ROUTES, classifyDirectCandidate, mergeDirectRoutes, parseManualDirectRoute } from "@goat2/client";
 import { EnvironmentId } from "@goat/contracts";
 import * as Schema from "effect/Schema";
 import { nodeItems, serialized, type SecureItems } from "./penSecureItems";
@@ -9,6 +10,8 @@ export interface PenMachine {
   relays: readonly string[];
   /** The machine's direct addresses from its pairing QR v2 (CONTRACT v1.7); absent for a v1 QR. Dialled on every open. */
   direct?: readonly string[];
+  /** Routes the person added on this phone (Part 8 TS-4): canonical, dialled before the QR's; absent when none. */
+  manualDirect?: readonly string[];
   phoneKeyRef: string;
   pairedAt: number;
   deviceId?: string;
@@ -19,6 +22,28 @@ export interface PenMachine {
 }
 
 export type PenMachineStorage = SecureItems;
+
+/** Most MagicDNS names one machine keeps (pen/mobile maxNodeNames). */
+export const MAX_MANUAL_DIRECT_NAMES = 2;
+
+/** The direct candidates a dial to this machine passes on: the phone's routes, then the pairing QR's. */
+export function penMachineDirect(machine: Pick<PenMachine, "direct" | "manualDirect">): string[] {
+  return mergeDirectRoutes(machine.manualDirect ?? [], machine.direct ?? []);
+}
+
+/** Throws unless routes are canonical candidates the phone dials, at most four, at most two of them names. */
+function checkManualDirect(routes: readonly string[]): void {
+  if (routes.length > MAX_MANUAL_DIRECT_ROUTES) throw new Error("a machine keeps at most four added routes");
+  let names = 0;
+  for (const route of routes) {
+    const parsed = parseManualDirectRoute(route, 0);
+    if (!parsed.ok) throw new Error(`not a route this phone dials (${parsed.reason})`);
+    if (parsed.route !== route) throw new Error("a route must be canonical");
+    if (classifyDirectCandidate(route) === "magicdns") names++;
+  }
+  if (names > MAX_MANUAL_DIRECT_NAMES) throw new Error("a machine keeps at most two MagicDNS names");
+  if (new Set(routes).size !== routes.length) throw new Error("a route is named twice");
+}
 
 /** One SecureStore item per machine (goat.pen.machine.<nodeId>), listed by goat.pen.machines. */
 export const MACHINE_INDEX_KEY = "goat.pen.machines";
@@ -44,7 +69,7 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
     return machines;
   };
   const put = async (machine: PenMachine) => {
-    const safe = { ...machine, relays: await filter(machine.relays, machine.direct) };
+    const safe = { ...machine, relays: await filter(machine.relays, penMachineDirect(machine)) };
     await write(() => items.set(safe.nodeId, JSON.stringify(safe)));
   };
   const completeMachineIdentity = async (nodeId: string, identity: { environmentId: string; label: string }) => {
@@ -55,21 +80,43 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
       const machine = await read(nodeId);
       if (!machine) throw new Error("Pen machine is unavailable");
       const { refusedAt: _refused, ...rest } = machine;
-      const next = { ...rest, relays: await filter(machine.relays, machine.direct), environmentId, label: identity.label };
+      const next = { ...rest, relays: await filter(machine.relays, penMachineDirect(machine)), environmentId, label: identity.label };
       await items.set(nodeId, JSON.stringify(next));
       return next;
     });
-    await register(new Goat2PenConnectionTarget({
-      environmentId, label: identity.label, connectionId: `pen:${nodeId}`, nodeId,
-      noisePub: completed.noisePub, relays: completed.relays, phoneKeyRef: completed.phoneKeyRef,
-      ...(completed.direct !== undefined && completed.direct.length > 0 ? { direct: [...completed.direct] } : {}),
-    }));
+    await register(targetOf(completed, environmentId, identity.label));
     return completed;
+  };
+  const targetOf = (machine: PenMachine, environmentId: string, label: string) => {
+    const direct = penMachineDirect(machine);
+    return new Goat2PenConnectionTarget({
+      environmentId: Schema.decodeUnknownSync(EnvironmentId)(environmentId), label, connectionId: `pen:${machine.nodeId}`, nodeId: machine.nodeId,
+      noisePub: machine.noisePub, relays: machine.relays, phoneKeyRef: machine.phoneKeyRef,
+      ...(direct.length > 0 ? { direct } : {}),
+    });
+  };
+  /**
+   * Replaces the routes the person added for this machine (Part 8 TS-4) and registers the machine again when it is
+   * known, so its next dial races them. An empty list removes them.
+   */
+  const setManualDirect = async (nodeId: string, routes: readonly string[]) => {
+    checkManualDirect(routes);
+    const saved = await write(async () => {
+      const machine = await read(nodeId);
+      if (!machine) throw new Error("Pen machine is unavailable");
+      const { manualDirect: _old, ...rest } = machine;
+      const next: PenMachine = routes.length > 0 ? { ...rest, manualDirect: [...routes] } : rest;
+      const safe = { ...next, relays: await filter(next.relays, penMachineDirect(next)) };
+      await items.set(nodeId, JSON.stringify(safe));
+      return safe;
+    });
+    if (saved.environmentId && saved.label) await register(targetOf(saved, saved.environmentId, saved.label));
+    return saved;
   };
   const markRefused = (nodeId: string, at: number) => write(async () => {
     const machine = await read(nodeId);
     if (!machine) throw new Error("Pen machine is unavailable");
     await items.set(nodeId, JSON.stringify({ ...machine, refusedAt: at }));
   });
-  return { list, load: read, put, completeMachineIdentity, markRefused };
+  return { list, load: read, put, completeMachineIdentity, markRefused, setManualDirect };
 }

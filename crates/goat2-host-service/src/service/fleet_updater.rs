@@ -17,10 +17,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::fleet_update::{
-    FleetApplyItemResult, FleetApplyItemStatus, FleetHostError, FleetHostErrorReasonKnown,
-    FleetRuntimeKind, FleetRuntimeUpdateEntry, FleetServerKind, FleetServerUpdateEntry,
-    FleetUpdateApplyResult, FleetUpdateCheckResult, OpenCodexChildSyncOutcome,
-    OpenCodexHostSyncFailure, OpenCodexRole, OpenCodexSyncResult,
+    FleetApplyItemResult, FleetApplyItemStatus, FleetApplyWaitReason, FleetApplyWaitReasonKnown,
+    FleetApplyWaiting, FleetHostError, FleetHostErrorReasonKnown, FleetRuntimeKind,
+    FleetRuntimeUpdateEntry, FleetServerKind, FleetServerUpdateEntry, FleetUpdateApplyResult,
+    FleetUpdateCheckResult, OpenCodexChildSyncOutcome, OpenCodexHostSyncFailure, OpenCodexRole,
+    OpenCodexSyncResult,
 };
 use tokio::process::Command;
 use tokio::sync::{Notify, Semaphore};
@@ -29,21 +30,24 @@ use tokio::task::JoinSet;
 use goat2_host_kit::alias::normalize_alias;
 
 use super::fleet_latest::{
-    DEFAULT_AGY_MANIFEST_BASE_URL, DEFAULT_OPENCODEX_LATEST_URL, LatestVersionMiss,
-    LatestVersionSource, RuntimePlatform, agy_manifest_target, latest_version_source,
-    local_platform, parse_agy_manifest, parse_opencodex_latest, runtime_update_available,
+    DEFAULT_AGY_MANIFEST_BASE_URL, DEFAULT_CURSOR_INSTALL_URL, DEFAULT_OPENCODEX_LATEST_URL,
+    LatestVersionMiss, LatestVersionSource, RuntimePlatform, agy_manifest_target,
+    latest_version_source, local_platform, parse_agy_manifest, parse_cursor_install_script,
+    parse_opencodex_latest, runtime_update_available,
 };
 use super::runtime_install::{self, ProbeFacts, RuntimeInstall};
 
 mod entries;
 mod live_backend;
 mod live_backend_ops;
+mod live_backend_runtime;
 mod members;
 mod targets;
 mod versions;
 
 use entries::*;
 use live_backend::*;
+use live_backend_runtime::*;
 use members::*;
 pub use targets::*;
 pub use versions::*;
@@ -144,6 +148,8 @@ pub struct RuntimeProbeSnapshot {
     pub available_version: Option<String>,
     pub selectable: bool,
     pub reason: Option<String>,
+    /// The renamed npm package this update moves off (#4751).
+    pub migrate_from: Option<String>,
 }
 
 /// Outcome returned by a backend after applying one server or runtime update step.
@@ -203,9 +209,17 @@ pub trait FleetBackend: Send + Sync + 'static {
     /// apply has finished every other item, right before the apply answers, so that answer (to this
     /// machine's client, or to the machine that asked over Pen) goes out before this host restarts.
     /// Ok when nothing was staged.
-    async fn start_staged_server_update(&self) -> Result<(), String> {
+    /// `interrupt_running`: a person's "Force update now" (#4750): the restart does not wait for
+    /// working threads.
+    async fn start_staged_server_update(&self, interrupt_running: bool) -> Result<(), String> {
+        let _ = interrupt_running;
         Ok(())
     }
+
+    /// Resolves once no update this machine started here is still running: an update command GOAT
+    /// stopped waiting for, or this machine's own server updater (bounded by
+    /// [super::auto_update::UPDATER_DEADLINE]). The Update dialog's admission hold lasts until then.
+    async fn local_updates_settled(&self) {}
 
     /// The Home's `ocx link status --json`, which names each Child's link (P1-03.1).
     async fn home_link_status(&self, home: &FleetTarget) -> Result<String, String> {
@@ -305,6 +319,21 @@ type DiscoveryCache =
     Arc<Mutex<HashMap<Option<Vec<String>>, tokio::sync::watch::Receiver<Option<DiscoveryResult>>>>>;
 const PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
 
+/// Whether threads are working on fleet machines, for the Update dialog's applies, which wait for an
+/// idle machine unless a person forces them (#4750). Automatic updates keep their own gate
+/// ([crate::service::auto_update]).
+#[async_trait]
+pub trait ActivityReader: Send + Sync {
+    /// Closes admission of new runs on this machine and answers the hold while no thread works under
+    /// it (dropping it reopens admission); None while threads are working.
+    fn hold_local(&self) -> Option<Box<dyn Send + Sync>>;
+    /// Threads working on this machine now; None when it cannot tell.
+    fn local_busy(&self) -> Option<u32>;
+    /// Threads working on another fleet machine, read live; None when that cannot be read (no Pen
+    /// status, e.g. an SSH-only machine), which counts as busy.
+    async fn machine_busy(&self, target_id: &str) -> Option<u32>;
+}
+
 /// Coordinator for fleet-wide update checks, ordered applies, and OpenCodex model sync.
 pub struct FleetUpdater {
     backend: Arc<dyn FleetBackend>,
@@ -319,6 +348,8 @@ pub struct FleetUpdater {
     child_syncer: std::sync::OnceLock<Arc<dyn super::opencodex_child_sync::ChildSyncer>>,
     /// Asks Pen members for their own update report (#4264); unset, members are probed over SSH only.
     member_reader: std::sync::OnceLock<Arc<dyn super::fleet_member::MemberReader>>,
+    /// Reads whether threads work on fleet machines (#4750); unset (tests), applies do not wait.
+    activity: std::sync::OnceLock<Arc<dyn ActivityReader>>,
     /// One `opencodex_sync` at a time (it runs outside the host's command lock).
     sync_flight: tokio::sync::Mutex<()>,
     /// One apply at a time on this machine: this machine's own, or one a Pen member's asker sent
@@ -349,6 +380,7 @@ impl FleetUpdater {
             discoveries: Arc::new(Mutex::new(HashMap::new())),
             child_syncer: std::sync::OnceLock::new(),
             member_reader: std::sync::OnceLock::new(),
+            activity: std::sync::OnceLock::new(),
             sync_flight: tokio::sync::Mutex::new(()),
             apply_flight: tokio::sync::Mutex::new(()),
             child_flight: Arc::new(tokio::sync::Mutex::new(())),
@@ -358,6 +390,11 @@ impl FleetUpdater {
     /// Lets `opencodex_sync` ask Children over Pen for a fenced sync (P1-03.1). The first call wins.
     pub fn set_child_syncer(&self, syncer: Arc<dyn super::opencodex_child_sync::ChildSyncer>) {
         let _ = self.child_syncer.set(syncer);
+    }
+
+    /// Lets the Update dialog's applies wait for idle machines (#4750). The first call wins.
+    pub fn set_activity_reader(&self, reader: Arc<dyn ActivityReader>) {
+        let _ = self.activity.set(reader);
     }
 
     /// Lets checks ask Pen members for their own update report (#4264). The first call wins.
@@ -883,8 +920,34 @@ impl FleetUpdater {
         server_ids: Vec<String>,
         runtime_ids: Vec<String>,
     ) -> FleetUpdateApplyResult {
-        self.apply_expecting(server_ids, runtime_ids, &HashMap::new())
-            .await
+        self.apply_with(server_ids, runtime_ids, false).await
+    }
+
+    /// The Update dialog's apply (#4750): each selected row waits (skipped, with
+    /// [goat2_contracts::FleetApplyWaiting]) while threads work on its machine or that cannot be
+    /// read, unless `force`, a person's "Force update now", runs it anyway. This machine closes
+    /// admission of new runs while its own rows update (the hold automatic updates take).
+    pub async fn apply_with(
+        &self,
+        server_ids: Vec<String>,
+        runtime_ids: Vec<String>,
+        force: bool,
+    ) -> FleetUpdateApplyResult {
+        let _flight = self.apply_flight.lock().await;
+        let server_ids = dedup_preserve_order(server_ids);
+        let runtime_ids = dedup_preserve_order(runtime_ids);
+        let snapshot = self
+            .ensure_snapshot_for_ids(&server_ids, &runtime_ids)
+            .await;
+        self.apply_on(
+            snapshot,
+            server_ids,
+            runtime_ids,
+            &HashMap::new(),
+            ApplyMode::Fleet,
+            Gate::from_force(force),
+        )
+        .await
     }
 
     /// [FleetUpdater::apply], refusing a runtime whose offered version is no longer the one in
@@ -909,6 +972,8 @@ impl FleetUpdater {
             runtime_ids,
             expected,
             ApplyMode::Fleet,
+            // Automatic updates hold this machine idle and check Children themselves.
+            Gate::Automatic,
         )
         .await
     }
@@ -924,6 +989,7 @@ impl FleetUpdater {
         &self,
         server_ids: Vec<String>,
         runtime_ids: Vec<String>,
+        force: bool,
     ) -> FleetUpdateApplyResult {
         let server_ids = dedup_preserve_order(server_ids);
         let runtime_ids = dedup_preserve_order(runtime_ids);
@@ -950,6 +1016,7 @@ impl FleetUpdater {
             runtime_ids,
             &HashMap::new(),
             ApplyMode::Member,
+            Gate::from_force(force),
         )
         .await
     }
@@ -961,6 +1028,7 @@ impl FleetUpdater {
         runtime_ids: Vec<String>,
         expected: &HashMap<String, String>,
         mode: ApplyMode,
+        gate: Gate,
     ) -> FleetUpdateApplyResult {
         // Pen members that apply their own updates get their rows in one request each (members.rs).
         let reader = match mode {
@@ -969,7 +1037,24 @@ impl FleetUpdater {
         };
         let self_applying =
             |target: &FleetTarget| reader.is_some() && snapshot.self_applying.contains(&target.id);
-        let mut batches = MemberBatches::default();
+        // A member asked by an automatic round or a forced apply runs its rows; asked by the dialog,
+        // it lets them wait for its own threads too.
+        let mut batches = MemberBatches::forced(gate != Gate::Idle);
+        // #4750: which machines' rows wait, and this machine's admission hold while its rows run.
+        let (waiting, holds) = self
+            .activity_gate(
+                &snapshot,
+                &server_ids,
+                &runtime_ids,
+                mode,
+                gate,
+                &self_applying,
+            )
+            .await;
+        // This machine's admission stays closed until what this apply started here has ended (an installer
+        // GOAT stopped waiting for, this machine's own server updater), also when this apply is cancelled.
+        let _settling = self.settling(holds);
+        let waiting_on = |target: &FleetTarget| waiting.get(&target.id).cloned();
 
         let mut resolved_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> = Vec::new();
         let mut server_results: Vec<(usize, FleetApplyItemResult)> = Vec::new();
@@ -979,6 +1064,8 @@ impl FleetUpdater {
             {
                 if let Some(short_circuit) = check_server_entry_actionable(entry) {
                     server_results.push((idx, short_circuit));
+                } else if let Some(wait) = waiting_on(target) {
+                    server_results.push((idx, waiting_server_result(entry, target, wait)));
                 } else if self_applying(target) {
                     batches.add_server(target, idx, entry.clone());
                 } else {
@@ -1015,7 +1102,12 @@ impl FleetUpdater {
                             "the offered version changed from {want} to {}; it is checked again",
                             entry.available_version.as_deref().unwrap_or("unknown")
                         )),
+                        waiting: None,
                     });
+                    continue;
+                }
+                if let Some(wait) = waiting_on(target) {
+                    pre_failed_runtimes.push(waiting_runtime_result(entry, target, wait));
                     continue;
                 }
                 if self_applying(target) {
@@ -1157,6 +1249,7 @@ impl FleetUpdater {
                         to_version: None,
                         open_codex_role: None,
                         error: Some(format!("skipped child server update: {reason}")),
+                        waiting: None,
                     },
                 ));
             } else {
@@ -1259,6 +1352,7 @@ impl FleetUpdater {
                     to_version: None,
                     open_codex_role: Some(OpenCodexRole::Child),
                     error: Some(format!("skipped OpenCodex Child update because {err}")),
+                    waiting: None,
                 });
             }
         } else if !opencodex_children.is_empty() {
@@ -1318,7 +1412,10 @@ impl FleetUpdater {
         if let Some(own) = servers
             .iter_mut()
             .find(|item| item.id == "local:server" && item.status == FleetApplyItemStatus::Updated)
-            && let Err(err) = self.backend.start_staged_server_update().await
+            && let Err(err) = self
+                .backend
+                .start_staged_server_update(gate == Gate::Forced)
+                .await
         {
             own.status = FleetApplyItemStatus::Failed;
             own.to_version = None;
@@ -1701,6 +1798,7 @@ impl FleetUpdater {
                             to_version: None,
                             open_codex_role: None,
                             error: Some(format!("server apply task aborted: {join_err}")),
+                            waiting: None,
                         },
                     ));
                 }
@@ -1757,6 +1855,7 @@ impl FleetUpdater {
                             to_version: None,
                             open_codex_role: None,
                             error: Some(format!("runtime apply task aborted: {join_err}")),
+                            waiting: None,
                         },
                     ));
                 }
@@ -1880,6 +1979,7 @@ pub struct LiveFleetBackend {
     npm_registry_base_url: String,
     opencodex_latest_url: String,
     agy_manifest_base_url: String,
+    cursor_install_url: String,
     remote_peers: RemotePeersFn,
     ssh_config_path: Option<PathBuf>,
     /// Whether this host is owned by the desktop app (`HostOwner::App`) or runs as a headless
@@ -1929,6 +2029,50 @@ struct ScriptOutput {
 /// host (goat2-host, service/host_tests.rs) uses it too (PART_HOT section 6).
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+
+/// Admission holds released only once this machine's own updates have ended
+/// ([FleetBackend::local_updates_settled]): dropping them, also when the apply holding them is
+/// cancelled, hands them to a watcher that releases them then (#4750 review).
+pub struct SettlingHolds {
+    holds: Vec<Box<dyn Send + Sync>>,
+    backend: Arc<dyn FleetBackend>,
+}
+
+impl Drop for SettlingHolds {
+    fn drop(&mut self) {
+        let holds = std::mem::take(&mut self.holds);
+        if holds.is_empty() {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    backend.local_updates_settled().await;
+                    drop(holds);
+                });
+            }
+            // No runtime left (the host is shutting down): nothing runs on this machine anymore.
+            Err(_) => drop(holds),
+        }
+    }
+}
+
+impl FleetUpdater {
+    pub(crate) fn settling(&self, holds: Vec<Box<dyn Send + Sync>>) -> SettlingHolds {
+        SettlingHolds {
+            holds,
+            backend: Arc::clone(&self.backend),
+        }
+    }
+
+    /// Automatic updates hand their round's admission hold here: dropping the result releases it only
+    /// once this machine's own updates have ended.
+    #[must_use]
+    pub fn settling_hold(&self, hold: Box<dyn Send + Sync>) -> Box<dyn Send + Sync> {
+        Box::new(self.settling(vec![hold]))
+    }
+}
 
 #[cfg(test)]
 mod tests;

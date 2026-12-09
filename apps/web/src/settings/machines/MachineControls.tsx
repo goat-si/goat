@@ -1,6 +1,7 @@
 // Machine setting controls and live diagnostics disclosure for Settings › Machines.
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import type { DirectMode, FleetMachine } from "@goat2/contracts-rs";
+import { directModeNotes } from "@goat2/client";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useLanConnections } from "./lanConnectionsStore.ts";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
@@ -254,12 +255,6 @@ const DIRECT_MODE_HINT = {
   lan: "settings.machines.direct.lanHint",
 } as const satisfies Record<DirectMode, string>;
 
-/** Pen's listener address from lanConnections.direct ("off", "failed" or an address); null when it listens nowhere. */
-function listenerAddress(direct: string | undefined): string | null {
-  if (direct === undefined) return null;
-  const value = direct.trim();
-  return value === "" || value === "off" || value === "failed" ? null : value;
-}
 
 /** Settings › Machines › On this computer: direct connections in three modes (TS-1 HostSettings.directMode, Pen op
  * direct.set mode; docs/design/pen-lan-off.md "Tailscale and Pen 2 coexistence"). Off is relay only; Tailnet direct
@@ -301,16 +296,21 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
     void choose(next);
   };
 
-  const notes: string[] = [];
-  if (locked) {
-    notes.push(webT("settings.machines.lan.relayOnly"));
-  } else {
-    if (current !== "off" && lan.reason === "relayless") notes.push(webT("settings.machines.lan.relayless"));
-    if (current !== "lan" && lan.leased) notes.push(webT("settings.machines.lan.leased"));
-    const address = listenerAddress(lan.direct);
-    if (lan.direct === "failed") notes.push(webT("settings.machines.direct.failed", { message: lan.directError ?? "" }));
-    else if (address !== null && (current !== "off" || lan.leased)) notes.push(webT("settings.machines.direct.listening", { address }));
-  }
+  // The shared note model (@goat2/client directModeNotes) the phone's machine settings show too.
+  const notes: string[] = directModeNotes(lan, current).map((note) => {
+    switch (note.kind) {
+      case "relay-only":
+        return webT("settings.machines.lan.relayOnly");
+      case "relayless":
+        return webT("settings.machines.lan.relayless");
+      case "leased":
+        return webT("settings.machines.lan.leased");
+      case "failed":
+        return webT("settings.machines.direct.failed", { message: note.message });
+      case "listening":
+        return webT("settings.machines.direct.listening", { address: note.address });
+    }
+  });
   if (saveError !== null) notes.push(saveError);
   const title = webT("settings.machines.direct.title");
 

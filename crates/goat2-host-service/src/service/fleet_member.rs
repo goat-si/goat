@@ -61,6 +61,9 @@ pub enum MemberApply {
     NotRun(String),
     /// The request went out and no answer came back: the updates may have run there.
     Unknown(String),
+    /// Nothing ran there because it cannot wait for its threads (an older GOAT 2) and the apply was not forced
+    /// (#4750): why. Its rows wait as activity unknown.
+    Waiting(String),
 }
 
 /// Reaches Pen members' own hosts (implemented by the host; tests fake it).
@@ -82,15 +85,17 @@ pub trait MemberReader: Send + Sync + 'static {
         wait: Duration,
     ) -> MemberReport;
     /// Asks the member's host to apply its rows `server_ids` and `runtime_ids` (keyed `local:...`),
-    /// waiting at most `wait` for its answer.
+    /// waiting at most `wait` for its answer; `force` runs them even while threads work there
+    /// (#4750), else that machine lets them wait for its threads.
     async fn apply(
         &self,
         target: &FleetTarget,
         server_ids: Vec<String>,
         runtime_ids: Vec<String>,
         wait: Duration,
+        force: bool,
     ) -> MemberApply {
-        let _ = (target, server_ids, runtime_ids, wait);
+        let _ = (target, server_ids, runtime_ids, wait, force);
         MemberApply::NotRun("this machine cannot ask other machines to update".to_owned())
     }
 }

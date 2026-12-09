@@ -307,6 +307,64 @@ pub fn mcp_call(state: &ToolState) -> Option<McpCall> {
     mcp_call_with_commands(state, &[])
 }
 
+/// True when a tool call's input names its MCP server, or its tool, in more than one field and
+/// those fields disagree (`server` vs `ServerName`; `ToolName` vs `tool_name` vs `tool` when a
+/// server is named, since `tool` alone is a goat_call route spelling). Two or more present fields
+/// must be equal.
+pub fn identity_aliases_conflict(raw_input: &Value) -> bool {
+    let Some(input) = raw_input.as_object() else {
+        return false;
+    };
+    let disagree = |keys: &[&str]| {
+        let values: Vec<&Value> = keys.iter().filter_map(|key| input.get(*key)).collect();
+        values.windows(2).any(|pair| pair[0] != pair[1])
+    };
+    let has_server = input.contains_key("server") || input.contains_key("ServerName");
+    let tool_keys: &[&str] = if has_server {
+        &["ToolName", "tool_name", "tool"]
+    } else {
+        &["ToolName", "tool_name"]
+    };
+    disagree(&["server", "ServerName"]) || disagree(tool_keys)
+}
+
+/// [identity_aliases_conflict] for a whole call: also true when `_meta` (`serverId`, `toolName`)
+/// names another server or tool than `rawInput` (`ServerName`, or `server` in a marked wrapper,
+/// and `ToolName`, or `tool` in a marked wrapper). Compared only
+/// where both sides name it; `toolName` may carry the `mcp__<server>__` / `mcp::<server>::` prefix.
+pub fn call_identity_conflict(state: &ToolState) -> bool {
+    let Some(raw_input) = state.raw_input.as_ref().filter(|v| v.is_object()) else {
+        return false;
+    };
+    if identity_aliases_conflict(raw_input) {
+        return true;
+    }
+    let meta = state.meta.as_ref().and_then(Value::as_object);
+    let meta_text = |key: &str| trimmed(meta.and_then(|m| m.get(key)));
+    let raw_text = |key: &str| trimmed(raw_input.get(key));
+    // `server` is a wrapper field only where `_meta` says the input is a wrapper; elsewhere it may be
+    // the tool's own argument.
+    let wrapper = meta.and_then(|m| m.get("is_mcp_tool_call")) == Some(&Value::Bool(true));
+    let raw_server =
+        raw_text("ServerName").or_else(|| wrapper.then(|| raw_text("server")).flatten());
+    let meta_server = meta_text("serverId");
+    if let (Some(raw), Some(meta)) = (raw_server, meta_server)
+        && !raw.eq_ignore_ascii_case(meta)
+    {
+        return true;
+    }
+    let raw_tool = raw_text("ToolName").or_else(|| wrapper.then(|| raw_text("tool")).flatten());
+    if let (Some(raw_tool), Some(meta_tool)) = (raw_tool, meta_text("toolName")) {
+        let server = meta_server.or(raw_server).unwrap_or_default();
+        let meta_tool = [format!("mcp__{server}__"), format!("mcp::{server}::")]
+            .iter()
+            .find_map(|prefix| meta_tool.strip_prefix(prefix.as_str()))
+            .unwrap_or(meta_tool);
+        return meta_tool != raw_tool;
+    }
+    false
+}
+
 fn strip_ascii_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     text.get(..prefix.len())
         .filter(|head| head.eq_ignore_ascii_case(prefix))
@@ -317,6 +375,11 @@ fn strip_ascii_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 /// fallback invocations (v1 `extractMcpToolCallIdentity` with `embeddedTerminalCommands`).
 pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> Option<McpCall> {
     let raw_input = state.raw_input.as_ref().filter(|v| v.is_object());
+    // One input naming two servers or two tools is no one MCP call (C-gate review): reading one
+    // alias would let it pass as whichever tool that alias names.
+    if call_identity_conflict(state) {
+        return None;
+    }
     let meta = state.meta.as_ref().filter(|v| v.is_object());
     let input = |key: &str| trimmed(raw_input.and_then(|i| i.get(key)));
     let has_shell_command = !embedded_commands.is_empty()
@@ -373,11 +436,16 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
     if let (Some(server), Some(tool)) = (input("ServerName"), input("ToolName"))
         && !(server.eq_ignore_ascii_case(SERVER_NAME) && has_shell_command)
     {
-        let arguments = raw_input
-            .and_then(|i| i.get("Arguments"))
-            .filter(|a| a.is_object())
-            .cloned()
-            .unwrap_or_else(fallback_arguments);
+        // agy types `Arguments` as raw JSON: an object, or a JSON string of one (decoded
+        // strictly). Present but neither, it routes nowhere (never the wrapper's own fields).
+        let arguments = match raw_input.and_then(|i| i.get("Arguments")) {
+            Some(object @ Value::Object(_)) => object.clone(),
+            Some(Value::String(text)) => {
+                goat2_contracts::parse_string_arguments(text).unwrap_or(Value::Null)
+            }
+            Some(_) => Value::Null,
+            None => fallback_arguments(),
+        };
         return Some(call(server, tool, arguments));
     }
     let goose_tool_call = meta
@@ -699,6 +767,14 @@ mod tests {
                 goat2_contracts::is_screen_tool_call(Some(&call.tool_name()), &input),
                 screen
             );
+            // Every fail-closed row is redacted; an unresolved route is named as a goat_call.
+            let unresolved =
+                goat2_contracts::is_unresolved_goat_call(Some(&call.tool_name()), &input);
+            let expected_title = if unresolved {
+                goat2_contracts::UNRESOLVED_GOAT_CALL_TITLE
+            } else {
+                "Screen tool"
+            };
             let mut item: goat2_contracts::TurnItem = serde_json::from_value(json!({
                 "id":"item", "threadId":"thread", "ordinal":1, "status":"running",
                 "title":"provider title", "updatedAt":"2026-11-30T00:00:00Z",
@@ -706,7 +782,7 @@ mod tests {
             }))
             .unwrap();
             item.redact_screen_tool();
-            assert_eq!(item.title.as_deref() == Some("Screen tool"), screen);
+            assert_eq!(item.title.as_deref() == Some(expected_title), screen);
         }
     }
 
@@ -726,7 +802,8 @@ mod tests {
                 assert_eq!(body["outputMeta"], json!({"htmlRender":page()}));
             } else {
                 assert_eq!(body["input"], Value::Null);
-                assert_eq!(body["toolName"], "goat_screen_run");
+                // Past the depth limit the route does not resolve: redacted, named goat_call.
+                assert_eq!(body["toolName"], "goat_call");
                 assert!(body.get("outputMeta").is_none());
             }
         }
