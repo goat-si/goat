@@ -28,12 +28,14 @@ fn location_values_round_trip_and_reject_null_and_oversize_lists() {
         assert_eq!(serde_json::to_value(decoded).unwrap(), value);
     }
     assert!(serde_json::from_value::<CommandValue>(json!({"threadLocation":null})).is_err());
-    assert!(
-        serde_json::from_value::<CommandValue>(
-            json!({"threadLocation":{"threadId":"t","outcome":"not_found","unreachableOmitted":null}})
-        )
-        .is_err()
-    );
+    for bad in [json!(null), json!(0)] {
+        assert!(
+            serde_json::from_value::<CommandValue>(
+                json!({"threadLocation":{"threadId":"t","outcome":"not_found","unreachableOmitted":bad}})
+            )
+            .is_err()
+        );
+    }
     for field in ["owners", "unreachable"] {
         let mut location = json!({"threadId":"t","outcome":"ambiguous"});
         location[field] = json!(null);

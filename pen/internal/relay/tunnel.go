@@ -465,22 +465,18 @@ func (s *tunnelSock) end(code uint16, err error) {
 }
 
 func (s *tunnelSock) retire() {
-	select {
-	case <-s.ready:
-	default:
-		// Still connecting: connect ends it once the socket is up.
-		s.mu.Lock()
-		s.retired = true
-		s.mu.Unlock()
-		return
-	}
-	if s.setupErr != nil {
-		return
-	}
 	s.mu.Lock()
 	s.retired = true
 	s.mu.Unlock()
-	s.endIfRetiredAndEmpty()
+	select {
+	case <-s.ready:
+		if s.setupErr == nil {
+			s.endIfRetiredAndEmpty()
+		}
+	default:
+		// Still connecting: connect (and connectShared's idle arm after it) sees retired and ends it once the socket
+		// is up. Marked first, so an upgrade finishing in between is ended by one side or the other.
+	}
 }
 
 func (s *tunnelSock) endIfRetiredAndEmpty() {

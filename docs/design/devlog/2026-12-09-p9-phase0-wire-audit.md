@@ -76,6 +76,14 @@ NOT RUN: `cargo test --workspace`, full `apps/web` unit suite, Playwright, a rea
 100-machine fleet, macOS and Windows runs.
 
 Reviews (Codex gpt-6.1-terra, xhigh): A-gate BLOCK on the plan with two P1s and two P2s, all taken in (Decisions).
+C-gate on c008e2de59: PASS, no P0/P1. Fixed forward on the branch: (P2) `retire` marks the tunnel retired before it
+looks at readiness, so an upgrade finishing in between is ended by retire or by the idle arm (no retired empty tunnel
+left until IdleClose); (P2) `unreachableOmitted: 0` is refused like null, matching the schema's minimum 1. After them:
+`go test ./internal/relay ./mobile` ok, tunnel and retire tests `-count=20 -race` ok, `cargo test -p goat2-contracts
+--test locate_thread --test generated` and `-p goat2-host-ws --lib locate_thread` pass (bindings unchanged), clippy
+and fmt clean. Open P3: the first new tunnel test starts its second dial just before the release without proof it
+joined the held upgrade; it is red on the base either way (a late dial makes a third upgrade), and the retire
+interleaving above has no deterministic test (it needs a hook inside `retire`).
 
 ## Open Gaps
 
