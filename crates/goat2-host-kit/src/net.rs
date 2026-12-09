@@ -127,9 +127,10 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     /// fuck-powershell case tcp-tcb-survives-listener: a host that restarts right after it closed its connections
-    /// gets its port back. The server side closes first, so its end stays in TIME_WAIT while the new host binds.
+    /// gets its port back. The server side closes first, so its end of the connection still lingers (FIN_WAIT_2 or
+    /// TIME_WAIT) when the new host binds.
     #[tokio::test]
-    async fn the_port_binds_again_while_the_closed_connection_is_in_time_wait() {
+    async fn the_port_binds_again_while_the_closed_connection_lingers() {
         let (listener, guard) = super::bind_exclusive(0).unwrap();
         let port = listener.local_addr().unwrap().port();
         let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port))

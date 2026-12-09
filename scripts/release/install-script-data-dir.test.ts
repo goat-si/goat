@@ -33,13 +33,30 @@ describe("install-goat2-server.ps1 -DataDir reaches goat2-host.exe intact", () =
         ["C:\\Users\\x\\My Data", "C:\\Users\\x\\My Data"],
         ["C:\\Users\\x\\Data\\", "C:\\Users\\x\\Data"],
         ["D:\\", "D:\\"],
+        ["\\\\?\\C:\\", "\\\\?\\C:\\"],
         ["\\\\server\\share name\\goat\\", "\\\\server\\share name\\goat"],
       ];
+      // Only what Windows PowerShell needs and the installer's parameter defaults read; nothing of this host's own.
+      // Without PATHEXT PowerShell opens goat2-host.exe like a document and does not wait for it.
+      const systemRoot = process.env["SystemRoot"] ?? "C:\\Windows";
+      const env = {
+        SystemRoot: systemRoot,
+        SystemDrive: process.env["SystemDrive"] ?? "C:",
+        PATH: join(systemRoot, "System32"),
+        PATHEXT: ".COM;.EXE;.BAT;.CMD",
+        TEMP: dir,
+        TMP: dir,
+        USERPROFILE: dir,
+        LOCALAPPDATA: join(dir, "local"),
+        GOAT2_TEST_NODE: process.execPath,
+        GOAT2_ARGV_RECEIVER: receiver,
+        GOAT2_ARGV_OUT: out,
+      };
       for (const [given, expected] of cases) {
         await rm(out, { force: true });
         const run = spawnSync(windowsPowerShell as string, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", probe, "-DataDir", given], {
           encoding: "utf8",
-          env: { ...process.env, GOAT2_TEST_NODE: process.execPath, GOAT2_ARGV_RECEIVER: receiver, GOAT2_ARGV_OUT: out },
+          env,
           timeout: 60_000,
         });
         assert.equal(run.status, 0, given + ": " + run.stderr);
