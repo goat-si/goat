@@ -412,8 +412,10 @@ const shippedHostVersionReady: Promise<void> = resolveShippedHostVersion({ build
   log(`shipped host version: ${shipped.version ?? "unknown"} (${shipped.source})`);
 });
 let cliShimSynced = false;
-// SB-01: startup work the first frame does not need (the CLI shim sync, the updater's configure, protocol-client
-// registration) runs after the first app window painted, or FIRST_PAINT_CAP_MS after it was created when it never does.
+// SB-01: startup work the first frame does not need (the CLI shim sync, protocol-client registration) runs after the
+// first app window painted, or FIRST_PAINT_CAP_MS after it was created when it never does. The updater is configured
+// at once: a renderer's newer-host check may ask it to check before the first paint, and its startup check already
+// waits STARTUP_DELAY (updates/DesktopUpdates.ts); configure() itself only starts asynchronous I/O.
 const afterFirstPaint = createAfterFirstPaint({
   capMs: FIRST_PAINT_CAP_MS,
   now: () => performance.now(),
@@ -818,7 +820,7 @@ function createWindow(): BrowserWindow {
     void previewManager.prepareWebview(contents);
   });
   win.once("ready-to-show", () => {
-    afterFirstPaint.painted();
+    afterFirstPaint.painted("ready-to-show");
     // After an automatic update the swap helper relaunched this app in the background: show the first window
     // without taking focus (os-side-effects.md OS-FOCUS). Later windows and the person's clicks reveal as usual.
     if (startedInBackground.take()) {
@@ -886,6 +888,8 @@ function createWindow(): BrowserWindow {
       return;
     }
     if (!isAppUrl(win.webContents.getURL())) return;
+    // Linux can miss ready-to-show (v1 DesktopWindow.ts reveals on did-finish-load there too): the app page loaded.
+    afterFirstPaint.painted("did-finish-load");
     clearDevelopmentLoadRetry();
     developmentLoadRetryIndex = 0;
     if (process.platform === "darwin") syncMacosWindowButtons(win);
@@ -1900,9 +1904,7 @@ if (!app.requestSingleInstanceLock()) {
     };
     refreshApplicationMenu = () => configureApplicationMenu(applicationMenuActions);
     refreshApplicationMenu();
-    // The updater's first check is STARTUP_DELAY after configure() anyway; configure() itself starts the leftover sweep
-    // (deletes, disk-image ejects) and reads the saved state, which wait for the first paint (SB-01).
-    afterFirstPaint.run("updater configure", () => desktopUpdaterBackend.configure());
+    desktopUpdaterBackend.configure();
     macSnapShotIpc.syncShortcut();
     const queuedStartupUrls = pendingOpenUrls.splice(0);
     handleOpenUrl = openIncomingUrl;

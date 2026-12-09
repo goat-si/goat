@@ -43,21 +43,21 @@ describe("afterFirstPaint (SB-01)", () => {
     assert.equal(h.drain(), 0, "nothing runs before the first paint");
     assert.deepEqual(ran, []);
     h.advance(420);
-    h.gate.painted();
+    h.gate.painted("ready-to-show");
     assert.deepEqual(ran, [], "the paint handler itself never runs the work");
     assert.equal(h.deferred.length, 2, "one macrotask per task");
     h.deferred.shift()!();
     assert.deepEqual(ran, ["cli shims"]);
     h.drain();
     assert.deepEqual(ran, ["cli shims", "updater"]);
-    assert.ok(h.logs.includes("boot: first app window painted 420 ms after it was created"), h.logs.join("\n"));
+    assert.ok(h.logs.includes("boot: first app window painted (ready-to-show) 420 ms after it was created"), h.logs.join("\n"));
     assert.equal(h.timers.size, 0, "the paint clears the cap timer");
   });
 
   it("runs work queued after the paint on the next macrotask", () => {
     const h = harness();
     h.gate.arm();
-    h.gate.painted();
+    h.gate.painted("ready-to-show");
     let ran = 0;
     h.gate.run("late", () => (ran += 1));
     assert.equal(ran, 0);
@@ -77,7 +77,7 @@ describe("afterFirstPaint (SB-01)", () => {
     h.drain();
     assert.equal(ran, 1);
     assert.ok(h.logs.some((line) => line.startsWith("boot: no app window painted within 10000 ms")), h.logs.join("\n"));
-    h.gate.painted();
+    h.gate.painted("ready-to-show");
     h.drain();
     assert.equal(ran, 1, "each task runs once");
     assert.equal(h.logs.filter((line) => line.startsWith("boot: first app window painted")).length, 0);
@@ -98,7 +98,7 @@ describe("afterFirstPaint (SB-01)", () => {
       throw new Error("EACCES");
     });
     h.gate.run("updater", () => ran.push("updater"));
-    h.gate.painted();
+    h.gate.painted("ready-to-show");
     h.drain();
     assert.deepEqual(ran, ["updater"]);
     assert.ok(h.logs.includes("boot: deferred cli shims failed: Error: EACCES"), h.logs.join("\n"));

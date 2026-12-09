@@ -30,11 +30,16 @@ Baseline `origin/goat2` at `3676f7f336` (2026-12-09).
   build and `entryIsolation.test.ts` fail if it comes back. V1Fixture is left: it is reached through `@v1/surfaces`,
   which the entry needs anyway, and moving it means importing v1 internals from `main.tsx` for 1.7 KB.
 - Desktop: new `apps/desktop/src/app/afterFirstPaint.ts`, a gate that queues work until the first app window's
-  `ready-to-show` (or a 10 s cap from the window's creation, so work still runs when a window never paints) and then runs
-  each task in its own macrotask (`setImmediate`), logging `boot: first app window painted N ms after it was created`.
-  Through it run: the CLI shim sync, `desktopUpdaterBackend.configure()` and `registerDefaultProtocolClients`. The tray
-  and system-wake hooks move after `createWindow()` (same tick, so no tray feed can arrive before the tray exists).
-  Updater code under `apps/desktop/src/updates/` is not changed; only the moment main.ts calls `configure()` moves.
+  `ready-to-show` or its app page's `did-finish-load` (Linux can miss `ready-to-show`; v1 `DesktopWindow.ts` reveals
+  on both there), or a 10 s cap from the window's creation, so work still runs when a window never paints. It then runs
+  each task in its own macrotask (`setImmediate`) and logs `boot: first app window painted (<signal>) N ms after it
+  was created`. Through it run the CLI shim sync and `registerDefaultProtocolClients`. The tray and system-wake hooks
+  move after `createWindow()` (same tick, so no tray feed can arrive before the tray exists).
+- The updater stays configured at once (A-Gate round 1): the renderer's newer-host check
+  (`apps/web/src/desktop/newerHostUpdateCheck.ts`) may ask for a check before the first paint, an unconfigured
+  `DesktopUpdates.check` answers "not checked", and that version is never asked again. Its automatic first check is
+  already 15 s after `configure()`, and `configure()` only starts asynchronous I/O. Nothing under
+  `apps/desktop/src/updates/` changes.
 - Not touched (non-overlap): `apps/desktop/src/updates/`, `screen/`, `preview/`, `apps/web/src/host/demo*`.
 
 ## Active Branches/SHAs

@@ -1,5 +1,5 @@
-// SB-01: startup work the first frame does not need (the CLI shim sync, the updater's leftover sweep and restore, OS
-// protocol-client registration) waits until the first app window painted, so it never competes with the renderer's
+// SB-01: startup work the first frame does not need (the CLI shim sync, OS protocol-client registration) waits until
+// the first app window painted (ready-to-show, or its page finished loading), so it never competes with the renderer's
 // boot: the preload reads the host endpoint with a synchronous IPC, which waits whenever the main process is busy.
 // A window that never paints (a failed load) must not hold that work back forever: the cap, counted from the first
 // window's creation, opens the gate too. Each task then runs in its own macrotask, so the work never piles up inside
@@ -21,8 +21,9 @@ export interface AfterFirstPaintOptions {
 export interface AfterFirstPaint {
   /** The first app window exists: start the cap. Later calls do nothing. */
   arm(): void;
-  /** An app window painted for the first time (ready-to-show): run the held work. Later calls do nothing. */
-  painted(): void;
+  /** An app window painted for the first time (signal: ready-to-show or did-finish-load): run the held work. Later
+   * calls do nothing. */
+  painted(signal: string): void;
   /** Runs task once the first window painted (or the cap passed); on the next macrotask when that already happened. */
   run(name: string, task: () => void): void;
   readonly isPainted: boolean;
@@ -61,12 +62,12 @@ export function createAfterFirstPaint(options: AfterFirstPaintOptions): AfterFir
         openGate();
       }, options.capMs);
     },
-    painted() {
+    painted(signal) {
       if (open) return;
       options.log(
         armedAt === null
-          ? "boot: first app window painted"
-          : `boot: first app window painted ${Math.round(options.now() - armedAt)} ms after it was created`,
+          ? `boot: first app window painted (${signal})`
+          : `boot: first app window painted (${signal}) ${Math.round(options.now() - armedAt)} ms after it was created`,
       );
       openGate();
     },

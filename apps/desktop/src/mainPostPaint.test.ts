@@ -23,14 +23,21 @@ describe("desktop boot: post-paint work waits for the first window (SB-01)", () 
     assert.equal([...main.matchAll(/lazy\.syncCliShimsAtStartup\(/gu)].length, 1);
   });
 
-  it("configures the updater and registers protocol clients only through the gate", () => {
+  it("registers protocol clients only through the gate", () => {
     const handler = ready();
-    for (const call of ["desktopUpdaterBackend.configure()", "registerDefaultProtocolClients(app,"]) {
-      const at = handler.indexOf(call);
-      assert.ok(at > 0, `ready handler lost ${call}`);
-      const gate = handler.lastIndexOf("afterFirstPaint.run(", at);
-      assert.ok(gate > 0 && !handler.slice(gate, at).includes("});\n"), `${call} must run inside an afterFirstPaint.run task`);
-    }
+    const at = handler.indexOf("registerDefaultProtocolClients(app,");
+    assert.ok(at > 0, "ready handler lost registerDefaultProtocolClients");
+    const gate = handler.lastIndexOf("afterFirstPaint.run(", at);
+    assert.ok(gate > 0 && !handler.slice(gate, at).includes("});\n"), "registerDefaultProtocolClients must run inside an afterFirstPaint.run task");
+  });
+
+  it("configures the updater before the first window, outside the gate", () => {
+    // A renderer's newer-host check may ask the updater to check before the first paint; an unconfigured updater
+    // answers "not checked" and that version is never asked again.
+    const handler = ready();
+    const configure = handler.indexOf("\n    desktopUpdaterBackend.configure();\n");
+    assert.ok(configure > 0, "the updater is configured directly in the ready handler");
+    assert.ok(configure < handler.indexOf("if (liveAppWindows().length === 0) createWindow();"));
     assert.equal([...main.matchAll(/desktopUpdaterBackend\.configure\(\)/gu)].length, 1);
   });
 
@@ -43,11 +50,13 @@ describe("desktop boot: post-paint work waits for the first window (SB-01)", () 
     assert.ok(handler.indexOf("startHost();") > handler.indexOf("lazy.installDesktopTray("), "the host starts after the tray");
   });
 
-  it("arms the gate when a window is created and opens it on that window's first paint", () => {
+  it("arms the gate when a window is created and opens it on that window's first paint or page load", () => {
     const create = body("function createWindow(): BrowserWindow {", "\n}\n");
     assert.match(create, /afterFirstPaint\.arm\(\);/u);
     const show = create.slice(create.indexOf('win.once("ready-to-show", () => {'));
-    assert.match(show.slice(0, 200), /afterFirstPaint\.painted\(\);/u);
+    assert.match(show.slice(0, 200), /afterFirstPaint\.painted\("ready-to-show"\);/u);
+    const loaded = create.slice(create.indexOf('win.webContents.on("did-finish-load", () => {'));
+    assert.match(loaded.slice(0, 400), /isAppUrl\(win\.webContents\.getURL\(\)\)\) return;[\s\S]*afterFirstPaint\.painted\("did-finish-load"\);/u);
   });
 });
 
