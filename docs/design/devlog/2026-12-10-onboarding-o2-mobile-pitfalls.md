@@ -74,6 +74,42 @@
   3. In the `poll()` wrapper, reject every response (including 200) once `cancelled` is set; only a 200 that already exited `poll()` into `promoteAttempt` before `cancelled` flipped commits.
   4. Home Retry targets saved environments in `error` or `offline` (not `available`), keeping `unsupported` on Change hub.
 
+## Phase B & C — Implementation, C-Gate, and Real Simulator Proof
+
+- **Base / Merge**: Started from `e02c13d8e756`, merged `origin/goat2` (`ae6ada835ab5`) cleanly in `1ea2981eb5c` (zero code conflicts; 9 mobile i18n JSON files kept upstream insertion order with 98 appended keys across all 9 locales).
+- **Implemented scope (strictly `apps/mobile/`, zero overlap with web onboarding / GoatBotScreen / `pen/internal/daemon/account.go`)**:
+  - `apps/mobile/src/connection/penPairing.ts`, `penRelays.ts`, `penPairingPlatform.ts`: `PenPairingDecodeError` (safe closed `code`, preserves `"Pen pairing failed"`, zero `cause`/payload), synchronous `activeNodeId = qr.nodeId` before `runPairing`, `cancelActivePairing({ discardPending: true })` (discard before close, flush `checking()` timers, reject late poll 200 after cancel, `pairingBusy` released only in `pair()`'s `finally`, early cancel check after `loadPenRelays()`), `discardPending(nodeId?)`, and `subscribePenNetworkPath`.
+  - `apps/mobile/src/features/connection/pairingClipboard.ts`, `pairingErrorCopy.ts`: Hermes-safe (`new URL` in `try/catch`) classifier covering exact Pen schemes (`goat2*`/`goat*`), channel mismatch (`dev` vs `release`, treating `preview` as `release`), rejection of `t3code://pair?pen=`, `WIFI:`, random URLs, bare whole-string 6-digit SAS codes, and preserved `pairingUrl`/IPv6/MagicDNS hub links.
+  - `apps/mobile/src/features/connection/PairingScanCard.tsx`, `PairingManualSection.tsx`, `usePairingLifecycleGuards.ts`, `ConnectionsNewRouteScreen.tsx` (996 lines): simulator/no-camera card (`Device.isDevice === false`), denied & restricted camera recovery, 1-tap `Paste pairing link` with bounded 6s clipboard read timeout, stacked Dynamic-Type-safe manual inputs with explicit submit buttons and header checkmark routing, `AppState` foreground permission refresh, Wi-Fi/cellular handoff banner, Android `BackHandler` + `beforeRemove` confirmation calling `cancelActivePairing({ discardPending: true })`, and iOS `contentInsetAdjustmentBehavior="automatic"` header-inset-safe `revealPairingCardAtTop`.
+  - `apps/mobile/src/features/connection/PairingViewCard.tsx`, `PairingDiagnostics.tsx`, `pairingDiagnosticsCopy.ts`, `ConnectionDiagnosisDetails.tsx`, `EnvironmentConnectionNotice.tsx`, `LocalEnvironmentList.tsx`: retained `lastPairingCode` during `checking`, SAS mismatch assertive announcement + `Cancel pairing`, `Discard and scan again` on `pending-unresolved`/`not-confirmed`, iOS Local Network `Open Settings` only for non-Tailscale LAN failures, and post-pair `Enable notifications` recovery.
+  - `apps/mobile/src/features/home/home-empty-state.ts`, `HomeScreen.tsx`, `WorkspaceEmptyDetail.tsx`, `BotsTabScreen.tsx`, `GoatBotLocalNotificationsSettings.tsx`: localized empty/offline/connecting states across all 9 locales, `useRetryEnvironment()` for `error`/`offline`, `Change hub` for `unsupported`, `New thread` for 0-project / 0-thread connected workspaces, and calm offline/connecting strip on Bots tab.
+- **Fresh C-Gate (`thr_8e70596b875bca4944a1534252e8f9c2`, Grok 4.7 xhigh)**: **PASS** (0 P0, 0 P1). Applied all 3 P2 polish items (`penPairing.ts` post-`loadPenRelays` cancel check, `ConnectionDiagnosisDetails.tsx` exact `device`/`server`/`relay`/`tunnel` hop check, `HomeScreen.tsx` retry fallback when environments exist).
+- **Live Release Hermes iOS Simulator Verification (`iPhone 17e`, iOS 27.0, isolated scratch `goat2-host` with 2 seeded projects)**:
+  - Caught & fixed 2 real iOS runtime bugs during live simulator run (`f811fedbab9`):
+    1. `revealPairingCardAtTop()` calling `scrollTo({ y: 0 })` scrolled pairing/error/SAS cards underneath the translucent iOS header under `contentInsetAdjustmentBehavior="automatic"`. Fixed to preserve UIKit's resting top inset.
+    2. `Clipboard.getStringAsync()` could block indefinitely on unanswered iOS `pasted` TCC prompts; bounded with a 6s timeout falling back cleanly to manual Advanced entry.
+  - Rebuilt Release Hermes (`xcodebuild` `** BUILD SUCCEEDED **`, ad-hoc signed, `si.goat.goat2.mobile`), clean-reinstalled on `iPhone 17e`, booted past splash with 0 JS runtime errors, paired live over Pen 2 against the isolated scratch host (verified unclipped 6-digit SAS code `780 562`, host approval -> unclipped `Machine paired` + `Notifications are off` recovery card -> `All machines · 1/1` live connected Threads workspace showing synced `GOAT Mobile App` and `GOAT API Service` projects), captured 5 Retina screenshots via GOAT Phone Use (`screen.phone()`), shut down `iPhone 17e`, stopped scratch host, and cleaned build artifacts.
+
 ## Verification Ledger
-- Baseline: `pnpm --filter @goat/mobile test` -> 845/845 test files passed (8,100 passed, 1 skipped).
-- `NOT RUN:` Phase B/C unit tests, i18n catalog checks, typecheck, ratchets, discipline check, Release Hermes paired simulator verification (pending implementation).
+- `pnpm --filter @goat/mobile typecheck` -> PASS (0 errors, fresh on `f811fedbab9`).
+- Targeted mobile suite (14 files, 1,860+ tests on merged head `1ea2981eb5c`, plus 3 files / 87 tests + `reactCompilerCoverage` 1,714/1,714 + `hermesRuntimeSafety` 4/4 fresh on `f811fedbab9`):
+  - `src/connection/penPairing.test.ts` (27/27)
+  - `src/features/connection/pairingClipboard.test.ts` (7/7)
+  - `src/features/connection/pairingErrorCopy.test.ts` (4/4)
+  - `src/features/connection/pairingDiagnosticsCopy.test.ts` (7/7)
+  - `src/features/connection/ConnectionsNewRouteScreen.test.tsx` (36/36)
+  - `src/features/connection/PairingViewCard.test.tsx` (24/24)
+  - `src/features/home/home-empty-state.test.ts` (6/6)
+  - `src/features/workspace/BotsTabScreen.test.tsx` (20/20)
+  - `src/features/settings/SettingsNotificationsRouteScreen.test.tsx` (1/1)
+  - `src/i18n/catalogs.test.ts` (8/8)
+  - `src/colorClassCoverage.test.ts` (7/7)
+  - `src/hermesRuntimeSafety.test.ts` (4/4)
+  - `src/dependency-graph.test.ts` (2/2)
+  - `src/reactCompilerCoverage.test.ts` (1714/1714, 0 bailouts)
+- `pnpm check:i18n` -> PASS (9 languages, 0 missing, 0 problems).
+- `pnpm check:ratchets` -> PASS (all 35 ratchets pass; `file-lines-over-1000: 0/0`, `casts-to-any: 0/0`, `host-core-src-lines` net <= 0).
+- `python3 scripts/v1-lift.py --check` -> PASS (1571 lifted, 228 bridges, 68 externals, 0 problems).
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> PASS (`discipline: 0 finding(s)`).
+- Release Hermes iOS Simulator (`node scripts/mobile-testflight.ts --simulator --variant production` + incremental rebuild on `f811fedbab9`) -> PASS (`** BUILD SUCCEEDED **`, 0 JS errors, live paired end-to-end screenshots uploaded to PR).
+- `NOT RUN:` Full 845-file `@goat/mobile` test suite after `f811fedbab9` (targeted suites + compiler + Hermes + ratchets ran fresh; full CI runs on PR); physical iPhone/Android hardware camera & OS Local Network permission prompt (verified via unit tests and iOS Simulator no-camera + live Pen pairing); Android emulator build/boot.
