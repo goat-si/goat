@@ -4,7 +4,9 @@
 # - the kache daemon: on cloud VMs without systemd, so the daemon exits to reload its config and
 #   nothing restarts it (a lane-merge preflight, 2026-12-04); the check starts it once and fails only if it stays down;
 # - cargo itself: a machine where cargo does not run rustc through kache, or builds incrementally, is refused
-#   (MERGE_BACKLOG 3B.1: every cloud lane VM had a healthy kache daemon caching 0 B while target/debug/incremental grew).
+#   (MERGE_BACKLOG 3B.1: every cloud lane VM had a healthy kache daemon caching 0 B while target/debug/incremental grew),
+#   and so is one whose environment or cargo config turns dev debug info back on (AGENTS.md section 1: every such
+#   test or bin build writes a .dSYM on macOS).
 #
 # usage: scripts/test-dev-machine-check.sh [<script under test>]   (default: scripts/dev-machine-check.sh)
 # Checks read "cond && ok ... || fail ...": ok only echoes, so fail runs exactly when cond is false (SC2015).
@@ -143,6 +145,35 @@ newhome nested; printf '%s\n' "$WRAP" > "$H/.cargo/config.toml"
 mkdir -p "$REPO/sub/.cargo"; printf '%s\n' '[build]' 'incremental = true' > "$REPO/sub/.cargo/config.toml"
 RUNDIR="$REPO/sub" check "config in the working directory is read (cargo starts there): refused" 1 "build.incremental in .*/sub/.cargo"
 RUNDIR=""; rm -rf "$REPO/sub"
+
+echo "==> dev builds carry no debug info (no .dSYM)"
+newhome dbgenv; printf '%s\n' "$WRAP" > "$H/.cargo/config.toml"
+check "CARGO_PROFILE_DEV_DEBUG=line-tables-only: refused" 1 "debug info .*CARGO_PROFILE_DEV_DEBUG" CARGO_PROFILE_DEV_DEBUG=line-tables-only
+check "CARGO_PROFILE_DEV_DEBUG=0: ok" 0 "^dev-machine-check: ok" CARGO_PROFILE_DEV_DEBUG=0
+check "CARGO_PROFILE_DEV_DEBUG=none: ok" 0 "^dev-machine-check: ok" CARGO_PROFILE_DEV_DEBUG=none
+
+newhome dbgcfg; printf '%s\n' "$WRAP" '' '[profile.dev]' 'debug = true' > "$H/.cargo/config.toml"
+check "config profile.dev.debug = true: refused" 1 "debug info .*profile.dev.debug in "
+check "CARGO_PROFILE_DEV_DEBUG=false wins over the config: ok" 0 "^dev-machine-check: ok" CARGO_PROFILE_DEV_DEBUG=false
+
+newhome dbgflags; printf '%s\n' "$WRAP" > "$H/.cargo/config.toml"
+check "RUSTFLAGS=-g: refused" 1 "debug info .*RUSTFLAGS" RUSTFLAGS=-g
+check "RUSTFLAGS='-C debuginfo=1': refused" 1 "debug info .*RUSTFLAGS" "RUSTFLAGS=-C debuginfo=1"
+check "RUSTFLAGS=-Cdebuginfo=line-tables-only: refused" 1 "debug info .*RUSTFLAGS" RUSTFLAGS=-Cdebuginfo=line-tables-only
+check "RUSTFLAGS='-C split-debuginfo=packed': refused" 1 "debug info .*RUSTFLAGS" "RUSTFLAGS=-C split-debuginfo=packed"
+check "RUSTFLAGS='-C debuginfo=0 -W unused': ok" 0 "^dev-machine-check: ok" "RUSTFLAGS=-C debuginfo=0 -W unused"
+check "RUSTFLAGS=-Cforce-frame-pointers: ok" 0 "^dev-machine-check: ok" RUSTFLAGS=-Cforce-frame-pointers=yes
+
+newhome dbgrf; printf '%s\n' "$WRAP" 'rustflags = ["-C", "debuginfo=2"]' > "$H/.cargo/config.toml"
+check "config build.rustflags with debuginfo=2: refused" 1 "debug info .*build.rustflags in "
+check "RUSTFLAGS wins over build.rustflags: ok" 0 "^dev-machine-check: ok" RUSTFLAGS=-Wunused
+
+newhome dbgroot; printf '%s\n' "$WRAP" > "$H/.cargo/config.toml"
+cp "$REPO/Cargo.toml" "$WORK/Cargo.toml.real"
+sed 's/^debug = false$/debug = "line-tables-only"/' "$WORK/Cargo.toml.real" > "$REPO/Cargo.toml"
+check "root Cargo.toml [profile.dev] debug turned back on: refused" 1 "debug info .*Cargo.toml"
+cp "$WORK/Cargo.toml.real" "$REPO/Cargo.toml"
+check "the real root Cargo.toml: ok" 0 "^dev-machine-check: ok"
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-dev-machine-check: $FAILS failure(s)"; exit 1; fi

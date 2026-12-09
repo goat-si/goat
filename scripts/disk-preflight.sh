@@ -58,6 +58,19 @@ else
   echo "disk-preflight: ok, ${avail_gb} GB free on $host"
 fi
 
+# Leftover .dSYM bundles in this worktree's target/ (AGENTS.md section 1): dev and test builds make none, so any
+# found here come from an older profile or a one-run debug opt-in. Report them; never delete (the lane cleans its
+# own target once).
+dsym_kb="$(find "$repo/target" -maxdepth 4 -name '*.dSYM' -type d -prune -exec du -sk {} + 2>/dev/null \
+  | awk '{ n++; kb += $1 } END { if (n) print n, kb }')"
+if [ -n "$dsym_kb" ]; then
+  read -r dsym_n dsym_total <<<"$dsym_kb"
+  size="$(awk -v kb="$dsym_total" 'BEGIN { if (kb >= 1000000) printf "%.1f GB", kb / 1000000; else printf "%.1f MB", kb / 1000 }')"
+  noun="bundles"; [ "$dsym_n" -eq 1 ] && noun="bundle"
+  echo "disk-preflight: WARNING: $dsym_n .dSYM $noun ($size) in $repo/target: dev builds make none (debug = false)," >&2
+  echo "  so these are left over; remove them once with cargo clean in this worktree (its own target/ only)" >&2
+fi
+
 # Lane machines also need kache 2.4.0+ with its daemon and cache settings (AGENTS.md section 7);
 # a heavy build stops here when they are missing (CI is exempt inside the check).
 "$(dirname "$0")/dev-machine-check.sh" || exit 1

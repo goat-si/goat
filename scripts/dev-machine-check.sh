@@ -154,6 +154,48 @@ case "$incremental" in
     "unset CARGO_INCREMENTAL in the agent's launch environment and remove incremental = true from cargo config (Cargo.toml [profile.dev] sets incremental = false)" ;;
 esac
 
+# Dev and test builds carry no debug info (AGENTS.md section 1): on macOS rustc or kache writes a .dSYM next to every
+# test or bin executable built with any debug info (line-tables-only included), and on 2026-11-29 hundreds of them
+# filled the build Macs. Root Cargo.toml sets [profile.dev] debug = false; refuse whatever turns it back on, in
+# cargo's order: CARGO_PROFILE_DEV_DEBUG, then profile.dev.debug in cargo config, then the workspace Cargo.toml; and
+# rustc flags (CARGO_ENCODED_RUSTFLAGS, RUSTFLAGS, CARGO_BUILD_RUSTFLAGS, then build.rustflags) with -g, a nonzero
+# -C debuginfo or -C split-debuginfo=packed.
+debug=""; debug_from=""
+if [ -n "${CARGO_PROFILE_DEV_DEBUG+set}" ]; then debug="$CARGO_PROFILE_DEV_DEBUG"; debug_from="CARGO_PROFILE_DEV_DEBUG"
+elif got="$(cargo_config_get profile.dev.debug)"; then debug="$(sed -n 1p <<<"$got")"; debug_from="profile.dev.debug in $(sed -n 2p <<<"$got")"
+elif debug="$(toml_get "$repo_root/Cargo.toml" profile.dev.debug)"; then debug_from="[profile.dev] in Cargo.toml"
+else debug="true"; debug_from="cargo's dev default"
+fi
+case "$debug" in
+  0 | false | none) ;;
+  *) add "dev builds carry debug info ($debug_from = $debug): on macOS every test and bin build writes a .dSYM" \
+    "unset CARGO_PROFILE_DEV_DEBUG and remove profile.dev.debug from cargo config (Cargo.toml [profile.dev] sets debug = false); for file:line in backtrace frames use CARGO_PROFILE_DEV_DEBUG=line-tables-only for one cargo run, then cargo clean -p <crate>" ;;
+esac
+# debug_flag <rustflags>: prints the first flag that brings debug info back. Flags may be separated by spaces, the
+# CARGO_ENCODED_RUSTFLAGS 0x1f byte, or written as a TOML array; "-C x" and "--codegen x" read as "-Cx".
+debug_flag() {
+  printf '%s' "$1" | tr '\037' ' ' | sed -e "s/[][,\"']/ /g" | awk '{
+    for (i = 1; i <= NF; i++) {
+      t = $i
+      if ((t == "-C" || t == "--codegen") && i < NF) { i++; t = "-C" $i }
+      else if (t ~ /^--codegen=/) t = "-C" substr(t, 11)
+      if (t == "-g" || t == "-Csplit-debuginfo=packed") { print t; exit }
+      if (t ~ /^-Cdebuginfo=/) { v = substr(t, 13); if (v != "0" && v != "none" && v != "false") { print t; exit } }
+    }
+  }'
+}
+flags=""; flags_from=""
+if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ]; then flags="$CARGO_ENCODED_RUSTFLAGS"; flags_from="CARGO_ENCODED_RUSTFLAGS"
+elif [ -n "${RUSTFLAGS+set}" ]; then flags="$RUSTFLAGS"; flags_from="RUSTFLAGS"
+elif [ -n "${CARGO_BUILD_RUSTFLAGS+set}" ]; then flags="$CARGO_BUILD_RUSTFLAGS"; flags_from="CARGO_BUILD_RUSTFLAGS"
+elif got="$(cargo_config_get build.rustflags)"; then flags="$(sed -n 1p <<<"$got")"; flags_from="build.rustflags in $(sed -n 2p <<<"$got")"
+fi
+bad_flag="$(debug_flag "$flags")"
+if [ -n "$bad_flag" ]; then
+  add "dev builds carry debug info ($flags_from has $bad_flag): on macOS every test and bin build writes a .dSYM" \
+    "remove $bad_flag from $flags_from (AGENTS.md section 1: no RUSTFLAGS that bring debug info back)"
+fi
+
 # Linux: goat2-host links OpenSSL through openssl-sys, which needs its headers through pkg-config. Without
 # them a build fails half way, so a new machine fails here first (owner 2026-11-30).
 if [ "$(uname -s)" = "Linux" ]; then
