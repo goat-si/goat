@@ -22,8 +22,12 @@ vi.mock("react-native", () => ({
   Platform: platform,
   View: box("view"),
   ScrollView: box("scroll"),
-  Text: (props: Props & { numberOfLines?: number }) => (
-    <span data-class={props.className} data-lines={props.numberOfLines}>
+  Text: (props: Props & { numberOfLines?: number; ellipsizeMode?: string }) => (
+    <span
+      data-class={props.className}
+      data-lines={props.numberOfLines}
+      data-ellipsize={props.ellipsizeMode}
+    >
       {props.children}
     </span>
   ),
@@ -49,7 +53,9 @@ vi.mock("react-native-reanimated", () => {
     useReducedMotion: () => false,
   };
 });
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { name: string }) => <i data-symbol={props.name} />,
+}));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 } }),
 }));
@@ -111,7 +117,8 @@ it("lets the model menu shrink so a long model name truncates and Send stays in 
     const name = view.container.querySelector("[data-lines]");
     expect(name?.textContent, os).toBe(menu.label);
     expect(name?.getAttribute("data-lines"), os).toBe("1");
-    expect(name?.closest('[data-box="animated"][data-class="shrink"]'), os).not.toBeNull();
+    expect(name?.getAttribute("data-ellipsize"), os).toBe("tail");
+    expect(name?.closest('[data-box="animated"][data-class="min-w-0 shrink"]'), os).not.toBeNull();
     await view.unmount();
   }
 });
@@ -140,7 +147,7 @@ it("draws a model that cannot change as a dimmed control with no menu", async ()
   await view.unmount();
 });
 
-it("hides the label in iconOnly mode only when a provider icon is present, never leaving a bare chevron", async () => {
+it("stays strictly iconOnly on a single-line row even before provider resolves, using a monochrome cpu fallback icon instead of flashing full text", async () => {
   platform.OS = "ios";
   const withProvider = await draw(
     <GoatBotModelPill
@@ -155,6 +162,7 @@ it("hides the label in iconOnly mode only when a provider icon is present, never
 
   const withoutProvider = await draw(<GoatBotModelPill menu={menu} iconOnly />);
   expect(withoutProvider.container.querySelector("[data-provider]")).toBeNull();
-  expect(withoutProvider.container.querySelector("[data-lines]")?.textContent).toBe(menu.label);
+  expect(withoutProvider.container.querySelector('[data-symbol="cpu"]')).not.toBeNull();
+  expect(withoutProvider.container.querySelector("[data-lines]")).toBeNull();
   await withoutProvider.unmount();
 });

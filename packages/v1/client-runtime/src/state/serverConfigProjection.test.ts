@@ -133,4 +133,47 @@ describe("applyServerConfigProjection provider updates from a newer server", () 
     expect(fromFullList).toEqual(["claude"]);
     expect(fromChanges).toEqual(fromFullList);
   });
+
+  it("holds prior providers across a GOAT 2 empty reconnect snapshot until providerStatuses arrives, then clears on empty providerStatuses", () => {
+    const providers = ["codex", "claude"].map((id) => decodeProvider(wireProvider(id, "ready")));
+    const current = Option.some({
+      config: {
+        environment: { capabilities: { hostProviderEnablement: true } },
+        providers,
+      } as unknown as ServerConfig,
+      latestEvent: {} as ServerConfigStreamEvent,
+      source: "live" as const,
+    });
+
+    const reconnectSnapshot = applyServerConfigProjection(current, {
+      version: 1,
+      type: "snapshot",
+      config: {
+        environment: { capabilities: { hostProviderEnablement: true } },
+        providers: [],
+      },
+    } as unknown as ServerConfigStreamEvent);
+    expect(Option.getOrThrow(reconnectSnapshot).config.providers.map((p) => p.instanceId)).toEqual([
+      "codex",
+      "claude",
+    ]);
+
+    const clearedByLive = applyServerConfigProjection(reconnectSnapshot, {
+      version: 1,
+      type: "providerStatuses",
+      payload: { providers: [] },
+    } as unknown as ServerConfigStreamEvent);
+    expect(Option.getOrThrow(clearedByLive).config.providers).toEqual([]);
+
+    // Non-GOAT-2 hosts send providers inside snapshot directly, so empty clears immediately.
+    const legacySnapshot = applyServerConfigProjection(current, {
+      version: 1,
+      type: "snapshot",
+      config: {
+        environment: { capabilities: {} },
+        providers: [],
+      },
+    } as unknown as ServerConfigStreamEvent);
+    expect(Option.getOrThrow(legacySnapshot).config.providers).toEqual([]);
+  });
 });

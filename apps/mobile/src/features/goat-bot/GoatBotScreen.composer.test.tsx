@@ -80,10 +80,10 @@ it("puts the message box, +, the model control, the mic and Send in one glass su
       "Start dictation",
       "Send message",
     ]);
-    // The model control is the coding composer's inline control, not a bordered pill of its own.
+    // The model control is the coding composer's inline control, compact icon-only on a 1-line row.
     const model = chat.surface()?.querySelector('button[aria-label="' + mainMenu.accessibilityLabel + '"]');
     expect(model?.getAttribute("data-class")).toContain("rounded-xl");
-    expect(model?.textContent).toContain(mainMenu.label);
+    expect(model?.textContent).toBe("");
   } finally {
     models.main = null;
     screenSession.sending = undefined;

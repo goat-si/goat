@@ -81,11 +81,20 @@ export function applyServerConfigProjection(
         capabilities.usageLimitSources === true && Option.isSome(current)
           ? current.value.config.usageLimitSources
           : undefined;
+      // GOAT 2 hosts stream providers asynchronously via subscribe_providers after the initial
+      // snapshot; hold the previous provider catalog across reconnect until providerStatuses arrives.
+      const incomingProviders =
+        event.config.providers.length === 0 &&
+        capabilities.hostProviderEnablement === true &&
+        Option.isSome(current) &&
+        current.value.config.providers.length > 0
+          ? current.value.config.providers
+          : event.config.providers;
       const config: ServerConfig = {
         ...event.config,
         providers: withHeldProviderCatalogs(
           Option.getOrUndefined(current)?.config.providers,
-          event.config.providers,
+          incomingProviders,
         ),
         ...(carriedThemes === undefined ? {} : { environmentThemes: carriedThemes }),
         ...(carriedSources === undefined ? {} : { usageLimitSources: carriedSources }),
