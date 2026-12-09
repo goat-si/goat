@@ -254,6 +254,27 @@ async fn an_actor_with_a_live_engine_is_never_evicted() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_actor_that_never_starts_an_engine_still_leaves_after_its_retention() {
+    // An actor spawned for a cold thread (any host message to it, a restart) with no engine start
+    // used to stay until the thread was deleted: only an idle reclaim armed its eviction.
+    let t = open(true, |o| {
+        o.actor_idle_retention = Some(Duration::from_millis(200));
+    })
+    .await;
+    let id = start(&t, "cold").await;
+    until("first run", || runs_finished(&t, &id) == 1).await;
+    until("actor evicted", || !has_actor(&t, &id)).await;
+    assert!(
+        t.host.actor(&id).is_some(),
+        "a message to the cold thread spawns its actor"
+    );
+    assert!(has_actor(&t, &id));
+    until("the engine-less actor evicted", || !has_actor(&t, &id)).await;
+    assert_eq!(starts(&t, &id).len(), 1, "no engine started for it");
+    t.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_open_sign_in_keeps_a_resumable_engine() {
     // Review P1 on 86e3a09e27: a sign-in only this process can finish holds the engine.
     let t = open(false, |_| {}).await;
