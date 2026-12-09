@@ -2133,6 +2133,7 @@ dependencies = [
  "futures-util",
  "goat2-engine-api",
  "goat2-host-kit",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",
