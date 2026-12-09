@@ -4,7 +4,7 @@ import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import { buildLinuxDesktopWrapper } from "./package-platform-release.ts";
+import { buildLinuxDesktopEntry, buildLinuxDesktopWrapper } from "./package-platform-release.ts";
 
 it("preserves the sandbox when available and warns once when both mechanisms are unavailable", { skip: process.platform !== "linux" }, async () => {
   const dir = await mkdtemp(join(tmpdir(), "goat2 launcher "));
@@ -36,4 +36,24 @@ it("preserves the sandbox when available and warns once when both mechanisms are
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it("aligns Linux .desktop StartupWMClass, MimeType, and notification metadata per channel", () => {
+  const nightly = buildLinuxDesktopEntry({
+    appName: "GOAT 2 (Nightly)",
+    exeName: "goat2-desktop-nightly",
+    channel: "nightly",
+  });
+  assert.match(nightly, /^StartupWMClass=GOAT 2 Nightly$/m);
+  assert.match(nightly, /^MimeType=x-scheme-handler\/goat2-nightly;$/m);
+  assert.match(nightly, /^X-GNOME-UsesNotifications=true$/m);
+
+  const stable = buildLinuxDesktopEntry({
+    appName: "GOAT 2",
+    exeName: "goat2-desktop",
+    channel: "stable",
+  });
+  assert.match(stable, /^StartupWMClass=GOAT 2$/m);
+  assert.match(stable, /^MimeType=x-scheme-handler\/goat2;$/m);
+  assert.match(stable, /^X-GNOME-UsesNotifications=true$/m);
 });

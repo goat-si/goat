@@ -125,19 +125,25 @@ export function toCommand(method: HostProviderMethod, payload: unknown): HostPro
       const cursor = str(p, "cursor");
       return { type: "list_acp_registry_sessions", instanceId, projectId: str(p, "projectId") ?? "", ...(cursor !== undefined ? { cursor } : {}) };
     }
-    case "goat2.setProviderInstance":
+    case "goat2.setProviderInstance": {
+      const acpAgentId = str(p, "acpAgentId");
+      const displayName = str(p, "displayName");
       return {
         type: "set_provider_instance", instanceId, driver: str(p, "driver") ?? "", enabled: p.enabled !== false,
-        ...(str(p, "acpAgentId") ? { acpAgentId: str(p, "acpAgentId")! } : {}), ...(str(p, "displayName") ? { displayName: str(p, "displayName")! } : {}),
+        ...(acpAgentId ? { acpAgentId } : {}), ...(displayName ? { displayName } : {}),
         // Driver settings and variables (values write-only; the host lists names only). Sent once, never stored here.
         ...(p.config && typeof p.config === "object" ? { config: p.config as Record<string, string | null> } : {}),
         ...(Array.isArray(p.environment) ? { environment: p.environment as Array<{ name: string; value: string | null; sensitive?: boolean }> } : {}),
       };
+    }
     case "goat2.deleteProviderInstance":
       return { type: "delete_provider_instance", instanceId };
     case "providerInstall.start": return { type: "provider_install_start", instanceId };
     case "providerInstall.cancel": return { type: "provider_install_cancel", instanceId, operationId: str(p, "operationId") ?? "" };
-    case "providerAuth.start": return { type: "provider_auth_start", instanceId, ...(str(p, "methodId") ? { methodId: str(p, "methodId")! } : {}) };
+    case "providerAuth.start": {
+      const methodId = str(p, "methodId");
+      return { type: "provider_auth_start", instanceId, ...(methodId ? { methodId } : {}) };
+    }
     case "providerAuth.cancel": return { type: "provider_auth_cancel", instanceId, flowId: str(p, "flowId") ?? "" };
     case "providerAuth.logout": return { type: "provider_auth_logout", instanceId };
     // A response can carry credentials: it is sent once and never stored (HostClient.command sends directly, no outbox).

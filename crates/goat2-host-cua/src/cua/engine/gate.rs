@@ -197,6 +197,7 @@ impl CuaAppEngine {
         }
         if (ORDINARY_INPUT_PAUSES || for_live_control) && inner.monitor.is_none() {
             let (pause, active) = (self.pause.clone(), self.active_until.clone());
+            let window_yield = self.window_yield.clone();
             let cursor_phases = self.cursor_phases.clone();
             let active_cursor_targets = self.active_cursor_targets.clone();
             let active_kill = self.active_kill.clone();
@@ -210,6 +211,7 @@ impl CuaAppEngine {
                 }
                 if record_monitored_human_input(
                     &pause,
+                    &window_yield,
                     &cursor_phases,
                     &active_cursor_targets,
                     &active,
@@ -248,6 +250,8 @@ impl CuaAppEngine {
         let need = need_for(tool, &forwarded, Some(app));
         let now = now_ms();
         self.gate(inner, ctx, &need, now).await?;
+        let yield_window = inner.bound.get(key).map(|bound| bound.window_id);
+        self.refuse_window_yield(yield_window)?;
         // UIPI pre-refusal (Windows): input to a higher-integrity window is dropped by Windows
         // without an error, so refuse it before the lease, cursor, overlay or driver see it.
         if let Some(bound) = inner.bound.get(key)
@@ -329,12 +333,15 @@ impl CuaAppEngine {
         let kinds = crate::cua::input_log::input_kinds(tool, &forwarded);
         self.pause()
             .agent_input_started(&owner, &call_key, now, &kinds);
+        self.window_yield
+            .note_open(&call_key, inner.bound.get(key).map(|bound| bound.window_id));
         // Ends the call's span however the call ends: answered, or its future dropped (Stop,
         // the cell's deadline), so an open span never covers a person's input afterwards.
         let span = CallSpan {
             pause: self.pause.clone(),
             owner,
             call: call_key,
+            window_yield: self.window_yield.clone(),
         };
         if let Some(pid) = inner.bound.get(key).map(|b| b.pid) {
             for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {

@@ -31,7 +31,7 @@ lacks (new hard-coded English) and on any baseline entry that is no longer there
 - Left English, as GOAT 1 does: product, provider and model names, example values in inputs (URLs, commands, ids),
   keyboard key names.
 - Text that only bot surfaces render (`App.tsx` bot chat composer and diff panel, `threads/ThreadMode.tsx` WorkFold used by
-  `bot-home/WorkerPanel.tsx`, `paper/parts.tsx` bot parts and the New bot dialog) stays in the baseline for the Part 7
+  `bot-home/WorkerPanel.tsx`, `paper/parts/` board files and the New bot dialog) stays in the baseline for the Part 7
   lane; the gate keeps it from growing.
 - Kept English on purpose (`HARDCODED_UI_KEEP`): the GOAT wordmark, example values in inputs (URLs, commands, ids,
   Slack token prefixes), Git protocol names, keyboard key names, the seam's v1 fixture scene and the bot-face design

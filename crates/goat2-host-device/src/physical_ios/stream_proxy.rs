@@ -601,6 +601,13 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         } else {
             None
         };
+        // A person's input socket (operator or input ticket, never the agent's token) makes agent
+        // phone mutations on this device yield while the person is active.
+        let person = match (&state.mode, &principal) {
+            (_, PhysicalIosPrincipal::Agent { .. }) => None,
+            (ProxyMode::DeviceService(device_service), _) => Some(device_service.clone()),
+            (ProxyMode::Standalone { .. }, _) => None,
+        };
         let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &state).await { Ok(v) => v, Err(_) => return (StatusCode::BAD_REQUEST, Json(json!({"ok":false,"code":"invalid_ws_upgrade","message":"Invalid WebSocket upgrade"}))).into_response() };
         if revocations.has_changed().unwrap_or(true)
             || media_revocations
@@ -632,6 +639,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                         owner,
                         agent_epoch,
                         conn_id,
+                        person,
                     },
                     ticket_stop,
                     &mut revocations,
@@ -1367,6 +1375,7 @@ struct InputSocketContext {
     owner: String,
     agent_epoch: u64,
     conn_id: u64,
+    person: Option<Arc<DeviceService>>,
 }
 
 async fn input_socket(
@@ -1382,8 +1391,10 @@ async fn input_socket(
         owner,
         agent_epoch,
         conn_id,
+        person,
     } = ctx;
     let mut abnormal_exit = false;
+    let mut release_hid_after_lift = false;
     loop {
         tokio::select! {
             _ = revocations.changed() => { abnormal_exit = true; break; }
@@ -1403,12 +1414,23 @@ async fn input_socket(
                 }
                 if let Ok(live_event) = serde_json::from_str::<PhysicalLiveTouchEvent>(&text) {
                     let phase = live_event.phase();
+                    if let Some(device_service) = person.as_ref()
+                        && matches!(live_event, PhysicalLiveTouchEvent::TouchBegin { .. })
+                    {
+                        release_hid_after_lift |= device_service.note_human_device_input(&id, false);
+                    }
+                    let lifts = matches!(live_event, PhysicalLiveTouchEvent::TouchEnd { .. });
                     let result = tokio::select! {
                         _ = revocations.changed() => { abnormal_exit = true; break; }
                         _ = media_revoked(media_revocations) => { abnormal_exit = true; break; }
                         _ = ticket_revoked(&mut ticket) => { abnormal_exit = true; break; }
                         r = service.send_live_touch_with_agent_epoch(&id, &owner, live_event, agent_epoch, None, conn_id) => r,
                     };
+                    // The first tap of a person's episode lets go of the agent's HID session, so the
+                    // phone's own soft keyboard and AutoFill come up if that tap focused a text field.
+                    if lifts && result.is_ok() && std::mem::take(&mut release_hid_after_lift) {
+                        let _ = service.release_hid(&id).await;
+                    }
                     let response = match result {
                         Ok(()) => json!({"ok":true,"phase":phase}),
                         Err(e) => json!({"ok":false,"code":e.code(),"message":e.public_message()}),
@@ -1427,6 +1449,13 @@ async fn input_socket(
                     continue;
                 }
                 let req = serde_json::from_str::<PhysicalActionRequest>(&text).or_else(|_| serde_json::from_str::<PhysicalInputCommand>(&text).map(|command| PhysicalActionRequest { command, expected_observation_id: None, control_lease_id: None, call_guard: true, banner_guard: true, observe_after: false, settle_before_observe: true, observe_options: None, orientation: None }));
+                if let (Some(device_service), Ok(req)) = (person.as_ref(), req.as_ref()) {
+                    let typing = matches!(
+                        req.command,
+                        PhysicalInputCommand::TypeText { .. } | PhysicalInputCommand::KeyPress { .. }
+                    );
+                    device_service.note_human_device_input(&id, typing);
+                }
                 let result = match req {
                     Ok(req) => tokio::select! {
                         _ = revocations.changed() => { abnormal_exit = true; break; }

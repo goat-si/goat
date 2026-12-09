@@ -12,6 +12,11 @@ function readSrc(relPath: string): string {
   return fs.readFileSync(path.join(SRC_ROOT, relPath), "utf8");
 }
 
+function paperPartFiles(): string[] {
+  const boards = fs.readdirSync(path.join(SRC_ROOT, "paper", "parts")).filter((name) => name.endsWith(".tsx")).sort();
+  return ["paper/parts.tsx", ...boards.map((name) => "paper/parts/" + name)];
+}
+
 function stripTokenFallbacksAndComments(source: string): string {
   return source
     .split("\n")
@@ -69,7 +74,7 @@ describe("dark mode surface tokens", () => {
       /#(?:ffffff|fafafa|f7f7f7|f7f7f8|f3f3f3|f2f2f3|f0f0f0|ededed|ececec|ececee|e9e9ec|e8e8e8|e2e2e2|dfdfdf|dadada|d9d9d9|dcdce0|bdbdbd|8f8f8f|8a8a90|747474|5d5d5d|5e5e64|111113|0d0d0d|0b0b0c)\b/gi;
 
     const checkedFiles = [
-      "paper/parts.tsx",
+      ...paperPartFiles(),
       "shell/TopBar.tsx",
       "threads/ThreadFrame.tsx",
       "threads/ThreadMode.tsx",
@@ -112,7 +117,7 @@ describe("dark mode surface tokens", () => {
     expect(threadFrame).toContain("data-workspace-bg");
     expect(threadFrame).not.toContain("data-bottom-merge-fade");
 
-    const parts = readSrc("paper/parts.tsx");
+    const parts = paperPartFiles().map(readSrc).join("\n");
     expect(parts).toContain("var(--surface-shell)");
     expect(parts).toContain("var(--surface-sidebar)");
     expect(parts).toContain("var(--surface-well)");

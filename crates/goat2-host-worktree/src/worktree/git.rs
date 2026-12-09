@@ -325,7 +325,7 @@ impl Git {
             match cmd.spawn() {
                 Ok(child) => {
                     // Counts processes that started, not attempts (lane WC S2 review P2).
-                    #[cfg(feature = "test-support")]
+                    #[cfg(any(test, feature = "test-support"))]
                     spawn_log::record(operation, cwd, &args);
                     break child;
                 }
@@ -933,7 +933,7 @@ mod tests {
 
 /// Tests (`test-support`): every git this module starts, by working folder and subcommand, so a
 /// test can count the git processes a step spends under its own fixture folder (lane WC A2).
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod spawn_log {
     use std::path::{Path, PathBuf};
     use std::sync::{LazyLock, Mutex};

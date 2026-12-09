@@ -1,4 +1,5 @@
 {
+  "authGate.browserOpenFailed": "GOAT 2 がブラウザを開けませんでした。サインインリンクをコピーしてブラウザで開いてください。",
   "authGate.checkLocalHost": "ホスト詳細",
   "authGate.codeExpired": "コードの有効期限切れ",
   "authGate.codeExpiredHint": "サインイン完了前に認証コードの有効期限が切れました。新しいコードを発行してください。",

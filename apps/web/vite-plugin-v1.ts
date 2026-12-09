@@ -96,7 +96,7 @@ export function v1Aliases(webRoot: string): Plugin {
       if (narrowEntry !== undefined) return path.join(v1Dir, "seam", "goat2", narrowEntry);
       // Vite and Rolldown pass ids with forward slashes on Windows too (D:/a/...), while v1Dir and the path.join
       // targets below use the OS separator (D:\a\...): resolve the importer to the OS form before comparing.
-      const importerPath = importer ? path.resolve(importer.split("?")[0]!) : undefined;
+      const importerPath = importer ? path.resolve(importer.split("?")[0] ?? importer) : undefined;
       if (!importerPath) return null;
       const inPackage = packageRoots.some((root) => importerPath.startsWith(root));
       if (!inPackage && !importerPath.startsWith(v1Dir)) return null;
@@ -115,8 +115,12 @@ export function v1Aliases(webRoot: string): Plugin {
         return this.resolve(path.join(v1Dir, "seam", "components", "chat", "ThreadContextDragGhost.tsx"), importer, { ...options, skipSelf: true });
       }
       let target: string | undefined;
-      if (source.startsWith("~/")) target = path.join(repoRoot, map["~"]!, source.slice(2));
-      else if (map[source] !== undefined) target = path.join(repoRoot, map[source]!);
+      const mapped = map[source];
+      if (source.startsWith("~/")) {
+        const rootAlias = map["~"];
+        if (rootAlias === undefined) throw new Error('v1 aliases.json has no "~" entry');
+        target = path.join(repoRoot, rootAlias, source.slice(2));
+      } else if (mapped !== undefined) target = path.join(repoRoot, mapped);
       if (target !== undefined) return this.resolve(target, importer, { ...options, skipSelf: true });
       if (!inPackage || source.startsWith("\0") || path.isAbsolute(source) || /^[a-z][a-z0-9+.-]*:/i.test(source)) return null;
       if (!source.startsWith(".")) return this.resolve(source, webImporter, { ...options, skipSelf: true });

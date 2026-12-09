@@ -21,7 +21,7 @@ State: `real` = has working code, `stub` = placeholder, `legacy` = superseded, t
 | `packages/bot-face` | TS | Face poses + motion tokens | F | real |
 | `DESIGN.md` | md | Canonical UI design philosophy, token table, chrome, Settings IA, Memory, motion & stability SSOT | owner | real |
 | `design/paper/part1/` | - | Historical Part 1 Paper exports (reference only; superseded by root `DESIGN.md` for Phase 1 Desktop) | owner | legacy |
-| `scripts/paper-parts.py` | Py | Historical Paper export generator for `apps/web/src/paper/parts.tsx` | F | legacy |
+| `scripts/paper-parts.py` | Py | Historical Paper export generator: one parts text, written as `apps/web/src/paper/parts/<board>.tsx` and re-exported from `parts.tsx` | F | legacy |
 | `scripts/build-dev-app.sh` | sh | Build + install GOAT 2 (Dev), only from `goat2`, gate: `pnpm -r typecheck` + `cargo test --workspace --locked` | G | real (`1212962`) |
 | `docs/` | md | DECISIONS, MOTION, PROVENANCE, lanes, parity, structure (`docs/DESIGN.md` redirects to root `DESIGN.md`) | owner + lanes | real |
 | `structure/` | md | This SSOT | owner | real |

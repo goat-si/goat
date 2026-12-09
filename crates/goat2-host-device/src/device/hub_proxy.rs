@@ -315,6 +315,11 @@ pub(crate) async fn proxy_device_hub(
         } else {
             None
         };
+        let human_input = super::hub_human_input::HubHumanInput::for_socket(
+            state.service.clone(),
+            &hub_path,
+            screenshot_device.as_deref(),
+        );
         return ws_upgrade.on_upgrade(move |socket| {
             proxy_websocket(
                 socket,
@@ -324,6 +329,7 @@ pub(crate) async fn proxy_device_hub(
                 ws_ping_interval,
                 ws_pong_timeout,
                 emu_viewer,
+                human_input,
             )
         });
     }
@@ -670,6 +676,7 @@ async fn proxy_http_request(
     response
 }
 
+#[allow(clippy::too_many_arguments)] // reason: the socket pump owns every guard that must live as long as it
 async fn proxy_websocket(
     mut client: WebSocket,
     upstream_url: String,
@@ -678,6 +685,7 @@ async fn proxy_websocket(
     ws_ping_interval: Duration,
     ws_pong_timeout: Duration,
     _emu_viewer: Option<super::serve_emu_idle::ServeEmuViewerGuard>,
+    human_input: Option<super::hub_human_input::HubHumanInput>,
 ) {
     if *stop_rx.borrow() {
         let _ = client.close().await;
@@ -790,6 +798,9 @@ async fn proxy_websocket(
                     keepalive = KeepaliveState::Idle {
                         next_ping: tokio::time::Instant::now() + ws_ping_interval,
                     };
+                    if let Some(reporter) = human_input.as_ref() {
+                        reporter.observe(&msg);
+                    }
                     let close = matches!(msg, AxumWsMsg::Close(_));
                     let converted = match msg {
                         AxumWsMsg::Text(t) => {

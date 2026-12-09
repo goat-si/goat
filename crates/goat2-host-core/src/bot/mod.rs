@@ -14,7 +14,8 @@ pub mod commands;
 pub mod decisions;
 pub mod escalation;
 pub mod expiry;
-pub mod fast_tier;
+// Pure, host-free: lives in goat2-host-ports (host-core-src-lines), kept at this path.
+pub use goat2_host_ports::bot::fast_tier;
 pub mod guards;
 pub mod mcp;
 pub mod model_policy;
@@ -625,6 +626,7 @@ pub(crate) fn frame_turn(
         tier = fast_tier::classify_fast_tier(&signals);
     }
     if tier == fast_tier::TurnTier::FastTier {
+        guards::mark_fast_tier(host, run);
         // Host context before the person's words: the authored span moves with them.
         input.prepend_context(&format!("{}\n\n", fast_tier::FAST_TIER_HINT));
     }

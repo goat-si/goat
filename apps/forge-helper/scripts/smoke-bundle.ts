@@ -37,7 +37,9 @@ function packageManifest(name: string, from: string): string | undefined {
 const queue = Object.keys(declared.dependencies).map((name) => ({ name, from: path.join(helper, "package.json"), optional: false, parentTarget: scratch }));
 const copied = new Map<string, string>();
 while (queue.length) {
-  const { name, from, optional, parentTarget } = queue.shift()!;
+  const next = queue.shift();
+  if (next === undefined) break;
+  const { name, from, optional, parentTarget } = next;
   const packageJson = packageManifest(name, from);
   if (!packageJson) { if (optional) continue; throw new Error(`Missing dependency: ${name}`); }
   const info = JSON.parse(readFileSync(packageJson, "utf8")) as Package;

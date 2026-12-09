@@ -226,16 +226,20 @@ type apnsAlert struct {
 }
 
 type apnsAps struct {
-	Alert apnsAlert `json:"alert"`
-	Sound string    `json:"sound"`
-	Badge *int      `json:"badge,omitempty"`
+	Alert    apnsAlert `json:"alert"`
+	Sound    string    `json:"sound"`
+	Badge    *int      `json:"badge,omitempty"`
+	ThreadID string    `json:"thread-id,omitempty"`
 }
 
 type apnsPayload struct {
-	Aps     apnsAps `json:"aps"`
-	V       int     `json:"v"`
-	Kind    string  `json:"kind"`
-	EventID string  `json:"eventId"`
+	Aps           apnsAps `json:"aps"`
+	V             int     `json:"v"`
+	Kind          string  `json:"kind"`
+	EventID       string  `json:"eventId"`
+	ThreadID      string  `json:"threadId,omitempty"`
+	BotID         string  `json:"botId,omitempty"`
+	EnvironmentID string  `json:"environmentId,omitempty"`
 }
 
 // Send posts one alert notification. Error text names the HTTP status and APNs reason only.
@@ -246,11 +250,18 @@ func (p *APNsProvider) Send(ctx context.Context, t PushTarget, m PushMessage) (P
 	if err := pushValidateMessage(m); err != nil {
 		return PushFailed, fmt.Errorf("apns: %w", err)
 	}
+	apnsThreadID := m.ThreadID
+	if m.EnvironmentID != "" && m.ThreadID != "" {
+		apnsThreadID = m.EnvironmentID + ":" + m.ThreadID
+	}
 	body, err := json.Marshal(apnsPayload{
-		Aps:     apnsAps{Alert: apnsAlert{Title: m.Title, Body: m.Body}, Sound: "default", Badge: m.Badge},
-		V:       1,
-		Kind:    m.Kind,
-		EventID: m.EventID,
+		Aps:           apnsAps{Alert: apnsAlert{Title: m.Title, Body: m.Body}, Sound: "default", Badge: m.Badge, ThreadID: apnsThreadID},
+		V:             1,
+		Kind:          m.Kind,
+		EventID:       m.EventID,
+		ThreadID:      m.ThreadID,
+		BotID:         m.BotID,
+		EnvironmentID: m.EnvironmentID,
 	})
 	if err != nil {
 		return PushFailed, errors.New("apns: encoding payload failed")

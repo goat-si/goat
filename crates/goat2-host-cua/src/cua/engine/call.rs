@@ -416,8 +416,16 @@ impl CuaAppEngine {
             AppMethod::BindApp => self.bind(inner, &ctx, &args).await,
             AppMethod::GetWindowState
             | AppMethod::GetAccessibilityTree
-            | AppMethod::VerifyState => self.observe(inner, &ctx, &args, false).await,
-            AppMethod::Screenshot => self.observe(inner, &ctx, &args, true).await,
+            | AppMethod::VerifyState => {
+                let reply = self.observe(inner, &ctx, &args, false).await?;
+                self.mark_window_observed(ctx.binding.map(|binding| binding.window_id));
+                Ok(reply)
+            }
+            AppMethod::Screenshot => {
+                let reply = self.observe(inner, &ctx, &args, true).await?;
+                self.mark_window_observed(ctx.binding.map(|binding| binding.window_id));
+                Ok(reply)
+            }
             AppMethod::EndForeground | AppMethod::WaitFor => unreachable!("handled above"),
             AppMethod::ListMenuBarExtras => self.list_menu_bar_extras(inner, &ctx, &args).await,
             AppMethod::Hover => {

@@ -570,6 +570,7 @@ async fn monitored_human_event_respects_active_window_and_still_pauses_after_bac
     // Outside the active lease window -> ignored (does not pause).
     assert!(!record_monitored_human_input(
         &engine.pause,
+        &engine.window_yield,
         &engine.cursor_phases,
         &engine.active_cursor_targets,
         &engine.active_until,
@@ -583,10 +584,11 @@ async fn monitored_human_event_respects_active_window_and_still_pauses_after_bac
     assert!(!engine.pause().is_paused());
 
     // Even if the wall clock stepped backward after monitor start (t_step < t0), a genuine
-    // post-start event emitted by monotonic PolledKind MUST still pause the engine.
+    // post-start event emitted by monotonic PolledKind MUST still yield the driven window.
     let t_step = t0 - 2_000;
     assert!(record_monitored_human_input(
         &engine.pause,
+        &engine.window_yield,
         &engine.cursor_phases,
         &engine.active_cursor_targets,
         &engine.active_until,
@@ -597,8 +599,8 @@ async fn monitored_human_event_respects_active_window_and_still_pauses_after_bac
             kinds: &[super::super::input_log::InputKind::Keyboard],
         },
     ));
-    assert!(engine.pause().is_paused());
-    assert_eq!(
+    assert!(!engine.pause().is_paused());
+    assert_ne!(
         engine
             .availability_diagnostic(&ThreadId::new("thread-a"))
             .await

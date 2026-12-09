@@ -633,7 +633,7 @@ pub struct AppHolder {
 /// How a batch of observed input events was judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HumanInput {
-    /// A person's event: every app input on this host is paused.
+    /// A person's event. The host is not hard-paused; the engine yields the driven window.
     Paused,
     /// Every judged event was the agents' own.
     Agents,
@@ -724,11 +724,11 @@ impl ScreenPause {
         }
     }
 
-    /// Judges observed events in time order (v1 humanInput, with GOAT 2's pause): an event later
+    /// Judges observed events in time order (v1 humanInput): an event later
     /// than `now`, more than REPORT_SKEW_MS old, not newer than KEEP_MS (v1 remembers), or not
     /// after the last resume is not judged. An event a covering span of its kind contains is the
-    /// agents'; the first event none contains is a person's and pauses the host. `kind` None =
-    /// unknown kind (a person's).
+    /// agents'; the first event none contains is a person's. That does not hard-pause the host
+    /// (the engine yields the driven window). `kind` None = unknown kind (a person's).
     pub fn human_input(&mut self, now: i64, events: &[(i64, Option<InputKind>)]) -> HumanInput {
         let events: Vec<(i64, &[InputKind])> = events
             .iter()
@@ -769,10 +769,9 @@ impl ScreenPause {
             if covered {
                 continue;
             }
-            if self.paused_at.is_none() {
-                self.safety_generation = self.safety_generation.wrapping_add(1);
-            }
-            self.paused_at.get_or_insert(at);
+            // Bumps the capture-restore generation so an in-flight screenshot does not redraw the
+            // cursor over a person, without holding the host-wide pause.
+            self.safety_generation = self.safety_generation.wrapping_add(1);
             return HumanInput::Paused;
         }
         if judged {
@@ -780,6 +779,16 @@ impl ScreenPause {
         } else {
             HumanInput::Refused
         }
+    }
+
+    /// Explicit person hold: every non-read app call waits for Resume. Ordinary human input no
+    /// longer sets it (it yields the driven window); tests use it to exercise the Resume path.
+    #[cfg(test)]
+    pub fn hold_for_person(&mut self, at: i64) {
+        if self.paused_at.is_none() {
+            self.safety_generation = self.safety_generation.wrapping_add(1);
+        }
+        self.paused_at.get_or_insert(at);
     }
 
     /// A person pressed Resume at `now`; input from before then cannot pause again.
@@ -1144,6 +1153,15 @@ mod tests {
             pause.human_input(10_300, &[(10_250, Some(InputKind::Keyboard))]),
             HumanInput::Paused
         );
+        assert!(
+            !pause.is_paused(),
+            "an uncovered key yields the driven window; it does not hard-pause the host"
+        );
+        assert_eq!(
+            admit(&pause, &leases, &t("a"), &app(7, "x"), 10_400),
+            Ok(())
+        );
+        pause.hold_for_person(10_300);
         assert!(pause.is_paused());
         assert_eq!(
             admit(&pause, &leases, &t("a"), &app(7, "x"), 10_400),

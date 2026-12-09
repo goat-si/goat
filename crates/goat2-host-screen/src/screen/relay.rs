@@ -482,10 +482,17 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::Network { tab_ref, .. }
         | ScreenTabRequest::WsFrames { tab_ref, .. }
         | ScreenTabRequest::Analyze { tab_ref }
+        | ScreenTabRequest::WaitForFunction { tab_ref, .. }
+        | ScreenTabRequest::WaitForDownload { tab_ref, .. }
+        | ScreenTabRequest::Pdf { tab_ref, .. }
+        | ScreenTabRequest::ExportHar { tab_ref, .. }
+        | ScreenTabRequest::Route { tab_ref, .. }
+        | ScreenTabRequest::Unroute { tab_ref, .. }
         | ScreenTabRequest::FillSecret { tab_ref, .. }
         | ScreenTabRequest::FillLogin { tab_ref, .. }
         | ScreenTabRequest::FillCard { tab_ref, .. } => Some(tab_ref),
         ScreenTabRequest::Open { .. }
+        | ScreenTabRequest::OpenWithProfile { .. }
         | ScreenTabRequest::ListTabs {}
         | ScreenTabRequest::SelectTab { .. }
         | ScreenTabRequest::Receipt { .. }

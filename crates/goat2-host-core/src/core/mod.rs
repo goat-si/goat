@@ -60,6 +60,7 @@ pub mod live_residency;
 #[cfg(test)]
 mod live_residency_tests;
 pub(crate) mod mcp_lazy;
+mod mcp_oauth_scope;
 pub mod mcp_ops;
 #[cfg(all(test, unix))]
 mod mcp_telemetry_tests;
@@ -69,7 +70,8 @@ mod mcp_terminal_tests;
 pub mod memory_withdraw;
 #[cfg(test)]
 mod memory_withdraw_tests;
-pub mod phone_policy;
+// Moved to goat2-host-ports (S6 remote phone, host-core lines ratchet); `core::phone_policy` keeps resolving.
+pub use goat2_host_ports::phone_policy;
 pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
 use goat2_host_ports::core::pressure_schedule;

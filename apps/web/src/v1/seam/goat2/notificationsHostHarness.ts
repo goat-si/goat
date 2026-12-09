@@ -177,7 +177,8 @@ export function connectedDesk(n: number, opts: { wake?: "frame" | "watch"; inter
   /** A card change as the host writes it (a goat.jsonl line): new fields, appliedSeq + 1, a new updatedAt, a new cardSeq.
    * sameStamp keeps appliedSeq and updatedAt, as the frozen-clock demo host can (fakeHost.ts touch). */
   const change = (id: string, patch: Partial<ThreadCard>, opts: { sameStamp?: boolean } = {}) => {
-    const card = index.cards.get(id)!;
+    const card = index.cards.get(id);
+    if (card === undefined) throw new Error(`missing card ${id}`);
     return index.put(opts.sameStamp ? { ...card, ...patch } : { ...card, ...patch, appliedSeq: card.appliedSeq + 1, updatedAt: at(30 + card.appliedSeq) });
   };
   return { index, shown, connect, lagReset, live, drop, change, client, watch, cursor: () => lastCursor };

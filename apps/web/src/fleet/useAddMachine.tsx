@@ -1,16 +1,21 @@
-// Add a machine entry points (Fleet header, Settings › Machines): shown only while the host advertises
-// host_status.sshConnect (PART1 split-feature switch), opening the AddMachineDialog against this host.
+// Add a machine entry points (Fleet header, Settings > Machines): shown when the host advertises
+// sshConnect, machineInvite, or codeJoin capabilities, opening the AddMachineDialog against this host.
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type { FleetMachine } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
 import { tailscaleOffKey } from "../identity/tailscaleReach.ts";
-import { AddMachineDialog, type AddMachineFleet, type AddMachinePort } from "./AddMachineDialog.tsx";
+import {
+  AddMachineDialog,
+  type AddMachineFleet,
+  type AddMachineIdentityInfo,
+  type AddMachinePort,
+} from "./AddMachineDialog.tsx";
 import { machineOnline } from "./machineState.ts";
 
 type CapabilityStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => boolean };
-type Capability = "sshConnect" | "tailnetPeers";
+type Capability = "sshConnect" | "tailnetPeers" | "codeJoin" | "machineInvite";
 const stores = new WeakMap<HostClient, Partial<Record<Capability, CapabilityStore>>>();
 
 function capabilityStore(client: HostClient, field: Capability): CapabilityStore {
@@ -19,7 +24,14 @@ function capabilityStore(client: HostClient, field: Capability): CapabilityStore
   let store = byField[field];
   if (!store) {
     let enabled = false;
-    const watch = field === "sshConnect" ? client.watchSshConnectCapability.bind(client) : client.watchTailnetPeersCapability.bind(client);
+    const watch =
+      field === "sshConnect"
+        ? client.watchSshConnectCapability.bind(client)
+        : field === "tailnetPeers"
+          ? client.watchTailnetPeersCapability.bind(client)
+          : field === "codeJoin"
+            ? client.watchCodeJoinCapability.bind(client)
+            : client.watchMachineInviteCapability.bind(client);
     store = {
       subscribe: (cb) =>
         watch((value) => {
@@ -40,13 +52,29 @@ function useCapability(client: HostClient | null, field: Capability): boolean {
   return useSyncExternalStore(store.subscribe, store.get, store.get);
 }
 
-export function hostAddMachinePort(client: HostClient, tailnetPeers = false): AddMachinePort {
+export function hostAddMachinePort(
+  client: HostClient,
+  caps: boolean | { readonly tailnetPeers?: boolean; readonly codeJoin?: boolean; readonly machineInvite?: boolean } = false,
+): AddMachinePort {
+  const resolved = typeof caps === "boolean" ? { tailnetPeers: caps } : caps;
   return {
     listHosts: () => client.sshHostsList(),
-    ...(tailnetPeers ? { listTailnetPeers: () => client.tailnetPeersList() } : {}),
+    ...(resolved.tailnetPeers ? { listTailnetPeers: () => client.tailnetPeersList() } : {}),
     connect: (input) => client.sshConnect(input),
     forget: (alias) => client.sshForget(alias),
     lease: (leaseId, release) => client.lanLease(leaseId, release),
+    ...(resolved.machineInvite
+      ? {
+          createInvite: () => client.machineInviteCreate(),
+          joinInvite: (input) => client.machineJoinInvite(input),
+        }
+      : {}),
+    ...(resolved.codeJoin
+      ? {
+          codeJoinStart: (input) => client.codeJoinStart(input),
+          codeJoinFinish: (joinId, confirm) => client.codeJoinFinish(joinId, confirm),
+        }
+      : {}),
   };
 }
 
@@ -64,25 +92,38 @@ export function addMachineFleet(machines: ReadonlyArray<FleetMachine>, open: (no
  * to render. fleet: this fleet's machines and how to open one, so a tailnet device already in it is opened. */
 export function useAddMachine(options?: { readonly onJoined?: () => void; readonly fleet?: AddMachineFleet }): {
   readonly available: boolean;
+  readonly sshAvailable: boolean;
   readonly open: () => void;
   readonly openWithTarget: (target: string) => void;
   readonly dialog: ReactNode;
 } {
   const client = useOptionalHostClient();
-  const available = useCapability(client, "sshConnect");
+  const sshConnect = useCapability(client, "sshConnect");
   const tailnetPeers = useCapability(client, "tailnetPeers");
+  const codeJoin = useCapability(client, "codeJoin");
+  const machineInvite = useCapability(client, "machineInvite");
+  const available = sshConnect || machineInvite || codeJoin;
   // null while closed; the host field's first value while open.
   const [openTarget, setOpenTarget] = useState<string | null>(null);
   // Tailscale may have been turned on or off since the host last answered: read it again when the dialog opens.
   const identity = useMachineIdentity();
   const tailscaleOff = tailscaleOffKey(identity.state);
+  const identityInfo: AddMachineIdentityInfo | undefined =
+    identity.state.status === "ready"
+      ? {
+          machines: identity.state.identity.machines,
+          account: identity.state.identity.account,
+          machineName: identity.state.identity.machineName ?? null,
+        }
+      : undefined;
   const dialog =
     openTarget !== null && client ? (
       <AddMachineDialog
-        port={hostAddMachinePort(client, tailnetPeers)}
+        port={hostAddMachinePort(client, { tailnetPeers, codeJoin, machineInvite })}
         tailscaleOff={tailscaleOff}
         initialTarget={openTarget}
         fleet={options?.fleet}
+        identity={identityInfo}
         onJoined={() => {
           // The fleet grew: read this machine's identity again (its machine count) and tell the caller.
           if (identity.state.status !== "unsupported") void identity.refresh();
@@ -97,5 +138,5 @@ export function useAddMachine(options?: { readonly onJoined?: () => void; readon
     if (identity.state.status !== "unsupported") void identity.refresh();
   };
   const open = () => openWithTarget("");
-  return { available, open, openWithTarget, dialog };
+  return { available, sshAvailable: sshConnect, open, openWithTarget, dialog };
 }

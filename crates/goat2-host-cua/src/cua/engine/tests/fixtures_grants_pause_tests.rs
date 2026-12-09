@@ -208,6 +208,16 @@ read line
     }
 }
 
+/// #4146: only a person turns computer use on, so no `computer_use_disabled` answer tells its
+/// reader (often an agent) to turn it on itself, and each one names Settings > Computer use.
+pub(crate) fn assert_person_only_disabled_copy(text: &str) {
+    assert!(text.contains("Settings > Computer use"), "{text}");
+    assert!(!text.contains("Settings > Permissions"), "{text}");
+    assert!(text.contains("Only a person"), "{text}");
+    assert!(!text.contains("Turn on Computer Use"), "{text}");
+    assert!(!text.contains("Turn it on"), "{text}");
+}
+
 #[tokio::test]
 async fn disabled_toggle_fails_closed_on_readiness_and_calls() {
     let desk = Arc::new(Desk::default());
@@ -220,19 +230,31 @@ async fn disabled_toggle_fails_closed_on_readiness_and_calls() {
     tx.send_modify(|s| s.computer_use_enabled = false);
     assert!(!engine.is_enabled());
     let c = ctx(None, None);
-    assert_eq!(
-        engine.readiness(&c.thread).await,
-        AppReadiness::NotReady {
-            code: "computer_use_disabled",
-            next_step: "Computer use is turned off in Settings > Permissions. Turn it on to let agents use desktop apps.",
-        }
-    );
+    let AppReadiness::NotReady { code, next_step } = engine.readiness(&c.thread).await else {
+        panic!("readiness must refuse while computer use is off");
+    };
+    assert_eq!(code, "computer_use_disabled");
+    assert_person_only_disabled_copy(next_step);
+    let diag = engine.availability_diagnostic(&c.thread).await;
+    assert_eq!(diag.code, "computer_use_disabled");
+    assert!(diag.message.contains("Settings > Computer use"), "{}", diag.message);
+    assert_person_only_disabled_copy(diag.next_step.as_deref().unwrap_or_default());
     let err = engine
         .call(c, AppMethod::ListApps, json!({}))
         .await
         .unwrap_err();
     assert_eq!(err.code(), "computer_use_disabled");
     assert_eq!(err.effect(), Effect::NotSent);
+    assert!(err.message().contains("Settings > Computer use"), "{}", err.message());
+    assert_person_only_disabled_copy(err.next_step().unwrap_or_default());
+    assert_eq!(
+        super::COMPUTER_USE_DISABLED_TEXT,
+        format!(
+            "{} {}",
+            super::COMPUTER_USE_DISABLED_MESSAGE,
+            super::COMPUTER_USE_DISABLED_NEXT_STEP
+        )
+    );
 }
 
 #[cfg(unix)]
@@ -819,8 +841,8 @@ async fn a_stopped_threads_lease_no_longer_holds_the_app() {
     );
 }
 
-/// A person's input pauses every app input (screen_paused, nothing sent) and opens one
-/// Resume request for the thread's run; the person's Resume there lifts the pause.
+/// An uncovered person event does not hard-pause the host. An explicit hold does: every app
+/// input answers screen_paused, nothing sent, and opens one Resume request; Resume lifts it.
 #[tokio::test]
 async fn a_persons_input_pauses_until_they_resume() {
     let desk = Arc::new(Desk::default());
@@ -838,13 +860,15 @@ async fn a_persons_input_pauses_until_they_resume() {
             .await
             .unwrap();
     }
-    // Inside the judging window: an event no agent call covers is a person's.
     let judged = engine.pause().human_input(
         now_ms(),
         &[(now_ms(), Some(super::super::input_log::InputKind::Pointer))],
     );
     assert_eq!(judged, super::super::leases::HumanInput::Paused);
-    let paused_at = engine.pause().paused_at().expect("paused");
+    assert!(engine.pause().paused_at().is_none());
+    let held_at = now_ms();
+    engine.pause().hold_for_person(held_at);
+    let paused_at = engine.pause().paused_at().expect("explicit hold");
     for _ in 0..2 {
         let mut inner = engine.inner.lock().await;
         let error = engine
@@ -881,10 +905,7 @@ async fn a_resume_on_any_conversation_lifts_the_pause_for_all() {
             .await
             .unwrap();
     }
-    engine.pause().human_input(
-        now_ms(),
-        &[(now_ms(), Some(super::super::input_log::InputKind::Keyboard))],
-    );
+    engine.pause().hold_for_person(now_ms());
     assert!(engine.pause().is_paused());
     let mut other = ctx(None, None);
     other.thread = ThreadId::new("thread-b");

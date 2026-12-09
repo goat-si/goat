@@ -537,6 +537,7 @@ fn classified_safety(
     let structured = Value::Object(structured);
     classify_computer_use_action_outcome(
         &action_result_from_driver(&DriverToolResult {
+            tool,
             is_error: failed,
             text: "",
             structured: &structured,

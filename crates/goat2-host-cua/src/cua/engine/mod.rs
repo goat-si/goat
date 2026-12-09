@@ -131,6 +131,7 @@ mod readiness_wedge;
 mod session;
 mod settings_overlay;
 mod stop;
+mod window_yield;
 
 use self::activity_stop::{
     ActivityHandle, EngineStopHandle, MonitoredHumanEvent, hide_active_overlay_with_reason,
@@ -138,6 +139,16 @@ use self::activity_stop::{
 };
 use self::driver_adapters::{LaunchVia, ObserveVia, SettleVia, UnlockedWaitVia};
 pub use self::errors_redaction::{app_error, secure_input_active};
+
+/// `computer_use_disabled`: computer use is off on this host (#4146). Only a person turns it on,
+/// so the next step never tells its reader (often an agent) to do it.
+pub const COMPUTER_USE_DISABLED_MESSAGE: &str =
+    "Computer use is turned off in Settings > Computer use.";
+/// The next step for [COMPUTER_USE_DISABLED_MESSAGE].
+pub const COMPUTER_USE_DISABLED_NEXT_STEP: &str = "Only a person can turn it back on, in Settings > Computer use. Ask them if you need desktop apps, and stop desktop app work until they do.";
+/// [COMPUTER_USE_DISABLED_MESSAGE] and [COMPUTER_USE_DISABLED_NEXT_STEP] in one line, for answers
+/// with a single text.
+pub const COMPUTER_USE_DISABLED_TEXT: &str = "Computer use is turned off in Settings > Computer use. Only a person can turn it back on, in Settings > Computer use. Ask them if you need desktop apps, and stop desktop app work until they do.";
 use self::errors_redaction::{
     collect_bound_window_secure_state, extract_capture_reply_secure_state, not_sent,
     permission_declined, push_unique_redact_rect, redaction_failed_refusal,
@@ -637,6 +648,8 @@ pub struct CuaAppEngine {
     /// The host-wide screen pause, outside [Inner] so the human-input monitor judges events
     /// while an app call holds the engine.
     pause: Arc<std::sync::Mutex<ScreenPause>>,
+    /// Window yields for a person using the desktop. Not a host-wide pause.
+    window_yield: Arc<window_yield::WindowYield>,
     /// Events are judged until this wall ms: the lease idle window after the last admitted
     /// input, so a person using the Mac with no agent at work never pauses anything.
     active_until: Arc<std::sync::atomic::AtomicI64>,

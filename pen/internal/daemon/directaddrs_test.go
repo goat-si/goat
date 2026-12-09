@@ -89,9 +89,9 @@ func TestTheAddrsStreamAnswersOnlyAListedPhone(t *testing.T) {
 	})
 }
 
-// The candidates are the addrs record's addresses and the private LAN addresses the mDNS advertisement would hold,
-// without link-local or public ones, all on the listener's port; a listener bound to one IP gives only that IP, and
-// no listener gives none.
+// The candidates are the addrs record's addresses, sorted, then the LAN addresses (private IPv4 on a real adapter,
+// default route first, never link-local, public, loopback or a Tailscale address on another interface), all on the
+// listener's port; a listener bound to one IP gives only that IP, and no listener gives none.
 func TestDirectCandidatesArePrivateAddressesOnTheListenerPort(t *testing.T) {
 	ifaces := []IfaceAddr{
 		{Name: "en0", MTU: 1500, Addr: netip.MustParseAddr("192.168.1.20")},
@@ -104,12 +104,14 @@ func TestDirectCandidatesArePrivateAddressesOnTheListenerPort(t *testing.T) {
 		{Name: "utun4", MTU: 1280, Addr: netip.MustParseAddr("100.101.1.2")},
 		{Name: "utun4", MTU: 1280, Addr: netip.MustParseAddr("fd7a:115c:a1e0::9")},
 	}
-	d := &Daemon{opt: Options{DirectAddrs: []string{"172.16.0.9"}, InterfaceAddrs: func() []IfaceAddr { return ifaces }}}
+	accept := func(context.Context, netip.AddrPort) error { return nil }
+	d := &Daemon{opt: Options{DirectAddrs: []string{"172.16.0.9"}, InterfaceAddrs: func() []IfaceAddr { return ifaces },
+		DefaultRouteAddr: route("10.1.2.3"), DirectProbe: accept}}
 	if got := d.directCandidates(); got != nil {
 		t.Fatalf("no listener: %v, want none", got)
 	}
 	d.direct.listeners = []*boundListener{{addr: "[::]:47021"}}
-	want := []string{"10.1.2.3:47021", "100.101.1.2:47021", "172.16.0.9:47021", "192.168.1.20:47021", "[fd7a:115c:a1e0::9]:47021"}
+	want := []string{"100.101.1.2:47021", "172.16.0.9:47021", "[fd7a:115c:a1e0::9]:47021", "10.1.2.3:47021", "192.168.1.20:47021"}
 	if got := d.directCandidates(); !slices.Equal(got, want) {
 		t.Fatalf("candidates = %v, want %v", got, want)
 	}
@@ -121,7 +123,7 @@ func TestDirectCandidatesArePrivateAddressesOnTheListenerPort(t *testing.T) {
 	for i := range 40 {
 		many = append(many, IfaceAddr{Name: "en0", MTU: 1500, Addr: netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 1)})})
 	}
-	d = &Daemon{opt: Options{InterfaceAddrs: func() []IfaceAddr { return many }}}
+	d = &Daemon{opt: Options{InterfaceAddrs: func() []IfaceAddr { return many }, DefaultRouteAddr: route(""), DirectProbe: accept}}
 	d.direct.listeners = []*boundListener{{addr: "0.0.0.0:47021"}}
 	if got := d.directCandidates(); len(got) != directaddrs.MaxAddrs {
 		t.Fatalf("%d candidates, want the cap %d", len(got), directaddrs.MaxAddrs)

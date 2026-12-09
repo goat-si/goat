@@ -1632,6 +1632,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::CodeJoinStart { .. }
         | ClientFrame::CodeJoinFinish { .. }
         | ClientFrame::CodeJoinAnswer { .. }
+        // Minting or redeeming a desktop-to-desktop Pen 2 invite token happens at this computer only.
+        | ClientFrame::MachineInviteCreate { .. }
+        | ClientFrame::MachineJoinInvite { .. }
         // Connections on this network open for an Add a machine dialog at this computer (pen-lan-off rule 4 B).
         | ClientFrame::LanLease { .. }
         | ClientFrame::FleetUpdateApply { .. }

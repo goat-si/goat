@@ -275,6 +275,7 @@ pub(super) struct MonitoredHumanEvent {
 /// (immune to backward wall-clock steps).
 pub(super) fn record_monitored_human_input(
     pause: &std::sync::Mutex<ScreenPause>,
+    window_yield: &super::window_yield::WindowYield,
     cursor_phases: &std::sync::RwLock<Option<ScreenCursorPhases>>,
     active_cursor_targets: &std::sync::Mutex<HashMap<(ThreadId, String), ScreenTargetRef>>,
     active_until: &std::sync::atomic::AtomicI64,
@@ -286,21 +287,31 @@ pub(super) fn record_monitored_human_input(
     {
         return false;
     }
-    let paused = {
+    let noted = {
         let mut pause = pause.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = pause.human_input_of_kinds(event.now, &[(event.at, event.kinds)]);
-        pause.is_paused()
+        let judged = pause.human_input_of_kinds(event.now, &[(event.at, event.kinds)]);
+        if judged == crate::cua::leases::HumanInput::Paused {
+            // A single-clock source (Linux, Windows) reports both kinds: the yield treats it as unknown.
+            let kind = match event.kinds {
+                [kind] => Some(*kind),
+                _ => None,
+            };
+            window_yield.note_human(super::window_yield::human_kind(kind));
+            true
+        } else {
+            false
+        }
     };
-    if paused {
+    if noted {
         // Privacy Rule 4: local desktop keyboard/pointer input ALWAYS wins over remote live view.
-        live_control_state.revoke_all();
+        live_control_state.revoke_remote();
         pause_all_cursors_with(
             cursor_phases,
             active_cursor_targets,
             CursorHideReason::HumanInput,
         );
     }
-    paused
+    noted
 }
 
 #[derive(Clone)]

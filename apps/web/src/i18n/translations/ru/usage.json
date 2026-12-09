@@ -1,5 +1,6 @@
 {
   "usage.fleet.exhaustedCount": "Лимит исчерпан: {count}",
+  "usage.fleet.feedUnsupported": "Этот хост не сообщает лимиты других машин. Обновите GOAT на этой машине, чтобы их увидеть.",
   "usage.fleet.likelySameAccount": "Вероятно, тот же аккаунт",
   "usage.fleet.likelySameAccountDetail": "Лимиты на этих машинах сбрасываются в одну и ту же секунду. Провайдер не сообщает аккаунт.",
   "usage.fleet.localAccount": "Локальный аккаунт",

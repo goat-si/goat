@@ -424,7 +424,8 @@ function ChangedFilesRows({
           />
         )}
         {indices.map((index) => {
-          const row = rows[index]!;
+          const row = rows[index];
+          if (row === undefined) return null;
           return (
             <div
               key={`${row.node.kind}:${row.node.path}`}
