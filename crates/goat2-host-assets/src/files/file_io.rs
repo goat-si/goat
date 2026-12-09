@@ -34,6 +34,10 @@ pub(crate) use write_file::AFTER_MISSING;
 use write_file::names_dos_device;
 #[cfg(test)]
 use write_file::resolve_write_target_on;
+// Keeps the crate path this test type had before the W3-2 split; no caller uses it there today.
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use write_file::MissingHook;
 pub use write_file::{
     canonical_known_root, canonical_workspace_cwd, create, inside_known_root, known_workspace,
     relative_display, write,

@@ -36,6 +36,9 @@ pub use storage::content_type_for_path;
 pub(crate) use storage::{
     create_owner_only_dir, create_owner_only_file, tighten_existing_dir, tighten_existing_file,
 };
+// Keeps the crate path this function had before the W3-2 split; no caller uses it there today.
+#[allow(unused_imports)]
+pub(crate) use storage::set_owner_only_mode;
 use storage::{
     extension_for, open_blob_no_follow, tighten_open_file, valid_blob_name, write_new_blob,
 };
