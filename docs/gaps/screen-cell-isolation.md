@@ -37,8 +37,53 @@ validation with the actual long-lived child and workload.
   Sandbox initialization, descriptor enumeration or limit failure is fatal.
   The startup and child protocol are exercised on macOS; behavior across supported
   macOS versions still requires validation.
-- Windows and other platforms: unsupported; the helper returns an error. A
-  restricted token, job, handle cleanup, environment cleanup and appropriate
-  filesystem/network restrictions remain to be implemented and verified.
+- Windows: the parent (`goat2-host-screen` `win_sandbox::spawn_sandboxed`)
+  starts the child suspended in a per-spawn AppContainer with no capabilities,
+  inside a Job Object without breakaway, with only the three stdio handles
+  inherited (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), an environment of
+  `SystemRoot`, `LOCALAPPDATA`, `TEMP` and `TMP`, and creation-time mitigations
+  (dynamic code, strict handle checks, win32k system calls, extension points,
+  non-system fonts, remote and low-label images, child processes). The parent
+  checks the token, job and two of those mitigations before it resumes the
+  child. The child's `isolation::apply()` then enforces its own floor and fails
+  closed at the first unmet step:
+  1. The token is an AppContainer token with zero capabilities.
+  2. Every environment variable name is on the allowlist above; then all are
+     deleted and the environment block must be empty. The C runtime keeps its
+     own startup copy of those four non-secret paths.
+  3. The process's own job (`QueryInformationJobObject` on the calling process;
+     the child never nests a job, since Windows refuses nested jobs whose
+     hierarchy has UI restrictions) allows no breakaway and limits the process
+     to one active process, at most 512 MiB of committed memory and 60 seconds
+     of user CPU time, ends it on an unhandled exception, and sets all eight UI
+     restrictions (desktop, display settings, exit windows, global atoms, user
+     handles, clipboard read and write, system parameters).
+  4. The child-process mitigation (no child processes, no secure-process
+     exception) is active. It is only checked: `SetProcessMitigationPolicy`
+     does not document it, so only the parent can set it.
+  5. Dynamic code prohibition (without thread opt-out or remote downgrade),
+     strict handle checks (permanent) and extension point disabling are active;
+     the child turns on any that are missing and reads them back. Win32k system
+     call disabling stays with the parent, which has an opt-out
+     (`GOAT2_WIN_SANDBOX_DISABLE_WIN32K_MITIGATION=1`) for security products
+     that inject win32k-calling DLLs.
+  6. Every inheritable handle is closed except stdin, stdout, stderr and the
+     console and current-directory handles from the process parameters; those
+     are made non-inheritable, and no inheritable handle may remain.
+
+  Preferring System32 images and Microsoft-signed images are then requested on
+  a best-effort basis. Network, filesystem and registry access are limited by
+  the AppContainer: no capabilities means no network access, and only objects
+  granted to AppContainers or to this container's SID are reachable. There is
+  no system-call filter equivalent to the Linux seccomp policy, and the process
+  can still read files that grant read access to all application packages
+  (most of `%SystemRoot%`). The job's memory limit counts committed memory, so
+  it differs from the Linux address-space limit. Unit tests check the job,
+  mitigation and environment rules on every platform. The Windows test in
+  `crates/goat2-screen-cell/tests/isolation.rs` runs the steps that need no
+  AppContainer, and goat2-host-screen's Windows tests run the full helper under
+  the real sandbox. Neither crate is in CI's Windows unit test list yet, so
+  those tests run only when invoked natively on Windows.
+- Other platforms: unsupported; the helper returns an error.
 
 Linux tests exercise the integrated child's restrictions and QuickJS protocol.

@@ -1,9 +1,130 @@
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 
 #[path = "../src/isolation.rs"]
 mod isolation;
 
 use std::process::Command;
+
+/// Runs the isolation steps that need no AppContainer in a child of this test binary: the
+/// full apply() under the host's AppContainer and job is covered by goat2-host-screen's
+/// windows_first_run_probe_passes_with_the_built_helper.
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_isolation_clears_env_closes_handles_and_keeps_quickjs_running() {
+    use std::os::windows::io::AsRawHandle;
+    let held = std::env::temp_dir().join(format!(
+        "goat2-screen-cell-handle-probe-{}.txt",
+        std::process::id()
+    ));
+    let file = std::fs::File::create(&held).unwrap();
+    let handle = file.as_raw_handle() as usize;
+    isolation::windows_testing::make_inheritable(handle).unwrap();
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "windows_isolation_probe_child", "--nocapture"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env_clear()
+        .env("SystemRoot", &system_root)
+        .env("TEMP", std::env::temp_dir())
+        .env("GOAT2_TEST_ISOLATION_PROBE", "yes")
+        .env("GOAT2_TEST_INHERITED_HANDLE", handle.to_string())
+        .output()
+        .unwrap();
+    drop(file);
+    let _ = std::fs::remove_file(&held);
+    assert!(
+        output.status.success(),
+        "probe failed: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("windows probe passed"),
+        "the probe body did not run: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_isolation_probe_child() {
+    use isolation::windows_testing as win;
+    if std::env::var_os("GOAT2_TEST_ISOLATION_PROBE").is_none() {
+        return;
+    }
+    let handle: usize = std::env::var("GOAT2_TEST_INHERITED_HANDLE")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let cmd =
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+    assert!(cmd.is_file(), "{}", cmd.display());
+    assert!(
+        win::handle_is_open(handle),
+        "the parent's handle was not inherited"
+    );
+
+    // Outside the host's AppContainer the whole helper refuses at its first step and changes
+    // nothing.
+    let err = isolation::apply().unwrap_err().to_string();
+    assert!(err.starts_with("TokenIsAppContainer"), "{err}");
+    assert!(std::env::var_os("SystemRoot").is_some());
+    assert!(win::handle_is_open(handle));
+
+    // A variable outside the allowlist fails closed and deletes nothing.
+    let err = win::clear_environment().unwrap_err().to_string();
+    assert!(err.contains("unexpected environment variable"), "{err}");
+    assert!(std::env::var_os("SystemRoot").is_some());
+    unsafe {
+        std::env::remove_var("GOAT2_TEST_ISOLATION_PROBE");
+        std::env::remove_var("GOAT2_TEST_INHERITED_HANDLE");
+    }
+    win::clear_environment().unwrap();
+    assert!(std::env::vars_os().next().is_none());
+
+    win::close_inherited_handles().unwrap();
+    assert!(
+        !win::handle_is_open(handle),
+        "the inherited handle is still open"
+    );
+    // The current directory handle is kept: relative paths still resolve.
+    assert!(std::fs::metadata("Cargo.toml").is_ok());
+
+    win::enforce_runtime_mitigations().unwrap();
+    assert_eq!(
+        win::mitigation_flags(win::DYNAMIC_CODE_POLICY).unwrap() & 1,
+        1
+    );
+    assert_eq!(
+        win::mitigation_flags(win::STRICT_HANDLE_CHECK_POLICY).unwrap() & 3,
+        3
+    );
+
+    // QuickJS (no JIT) still runs with dynamic code prohibited.
+    let runtime = rquickjs::Runtime::new().unwrap();
+    let context = rquickjs::Context::full(&runtime).unwrap();
+    let value: i32 = context
+        .with(|ctx| {
+            ctx.eval(
+                "JSON.parse(JSON.stringify({a: [1, 2, 3]})).a.reduce((x, y) => x + y, 0) \
+                 + /b+/.exec('abbbc')[0].length",
+            )
+        })
+        .unwrap();
+    assert_eq!(value, 9);
+
+    // A job without the host's limits is refused.
+    assert!(win::verify_job().is_err());
+    // Under the host's extended limits the policy accepts the job and a second process is refused.
+    win::confine_to_new_job().unwrap();
+    let limits = win::job_limits().unwrap();
+    assert_eq!(isolation::windows_policy::check_job_limits(&limits), Ok(()));
+    assert!(
+        Command::new(&cmd).args(["/C", "exit 0"]).status().is_err(),
+        "a second process started inside the one-process job"
+    );
+    println!("windows probe passed");
+}
 
 #[cfg(target_os = "linux")]
 #[test]
