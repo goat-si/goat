@@ -33,6 +33,20 @@ zero `v1-lift` violations.
   `apps/web/src/{notifications,settings,visualize}/`, `apps/desktop`, `apps/mobile`, `scripts/v1-lift.d`.
 - No visual change: the same strings render, so the PR carries `ui-screenshot-waived` per the task brief.
 
-## Verification plan
-Usage seam Vitest in `@goat2/web`, `@goat2/client` Vitest, `pnpm -r typecheck`, `pnpm check:i18n`,
-`pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts origin/goat2 HEAD`.
+## Reviews
+- A-Gate (Codex gpt-6.1-terra, xhigh): PASS, no P0/P1; its P2 (name `trim` and `TOKEN_SUFFIXES` as dependencies) is folded in above.
+- C-Gate (Codex gpt-6.1-terra, xhigh) on 751705dec7: PASS, no P0/P1; P3 (record the results here) done.
+
+## Verification proofs
+Observed on branch `goat2_v1_usage_number_format` at 751705dec7 (base d0ae3f4e67):
+- `vitest` on `apps/web/src/v1/seam/goat2/usage/` -> 13 files, 52 tests passed (includes the new `usageNumberFormat.test.ts`).
+- A temporary parity test (not committed) compared the local helpers with `@goat/shared/usageFormat` on about 5,000
+  values (edge cases, negatives, NaN, Infinity, random magnitudes up to 1e16, percent digits 0-2): all equal.
+- `python3 scripts/v1-lift.py --check` -> `1571 lifted, 228 bridges, 68 externals, 0 problems`.
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> `0 finding(s)`.
+- `pnpm check:i18n` -> 0 missing keys, 0 problems, 0 new hard-coded text.
+- `pnpm check:ratchets` -> exit 0 (no ceiling changed; `scripts/ratchets.json` untouched).
+- `pnpm --filter @goat2/client test` -> 83 files, 695 tests passed.
+- `pnpm -r typecheck` -> exit 0.
+
+NOT RUN: full web unit and browser suites; Playwright screenshots (no visual change, the same strings render).
