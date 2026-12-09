@@ -14,6 +14,7 @@ import {
   type MobileSocketRouteKind,
 } from "./mobile-socket-governor";
 import { allowedPenRelays, loadPenRelays } from "./penRelays";
+import { penFailureOf, penPaths } from "./penPaths";
 
 type EventType = "open" | "message" | "close" | "error";
 type Listener = (event: Socket.WebSocketEvent) => void;
@@ -162,6 +163,8 @@ export class PenSocket implements Socket.WebSocketLike {
   private native: typeof PenModule | undefined;
   private governorLease: MobileSocketLease | undefined;
   private lastGovernorTouchMs = 0;
+  /** Set while this machine socket counts in penPaths (Part 8 TS-4: the machine's path and diagnosis). */
+  private pathRecorded = false;
 
   constructor(private readonly options: PenSocketOptions) {
     this.backoff = options.backoff ?? getPenSocketBackoff(options.nodeId, options.governor);
@@ -330,6 +333,7 @@ export class PenSocket implements Socket.WebSocketLike {
       }
       this.socketId = socketId;
       this.readyState = 1;
+      this.recordOpenedPath(Pen, socketId);
       this.backoff.onConnected(this.options.now?.());
       this.touchGovernorLease(true);
       this.dispatch("open", { type: "open" });
@@ -344,6 +348,36 @@ export class PenSocket implements Socket.WebSocketLike {
     } catch (error) {
       this.opening = false;
       if (this.readyState !== 3) this.fail(error);
+    }
+  }
+
+  private recordOpenedPath(Pen: typeof PenModule, socketId: string): void {
+    if (this.options.purpose === "pairing") return;
+    this.pathRecorded = true;
+    penPaths.opened(this.options.nodeId, this.requestId, "");
+    // Reading the path is advisory: whatever it does, it never touches the socket.
+    let pending: Promise<PenModule.SocketPathKind>;
+    try {
+      pending = Pen.socketPath(socketId);
+    } catch {
+      return;
+    }
+    void pending.then(
+      (path) => {
+        if (this.readyState === 1 && this.pathRecorded) penPaths.opened(this.options.nodeId, this.requestId, path);
+      },
+      () => undefined,
+    );
+  }
+
+  private recordClosedPath(code: number): void {
+    if (this.options.purpose === "pairing") return;
+    const failure = penFailureOf(this.failure, code);
+    if (this.pathRecorded) {
+      this.pathRecorded = false;
+      penPaths.closed(this.options.nodeId, this.requestId, failure);
+    } else if (this.failure !== undefined) {
+      penPaths.failed(this.options.nodeId, failure);
     }
   }
 
@@ -378,6 +412,7 @@ export class PenSocket implements Socket.WebSocketLike {
       this.recordOverCap();
     }
     this.readyState = 3;
+    this.recordClosedPath(code);
     if (!this.backoffDisconnected) {
       this.backoffDisconnected = true;
       this.backoff.onDisconnected(this.options.now?.());

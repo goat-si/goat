@@ -73,6 +73,8 @@ class GoatPenModule : Module() {
   )
   // LAN discovery of direct candidates (PenLanDiscovery); null without an Android context.
   private val lanDiscovery: PenLanDiscovery? by lazy { appContext.reactContext?.let { PenLanDiscovery(it) } }
+  // Network and VPN changes for the direct-versus-relay re-race (PenNetworkPath); null without an Android context.
+  private val networkPath: PenNetworkPath? by lazy { appContext.reactContext?.let { PenNetworkPath(it) } }
   private var destroyed = false
   private fun decode(s: String): ByteArray = Base64.decode(s, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
   private fun encode(b: ByteArray): String = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
@@ -165,11 +167,19 @@ class GoatPenModule : Module() {
   }
   override fun definition() = ModuleDefinition {
     Name("GoatPen")
-    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError")
+    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged")
     OnCreate {
       useDirectAddrCacheFile()
       lanDiscovery?.startIfUsedBefore()
+      networkPath?.start { summary, satisfied ->
+        emitAccountRoomEvent("onNetworkPathChanged", mapOf("summary" to summary, "satisfied" to satisfied))
+      }
     }
+    AsyncFunction("networkPathSummary") { networkPath?.current() }
+    AsyncFunction("localTailnet") { Penbridge.localTailnet() }
+    AsyncFunction("forgetRelayWinners") { Penbridge.forgetRelayWinners() }
+    AsyncFunction("forgetNodeRelayWinner") { nodeId: String -> Penbridge.forgetNodeRelayWinner(nodeId) }
+    AsyncFunction("socketPath") { id: String -> synchronized(lock) { sockets[id] }?.path() ?: "" }
     AsyncFunction("allowedRelays") { Mobile.allowedRelays().split("\n").filter { it.isNotEmpty() } }
     AsyncFunction("forgetDirectAddrs") { nodeId: String -> useDirectAddrCacheFile(); Penbridge.forgetDirectAddrs(nodeId) }
     AsyncFunction("clearDirectAddrs") { useDirectAddrCacheFile(); Penbridge.clearDirectAddrs() }
@@ -640,6 +650,7 @@ class GoatPenModule : Module() {
 
     OnDestroy {
       lanDiscovery?.stop()
+      networkPath?.stop()
       val all = synchronized(lock) {
         destroyed = true
         opens.values.forEach { it.cancel() }
