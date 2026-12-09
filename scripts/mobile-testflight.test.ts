@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { describe, it } from "node:test";
 
 import {
@@ -11,51 +16,171 @@ import {
   archiveProblems,
   assertGoatPenXcframework,
   exportOptionsPlist,
+  formatDryRunDistributionSummary,
+  formatLoggedCommand,
+  formatNoCredentialsFallbackNotice,
   parseOptions,
   readMachOSection,
+  resolveExternalDistributionPlan,
   resolvePenChannel,
   SIMULATOR_SIGNING_SETTINGS,
   simulatorAppProblems,
   type ArchiveFacts,
 } from "./mobile-testflight.ts";
 
+const SCRIPT_PATH = NodePath.join(
+  NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
+  "mobile-testflight.ts",
+);
+
 describe("parseOptions", () => {
   it("uploads production with an epoch-minute build number by default", () => {
     assert.deepEqual(parseOptions([], 1_792_000_000_000), {
       variant: "production",
       buildNumber: "29866666",
+      buildNumberExplicit: false,
       mode: "upload",
       dryRun: false,
+      externalGroup: null,
+      noExternal: false,
+      whatToTest: null,
+      shortVersion: null,
+      ascBuildId: null,
     });
   });
 
-  it("parses variant, simulator, export-only, dry-run, and explicit build number flags", () => {
-    assert.deepEqual(parseOptions(["--variant", "preview", "--dry-run", "--build-number", "42"]), {
-      variant: "preview",
-      buildNumber: "42",
+  it("parses variant, simulator, export-only, distribute-only, external flags, and dry-run in any order", () => {
+    assert.deepEqual(
+      parseOptions([
+        "--variant",
+        "preview",
+        "--dry-run",
+        "--build-number",
+        "42",
+        "--external-group",
+        "Preview Beta",
+        "--what-to-test",
+        "Check pairing fix",
+        "--short-version",
+        "1.2.0",
+      ]),
+      {
+        variant: "preview",
+        buildNumber: "42",
+        buildNumberExplicit: true,
+        mode: "upload",
+        dryRun: true,
+        externalGroup: "Preview Beta",
+        noExternal: false,
+        whatToTest: "Check pairing fix",
+        shortVersion: "1.2.0",
+        ascBuildId: null,
+      },
+    );
+    assert.deepEqual(
+      parseOptions([
+        "--build-number",
+        "99",
+        "--distribute-only",
+        "--external-group",
+        "grp-1",
+        "--asc-build-id",
+        "build-xyz",
+      ]),
+      {
+        variant: "production",
+        buildNumber: "99",
+        buildNumberExplicit: true,
+        mode: "distribute",
+        dryRun: false,
+        externalGroup: "grp-1",
+        noExternal: false,
+        whatToTest: null,
+        shortVersion: null,
+        ascBuildId: "build-xyz",
+      },
+    );
+    assert.deepEqual(parseOptions(["--no-external"], 1_792_000_000_000), {
+      variant: "production",
+      buildNumber: "29866666",
+      buildNumberExplicit: false,
       mode: "upload",
-      dryRun: true,
+      dryRun: false,
+      externalGroup: null,
+      noExternal: true,
+      whatToTest: null,
+      shortVersion: null,
+      ascBuildId: null,
     });
     assert.deepEqual(parseOptions(["--simulator"], 1_792_000_000_000), {
       variant: "production",
       buildNumber: "29866666",
+      buildNumberExplicit: false,
       mode: "simulator",
       dryRun: false,
+      externalGroup: null,
+      noExternal: false,
+      whatToTest: null,
+      shortVersion: null,
+      ascBuildId: null,
     });
     assert.deepEqual(parseOptions(["--export-only"], 1_792_000_000_000), {
       variant: "production",
       buildNumber: "29866666",
+      buildNumberExplicit: false,
       mode: "export",
       dryRun: false,
+      externalGroup: null,
+      noExternal: false,
+      whatToTest: null,
+      shortVersion: null,
+      ascBuildId: null,
     });
   });
 
-  it("rejects invalid build numbers, disallowed variants, and unknown arguments", () => {
+  it("rejects invalid build numbers, disallowed variants, conflicting flags, and unknown arguments", () => {
     assert.throws(() => parseOptions(["--build-number", "0"]), /positive integer/);
     assert.throws(() => parseOptions(["--build-number", "1.2"]), /positive integer/);
     assert.throws(() => parseOptions(["--build-number"]), /positive integer/);
     assert.throws(() => parseOptions(["--variant", "development"]), /production or preview/);
     assert.throws(() => parseOptions(["--unknown-flag"]), /Unknown argument --unknown-flag/);
+    assert.throws(() => parseOptions(["--external-group", "   "]), /--external-group must be/);
+    assert.throws(() => parseOptions(["--external-group", "--dry-run"]), /--external-group must be/);
+    assert.throws(() => parseOptions(["--what-to-test", "   "]), /--what-to-test must be/);
+    assert.throws(() => parseOptions(["--short-version", "   "]), /--short-version must be/);
+    assert.throws(() => parseOptions(["--asc-build-id", "   "]), /--asc-build-id must be/);
+    assert.throws(
+      () => parseOptions(["--asc-build-id", "build-1"]),
+      /--asc-build-id can only be used with --distribute-only/,
+    );
+    assert.throws(
+      () => parseOptions(["--external-group", "GOAT 2 Beta", "--no-external"]),
+      /Cannot combine --external-group and --no-external/,
+    );
+    assert.throws(
+      () => parseOptions(["--distribute-only"]),
+      /--distribute-only requires an explicit --build-number/,
+    );
+    assert.throws(
+      () => parseOptions(["--distribute-only", "--build-number", "42"]),
+      /--distribute-only requires --short-version .* or --asc-build-id/,
+    );
+    assert.throws(
+      () => parseOptions(["--distribute-only", "--build-number", "42", "--short-version", "1.0.0", "--no-external"]),
+      /Cannot combine --distribute-only and --no-external/,
+    );
+    assert.throws(
+      () => parseOptions(["--simulator", "--export-only"]),
+      /Cannot combine --simulator and --export-only/,
+    );
+    assert.throws(
+      () => parseOptions(["--distribute-only", "--build-number", "42", "--short-version", "1.0.0", "--simulator"]),
+      /Cannot combine --distribute-only and --simulator/,
+    );
+    assert.throws(
+      () => parseOptions(["--export-only", "--external-group", "GOAT 2 Beta"]),
+      /Cannot combine --export-only with --external-group/,
+    );
   });
 });
 
@@ -64,16 +189,19 @@ describe("apiKeyArgs", () => {
     assert.equal(apiKeyArgs({}), null);
   });
 
-  it("returns full xcodebuild authentication flags when all three variables are set", () => {
+  it("returns full xcodebuild authentication flags and expands ~/ in ASC_KEY_PATH", () => {
     assert.deepEqual(
-      apiKeyArgs({
-        ASC_KEY_PATH: " /keys/AuthKey_ABC123.p8 ",
-        ASC_KEY_ID: " ABC123 ",
-        ASC_ISSUER_ID: " 11111111-2222-3333-4444-555555555555 ",
-      }),
+      apiKeyArgs(
+        {
+          ASC_KEY_PATH: " ~/keys/AuthKey_ABC123.p8 ",
+          ASC_KEY_ID: " ABC123 ",
+          ASC_ISSUER_ID: " 11111111-2222-3333-4444-555555555555 ",
+        },
+        { homeDir: "/Users/tester" },
+      ),
       [
         "-authenticationKeyPath",
-        "/keys/AuthKey_ABC123.p8",
+        "/Users/tester/keys/AuthKey_ABC123.p8",
         "-authenticationKeyID",
         "ABC123",
         "-authenticationKeyIssuerID",
@@ -88,6 +216,165 @@ describe("apiKeyArgs", () => {
       () => apiKeyArgs({ ASC_KEY_PATH: "/keys/AuthKey.p8", ASC_KEY_ID: "ABC123" }),
       /ASC_ISSUER_ID/,
     );
+  });
+
+  it("redacts authenticationKey* flag values when formatting logged xcodebuild commands", () => {
+    const formatted = formatLoggedCommand("xcodebuild", [
+      "-allowProvisioningUpdates",
+      "-authenticationKeyPath",
+      "/secret/AuthKey_ABC123.p8",
+      "-authenticationKeyID",
+      "ABC123",
+      "-authenticationKeyIssuerID",
+      "11111111-2222-3333-4444-555555555555",
+      "archive",
+    ]);
+    assert.doesNotMatch(formatted, /AuthKey_ABC123|ABC123|11111111-2222/);
+    assert.match(
+      formatted,
+      /-authenticationKeyPath \[REDACTED\] -authenticationKeyID \[REDACTED\] -authenticationKeyIssuerID \[REDACTED\] archive/,
+    );
+  });
+});
+
+describe("resolveExternalDistributionPlan and formatting", () => {
+  const creds = { keyPath: "/keys/AuthKey.p8", keyId: "KEY1", issuerId: "ISSUER1" } as const;
+
+  it("defaults production upload to ASC_EXTERNAL_GROUP or GOAT 2 Beta, and preview upload to disabled", () => {
+    const prodOpts = parseOptions([], 1_792_000_000_000);
+    assert.deepEqual(resolveExternalDistributionPlan(prodOpts, {}, creds), {
+      enabled: true,
+      groupTarget: "GOAT 2 Beta",
+      whatToTest: "GOAT 2 mobile beta (build 29866666).",
+    });
+    assert.deepEqual(
+      resolveExternalDistributionPlan(prodOpts, { ASC_EXTERNAL_GROUP: "  Custom Group  " }, creds),
+      {
+        enabled: true,
+        groupTarget: "Custom Group",
+        whatToTest: "GOAT 2 mobile beta (build 29866666).",
+      },
+    );
+    assert.deepEqual(
+      resolveExternalDistributionPlan(prodOpts, { ASC_EXTERNAL_GROUP: "   " }, creds),
+      {
+        enabled: true,
+        groupTarget: "GOAT 2 Beta",
+        whatToTest: "GOAT 2 mobile beta (build 29866666).",
+      },
+    );
+
+    const previewOpts = parseOptions(["--variant", "preview"], 1_792_000_000_000);
+    assert.deepEqual(resolveExternalDistributionPlan(previewOpts, { ASC_EXTERNAL_GROUP: "Ignored" }, creds), {
+      enabled: false,
+      reason: "preview_default",
+      groupTarget: null,
+      whatToTest: "GOAT 2 mobile beta (build 29866666).",
+    });
+
+    const previewExplicit = parseOptions(
+      ["--variant", "preview", "--external-group", "Preview Testers", "--what-to-test", "Smoke check"],
+      1_792_000_000_000,
+    );
+    assert.deepEqual(resolveExternalDistributionPlan(previewExplicit, {}, creds), {
+      enabled: true,
+      groupTarget: "Preview Testers",
+      whatToTest: "Smoke check",
+    });
+  });
+
+  it("handles no-key fallback cleanly on upload and rejects preview distribute-only without group", () => {
+    const prodOpts = parseOptions(["--build-number", "77"]);
+    const noCredsPlan = resolveExternalDistributionPlan(prodOpts, {}, null);
+    assert.deepEqual(noCredsPlan, {
+      enabled: false,
+      reason: "no_credentials",
+      groupTarget: "GOAT 2 Beta",
+      whatToTest: "GOAT 2 mobile beta (build 77).",
+    });
+
+    const fallbackNotice = formatNoCredentialsFallbackNotice({
+      appName: "GOAT 2",
+      variant: "production",
+      buildNumber: "77",
+      shortVersion: "1.0.0",
+      groupTarget: "GOAT 2 Beta",
+    });
+    assert.match(fallbackNotice, /docs\/operations\/mobile-testflight-goat2\.md/);
+    assert.match(fallbackNotice, /--distribute-only --variant production --build-number 77 --short-version 1\.0\.0/);
+
+    const dryRunSummary = formatDryRunDistributionSummary({
+      bundleId: "si.goat.goat2.mobile",
+      buildNumber: "77",
+      shortVersion: "1.0.0",
+      variant: "production",
+      plan: noCredsPlan,
+    });
+    assert.match(dryRunSummary, /SKIPPED \(missing ASC API key\)/);
+    assert.match(dryRunSummary, /GOAT 2 Beta/);
+
+    const previewDistribute = parseOptions([
+      "--variant",
+      "preview",
+      "--distribute-only",
+      "--build-number",
+      "77",
+      "--short-version",
+      "1.0.0",
+    ]);
+    assert.throws(
+      () => resolveExternalDistributionPlan(previewDistribute, {}, creds),
+      /No external TestFlight group configured for preview/,
+    );
+  });
+
+  it("runs --dry-run and --distribute-only CLI flows with zero network calls and clean fallback", () => {
+    const isolatedHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-tf-test-"));
+    try {
+      const cleanEnv: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH,
+        HOME: isolatedHome,
+      };
+
+      const uploadDryRun = NodeChildProcess.spawnSync(
+        process.execPath,
+        [SCRIPT_PATH, "--dry-run", "--build-number", "777"],
+        { env: cleanEnv, encoding: "utf8" },
+      );
+      assert.equal(uploadDryRun.status, 0, uploadDryRun.stderr);
+      assert.match(uploadDryRun.stdout, /Planned external TestFlight distribution: SKIPPED \(missing ASC API key\)/);
+      assert.match(uploadDryRun.stdout, /targetGroup: GOAT 2 Beta/);
+
+      const distDryRun = NodeChildProcess.spawnSync(
+        process.execPath,
+        [SCRIPT_PATH, "--distribute-only", "--build-number", "777", "--asc-build-id", "build-abc", "--dry-run"],
+        {
+          env: {
+            ...cleanEnv,
+            ASC_KEY_PATH: "~/AuthKey_DUMMY.p8",
+            ASC_KEY_ID: "DUMMYKEY",
+            ASC_ISSUER_ID: "00000000-0000-0000-0000-000000000000",
+          },
+          encoding: "utf8",
+        },
+      );
+      assert.equal(distDryRun.status, 0, distDryRun.stderr);
+      assert.match(distDryRun.stdout, /Planned external TestFlight distribution:/);
+      assert.match(distDryRun.stdout, /ascBuildId: build-abc/);
+      assert.doesNotMatch(distDryRun.stdout, /shortVersion:/);
+      assert.match(distDryRun.stdout, /group: GOAT 2 Beta/);
+      assert.doesNotMatch(distDryRun.stdout, /xcodebuild/);
+
+      const distMissingKey = NodeChildProcess.spawnSync(
+        process.execPath,
+        [SCRIPT_PATH, "--distribute-only", "--build-number", "777", "--short-version", "1.0.0"],
+        { env: cleanEnv, encoding: "utf8" },
+      );
+      assert.equal(distMissingKey.status, 1);
+      assert.match(distMissingKey.stderr, /--distribute-only requires App Store Connect API credentials/);
+    } finally {
+      NodeFS.rmSync(isolatedHome, { recursive: true, force: true });
+    }
   });
 });
 

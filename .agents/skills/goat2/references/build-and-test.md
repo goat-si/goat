@@ -25,6 +25,12 @@
 
 The landing gate inside `scripts/lane-merge.sh` uses the same scope; it lands and pushes, so it is not a local check (see [landing](landing.md)).
 
+## Checking web UI in GOAT's browser
+
+A GOAT tab reaches the fake host's hook states through `?fake=<scene>&demo=<presets>` and watches a Playwright spec
+through `pnpm --filter @goat2/web e2e:ui <spec>`; the CLI spec run stays the gate. Presets and ports:
+[apps/web/README.md](../../../../apps/web/README.md#checking-the-demo-host-in-goats-browser).
+
 ## Tests that start a child process
 
 A test that starts a fake child and then bounds it with a deadline must first wait (bounded) for the child to prove
