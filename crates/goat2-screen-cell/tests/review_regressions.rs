@@ -308,7 +308,7 @@ fn implicit_observation_followed_by_input_failure_preserves_unsent_error_code() 
     assert_eq!(obs2["method"], "get_accessibility_tree", "{obs2}");
     p.send(json!({"t":"reply","cellId":"implicit-raise-refusal","callId":obs2["callId"],"result":{"v":{"targetRef":reference2,"observationId":"obs-2","elements":[{"index":1,"id":"_NS:441","role":"AXWindow","name":"Doc","ref":{"id":"e1","targetId":"two","observationId":"obs-2","surfaceGeneration":1}}]}}}));
     let click = p.next_work();
-    assert_eq!(click["method"], "press_key", "{click}");
+    assert_eq!(click["method"], "click", "{click}");
     p.send(json!({"t":"reply","cellId":"implicit-raise-refusal","callId":click["callId"],"error":{"code":"unsupported","message":"raise refused","effectStarted":false}}));
     let res2 = p.next_work();
     assert_eq!(res2["t"], "result", "{res2}");
@@ -773,7 +773,7 @@ fn pagination_keeps_handles_from_same_observation() {
         p.send(json!({"t":"reply","cellId":"page-handle","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"same","elements":elements}}}));
     }
     let click = p.next_work();
-    assert_eq!(click["method"], "press_key", "{click}");
+    assert_eq!(click["method"], "click", "{click}");
     assert_eq!(click["args"][0]["elementRef"], element);
     p.send(json!({"t":"reply","cellId":"page-handle","callId":click["callId"],"result":{"v":{}}}));
     assert_eq!(p.next_work()["value"], true);
@@ -1225,7 +1225,7 @@ fn v1_handle_identity_copies_nesting_and_retirement() {
     let observe = p.next_work();
     p.send(json!({"t":"reply","cellId":"v1-handles","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"old","elements":[{"index":1,"name":"Apply","role":"button","ref":element}]}}}));
     let click = p.next_work();
-    assert_eq!(click["method"], "press_key", "{click}");
+    assert_eq!(click["method"], "click", "{click}");
     assert_eq!(
         click["args"],
         json!([{"targetRef":reference,"elementRef":element}])
@@ -1282,7 +1282,7 @@ fn v1_app_implicit_observation_and_screenshot_pixels() {
     assert_eq!(observe["method"], "get_accessibility_tree", "{observe}");
     p.send(json!({"t":"reply","cellId":"v1-app-pixels","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"Apply","role":"button","ref":element}]}}}));
     let click = p.next_work();
-    assert_eq!(click["method"], "press_key", "{click}");
+    assert_eq!(click["method"], "click", "{click}");
     assert_eq!(
         click["args"],
         json!([{"targetRef":reference,"elementRef":element}])
