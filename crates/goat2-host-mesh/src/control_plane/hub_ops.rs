@@ -66,7 +66,10 @@ impl HubOpError {
 }
 
 /// Verifies a machine's fleet health facts allow it to serve as Hub.
-pub fn check_machine_eligibility(snapshot: &FleetSnapshot, node_id: &str) -> Result<(), HubOpError> {
+pub fn check_machine_eligibility(
+    snapshot: &FleetSnapshot,
+    node_id: &str,
+) -> Result<(), HubOpError> {
     let Some(machine) = snapshot
         .machines
         .iter()
@@ -135,9 +138,7 @@ pub fn is_machine_online(snapshot: &FleetSnapshot, node_id: &str) -> bool {
         .machines
         .iter()
         .find(|m| m.status.machine.node_id == node_id)
-        .is_some_and(|m| {
-            m.status.enabled != Some(false) && m.status.state == MachineState::Online
-        })
+        .is_some_and(|m| m.status.enabled != Some(false) && m.status.state == MachineState::Online)
 }
 
 fn map_active_node_err(err: ControlPlaneError) -> HubOpError {
@@ -507,7 +508,12 @@ mod tests {
     use super::*;
     use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};
 
-    fn machine(node_id: &str, state: MachineState, enabled: Option<bool>, disk: HostPressureLevel) -> FleetMachine {
+    fn machine(
+        node_id: &str,
+        state: MachineState,
+        enabled: Option<bool>,
+        disk: HostPressureLevel,
+    ) -> FleetMachine {
         let ts = "2026-12-10T00:00:00Z".to_owned();
         FleetMachine {
             status: MachineStatus {
@@ -572,24 +578,69 @@ mod tests {
     #[test]
     fn eligibility_refuses_offline_switched_off_outdated_and_critical_disk() {
         let s = snap(vec![
-            machine("m-ok", MachineState::Online, Some(true), HostPressureLevel::Ok),
-            machine("m-off", MachineState::Offline, Some(true), HostPressureLevel::Ok),
-            machine("m-sw", MachineState::Online, Some(false), HostPressureLevel::Ok),
-            machine("m-old", MachineState::UpdateNeeded, Some(true), HostPressureLevel::Ok),
-            machine("m-disk", MachineState::Online, Some(true), HostPressureLevel::Critical),
+            machine(
+                "m-ok",
+                MachineState::Online,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
+            machine(
+                "m-off",
+                MachineState::Offline,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
+            machine(
+                "m-sw",
+                MachineState::Online,
+                Some(false),
+                HostPressureLevel::Ok,
+            ),
+            machine(
+                "m-old",
+                MachineState::UpdateNeeded,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
+            machine(
+                "m-disk",
+                MachineState::Online,
+                Some(true),
+                HostPressureLevel::Critical,
+            ),
         ]);
         assert!(check_machine_eligibility(&s, "m-ok").is_ok());
-        assert_eq!(check_machine_eligibility(&s, "m-off").unwrap_err().reason, "machine_offline");
-        assert_eq!(check_machine_eligibility(&s, "m-sw").unwrap_err().reason, "machine_switched_off");
-        assert_eq!(check_machine_eligibility(&s, "m-old").unwrap_err().reason, "outdated_version");
-        assert_eq!(check_machine_eligibility(&s, "m-disk").unwrap_err().reason, "low_disk");
-        assert_eq!(check_machine_eligibility(&s, "missing").unwrap_err().reason, "machine_not_found");
+        assert_eq!(
+            check_machine_eligibility(&s, "m-off").unwrap_err().reason,
+            "machine_offline"
+        );
+        assert_eq!(
+            check_machine_eligibility(&s, "m-sw").unwrap_err().reason,
+            "machine_switched_off"
+        );
+        assert_eq!(
+            check_machine_eligibility(&s, "m-old").unwrap_err().reason,
+            "outdated_version"
+        );
+        assert_eq!(
+            check_machine_eligibility(&s, "m-disk").unwrap_err().reason,
+            "low_disk"
+        );
+        assert_eq!(
+            check_machine_eligibility(&s, "missing").unwrap_err().reason,
+            "machine_not_found"
+        );
     }
 
     #[tokio::test]
     async fn disabled_control_plane_refuses_set_hub_honestly() {
         let cp = ControlPlaneHandle::disabled();
-        let s = snap(vec![machine("m1", MachineState::Online, Some(true), HostPressureLevel::Ok)]);
+        let s = snap(vec![machine(
+            "m1",
+            MachineState::Online,
+            Some(true),
+            HostPressureLevel::Ok,
+        )]);
         let err = cp
             .set_hub_home(
                 &s,
@@ -616,8 +667,18 @@ mod tests {
         cp.wait_for_leader(Duration::from_secs(10)).await.unwrap();
 
         let s = snap(vec![
-            machine("m1", MachineState::Online, Some(true), HostPressureLevel::Ok),
-            machine("m2", MachineState::Online, Some(true), HostPressureLevel::Ok),
+            machine(
+                "m1",
+                MachineState::Online,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
+            machine(
+                "m2",
+                MachineState::Online,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
         ]);
 
         // Non-voter target is refused.
@@ -721,7 +782,10 @@ mod tests {
             nodes.push(cp);
         }
 
-        let leader_id = nodes[0].wait_for_leader(Duration::from_secs(10)).await.unwrap();
+        let leader_id = nodes[0]
+            .wait_for_leader(Duration::from_secs(10))
+            .await
+            .unwrap();
         let leader = nodes[leader_id as usize - 1].clone();
         let follower = nodes[(leader_id as usize) % 3].clone();
 
@@ -736,15 +800,33 @@ mod tests {
                 break;
             }
             // discipline-allow: test-wall-clock bounded poll on Raft heartbeat convergence
-            assert!(tokio::time::Instant::now() < quorum_deadline, "leader never confirmed quorum");
+            assert!(
+                tokio::time::Instant::now() < quorum_deadline,
+                "leader never confirmed quorum"
+            );
             // discipline-allow: test-fixed-sleep poll interval between condition checks
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
 
         let all_online = snap(vec![
-            machine("m1", MachineState::Online, Some(true), HostPressureLevel::Ok),
-            machine("m2", MachineState::Online, Some(true), HostPressureLevel::Ok),
-            machine("m3", MachineState::Online, Some(true), HostPressureLevel::Ok),
+            machine(
+                "m1",
+                MachineState::Online,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
+            machine(
+                "m2",
+                MachineState::Online,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
+            machine(
+                "m3",
+                MachineState::Online,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
         ]);
 
         // Initial SetHome to m1 requires no confirmation.
@@ -786,7 +868,10 @@ mod tests {
                 break;
             }
             // discipline-allow: test-wall-clock bounded poll on Raft follower replication
-            assert!(tokio::time::Instant::now() < repl_deadline, "follower never applied m1");
+            assert!(
+                tokio::time::Instant::now() < repl_deadline,
+                "follower never applied m1"
+            );
             // discipline-allow: test-fixed-sleep poll interval between condition checks
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -818,7 +903,10 @@ mod tests {
                 break;
             }
             // discipline-allow: test-wall-clock bounded poll on Raft leader apply
-            assert!(tokio::time::Instant::now() < repl_m2, "leader never applied m2");
+            assert!(
+                tokio::time::Instant::now() < repl_m2,
+                "leader never applied m2"
+            );
             // discipline-allow: test-fixed-sleep poll interval between condition checks
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -832,9 +920,24 @@ mod tests {
 
         // When current Home m2 is offline in fleet snapshot, takeover without confirm_takeover is refused.
         let m2_offline = snap(vec![
-            machine("m1", MachineState::Online, Some(true), HostPressureLevel::Ok),
-            machine("m2", MachineState::Offline, Some(true), HostPressureLevel::Ok),
-            machine("m3", MachineState::Online, Some(true), HostPressureLevel::Ok),
+            machine(
+                "m1",
+                MachineState::Online,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
+            machine(
+                "m2",
+                MachineState::Offline,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
+            machine(
+                "m3",
+                MachineState::Online,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
         ]);
         let need_takeover = leader
             .set_hub_home(
@@ -850,7 +953,11 @@ mod tests {
         assert_eq!(need_takeover.reason, "confirm_takeover_required");
 
         // Stepping down on a leader that is not the current Home (m2 is Home, offline) is refused.
-        if leader.status().await.is_some_and(|st| st.leader.as_deref() != Some("m2")) {
+        if leader
+            .status()
+            .await
+            .is_some_and(|st| st.leader.as_deref() != Some("m2"))
+        {
             let not_home_err = leader
                 .step_down_hub_home(&m2_offline, StepDownHubRequest::default())
                 .await
@@ -879,7 +986,10 @@ mod tests {
             for node in &nodes {
                 if let Some(st) = node.status().await
                     && matches!(st.writes, Writes::Open)
-                    && st.members.iter().any(|m| m.node_id == st.node_id && m.leading)
+                    && st
+                        .members
+                        .iter()
+                        .any(|m| m.node_id == st.node_id && m.leading)
                     && st.home.as_deref() == Some("m3")
                     && (!taken.leader_transfer_requested || st.leader.as_deref() == Some("m3"))
                 {
@@ -891,15 +1001,33 @@ mod tests {
                 break l;
             }
             // discipline-allow: test-wall-clock bounded poll on Raft leadership transfer settle
-            assert!(tokio::time::Instant::now() < settle_deadline, "cluster did not settle after takeover");
+            assert!(
+                tokio::time::Instant::now() < settle_deadline,
+                "cluster did not settle after takeover"
+            );
             // discipline-allow: test-fixed-sleep poll interval between condition checks
             tokio::time::sleep(Duration::from_millis(25)).await;
         };
         // Stepping down when the current Hub is switched off in the fleet snapshot is refused.
         let m3_switched_off = snap(vec![
-            machine("m1", MachineState::Online, Some(true), HostPressureLevel::Ok),
-            machine("m2", MachineState::Online, Some(true), HostPressureLevel::Ok),
-            machine("m3", MachineState::Online, Some(false), HostPressureLevel::Ok),
+            machine(
+                "m1",
+                MachineState::Online,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
+            machine(
+                "m2",
+                MachineState::Online,
+                Some(true),
+                HostPressureLevel::Ok,
+            ),
+            machine(
+                "m3",
+                MachineState::Online,
+                Some(false),
+                HostPressureLevel::Ok,
+            ),
         ]);
         let switched_off_step_err = cur_leader
             .step_down_hub_home(&m3_switched_off, StepDownHubRequest::default())
