@@ -1,5 +1,5 @@
 // Per-thread frontier file-finder filter state and pure matching helpers for the Changes tab (U-24).
-import { classifyChangedFile, isTestChangedFile } from "@goat/shared/changedFileKind";
+import { classifyChangedFile, isTestChangedFile } from "./changedFileKind";
 import { create } from "zustand";
 
 export type ChangesStatusFilter = "all" | "added" | "modified" | "deleted";
