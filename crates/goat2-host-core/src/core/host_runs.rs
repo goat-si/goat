@@ -934,12 +934,15 @@ impl Host {
         });
     }
 
-    /// The start of run_id ended without the turn running: held calls are refused.
+    /// The start of run_id ended without its turn running: held calls refused, a bound run unbound.
     pub(crate) fn refuse_start_gate(&self, id: &ThreadId, run_id: &RunId) {
         self.runtime_update(id, |rt| {
             if rt.start_gate.as_ref().is_some_and(|g| g.run_id == *run_id) {
                 let gate = rt.start_gate.take().expect("checked");
-                gate.state.send_if_modified(refuse);
+                if !gate.state.send_if_modified(refuse) && rt.active_run.as_ref() == Some(run_id) {
+                    (rt.active_run, rt.run_slot, rt.screen_turn_id) = (None, None, None);
+                    rt.screen_binding_hints = Default::default();
+                }
             }
         });
     }

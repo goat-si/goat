@@ -201,6 +201,8 @@ vi.mock("../../state/entities", () => ({
 vi.mock("../../state/device", () => ({ useThreadDevicePreviewCount: () => 0 }));
 vi.mock("../../state/preview", () => ({ useThreadServerBrowserTabCount: () => 0 }));
 vi.mock("../../state/session", () => ({ useEnvironmentScopeDenied: () => false }));
+// Find in thread has its own tests (features/conversation-find); this screen only places it.
+vi.mock("../conversation-find/ConversationFind", () => ({ ThreadConversationFind: () => null }));
 vi.mock("../../state/toolCallVisibility", () => ({ useToolCallVisibility: () => "all" }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => async (arg: Record<string, unknown>) => {
@@ -540,6 +542,7 @@ function makeDetailProps(): ThreadDetailScreenProps {
     onChangeDraftMessage: vi.fn(),
     onPickDraftMedia: async () => {},
     onPickDraftFiles: async () => {},
+    onCaptureDraftPhoto: async () => {},
     onNativePasteImages: async () => {},
     onNativePasteText: async () => {},
     onRemoveDraftImage: vi.fn(),

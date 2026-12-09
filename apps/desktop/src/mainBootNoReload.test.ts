@@ -21,6 +21,21 @@ describe("desktop boot without blocking stalls or reloads (P4-A)", () => {
     assert.match(main, /resolveShippedHostVersion\(\{ build, hostBinary \}\)/u);
   });
 
+  it("runs no synchronous child process while main.ts loads, git's checkout description included", () => {
+    // main.ts's module body runs before Electron's ready event; readBuildInfo runs in it. A synchronous child there
+    // (git status in an unpackaged checkout: tens of ms warm, much more on a cold disk) holds back the first window.
+    const buildInfo = readFileSync(new URL("./app/readBuildInfo.ts", import.meta.url), "utf8");
+    for (const [name, source] of [["main.ts", main], ["app/readBuildInfo.ts", buildInfo]] as const) {
+      assert.doesNotMatch(source, /\b(?:execFileSync|execSync|spawnSync)\b/u, `${name} runs a synchronous child process`);
+    }
+    // git's later answer reaches the title, About and goat2:host-info (which reads the current build).
+    const described = body("let build = readBuildInfo(REPO_ROOT, app.getAppPath(), (described) => {", "\n});");
+    assert.match(described, /build = described;/u);
+    assert.match(described, /versionLabel = versionLabelOf\(described\);/u);
+    assert.match(described, /updateTitles\(supervisor\.state\);/u);
+    assert.match(described, /setDesktopAboutPanel\(DISPLAY_NAME, versionLabel\)/u);
+  });
+
   it("loads a window in createWindow without waiting for the host", () => {
     const create = body("function createWindow(): BrowserWindow {", "\n}\n");
     assert.match(create, /windowLoader\.load\(win\);\s*return win;/u);

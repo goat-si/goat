@@ -1058,16 +1058,30 @@ fn v1_tab_wait_and_click_calling_forms() {
 }
 
 #[test]
-fn v1_app_verify_and_unsupported_hover() {
+fn v1_app_verify_and_hover_receipt_or_refusal() {
     let mut p = ChildProcess::new();
     p.cell("v1-verify", r#"return await (async () => {
       const app = await screen.app();
-      try { await app.hover('Apply'); return false; } catch (e) { if (e.code !== 'unsupported' || !e.nothingSent) return false; }
+      const seen = await app.hover({window:[12,14]});
+      if (seen.ok !== true || seen.hovered !== true || seen.hoverRoute !== 'ax_alternate_ui') return 'receipt';
+      const missed = await app.hover({window:[30,40]});
+      if (missed.ok !== false || missed.refusalCode !== 'hover_not_delivered' || !missed.nothingSent) return 'refusal';
+      try { await app.hover({window:[30,40]}, {timeoutMs: 5}); return 'option'; } catch (e) { if (e.code !== 'invalid_argument' || !e.nothingSent) return 'option'; }
       return (await app.verify({role:'AXButton',name:'Apply'})).met;
     })()"#);
     let bind = p.next_work();
     let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
     p.send(json!({"t":"reply","cellId":"v1-verify","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let hover = p.next_work();
+    assert_eq!(hover["method"], "hover", "{hover}");
+    assert_eq!(
+        hover["args"],
+        json!([{"x":12,"y":14,"coordinate_space":"window_points","targetRef":reference}])
+    );
+    p.send(json!({"t":"reply","cellId":"v1-verify","callId":hover["callId"],"result":{"v":{"hovered":true,"hoverRoute":"ax_alternate_ui"},"c":"confirmed"}}));
+    let missed = p.next_work();
+    assert_eq!(missed["method"], "hover", "{missed}");
+    p.send(json!({"t":"reply","cellId":"v1-verify","callId":missed["callId"],"result":{"v":{"scope":"window"},"c":"refused","e":[],"r":{"recoverable":true,"effectStarted":false,"nothingSent":true,"code":"unsupported","refusalCode":"hover_not_delivered","recoveryAction":"use_different_tool","reason":"The app saw no hover.","nextStep":"Act on the element ref."}}}));
     let call = p.next_work();
     assert_eq!(call["method"], "wait_for", "{call}");
     assert_eq!(

@@ -2,14 +2,18 @@
 // replaces the leading goat-horn icon with the bespoke Browser / Computer / Phone SVG
 // and keeps target, tense-aware verb, action count, and single duration on ONE flush row.
 import type { ScreenRunMeta } from "@goat2/contracts-rs";
-import { Fragment } from "react";
+import { Fragment, use, useState } from "react";
 import { SurfaceUseIcon } from "../../../../components/icons/SurfaceUseIcons.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
+import { NativeAppIcon } from "../../../components/chat/TimelineToolActivityIcon";
+import { TimelineRowCtx } from "../../../components/chat/timelineRowContext";
 import {
   deriveSurfaceActivity,
   inferScreenRunSurface,
+  primarySurfaceIconTarget,
   surfaceActivityVerbKey,
 } from "../../goat2/timeline/surfaceActivityChips.ts";
+import { markSurfaceIconFailed, useSurfaceIconUrl } from "../../goat2/timeline/surfaceIconUrl.ts";
 
 const GENERIC_SCREEN_TITLES = new Set(["screen tool", "goat_screen_run"]);
 
@@ -22,18 +26,108 @@ export function formatScreenRunDuration(ms: number): string {
   return rem === 0 ? `${mins}m` : `${mins}m ${rem}s`;
 }
 
+const loadedSurfaceIconUrls = new Set<string>();
+
+function SurfaceHashImageIcon({
+  iconHash,
+  url,
+  surface,
+  fallback,
+}: {
+  readonly iconHash: string;
+  readonly url: string;
+  readonly surface: "browser" | "computer" | "phone";
+  readonly fallback: React.ReactNode;
+}) {
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(() =>
+    loadedSurfaceIconUrls.has(url) ? url : null,
+  );
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const ready = loadedUrl === url && failedUrl !== url;
+
+  return (
+    <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
+      {!ready ? fallback : null}
+      {failedUrl !== url ? (
+        <img
+          src={url}
+          alt=""
+          aria-hidden="true"
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          data-surface-real-icon={ready ? surface : undefined}
+          className={
+            ready
+              ? "block size-4 shrink-0 rounded-[3px] object-contain"
+              : "pointer-events-none absolute inset-0 size-4 opacity-0"
+          }
+          onLoad={() => {
+            loadedSurfaceIconUrls.add(url);
+            setLoadedUrl(url);
+          }}
+          onError={() => {
+            loadedSurfaceIconUrls.delete(url);
+            setFailedUrl(url);
+            markSurfaceIconFailed(iconHash);
+          }}
+        />
+      ) : null}
+    </span>
+  );
+}
+
 export function ScreenRunRowIcon({
   screenRun,
 }: {
   readonly screenRun: ScreenRunMeta;
 }) {
-  const surface = inferScreenRunSurface(screenRun);
-  return (
+  const target = primarySurfaceIconTarget(screenRun);
+  const surfaceIconUrl = useSurfaceIconUrl(target.iconHash);
+  const rowCtx = use(TimelineRowCtx);
+  const fallback = (
     <SurfaceUseIcon
-      surface={surface}
+      surface={target.surface}
       aria-hidden="true"
       className="block size-3.5 shrink-0 opacity-75 light:brightness-60"
     />
+  );
+
+  if (target.iconHash && surfaceIconUrl) {
+    return (
+      <SurfaceHashImageIcon
+        key={surfaceIconUrl}
+        iconHash={target.iconHash}
+        url={surfaceIconUrl}
+        surface={target.surface}
+        fallback={fallback}
+      />
+    );
+  }
+
+  if (
+    target.surface === "computer" &&
+    rowCtx?.activeThreadEnvironmentId &&
+    (target.bundleId || target.appName)
+  ) {
+    const appRef = target.bundleId
+      ? ({ _tag: "app-id", appId: target.bundleId } as const)
+      : ({ _tag: "display-name", displayName: target.appName ?? "" } as const);
+    return (
+      <NativeAppIcon
+        environmentId={rowCtx.activeThreadEnvironmentId}
+        app={appRef}
+        className="block size-4 shrink-0 rounded-[3px]"
+        bare
+        fallback={fallback}
+      />
+    );
+  }
+
+  return (
+    <span className="inline-flex size-4 shrink-0 items-center justify-center">
+      {fallback}
+    </span>
   );
 }
 

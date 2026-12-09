@@ -832,3 +832,91 @@ test("Track 6A-2: a policy push applies at once and closes agent tabs it no long
   resetAgentBrowserPolicyFloor();
   installAgentBrowserPolicy(OPEN_POLICY);
 });
+
+test("ScreenRelay emits deduplicated screen_tab_favicon before screen_tab_reply and re-emits on origin change", async () => {
+  const pngA = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const pngB = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+  let current: { origin: string; dataUrl: string } | null = { origin: "https://github.com", dataUrl: pngA };
+  const port = fakePort({
+    readTabFavicon: () => current,
+  });
+  const h = harness(port);
+  const socket = h.attach();
+  socket.sent.length = 0;
+
+  // First ok request on origin A: emits screen_tab_favicon BEFORE screen_tab_reply.
+  socket.receive({
+    type: "screen_tab_request",
+    browserPolicy: OPEN_POLICY,
+    id: `${EPOCH}.host0123456789abcdef-1:10`,
+    threadKey: "env:t",
+    budgetMs: 5_000,
+    deadlineAtMs: 6_000,
+    request: { op: "observe", tabRef: REF },
+  });
+  await settle();
+  assert.equal(socket.sent.length, 2);
+  assert.deepEqual(socket.sent[0], {
+    type: "screen_tab_favicon",
+    threadKey: "env:t",
+    tabId: REF.tabId,
+    origin: "https://github.com",
+    dataUrl: pngA,
+  });
+  assert.equal(socket.sent[1]?.["type"], "screen_tab_reply");
+
+  // Second ok request on same (tabId, origin): deduplicated (only screen_tab_reply sent).
+  socket.sent.length = 0;
+  socket.receive({
+    type: "screen_tab_request",
+    browserPolicy: OPEN_POLICY,
+    id: `${EPOCH}.host0123456789abcdef-1:11`,
+    threadKey: "env:t",
+    budgetMs: 5_000,
+    deadlineAtMs: 6_000,
+    request: { op: "observe", tabRef: REF },
+  });
+  await settle();
+  assert.equal(socket.sent.length, 1);
+  assert.equal(socket.sent[0]?.["type"], "screen_tab_reply");
+
+  // Origin changes to subdomain: re-emits screen_tab_favicon before screen_tab_reply.
+  current = { origin: "https://gist.github.com", dataUrl: pngB };
+  socket.sent.length = 0;
+  socket.receive({
+    type: "screen_tab_request",
+    browserPolicy: OPEN_POLICY,
+    id: `${EPOCH}.host0123456789abcdef-1:12`,
+    threadKey: "env:t",
+    budgetMs: 5_000,
+    deadlineAtMs: 6_000,
+    request: { op: "observe", tabRef: REF },
+  });
+  await settle();
+  assert.equal(socket.sent.length, 2);
+  assert.deepEqual(socket.sent[0], {
+    type: "screen_tab_favicon",
+    threadKey: "env:t",
+    tabId: REF.tabId,
+    origin: "https://gist.github.com",
+    dataUrl: pngB,
+  });
+  assert.equal(socket.sent[1]?.["type"], "screen_tab_reply");
+
+  // Non-PNG or oversized dataUrl is never emitted.
+  current = { origin: "https://svg.example.com", dataUrl: "data:image/svg+xml;base64,PHN2Zy8+" };
+  socket.sent.length = 0;
+  socket.receive({
+    type: "screen_tab_request",
+    browserPolicy: OPEN_POLICY,
+    id: `${EPOCH}.host0123456789abcdef-1:13`,
+    threadKey: "env:t",
+    budgetMs: 5_000,
+    deadlineAtMs: 6_000,
+    request: { op: "observe", tabRef: REF },
+  });
+  await settle();
+  assert.equal(socket.sent.length, 1);
+  assert.equal(socket.sent[0]?.["type"], "screen_tab_reply");
+  h.relay.stop();
+});

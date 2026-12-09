@@ -158,6 +158,8 @@ function WorkLogIcon(props: {
   readonly color: ColorValue;
   readonly colorClassName?: string;
   readonly highlighted?: boolean;
+  readonly environmentId?: EnvironmentId;
+  readonly surfaceIconHash?: string | null;
 }) {
   const colorClassName = props.highlighted ? "accent-foreground" : props.colorClassName;
   if (props.icon === "t3-code") {
@@ -175,6 +177,8 @@ function WorkLogIcon(props: {
           props.icon === "browser" ? "browser" : props.icon === "device" ? "phone" : "computer"
         }
         size={14}
+        {...(props.environmentId ? { environmentId: props.environmentId } : {})}
+        {...(props.surfaceIconHash ? { iconHash: props.surfaceIconHash } : {})}
         {...(colorClassName ? { colorClassName } : { color: props.color })}
       />
     );
@@ -242,6 +246,7 @@ function ShimmerWorkContent(props: {
   readonly showIcon: boolean;
   readonly themeAppearance?: "light" | "dark";
   readonly toolIcon?: ToolActivityIcon;
+  readonly surfaceIconHash?: string | null;
 }) {
   return (
     <View className="flex-row items-center gap-1.5">
@@ -260,6 +265,8 @@ function ShimmerWorkContent(props: {
               icon={props.icon}
               color={props.iconSubtleColor}
               highlighted={props.highlighted}
+              {...(props.environmentId ? { environmentId: props.environmentId } : {})}
+              {...(props.surfaceIconHash ? { surfaceIconHash: props.surfaceIconHash } : {})}
             />
           )}
         </View>
@@ -291,6 +298,7 @@ export function ShimmeringWorkContent(props: {
   readonly showIcon: boolean;
   readonly themeAppearance?: "light" | "dark";
   readonly toolIcon?: ToolActivityIcon;
+  readonly surfaceIconHash?: string | null;
 }) {
   const [availableWidth, setAvailableWidth] = useState(0);
   const [textWidth, setTextWidth] = useState(0);
@@ -340,6 +348,7 @@ export function ShimmeringWorkContent(props: {
         showIcon={props.showIcon}
         themeAppearance={props.themeAppearance}
         toolIcon={props.toolIcon}
+        surfaceIconHash={props.surfaceIconHash}
         onTextLayout={(event) => setTextWidth(event.nativeEvent.lines[0]?.width ?? 0)}
       />
       {animates ? (
@@ -391,6 +400,7 @@ export function ShimmeringWorkContent(props: {
                 showIcon={props.showIcon}
                 themeAppearance={props.themeAppearance}
                 toolIcon={props.toolIcon}
+                surfaceIconHash={props.surfaceIconHash}
               />
             </NativeAnimated.View>
           </MaskedView>
@@ -1114,8 +1124,10 @@ const ThreadWorkLogRow = memo(function ThreadWorkLogRow(
           },
         }
       : undefined;
-  const inlineScreenCell =
-    screenCell !== null && (screenCell.images.length > 0 || screenCellLiveView?.active === true);
+  // Only a running cell keeps its card open (for live view); finished cells fold like any tool call.
+  const inlineScreenCell = screenCell !== null && screenCellLiveView?.active === true;
+  const collapsedScreenshotCount =
+    screenCell !== null && !inlineScreenCell && !expanded ? screenCell.images.length : 0;
   const canExpand =
     (inlineScreenCell ? false : row.canExpand || hasHistory || screenCell !== null) &&
     notifiedSubagentThreadId === undefined;
@@ -1286,6 +1298,7 @@ const ThreadWorkLogRow = memo(function ThreadWorkLogRow(
             showIcon
             themeAppearance={props.themeAppearance}
             toolIcon={toolIcon}
+            surfaceIconHash={screenCell?.iconHash ?? null}
           />
         ) : (
           <>
@@ -1302,6 +1315,8 @@ const ThreadWorkLogRow = memo(function ThreadWorkLogRow(
                 <WorkLogIcon
                   icon={icon}
                   color={props.iconSubtleColor}
+                  environmentId={props.environmentId}
+                  surfaceIconHash={screenCell?.iconHash ?? null}
                   colorClassName={
                     isUsageLimit
                       ? "accent-warning-foreground"
@@ -1361,6 +1376,20 @@ const ThreadWorkLogRow = memo(function ThreadWorkLogRow(
                 name="xmark"
                 size={11}
                 tintColorClassName="accent-danger-foreground/40"
+                type="monochrome"
+              />
+            </View>
+          ) : null}
+          {collapsedScreenshotCount > 0 ? (
+            <View
+              className="h-4 w-4 items-center justify-center"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
+              <SymbolView
+                name="photo"
+                size={11}
+                tintColor={props.iconSubtleColor}
                 type="monochrome"
               />
             </View>

@@ -5,6 +5,7 @@ import { Pressable } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
+import { useSafeGT } from "../../i18n/safeGT";
 import {
   goatBotAttachmentPick,
   type GoatBotAttachmentPickTarget,
@@ -13,8 +14,9 @@ import {
 const DISABLED_REASON = "Opens once this chat can send messages again.";
 
 /**
- * The bot chat's +: photos, files when the server takes them, and New routine while the chat can
- * send. A task's own screen keeps its attach button, since what is written there goes to the task.
+ * The bot chat's +: photos, the camera, files when the server takes them, and New routine while the
+ * chat can send. A task's own screen keeps its attach button, since what is written there goes to
+ * the task.
  */
 export function GoatBotComposerMenu(props: {
   /**
@@ -27,12 +29,18 @@ export function GoatBotComposerMenu(props: {
   readonly attach: GoatBotAttachmentPickTarget | null;
   readonly onNewRoutine?: (() => void) | undefined;
 }) {
+  const gt = useSafeGT();
   const { scale } = useAndroidControlSizing();
-  const pick = props.attach ? goatBotAttachmentPick(props.attach) : null;
+  const pick = props.attach ? goatBotAttachmentPick(props.attach, gt) : null;
   const actions: MenuAction[] = [
-    ...(pick ? [{ id: "photos", title: "Photo Library", image: "photo" }] : []),
+    ...(pick
+      ? [
+          { id: "photos", title: gt("Photo Library"), image: "photo" },
+          { id: "camera", title: gt("Take Photo"), image: "camera" },
+        ]
+      : []),
     ...(pick && props.attach?.maxUploadBytes !== null
-      ? [{ id: "files", title: "Choose Files", image: "folder" }]
+      ? [{ id: "files", title: gt("Choose Files"), image: "folder" }]
       : []),
     ...(props.onNewRoutine ? [{ id: "routine", title: "New routine", image: "clock" }] : []),
   ];
@@ -63,6 +71,7 @@ export function GoatBotComposerMenu(props: {
       actions={actions}
       onAction={(id) => {
         if (id === "photos") void pick?.("media");
+        else if (id === "camera") void pick?.("camera");
         else if (id === "files") void pick?.("files");
         else if (id === "routine") props.onNewRoutine?.();
       }}

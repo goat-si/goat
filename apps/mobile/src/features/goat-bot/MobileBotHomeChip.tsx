@@ -14,6 +14,8 @@ export function MobileBotHomeChip(props: {
   readonly face?: ReactNode;
   readonly onOpen: () => void;
   readonly onBack?: (() => void) | undefined;
+  /** An action at the bar's end (Find in chat). */
+  readonly trailing?: ReactNode;
 }) {
   const gt = useSafeGT();
   return (
@@ -46,6 +48,7 @@ export function MobileBotHomeChip(props: {
           <SymbolView name="chevron.down" size={11} tintColorClassName="accent-icon-muted" />
         </View>
       </Pressable>
+      {props.trailing ? <View className="ml-auto">{props.trailing}</View> : null}
     </View>
   );
 }

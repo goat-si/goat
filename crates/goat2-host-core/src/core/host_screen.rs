@@ -38,6 +38,8 @@ pub(crate) struct ScreenState {
     computer_use_control_lock: tokio::sync::Mutex<()>,
     /// Monotonic transition clock guarding `computer_use_state` publishes.
     computer_use_stop_clock: Arc<Mutex<EmergencyStopClock>>,
+    /// Authenticated `(sender_thread_id, sender_run_id)` provenance for MCP-dispatched inputs.
+    dispatched_input_runs: crate::cua::desk_log::DispatchedInputRuns,
 }
 
 /// Monotonic transition clock guarding `computer_use_state` publishes so a concurrent or stale
@@ -85,6 +87,7 @@ impl ScreenState {
             computer_use_state,
             computer_use_control_lock: tokio::sync::Mutex::new(()),
             computer_use_stop_clock: Arc::new(Mutex::new(EmergencyStopClock::default())),
+            dispatched_input_runs: crate::cua::desk_log::DispatchedInputRuns::default(),
         }
     }
 
@@ -155,6 +158,40 @@ impl ScreenState {
         &self,
     ) -> &tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState> {
         &self.computer_use_state
+    }
+
+    pub(crate) fn record_pending_dispatched_input(
+        &self,
+        target_thread: &ThreadId,
+        client_request_id: &str,
+        sender_thread: &ThreadId,
+        sender_run: &RunId,
+    ) {
+        self.dispatched_input_runs.record_pending(
+            target_thread,
+            client_request_id,
+            sender_thread,
+            sender_run,
+        );
+    }
+
+    pub(crate) fn bind_dispatched_input(
+        &self,
+        target_thread: &ThreadId,
+        client_request_id: &str,
+        input_id: &goat2_contracts::InputId,
+        sender_thread: &ThreadId,
+    ) {
+        self.dispatched_input_runs
+            .bind(target_thread, client_request_id, input_id, sender_thread);
+    }
+
+    pub(crate) fn lookup_dispatched_input(
+        &self,
+        target_thread: &ThreadId,
+        input_id: &goat2_contracts::InputId,
+    ) -> Option<(ThreadId, RunId)> {
+        self.dispatched_input_runs.lookup(target_thread, input_id)
     }
 }
 

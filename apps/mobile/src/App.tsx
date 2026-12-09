@@ -70,6 +70,7 @@ import {
   recordWorkspaceSelections,
   settingsLinkPage,
 } from "./features/workspace/workspace-selection-store";
+import { recoverPendingComposerCameraPhoto } from "./state/composerCameraRecovery";
 import { workspaceDetailLinkAction } from "./features/workspace/workspace-detail-selection";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 
@@ -84,6 +85,7 @@ if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 void hydrateWorkspaceSelections();
+void recoverPendingComposerCameraPhoto();
 
 const appLinking = {
   prefixes: [Linking.createURL("/"), ...APP_SCHEMES.map((scheme) => `${scheme}://`)],

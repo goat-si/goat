@@ -369,36 +369,17 @@ impl Host {
             goat2_contracts::ScreenCellActionKind::Mixed
             | goat2_contracts::ScreenCellActionKind::Unknown(_) => "mixed",
         };
-        let scrubbed_targets: Vec<goat2_contracts::ScreenTargetLabel> = raw_targets
-            .into_iter()
-            .filter(|t| {
-                McpHost::redact_text(self, &t.label) == t.label
-                    && t.bundle_id
-                        .as_deref()
-                        .is_none_or(|b| McpHost::redact_text(self, b) == b)
-                    && t.tab_id
-                        .as_deref()
-                        .is_none_or(|id| McpHost::redact_text(self, id) == id)
-            })
-            .collect();
-        let calls: Vec<_> = calls
-            .into_iter()
-            .map(|mut call| {
-                if call.subject.as_ref().is_some_and(|subject| {
-                    McpHost::redact_text(self, &subject.label) != subject.label
-                }) {
-                    call.subject = None;
-                }
-                if call
-                    .error_code
-                    .as_ref()
-                    .is_some_and(|code| McpHost::redact_text(self, code) != *code)
-                {
-                    call.error_code = None;
-                }
-                call
-            })
-            .collect();
+        let mut scrubbed_targets =
+            crate::screen::supervisor::scrub_screen_targets(raw_targets, |s| {
+                McpHost::redact_text(self, s)
+            });
+        crate::cua::desktop_apps::enrich_screen_target_app_icons(
+            &mut scrubbed_targets,
+            self.inner.files.assets(),
+            self.inner.opts.skills_home_dir.as_deref(),
+        );
+        let calls =
+            crate::screen::supervisor::scrub_screen_calls(calls, |s| McpHost::redact_text(self, s));
         let screen_run_meta =
             goat2_contracts::sanitize_screen_run_meta(&goat2_contracts::ScreenRunMeta {
                 cell_id: Some(cell_id.clone()),

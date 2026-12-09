@@ -20,6 +20,7 @@ pub mod agent_files;
 pub mod app_icons;
 mod dimensions;
 mod html_list;
+pub mod surface_icons;
 mod thread_media;
 pub use thread_media::is_absolute_media_path;
 pub mod remote;
@@ -323,6 +324,9 @@ pub enum AssetSource {
     NativeAppIcon {
         cache_filename: String,
     },
+    SurfaceIcon {
+        cache_filename: String,
+    },
 }
 
 /// One served file.
@@ -424,6 +428,7 @@ pub struct AssetService {
     store: Arc<dyn ThreadStore>,
     internal_dir: Option<PathBuf>,
     app_icons: app_icons::NativeAppIconResolver,
+    surface_icons: surface_icons::SurfaceIconStore,
     claims: Mutex<HashMap<String, Claim>>,
     /// URLs of this host for assets of a thread on another machine ([remote]).
     remote_claims: Mutex<HashMap<String, remote::RemoteClaim>>,
@@ -861,11 +866,13 @@ impl AssetService {
             .or_else(|| threads_dir.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| threads_dir.clone());
         let app_icons = app_icons::NativeAppIconResolver::new(&cache_base);
+        let surface_icons = surface_icons::SurfaceIconStore::new(&cache_base);
         Self {
             threads_dir,
             store,
             internal_dir,
             app_icons,
+            surface_icons,
             claims: Mutex::new(HashMap::new()),
             remote_claims: Mutex::new(HashMap::new()),
             remote_reader: std::sync::OnceLock::new(),
@@ -923,6 +930,53 @@ impl AssetService {
         let cache_filename = self.app_icons.lookup_cached_bundle_path(bundle_path)?;
         self.mint(AssetSource::NativeAppIcon { cache_filename })
             .ok()
+    }
+
+    /// Validates and stores a bounded `data:image/png;base64,...` surface icon by SHA-256 hash.
+    pub fn store_surface_icon_data_url(&self, data_url: &str) -> Option<String> {
+        self.surface_icons.store_data_url(data_url)
+    }
+
+    /// Validates and stores raw PNG bytes for a surface tool icon by SHA-256 hash.
+    pub fn store_surface_icon_png(&self, png_bytes: &[u8]) -> Option<String> {
+        self.surface_icons.store_png(png_bytes)
+    }
+
+    /// Resolves a desktop `.app` bundle icon (reusing the native app icon disk cache) and stores
+    /// it in the bounded surface-icon cache, returning its 64-hex SHA-256 hash.
+    pub fn surface_icon_hash_for_bundle(
+        &self,
+        bundle_path: &str,
+        allow_subprocess: bool,
+    ) -> Option<String> {
+        if let Some(cached) = self.surface_icons.lookup_bundle_hash(bundle_path) {
+            return Some(cached);
+        }
+        let cache_filename = self
+            .app_icons
+            .resolve_bundle_path(bundle_path, allow_subprocess)
+            .ok()?;
+        let mut file = open_blob_no_follow(self.app_icons.cache_dir(), &cache_filename).ok()?;
+        let mut bytes = Vec::new();
+        use std::io::Read as _;
+        file.by_ref()
+            .take((surface_icons::MAX_SURFACE_ICON_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        let hash = self.surface_icons.store_png(&bytes)?;
+        self.surface_icons
+            .remember_bundle_hash(bundle_path.to_owned(), hash.clone());
+        Some(hash)
+    }
+
+    /// Mints a private capability URL (`/api/assets/{token}/surface-icon.png`) for a cached
+    /// surface icon identified by its 64-hex SHA-256 digest.
+    pub fn mint_surface_icon(&self, icon_hash: &str) -> Result<AssetUrl, AssetError> {
+        if !goat2_contracts::tool_output_meta::is_valid_surface_icon_hash(icon_hash) {
+            return Err(AssetError::InvalidId);
+        }
+        let cache_filename = format!("{icon_hash}.png");
+        self.mint(AssetSource::SurfaceIcon { cache_filename })
     }
 
     #[cfg(test)]
@@ -1373,6 +1427,17 @@ impl AssetService {
                     "image/png".to_string(),
                 )
             }
+            AssetSource::SurfaceIcon { cache_filename } => {
+                if !app_icons::valid_icon_cache_filename(cache_filename) {
+                    return Err(AssetError::InvalidId);
+                }
+                let file = open_blob_no_follow(self.surface_icons.cache_dir(), cache_filename)?;
+                (
+                    "surface-icon.png".to_string(),
+                    file,
+                    "image/png".to_string(),
+                )
+            }
         };
         let (image_dimensions, file_revision) =
             Self::inspect_opened_asset_metadata(&mut file, &mime);
@@ -1381,9 +1446,12 @@ impl AssetService {
         let encoded_name = url::form_urlencoded::byte_serialize(name.as_bytes())
             .collect::<String>()
             .replace('+', "%20");
-        // Reuse a still-fresh claim for deterministic cached native app icons so repeated
-        // `list_desktop_apps` / mention-menu renders keep a stable URL and never churn MAX_CLAIMS.
-        if matches!(source, AssetSource::NativeAppIcon { .. }) {
+        // Reuse a still-fresh claim for deterministic cached native app & surface icons so
+        // repeated renders keep a stable URL and never churn MAX_CLAIMS.
+        if matches!(
+            source,
+            AssetSource::NativeAppIcon { .. } | AssetSource::SurfaceIcon { .. }
+        ) {
             let min_reuse_expiry = now.saturating_add((TOKEN_TTL.as_millis() as u64) / 2);
             let claims = self.claims.lock().expect("asset claims");
             if let Some((existing_token, existing_claim)) = claims
@@ -1520,6 +1588,13 @@ impl AssetService {
                     return Err(AssetError::NotFound);
                 }
                 let file = open_blob_no_follow(self.app_icons.cache_dir(), &cache_filename)?;
+                (file, "image/png".to_string(), false)
+            }
+            AssetSource::SurfaceIcon { cache_filename } => {
+                if !app_icons::valid_icon_cache_filename(&cache_filename) {
+                    return Err(AssetError::NotFound);
+                }
+                let file = open_blob_no_follow(self.surface_icons.cache_dir(), &cache_filename)?;
                 (file, "image/png".to_string(), false)
             }
         };
@@ -2681,6 +2756,67 @@ mod tests {
         assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
         assert_eq!(resp.headers()["cache-control"], "private, max-age=3600");
         assert_eq!(resp.bytes().await.unwrap().as_ref(), png64.as_slice());
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn surface_icon_mint_and_serve_private_capability_url() {
+        use base64::Engine as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let assets = Arc::new(AssetService::new(
+            dir.path().join("threads"),
+            Arc::new(store),
+            Some(dir.path().to_path_buf()),
+        ));
+
+        let png32 = app_icons::tests::make_test_png(32, 32);
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png32)
+        );
+        let hash = assets
+            .store_surface_icon_data_url(&data_url)
+            .expect("store surface icon data url");
+
+        let url1 = assets
+            .mint_surface_icon(&hash)
+            .expect("mint surface icon capability url");
+        assert!(url1.relative_url.starts_with("/api/assets/"));
+        assert!(url1.relative_url.ends_with("/surface-icon.png"));
+
+        // Second mint reuses the still-fresh capability token instead of churning claims.
+        let url2 = assets
+            .mint_surface_icon(&hash)
+            .expect("reuse surface icon capability url");
+        assert_eq!(url1.relative_url, url2.relative_url);
+
+        // Invalid hashes (traversal, uppercase, short) are rejected before touching disk.
+        assert_eq!(
+            assets.mint_surface_icon("../etc/passwd"),
+            Err(AssetError::InvalidId)
+        );
+        assert_eq!(
+            assets.mint_surface_icon(&hash.to_uppercase()),
+            Err(AssetError::InvalidId)
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router(assets)).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let full = format!("http://{addr}{}", url1.relative_url);
+        let resp = client.get(&full).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-type"], "image/png");
+        assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(resp.headers()["cache-control"], "private, max-age=3600");
+        assert_eq!(resp.bytes().await.unwrap().as_ref(), png32.as_slice());
 
         server.abort();
     }

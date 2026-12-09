@@ -847,7 +847,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
     const closed = observed.includes('observed:window_closed') && currentWindowId !== undefined ? [String(currentWindowId)] : [];
     const unchanged = isObj && value.pressed === false ? 'already in that state; nothing was sent' : '';
     const note = [unchanged, opened.length ? 'windows opened [' + opened.slice(0, 4).join(', ') + ']' : '', closed.length ? 'closed [' + closed.join(', ') + ']' : ''].filter(Boolean).join(' / ');
-    return { ok: true, verdict, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
+    // An app hover says whether the app saw it (true or 'unknown') and how (engine/hover.rs).
+    const hover = !tab && isObj && (value.hovered === true || value.hovered === 'unknown')
+      ? { hovered: value.hovered, ...(typeof value.hoverRoute === 'string' ? { hoverRoute: value.hoverRoute } : {}) }
+      : {};
+    return { ok: true, verdict, ...hover, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
 
   };
   const checkEmptyTarget = (target) => {
@@ -1255,14 +1259,24 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       return run();
     },
-    // Tabs move the pointer over the target, which shows hover-only controls; apps cannot yet.
+    // Tabs move the pointer over the target, which shows hover-only controls. Apps hover without
+    // moving the person's pointer: the result says hovered (and the route) only when the app saw it,
+    // and an overlay-only move is refused as hover_not_delivered (engine/hover.rs).
     hover: (target, options = {}) => {
-      if (!tab) throw new ScreenError('unsupported', 'Apps cannot hover yet; nothing was sent.', true);
-      options = __only('hover options', options, ['timeoutMs']);
-      return act('hover', 'hover', {
-        ...aim(target),
-        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      });
+      options = __only('hover options', options, tab ? ['timeoutMs'] : ['throwOnRefusal']);
+      if (tab)
+        return act('hover', 'hover', {
+          ...aim(target),
+          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        });
+      if (options.throwOnRefusal !== undefined && typeof options.throwOnRefusal !== 'boolean')
+        throw new ScreenError('invalid_argument', 'throwOnRefusal must be a boolean; nothing was sent.', true);
+      const run = () => act('hover', 'hover', aim(target), false, options.throwOnRefusal === true);
+      if (needsImplicitObserve(target)) {
+        preflight(options);
+        return ensureObserved().then(run);
+      }
+      return run();
     },
     type: (text, target, options = {}) => {
       options = __only('type options', options, tab ? ['send', 'verify', 'throwOnRefusal'] : ['send', 'replace', 'verify', 'throwOnRefusal']);

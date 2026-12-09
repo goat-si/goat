@@ -632,6 +632,14 @@ impl Host {
             .store
             .card(&child.id)
             .map_or(0, |c| c.applied_seq);
+        if outside_client.is_none() {
+            self.inner.screen.record_pending_dispatched_input(
+                &child.id,
+                &input.client_request_id,
+                &caller.thread_id,
+                &caller.run_id,
+            );
+        }
         let admit = match crate::mcp::agent_attachments::deliver(
             self,
             &child.id,

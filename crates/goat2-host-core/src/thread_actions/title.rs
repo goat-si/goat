@@ -28,6 +28,7 @@ use goat2_contracts::{
 use goat2_engine_api::TextGenerationRequest;
 
 use super::rules::{format_ms, now_ms};
+pub use super::title_prompt::title_set_before_first_message;
 use super::title_prompt::{
     Role, TitleMessage, TitlePromptInput, build_thread_title_prompt, format_thread_title_context,
     output_schema, read_title,
@@ -126,41 +127,6 @@ impl Host {
     }
 }
 
-/// v1 `hasTitleSetBeforeFirstMessage` (orchestration-v2/threadTitleGenerationEffect.ts:24-35): a title a
-/// person chose (`titleSource: person`) or one set on purpose before the first message is kept;
-/// an empty title, "New thread", a "<parent> thread N" placeholder or the seed made from the first
-/// message gets the automatic title. A side chat always does.
-pub fn title_set_before_first_message(
-    title: &str,
-    first_message: &str,
-    side_chat: bool,
-    person: bool,
-) -> bool {
-    if person {
-        return true;
-    }
-    let title = title.trim();
-    let placeholder = title
-        .rsplit_once(" thread ")
-        .is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-    // Seeds: the host's first non-blank line (core/commands.rs first_line_title) and the
-    // composer's first 80 characters.
-    let first_line = first_message
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim();
-    let seeds = [
-        goat2_contracts::text::clamp_chars(first_line, 80),
-        first_message.chars().take(80).collect::<String>(),
-    ];
-    !side_chat
-        && !title.is_empty()
-        && title != "New thread"
-        && !placeholder
-        && !seeds.iter().any(|seed| seed.trim() == title)
-}
-
 /// Whether a person's message on this card may be its first one (v1 `getMessageCount === 0`):
 /// no input, run or engine session yet. A card cached before lane A folded `lastActivityAt` has
 /// it absent; such a thread has an engine ref once it ran, so it is never taken for a new one.
@@ -171,36 +137,47 @@ pub(crate) fn never_used(card: &ThreadCard) -> bool {
         && card.engine_ref.is_none()
 }
 
+/// Part 4 P4-D: the automatic title the trivial guard took from a greeting ("hi"); the thread's
+/// first message with a task replaces it with the model's title, once.
+pub(crate) fn trivial_seed(card: &ThreadCard) -> bool {
+    card.title_source == Some(TitleSource::Auto) && card.last_title_regeneration.is_none()
+}
+
 /// v1 `thread.message.send` (Orchestrator.ts:5277-5310): a person's first message records a
 /// pending title request in the same commit as the message, unless the title was set on purpose
 /// ([title_set_before_first_message]) or a request is already pending. Bot threads keep their
 /// bot's name. The caller writes the returned change in the message's own append, so a crash
 /// keeps both or neither (a pending request found at restart is settled by the store).
 /// Part 4 P4-D: a trivial first message ([goat2_host_kit::title_prompt::trivial_first_message])
-/// starts no model call: the change sets the message itself as the title (no pending request).
+/// starts no model call: the change sets the message itself as an automatic title, which a later
+/// message with a task still replaces ([trivial_seed]).
 pub(crate) fn initial_title_request(
     card: &ThreadCard,
     first_message: &str,
     request_id: &RequestId,
     now: &str,
 ) -> Option<ThreadChanged> {
-    let wanted = never_used(card)
-        && card.kind != ThreadKind::Bot
+    let trivial = goat2_host_kit::title_prompt::trivial_first_message(first_message);
+    let wanted = card.kind != ThreadKind::Bot
         && card.title_regeneration.is_none()
         && !first_message.trim().is_empty()
-        && !title_set_before_first_message(
-            &card.title,
-            first_message,
-            card.side_chat_of.is_some(),
-            card.title_source == Some(TitleSource::Person),
-        );
-    if wanted && goat2_host_kit::title_prompt::trivial_first_message(first_message) {
-        let title = first_message
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        return (title != card.title).then(|| ThreadChanged {
-            title: Some(title),
+        && ((trivial_seed(card) && !trivial)
+            || (never_used(card)
+                && !title_set_before_first_message(
+                    &card.title,
+                    first_message,
+                    card.side_chat_of.is_some(),
+                    card.title_source == Some(TitleSource::Person),
+                )));
+    if wanted && trivial {
+        return Some(ThreadChanged {
+            title: Some(
+                first_message
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            title_source: Some(Some(TitleSource::Auto)),
             ..Default::default()
         });
     }

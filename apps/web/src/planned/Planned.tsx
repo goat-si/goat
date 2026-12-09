@@ -22,7 +22,6 @@ export function plannedProps(id: PlannedId): El {
   return {
     "aria-disabled": true,
     "aria-label": translatedTooltip(id),
-    title: translatedTooltip(id),
     "data-planned": id,
     onClick: (e) => e.preventDefault(),
   };

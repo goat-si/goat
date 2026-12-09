@@ -2236,41 +2236,52 @@ it("keeps waiting on running subagents after the parent's finished status", () =
   ).toBeUndefined();
 });
 
-it("keeps screen_cell items with captured screenshots prominent and visible outside completed run folds", () => {
-  const screenCellWithImage: OrchestrationV2TurnItem = {
-    ...base("sc-img-1", "2026-06-20T00:00:02.000Z", 2),
+function screenRunStep(
+  id: string,
+  ordinal: number,
+  status: "running" | "completed",
+  images: ReadonlyArray<string>,
+): OrchestrationV2TurnItem {
+  return {
+    ...base(id, `2026-06-20T00:00:0${ordinal}.000Z`, ordinal),
     type: "dynamic_tool",
-    toolName: "screen_run",
-    status: "completed",
-    title: "Capture browser screenshot",
-    input: { action: "observe", engine: "aside" },
+    toolName: "mcp__goat__goat_screen_run",
+    status,
+    title: "Tap Settings on the phone",
+    input: { action: "input", engine: "phone" },
     output: {
-      cellStatus: "completed",
+      cellStatus: status,
       durationMs: 240,
-      images: [{ attachmentId: "sc-img-1.0", mimeType: "image/png", width: 1280, height: 800 }],
+      images: images.map((attachmentId) => ({
+        attachmentId,
+        mimeType: "image/png",
+        width: 1170,
+        height: 2532,
+      })),
     },
   };
-  const screenCellNoImage: OrchestrationV2TurnItem = {
-    ...base("sc-no-img", "2026-06-20T00:00:03.000Z", 3),
-    type: "dynamic_tool",
-    toolName: "screen_run",
-    status: "completed",
-    title: "Click button",
-    input: { action: "click", engine: "aside" },
-    output: { cellStatus: "completed", durationMs: 40, images: [] },
-  };
+}
+
+it("folds completed phone use / screen_run steps with screenshots into one collapsed tool group", () => {
   const feed = buildThreadFeed([
     projected(userMessage(), 0),
     projected(command("2026-06-20T00:00:01.000Z"), 1),
-    projected(screenCellWithImage, 2),
-    projected(screenCellNoImage, 3),
-    projected(assistantMessage("2026-06-20T00:00:04.000Z"), 4),
+    projected(screenRunStep("sc-1", 2, "completed", ["sc-1.0"]), 2),
+    projected(screenRunStep("sc-2", 3, "completed", ["sc-2.0"]), 3),
+    projected(screenRunStep("sc-3", 4, "completed", []), 4),
+    projected(screenRunStep("sc-4", 5, "completed", ["sc-4.0", "sc-4.1"]), 5),
+    projected(assistantMessage("2026-06-20T00:00:06.000Z"), 6),
   ]);
 
-  const scActivity = feed
-    .flatMap((entry) => (entry.type === "activity-group" ? entry.activities : []))
-    .find((activity) => activity.projectedItem.item.id === TurnItemId.make("sc-img-1"));
-  expect(scActivity?.prominent).toBe(true);
+  const groups = feed.filter((entry) => entry.type === "activity-group");
+  const screenIds = ["sc-1", "sc-2", "sc-3", "sc-4"].map((id) => TurnItemId.make(id));
+  const holders = screenIds.map((id) =>
+    groups.find((entry) => entry.activities.some((activity) => activity.projectedItem.item.id === id)),
+  );
+  // Every step shares one group: no screenshot step breaks out as its own prominent card.
+  expect(new Set(holders).size).toBe(1);
+  expect(holders[0]?.activities.length).toBeGreaterThanOrEqual(4);
+  expect(holders[0]?.activities.every((activity) => !activity.prominent)).toBe(true);
 
   const presented = deriveThreadFeedPresentation(
     feed,
@@ -2278,20 +2289,42 @@ it("keeps screen_cell items with captured screenshots prominent and visible outs
       runId,
       status: "completed",
       startedAt: "2026-06-20T00:00:00.000Z",
-      completedAt: "2026-06-20T00:00:04.000Z",
+      completedAt: "2026-06-20T00:00:06.000Z",
     },
     new Set(),
     new Set(),
     null,
   );
-  // Screenshot cell must stay visible inline even while the completed run fold is collapsed!
-  const visibleScreenCell = presented.find(
+  // The completed run fold is collapsed, so no screen step renders outside it.
+  const leaked = presented.filter(
     (entry) =>
       entry.type === "activity-group" &&
-      entry.activities.length === 1 &&
-      entry.activities[0]?.projectedItem.item.id === TurnItemId.make("sc-img-1"),
+      entry.activities.some((activity) => screenIds.includes(activity.projectedItem.item.id)),
   );
-  expect(visibleScreenCell).toBeDefined();
+  expect(leaked).toEqual([]);
+});
+
+it("keeps a running screen_run step on its own row for its live view, with or without a screenshot", () => {
+  const feed = buildThreadFeed([
+    projected(userMessage(), 0),
+    projected(screenRunStep("sc-done", 1, "completed", ["sc-done.0"]), 1),
+    projected(screenRunStep("sc-live", 2, "running", ["sc-live.0"]), 2),
+    projected(screenRunStep("sc-live-blank", 3, "running", []), 3),
+  ]);
+  const activities = feed.flatMap((entry) =>
+    entry.type === "activity-group" ? entry.activities : [],
+  );
+  const byId = (id: string) =>
+    activities.find((activity) => activity.projectedItem.item.id === TurnItemId.make(id));
+  expect(byId("sc-done")?.prominent).toBe(false);
+  expect(byId("sc-live")?.prominent).toBe(true);
+  expect(byId("sc-live-blank")?.prominent).toBe(true);
+  const ownGroup = feed.find(
+    (entry) =>
+      entry.type === "activity-group" &&
+      entry.activities.some((activity) => activity.projectedItem.item.id === TurnItemId.make("sc-live-blank")),
+  );
+  expect(ownGroup?.type === "activity-group" ? ownGroup.activities.length : 0).toBe(1);
 });
 
 it("promotes completed image_gen.imagegen output images below a collapsed run fold without duplicating when expanded", () => {

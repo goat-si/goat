@@ -38,6 +38,8 @@ pub(super) struct Inner {
     pub(super) changed: watch::Sender<u64>,
     pub(super) init_backoff: Mutex<InitBackoff>,
     pub(super) browser_probe: Mutex<BrowserProbeCache>,
+    pub(super) surface_icon_store: OnceLock<crate::screen::supervisor::SurfaceIconStoreFn>,
+    pub(super) tab_favicons: Mutex<HashMap<String, (String, String)>>,
     /// The person's agent browser policy (Track 6A-2), stamped on every tab_request; see
     /// [BrowserHelperClient::set_browser_policy].
     pub(super) browser_policy: Mutex<goat2_contracts::screen_relay::ScreenBrowserPolicy>,
@@ -204,6 +206,8 @@ impl BrowserHelperClient {
                     checked_at: Instant::now(),
                     ttl: BINARY_PROBE_TTL,
                 }),
+                surface_icon_store: OnceLock::new(),
+                tab_favicons: Mutex::new(HashMap::new()),
                 browser_policy: Mutex::new(goat2_contracts::screen_relay::ScreenBrowserPolicy {
                     generation: 0,
                     agent_access: true,
@@ -211,6 +215,43 @@ impl BrowserHelperClient {
                 }),
             }),
         }
+    }
+
+    pub fn set_surface_icon_store(&self, store: crate::screen::supervisor::SurfaceIconStoreFn) {
+        let _ = self.inner.surface_icon_store.set(store);
+    }
+
+    pub(super) fn record_tab_favicon_inner(
+        inner: &Inner,
+        tab_id: &str,
+        origin: &str,
+        data_url: &str,
+    ) {
+        let Some(clean_origin) = crate::screen::supervisor::safe_http_origin(origin) else {
+            return;
+        };
+        let Some(store) = inner.surface_icon_store.get() else {
+            return;
+        };
+        let Some(hash) = store(data_url) else {
+            return;
+        };
+        let mut map = inner.tab_favicons.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= 512 && !map.contains_key(tab_id) {
+            map.clear();
+        }
+        map.insert(tab_id.to_owned(), (clean_origin, hash));
+    }
+
+    pub fn favicon_hash_for_tab(&self, tab_id: &str, url: &str) -> Option<String> {
+        let origin = crate::screen::supervisor::safe_http_origin(url)?;
+        let map = self
+            .inner
+            .tab_favicons
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (stored_origin, hash) = map.get(tab_id)?;
+        (stored_origin == &origin).then(|| hash.clone())
     }
 
     /// The agent browser policy tab requests carry now (Track 6A-2).

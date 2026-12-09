@@ -49,7 +49,8 @@ describe("Mobile ScreenCell 3-Use single-line rows & @Phone capability", () => {
     });
   });
 
-  it("maps browser site and computer app rows to single-line labels and bespoke icons without duplication", () => {
+  it("maps browser site and computer app rows to single-line labels, validated iconHash, and bespoke icons without duplication", () => {
+    const validSiteHash = "a".repeat(64);
     const browserModel = parseScreenCellEntry({
       type: "dynamic_tool",
       id: "item-browser-1",
@@ -61,7 +62,7 @@ describe("Mobile ScreenCell 3-Use single-line rows & @Phone capability", () => {
           status: "completed",
           durationMs: 1240,
           actionCount: 2,
-          targets: [{ kind: "tab", label: "github.com", tabId: "tab-1" }],
+          targets: [{ kind: "tab", label: "github.com", tabId: "tab-1", iconHash: validSiteHash }],
           calls: [{ method: "navigate_tab", verb: "open", outcome: "confirmed", durationMs: 250 }],
         },
       },
@@ -69,6 +70,7 @@ describe("Mobile ScreenCell 3-Use single-line rows & @Phone capability", () => {
     if (!browserModel) throw new Error("Expected browser model");
     expect(browserModel.targetKind).toBe("site");
     expect(browserModel.targetLabel).toBe("github.com");
+    expect(browserModel.iconHash).toBe(validSiteHash);
     expect(browserModel.activityLabel).toBe("Navigated");
     expect(screenCellSurfaceKind(browserModel)).toBe("browser");
     expect(formatScreenCellInlineRow(browserModel)).toEqual({
@@ -87,7 +89,7 @@ describe("Mobile ScreenCell 3-Use single-line rows & @Phone capability", () => {
           status: "completed",
           durationMs: 650,
           actionCount: 3,
-          targets: [{ kind: "app", label: "Notes", bundleId: "com.apple.Notes" }],
+          targets: [{ kind: "app", label: "Notes", bundleId: "com.apple.Notes", iconHash: "../invalid-hash" }],
           calls: [{ method: "click", verb: "click", outcome: "confirmed", durationMs: 80 }],
         },
       },
@@ -95,6 +97,7 @@ describe("Mobile ScreenCell 3-Use single-line rows & @Phone capability", () => {
     if (!appModel) throw new Error("Expected app model");
     expect(appModel.targetKind).toBe("app");
     expect(appModel.targetLabel).toBe("Notes");
+    expect(appModel.iconHash).toBeNull();
     expect(appModel.activityLabel).toBe("Clicked");
     expect(screenCellSurfaceKind(appModel)).toBe("computer");
     expect(formatScreenCellInlineRow(appModel)).toEqual({

@@ -407,7 +407,27 @@ describe("threadComputerUseEntry rendering", () => {
     expect(result).toBeNull();
   });
 
-  it("renders ThreadScreenCellCard inline when collapsed if screen captures are present and opens preview on tap", () => {
+  it("keeps screen captures hidden while a completed ScreenCell row is collapsed", () => {
+    mocks.assetStateByAttachment.set("sc-inline-0", {
+      _tag: "Success",
+      url: "file:///cache/sc-inline-0.png",
+      expiresAt: Date.now() + 60_000,
+    });
+    const row = makeProjectedRow(
+      makeDynamicToolItem({
+        title: "Tap Settings on the phone",
+        input: { action: "input", engine: "phone" },
+        output: {
+          cellStatus: "completed",
+          durationMs: 310,
+          images: [{ attachmentId: "sc-inline-0", mimeType: "image/png", width: 1170, height: 2532 }],
+        },
+      }),
+    );
+    expect(threadComputerUseEntry(ENV_ID, row, undefined, "completed", false, vi.fn())).toBeNull();
+  });
+
+  it("renders ThreadScreenCellCard with its screen captures once expanded and opens preview on tap", () => {
     mocks.assetStateByAttachment.set("sc-inline-0", {
       _tag: "Success",
       url: "file:///cache/sc-inline-0.png",
@@ -427,7 +447,7 @@ describe("threadComputerUseEntry rendering", () => {
     );
 
     act(() => {
-      root.render(threadComputerUseEntry(ENV_ID, row, undefined, "completed", false, onPressPreview));
+      root.render(threadComputerUseEntry(ENV_ID, row, undefined, "completed", true, onPressPreview));
     });
 
     const img = container.querySelector('img[src="file:///cache/sc-inline-0.png"]');

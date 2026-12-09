@@ -108,6 +108,8 @@ impl Store {
                 return Err(e);
             }
             slot.health = Health::Poisoned(e.to_string());
+            // The poisoned thread is reported by every flush from now on.
+            self.want_flush();
             return Err(e);
         }
         if checkpoint_at.is_some() {
@@ -140,6 +142,8 @@ impl Store {
         } else {
             slot.stale = true;
         }
+        // The batched card or the index row waits for the next flush.
+        self.want_flush();
         let update = ThreadUpdate {
             lines: lines.clone(),
         };
@@ -241,6 +245,10 @@ impl Store {
                 && first_error.is_none()
             {
                 first_error = Some(e);
+            }
+            // A cache write that failed again, or a poisoned thread, is retried by the next flush.
+            if slot.stale || matches!(slot.health, Health::Poisoned(_)) {
+                self.want_flush();
             }
         }
         // A read-only store's index is never maintained (it is read as it is, or lives in memory).

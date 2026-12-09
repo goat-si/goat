@@ -1,0 +1,91 @@
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+vi.mock("react-native", () => ({
+  Pressable: (props: {
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress?: () => void;
+    children?: ReactNode;
+  }) => (
+    <button aria-label={props.accessibilityLabel} disabled={props.disabled} onClick={props.onPress}>
+      {props.children}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/useAndroidControlSizing", () => ({
+  useAndroidControlSizing: () => ({ scale: 1 }),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+// The native menu shows its actions; a button per action stands for choosing it.
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: (props: {
+    actions: ReadonlyArray<{ id: string; title: string; image?: string }>;
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+    children?: ReactNode;
+  }) => (
+    <div>
+      {props.children}
+      {props.actions.map((action) => (
+        <button
+          key={action.id}
+          aria-label={action.title}
+          data-image={action.image}
+          onClick={() => props.onPressAction({ nativeEvent: { event: action.id } })}
+        />
+      ))}
+    </div>
+  ),
+}));
+
+import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+async function render(props: { supportsFiles: boolean; disabled?: boolean }) {
+  const handlers = {
+    onPickMedia: vi.fn(async () => {}),
+    onPickFiles: vi.fn(async () => {}),
+    onTakePhoto: vi.fn(async () => {}),
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(<ComposerAttachmentButton {...props} {...handlers} />));
+  const choices = () =>
+    [...container.querySelectorAll("button")]
+      .map((button) => button.getAttribute("aria-label"))
+      .filter((label) => label !== "Add attachment");
+  const press = (label: string) =>
+    act(async () =>
+      (container.querySelector(`[aria-label="${label}"]`) as HTMLButtonElement).click(),
+    );
+  return { handlers, choices, press, container, unmount: () => act(async () => root.unmount()) };
+}
+
+it("the thread composer's + offers Take Photo beside the library and files", async () => {
+  const view = await render({ supportsFiles: true });
+  expect(view.choices()).toEqual(["Photo Library", "Take Photo", "Choose Files"]);
+  expect(
+    view.container.querySelector('[aria-label="Take Photo"]')?.getAttribute("data-image"),
+  ).toBe("camera");
+  await view.press("Take Photo");
+  expect(view.handlers.onTakePhoto).toHaveBeenCalledTimes(1);
+  expect(view.handlers.onPickMedia).not.toHaveBeenCalled();
+  await view.unmount();
+});
+
+it("on a server that takes photos only, the + still offers Take Photo", async () => {
+  const view = await render({ supportsFiles: false });
+  expect(view.choices()).toEqual(["Photo Library", "Take Photo"]);
+  await view.press("Photo Library");
+  expect(view.handlers.onPickMedia).toHaveBeenCalledTimes(1);
+  await view.unmount();
+});
+
+it("a locked composer's + offers nothing", async () => {
+  const view = await render({ supportsFiles: true, disabled: true });
+  expect(view.choices()).toEqual([]);
+  await view.unmount();
+});
+

@@ -52,6 +52,7 @@ export function ConnectionEnvironmentRow(props: {
   readonly environment: ConnectedEnvironmentSummary;
   readonly expanded: boolean;
   readonly opensDetails?: boolean;
+  readonly isHub?: boolean;
   readonly onToggle: () => void;
   readonly onReconnect: (environmentId: EnvironmentId) => void;
   readonly onRemove: (environmentId: EnvironmentId) => void;
@@ -154,6 +155,16 @@ export function ConnectionEnvironmentRow(props: {
             >
               {props.environment.environmentLabel}
             </Text>
+            {props.isHub ? (
+              <View
+                testID={`environment-hub-badge-${String(props.environment.environmentId)}`}
+                className="rounded-full bg-foreground px-2 py-0.5"
+              >
+                <Text className="font-goat-semibold text-[11px] leading-tight text-screen">
+                  {gt("Hub")}
+                </Text>
+              </View>
+            ) : null}
           </View>
           {!props.environment.isRelayManaged && props.environment.displayUrl.trim() ? (
             <Text className="text-xs text-foreground-muted" numberOfLines={1}>

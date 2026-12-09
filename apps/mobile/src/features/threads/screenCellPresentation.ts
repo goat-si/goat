@@ -39,6 +39,7 @@ export interface ScreenCellTimelineModel {
   readonly usesActionFallbackTitle: boolean;
   readonly targetLabel: string | null;
   readonly targetKind: "browser" | "desktop" | "site" | "app" | "phone" | null;
+  readonly iconHash: string | null;
   readonly activityLabel: string | null;
   readonly actionCount: number | null;
   readonly action: ScreenCellAction;
@@ -244,9 +245,21 @@ export function formatScreenCellEngine(
   }
 }
 
+const SURFACE_ICON_HASH_RE = /^[0-9a-f]{64}$/u;
+
+function cleanSurfaceIconHash(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return SURFACE_ICON_HASH_RE.test(trimmed) ? trimmed : null;
+}
+
 function extractTargetFromScreenRun(
   screenRunRecord: Record<string, unknown> | undefined,
-): { readonly label: string | null; readonly kind: ScreenCellTimelineModel["targetKind"] } | null {
+): {
+  readonly label: string | null;
+  readonly kind: ScreenCellTimelineModel["targetKind"];
+  readonly iconHash: string | null;
+} | null {
   if (!screenRunRecord) return null;
   const targets = Array.isArray(screenRunRecord.targets) ? screenRunRecord.targets : [];
   for (let i = targets.length - 1; i >= 0; i -= 1) {
@@ -256,9 +269,10 @@ function extractTargetFromScreenRun(
     const safeLabel = sanitizeScreenCellTitle(entry.label);
     if (!safeLabel) continue;
     const capped = safeLabel.length > 60 ? `${safeLabel.slice(0, 59).trimEnd()}…` : safeLabel;
-    if (rawKind === "phone") return { label: capped, kind: "phone" };
-    if (rawKind === "app") return { label: capped, kind: "app" };
-    if (rawKind === "tab") return { label: capped, kind: "site" };
+    const iconHash = cleanSurfaceIconHash(entry.iconHash);
+    if (rawKind === "phone") return { label: capped, kind: "phone", iconHash };
+    if (rawKind === "app") return { label: capped, kind: "app", iconHash };
+    if (rawKind === "tab") return { label: capped, kind: "site", iconHash };
   }
   const calls = Array.isArray(screenRunRecord.calls) ? screenRunRecord.calls : [];
   for (let i = calls.length - 1; i >= 0; i -= 1) {
@@ -269,9 +283,10 @@ function extractTargetFromScreenRun(
     const safeLabel = sanitizeScreenCellTitle(subject.label);
     if (!safeLabel) continue;
     const capped = safeLabel.length > 60 ? `${safeLabel.slice(0, 59).trimEnd()}…` : safeLabel;
-    if (rawKind === "phone") return { label: capped, kind: "phone" };
-    if (rawKind === "app") return { label: capped, kind: "app" };
-    if (rawKind === "tab") return { label: capped, kind: "site" };
+    const iconHash = cleanSurfaceIconHash(subject.iconHash);
+    if (rawKind === "phone") return { label: capped, kind: "phone", iconHash };
+    if (rawKind === "app") return { label: capped, kind: "app", iconHash };
+    if (rawKind === "tab") return { label: capped, kind: "site", iconHash };
   }
   return null;
 }
@@ -395,7 +410,11 @@ function extractTarget(
   inputRecord: Record<string, unknown> | undefined,
   outputRecord: Record<string, unknown> | undefined,
   screenRunRecord?: Record<string, unknown> | undefined,
-): { readonly label: string | null; readonly kind: ScreenCellTimelineModel["targetKind"] } {
+): {
+  readonly label: string | null;
+  readonly kind: ScreenCellTimelineModel["targetKind"];
+  readonly iconHash: string | null;
+} {
   const fromScreenRun = extractTargetFromScreenRun(screenRunRecord);
   if (fromScreenRun !== null) return fromScreenRun;
 
@@ -409,7 +428,7 @@ function extractTarget(
   ];
   for (const candidate of urlCandidates) {
     const host = extractSafeHostname(candidate);
-    if (host !== null) return { label: host, kind: "site" };
+    if (host !== null) return { label: host, kind: "site", iconHash: null };
   }
 
   const appCandidates = [
@@ -428,17 +447,17 @@ function extractTarget(
     const safeApp = sanitizeScreenCellTitle(candidate);
     if (safeApp !== null) {
       const capped = safeApp.length > 60 ? `${safeApp.slice(0, 59).trimEnd()}…` : safeApp;
-      return { label: capped, kind: "app" };
+      return { label: capped, kind: "app", iconHash: null };
     }
   }
 
   const engineCandidates = [inputRecord?.engine, outputRecord?.engine];
   for (const candidate of engineCandidates) {
     const engine = formatScreenCellEngine(candidate);
-    if (engine !== null) return { label: engine.label, kind: engine.kind };
+    if (engine !== null) return { label: engine.label, kind: engine.kind, iconHash: null };
   }
 
-  return { label: null, kind: null };
+  return { label: null, kind: null, iconHash: null };
 }
 
 /** Normalizes raw ScreenCell status and item lifecycle status into a 5-state timeline status. */
@@ -703,6 +722,7 @@ export function parseScreenCellEntry(
     usesActionFallbackTitle,
     targetLabel: target.label,
     targetKind: target.kind,
+    iconHash: target.iconHash,
     activityLabel,
     actionCount,
     action,
@@ -768,11 +788,14 @@ export function formatScreenCellInlineRow(model: ScreenCellTimelineModel): {
   };
 }
 
-/** Returns true when a turn item is a ScreenCell carrying at least one stored screenshot ref. */
-export function hasScreenCellImages(
+/**
+ * Returns true while a ScreenCell is still running, so its live card stays visible on its own
+ * (the row renders that card inline). Completed cells fold into their tool group like any other
+ * call and show their screenshots only when the person expands the row.
+ */
+export function isRunningScreenCell(
   item: OrchestrationV2ProjectedTurnItem["item"] | undefined,
 ): boolean {
   if (item?.type !== "dynamic_tool") return false;
-  const parsed = parseScreenCellEntry(item);
-  return parsed !== null && parsed.images.length > 0;
+  return parseScreenCellEntry(item)?.status === "running";
 }

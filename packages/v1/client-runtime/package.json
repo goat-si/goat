@@ -827,6 +827,10 @@
       "types": "./src/goat2/memoryMethods.ts",
       "default": "./src/goat2/memoryMethods.ts"
     },
+    "./goat2/history-search": {
+      "types": "./src/goat2/historySearchMethods.ts",
+      "default": "./src/goat2/historySearchMethods.ts"
+    },
     "./goat2/notifications": {
       "types": "./src/goat2/notificationsMethods.ts",
       "default": "./src/goat2/notificationsMethods.ts"
@@ -834,6 +838,10 @@
     "./goat2/phone-hello": {
       "types": "./src/goat2/phoneHello.ts",
       "default": "./src/goat2/phoneHello.ts"
+    },
+    "./goat2/remote-live-access": {
+      "types": "./src/goat2/remoteLiveAccessMethods.ts",
+      "default": "./src/goat2/remoteLiveAccessMethods.ts"
     },
     "./goat2/slack-channel": {
       "types": "./src/goat2/slackChannelMethods.ts",

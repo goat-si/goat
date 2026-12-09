@@ -394,6 +394,12 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                     client_request_id: req_key,
                     model_override: None,
                 };
+                host.inner.screen.record_pending_dispatched_input(
+                    &binding.launcher_thread_id,
+                    &wake.client_request_id,
+                    &caller.thread_id,
+                    &caller.run_id,
+                );
                 match crate::mcp::agent_attachments::deliver(
                     host,
                     &binding.launcher_thread_id,

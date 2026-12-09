@@ -81,12 +81,14 @@ import { registerGoat2PrReadMethods } from "./prMethods.reads.ts";
 import { prepareGoat2PullRequestThread } from "./prCheckout.ts";
 import { registerGoat2PrWriteMethods } from "./prMethods.writes.ts";
 import { registerGoat2ProjectMethods } from "./projectMethods.ts";
+import { registerGoat2RemoteLiveAccessMethods } from "./remoteLiveAccessMethods.ts";
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
 import { registerGoat2SlackChannelMethods } from "./slackChannelMethods.ts";
 import { registerGoat2NotificationsMethods } from "./notificationsMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { registerGoat2SearchMethods } from "./searchMethods.ts";
+import { registerGoat2HistorySearchMethods } from "./historySearchMethods.ts";
 import { subscribeBrowserOwners } from "./browserOwners.ts";
 import { registerGoat2TerminalMethods } from "./terminalMethods.ts";
 import { registerGoat2UsageMethods } from "./usageMethods.ts";
@@ -853,6 +855,7 @@ export const goat2Methods: Record<
   registerGoat2TerminalMethods(),
   registerGoat2GitMethods(),
   registerGoat2SearchMethods(),
+  registerGoat2HistorySearchMethods(),
   registerGoat2BotMethods(),
   registerGoat2ServerUpdateMethods(),
   registerGoat2BotChannelMethods(),
@@ -869,6 +872,7 @@ export const goat2Methods: Record<
   registerGoat2ScheduledTaskMethods(),
   registerGoat2SlackChannelMethods(),
   registerGoat2NotificationsMethods(),
+  registerGoat2RemoteLiveAccessMethods(),
 );
 
 export const makeGoat2RpcSession = (
