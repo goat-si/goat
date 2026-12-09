@@ -221,7 +221,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const markReadRef = useLatestRef(markRead);
   const selectedLoaded = selected !== null;
   // The open thread id that already showed the new-thread hero (cards caught up, no card for it): a later cards_reset
-  // keeps that draft on screen instead of blanking it (the blank pane is only for a card that has not arrived yet).
+  // keeps that draft on screen instead of showing it as opening (opening is only for a card that has not arrived yet).
   // Cleared once the card is there, so a thread whose card came after its start_thread result is never a draft again.
   const [draftThreadId, setDraftThreadId] = useState<string | null>(null);
   // Settled during render, so the frame that loses the card already knows whether it showed the draft.
@@ -677,8 +677,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         );
       })() : null}
       main={<div style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
-        {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
-            until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
+        {/* An open thread whose card has not arrived yet (cold start without a cache, hosted, or after cards_reset): its
+            canvas says it is opening above its own composer until the cards catch up, never the new-thread hero; once
+            caught up a thread id with no card is a new thread. */}
         <div ref={parentColumn} onScrollCapture={(event) => {
           if (!nativePlace && ui.threadId && event.target instanceof HTMLElement && event.target.classList.contains("messages-timeline-scroll")) {
             const scroller = event.target;

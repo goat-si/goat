@@ -6,7 +6,7 @@
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import "../../../app.css";
 import "../../index.css";
 import "../v1-entry.css";
@@ -50,12 +50,14 @@ afterEach(() => {
 const editor = () => document.querySelector<HTMLElement>('[data-chat-composer-area] [data-testid="composer-editor"]');
 const composerBox = () => document.querySelector<HTMLElement>("[data-chat-composer-area] [data-goat2-composer]")!.getBoundingClientRect();
 const writes = (transport: TestTransport) => transport.sent.filter((f) => f.type === "start_thread" || f.type === "send_input").length;
+const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 it("an opening thread takes typing in its own composer before its card arrives and keeps it, focused and in place, after", async () => {
+  await page.viewport(1280, 800);
   const transport = new TestTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const host = document.createElement("div");
-  host.style.cssText = "height:720px;width:960px;display:flex;flex-direction:column;";
+  host.style.cssText = "height:800px;width:1280px;display:flex;flex-direction:column;";
   document.body.append(host);
   const root = createRoot(host);
   cleanups.push(() => { act(() => root.unmount()); client.close(); host.remove(); });
@@ -101,4 +103,15 @@ it("an opening thread takes typing in its own composer before its card arrives a
   await userEvent.keyboard("def");
   expect(opened!.textContent).toBe("abcdef");
   expect(writes(transport)).toBe(0);
+
+  // The thread's view catches up and its details card (open inline by default) measures itself: the composer still has
+  // not moved, and the editor is still the one the person typed in.
+  await vi.waitFor(() => expect(transport.sent.some((f) => f.type === "subscribe_thread")).toBe(true));
+  const sub = (transport.sent.find((f) => f.type === "subscribe_thread") as Extract<ClientFrame, { type: "subscribe_thread" }>).subId;
+  transport.emit({ type: "thread_caught_up", subId: sub, threadId: THREAD, cursor: { epoch: "e1", seq: 0 } } as HostFrame);
+  await vi.waitFor(() => expect(document.querySelector("[data-started-thread-canvas] [data-thread-details-panel='inline']")).not.toBeNull());
+  for (let i = 0; i < 3; i++) await frame();
+  const settled = composerBox();
+  expect({ top: settled.top, left: settled.left, width: settled.width, height: settled.height }).toEqual({ top: before.top, left: before.left, width: before.width, height: before.height });
+  expect(editor()).toBe(opened);
 });

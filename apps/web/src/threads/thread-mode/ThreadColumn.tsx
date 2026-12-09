@@ -80,6 +80,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const openingThread = card === null ? pendingThread ?? null : null;
   // The draft's thread: the card's, or the opening thread's (the same raw id, so the draft carries over when it lands).
   const draftThreadId = card?.id ?? openingThread?.id ?? null;
+  // Folders pasted or dropped go to the thread's machine; an opening thread's machine is the one its key names.
+  const threadOnRemote = card ? card.machine !== undefined : Boolean(openingThread?.machine);
   const localProviderEntries = useProviderEntries(); const newTarget = useNewThreadTarget();
   // A thread on another machine reads that machine's catalog everywhere in its composer (model chip, /compact support,
   // context window fallback, slash commands): this host's catalog can lack the model or describe it differently. Its
@@ -740,16 +742,16 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
-            {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: card?.machine !== undefined }) } : {})}
+            {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: threadOnRemote }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
           picker={<div style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
             {...(card?.machine ? { entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && !openingThread && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></div>}
           voice={{ scopeKey: draftThreadId ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
-          runtimeMode={runtimeMode} onRuntimeModeChange={remoteLocked ? null : changeRuntimeMode}
+          runtimeMode={runtimeMode} onRuntimeModeChange={remoteLocked || openingThread ? null : changeRuntimeMode}
           interactionMode={interactionMode} showInteractionModeToggle={planModeEnabled}
-          onToggleInteractionMode={() => changeInteractionMode(interactionMode === "plan" ? "default" : "plan")}
+          onToggleInteractionMode={() => { if (!openingThread) changeInteractionMode(interactionMode === "plan" ? "default" : "plan"); }}
           dropTargetKey={draftThreadId !== null ? `thread:${draftThreadId}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}
-          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={card?.machine !== undefined}
+          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={threadOnRemote}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           {...(!card && !openingThread && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}

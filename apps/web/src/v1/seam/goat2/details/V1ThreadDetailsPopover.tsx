@@ -308,7 +308,8 @@ interface StartedThreadDetailsProps {
 /**
  * The started thread's real v1 canvas and persistent floating details card. card is null while the thread is opening
  * (its card has not arrived): the children keep their slot, so the thread's composer is the same element before and
- * after the card lands (P4-C frame 1); preview sessions and the details card wait for the card.
+ * after the card lands (P4-C frame 1). Preview sessions wait for the card; the details card is there from the first frame
+ * as an empty shell, so it holds the chat lane it will keep and the composer does not narrow when the details fill in.
  */
 export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp }: Omit<StartedThreadDetailsProps, "card"> & { readonly card: ThreadCard | null; readonly children: ReactNode; readonly stamp?: ReactNode }) {
   const { anchor, handle, presentation, onPresentationChange } = useStartedThreadDetails();
@@ -318,11 +319,11 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp 
     <ChatCanvas composerOverlayElement={null}>
       {card ? <PreviewSessionStack threadId={threadId} onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} /> : null}
       {children}
-      {card ? <ThreadDetailsCard threadRef={startedThreadRef(threadId)} anchor={anchor} handle={handle} onPresentationChange={onPresentationChange}>
-        {(density) => <ThreadDetailsCloseContext value={() => closeStartedThreadPopover(threadId)}>
+      <ThreadDetailsCard threadRef={startedThreadRef(threadId)} anchor={anchor} handle={handle} onPresentationChange={onPresentationChange}>
+        {(density) => card ? <ThreadDetailsCloseContext value={() => closeStartedThreadPopover(threadId)}>
           <Details card={card} threadId={threadId} agents={agents} density={density} stamp={stamp} />
-        </ThreadDetailsCloseContext>}
-      </ThreadDetailsCard> : null}
+        </ThreadDetailsCloseContext> : <div data-thread-details-pending="" aria-hidden="true" className="h-12" />}
+      </ThreadDetailsCard>
     </ChatCanvas>
   </V1Boundary>;
 }
