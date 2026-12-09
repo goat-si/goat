@@ -48,10 +48,11 @@ const NOT_RUN_ON_MOBILE: Readonly<Record<string, string>> = {
     "gitHubLfsMediaUrl is called only by the host (packages/v1/source-control-github/src/server/gitHubMediaFetch.ts)",
 };
 
-const PLATFORM_EXTENSIONS = {
-  ios: [".ios.ts", ".ios.tsx", ".native.ts", ".native.tsx", ".ts", ".tsx", ".js", ".jsx", ".mjs"],
-  android: [".android.ts", ".android.tsx", ".native.ts", ".native.tsx", ".ts", ".tsx", ".js", ".jsx", ".mjs"],
-} as const;
+// Metro's order: each platform suffix (platform, native, none) over every source extension.
+const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mjs", ".js", ".jsx", ".cjs"];
+const platformExtensions = (platform: string) =>
+  [`.${platform}`, ".native", ""].flatMap((suffix) => SOURCE_EXTENSIONS.map((ext) => suffix + ext));
+const PLATFORM_EXTENSIONS = { ios: platformExtensions("ios"), android: platformExtensions("android") } as const;
 const CODE_FILE = /\.(?:[cm]?[jt]sx?)$/;
 const HERMES_SAFE_MARKER = /hermes-safe:\s*\S/;
 
@@ -243,7 +244,8 @@ interface WorkspacePackage {
 
 function workspacePackages(): ReadonlyArray<WorkspacePackage> {
   const out: Array<WorkspacePackage> = [];
-  for (const group of ["apps", "packages", "packages/v1"]) {
+  // apps/mobile/modules holds the app's local Expo modules (@goat/mobile-pen-native, ...).
+  for (const group of ["apps", "apps/mobile/modules", "packages", "packages/v1"]) {
     const groupDir = NodePath.join(WORKSPACE_ROOT, group);
     for (const entry of NodeFS.readdirSync(groupDir, { withFileTypes: true })) {
       const manifest = NodePath.join(groupDir, entry.name, "package.json");
@@ -268,7 +270,7 @@ function pickCondition(target: unknown): string | null {
 }
 
 function resolveExport(pkg: WorkspacePackage, subpath: string): string | null {
-  if (pkg.exports === undefined) return subpath === "." ? (pkg.main ?? "./src/index.ts") : subpath;
+  if (pkg.exports === undefined) return subpath === "." ? (pkg.main ?? "./index") : subpath;
   if (typeof pkg.exports === "string") return subpath === "." ? pkg.exports : null;
   const exportsMap = pkg.exports as Record<string, unknown>;
   if (!Object.keys(exportsMap).some((key) => key.startsWith("."))) return subpath === "." ? pickCondition(exportsMap) : null;
@@ -421,6 +423,7 @@ describe("modules the mobile bundle can load", { timeout: 120_000 }, () => {
     const relative = [...shipped.files].map((file) => NodePath.relative(WORKSPACE_ROOT, file));
     expect(relative).toContain("apps/mobile/src/App.tsx");
     expect(relative).toContain("apps/mobile/src/i18n/safeGT.ts");
+    expect(relative.some((file) => file.startsWith("apps/mobile/modules/goat-pen/"))).toBe(true);
     expect(relative.some((file) => file.startsWith("packages/goat2-client/src/"))).toBe(true);
     expect(relative.some((file) => file.startsWith("packages/v1/client-runtime/src/"))).toBe(true);
     expect(shipped.unresolved).toEqual([]);
