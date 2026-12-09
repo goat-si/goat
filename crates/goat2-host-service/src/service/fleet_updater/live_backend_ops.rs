@@ -445,9 +445,10 @@ impl FleetBackend for LiveFleetBackend {
                 &login_path,
                 version,
             )?;
-            // npm: the machine's npm lock first, held until the installer ends (#4769).
+            // npm: the machine's npm lock first, held until the installer ends (#4769). It waits as
+            // long as another installer may still be waited for.
             let hold: Option<Box<dyn std::any::Any + Send>> = if uses_npm(&install.kind) {
-                let lock_wait = budget.installer_wait(self.update_wait)? / 2;
+                let lock_wait = budget.installer_wait(self.update_wait)?;
                 Some(Box::new(self.local_npm_lock(lock_wait).await.map_err(
                     |e| format!("{} on {} {e}", native.label, where_label(target)),
                 )?))
@@ -469,9 +470,10 @@ impl FleetBackend for LiveFleetBackend {
             )?;
             let wait = budget.installer_wait(self.update_wait)?;
             // npm: run under the machine's npm lock, which the installer process itself holds
-            // (#4769); at most half the wait goes to waiting for it.
+            // (#4769). It waits for the lock as long as GOAT waits; an installer that starts later
+            // is reported as still running and stays marked as updating until it ends.
             let script = if uses_npm(&install.kind) {
-                under_npm_lock(&command.script, wait / 2)
+                under_npm_lock(&command.script, wait)
             } else {
                 command.script.clone()
             };

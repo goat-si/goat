@@ -965,16 +965,9 @@ impl Installer {
                 ),
             ));
         }
-        let receipt = self
-            .read_package_receipt(agent, kind, package_spec, &manager)
-            .await;
-        if kind == PackageKind::Npx
-            && let Some(receipt) = receipt.clone()
-        {
-            return Ok(receipt);
-        }
         // One install of this agent's package at a time, across its versions (they share the
-        // receipt) and across GOAT processes.
+        // receipt and prefix) and across GOAT processes. The receipt is read under the lock, so a
+        // matching one is never returned while another spec installs into the same tree.
         let lock = self.install_lock_path(&format!("package\0{}\0{}", agent.id, kind.as_str()));
         let _lock = Self::acquire_install_lock(&lock).await.or_registry(
             Reason::InstallFailed,
@@ -983,7 +976,6 @@ impl Installer {
                 agent.id
             ),
         )?;
-        // Another install may have finished while this one waited.
         let receipt = self
             .read_package_receipt(agent, kind, package_spec, &manager)
             .await;

@@ -134,3 +134,15 @@ NOT RUN: Windows host (`runtime_install_windows::probe` with a recorded `C:\\` b
 `Source::Provider`, Windows npm lock); an SSH target; base run of
 `the_npm_feed_follows_the_users_npmrc` (base reads registry.npmjs.org over the network).
 
+
+## C-Gate review (codex xai/grok-4.7 xhigh, owner directive): APPROVE WITH CHANGES, no P0/P1
+
+- P2 lock wait shorter than a live holder: fixed, npm updates wait for the lock as long as the
+  installer wait (POSIX script and Windows lock); a late start is reported as still running.
+- P2 npx receipt returned before the lock: fixed, the receipt is read only under the lock.
+- P2 `flock -E` is util-linux only: removed; flock's own timeout status is reported.
+- P3 Windows `native_version` keeps only the first stdout line (runtime_install_windows.rs, #4770's
+  file): follow-up, not changed here.
+- Suspicion that tests lock the real home's npm lock: local update scripts run with HOME set to the
+  test's runtime home (`runtime_command`), so they lock the test's file.
+

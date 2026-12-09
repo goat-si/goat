@@ -131,7 +131,7 @@ pub(super) fn under_npm_lock(script: &str, wait: Duration) -> String {
         "lock=\"$HOME/{NPM_GLOBAL_LOCK}\"\n\
          mkdir -p \"${{lock%/*}}\" || exit 75\n\
          if command -v perl >/dev/null 2>&1; then\n  exec perl -e {perl} \"$lock\" {secs} /bin/sh -c {inner}\n\
-         elif command -v flock >/dev/null 2>&1; then\n  exec flock -w {secs} -E 75 \"$lock\" /bin/sh -c {inner}\n\
+         elif command -v flock >/dev/null 2>&1; then\n  exec flock -w {secs} \"$lock\" /bin/sh -c {inner}\n\
          fi\n\
          echo 'GOAT needs perl or flock on this machine to keep two npm installs from running at once' >&2\n\
          exit 75\n"
