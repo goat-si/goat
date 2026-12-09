@@ -204,7 +204,14 @@ function harness() {
   };
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+/** Polls (bounded) until the condition holds; the async reset and recorder hooks settle on their own schedule. */
+async function waitUntil(condition: () => boolean, what: string, timeoutMs = 5_000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > until) throw new Error("timed out waiting for " + what);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
 
 test("emulate applies through the tab's session, composes with the preview theme, and a person taking the tab clears it", async () => {
   const h = harness();
@@ -244,20 +251,21 @@ test("emulate applies through the tab's session, composes with the preview theme
     { name: "prefers-reduced-motion", value: "reduce" },
   ]);
 
-  // An incidental click hands the tab back at once: the emulation stays.
+  // An incidental click hands the tab back at once: the emulation stays. Any clear it caused would land before the
+  // marker below; every clear must come after it, from the real takeover.
   const rt = tabRef.tabId;
   h.sent.length = 0;
   h.setIncidental(true);
   h.setState(rt, makeState(rt, "https://app.example.test/", { controller: "human" }));
-  await settle();
-  assert.equal(h.sent.length, 0, "no reset for an incidental gesture");
   h.setState(rt, makeState(rt, "https://app.example.test/", { controller: "none" }));
-  await settle();
+  h.sent.push({ method: "MARK", params: {} });
 
   // A person really takes the tab: everything the agent set is cleared and the preview theme is restored.
   h.setIncidental(false);
   h.setState(rt, makeState(rt, "https://app.example.test/", { controller: "human" }));
-  await settle();
+  await waitUntil(() => h.sent.length >= 5, "the takeover reset");
+  assert.equal(h.sent[0]?.method, "MARK", "no reset for an incidental gesture");
+  h.sent.shift();
   assert.deepEqual(h.sent.map((s) => s.method), [
     "Emulation.clearDeviceMetricsOverride",
     "Emulation.setTouchEmulationEnabled",
@@ -274,7 +282,6 @@ test("network, wsFrames and analyze answer redacted records, read storage keys i
   const h = harness();
   const opened = await serveRequest(h.port, reqId(1), { op: "open", url: "https://app.example.test/" }, 60_000, () => 0);
   const tabRef = (opened as { tabRef?: unknown }).tabRef as { threadId: string; tabId: string; generation: number };
-  await settle();
   // Starts the collector (and recorder) before traffic arrives.
   const empty = await serveRequest(h.port, reqId(2), { op: "network", tabRef, query: {} }, 60_000, () => 0);
   assert.equal(empty.kind, "ok", JSON.stringify(empty));
