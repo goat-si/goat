@@ -125,12 +125,13 @@ async fn reads_answer_while_recovering_and_runs_and_commands_wait_for_the_barrie
         "new runs are held"
     );
 
-    let mut again = resend(&t, &id);
-    tokio::select! {
-        biased;
-        reply = &mut again => panic!("a command was answered before recovery: {reply:?}"),
-        () = tokio::time::sleep(Duration::from_millis(200)) => {}
-    }
+    let again = resend(&t, &id);
+    let barrier = &t.host.scheduler().startup;
+    eventually("the resend waits for recovery", || barrier.waiting() == 1).await;
+    assert!(
+        !again.is_finished(),
+        "a command is not answered before recovery"
+    );
     assert!(turns(&t, &id).is_empty(), "nothing runs before recovery");
 
     t.host.start(&settled).await.unwrap();

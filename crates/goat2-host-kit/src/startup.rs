@@ -88,6 +88,11 @@ impl StartupBarrier {
         self.phase.borrow().clone()
     }
 
+    /// How many callers wait in [StartupBarrier::wait_operational] now.
+    pub fn waiting(&self) -> usize {
+        self.phase.receiver_count()
+    }
+
     /// Wait until recovery ends: Ok once operational, the recovery error once it failed.
     pub async fn wait_operational(&self) -> Result<(), String> {
         let mut phase = self.phase.subscribe();
@@ -133,7 +138,9 @@ mod tests {
             let barrier = barrier.clone();
             async move { barrier.wait_operational().await }
         });
-        tokio::task::yield_now().await;
+        while barrier.waiting() == 0 {
+            tokio::task::yield_now().await;
+        }
         assert!(!waiter.is_finished(), "a write waits while recovering");
         assert!(
             !dropped.load(Ordering::SeqCst),

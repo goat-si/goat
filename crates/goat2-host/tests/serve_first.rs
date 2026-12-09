@@ -5,8 +5,6 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use std::time::{Duration, Instant};
-
 use goat2_contracts::{ClientFrame, InputMode};
 use goat2_host::api::WsHost;
 use goat2_host::config::{EngineChoice, HostConfig};
@@ -35,27 +33,17 @@ async fn health(port: u16) -> serde_json::Value {
     response.json().await.unwrap()
 }
 
-/// `/health` until its startup phase is `phase` (bounded).
-async fn health_once(port: u16, phase: &str) -> serde_json::Value {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let body = health(port).await;
-        if body["startup"]["phase"] == phase {
-            return body;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "startup never reached {phase}: {body}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+/// `/health` once restart recovery ended (the startup barrier opened or failed closed).
+async fn health_after_recovery(running: &goat2_host::server::Running) -> serde_json::Value {
+    let _ = running.host.scheduler().startup.wait_operational().await;
+    health(running.ready.port).await
 }
 
 #[tokio::test]
 async fn a_healthy_start_reports_operational_on_health() {
     let dir = tempfile::tempdir().unwrap();
     let running = goat2_host::server::start(cfg(dir.path())).await.unwrap();
-    let body = health_once(running.ready.port, "operational").await;
+    let body = health_after_recovery(&running).await;
     assert_eq!(body["ok"], true);
     assert_eq!(
         body["startup"],
@@ -77,7 +65,8 @@ async fn a_failed_recovery_keeps_the_listener_serving_reads_and_refusing_writes(
     std::fs::write(dir.path().join("bots"), b"not a folder").unwrap();
 
     let running = goat2_host::server::start(cfg(dir.path())).await.unwrap();
-    let body = health_once(running.ready.port, "failed").await;
+    let body = health_after_recovery(&running).await;
+    assert_eq!(body["startup"]["phase"], "failed", "{body}");
     assert_eq!(body["ok"], true, "the listener stays up: {body}");
     let error = body["startup"]["error"].as_str().unwrap().to_owned();
     assert!(error.starts_with("recovery: "), "{error}");

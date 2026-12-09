@@ -528,20 +528,8 @@ pub fn process_identity(pid: u32) -> Option<String> {
     (!line.is_empty()).then(|| line.to_owned())
 }
 
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-pub fn process_identity(pid: u32) -> Option<String> {
-    let out = locked_output(
-        std::process::Command::new("ps")
-            .args(["-o", "lstart=", "-o", "comm=", "-p", &pid.to_string()])
-            .env("LC_ALL", "C")
-            .env("TZ", "UTC"),
-    )
-    .ok()?;
-    let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (!line.is_empty()).then_some(line)
-}
-
-#[cfg(not(unix))]
+/// Platforms without a kernel reader (Windows; no group-leader identity is compared there).
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn process_identity(_pid: u32) -> Option<String> {
     None
 }
