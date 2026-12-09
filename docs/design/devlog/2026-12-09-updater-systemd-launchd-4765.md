@@ -91,14 +91,40 @@ manifest signing (#4762).
 - Gate verification by version, not unit emission (reason in plan 1). Lane, 2026-12-09.
 - New `service activate` verb instead of a field on `ServiceCommand::Install` (keeps windows.rs out of the diff and
   keeps `service install` meaning "register with this shell's PATH"). Lane, 2026-12-09.
+- Launcher restore after a rolled-back activation: per-slot atomic exchange (renameat2 RENAME_EXCHANGE / renamex_np
+  RENAME_SWAP), the displaced entry verified to be the failed version's link, otherwise exchanged back; a temporary
+  entry is deleted only when it is provably the link the restore made, anything else is kept and reported. The
+  installer has no selection lock to share, so no common lock (plan audit r2 P1, partially adopted). Lane, 2026-12-09.
+- Activation passes the planned old version to `systemd::update_expecting` / `launchd::update_expecting`, checked
+  under the unit lock before any change (C-Gate r1 P1 3). `service::update` and Windows are unchanged.
+- systemd `--port`: no owned systemd unit can carry one (every render uses port 0 and `validate_definition`
+  accepts only that); the reviewer retracted the finding in C-Gate r2. The port is a launchd concern and is kept there.
+- Not adopted: GOAT 1 `serviceUnitRepoint.ts` downgrade refusal; an end-to-end SSH test against real managers
+  (the shell fake plus unit tests of each piece stand in).
+
+## Reviews
+- Plan audit (Terra xhigh): r1 4 P1 + 3 P2, folded at d5f0bd98e3; r2 one P1 left (launcher transaction), handled as
+  in Decisions.
+- C-Gate (Terra xhigh): r1 at 33998a1f2e6 3 P1 (systemd port, launcher race, stale plan) + 2 P2; r2 at 9f8f9166a2c:
+  stale plan resolved, port retracted, launcher second-exchange race left -> fixed at 076d2b0341d with a test.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat/da549a8a | #4765 lane | this plan | base e3ba18d2d3 (2026-12-09) |
+| goat/da549a8a | #4765 lane | systemd, launchd, SSH activation | base e3ba18d2d3; final head in the PR (2026-12-09) |
 
 ## Verification Proofs
-NOT RUN: all (plan stage).
+Red first, observed now: each fix reverted on its own makes its new test fail, restored it passes:
+property gating -> issue4765_every_supported_systemd_version_runs_every_command; S4b 0 ->
+issue4765_s4b_unit_with_unset_restart_kill_signal_migrates; account-home cache -> issue4765_update_stops_the_manager_job_within_three_calls_of_the_host_stop;
+baseline ACTIVATE_SCRIPT -> macos_upgrade_installs_files_only_then_switches_the_service_to_the_new_version and
+an_older_launcher_never_reinstalls_an_installed_service; post-exchange check -> a_launcher_changed_at_the_exchange_is_put_back
+and an_entry_changed_again_before_the_exchange_back_is_kept; planned version -> issue4765_update_planned_against_another_version_changes_nothing.
+Final-head gates are listed in the PR body (Linux lane machine and a macOS 27 lane Mac).
+Real manager facts, observed now on systemd 255: GetAll a{sv} typed shape; unset RestartKillSignal reads 15.
+NOT RUN: real systemd 240-254 managers (modelled from the tagged D-Bus sources); real macOS 13/14 (no such machine;
+the --wait gap is the issue's report); end-to-end SSH upgrade against real managers.
 
 ## Open Gaps
-- Plan audit round 2 pending.
+- P2 (fix forward): an end-to-end SSH activation test with a real goat2-host and simulated managers.
+- P3: a shared launcher selection lock between install-goat2-server.sh and activation.
