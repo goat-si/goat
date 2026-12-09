@@ -222,3 +222,71 @@ export async function logoutCloudAccount(
   if (!parsed) throw new Error("malformed sign-out response");
   return parsed;
 }
+
+export interface PhoneAccountAdmitRequest {
+  readonly id: string;
+  readonly deviceName: string;
+  readonly platform: string;
+  readonly email?: string | null;
+  readonly code: string;
+  readonly fingerprint: string;
+  readonly at: number;
+  readonly expiresAt: number;
+}
+
+export async function fetchPhoneAccountAdmits(
+  config: FleetHostHttpConfig,
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<ReadonlyArray<PhoneAccountAdmitRequest>> {
+  const res = await fetchImpl(`${config.baseUrl}/api/account/phone-admits`, {
+    method: "GET",
+    cache: "no-store",
+    headers: authHeaders(config.token),
+  });
+  if (!res.ok) return [];
+  const raw = asRecord(await res.json());
+  const list = Array.isArray(raw?.requests) ? raw.requests : [];
+  const out: PhoneAccountAdmitRequest[] = [];
+  for (const item of list) {
+    const rec = asRecord(item);
+    const id = asString(rec?.id);
+    const deviceName = asString(rec?.deviceName);
+    const platform = asString(rec?.platform) ?? "mobile";
+    const code = asString(rec?.code);
+    const fingerprint = asString(rec?.fingerprint);
+    const at = asNullableNumber(rec?.at);
+    const expiresAt = asNullableNumber(rec?.expiresAt);
+    if (!id || !deviceName || !code || !fingerprint || at === null || expiresAt === null) continue;
+    out.push({
+      id,
+      deviceName,
+      platform,
+      email: asString(rec?.email) ?? null,
+      code,
+      fingerprint,
+      at,
+      expiresAt,
+    });
+  }
+  return out;
+}
+
+export async function answerPhoneAccountAdmit(
+  config: FleetHostHttpConfig,
+  id: string,
+  accept: boolean,
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<{ readonly ok: true; readonly state: string } | { readonly ok: false; readonly message: string }> {
+  const path = accept ? "/api/account/phone-admits/approve" : "/api/account/phone-admits/deny";
+  const res = await fetchImpl(`${config.baseUrl}${path}`, {
+    method: "POST",
+    cache: "no-store",
+    headers: authHeaders(config.token, true),
+    body: JSON.stringify({ id }),
+  });
+  if (!res.ok) {
+    return { ok: false, message: await readErrorMessage(res, `phone admit action failed (${res.status})`) };
+  }
+  const rec = asRecord(await res.json());
+  return { ok: true, state: asString(rec?.state) ?? (accept ? "approved" : "denied") };
+}

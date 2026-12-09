@@ -9,19 +9,217 @@ import (
 	"strings"
 	"time"
 
+	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/login"
 	"github.com/goat-si/goat/apps/pen/internal/session"
+	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
+
+// MobileDeviceLoginStart is returned by StartMobileDeviceLogin (canonical Ed25519-signed
+// POST /v1/device/start via pen/internal/login).
+type MobileDeviceLoginStart struct {
+	Provider        string `json:"provider"`
+	DeviceCode      string `json:"deviceCode"`
+	UserCode        string `json:"userCode"`
+	VerificationURI string `json:"verificationUri"`
+	ExpiresInSec    int    `json:"expiresInSec"`
+	IntervalSec     int    `json:"intervalSec"`
+}
+
+// MobileOfferedMember describes an online/registered machine on the user's account mesh.
+type MobileOfferedMember struct {
+	NodeID   string   `json:"nodeId"`
+	Name     string   `json:"name"`
+	NoisePub string   `json:"noisePub"`
+	Relays   []string `json:"relays"`
+}
+
+// MobileDeviceTokenResult is returned by PollMobileDeviceToken (canonical Ed25519-signed
+// POST /v1/device/token via pen/internal/login).
+type MobileDeviceTokenResult struct {
+	Pending       bool                  `json:"pending"`
+	SlowDown      bool                  `json:"slowDown,omitempty"`
+	AccountID     string                `json:"accountId,omitempty"`
+	Sub           string                `json:"sub,omitempty"`
+	Email         string                `json:"email,omitempty"`
+	Provider      string                `json:"provider,omitempty"`
+	AssertionJSON string                `json:"assertionJson,omitempty"`
+	Entitlement   string                `json:"entitlement,omitempty"`
+	MeshID        string                `json:"meshId,omitempty"`
+	Members       []MobileOfferedMember `json:"members,omitempty"`
+}
 
 // AccountPhoneAdmitResult describes a queued mobile OAuth phone admission request awaiting
 // 1-click approval on an online Desktop member. The 6-digit Code is cryptographically bound to
 // the Noise handshake hash (SAS) so the person can verify it matches Desktop before approving.
 type AccountPhoneAdmitResult struct {
-	RequestID   string
-	Code        string
-	MachineName string
-	NodeID      string
-	NoisePub    string
-	ExpiresAt   string
+	RequestID   string `json:"requestId"`
+	Code        string `json:"code"`
+	MachineName string `json:"machineName"`
+	NodeID      string `json:"nodeId"`
+	NoisePub    string `json:"noisePub"`
+	ExpiresAt   string `json:"expiresAt"`
+}
+
+func slugDeviceNameForLogin(raw string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+		} else if (r == '-' || r == '_' || r == '.' || r == ' ') && b.Len() > 0 && !lastDash {
+			b.WriteByte('-')
+			lastDash = true
+		}
+		if b.Len() >= 28 {
+			break
+		}
+	}
+	slug := strings.Trim(b.String(), "-._")
+	if slug == "" || !ident.ValidName(slug) {
+		return "mobile-phone"
+	}
+	return slug
+}
+
+// StartMobileDeviceLogin starts a canonical Ed25519-signed Pen device login flow against
+// loginURL (defaulting to login.DefaultURL) bound to id's SignPub + NoisePub.
+func StartMobileDeviceLogin(
+	id *Identity,
+	loginURL string,
+	provider string,
+	deviceName string,
+	timeoutMs int,
+) (*MobileDeviceLoginStart, error) {
+	if id == nil || id.id == nil {
+		return nil, errors.New("mobile: identity is required")
+	}
+	if timeoutMs <= 0 {
+		timeoutMs = 15000
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+
+	client := login.New(strings.TrimSpace(loginURL))
+	prov := strings.ToLower(strings.TrimSpace(provider))
+	if prov == "" {
+		prov = login.ProviderGoogle
+	}
+	s, err := client.StartWithProvider(ctx, id.id, slugDeviceNameForLogin(deviceName), prov)
+	if err != nil {
+		return nil, err
+	}
+	verifyURI := strings.TrimSpace(s.VerificationURIComplete)
+	if verifyURI == "" {
+		verifyURI = strings.TrimSpace(s.VerificationURI)
+	}
+	if verifyURI == "" {
+		verifyURI = strings.TrimRight(client.URL, "/") + "/device?code=" + s.UserCode
+	}
+	expiresIn := s.ExpiresIn
+	if expiresIn <= 0 {
+		expiresIn = 600
+	}
+	interval := s.Interval
+	if interval < 2 {
+		interval = 5
+	}
+	return &MobileDeviceLoginStart{
+		Provider:        prov,
+		DeviceCode:      s.DeviceCode,
+		UserCode:        s.UserCode,
+		VerificationURI: verifyURI,
+		ExpiresInSec:    expiresIn,
+		IntervalSec:     interval,
+	}, nil
+}
+
+// PollMobileDeviceToken polls POST /v1/device/token once with canonical Ed25519 PollMessage proof,
+// verifies the returned login assertion against LoginKey and id's keys, and populates each offered
+// mesh member with the channel's canonical allowed relays.
+func PollMobileDeviceToken(
+	id *Identity,
+	loginURL string,
+	deviceCode string,
+	timeoutMs int,
+) (*MobileDeviceTokenResult, error) {
+	if id == nil || id.id == nil {
+		return nil, errors.New("mobile: identity is required")
+	}
+	code := strings.TrimSpace(deviceCode)
+	if code == "" {
+		return nil, errors.New("mobile: device code is required")
+	}
+	if timeoutMs <= 0 {
+		timeoutMs = 15000
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+
+	client := login.New(strings.TrimSpace(loginURL))
+	tok, slowDown, err := client.Poll(ctx, id.id, code)
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return &MobileDeviceTokenResult{Pending: true, SlowDown: slowDown}, nil
+	}
+	if tok.Assertion == nil {
+		return nil, errors.New("mobile: token missing assertion")
+	}
+	if err := tok.Assertion.Verify(tok.LoginKey); err != nil {
+		return nil, fmt.Errorf("mobile: invalid login assertion signature: %w", err)
+	}
+	if !tok.Assertion.ForKeys(id.id.SignPub, id.id.NoisePub) || tok.Assertion.A.Iss != client.URL {
+		return nil, errors.New("mobile: login assertion not bound to this device or login service")
+	}
+	assertionBytes, err := json.Marshal(tok.Assertion)
+	if err != nil {
+		return nil, err
+	}
+	defer zeroBytes(assertionBytes)
+
+	channelRelays := append([]string(nil), fallbackRelays()...)
+	var meshID string
+	var members []MobileOfferedMember
+	if tok.Mesh != nil {
+		meshID = tok.Mesh.MeshID
+		for _, m := range tok.Mesh.Members {
+			if m.NodeID == "" || m.NoisePub == "" {
+				continue
+			}
+			name := strings.TrimSpace(m.Name)
+			if name == "" {
+				name = m.NodeID
+			}
+			members = append(members, MobileOfferedMember{
+				NodeID:   m.NodeID,
+				Name:     name,
+				NoisePub: m.NoisePub,
+				Relays:   append([]string(nil), channelRelays...),
+			})
+		}
+	}
+	acctID := tok.Account.CanonicalAccountID()
+	if acctID == "" {
+		acctID = tok.Account.Sub
+	}
+	prov := strings.ToLower(strings.TrimSpace(tok.Account.Provider))
+	if prov != login.ProviderGitHub {
+		prov = login.ProviderGoogle
+	}
+	return &MobileDeviceTokenResult{
+		Pending:       false,
+		AccountID:     acctID,
+		Sub:           tok.Account.Sub,
+		Email:         tok.Account.Email,
+		Provider:      prov,
+		AssertionJSON: string(assertionBytes),
+		Entitlement:   strings.TrimSpace(tok.Entitlement),
+		MeshID:        meshID,
+		Members:       members,
+	}, nil
 }
 
 // RequestAccountPhoneAdmit opens a kind 0x04 `account-phone` session to node, presents a signed
@@ -64,16 +262,17 @@ func RequestAccountPhoneAdmit(
 		plat = "mobile"
 	}
 
+	rctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+
 	p := session.Payload{V: 1, Stream: "account-phone", Name: label}
-	st, err := open(id, node, session.KindAccount, nil, p, timeoutMs)
+	sec, _, err := openSecure(rctx, id, node, session.KindAccount, nil, p)
 	if err != nil {
 		return nil, err
 	}
-	defer st.Close()
+	defer sec.Close(wire.CodeNormal)
 
-	localSAS := session.PairCode(session.PairSAS(st.sec.HandshakeHash))
-	rctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
-	defer cancel()
+	localSAS := session.PairCode(session.PairSAS(sec.HandshakeHash))
 
 	reqBytes, err := json.Marshal(struct {
 		T          string          `json:"t"`
@@ -91,11 +290,11 @@ func RequestAccountPhoneAdmit(
 	}
 	defer zeroBytes(reqBytes)
 
-	if err := st.sec.Send(reqBytes); err != nil {
+	if err := sec.Send(reqBytes); err != nil {
 		return nil, fmt.Errorf("mobile: write phone-admit request: %w", err)
 	}
 
-	respBytes, err := st.sec.Recv(rctx)
+	respBytes, err := sec.Recv(rctx)
 	if err != nil {
 		return nil, fmt.Errorf("mobile: read phone-admit reply: %w", err)
 	}

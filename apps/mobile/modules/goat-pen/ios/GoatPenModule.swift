@@ -283,6 +283,49 @@ public class GoatPenModule: Module {
         }
       }
     }
+    AsyncFunction("startMobileDeviceLogin") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          guard let secret = options["noiseKey"] as? String else { throw failed("missing noiseKey") }
+          let identity = try makeIdentity(decodeKey(secret))
+          var error: NSError?
+          let loginUrl = (options["loginUrl"] as? String) ?? ""
+          let provider = (options["provider"] as? String) ?? "google"
+          let deviceName = (options["deviceName"] as? String) ?? "iPhone"
+          let timeout = try self.intOption(options, "timeoutMs", defaultValue: 15000)
+          let raw = PenbridgeStartMobileDeviceLogin(identity, loginUrl, provider, deviceName, timeout, &error)
+          if let error {
+            promise.reject("ERR_PEN_ACCOUNT_LOGIN", error.localizedDescription)
+            return
+          }
+          promise.resolve(raw)
+        } catch {
+          promise.reject("ERR_PEN_ACCOUNT_LOGIN", error.localizedDescription)
+        }
+      }
+    }
+    AsyncFunction("pollMobileDeviceToken") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          guard let secret = options["noiseKey"] as? String,
+                let deviceCode = options["deviceCode"] as? String, !deviceCode.isEmpty else {
+            throw failed("missing noiseKey or deviceCode")
+          }
+          let identity = try makeIdentity(decodeKey(secret))
+          var error: NSError?
+          let loginUrl = (options["loginUrl"] as? String) ?? ""
+          let timeout = try self.intOption(options, "timeoutMs", defaultValue: 15000)
+          let raw = PenbridgePollMobileDeviceToken(identity, loginUrl, deviceCode, timeout, &error)
+          if let error {
+            promise.reject("ERR_PEN_ACCOUNT_LOGIN", error.localizedDescription)
+            return
+          }
+          promise.resolve(raw)
+        } catch {
+          promise.reject("ERR_PEN_ACCOUNT_LOGIN", error.localizedDescription)
+        }
+      }
+    }
     AsyncFunction("requestAccountPhoneAdmit") { (options: [String: Any], promise: Promise) in
       self.ioQueue.async {
         do {

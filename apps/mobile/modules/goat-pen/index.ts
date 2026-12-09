@@ -29,6 +29,45 @@ export interface NodeOptions {
   timeoutMs: number;
 }
 export interface PairOptions extends NodeOptions { inviteSecret: string }
+export interface MobileDeviceLoginStartOptions {
+  noiseKey: string;
+  loginUrl?: string;
+  provider: "google" | "github";
+  deviceName: string;
+  timeoutMs?: number;
+}
+export interface MobileDeviceLoginStartResult {
+  provider: "google" | "github";
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  expiresInSec: number;
+  intervalSec: number;
+}
+export interface MobileDeviceTokenPollOptions {
+  noiseKey: string;
+  loginUrl?: string;
+  deviceCode: string;
+  timeoutMs?: number;
+}
+export interface MobileOfferedMember {
+  nodeId: string;
+  name: string;
+  noisePub: string;
+  relays: string[];
+}
+export interface MobileDeviceTokenPollResult {
+  pending: boolean;
+  slowDown?: boolean;
+  accountId?: string;
+  sub?: string;
+  email?: string;
+  provider?: "google" | "github";
+  assertionJson?: string;
+  entitlement?: string;
+  meshId?: string;
+  members?: MobileOfferedMember[];
+}
 export interface AccountPhoneAdmitOptions extends NodeOptions {
   assertionJson: string;
   deviceName: string;
@@ -248,6 +287,8 @@ interface NativePen {
   signPubFromKey(noiseKey: string): Promise<string>;
   cancelOpen(requestId: string): Promise<void>;
   pair(options: PairOptions): Promise<{pairingId: string; code: string; sas: string; handshakeHash: string}>;
+  startMobileDeviceLogin?(options: MobileDeviceLoginStartOptions): Promise<string>;
+  pollMobileDeviceToken?(options: MobileDeviceTokenPollOptions): Promise<string>;
   requestAccountPhoneAdmit?(options: AccountPhoneAdmitOptions): Promise<string>;
   pairRequest(id: string, method: string, path: string, body: string, timeoutMs: number): Promise<{status: number; body: string}>;
   closePairing(id: string): Promise<void>;
@@ -1252,6 +1293,31 @@ export function stopSleepIngress(handleId: string): Promise<void> {
  * the 6-digit SAS verification card awaiting 1-click approval on Desktop.
  * Security invariant (T6): never admits the phone as a mesh member or `accountVerified` bypass.
  */
+export async function startMobileDeviceLoginNative(
+  options: MobileDeviceLoginStartOptions,
+): Promise<MobileDeviceLoginStartResult> {
+  if (!native.startMobileDeviceLogin) {
+    throw new Error("signed mobile device login requires an updated native Pen bridge");
+  }
+  checkKey(options.noiseKey, 32);
+  const timeoutMs = checkTimeout(options.timeoutMs);
+  const raw = await native.startMobileDeviceLogin({ ...options, timeoutMs });
+  return JSON.parse(raw) as MobileDeviceLoginStartResult;
+}
+
+export async function pollMobileDeviceTokenNative(
+  options: MobileDeviceTokenPollOptions,
+): Promise<MobileDeviceTokenPollResult> {
+  if (!native.pollMobileDeviceToken) {
+    throw new Error("signed mobile device token poll requires an updated native Pen bridge");
+  }
+  checkKey(options.noiseKey, 32);
+  if (!options.deviceCode.trim()) throw new TypeError("deviceCode is required");
+  const timeoutMs = checkTimeout(options.timeoutMs);
+  const raw = await native.pollMobileDeviceToken({ ...options, timeoutMs });
+  return JSON.parse(raw) as MobileDeviceTokenPollResult;
+}
+
 export async function requestAccountPhoneAdmit(
   options: AccountPhoneAdmitOptions,
 ): Promise<AccountPhoneAdmitResult> {

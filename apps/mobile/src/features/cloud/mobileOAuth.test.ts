@@ -132,13 +132,16 @@ describe("mobileOAuth security invariants", () => {
     expect(() => sanitizeLoginBaseUrl("http://evil.example")).toThrow(/HTTPS/i);
   });
 
-  it("redacts raw JWTs and Bearer secrets from auth error messages", () => {
+  it("redacts raw JWTs, Bearer secrets, query params, and JSON secret fields from auth errors", () => {
     const raw =
-      "Upstream failed: Bearer tok_secret_123 eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ1MSJ9.sig_abc123 device_code=dc_999";
+      'Upstream failed: Bearer tok_secret_123 eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ1MSJ9.sig_abc123 device_code=dc_999 {"deviceCode":"dc_json_888","token":"tok_json_777","roomKey":"rk_json_666"}';
     const cleaned = sanitizeMobileAuthError(raw);
     expect(cleaned).not.toContain("eyJhbGciOiJFZERTQSJ9");
     expect(cleaned).not.toContain("tok_secret_123");
     expect(cleaned).not.toContain("dc_999");
+    expect(cleaned).not.toContain("dc_json_888");
+    expect(cleaned).not.toContain("tok_json_777");
+    expect(cleaned).not.toContain("rk_json_666");
     expect(constantTimeEqual("abc", "abc")).toBe(true);
     expect(constantTimeEqual("abc", "abd")).toBe(false);
   });

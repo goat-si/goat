@@ -111,13 +111,20 @@ export function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-/** Redacts JWTs, Bearer tokens, and long opaque secrets from errors before showing them in UI. */
+/** Redacts JWTs, Bearer tokens, and query or JSON opaque secrets before showing errors in UI. */
 export function sanitizeMobileAuthError(raw: unknown, fallback = "Sign-in could not be completed."): string {
   const msg = raw instanceof Error ? raw.message : typeof raw === "string" ? raw : "";
   const cleaned = msg
     .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, "[redacted-jwt]")
     .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [redacted]")
-    .replace(/(?:device_code|code_verifier|assertion|room_key|roomKey|token)=[^\s&"']+/gi, "[redacted]")
+    .replace(
+      /"(?:device_code|deviceCode|code_verifier|assertion|room_key|roomKey|token|entitlement|proof|noiseKey)"\s*:\s*"[^"]*"/gi,
+      '"[redacted]"',
+    )
+    .replace(
+      /(?:device_code|deviceCode|code_verifier|assertion|room_key|roomKey|token|entitlement|proof)=[^\s&"']+/gi,
+      "[redacted]",
+    )
     .trim();
   if (!cleaned) return fallback;
   return cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned;
@@ -287,134 +294,99 @@ export async function openSystemAuthBrowser(
   });
 }
 
-/** Starts a Pen 2 device-code login flow bound to this phone's Noise + Ed25519 public keys. */
-export async function startMobileDeviceLogin(params: {
+/**
+ * Starts a canonical Ed25519-signed Pen device login flow (`POST /v1/device/start` with
+ * `StartMessage` proof via `pen/mobile`) bound to this phone's identity key.
+ */
+export async function startSignedMobileDeviceLogin(params: {
+  readonly noiseKey: string;
   readonly loginUrl?: string;
   readonly provider: MobileOAuthProvider;
-  readonly signPub: string;
-  readonly noisePub: string;
-  readonly fetchImpl?: FetchLike;
+  readonly deviceName: string;
+  readonly timeoutMs?: number;
+  readonly nativeStart?: (opts: {
+    noiseKey: string;
+    loginUrl?: string;
+    provider: MobileOAuthProvider;
+    deviceName: string;
+    timeoutMs?: number;
+  }) => Promise<{
+    provider: MobileOAuthProvider;
+    deviceCode: string;
+    userCode: string;
+    verificationUri: string;
+    expiresInSec: number;
+    intervalSec: number;
+  }>;
 }): Promise<MobileDeviceLoginStart> {
   const base = sanitizeLoginBaseUrl(params.loginUrl);
-  const doFetch = params.fetchImpl ?? globalThis.fetch;
-  const res = await doFetch(`${base}/v1/device/start`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      provider: params.provider,
-      signPub: params.signPub,
-      noisePub: params.noisePub,
-    }),
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(sanitizeMobileAuthError(body, `Could not start sign-in (HTTP ${res.status}).`));
-  }
-  const raw = (await res.json()) as Record<string, unknown>;
-  const deviceCode = typeof raw.device_code === "string" ? raw.device_code : typeof raw.deviceCode === "string" ? raw.deviceCode : "";
-  const userCode = typeof raw.user_code === "string" ? raw.user_code : typeof raw.userCode === "string" ? raw.userCode : "";
-  const verificationUri =
-    typeof raw.verification_uri_complete === "string"
-      ? raw.verification_uri_complete
-      : typeof raw.verification_uri === "string"
-        ? raw.verification_uri
-        : typeof raw.verificationUri === "string"
-          ? raw.verificationUri
-          : "";
-  if (!deviceCode || !userCode || !verificationUri) {
-    throw new Error("Incomplete sign-in response from authentication service.");
-  }
-  const expiresIn = typeof raw.expires_in === "number" && raw.expires_in > 0 ? raw.expires_in : 600;
-  const interval = typeof raw.interval === "number" && raw.interval >= 2 ? Math.min(raw.interval, 30) : 5;
-  return {
+  const startFn =
+    params.nativeStart ?? (await import("@goat/mobile-pen-native")).startMobileDeviceLoginNative;
+  const started = await startFn({
+    noiseKey: params.noiseKey,
+    loginUrl: base,
     provider: params.provider,
-    deviceCode,
-    userCode,
-    verificationUri,
-    expiresAtMs: Date.now() + expiresIn * 1000,
-    intervalSec: interval,
+    deviceName: params.deviceName,
+    timeoutMs: params.timeoutMs ?? 15000,
+  });
+  return {
+    provider: started.provider === "github" ? "github" : "google",
+    deviceCode: started.deviceCode,
+    userCode: started.userCode,
+    verificationUri: started.verificationUri,
+    expiresAtMs: Date.now() + Math.max(60, started.expiresInSec) * 1000,
+    intervalSec: Math.max(2, Math.min(30, started.intervalSec)),
   };
 }
 
-/** Polls `/v1/device/token` once; returns `null` while authorization is still pending. */
-export async function pollMobileDeviceTokenOnce(params: {
+/**
+ * Polls `POST /v1/device/token` once with canonical Ed25519 `PollMessage` proof via `pen/mobile`,
+ * verifying the assertion signature + key binding and returning offered members with channel relays.
+ */
+export async function pollSignedMobileDeviceTokenOnce(params: {
+  readonly noiseKey: string;
   readonly loginUrl?: string;
   readonly deviceCode: string;
-  readonly signPub: string;
-  readonly noisePub: string;
-  readonly fetchImpl?: FetchLike;
+  readonly timeoutMs?: number;
+  readonly nativePoll?: (opts: {
+    noiseKey: string;
+    loginUrl?: string;
+    deviceCode: string;
+    timeoutMs?: number;
+  }) => Promise<{
+    pending: boolean;
+    slowDown?: boolean;
+    accountId?: string;
+    sub?: string;
+    email?: string;
+    provider?: MobileOAuthProvider;
+    assertionJson?: string;
+    entitlement?: string;
+    meshId?: string;
+    members?: readonly MobileAccountMeshMember[];
+  }>;
 }): Promise<MobileDeviceTokenPayload | null> {
   const base = sanitizeLoginBaseUrl(params.loginUrl);
-  const doFetch = params.fetchImpl ?? globalThis.fetch;
-  const res = await doFetch(`${base}/v1/device/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      device_code: params.deviceCode,
-      signPub: params.signPub,
-      noisePub: params.noisePub,
-    }),
+  const pollFn =
+    params.nativePoll ?? (await import("@goat/mobile-pen-native")).pollMobileDeviceTokenNative;
+  const res = await pollFn({
+    noiseKey: params.noiseKey,
+    loginUrl: base,
+    deviceCode: params.deviceCode,
+    timeoutMs: params.timeoutMs ?? 15000,
   });
-  if (res.status === 202 || res.status === 428) {
-    return null;
-  }
-  const rawText = await res.text().catch(() => "");
-  let raw: Record<string, unknown> = {};
-  try {
-    raw = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
-  } catch {
-    if (!res.ok) {
-      throw new Error(sanitizeMobileAuthError(rawText, `Sign-in failed (HTTP ${res.status}).`));
-    }
-  }
-  if (!res.ok) {
-    const errCode = typeof raw.error === "string" ? raw.error : "";
-    if (errCode === "authorization_pending" || errCode === "slow_down" || errCode === "pending") {
-      return null;
-    }
-    throw new Error(sanitizeMobileAuthError(raw.message ?? errCode, `Sign-in failed (HTTP ${res.status}).`));
-  }
-  const account = (raw.account ?? {}) as Record<string, unknown>;
-  const mesh = (raw.mesh ?? null) as Record<string, unknown> | null;
-  const assertionVal = raw.assertion;
-  const assertionJson =
-    typeof assertionVal === "string"
-      ? assertionVal
-      : assertionVal && typeof assertionVal === "object"
-        ? JSON.stringify(assertionVal)
-        : "";
-  const accountId = typeof account.accountId === "string" ? account.accountId : typeof account.sub === "string" ? account.sub : "";
-  const sub = typeof account.sub === "string" ? account.sub : accountId;
-  const email = typeof account.email === "string" ? account.email : "";
-  if (!accountId || !assertionJson) {
-    throw new Error("Sign-in response did not contain a valid account assertion.");
-  }
-  const rawMembers = Array.isArray(mesh?.members) ? mesh.members : [];
-  const members: MobileAccountMeshMember[] = [];
-  for (const item of rawMembers) {
-    if (!item || typeof item !== "object") continue;
-    const m = item as Record<string, unknown>;
-    const nodeId = typeof m.nodeId === "string" ? m.nodeId : "";
-    const noisePub = typeof m.noisePub === "string" ? m.noisePub : "";
-    const name = typeof m.name === "string" && m.name.trim() ? m.name.trim() : nodeId;
-    const relays = Array.isArray(m.relays)
-      ? m.relays.filter((r): r is string => typeof r === "string" && r.trim().length > 0)
-      : [];
-    const direct = Array.isArray(m.direct)
-      ? m.direct.filter((d): d is string => typeof d === "string" && d.trim().length > 0)
-      : undefined;
-    if (nodeId && noisePub) {
-      members.push({ nodeId, name, noisePub, relays, ...(direct && direct.length > 0 ? { direct } : {}) });
-    }
+  if (res.pending) return null;
+  if (!res.accountId || !res.assertionJson) {
+    throw new Error("Sign-in response did not contain a valid verified assertion.");
   }
   return {
-    accountId,
-    sub,
-    email,
-    provider: account.provider === "github" ? "github" : "google",
-    assertionJson,
-    ...(typeof raw.entitlement === "string" && raw.entitlement.trim() ? { entitlement: raw.entitlement.trim() } : {}),
-    ...(typeof mesh?.meshId === "string" && mesh.meshId.trim() ? { meshId: mesh.meshId.trim() } : {}),
-    members,
+    accountId: res.accountId,
+    sub: res.sub ?? res.accountId,
+    email: res.email ?? "",
+    provider: res.provider === "github" ? "github" : "google",
+    assertionJson: res.assertionJson,
+    ...(res.entitlement ? { entitlement: res.entitlement } : {}),
+    ...(res.meshId ? { meshId: res.meshId } : {}),
+    members: res.members ?? [],
   };
 }

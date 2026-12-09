@@ -70,6 +70,9 @@ type AccountRoomKeyResult struct {
 
 type phoneAdmitEntry struct {
 	ID          string
+	MeshID      string
+	AccountID   string
+	JoinGen     uint64
 	DeviceName  string
 	Platform    string
 	Email       string
@@ -271,7 +274,20 @@ func (d *Daemon) serveAccountPhone(ctx context.Context, sec *session.Secure) {
 		return
 	}
 
+	d.acctSave.Lock()
+	snapGen := d.acctGen
+	d.acctSave.Unlock()
+
 	v := d.view()
+	if v == nil || v.Account == nil {
+		sec.Close(wire.CodeNotAdmitted)
+		return
+	}
+	snapMeshID := v.MeshID
+	snapAccountID := v.Account.AccountID
+	if snapAccountID == "" {
+		snapAccountID = v.Account.Sub
+	}
 	remoteKey := ident.B64.EncodeToString(sec.RemoteStatic)
 	// Refuse current or revoked mesh members from admitting through the phone path (T6).
 	if memberOrRevoked(v, remoteKey) {
@@ -302,6 +318,9 @@ func (d *Daemon) serveAccountPhone(ctx context.Context, sec *session.Secure) {
 	expiresAt := now.Add(PhoneAccountAdmitTTL)
 	entry := phoneAdmitEntry{
 		ID:          id,
+		MeshID:      snapMeshID,
+		AccountID:   snapAccountID,
+		JoinGen:     snapGen,
 		DeviceName:  sanitizePhoneDeviceName(req.DeviceName),
 		Platform:    sanitizePhonePlatform(req.Platform),
 		Email:       claim.Email,
@@ -312,7 +331,25 @@ func (d *Daemon) serveAccountPhone(ctx context.Context, sec *session.Secure) {
 		At:          now.UnixMilli(),
 		ExpiresAt:   expiresAt.UnixMilli(),
 	}
+
+	// Atomically verify logout/delete/mesh-replacement epoch under acctSave before enqueueing (P1 #4).
+	d.acctSave.Lock()
+	curV := d.view()
+	curAccountID := ""
+	if curV != nil && curV.Account != nil {
+		curAccountID = curV.Account.AccountID
+		if curAccountID == "" {
+			curAccountID = curV.Account.Sub
+		}
+	}
+	if d.isAccountDeleting() || d.acctGen != snapGen || curV == nil || curV.Account == nil ||
+		curV.MeshID != snapMeshID || curAccountID != snapAccountID || d.pending.isDenied(claim.SignPub, now) {
+		d.acctSave.Unlock()
+		sec.Close(wire.CodeNotAdmitted)
+		return
+	}
 	d.phoneAdmits.add(entry, now)
+	d.acctSave.Unlock()
 
 	selfName := d.nodeName()
 	resp, _ := json.Marshal(map[string]any{
@@ -324,7 +361,13 @@ func (d *Daemon) serveAccountPhone(ctx context.Context, sec *session.Secure) {
 		"noisePub":    ident.B64.EncodeToString(d.id.NoisePub),
 		"expiresAt":   expiresAt.UTC().Format(time.RFC3339),
 	})
-	_ = sec.Send(resp)
+	if err := sec.Send(resp); err == nil {
+		// Wait briefly for the phone to consume the reply and close the stream so our
+		// FrameClose cannot race FrameData delivery on the relay mux.
+		drainCtx, drainCancel := context.WithTimeout(ctx, 2*time.Second)
+		_, _ = sec.Recv(drainCtx)
+		drainCancel()
+	}
 	sec.Close(wire.CodeNormal)
 }
 
@@ -333,6 +376,10 @@ func (d *Daemon) answerPhoneAccountAdmit(id string, accept bool) (PhoneAccountAd
 	if id == "" {
 		return PhoneAccountAdmitAnswer{}, errors.New("phone admit id is required")
 	}
+	// Serialize with logout, account deletion, and replaceMesh under acctSave (P1 #4).
+	d.acctSave.Lock()
+	defer d.acctSave.Unlock()
+
 	now := d.now()
 	entry, ok := d.phoneAdmits.take(id, now)
 	if !ok {
@@ -346,10 +393,18 @@ func (d *Daemon) answerPhoneAccountAdmit(id string, accept bool) (PhoneAccountAd
 		}
 		return PhoneAccountAdmitAnswer{ID: entry.ID, State: "denied"}, nil
 	}
-	// Re-verify account binding and deletion fence before approving.
+	// Re-verify account binding, mesh epoch, join generation, and deletion fence atomically.
 	v := d.view()
-	if d.isAccountDeleting() || v == nil || v.Account == nil {
-		return PhoneAccountAdmitAnswer{}, errors.New("this machine is not bound to an active account")
+	curAccountID := ""
+	if v != nil && v.Account != nil {
+		curAccountID = v.Account.AccountID
+		if curAccountID == "" {
+			curAccountID = v.Account.Sub
+		}
+	}
+	if d.isAccountDeleting() || v == nil || v.Account == nil ||
+		d.acctGen != entry.JoinGen || v.MeshID != entry.MeshID || curAccountID != entry.AccountID {
+		return PhoneAccountAdmitAnswer{}, errors.New("this machine's account or mesh changed; request approval again")
 	}
 	if entry.SignPub != "" && d.pending.isDenied(entry.SignPub, now) {
 		return PhoneAccountAdmitAnswer{}, errors.New("this device was denied; it may ask again after 24 hours")
@@ -416,8 +471,12 @@ type persistedAccountRoomKey struct {
 }
 
 // ensureAccountRoomKey returns (or mints once per accountId+meshId) the 32-byte E2EE room key
-// for `pen-account-room-v1`. Fail-closed unless signed in and bound to an active account.
+// for `pen-account-room-v1`. Always fenced under acctSave so logout, account deletion, and
+// replaceMesh can never race or reuse a key from a previous mesh (P1 #5).
 func (d *Daemon) ensureAccountRoomKey() (AccountRoomKeyResult, error) {
+	d.acctSave.Lock()
+	defer d.acctSave.Unlock()
+
 	if d.isAccountDeleting() {
 		return AccountRoomKeyResult{}, errors.New("account deletion is in progress")
 	}
@@ -446,51 +505,40 @@ func (d *Daemon) ensureAccountRoomKey() (AccountRoomKeyResult, error) {
 	d.mu.Unlock()
 
 	if len(keyCopy) != accountRoomKeyBytes {
-		d.acctSave.Lock()
-		defer d.acctSave.Unlock()
-		// Re-check under acctSave.
-		d.mu.Lock()
-		if d.localAcct == nil {
-			d.mu.Unlock()
-			return AccountRoomKeyResult{}, errors.New("not signed in")
-		}
-		if len(d.localAcct.RoomKey) == accountRoomKeyBytes {
-			keyCopy = append([]byte(nil), d.localAcct.RoomKey...)
-		}
-		d.mu.Unlock()
-		if len(keyCopy) != accountRoomKeyBytes {
-			if d.st != nil {
-				var stored persistedAccountRoomKey
-				if ok, err := d.st.ReadJSON(accountRoomKeyFile, &stored); err == nil && ok &&
-					stored.AccountID == accountID && stored.MeshID == meshID {
-					if dec, err := ident.B64.DecodeString(stored.Key); err == nil && len(dec) == accountRoomKeyBytes {
-						keyCopy = dec
-					}
+		if d.st != nil {
+			var stored persistedAccountRoomKey
+			if ok, err := d.st.ReadJSON(accountRoomKeyFile, &stored); err == nil && ok &&
+				stored.AccountID == accountID && stored.MeshID == meshID {
+				if dec, err := ident.B64.DecodeString(stored.Key); err == nil && len(dec) == accountRoomKeyBytes {
+					keyCopy = dec
 				}
 			}
-			if len(keyCopy) != accountRoomKeyBytes {
-				keyCopy = make([]byte, accountRoomKeyBytes)
-				if _, err := rand.Read(keyCopy); err != nil {
+		}
+		if len(keyCopy) != accountRoomKeyBytes {
+			keyCopy = make([]byte, accountRoomKeyBytes)
+			if _, err := rand.Read(keyCopy); err != nil {
+				return AccountRoomKeyResult{}, err
+			}
+			if d.st != nil {
+				if err := d.st.WriteJSON(accountRoomKeyFile, persistedAccountRoomKey{
+					AccountID: accountID,
+					MeshID:    meshID,
+					Key:       ident.B64.EncodeToString(keyCopy),
+				}, 0o600); err != nil {
+					zeroSecretBytes(keyCopy)
 					return AccountRoomKeyResult{}, err
 				}
-				if d.st != nil {
-					if err := d.st.WriteJSON(accountRoomKeyFile, persistedAccountRoomKey{
-						AccountID: accountID,
-						MeshID:    meshID,
-						Key:       ident.B64.EncodeToString(keyCopy),
-					}, 0o600); err != nil {
-						zeroSecretBytes(keyCopy)
-						return AccountRoomKeyResult{}, err
-					}
-				}
 			}
-			d.mu.Lock()
-			if d.localAcct != nil {
-				zeroSecretBytes(d.localAcct.RoomKey)
-				d.localAcct.RoomKey = append([]byte(nil), keyCopy...)
-			}
-			d.mu.Unlock()
 		}
+		d.mu.Lock()
+		if d.localAcct == nil || d.isAccountDeleting() {
+			d.mu.Unlock()
+			zeroSecretBytes(keyCopy)
+			return AccountRoomKeyResult{}, errors.New("not signed in")
+		}
+		zeroSecretBytes(d.localAcct.RoomKey)
+		d.localAcct.RoomKey = append([]byte(nil), keyCopy...)
+		d.mu.Unlock()
 	}
 	defer zeroSecretBytes(keyCopy)
 

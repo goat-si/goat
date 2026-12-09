@@ -385,6 +385,38 @@ async fn post_phone_admit_action(
         attach_origin_cors(&state.http_guard, &headers, &mut r);
         return r;
     };
+    // Serialize phone-admit approval/denial against logout, unbind, and account delete (P1 #4).
+    let _mutation_guard = state.mutation_lock.lock().await;
+    if accept {
+        let status_raw = match state
+            .client
+            .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
+            .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                let mut r = pen_error_response(err);
+                attach_origin_cors(&state.http_guard, &headers, &mut r);
+                return r;
+            }
+        };
+        let still_signed_in = status_raw
+            .get("signedIn")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let deleting = status_raw
+            .get("deleting")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !still_signed_in || deleting {
+            let mut r = json_response(
+                StatusCode::CONFLICT,
+                json!({ "error": "account_not_active", "message": "account is signed out or deleting" }),
+            );
+            attach_origin_cors(&state.http_guard, &headers, &mut r);
+            return r;
+        }
+    }
     let pen_reply = match state
         .client
         .call(
@@ -691,6 +723,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let valid_noise_pub = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; // 32 zero bytes in base64url
         let client = RecordingClient::new(move |req| match req["op"].as_str() {
+            Some("account.status") => Ok(json!({ "signedIn": true, "deleting": false })),
             Some("phone.account.pending") => Ok(json!({
                 "requests": [{
                     "id": "AbCdEfGhIjKlMnOp",

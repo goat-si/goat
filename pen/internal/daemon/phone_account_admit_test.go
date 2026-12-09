@@ -12,6 +12,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/login"
 	"github.com/goat-si/goat/apps/pen/internal/logintest"
+	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
 	"github.com/goat-si/goat/apps/pen/mobile"
 )
@@ -220,5 +221,96 @@ func TestPhoneAccountAdmitSecurityAndLifecycle(t *testing.T) {
 	var rkAfter AccountRoomKeyResult
 	if err := Call(a.st, Request{Op: "account.room.key"}, &rkAfter); err == nil {
 		t.Fatalf("account.room.key succeeded after logout: %+v", rkAfter)
+	}
+}
+
+func TestMobileSignedDeviceLoginAndReplaceMeshRoomKeyFencing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	rs := relaytest.New()
+	defer rs.Close()
+
+	f := loginFake(t)
+	f.Interval = 1
+	acct := login.Account{
+		AccountID: "acct_mobile_signed_01",
+		Sub:       "google-sub-mobile-signed-01",
+		Email:     "signed@trygoat.ai",
+		Provider:  login.ProviderGoogle,
+	}
+	f.AutoApprove = &acct
+
+	a := founder(t, ctx, rs, "desktop-signed", nil)
+	if _, err := a.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL); err != nil {
+		t.Fatalf("desktop login: %v", err)
+	}
+
+	// 1. Mobile completes canonical Ed25519-signed device start + poll against logintest.Server (P1 #1).
+	phoneID, err := mobile.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := mobile.StartMobileDeviceLogin(phoneID, f.URL, "google", "Jun's iPhone", 5000)
+	if err != nil {
+		t.Fatalf("StartMobileDeviceLogin: %v", err)
+	}
+	if started.DeviceCode == "" || started.UserCode == "" {
+		t.Fatalf("unexpected started: %+v", started)
+	}
+	var polled *mobile.MobileDeviceTokenResult
+	waitUntil(t, 5*time.Second, "signed mobile poll returns verified token", func() bool {
+		res, err := mobile.PollMobileDeviceToken(phoneID, f.URL, started.DeviceCode, 5000)
+		if err != nil {
+			t.Fatalf("PollMobileDeviceToken: %v", err)
+		}
+		if res != nil && !res.Pending {
+			polled = res
+			return true
+		}
+		return false
+	})
+	if polled.AccountID != acct.AccountID || polled.AssertionJSON == "" || len(polled.Members) != 1 || len(polled.Members[0].Relays) == 0 {
+		t.Fatalf("unexpected polled token: %+v", polled)
+	}
+
+	// 2. Mint roomKey, queue phone admit, then simulate replaceMesh -> MUST zero RoomKey & clear pending admits (P1 #4 & #5).
+	var rkBefore AccountRoomKeyResult
+	if err := Call(a.st, Request{Op: "account.room.key"}, &rkBefore); err != nil {
+		t.Fatalf("account.room.key before replaceMesh: %v", err)
+	}
+	desktopNode, err := mobile.NewNode(a.d.NodeID(), ident.B64.EncodeToString(a.d.id.NoisePub), rs.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitRes, err := mobile.RequestAccountPhoneAdmit(phoneID, desktopNode, polled.AssertionJSON, "Jun's iPhone", "ios", 5000)
+	if err != nil {
+		t.Fatalf("RequestAccountPhoneAdmit with signed poll assertion: %v", err)
+	}
+
+	// Replace mesh on Desktop A -> MUST zero in-memory RoomKey AND drop queued phone admit!
+	stNew := shortDir(t)
+	newMesh, err := mesh.Found(stNew, a.d.id, "desktop-signed-new", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.d.replaceMesh(newMesh, nil, "desktop-signed-new"); err != nil {
+		t.Fatalf("replaceMesh: %v", err)
+	}
+	a.d.mu.Lock()
+	var roomKeyAfterReplace []byte
+	if a.d.localAcct != nil {
+		roomKeyAfterReplace = a.d.localAcct.RoomKey
+	}
+	a.d.mu.Unlock()
+	if len(roomKeyAfterReplace) != 0 {
+		t.Fatalf("replaceMesh left in-memory RoomKey populated (%d bytes)", len(roomKeyAfterReplace))
+	}
+	var ans PhoneAccountAdmitAnswer
+	if err := Call(a.st, Request{Op: "phone.account.answer", ID: admitRes.RequestID, Accept: true}, &ans); err != nil {
+		t.Fatalf("answer after replaceMesh returned err: %v", err)
+	}
+	if ans.State != "absent" {
+		t.Fatalf("stale phone admit survived replaceMesh: %+v", ans)
 	}
 }

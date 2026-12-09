@@ -1991,10 +1991,10 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	d.acctSave.Lock()
 	d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
+	d.phoneAdmits.clearAll()
 	d.acctSave.Unlock()
 	closedAcct := d.closeAllAccountSessions()
 	clearedPending, pendErr := d.pending.clearAll()
-	d.phoneAdmits.clearAll()
 	cancelledInvites, invErr := d.inviteBook().CancelAllLive(d.now())
 	clearedSvcInvites := d.clearServiceInvites()
 	if err := errors.Join(intentLoadErr, intentSaveErr, pendErr, invErr); err != nil {

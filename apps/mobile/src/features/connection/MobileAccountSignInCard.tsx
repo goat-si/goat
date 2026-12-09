@@ -11,12 +11,14 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
 import { MOBILE_APP_IDENTITY, PRODUCTION_SCHEME } from "@goat/shared/mobileAppIdentity";
 import {
+  buildDirectPkceOAuthUrl,
   buildMobileOAuthRedirectUri,
   createMobilePkceSession,
   openSystemAuthBrowser,
-  pollMobileDeviceTokenOnce,
+  parseMobileOAuthCallback,
+  pollSignedMobileDeviceTokenOnce,
   sanitizeMobileAuthError,
-  startMobileDeviceLogin,
+  startSignedMobileDeviceLogin,
   type MobileDeviceLoginStart,
 } from "../cloud/mobileOAuth";
 import {
@@ -44,9 +46,11 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
     mobileCloudSession.getSnapshot,
   );
   const [activeDeviceLogin, setActiveDeviceLogin] = useState<MobileDeviceLoginStart | null>(null);
+  const [activeAuthUrl, setActiveAuthUrl] = useState<string | null>(null);
   const [busyMachineId, setBusyMachineId] = useState<string | null>(null);
   const [cachedAssertionJson, setCachedAssertionJson] = useState<string | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const approvalPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cancelledRef = useRef(false);
 
   useEffect(() => {
@@ -57,8 +61,103 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
         clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
       }
+      if (approvalPollRef.current) {
+        clearInterval(approvalPollRef.current);
+        approvalPollRef.current = null;
+      }
     };
   }, []);
+
+  // Poll listed-client Noise_IK `GET /api/account/room-key` while awaiting Desktop 1-click approval (P1 #3).
+  useEffect(() => {
+    if (approvalPollRef.current) {
+      clearInterval(approvalPollRef.current);
+      approvalPollRef.current = null;
+    }
+    const pending = snap.pendingApproval;
+    const machine = pending
+      ? snap.account?.machines.find((m) => m.nodeId === pending.nodeId) ?? null
+      : null;
+    if (snap.status !== "awaiting_approval" || !pending || !machine) return;
+
+    let stopped = false;
+    const checkApprovedOnce = async () => {
+      if (stopped) return;
+      try {
+        const connected = await mobileCloudSession.completeApprovedMachineConnection({
+          machine,
+          fetchRoomKeyOverPen: async (opts) => {
+            const [penNative, fs] = await Promise.all([
+              import("@goat/mobile-pen-native"),
+              import("expo-file-system"),
+            ]);
+            const sinkPath = `${fs.Paths.cache.uri.replace(/^file:\/\//, "")}/pen-room-key-${Date.now()}.json`;
+            try {
+              const res = await penNative.fetchToSink({
+                noiseKey: opts.noiseKey,
+                requestId: `rk-${Date.now()}`,
+                nodeId: opts.nodeId,
+                noisePub: opts.noisePub,
+                relays: [...opts.relays],
+                service: "goat2",
+                timeoutMs: 4000,
+                method: "GET",
+                path: "/api/account/room-key",
+                sinkPath,
+              });
+              if (res.status !== 200) return null;
+              const file = new fs.File(fs.Paths.cache, sinkPath.split("/").pop()!);
+              try {
+                const parsed = JSON.parse(await file.text()) as {
+                  roomKey?: string;
+                  relayUrl?: string;
+                };
+                if (!parsed.roomKey) return null;
+                return {
+                  roomKey: parsed.roomKey,
+                  ...(parsed.relayUrl ? { relayUrl: parsed.relayUrl } : {}),
+                };
+              } finally {
+                try {
+                  file.delete();
+                } catch {
+                  // Best-effort scratch file cleanup so roomKey never lingers in cache dir.
+                }
+              }
+            } catch {
+              return null;
+            }
+          },
+          onConnected: async (approvedMachine) => {
+            const { getMobilePenMachines } = await import("../../connection/penPairingPlatform");
+            const machines = await getMobilePenMachines();
+            await machines.completeMachineIdentity(approvedMachine.nodeId, {
+              environmentId: approvedMachine.nodeId,
+              label: approvedMachine.name,
+            }).catch(() => undefined);
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          },
+        });
+        if (connected && approvalPollRef.current) {
+          clearInterval(approvalPollRef.current);
+          approvalPollRef.current = null;
+        }
+      } catch {
+        // Still waiting for Desktop approval (4401 until listed).
+      }
+    };
+    void checkApprovedOnce();
+    approvalPollRef.current = setInterval(() => {
+      void checkApprovedOnce();
+    }, 2500);
+    return () => {
+      stopped = true;
+      if (approvalPollRef.current) {
+        clearInterval(approvalPollRef.current);
+        approvalPollRef.current = null;
+      }
+    };
+  }, [snap.status, snap.pendingApproval, snap.account]);
 
   const stopPolling = () => {
     if (pollTimerRef.current) {
@@ -66,6 +165,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
       pollTimerRef.current = null;
     }
     setActiveDeviceLogin(null);
+    setActiveAuthUrl(null);
   };
 
   const handleCancelSignIn = () => {
@@ -80,22 +180,29 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
     stopPolling();
     mobileCloudSession.setSigningIn();
     try {
-      const [{ signPub, noisePub }] = await Promise.all([
+      const Device = await import("expo-device").catch(() => null);
+      const deviceName = Device?.deviceName ?? (Platform.OS === "ios" ? "iPhone" : "Android");
+      const [{ noiseKey }, pkce] = await Promise.all([
         mobileCloudSession.ensurePhoneIdentity(),
         createMobilePkceSession(),
       ]);
-      const started = await startMobileDeviceLogin({
+      const started = await startSignedMobileDeviceLogin({
+        noiseKey,
         provider: "google",
-        signPub,
-        noisePub,
+        deviceName,
       });
       if (cancelledRef.current) return;
       setActiveDeviceLogin(started);
       const redirectUri = buildMobileOAuthRedirectUri(activeAppScheme());
+      const authUrl = buildDirectPkceOAuthUrl({
+        provider: "google",
+        redirectUri,
+        pkce,
+        userCode: started.userCode,
+      });
+      setActiveAuthUrl(authUrl);
 
-      // Start polling `/v1/device/token` while the system browser session runs.
-      const intervalMs = Math.max(2000, started.intervalSec * 1000);
-      pollTimerRef.current = setInterval(() => {
+      const pollOnce = async () => {
         if (cancelledRef.current || Date.now() >= started.expiresAtMs) {
           stopPolling();
           if (!cancelledRef.current) {
@@ -103,33 +210,48 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
           }
           return;
         }
-        void pollMobileDeviceTokenOnce({
-          deviceCode: started.deviceCode,
-          signPub,
-          noisePub,
-        })
-          .then(async (payload) => {
-            if (!payload || cancelledRef.current) return;
-            stopPolling();
-            setCachedAssertionJson(payload.assertionJson);
-            await mobileCloudSession.applySignedInPayload({
-              accountId: payload.accountId,
-              email: payload.email,
-              provider: payload.provider,
-              meshId: payload.meshId,
-              members: payload.members,
-              entitlement: payload.entitlement,
-            });
-            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-          })
-          .catch((err: unknown) => {
-            if (cancelledRef.current) return;
-            stopPolling();
-            mobileCloudSession.setError(sanitizeMobileAuthError(err));
+        try {
+          const payload = await pollSignedMobileDeviceTokenOnce({
+            noiseKey,
+            deviceCode: started.deviceCode,
           });
+          if (!payload || cancelledRef.current) return;
+          stopPolling();
+          setCachedAssertionJson(payload.assertionJson);
+          await mobileCloudSession.applySignedInPayload({
+            accountId: payload.accountId,
+            email: payload.email,
+            provider: payload.provider,
+            meshId: payload.meshId,
+            members: payload.members,
+            entitlement: payload.entitlement,
+          });
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        } catch (err: unknown) {
+          if (cancelledRef.current) return;
+          stopPolling();
+          mobileCloudSession.setError(sanitizeMobileAuthError(err));
+        }
+      };
+
+      // Start polling canonical signed `/v1/device/token` while the system browser session runs.
+      const intervalMs = Math.max(2000, started.intervalSec * 1000);
+      pollTimerRef.current = setInterval(() => {
+        void pollOnce();
       }, intervalMs);
 
-      await openSystemAuthBrowser(started.verificationUri, redirectUri);
+      const browserResult = await openSystemAuthBrowser(authUrl, redirectUri);
+      if (cancelledRef.current) return;
+      if (browserResult.type === "success" && "url" in browserResult && typeof browserResult.url === "string") {
+        const verified = parseMobileOAuthCallback(browserResult.url, redirectUri, pkce.state);
+        if (!verified.ok) {
+          stopPolling();
+          mobileCloudSession.setError(verified.error);
+          return;
+        }
+        // Callback passed allowlist + constant-time PKCE state verification -> trigger immediate poll.
+        await pollOnce();
+      }
     } catch (err: unknown) {
       stopPolling();
       mobileCloudSession.setError(sanitizeMobileAuthError(err));
@@ -245,7 +367,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
               accessibilityRole="button"
               onPress={() => {
                 void openSystemAuthBrowser(
-                  activeDeviceLogin.verificationUri,
+                  activeAuthUrl ?? activeDeviceLogin.verificationUri,
                   buildMobileOAuthRedirectUri(activeAppScheme()),
                 ).catch(() => undefined);
               }}

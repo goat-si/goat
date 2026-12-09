@@ -243,6 +243,37 @@ class GoatPenModule : Module() {
         }
       }
     }
+    AsyncFunction("startMobileDeviceLogin") { options: Map<String, Any>, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val secret = options["noiseKey"] as? String ?: error("missing noiseKey")
+          val identity = makeIdentity(decode(secret))
+          val loginUrl = (options["loginUrl"] as? String) ?: ""
+          val provider = (options["provider"] as? String) ?: "google"
+          val deviceName = (options["deviceName"] as? String) ?: "Android"
+          val timeout = ((options["timeoutMs"] as? Number)?.toLong()) ?: 15000L
+          val raw = Penbridge.startMobileDeviceLogin(identity, loginUrl, provider, deviceName, timeout)
+          promise.resolve(raw)
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_ACCOUNT_LOGIN", e.message, e)
+        }
+      }
+    }
+    AsyncFunction("pollMobileDeviceToken") { options: Map<String, Any>, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val secret = options["noiseKey"] as? String ?: error("missing noiseKey")
+          val deviceCode = options["deviceCode"] as? String ?: error("missing deviceCode")
+          val identity = makeIdentity(decode(secret))
+          val loginUrl = (options["loginUrl"] as? String) ?: ""
+          val timeout = ((options["timeoutMs"] as? Number)?.toLong()) ?: 15000L
+          val raw = Penbridge.pollMobileDeviceToken(identity, loginUrl, deviceCode, timeout)
+          promise.resolve(raw)
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_ACCOUNT_LOGIN", e.message, e)
+        }
+      }
+    }
     AsyncFunction("requestAccountPhoneAdmit") { options: Map<String, Any>, promise: Promise ->
       ioExecutor.execute {
         try {

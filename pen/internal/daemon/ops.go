@@ -308,10 +308,21 @@ func (d *Daemon) replaceMesh(store *mesh.Store, relays []string, name string) er
 			d.opt.Logf("replaceMesh clear pending: %v", err)
 		}
 	}
+	// Fence phone admissions and E2EE room key across mesh replacement (P1 #4 & P1 #5):
+	// zero in-memory RoomKey AND delete persisted key file under acctSave so an old mesh's
+	// key can never be reused after replaceMesh.
+	d.acctSave.Lock()
 	d.phoneAdmits.clearAll()
+	d.mu.Lock()
+	if d.localAcct != nil && len(d.localAcct.RoomKey) > 0 {
+		zeroSecretBytes(d.localAcct.RoomKey)
+		d.localAcct.RoomKey = nil
+	}
+	d.mu.Unlock()
 	if err := d.clearAccountRoomKeyFile(); err != nil {
 		d.opt.Logf("replaceMesh clear account room key: %v", err)
 	}
+	d.acctSave.Unlock()
 	d.relaysMu.Lock() // orders the change with relay recovery's learners (relayrecovery.go)
 	d.cfgMu.Lock()
 	changed := relays != nil && !slices.Equal(d.cfg.RelayList(), relays)

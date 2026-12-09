@@ -160,4 +160,61 @@ describe("mobileCloudSession Keychain, T6 SAS approval, Account Room & Sign-Out 
     ).rejects.toThrow(/2048/);
     expect(store.map.size).toBe(0);
   });
+
+  it("stops an in-flight subscribeAccountRoom immediately when signOut races it (P1 #6)", async () => {
+    const store = makeMemoryStore();
+    let resolveSub!: (id: string) => void;
+    let markSubStarted!: () => void;
+    const subStarted = new Promise<void>((r) => { markSubStarted = r; });
+    const stopAccountRoom = vi.fn(async () => undefined);
+    const bridge: MobileAccountRoomBridge = {
+      newIdentity: async () => ({
+        noiseKey: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        noisePub: "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+      }),
+      signPubFromKey: async () => "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+      subscribeAccountRoom: () => {
+        markSubStarted();
+        return new Promise<string>((r) => { resolveSub = r; });
+      },
+      updateAccountRoomNetworkState: vi.fn(async () => undefined),
+      stopAccountRoom,
+      onAccountRoomPresence: () => ({ remove: () => undefined }),
+      onAccountRoomState: () => ({ remove: () => undefined }),
+      onAccountRoomError: () => ({ remove: () => undefined }),
+    };
+    const ctrl = createMobileCloudSessionController({
+      store,
+      loadPenBridge: async () => bridge,
+    });
+    await ctrl.applySignedInPayload({
+      accountId: "acct_race_1",
+      email: "race@trygoat.ai",
+      provider: "google",
+      members: [
+        {
+          nodeId: "node_1",
+          name: "Mac",
+          noisePub: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          relays: ["https://relay.trygoat.ai"],
+        },
+      ],
+    });
+    await ctrl.ensurePhoneIdentity();
+
+    // Start async provision/subscribe, then immediately signOut before subscribe resolves.
+    const provisionPromise = ctrl.provisionAccountRoomKey({
+      roomKey: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+      relayUrl: "https://relay.trygoat.ai",
+    });
+    // Wait deterministically until subscribeAccountRoom is in flight, then signOut.
+    await subStarted;
+    await ctrl.signOut();
+    resolveSub("room_stale_99");
+    await provisionPromise;
+
+    expect(stopAccountRoom).toHaveBeenCalledWith("room_stale_99");
+    expect(ctrl.getSnapshot().status).toBe("signed_out");
+    expect(store.map.size).toBe(0);
+  });
 });
