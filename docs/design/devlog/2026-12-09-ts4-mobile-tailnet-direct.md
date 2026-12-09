@@ -113,3 +113,49 @@ upgrading a healthy relay session is the person's "Try direct connection" (unit 
 relay that won is "the relay answered first" (direct may still have been pending), unknowns stay null. P2 scheduler:
 debounce during a run and an abort signal. P2 Android: compiled on a mesh machine with the SDK as a gate, or NOT RUN
 with the reason. P3 at most 2 names, enforced in the form.
+
+## Build (B)
+
+Commits on `goat/49077818` from `26f5ca3f7b`, each unit red first unless noted:
+
+- `@goat2/client`: `directRoutes.ts` (candidate classes, manual route parsing, merge; 5 tests), `directReRace.ts` (debounce,
+  single flight, budget, offline hold, abort on dispose; 6 tests), `directDiagnosis.ts` (five classes; 11 tests),
+  `directMode.ts` (TS-2's mode and notes, `readLanConnections`; 6 tests). Each test file failed on the missing module
+  first; the r2 audit's diagnosis and scheduler changes failed 4 tests before the fix. The web `DirectModeRow` now takes
+  its notes from `directModeNotes`; its tests are unchanged and pass.
+- `pen/mobile/magicnames.go`: MagicDNS hints kept as names (at most 2 per node), resolved through
+  `pen/internal/magicdns` into a 5-minute cache of checked tailnet literals that join the one race; a name-only node waits
+  for its lookup, others never do; `ForgetRelayWinners` also clears the cache; `LocalTailnet`. 9 tests, failing first on
+  the missing code. The race run (`-count=3`) found a real bug: a lookup still running from before a clear stood in for
+  new ones and filled nothing; `TestClearStartsANewLookupBesideOneFromBefore` fails without the fix (checked by swapping
+  the fix out) and passes 10 runs under `-race` with it.
+- Bridge (`apps/mobile/modules/goat-pen/go`): `Socket.Path()` (`direct`/`relay`, never the relay URL),
+  `LocalTailnet`, `ForgetRelayWinners`, `ForgetNodeRelayWinner`; `go mod tidy` for `golang.org/x/net` (gomobile's
+  bind runs `go list -m all`, which refused the untidy file).
+- Native: iOS `PenNetworkPath.swift` (NWPathMonitor; status, interface types and names, never addresses) and Android
+  `PenNetworkPath.kt` (`registerNetworkCallback` without NOT_VPN, so Tailscale's VPN network is reported); both send
+  `onNetworkPathChanged` and answer `networkPathSummary`, `localTailnet`, `socketPath`, `forgetRelayWinners`,
+  `forgetNodeRelayWinner`. The JS wrappers answer unknown on an older native build.
+- Mobile: `penPaths.ts` (each machine's live path and last failure, fed by `PenSocket`; pairing sockets left out; reading
+  the path can never touch the socket), `PenMachine.manualDirect` with `setManualDirect` (validated, at most 4 and 2
+  names, re-registers the target), `directReRace.ts` wired into the Wakeups layer beside the existing type-change wakeup
+  (one shared lazy load of the native module), `hostLanConnections.ts`, and the Direct connection section on the
+  machine's settings screen (`DirectConnectionSection.tsx` / `DirectConnectionView.tsx`), copy in all nine locales.
+  The view test was written after the view (rendering only, not red first).
+- Client runtime: the phone wire keeps `host_status.lanConnections` beside its flags (not in `HostStatusFlags`, so the
+  web's flag comparisons are untouched); session method `goat2.lanConnections`.
+
+## Check (C)
+
+On `4b66dcdf05`:
+
+- `pnpm --filter @goat2/client typecheck` and `test`: exit 0. `packages/v1/client-runtime`: `pnpm typecheck` exit 0,
+  `vp test run src/goat2 src/connection` exit 0.
+- `apps/mobile` (`@goat/mobile`): `pnpm typecheck` exit 0. `pnpm test`: 842 files, 8071 passed, 1 skipped after moving
+  the native calls out of the component (the first run failed only `reactCompilerCoverage` on `import()` in the
+  component; that test passes now).
+- `apps/web`: `vitest run --project unit src/settings/machines src/settings/MachinesSettingsPage.test.tsx`: 38 passed.
+- `go test ./mobile ./internal/magicdns ./internal/pathrace` in `pen/` and `go test .` in the bridge module: ok.
+- `pnpm check:ratchets` exit 0; `pnpm check:i18n` 0 problems; `python3 scripts/v1-lift.py --check` 0 problems;
+  `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings (one fixed-sleep finding in a Go test was replaced by a
+  wait on the lookup's own done channel).
