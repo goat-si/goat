@@ -3,8 +3,8 @@
 // overflow host actions.
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { EnvironmentId, HostStatusEntry } from "@goat/contracts";
-import { cpuPercent, loadPerCore, memoryPercent } from "@goat/client-runtime/state/host-metrics";
 import type { FleetHeatTier } from "@goat/client-runtime/state/fleet-heat";
+import { cpuPercent, loadPerCore, memoryPercent } from "./hostMetrics";
 import { useWebT, webT as translate } from "../../../../i18n/index.ts";
 import { isControlPlaneDegraded } from "../../../../fleet/fleetControlMeta.ts";
 import {

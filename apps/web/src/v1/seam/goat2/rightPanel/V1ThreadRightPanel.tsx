@@ -7,7 +7,7 @@ export { closeThreadRightPanelTab, offeredRightPanelSurfaces, OFFERED_SURFACES, 
 // Right-panel mount for GOAT 2 threads: connects per-thread surfaces (Browser, Terminal, Files, Changes, Pull Requests, Side
 // Chat, Agents, Artifact) to rightPanelStore, wires per-profile browser tabs, anchors the SpacesChip inside the surface area.
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
-import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
+import { formatFilePathForClipboard } from "./clipboardPath";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { resolvePathLinkTarget } from "../pathLinkTarget";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
