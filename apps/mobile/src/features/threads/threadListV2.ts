@@ -62,8 +62,8 @@ import {
 } from "./threadListV2LaunchFold";
 import {
   foldedUnseenUnder,
+  foldsUnderLauncherRow,
   launchAncestorKeys,
-  launcherKeyOf,
   launchRootKey,
 } from "@goat/client-runtime/state/launch-fold";
 
@@ -207,6 +207,13 @@ export function canMarkThreadUnread(
 function parseTimestampMs(isoDate: string): number {
   const parsed = Date.parse(isoDate);
   return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/** The launcher row a thread folds under, keyed as foldLaunchedThreads keys it; null when it keeps its own row. */
+function launcherKeyOf(thread: EnvironmentThreadShell): string | null {
+  const launcher = thread.source.launchedBy;
+  if (launcher === undefined || !foldsUnderLauncherRow(thread)) return null;
+  return `${launcher.environmentId ?? thread.environmentId}:${launcher.threadId}`;
 }
 
 /**
