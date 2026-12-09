@@ -42,15 +42,20 @@ systemd/launchd unit templates (#4765). #4767's proactive and reactive rules sta
    `hc` on Linux too (same `<data>/bin/hc` copy as macOS, without the macOS boot-volume rule). On Windows a
    running `.exe` cannot be replaced, so the copy is versioned: `<data>\bin\hc\<id>\hc.exe` plus the `conpty\` tree
    from beside the bundled `hc.exe` (`<id>` = FNV-1a 64 of the copied files, checked byte for byte after copying).
-   Older `<id>` folders are removed only after a start or restart succeeded, by renaming the folder first (Windows
-   refuses to rename a folder whose `hc.exe`/`OpenConsole.exe` runs), so a running core's files are never touched.
+   Older `<id>` folders are removed only after a start or restart succeeded, and only once their `hc.exe` could be
+   deleted (Windows refuses to delete a running image; the core and every holder run that same file, and the folder's
+   `OpenConsole.exe`/`conpty.dll` belong to those holders), so a folder in use is left whole. One data dir, one host.
 2. **No overwrite before a successful restart** (`paths.rs`, `service.rs`). Unix staging keeps the replaced file as a
    hard link `bin/.hc.prev` (same inode, so macOS `dev:ino:mtime:size` identity is restored by renaming it back). A
-   failed `hc server restart` whose old core still answers renames it back; a successful start/restart drops it.
+   failed `hc server restart` renames it back only when the core that answers started before the restart attempt
+   (`server.status` `uptime_ms`); any other outcome keeps the new file. Done under the connection lock; a crash
+   in between leaves `.hc.prev` for the next staging to clear, and #4767's reactive restart covers that core.
 3. **Linux systemd: hc outside the host's unit** (`service.rs`). When `/proc/self/cgroup` puts the host in a
    `.service` (not `user@`), the user bus is reachable and `systemd-run` is on PATH, `hc server start|restart` runs
    as `systemd-run --user --scope --collect --quiet --unit goat2-hc-<pid>-<ms> -- <hc> server <action>`, so the core
-   and its holders live in their own scope. Otherwise as today (a warning when inside a service).
+   and its holders live in their own scope (a scope lives while any process in it does). Otherwise as today, with a
+   warning when inside a service; a scoped start that fails is tried once as a plain child (warned) so terminals
+   still open.
 4. **Deferred adoption re-arms** (`service.rs`). When `adopt_core` keeps a qualifying core only because terminals
    run, it records the deferral; a later caller that may start a core, holding the only handle of the cached
    connection, checks again (at most every 5 s) and restarts once the count is 0. Rules for which core qualifies are
@@ -60,8 +65,9 @@ systemd/launchd unit templates (#4765). #4767's proactive and reactive rules sta
    `server.rs`). The managed-Pen task takes a stop signal: on it, it awaits `PenSupervisor::stop()` (SIGTERM, 5 s
    grace, reap) and ends. `Host::shutdown` sends the signal and awaits the task for up to 8 s, then aborts.
 6. **Launchers before the restart** (`update/run.rs`). An approved restart switches launchers first, then updates
-   the service, so the new host sees `~/.local/bin/goat2-pen` on the new version. A declined restart still leaves
-   launchers unchanged (pending).
+   the service, so the new host sees `~/.local/bin/goat2-pen` on the new version, and puts the previous link targets
+   back when the service update fails (Unix; Windows has no Pen service file, its order is unchanged). A declined
+   restart still leaves launchers unchanged (pending).
 7. **Byte-equal link counts** (`pen_node.rs`). `service_target` treats the `~/.local/bin` link as the bundled file
    when its target has the same bytes (macOS stable copy), keeping the unit on the link.
 
@@ -85,9 +91,33 @@ goat2-host-terminal`, `-p goat2-host-mesh --lib pen_node`, `-p goat2-host --lib 
 
 ## Verification Proofs
 
-(filled in as the work moves)
+- Plan audit round 1 (Codex gpt-6.1-terra xhigh, task thr_5b7be1f4): FAIL with five P1s. Folded: Windows GC gated on
+  deleting the build's `hc.exe` (no folder rename as proof); `.hc.prev` restore only for a core that predates the
+  restart, under the connection lock; launchers restored on a failed service update. Kept with reasons (see Open
+  Gaps): the plain-child fallback when no user manager is reachable (fail closed would stop every terminal on such
+  hosts), adoption checked at the next start-capable caller (the restart only matters before an open, which is such a
+  caller), #4767's newer-core and current-holder rules (two channels' hosts share one core).
+- Red first (fix removed, test kept): `a_core_kept_for_a_running_terminal_moves_once_none_runs`,
+  `a_failed_restart_puts_the_running_cores_hc_back`, `a_restored_stable_hc_is_the_replaced_file_again`,
+  `versioned_hc_copies_hc_and_conpty_into_one_folder_per_build` (4 FAILED); `shutdown_waits_for_the_pen_service_to_stop_its_pen`,
+  `the_stop_signal_ends_the_managed_pen_with_sigterm_before_the_task_ends`,
+  `launchers_switch_before_the_update_and_back_when_it_fails`, `service_target_keeps_a_link_to_a_file_with_the_bundled_bytes`
+  (4 FAILED). All pass with the fixes.
+- `cargo test -p goat2-host-terminal` -> 77 passed, 3 ignored (real hc). `cargo test -p goat2-host --lib pen_service::`
+  -> 21 passed. `cargo test -p goat2-host-core --lib pen_shutdown_tests` -> 2 passed. `cargo test -p goat2-host-service
+  --lib update::` -> 96 passed. `cargo test -p goat2-host-mesh --lib pen_node` -> 12 passed.
 
 ## Open Gaps
+
+- Acceptance is partial; this change does not close #4766 by itself (Refs, not Fixes).
+- NOT RUN: Windows (no Windows target or machine here: `versioned_hc`/`sweep_builds` run on Linux in tests; the PR's
+  Windows cross-check compiles them), a real systemd user manager (this VM's user manager is offline; placement is
+  covered by unit tests of the decision and argv), macOS.
+- A Linux host whose service cannot reach the user manager or `systemd-run` keeps the core in its unit (warned), so a
+  service stop still ends its terminals there. A core started before this change lives in the unit until the next
+  service stop; the next start puts it in a scope.
+- Proactive adoption keeps #4767's rules: a newer core (a rollback, or another channel's newer host) and a core with
+  a current holder are kept; a rollback whose holder is refused is restarted by #4767's reactive path.
 
 - Windows external `goat2-pen.exe` upgrade: Pen on Windows runs under a logon task (`goat2-pen up --supervise`,
   `pen/internal/cli/service_task.go`) whose supervisor restarts its daemon from the task's binary, so stopping the

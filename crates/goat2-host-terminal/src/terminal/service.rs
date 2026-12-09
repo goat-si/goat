@@ -1002,7 +1002,8 @@ impl TerminalService {
     /// core running), or it started before this host, is not newer, and has no current holder
     /// (#4756: the next open must start a holder from the core's file, and after an update that
     /// file is another build, which the core refuses). Otherwise the same connection is returned
-    /// (`false`); when the restart fails the core is kept (a new connection to it) and its
+    /// (`false`); a core kept only because terminals ran in it is looked at again once none does
+    /// ([Self::adoption_deferred], #4766); when the restart fails the core is kept (a new connection to it) and its
     /// version drift stays in [Self::daemon_diagnostics]. A count that fails or times out keeps the
     /// core and uses up the attempt, so a core that hangs on it is asked once per host start.
     ///
