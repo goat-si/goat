@@ -188,7 +188,7 @@ Windows release files are moving to Authenticode signing. Free code signing prov
 
 - Committers and reviewers: [lidge-jun](https://github.com/lidge-jun)
 - Approvers: [lidge-jun](https://github.com/lidge-jun)
-- Only files built from this repository's source by its GitHub Actions release workflow are signed (its own executables, the desktop app and the installer), each signing request after the manual approval of an approver; third-party files keep their upstream form.
+- Only files built by this repository's GitHub Actions release workflow are signed: GOAT 2's own executables and the installer, plus the desktop app exe (Electron's launcher with GOAT 2's app written in) if SignPath Foundation allows it. Each release signing request needs the manual approval of an approver; third-party files keep their upstream form.
 - Privacy: [https://trygoat.ai/privacy-policy/](https://trygoat.ai/privacy-policy/)
 - Verify a download in PowerShell with `Get-AuthenticodeSignature <file>` (a signed file reports `Valid`, signed by `CN=SignPath Foundation`).
 

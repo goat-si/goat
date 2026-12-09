@@ -120,9 +120,13 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
       : null;
 
   let cause: ModelDockCause | null = null;
-  if (machine && connected && opening.status === "opening") {
+  const pinnedState = fleetMachine ? fleetMachineState(fleetMachine.status) : undefined;
+  // Switched Off here (#4778) wins over an open in flight: no open can reach it, so the dock never shows Check again.
+  if (machine && connected && pinnedState === "switched_off") {
+    cause = { kind: "machine_offline", machineName: machine.name || null, lastCheckedAt: fleetMachine?.status.lastSeenAt ?? null };
+  } else if (machine && connected && opening.status === "opening") {
     cause = { kind: "checking" };
-  } else if (machine && connected && fleetMachine && OFFLINE_STATES.has(fleetMachineState(fleetMachine.status))) {
+  } else if (machine && connected && fleetMachine && pinnedState !== undefined && OFFLINE_STATES.has(pinnedState)) {
     cause = { kind: "machine_offline", machineName: machine.name || null, lastCheckedAt: fleetMachine.status.lastSeenAt ?? null };
   } else if (refusal) {
     cause = { kind: "refusal", unavailable: refusal.unavailable };
@@ -139,7 +143,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
   const plan = modelDockPlan(cause, { canOverride, hasMachine: machine !== null });
   // Switched Off here (#4778): this host keeps no link to the machine, so Reconnect cannot reach it; the person switches
   // it on in Settings > Machines. The draft stays held like any other unreachable machine.
-  const switchedOff = cause.kind === "machine_offline" && fleetMachine !== null && fleetMachineState(fleetMachine.status) === "switched_off";
+  const switchedOff = cause.kind === "machine_offline" && pinnedState === "switched_off";
   const chosen = candidates[Math.min(pick, candidates.length - 1)] ?? null;
   const target = { ...(bot.threadId ? { threadId: bot.threadId } : {}), botId: bot.botId, ...(machine ? { machine } : {}) };
   const threadProvider = bot.card?.engine.modelSelection.instanceId ?? unavailable?.selection.instanceId ?? "";
@@ -231,7 +235,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
   };
   const copy = switchedOff
     ? {
-        title: t("botHome.modelDock.switchedOffTitle", { machine: machine?.name || fleetMachine.status.machine.name || fleetMachine.status.machine.nodeId }, webLocale),
+        title: t("botHome.modelDock.switchedOffTitle", { machine: machine?.name || fleetMachine?.status.machine.name || machine?.nodeId || "" }, webLocale),
         detail: t("botHome.modelDock.switchedOffDetail", undefined, webLocale),
       }
     : modelDockText(plan.variant, facts2, locale);

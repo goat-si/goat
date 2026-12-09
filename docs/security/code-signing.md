@@ -26,17 +26,20 @@ signed files are:
 
 - the five first-party executables: `goat2-host.exe`, `goat2.exe`, `goat2-acp-mcp-bridge.exe`,
   `goat2-screen-cell.exe` and `goat2-pen.exe`;
-- the desktop app executable (`GOAT 2.exe`, or `GOAT 2 (Nightly).exe`), which the release build makes from
-  Electron's launcher with GOAT 2's fuses and app archive integrity written in;
+- the desktop app executable (`GOAT 2.exe`, or `GOAT 2 (Nightly).exe`), if SignPath Foundation allows it. The release
+  build makes it from Electron's prebuilt `electron.exe`, renamed, with GOAT 2's fuses and app archive integrity
+  written in, so it is not compiled from this repository's source. If the Foundation certificate may not sign it, it
+  ships unsigned inside a signed installer;
 - the NSIS installer, `GOAT-2-<channel>-<version>-<sha12>-win-<arch>-setup.exe`.
 
 `Uninstall.exe`, which the installer writes at install time, stays unsigned. Third-party files that ship with GOAT 2
 (the bundled Node runtime, Electron's own DLLs, ONNX Runtime, conpty, `hc.exe` and `cua-driver*.exe`) are never
 signed with the project certificate; they keep their upstream form.
 
-Signing never blocks a release. A request that fails, is not approved in time, or comes back with a signature that
-does not verify leaves that file unsigned, and the release ships it unsigned. A signed file replaces the unsigned
-one only after its signature verified.
+A signing problem does not stop a release. A request that fails, is not approved in time, or comes back with a
+signature that does not verify leaves that file unsigned, and the release ships it unsigned. A signed file replaces
+the unsigned one only after its signature verified. If a file that was reported signed fails the final release
+verification, that Windows build fails rather than shipping it.
 
 ## Privacy
 

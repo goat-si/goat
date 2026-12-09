@@ -70,3 +70,15 @@ goat2-host-ws, clippy `-D warnings`, `cargo fmt --check`, `@goat2/client` and `@
 - NOT RUN: UI screenshots (text-only change in two existing spots; PR asks for `ui-screenshot-waived`).
 - NOT RUN: mobile simulator (no production change under `apps/mobile/`; it reads the new field through `@goat2/client`).
 
+## C-Gate (Grok 4.7 xhigh): no P0/P1
+
+- P2 fixed: switched off wins over an open in flight in the dock (`BotModelDock.tsx`), so it never shows Check again
+  (which calls `openMachine`) for a switched-off pin.
+- P2 fixed: the page and README say the desktop exe is Electron's prebuilt launcher with GOAT 2's app written in, signed
+  only if SignPath Foundation allows it, otherwise shipped unsigned inside the signed installer.
+- P3 fixed: README says release signing requests need approval; the page names the verify step that fails a Windows
+  build; Russian dock title matches the badge's gender. P3 kept: `sameFleetMembers` does not republish `enabled`
+  undefined vs true, which reads the same state.
+- After the fixes: `@goat2/web` typecheck pass; web vitest (bot-home, settings scope, i18n) 355 passed;
+  `pnpm check:ratchets` and `check-discipline` rerun below.
+
