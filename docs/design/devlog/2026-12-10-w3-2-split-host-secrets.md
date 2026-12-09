@@ -32,6 +32,8 @@ Baseline `origin/goat2` f521c5a6968. Production files over 1,000 lines: `passkey
   path; no GOAT code filters on those.
 - No change to validation, redaction, `Debug` output or secret handling. `scripts/ratchets.json`
   untouched.
+- The 13 moved `#[allow(clippy::result_large_err)]` lines carry a
+  `discipline-allow: suppression-reason` comment (the added-lines check sees moved lines as new).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
