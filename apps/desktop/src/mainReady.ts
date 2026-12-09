@@ -218,7 +218,9 @@ function desktopTrayOptions(input: {
 export function installDesktopTraySafe(
   input: Parameters<typeof desktopTrayOptions>[0] & {
     readonly identity: DesktopChannelIdentity;
-    readonly lazy: Subsystems;
+    // main.ts passes `(options) => lazy.installDesktopTray(options)` so its ready handler keeps the tray call in view
+    // (mainPostPaint/startupImportGraph pin it after createWindow() and installSubsystems()).
+    readonly install: Subsystems["installDesktopTray"];
     readonly log: (line: string) => void;
   },
 ): ReturnType<Subsystems["installDesktopTray"]> | undefined {
@@ -237,7 +239,7 @@ export function installDesktopTraySafe(
     safeInstallDesktopTray(
       process.platform,
       process.env,
-      () => input.lazy.installDesktopTray(desktopTrayOptions(input)),
+      () => input.install(desktopTrayOptions(input)),
       input.log,
     ) ?? undefined
   );
