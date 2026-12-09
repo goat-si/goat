@@ -13,7 +13,7 @@ use super::*;
 const TOKEN: &str = "tok_0123456789abcdef";
 
 #[cfg(unix)]
-fn exe(path: &Path, body: &str) {
+pub(crate) fn exe(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     // Written beside it and copied by a separate process, so no sibling test's fork holds this
@@ -557,9 +557,13 @@ fn a_prefix_without_its_own_npm_updates_with_the_path_npm_when_writable() {
     let prefix = m.npm_prefix("dot-local", "@openai/codex", "codex", "0.167.0", None);
     std::fs::remove_file(prefix.join("bin/npm")).unwrap();
     let sys = m.root.join("usr-bin");
+    // Like any npm it answers `prefix -g` (the probe asks it where OpenCodex's npm globals are).
     exe(
         &sys.join("npm"),
-        &format!("#!/bin/sh\necho \"path-npm $*\" >> '{}'\n", m.log.display()),
+        &format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = \"prefix -g\" ]; then echo /usr/local; exit 0; fi\necho \"path-npm $*\" >> '{}'\n",
+            m.log.display()
+        ),
     );
     m.record(&[&prefix.join("bin"), &sys], &[]);
     let rows = installs(&m.probe());
@@ -1151,5 +1155,334 @@ fn pi_updates_in_its_maintained_package_and_names_the_deprecated_one() {
     assert_eq!(
         crate::service::fleet_latest::latest_version_source("pi"),
         crate::service::fleet_latest::LatestVersionSource::Npm("@earendil-works/pi-coding-agent")
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// #4770: managers, pnpm wrappers, Homebrew npm, grok and omo
+// ---------------------------------------------------------------------------------------------
+
+/// A POSIX candidate at `real`; with `npm_prefix`, that prefix's own npm answers with it.
+fn posix(runtime: &str, real: &str, npm_prefix: Option<&str>) -> InstallKind {
+    let cand = Candidate {
+        runtime: runtime.to_owned(),
+        source: Source::Path,
+        command: "/u/bin/cli".to_owned(),
+        real: real.to_owned(),
+        version_text: String::new(),
+        npm: npm_prefix.map(|prefix| NpmFacts {
+            prefix: prefix.to_owned(),
+            npm_present: true,
+            reported_prefix: prefix.to_owned(),
+            node: None,
+            npm_cli: None,
+            path_npm: None,
+            writable: true,
+        }),
+        desktop_cli: None,
+        bun: None,
+        windows: false,
+    };
+    classify(runtime, &cand)
+}
+
+#[track_caller]
+fn refused_by(kind: InstallKind, word: &str) {
+    match kind {
+        InstallKind::Refused(why) => assert!(why.contains(word), "{why}"),
+        other => panic!("refused naming {word}: {other:?}"),
+    }
+}
+
+/// Homebrew formulae, Nix, Volta images, app bundles and asdf/mise tools keep npm-shaped
+/// `lib/node_modules` folders whose npm is not how they update; other managers are named too.
+#[test]
+fn a_managers_npm_shaped_layout_is_that_managers_before_npm() {
+    for (runtime, real, prefix, word) in [
+        (
+            "codex",
+            "/opt/homebrew/Cellar/codex/0.5.0/libexec/lib/node_modules/@openai/codex/bin/codex.js",
+            Some("/opt/homebrew/Cellar/codex/0.5.0/libexec"),
+            "Homebrew",
+        ),
+        (
+            OPENCODEX,
+            "/opt/homebrew/Cellar/opencodex/2.100.12/libexec/lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs",
+            Some("/opt/homebrew/Cellar/opencodex/2.100.12/libexec"),
+            "Homebrew",
+        ),
+        (
+            "codex",
+            "/nix/store/abc-codex-0.5.0/lib/node_modules/@openai/codex/bin/codex.js",
+            Some("/nix/store/abc-codex-0.5.0"),
+            "Nix",
+        ),
+        (
+            "claude",
+            "/u/.volta/tools/image/packages/@anthropic-ai/claude-code/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+            Some("/u/.volta/tools/image/packages/@anthropic-ai/claude-code"),
+            "Volta",
+        ),
+        (
+            "codex",
+            "/Applications/Tool.app/Contents/Resources/lib/node_modules/@openai/codex/bin/codex.js",
+            Some("/Applications/Tool.app/Contents/Resources"),
+            "Tool.app",
+        ),
+        (
+            "pi",
+            "/u/.local/share/mise/installs/npm-pi/1/lib/node_modules/@mariozechner/pi-coding-agent/dist/cli.js",
+            Some("/u/.local/share/mise/installs/npm-pi/1"),
+            "mise",
+        ),
+        (
+            "codex",
+            "/u/.asdf/installs/codex/0.5.0/lib/node_modules/@openai/codex/bin/codex.js",
+            Some("/u/.asdf/installs/codex/0.5.0"),
+            "asdf",
+        ),
+        ("codex", "/u/.nodenv/shims/codex", None, "nodenv"),
+        ("codex", "/u/.vite-plus/bin/codex", None, "Vite+"),
+        (
+            "codex",
+            "/u/.config/yarn/global/node_modules/@openai/codex/bin/codex.js",
+            None,
+            "yarn global",
+        ),
+        ("codex", "/u/.cargo/bin/codex", None, "cargo"),
+        (
+            "codex",
+            "/u/.local/share/uv/tools/codex/bin/codex",
+            None,
+            "uv tool",
+        ),
+        (
+            "codex",
+            "/u/.local/share/pipx/venvs/codex/bin/codex",
+            None,
+            "pipx",
+        ),
+    ] {
+        refused_by(posix(runtime, real, prefix), word);
+    }
+    // A Node that mise, asdf or nvm installed keeps its npm globals.
+    for prefix in [
+        "/u/.local/share/mise/installs/node/22",
+        "/u/.asdf/installs/nodejs/22.1.0",
+        "/u/.nvm/versions/node/v22",
+    ] {
+        let real = format!("{prefix}/lib/node_modules/@openai/codex/bin/codex.js");
+        assert!(
+            matches!(posix("codex", &real, Some(prefix)), InstallKind::NpmGlobal { prefix: p, .. } if p == prefix),
+            "{prefix}"
+        );
+    }
+}
+
+#[test]
+fn grok_and_omo_are_runtimes_with_their_own_installs() {
+    assert_eq!(runtime_for_driver("grok"), Some("grok"));
+    assert_eq!(runtime_for_driver("omo"), Some("omo"));
+    assert_eq!(program_of("grok"), Some("grok"));
+    assert_eq!(program_of("omo"), Some("omo"));
+    for (runtime, package) in [("grok", "@xai-official/grok"), ("omo", "omo-ai")] {
+        let real = format!("/u/.nvm/versions/node/v22/lib/node_modules/{package}/bin/cli.js");
+        assert!(
+            matches!(
+                posix(runtime, &real, Some("/u/.nvm/versions/node/v22")),
+                InstallKind::NpmGlobal { package: p, .. } if p == package
+            ),
+            "{runtime}"
+        );
+    }
+    refused_by(
+        posix("grok", "/u/.grok/downloads/grok-1.0.96", None),
+        "xAI's installer",
+    );
+    refused_by(posix("omo", "/u/.local/bin/omo", None), "omo's installer");
+    // xAI's installer also links `agent` to Grok: that is not Cursor Agent.
+    refused_by(
+        posix("cursor", "/u/.grok/downloads/grok-1.0.96", None),
+        "Grok's CLI",
+    );
+}
+
+/// cmd-shim's POSIX wrapper as pnpm 10 writes it ($0 resolved through links, a branch per node).
+#[cfg(unix)]
+fn pnpm_wrapper(target: &str) -> String {
+    r#"#!/bin/sh
+# Resolve $0 through symlinks so basedir is the shim's real directory.
+link="$0"
+while [ -h "$link" ]; do
+  next=$(readlink "$link")
+  case "$next" in /*) link="$next" ;; *) link="${link%/*}/$next" ;; esac
+done
+basedir=$(echo "$link" | command -p sed -e 's,\\,/,g')
+basedir="${basedir%/*}"
+basedir_win="$basedir"
+case `uname` in
+    *CYGWIN*) basedir_win=`cygpath -w "$basedir"`;;
+esac
+
+if [ -z "$NODE_PATH" ]; then
+  export NODE_PATH="/x/node_modules"
+else
+  export NODE_PATH="/x/node_modules:$NODE_PATH"
+fi
+if [ -n "$exe" ] && [ -x "$basedir/node.exe" ]; then
+  exec "$basedir/node.exe"  "$basedir_win/TARGET" "$@"
+elif [ -x "$basedir/node" ]; then
+  exec "$basedir/node"  "$basedir/TARGET" "$@"
+else
+  exec node  "$basedir/TARGET" "$@"
+fi
+"#
+    .replace("TARGET", target)
+}
+
+/// The older wrapper (pnpm 9: `basedir=$(dirname "$0")`, two branches).
+#[cfg(unix)]
+fn pnpm9_wrapper(target: &str, other: &str) -> String {
+    r#"#!/bin/sh
+basedir=$(dirname "$(echo "$0" | sed -e 's,\\,/,g')")
+
+case `uname` in
+    *CYGWIN*) basedir=`cygpath -w "$basedir"`;;
+esac
+
+if [ -x "$basedir/node" ]; then
+  exec "$basedir/node"  "$basedir/TARGET" "$@"
+else
+  exec node  "$basedir/OTHER" "$@"
+fi
+"#
+    .replace("TARGET", target)
+    .replace("OTHER", other)
+}
+
+/// #4770: `pnpm add -g` writes wrapper scripts (no links) into `PNPM_HOME`; their real path is the
+/// package they start, so a pnpm OpenCodex updates through ocx and other CLIs name pnpm.
+#[cfg(unix)]
+#[test]
+fn pnpm_global_wrapper_scripts_are_classified_by_the_package_they_start() {
+    let m = Machine::new();
+    let mac = m.home.join("Library/pnpm");
+    let ocx_target =
+        "global/5/.pnpm/@bitkyc08+opencodex@2.100.12/node_modules/@bitkyc08/opencodex/bin/ocx.mjs";
+    exe(&mac.join(ocx_target), "#!/usr/bin/env node\n");
+    exe(&mac.join("ocx"), &pnpm_wrapper(ocx_target));
+    let linux = m.home.join(".local/share/pnpm");
+    let codex_target = "global/5/node_modules/@openai/codex/bin/codex.js";
+    exe(&linux.join(codex_target), "#!/usr/bin/env node\n");
+    exe(
+        &linux.join("codex"),
+        &pnpm9_wrapper(codex_target, codex_target),
+    );
+    // Branches that start different files: the wrapper is not followed.
+    let claude_target = "global/5/node_modules/@anthropic-ai/claude-code/cli.js";
+    exe(&linux.join(claude_target), "#!/usr/bin/env node\n");
+    exe(
+        &linux.join("claude"),
+        &pnpm9_wrapper(claude_target, "global/5/node_modules/other/cli.js"),
+    );
+    // A conditional wrapper that may start another program, and one that sets basedir itself, are
+    // not cmd-shim's: their npm-looking branch does not make them that package.
+    let pi_target = "global/5/node_modules/@earendil-works/pi-coding-agent/dist/cli.js";
+    exe(&linux.join(pi_target), "#!/usr/bin/env node\n");
+    exe(
+        &linux.join("pi"),
+        &pnpm9_wrapper(pi_target, pi_target).replace(
+            "else\n",
+            "elif [ -x /opt/pi/bin/pi ]; then\n  exec /opt/pi/bin/pi \"$@\"\nelse\n",
+        ),
+    );
+    let opencode_target = "global/5/node_modules/opencode-ai/bin/opencode";
+    exe(&linux.join(opencode_target), "#!/usr/bin/env node\n");
+    exe(
+        &linux.join("opencode"),
+        &pnpm9_wrapper(opencode_target, opencode_target)
+            .replace("\ncase ", "\nbasedir=/srv/elsewhere\ncase "),
+    );
+    // An exec inside an inline conditional may start another program.
+    let omo_target = "global/5/node_modules/omo-ai/bin/omo.js";
+    exe(&linux.join(omo_target), "#!/usr/bin/env node\n");
+    exe(
+        &linux.join("omo"),
+        &pnpm9_wrapper(omo_target, omo_target).replace(
+            "\nif [ -x",
+            "\nif [ -x /opt/omo/bin/omo ]; then exec /opt/omo/bin/omo \"$@\"; fi\nif [ -x",
+        ),
+    );
+    m.record(&[&mac, &linux], &[]);
+    let rows = installs(&m.probe());
+    let ocx = row(&rows, OPENCODEX);
+    assert_eq!(ocx.command, mac.join("ocx").display().to_string());
+    assert_eq!(ocx.real, mac.join(ocx_target).display().to_string());
+    assert_eq!(
+        ocx.kind,
+        InstallKind::OpenCodexPackage {
+            installer: "pnpm",
+            npm_prefix: None
+        }
+    );
+    let codex = row(&rows, "codex");
+    assert_eq!(codex.real, linux.join(codex_target).display().to_string());
+    refused_by(codex.kind.clone(), "installed with pnpm");
+    let claude = row(&rows, "claude");
+    assert_eq!(claude.real, linux.join("claude").display().to_string());
+    refused_by(claude.kind.clone(), "installed with pnpm");
+    for name in ["pi", "opencode", "omo"] {
+        let install = row(&rows, name);
+        assert_eq!(
+            install.real,
+            linux.join(name).display().to_string(),
+            "{name}"
+        );
+        refused_by(install.kind.clone(), "installed with pnpm");
+    }
+}
+
+/// #4770: Homebrew's npm lives in the Cellar, but its global prefix is Homebrew's own; OpenCodex
+/// there is found beside OpenCodex Desktop through `npm prefix -g`.
+#[cfg(unix)]
+#[test]
+fn opencodex_beside_desktop_is_found_through_homebrews_npm_prefix() {
+    let m = Machine::new();
+    let shim = m.desktop("2.100.12");
+    let brew = m.root.join("homebrew");
+    let pkg = brew.join("lib/node_modules").join(OPENCODEX_PACKAGE);
+    exe(
+        &pkg.join("bin/ocx.mjs"),
+        &cli("brew-ocx", "opencodex 2.100.12", &m.log),
+    );
+    std::fs::write(
+        pkg.join("package.json"),
+        format!("{{\"name\":\"{OPENCODEX_PACKAGE}\",\"version\":\"2.100.12\"}}"),
+    )
+    .unwrap();
+    link(&pkg.join("bin/ocx.mjs"), &brew.join("bin/ocx"));
+    let npm_cli = brew.join("Cellar/node/25.2.1/lib/node_modules/npm/bin/npm-cli.js");
+    exe(
+        &npm_cli,
+        &format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = \"prefix -g\" ]; then echo '{}'; exit 0; fi\nexit 1\n",
+            brew.display()
+        ),
+    );
+    link(&npm_cli, &brew.join("bin/npm"));
+    m.record(&[shim.parent().unwrap(), &brew.join("bin")], &[]);
+    let rows = installs(&m.probe());
+    let cli_row = row(&rows, OPENCODEX);
+    assert_eq!(cli_row.command, brew.join("bin/ocx").display().to_string());
+    assert_eq!(
+        cli_row.kind,
+        InstallKind::OpenCodexPackage {
+            installer: "npm",
+            npm_prefix: Some(brew.display().to_string())
+        }
+    );
+    assert_eq!(
+        row(&rows, OPENCODEX_DESKTOP).command,
+        shim.display().to_string()
     );
 }
