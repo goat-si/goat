@@ -183,20 +183,38 @@ pub fn rendezvous_toward(read: &TailscaleRead, address: IpAddr) -> Option<String
     rendezvous_label(read.magic_dns.as_deref(), ip)
 }
 
-/// rendezvous_toward with this computer's `tailscale status` (read off the async runtime). None for a MagicDNS name:
-/// the label needs the peer's Tailscale IPv4, which this machine does not learn without resolving the name, and only
-/// Pen resolves it (at Tailscale's resolver); such a join is direct only.
+/// The rendezvous label of the tailnet peer this machine's `tailscale status` lists under the MagicDNS name `name`
+/// (lowercase, no trailing dot, as code_join_address returns it): that peer's own name and its first Tailscale IPv4,
+/// the label it computes for itself (own_rendezvous). Nothing resolves the name; a name no listed peer carries, or a
+/// peer listed without an IPv4, has none (the join is direct only).
+pub fn rendezvous_toward_name(read: &TailscaleRead, name: &str) -> Option<String> {
+    let peer = read.peers.iter().find(|d| {
+        d.dns_name
+            .as_deref()
+            .is_some_and(|n| n.trim_end_matches('.').eq_ignore_ascii_case(name))
+    })?;
+    let ip = peer.ips.iter().find_map(|ip| match ip {
+        IpAddr::V4(v4) => Some(*v4),
+        IpAddr::V6(_) => None,
+    })?;
+    rendezvous_label(Some(name), ip)
+}
+
+/// rendezvous_toward (an IP) or rendezvous_toward_name (a MagicDNS name) with this computer's `tailscale status`
+/// (read off the async runtime). A name is matched against the peers that status lists, never resolved here: only
+/// Pen resolves it, at Tailscale's resolver.
 pub async fn rendezvous_for(
     probes: Arc<dyn crate::identity::IdentityProbes>,
     target: &CodeJoinTarget,
 ) -> Option<String> {
-    let CodeJoinTarget::Ip(address) = *target else {
-        return None;
-    };
+    let target = target.clone();
     let read = tokio::task::spawn_blocking(move || probes.tailscale())
         .await
         .ok()?;
-    rendezvous_toward(&read, address)
+    match target {
+        CodeJoinTarget::Ip(address) => rendezvous_toward(&read, address),
+        CodeJoinTarget::MagicDns { name, .. } => rendezvous_toward_name(&read, &name),
+    }
 }
 
 /// One pass of the host's code join rendezvous (option C, TS-3) for Pen's lan reconcile loop: opens or renews it with
