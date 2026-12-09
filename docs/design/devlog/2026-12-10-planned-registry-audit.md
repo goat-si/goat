@@ -19,8 +19,17 @@ ratchet stays at 38 / 38. This change updates docs only.
 | `files-archive` | `v1/seam/components/files/BinaryFilePreview.tsx` | `jszip` and the bounded ZIP reader (`packages/v1/client-runtime/src/zip/boundedZip.ts`) are lifted. v1 `BinaryViewer.tsx` (402 lines), `binaryPreview.worker.ts` (259), its protocol and reader are not, and the worker needs `sql.js` for SQLite, which is not installed. | Keep. Needs a viewer and worker lift plus a WASM dependency. |
 
 The registry also exports `hiddenProps`, which hides two controls: the topbar `share` (`app/Workspace.tsx`) and the New
-Bot `bot-photo` upload (`bot-home/NewBot.tsx`). `app.css` hides both (`[data-goat2-hidden-control]`). No host command
-shares a thread or sets a bot photo, so both stay hidden.
+Bot `bot-photo` upload (`bot-home/NewBot.tsx`). `app.css` hides both (`[data-goat2-hidden-control]`).
+
+- `bot-photo`: no host command sets a bot photo. Stays hidden.
+- `share`: the host has guest share primitives (`crates/goat2-host-core/src/gateway/mod.rs`): `POST
+  /api/gateway/shares` mints a signed, read-only, time-bounded token for one thread behind the UI bearer token, a revoke
+  route, and `GET /s/{token}` returns the redacted messages as JSON. That is not yet a feature a person can use: the host
+  listens on loopback only (`crates/goat2-host/src/server.rs`, `reuse_listen` on `Ipv4Addr::LOCALHOST`), so a guest
+  cannot open the link; `/s/{token}` serves JSON with no guest page; and no client code calls the gateway. GOAT 1's
+  Share with guest (`components/chat/GuestShareControls.tsx`, `guestShareAvailability.ts`) was a beta behind Settings >
+  Beta > Guest links that handed out a public URL to a rendered guest view. Showing the button now would hand out links
+  only this machine can open, so it stays hidden until a reachable guest URL, a guest page and the beta switch exist.
 
 ## Ratchet findings
 
@@ -37,6 +46,8 @@ remote thread. It stays honest because `/settings/projects` is still in `SETTING
 ## What removing the rest needs
 
 - `activity`: a host feed of what each bot did, then a rail screen for it.
+- `share`: a guest URL reachable from outside this machine, a rendered guest page for `/s/{token}`, the Guest links
+  beta switch, and the v1 share dialog (create, copy, revoke) on the client.
 - `files-office`: lift v1 `OfficeViewer` and its workers with the `@betteroffice/*` packages (bundle size and fonts to
   review).
 - `files-archive`: lift v1 `BinaryViewer` and `binaryPreview.worker.ts`; archives can use the bounded ZIP reader already
@@ -46,7 +57,9 @@ remote thread. It stays honest because `/settings/projects` is still in `SETTING
 
 ## Gates
 
-- A-Gate (Codex gpt-6.1-terra xhigh): pending.
+- A-Gate (Codex gpt-6.1-terra xhigh): FAIL with one P2, folded: the first draft said no host can share a thread, but
+  the gateway mints and serves guest share tokens. Reassessed above: the primitives exist, the user path does not, so
+  `share` stays hidden. The reviewer corroborated the three registry entries, the viewer gaps and the 38 / 38 count.
 - C-Gate (Codex gpt-6.1-terra xhigh): pending.
 
 ## Verification
