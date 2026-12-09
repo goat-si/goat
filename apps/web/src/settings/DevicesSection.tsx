@@ -117,7 +117,7 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   // The phone that scanned this QR is waiting (or done): the QR has served its purpose.
   const scanned = invite !== null && (feed.pairings.some((p) => p.inviteId === invite.inviteId) || feed.ended.some((e) => e.inviteId === invite.inviteId));
   const left = invite === null ? null : remaining(invite.expiresAt, now);
-  useEffect(() => { if (invite !== null && (scanned || left === null)) setInvite(null); }, [invite, scanned, left]);
+  if (invite !== null && (scanned || left === null)) setInvite(null);
   // A QR still on screen and not yet scanned is cancelled on the host when the person presses Cancel or leaves the page.
   const openInviteRef = useLatestRef<string | null>(invite !== null && !scanned && left !== null ? invite.inviteId : null);
   const cancelInvite = useCallback(() => {

@@ -54,3 +54,13 @@ export function pointerForAnchor(x: number, y: number, heading: number): [number
     y - Math.sin(heading) * POINTER_ANCHOR_OFFSET,
   ];
 }
+
+/**
+ * `xs[i]` for an index the caller keeps in range; out of range is a planner bug, so it throws.
+ * GOAT 2: checked index reads in place of the port's non-null assertions (goat/code-budget).
+ */
+export function at<T>(xs: ArrayLike<T>, i: number): T {
+  const value = xs[i];
+  if (value === undefined) throw new RangeError(`motion sample ${i} is out of range (${xs.length})`);
+  return value;
+}

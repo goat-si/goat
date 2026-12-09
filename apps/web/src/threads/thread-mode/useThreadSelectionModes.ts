@@ -74,7 +74,8 @@ export function useThreadModes({ card, newTarget, setNewSelection, run, threadMa
   const [newRuntimeMode, setNewRuntimeMode] = useState<RuntimeModeKnown>("full-access");
   const [modePending, setModePending] = useState<{ threadId: string; mode: RuntimeModeKnown } | null>(null);
   const cardMode = card?.engine.runtimeMode;
-  useEffect(() => { if (modePending && (modePending.threadId !== card?.id || modePending.mode === cardMode)) setModePending(null); }, [modePending, card?.id, cardMode]);
+  // A pending change ends once the card shows it (or another thread is open): settled during render.
+  if (modePending && (modePending.threadId !== card?.id || modePending.mode === cardMode)) setModePending(null);
   const runtimeMode = card ? (modePending?.threadId === card.id ? modePending.mode : card.engine.runtimeMode) : newRuntimeMode;
   const changeRuntimeMode = (mode: RuntimeModeKnown) => {
     if (!card) { setNewRuntimeMode(mode); return; }

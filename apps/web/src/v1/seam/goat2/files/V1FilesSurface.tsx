@@ -204,13 +204,19 @@ export function V1FilesSurface({
   } | null>(() =>
     initialPath ? { path: initialPath, line: initialLine ?? null, revealId: initialRevealId ?? 1 } : null,
   );
-  useEffect(() => setChoice(readChoice(surfaceId)), [surfaceId]);
+  const [choiceSurfaceId, setChoiceSurfaceId] = useState(surfaceId);
+  if (choiceSurfaceId !== surfaceId) {
+    setChoiceSurfaceId(surfaceId);
+    setChoice(readChoice(surfaceId));
+  }
   // A Markdown file link opens this tab on a file and line (Wave 2C); each new link click bumps initialRevealId.
-  useEffect(() => {
+  const [revealSource, setRevealSource] = useState({ path: initialPath, line: initialLine, revealId: initialRevealId });
+  if (revealSource.path !== initialPath || revealSource.line !== initialLine || revealSource.revealId !== initialRevealId) {
+    setRevealSource({ path: initialPath, line: initialLine, revealId: initialRevealId });
     if (initialPath) {
       setSelected({ path: initialPath, line: initialLine ?? null, revealId: initialRevealId ?? 1 });
     }
-  }, [initialPath, initialLine, initialRevealId]);
+  }
   useEffect(() => {
     const element = rootRef.current;
     if (!element) return;
