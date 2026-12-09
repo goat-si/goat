@@ -165,3 +165,23 @@ fn screen_calls_that_do_not_name_goats_own_server_stay_refused() {
         );
     }
 }
+
+#[test]
+fn server_dispatcher_spellings_to_code_run_are_code_mode_without_their_source() {
+    for tool in ["goat_call", "surface.call", "goat_surface_call"] {
+        let (resolution, normalized) = approve(proxy(
+            "goat",
+            tool,
+            json!({"path":"code.run", "args":{"title":"Sum", "code":CANARY}}),
+        ));
+        match &resolution {
+            Resolution::Identified(id) => assert!(id.is_code_run(), "{tool}: {id:?}"),
+            other => panic!("{tool}: not identified: {other:?}"),
+        }
+        assert_eq!(normalized["name"], "goat_run", "{tool}: {normalized}");
+        assert!(
+            !normalized.to_string().contains(CANARY),
+            "{tool}: {normalized}"
+        );
+    }
+}

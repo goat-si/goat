@@ -1631,6 +1631,8 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
                 | "goat.goat_call"
                 | "goat:goat_call"
                 | "@goat/goat_call"
+                | "surface.call"
+                | "goat_surface_call"
         ) || is_prefixed_goat_id(id, "_goat_call")
     }
 
