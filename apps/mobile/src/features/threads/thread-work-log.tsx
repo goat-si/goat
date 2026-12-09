@@ -1007,8 +1007,10 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           },
         }
       : undefined;
-  const inlineScreenCell =
-    screenCell !== null && (screenCell.images.length > 0 || screenCellLiveView?.active === true);
+  // Only a running cell keeps its card open (for live view); finished cells fold like any tool call.
+  const inlineScreenCell = screenCell !== null && screenCellLiveView?.active === true;
+  const collapsedScreenshotCount =
+    screenCell !== null && !inlineScreenCell && !expanded ? screenCell.images.length : 0;
   const canExpand =
     (inlineScreenCell ? false : row.canExpand || hasHistory || screenCell !== null) &&
     notifiedSubagentThreadId === undefined;
@@ -1239,6 +1241,20 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                 name="xmark"
                 size={11}
                 tintColorClassName="accent-danger-foreground/40"
+                type="monochrome"
+              />
+            </View>
+          ) : null}
+          {collapsedScreenshotCount > 0 ? (
+            <View
+              className="h-4 w-4 items-center justify-center"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
+              <SymbolView
+                name="photo"
+                size={11}
+                tintColor={props.iconSubtleColor}
                 type="monochrome"
               />
             </View>

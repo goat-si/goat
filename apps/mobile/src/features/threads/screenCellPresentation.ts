@@ -540,11 +540,15 @@ export function parseScreenCellEntry(
   };
 }
 
-/** Returns true when a turn item is a ScreenCell carrying at least one stored screenshot ref. */
-export function hasScreenCellImages(
+/**
+ * Returns true while a ScreenCell is still running and already carries a screenshot, so its live
+ * card stays visible on its own. Completed cells fold into their tool group like any other call
+ * and show their screenshots only when the person expands the row.
+ */
+export function isRunningScreenCellWithImages(
   item: OrchestrationV2ProjectedTurnItem["item"] | undefined,
 ): boolean {
   if (item?.type !== "dynamic_tool") return false;
   const parsed = parseScreenCellEntry(item);
-  return parsed !== null && parsed.images.length > 0;
+  return parsed !== null && parsed.status === "running" && parsed.images.length > 0;
 }
