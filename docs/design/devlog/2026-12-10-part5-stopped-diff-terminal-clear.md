@@ -59,5 +59,6 @@ Follows [2026-12-09-part5-interrupted-diff-terminal-parity.md](./2026-12-09-part
 - Red first on `32c2eb4c6e`: 5 new cases failed (failed/unknown anchor, host status mapping, run-end card for stopped and failed runs, in-place clear); the core-loss attach control passed.
 - Web vitest (seam/state, seam/goat2/timeline, components/chat, seam/components/chat): 943 passed, 2 failed, both `seam/state/queries.test.tsx` scoped search, which fails the same on the unchanged base. `@goat2/client` vitest 685 passed.
 - `pnpm -r typecheck` exit 0; `pnpm --filter @goat2/web typecheck` exit 0 after the final layout; `pnpm check:i18n` 0 problems; `pnpm check:ratchets` exit 0; `python3 scripts/v1-lift.py --check` 0 problems.
+- Playwright fake-host e2e `apps/web/e2e/stopped-run-changed-files.spec.ts` (Light and Dark): the card sits under "Run interrupted" with "2 files changed"; with the base `deriveRows.ts` the same run shows no card (before shot).
 - NOT RUN: cargo (no Rust change; lane rule), full web browser suite.
 
