@@ -1017,6 +1017,37 @@ pub trait AcpFlavor: Send + Sync + 'static {
     ) {
         self.session_started_with_logout(setup, resumed, agent_version, can_logout);
     }
+    /// Variant of [Self::session_started_with_logout] carrying the full [InitializeInfo] from the
+    /// session handshake (version, logout support, and prompt capabilities).
+    fn session_started_with_init(
+        &self,
+        setup: &SessionSetup,
+        resumed: bool,
+        init: &InitializeInfo,
+    ) {
+        self.session_started_with_logout(
+            setup,
+            resumed,
+            init.agent_version.as_deref(),
+            init.auth_logout,
+        );
+    }
+    /// Variant of [Self::session_started_for_instance] carrying the full [InitializeInfo].
+    fn session_started_for_instance_with_init(
+        &self,
+        instance_id: &str,
+        setup: &SessionSetup,
+        resumed: bool,
+        init: &InitializeInfo,
+    ) {
+        self.session_started_for_instance(
+            instance_id,
+            setup,
+            resumed,
+            init.agent_version.as_deref(),
+            init.auth_logout,
+        );
+    }
     /// A live session's config options changed (`config_option_update`). v1 Antigravity
     /// `onConfigOptionsUpdated` (AntigravityProvider.ts:574-597).
     fn config_options_updated(&self, _options: &[Value]) {}

@@ -16,6 +16,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { resolveModelVideoInput } from "@goat2/client";
 import type { RuntimeMode } from "@goat/contracts";
 import { selectUsage, type UsageSelection } from "../../../../agents/usageSelection.ts";
 import { deriveComposerUsageThreshold } from "../../../../composer/usageThreshold.ts";
@@ -217,6 +218,10 @@ export function V1ThreadComposer(props: {
   const modeOptions: ReadonlyArray<RuntimeModeOption> = options;
 
   const activeModelId = activeEngineMeta.modelId;
+  const activeVideoInput = resolveModelVideoInput(
+    activeProviderEntry?.probe.models,
+    activeModelId,
+  );
   const liveUsageSource =
     activeProviderEntry?.usage?.providerInstanceId === activeProviderEntry?.instanceId
       ? activeProviderEntry?.usage
@@ -485,6 +490,8 @@ export function V1ThreadComposer(props: {
                             items={uploads.items}
                             onRemove={uploads.remove}
                             onRetry={uploads.retry}
+                            videoInput={activeVideoInput}
+                            showVideoDeliveryHint={activeProviderEntry !== null}
                           />
                         ) : null}
                         <div className="relative">{props.input}</div>
