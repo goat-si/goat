@@ -195,9 +195,16 @@ pub fn runner(host: &Host, service: bool) -> Arc<AutoUpdateRunner> {
 /// [Host::start_background]); [Host::shutdown] aborts it.
 pub fn start(host: &Host, service: bool) {
     let runner = runner(host, service);
+    // Child server updates a restart of this Hub deferred (#4768): resumed once Pen links are up.
+    let rollout = tokio::spawn(
+        host.fleet_updater()
+            .run_rollout(std::time::Duration::from_secs(60)),
+    );
     let (keep_running, stop) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
         let _keep_running = keep_running;
+        // Ends with this task, also when Host::shutdown aborts it.
+        let _rollout = AbortOnDrop(rollout);
         runner.run(stop).await;
     });
     if let Some(old) = host
@@ -208,6 +215,15 @@ pub fn start(host: &Host, service: bool) {
         .replace(task)
     {
         old.abort();
+    }
+}
+
+/// Aborts its task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

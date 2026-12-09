@@ -132,6 +132,18 @@ impl MemberBatch {
     }
 
     /// Skips each server row `block` names a reason for (the child-server order).
+    /// The ids of this batch's server rows `block` would skip ([MemberBatch::gate_servers]).
+    pub(super) fn server_ids_blocked_by(
+        &self,
+        block: impl Fn(&FleetServerUpdateEntry) -> Option<String>,
+    ) -> Vec<String> {
+        self.servers
+            .iter()
+            .filter(|(_, entry)| block(entry).is_some())
+            .map(|(_, entry)| entry.id.clone())
+            .collect()
+    }
+
     pub(super) fn gate_servers(
         &mut self,
         block: impl Fn(&FleetServerUpdateEntry) -> Option<String>,

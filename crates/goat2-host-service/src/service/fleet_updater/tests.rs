@@ -2772,3 +2772,99 @@ async fn a_cancelled_apply_keeps_admission_closed_until_its_updates_end() {
         "the hold outlived this machine's updates"
     );
 }
+
+/// #4768: a Hub restarting onto its new server records the Child servers it skipped, before the
+/// restart; once it runs the new version, the restarted host applies them (and never the Hub again),
+/// and removes the journal. A Hub that came back on its old version drops the journal instead.
+#[tokio::test]
+async fn child_servers_skipped_for_a_hub_restart_are_applied_once_the_hub_is_back() {
+    const OLD: &str = "goat2-v0.1.0-nightly.20261205.3";
+    const NEW: &str = "goat2-v0.1.0-nightly.20261205.6";
+    let machines = |hub_current: &str| {
+        vec![
+            MockTargetBehavior {
+                target: mk_target("local", "local", "hub", true, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    hub_current,
+                    NEW,
+                )]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("cc-01", "goat2-pen-cc-01", "cc-01", false, &[]),
+                servers: Ok(vec![mk_server(FleetServerKind::HostServer, OLD, NEW)]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("mac-studio", "mac-studio", "mac-studio", false, &[]),
+                servers: Ok(vec![mk_server(FleetServerKind::HostServer, OLD, NEW)]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ]
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("fleet-rollout.json");
+    let selected = || {
+        vec![
+            "cc-01:server".to_owned(),
+            "mac-studio:server".to_owned(),
+            "local:server".to_owned(),
+        ]
+    };
+
+    let before = Arc::new(MockFleetBackend::new(machines(OLD)));
+    let hub = FleetUpdater::new(Arc::clone(&before) as Arc<dyn FleetBackend>);
+    hub.set_rollout_journal(journal.clone());
+    let res = hub.apply(selected(), vec![]).await;
+    assert_eq!(res.servers[2].status, FleetApplyItemStatus::Updated);
+    assert_eq!(res.servers[0].status, FleetApplyItemStatus::Skipped);
+    assert_eq!(res.servers[1].status, FleetApplyItemStatus::Skipped);
+    assert_eq!(before.trace(), vec!["server:local:server"]);
+    let recorded = rollout::load(&journal).unwrap().unwrap();
+    assert_eq!(recorded.hub_version, NEW);
+    assert_eq!(
+        recorded
+            .children
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ["cc-01:server", "mac-studio:server"]
+    );
+
+    // The Hub restarted onto NEW: a new updater on the same data dir finishes the rollout.
+    let after = Arc::new(MockFleetBackend::new(machines(NEW)));
+    let restarted = FleetUpdater::new(Arc::clone(&after) as Arc<dyn FleetBackend>);
+    restarted.set_rollout_journal(journal.clone());
+    assert_eq!(restarted.resume_rollout().await, RolloutStep::Finished);
+    let mut trace = after.trace();
+    trace.sort();
+    assert_eq!(
+        trace,
+        vec!["server:cc-01:server", "server:mac-studio:server"]
+    );
+    assert!(!journal.exists());
+    assert_eq!(restarted.resume_rollout().await, RolloutStep::Nothing);
+
+    // A Hub that came back on its old version: its Children are not updated and the journal goes.
+    let again =
+        FleetUpdater::new(Arc::new(MockFleetBackend::new(machines(OLD))) as Arc<dyn FleetBackend>);
+    again.set_rollout_journal(journal.clone());
+    let _ = again.apply(selected(), vec![]).await;
+    assert!(journal.exists());
+    let stuck = Arc::new(MockFleetBackend::new(machines(OLD)));
+    let restarted = FleetUpdater::new(Arc::clone(&stuck) as Arc<dyn FleetBackend>);
+    restarted.set_rollout_journal(journal.clone());
+    assert!(matches!(
+        restarted.resume_rollout().await,
+        RolloutStep::Dropped(_)
+    ));
+    assert!(stuck.trace().is_empty());
+    assert!(!journal.exists());
+}

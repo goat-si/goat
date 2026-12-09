@@ -29,6 +29,9 @@ impl Host {
             .set_member_reader(crate::opencodex_child_sync::PeerMemberReader::new(self));
         self.fleet_updater()
             .set_activity_reader(crate::auto_update::fleet_activity(self));
+        // Child server updates a Hub restart deferred are kept here and resumed (#4768).
+        self.fleet_updater()
+            .set_rollout_journal(self.inner.opts.data_dir.join("fleet-rollout.json"));
         // Restore completion watchers BEFORE queued runs resume (P1-NEW-2).
         self.inner.mesh.remote_dispatch().restore_watchers(self);
         crate::mcp::remote_dispatch::start_cancel_retries(self);
