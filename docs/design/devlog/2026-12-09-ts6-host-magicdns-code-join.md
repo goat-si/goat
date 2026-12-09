@@ -58,3 +58,49 @@ Verification: cargo fmt --check; cargo clippy -p goat2-host-api -p goat2-host-co
 -p goat2-contracts --all-targets -- -D warnings; cargo test -p goat2-host-api, -p goat2-contracts (code_join_contract,
 generated), -p goat2-host-mesh code_join, -p goat2-host --test tailnet_peers_ws; pnpm check:ratchets;
 node scripts/check-discipline.ts origin/goat2 HEAD.
+
+## Audit (A), gpt-6.1-terra xhigh: FAIL, resolved in the plan
+
+- P1: a name cannot be entered in the packaged app (the code join gate sends `tailnet_peers_list` IPs). Not taken in
+  this slice: the coordinator scoped it to the Rust host (PR labelled `ui-screenshot-waived`). The host command is
+  complete and tested through the host's command path; the UI entry for `<name>.ts.net:<port>` is the follow-up for the
+  owner. Nothing in the UI sends a name today, so nothing changes for a person until that lands.
+- P2: the wire limit must be 260 (253-byte name, trailing dot, colon, five digits). Done; boundary tested.
+- P2: refusal codes the wire would swallow. The wire now refuses only empty, over 260 characters, control and line
+  separator characters; everything else reaches the host and gets `details.refusal`.
+- P2: feature gate coverage. Absent, null, non-array and mixed lists fail closed; a status error is unavailable; a Pen
+  replaced by an older one after status refuses the name itself (test); IPs never ask for status.
+- Port policy: any port 1-65535 with a name, as Pen's contract takes it. The name pins the dial to tailnet addresses
+  at Pen, and the code on both screens authenticates the machine reached. IPs keep the channel's direct port.
+
+## Build (B)
+
+- `crates/goat2-host-api/src/code_join_address.rs`: `CodeJoinTarget`, `parse_code_join_address`, `CodeJoinRefusal`
+  (codes `code_join_address_{malformed,missing_port,bad_port,not_magicdns,not_allowed}`, `code_join_pen_too_old`),
+  `check_pen_supports`, `MAGICDNS_FEATURE`.
+- `crates/goat2-contracts/src/code_join.rs`: `join_address` bounded shape; schema and packages/contracts-rs regenerated.
+- `crates/goat2-host-mesh/src/code_join.rs`: `start` takes a `CodeJoinTarget`, reads Pen `status` before a name,
+  `CodeJoinError::Refused`; `rendezvous_for` is None for names.
+- host-core: `execute_11_13.rs` and `computer_use.rs`, net 0 production lines (170287 / 170313).
+- Failing first: host-api tests did not compile without the module; contracts roundtrip refused the name frame; the
+  three `crates/goat2-host/tests/code_join_magicdns_ws.rs` tests failed on the unchanged host (no `details.refusal`,
+  `invalid_request` for the older Pen, the name refused); host-mesh tests did not compile against the IP-only `start`.
+
+## Check (C), gpt-6.1-terra xhigh on ee90f267fa: PASS (no P0/P1), P2s fixed forward
+
+- P2: a feature list with non-string entries passed. Now every entry must be a string; tests for `[feature, 3]` and
+  `[feature, null]`.
+- P2: schema `maxLength` counts characters, the deserializer counted bytes. Both count characters now; 260 and 261
+  two-byte characters tested against schema and serde.
+- P2: the integration test built `ClientFrame` directly. Its frames are decoded from JSON by the wire contract now and
+  checked as refused to phones.
+
+Verification on 8e69bdb192: `cargo fmt --all --check`; clippy `-D warnings` on goat2-host-api, goat2-host-core,
+goat2-host, goat2-host-mesh, goat2-contracts (all targets); `cargo test -p goat2-host-api -p goat2-contracts` (all
+pass, generated drift included); `cargo test -p goat2-host-mesh --lib` 190 passed; `cargo test -p goat2-host --test
+code_join_magicdns_ws --test tailnet_peers_ws --test admission` all pass; `pnpm check:ratchets` exit 0;
+`node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+
+NOT RUN: `pen_dial::tests::a_short_write_can_be_followed_by_shutdown_at_once` (goat2-host-mesh) hangs on this Mac also
+when run alone; `crates/goat2-host-mesh/src/pen_dial.rs` is unchanged by this slice. Windows/Linux runs, full CI, a
+live two-machine tailnet join, the packaged-app UI (no UI change).
