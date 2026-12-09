@@ -1,4 +1,8 @@
 use super::*;
+use std::fs;
+use std::time::Duration;
+use super::index::configure_auto_vacuum;
+use super::migrate::migrate_legacy_bot_notes_checked;
 use crate::bot::notes::NOTES_HEADER;
 
 #[test]
