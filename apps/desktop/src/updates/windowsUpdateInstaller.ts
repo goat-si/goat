@@ -511,6 +511,15 @@ export interface WindowsInstallPathProbes {
 
 const DISK_PATH_PROBES: WindowsInstallPathProbes = { realpath: (path) => realpathSync.native(path), exists: existsSync };
 
+/** The long form of path (8.3 names expanded), or path itself when it cannot be resolved. */
+function longWindowsPath(path: string, probes: WindowsInstallPathProbes): string {
+  try {
+    return probes.realpath(path);
+  } catch {
+    return path;
+  }
+}
+
 /** Windows compares paths without regard to case, "/" or a trailing separator. */
 export function windowsPathKey(path: string): string {
   return win32.normalize(path).replace(/[\\/]+$/u, "").toLowerCase();
@@ -536,13 +545,7 @@ export function assertDefaultInstallFolder(
   env: Readonly<Record<string, string | undefined>>,
   probes: WindowsInstallPathProbes = DISK_PATH_PROBES,
 ): WindowsInstallFolder {
-  const longForm = (path: string): string => {
-    try {
-      return probes.realpath(path);
-    } catch {
-      return path;
-    }
-  };
+  const longForm = (path: string): string => longWindowsPath(path, probes);
   const localAppData = env["LOCALAPPDATA"];
   const runningDir = win32.dirname(execPath);
   if (typeof localAppData === "string" && localAppData.length > 0) {
@@ -670,6 +673,8 @@ export async function startWindowsUpdateInstall(
   if (!request.setupPath.toLowerCase().endsWith(".exe")) fail("the Windows update is not an .exe installer");
   const identity = request.identity ?? resolveWindowsInstallIdentity(request.bundleId, request.execPath);
   const folder = assertDefaultInstallFolder(request.execPath, identity, request.env, deps.paths);
+  // The helper compares the folder GOAT runs from with the registered InstallLocation (long form, written by NSIS).
+  const currentExe = longWindowsPath(request.execPath, deps.paths ?? DISK_PATH_PROBES);
   // The installer stops (exit 6) at a folder beside the install it did not make, after GOAT quit: say so now, with
   // the folder, and stay open (#4262). In the exit-7 recovery GOAT runs from "<default>.update-old" itself.
   const inspect = deps.inspectUpdateFolder ?? inspectWindowsUpdateFolder;
@@ -695,7 +700,7 @@ export async function startWindowsUpdateInstall(
     setupPath: request.setupPath,
     waitPids,
     identity,
-    currentExe: request.execPath,
+    currentExe,
     logPath,
     readyPath,
     lockPath,
@@ -735,8 +740,9 @@ export async function startWindowsUpdateInstall(
  * #4764: what the hidden launcher compiles (Add-Type) to start the helper. CreateProcessW with the helper's standard
  * handles on NUL (PROC_THREAD_ATTRIBUTE_HANDLE_LIST: no other handle, Node's pipe included, is inherited),
  * CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP and CREATE_BREAKAWAY_FROM_JOB. A job that refuses breakaway
- * (ERROR_ACCESS_DENIED) gets one start without it; if the helper is still in a job then, it is ended and the start
- * fails, so GOAT stays open (it might be KILL_ON_JOB_CLOSE). The helper starts suspended until that is known.
+ * (ERROR_ACCESS_DENIED) gets one start without it. Either way the helper starts suspended, and if it is still in any job
+ * (an outer nested job may keep it after a partial breakaway) it is ended and the start fails, so GOAT stays open: the
+ * job might be KILL_ON_JOB_CLOSE.
  */
 export const WINDOWS_HELPER_SPAWNER_SOURCE = String.raw`using System;
 using System.ComponentModel;
@@ -816,25 +822,23 @@ public static class Goat2UpdateSpawn {
       si.lpAttributeList = list;
       uint flags = CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
       PROCESS_INFORMATION pi;
-      bool brokeAway = true;
       if (!CreateProcessW(file, new StringBuilder("\"" + file + "\" " + arguments), IntPtr.Zero, IntPtr.Zero, true,
           flags | CREATE_BREAKAWAY_FROM_JOB, IntPtr.Zero, workingDirectory, ref si, out pi)) {
         int error = Marshal.GetLastWin32Error();
         // A job without JOB_OBJECT_LIMIT_BREAKAWAY_OK refuses breakaway; one that allows silent breakaway still frees it.
         if (error != ERROR_ACCESS_DENIED) throw new Win32Exception(error);
-        brokeAway = false;
         if (!CreateProcessW(file, new StringBuilder("\"" + file + "\" " + arguments), IntPtr.Zero, IntPtr.Zero, true,
             flags, IntPtr.Zero, workingDirectory, ref si, out pi)) {
           throw new Win32Exception(Marshal.GetLastWin32Error());
         }
       }
       try {
-        if (!brokeAway) {
-          bool inJob;
-          if (!IsProcessInJob(pi.hProcess, IntPtr.Zero, out inJob) || inJob) {
-            TerminateProcess(pi.hProcess, 1);
-            throw new InvalidOperationException("Windows keeps the update helper in the job GOAT runs in, so it would end with GOAT");
-          }
+        // Breakaway from nested jobs can be partial (an outer job that refuses it keeps the child): whichever start
+        // worked, the helper runs only when it is in no job at all.
+        bool inJob;
+        if (!IsProcessInJob(pi.hProcess, IntPtr.Zero, out inJob) || inJob) {
+          TerminateProcess(pi.hProcess, 1);
+          throw new InvalidOperationException("Windows keeps the update helper in the job GOAT runs in, so it would end with GOAT");
         }
         if (ResumeThread(pi.hThread) == 0xFFFFFFFF) {
           int error = Marshal.GetLastWin32Error();

@@ -211,14 +211,18 @@ export function buildWindowsNsisScript(params: {
     "  SetRegView 64",
     '  SetOutPath "$TEMP"',
     `  ReadRegStr $R9 HKCU "${uninstallKey}" "DisplayVersion"`,
-    // #4764: exit 7 left the old app registered in "<default>.update-old" with the default folder gone. Move it back
-    // (the registry names the default folder right away, so a run killed after the move finds it), then update as usual;
-    // the update removes the marked ".update-new" that run left. Never when the default folder exists: that is exit 8.
+    // #4764: exit 7 left the old app registered in "<default>.update-old" with the default folder gone. Move it back,
+    // register the default folder, then update as usual; the update removes the marked ".update-new" that run left.
+    // Never when the default folder exists too: that is exit 8. A recovery killed between the move and the registry
+    // leaves the app in the default folder and none in the registered one: the next run only registers it.
     `  StrCmp "$INSTDIR" "${defaultInstallDir}.update-old" 0 goat2_check`,
+    `  IfFileExists "$INSTDIR\\${exeName}" goat2_recover_move`,
+    `  IfFileExists "${defaultInstallDir}\\${exeName}" goat2_recover_adopt goat2_check`,
+    "goat2_recover_move:",
     `  IfFileExists "${defaultInstallDir}\\*.*" goat2_check`,
     `  IfFileExists "${defaultInstallDir}" goat2_check`,
-    `  IfFileExists "$INSTDIR\\${exeName}" 0 goat2_check`,
     ...renameWithRetry("$INSTDIR", defaultInstallDir, "recover", "goat2_recover_failed"),
+    "goat2_recover_adopt:",
     `  StrCpy $INSTDIR "${defaultInstallDir}"`,
     `  WriteRegStr HKCU "${uninstallKey}" "InstallLocation" "$INSTDIR"`,
     "goat2_check:",

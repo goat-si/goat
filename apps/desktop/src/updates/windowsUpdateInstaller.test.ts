@@ -299,6 +299,14 @@ describe("startWindowsUpdateInstall", () => {
     assert.deepEqual(assertDefaultInstallFolder(NIGHTLY_EXE, identity, { LOCALAPPDATA: short }, probes), { defaultDir: NIGHTLY_DIR, recovering: false });
   });
 
+  it("#4764: hands the helper GOAT's own path in long form, so it matches the InstallLocation NSIS wrote", async () => {
+    const shortExe = "C:\\Users\\JANEDO~1\\AppData\\Local\\Programs\\GOAT2(~1\\GOAT2(~1.EXE";
+    const probes = { realpath: (path: string) => (path === shortExe ? NIGHTLY_EXE : path === "C:\\Users\\JANEDO~1\\AppData\\Local\\Programs\\GOAT2(~1" ? NIGHTLY_DIR : path), exists: () => true };
+    const helper: FakeHelper = { ...fakeHelper("ready"), paths: probes };
+    await startWindowsUpdateInstall(await request({ execPath: shortExe }), helper);
+    assert.equal(valueAfter(helper.spawns[0]!.args, "-CurrentExe"), NIGHTLY_EXE);
+  });
+
   it("#4764: updates from '<default>.update-old' only while the default folder is gone (installer exit 7 recovery)", async () => {
     const identity = resolveWindowsInstallIdentity("si.goat.goat2.nightly", NIGHTLY_EXE);
     const env = { LOCALAPPDATA: "C:\\Users\\Jane Doe (Work)\\AppData\\Local" };
@@ -536,9 +544,12 @@ describe("the Windows helper launcher (#4764)", () => {
     ]) {
       assert.ok(WINDOWS_HELPER_SPAWNER_SOURCE.includes(piece), "missing " + piece);
     }
-    // The helper stays suspended until it is known to be free of the job, and is ended otherwise.
+    // The helper stays suspended until it is known to be free of every job (also after a breakaway that worked: nested
+    // jobs can keep it), and is ended otherwise.
     const check = WINDOWS_HELPER_SPAWNER_SOURCE.indexOf("IsProcessInJob(pi.hProcess");
     assert.ok(WINDOWS_HELPER_SPAWNER_SOURCE.indexOf("CREATE_SUSPENDED |") > 0 && check < WINDOWS_HELPER_SPAWNER_SOURCE.indexOf("ResumeThread(pi.hThread)"));
+    assert.doesNotMatch(WINDOWS_HELPER_SPAWNER_SOURCE, /brokeAway/u);
+    assert.ok(check > WINDOWS_HELPER_SPAWNER_SOURCE.lastIndexOf("flags, IntPtr.Zero, workingDirectory"), "checked after both starts, not only the fallback");
   });
 
   it("reads the helper pid or the launcher's reason", () => {

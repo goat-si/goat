@@ -66,6 +66,8 @@ interface Faults {
   readonly locked?: readonly string[];
   /** The installer process is killed after this many Delete lines. */
   readonly killAfterDeletes?: number;
+  /** The installer process is killed right after this many renames that worked. */
+  readonly killAfterRenames?: number;
   /** Links (full paths) whose RMDir fails: the link stays. */
   readonly linkRemovalFails?: readonly string[];
   /** Paths whose attributes cannot be read (GetFileAttributesW returns -1). */
@@ -183,6 +185,7 @@ function run(
   const transientRenames = new Map(Object.entries(faults.renameFailsTimes ?? {}));
   let slept = 0;
   let deletes = 0;
+  let renames = 0;
   let cwd = "C:\\Windows";
   let errors = false;
   let steps = 0;
@@ -310,6 +313,8 @@ function run(
               disk.links.delete(link);
               disk.links.set(to + link.slice(from.length), linkTarget);
             }
+            renames++;
+            if (faults.killAfterRenames !== undefined && renames >= faults.killAfterRenames) return -1;
           }
           break;
         }
@@ -767,6 +772,15 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(killed.registry.get("InstallLocation"), DEFAULT_DIR);
     assert.equal(run(killed, "Install"), 0);
     assertUpdated(killed);
+  });
+
+  it("#4764: a recovery run killed between moving the app back and registering it is finished by the next run", () => {
+    const disk = installedDisk(OLD_DIR);
+    assert.equal(run(disk, "Install", undefined, { killAfterRenames: 1 }), KILLED);
+    assert.equal(disk.registry.get("InstallLocation"), OLD_DIR, "killed before the registry names the default folder");
+    assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
+    assert.equal(run(disk, "Install"), 0);
+    assertUpdated(disk);
   });
 
   it("#4764: never treats the folder beside the install as a recovery when the default folder exists (exit 8)", () => {
