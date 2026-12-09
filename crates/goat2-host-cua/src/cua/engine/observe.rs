@@ -159,8 +159,6 @@ impl CuaAppEngine {
             );
             return Err(error);
         }
-        let restore_cursor =
-            capture && !driver.helper_owns_overlay() && self.cursor_config().effective_enabled();
         // Spans the driver call of a screenshot and of a tree read alike: secure input that turns
         // on while the driver works refuses the result once it is back.
         let mut watch = Some(self.start_secure_watch());
@@ -181,8 +179,11 @@ impl CuaAppEngine {
             known_windows: known_windows.as_deref(),
             epoch,
         };
-        // Restored only after the capture settled and its picture passed the privacy check.
+        // Restored only after the capture settled and its picture passed privacy, redaction, and
+        // safety-blocker checks.
         let mut capture_overlay: Option<CaptureOverlayGuard> = None;
+        let mut deferred_driver_cursor_restore: Option<String> = None;
+        let mut pre_capture_cursor_synced: Option<(u64, HostCursorConfig)> = None;
         let capture_safety_generation = self.pause().safety_generation();
         let observe_result = if capture {
             let target_id =
@@ -247,54 +248,94 @@ impl CuaAppEngine {
             capture_guard.mark_capture_started();
             let mut evict_bound = false;
             let session = host_cursor_session_for_generation(generation);
-            let via = ObserveVia::new(self, driver, session.clone());
-            let captured = capture_with_hidden_cursor_for(
-                driver,
-                &session,
-                restore_cursor,
-                ctx.deadline,
-                || async {
-                    run_observe(&via, &mut deps, bound, &call, args)
-                        .await
-                        .map_err(|error| {
-                            if error.evict_target {
-                                deps.observations.evict_target(&key.1);
-                                evict_bound = true;
-                            }
-                            app_error(&error.error)
-                        })
-                },
-            )
-            .await;
-            let (timed_out, settled, session_revived, session_dead_unrevived) = via.snapshot();
-            ObserveVia::apply_stats(inner, timed_out, settled);
-            if session_revived {
-                inner.session_recycle_pending = false;
-                inner.cursor_synced = None;
-            }
-            match captured {
-                Ok(outcome) => {
-                    if !outcome.restore_ok {
-                        inner.cursor_synced = None;
-                    }
-                    if outcome.restore_transport_lost
+            let hide_state = match confirm_cursor_hidden_for(driver, &session, ctx.deadline).await {
+                Ok(state) => state,
+                Err(hide_err) => {
+                    inner.cursor_synced = None;
+                    let _ = watch
+                        .take()
+                        .map(|w| w.finish(|| self.is_secure_input_active()));
+                    if hide_err.transport_lost
                         || inner
                             .driver
                             .as_ref()
                             .is_some_and(CuaDriver::is_connection_lost)
                     {
+                        capture_guard.suppress("capture_error");
+                        self.handle_driver_drop_locked(inner).await;
+                        if inner.unconfirmed_stop_fence {
+                            self.capture_cancel_dirty
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    } else if hide_err.session_dead {
+                        capture_guard.suppress("capture_error");
+                        let dead_env = json!({
+                            "result": {
+                                "isError": true,
+                                "structuredContent": {"code": "session_ended"}
+                            }
+                        });
+                        let _ = self
+                            .recover_dead_session_locked(
+                                inner,
+                                &dead_env,
+                                Some(&ctx.thread),
+                                ctx.deadline,
+                            )
+                            .await;
+                    } else {
+                        self.capture_cancel_dirty
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                        capture_guard.suppress("capture_error");
+                    }
+                    return Err(hide_err.error);
+                }
+            };
+            // Invalidate `cursor_synced` the moment the driver cursor is confirmed hidden on the
+            // driver-owned cursor path so any early return (error, privacy refusal, redaction
+            // failure, safety blocker, or task cancellation) never leaves a stale cache entry
+            // pretending the driver cursor is enabled. When the helper owns the overlay (fd 3),
+            // the driver's native cursor is already synced disabled and `CaptureOverlayGuard`
+            // owns the overlay lifecycle.
+            if hide_state == CursorHideConfirmation::Hidden && !driver.helper_owns_overlay() {
+                pre_capture_cursor_synced = inner.cursor_synced.take();
+                deferred_driver_cursor_restore = Some(session.clone());
+            }
+            let via = ObserveVia::new(self, driver, session.clone());
+            let captured = run_observe(&via, &mut deps, bound, &call, args)
+                .await
+                .map_err(|error| {
+                    if error.evict_target {
+                        deps.observations.evict_target(&key.1);
+                        evict_bound = true;
+                    }
+                    app_error(&error.error)
+                });
+            let (timed_out, settled, session_revived, session_dead_unrevived) = via.snapshot();
+            ObserveVia::apply_stats(inner, timed_out, settled);
+            if session_revived {
+                inner.session_recycle_pending = false;
+                inner.cursor_synced = None;
+                pre_capture_cursor_synced = None;
+            }
+            match captured {
+                Ok(value) => {
+                    if inner
+                        .driver
+                        .as_ref()
+                        .is_some_and(CuaDriver::is_connection_lost)
+                    {
                         capture_guard.disarm_without_restore();
+                        deferred_driver_cursor_restore = None;
                         self.handle_driver_drop_locked(inner).await;
                     } else {
-                        // Restore waits for SecureWatch + evaluate_capture_privacy below.
+                        // Restore waits for SecureWatch + evaluate_capture_privacy + redaction +
+                        // safety-blocker checks below.
                         capture_overlay = Some(capture_guard);
                     }
-                    Ok(outcome.value)
+                    Ok(value)
                 }
-                Err(capture_err) => {
-                    if !capture_err.restore_ok {
-                        inner.cursor_synced = None;
-                    }
+                Err(error) => {
                     let _ = watch
                         .take()
                         .map(|w| w.finish(|| self.is_secure_input_active()));
@@ -323,11 +364,10 @@ impl CuaAppEngine {
                             self.send_active_overlay(cmd);
                         }
                     }
-                    if capture_err.transport_lost
-                        || inner
-                            .driver
-                            .as_ref()
-                            .is_some_and(CuaDriver::is_connection_lost)
+                    if inner
+                        .driver
+                        .as_ref()
+                        .is_some_and(CuaDriver::is_connection_lost)
                     {
                         capture_guard.suppress("capture_error");
                         self.handle_driver_drop_locked(inner).await;
@@ -340,33 +380,18 @@ impl CuaAppEngine {
                         let _ = self
                             .apply_unrevived_session_dead_locked(inner, Some(&ctx.thread))
                             .await;
-                    } else if capture_err.session_dead {
-                        capture_guard.suppress("capture_error");
-                        let dead_env = json!({
-                            "result": {
-                                "isError": true,
-                                "structuredContent": {"code": "session_ended"}
-                            }
-                        });
-                        let _ = self
-                            .recover_dead_session_locked(
-                                inner,
-                                &dead_env,
-                                Some(&ctx.thread),
-                                ctx.deadline,
-                            )
-                            .await;
                     } else {
                         // Capture errored before evaluate_capture_privacy returned Allowed;
-                        // never resurrect the overlay, and mark the driver dirty when the
-                        // capture outcome may still be unsettled so the next call recycles it.
+                        // never resurrect the overlay or driver cursor, and mark the driver dirty
+                        // when the capture outcome may still be unsettled so the next call
+                        // recycles it.
                         if !evict_bound {
                             self.capture_cancel_dirty
                                 .store(true, std::sync::atomic::Ordering::SeqCst);
                         }
                         capture_guard.suppress("capture_error");
                     }
-                    return Err(capture_err.error);
+                    return Err(error);
                 }
             }
         } else {
@@ -700,31 +725,79 @@ impl CuaAppEngine {
                 } else {
                     None
                 };
-                if let Some(guard) = capture_overlay.take() {
-                    if let Some(reason) = self.capture_restore_blocker(capture_safety_generation) {
+                let restore_blocker = self.capture_restore_blocker(capture_safety_generation);
+                if let Some(reason) = restore_blocker {
+                    if let Some(guard) = capture_overlay.take() {
                         guard.suppress(reason);
-                    } else if let Some(live_driver) = inner.driver.as_ref() {
-                        let restored = guard.finish_and_send(|| self.cursor_config(), live_driver);
-                        if !restored
-                            && !self
-                                .overlay_hub_wired
-                                .load(std::sync::atomic::Ordering::Acquire)
+                    }
+                } else {
+                    let mut driver_dropped_on_restore = false;
+                    if let Some(restore_session) = deferred_driver_cursor_restore.take()
+                        && let Some(live_driver) = inner.driver.as_ref()
+                        && !live_driver.helper_owns_overlay()
+                        && self.cursor_config().effective_enabled()
+                    {
+                        let restored =
+                            restore_driver_cursor_for(live_driver, &restore_session).await;
+                        if restored.transport_lost
+                            || inner
+                                .driver
+                                .as_ref()
+                                .is_some_and(CuaDriver::is_connection_lost)
                         {
-                            self.show_overlay_for_with_point(
-                                live_driver,
-                                Some(&ctx.thread),
-                                Some(ctx.run_id.as_str()),
-                                overlay_window_id,
-                                overlay_pid,
-                                &app,
-                                "thinking",
-                                None,
-                                None,
-                                None,
-                            );
+                            driver_dropped_on_restore = true;
+                            if let Some(guard) = capture_overlay.take() {
+                                guard.disarm_without_restore();
+                            }
+                            self.handle_driver_drop_locked(inner).await;
+                        } else if restored.session_dead {
+                            let dead_env = json!({
+                                "result": {
+                                    "isError": true,
+                                    "structuredContent": {"code": "session_ended"}
+                                }
+                            });
+                            let _ = self
+                                .recover_dead_session_locked(
+                                    inner,
+                                    &dead_env,
+                                    Some(&ctx.thread),
+                                    ctx.deadline,
+                                )
+                                .await;
+                        } else if restored.restore_ok
+                            && let Some(prev) = pre_capture_cursor_synced.take()
+                            && prev.0 == inner.generation
+                            && prev.1 == self.cursor_config()
+                        {
+                            inner.cursor_synced = Some(prev);
                         }
-                    } else {
-                        guard.disarm_without_restore();
+                    }
+                    if !driver_dropped_on_restore && let Some(guard) = capture_overlay.take() {
+                        if let Some(live_driver) = inner.driver.as_ref() {
+                            let restored =
+                                guard.finish_and_send(|| self.cursor_config(), live_driver);
+                            if !restored
+                                && !self
+                                    .overlay_hub_wired
+                                    .load(std::sync::atomic::Ordering::Acquire)
+                            {
+                                self.show_overlay_for_with_point(
+                                    live_driver,
+                                    Some(&ctx.thread),
+                                    Some(ctx.run_id.as_str()),
+                                    overlay_window_id,
+                                    overlay_pid,
+                                    &app,
+                                    "thinking",
+                                    None,
+                                    None,
+                                    None,
+                                );
+                            }
+                        } else {
+                            guard.disarm_without_restore();
+                        }
                     }
                 }
                 if image.is_none()
