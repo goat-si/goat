@@ -213,8 +213,9 @@ export function useKeptPerComputer<A>(
     store,
   ]);
   if (stale || denied || !readable) return null;
-  if (!offline || live.data !== null) return live.data;
-  return stored;
+  if (live.data !== null) return live.data;
+  if (offline || live.isPending) return stored;
+  return null;
 }
 
 /**

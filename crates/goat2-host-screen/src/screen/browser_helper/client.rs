@@ -38,6 +38,9 @@ pub(super) struct Inner {
     pub(super) changed: watch::Sender<u64>,
     pub(super) init_backoff: Mutex<InitBackoff>,
     pub(super) browser_probe: Mutex<BrowserProbeCache>,
+    /// The person's agent browser policy (Track 6A-2), stamped on every tab_request; see
+    /// [BrowserHelperClient::set_browser_policy].
+    pub(super) browser_policy: Mutex<goat2_contracts::screen_relay::ScreenBrowserPolicy>,
 }
 
 impl Drop for Inner {
@@ -102,6 +105,8 @@ pub(super) enum OutboundPayload {
         thread_key: ScreenRelayThreadKey,
         request: Box<ScreenTabRequest>,
         allowed_upload_roots: Vec<String>,
+        /// The person's agent browser policy (Track 6A-2), sent on every tab_request.
+        browser_policy: goat2_contracts::screen_relay::ScreenBrowserPolicy,
     },
 }
 
@@ -125,6 +130,8 @@ pub(super) struct Generation {
     pub(super) reader_done: watch::Sender<bool>,
     pub(super) retired: AtomicBool,
     pub(super) closing: AtomicBool,
+    /// initialize listed "blocked_browser_hosts" (Track 6A-2).
+    pub(super) blocked_hosts: AtomicBool,
 }
 
 pub(super) struct PendingGuard<'a> {
@@ -197,7 +204,62 @@ impl BrowserHelperClient {
                     checked_at: Instant::now(),
                     ttl: BINARY_PROBE_TTL,
                 }),
+                browser_policy: Mutex::new(goat2_contracts::screen_relay::ScreenBrowserPolicy {
+                    generation: 0,
+                    agent_access: true,
+                    blocked_browser_hosts: Vec::new(),
+                }),
             }),
+        }
+    }
+
+    /// The agent browser policy tab requests carry now (Track 6A-2).
+    pub fn browser_policy(&self) -> goat2_contracts::screen_relay::ScreenBrowserPolicy {
+        self.inner
+            .browser_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Installs a new agent browser policy (Track 6A-2) and applies it to a running helper at once: set_policy to a
+    /// helper that listed "blocked_browser_hosts" (it closes the pages the policy no longer allows), and retirement
+    /// (the process and every page end) when it cannot confirm the policy or cannot enforce a restrictive one. A helper
+    /// that is not running gets the policy with its first tab_request.
+    pub async fn set_browser_policy(
+        &self,
+        policy: goat2_contracts::screen_relay::ScreenBrowserPolicy,
+    ) {
+        *self
+            .inner
+            .browser_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = policy.clone();
+        let generation = match &*self.inner.machine.lock().unwrap_or_else(|e| e.into_inner()) {
+            Machine::Starting(g) | Machine::Ready(g) => g.clone(),
+            Machine::Stopping(_) | Machine::Stopped => return,
+        };
+        if !generation.blocked_hosts.load(Ordering::SeqCst) {
+            // Starting: initialize has not answered yet; its first tab_request carries the policy, and one that turns
+            // out not to list the capability is refused there. Ready without the capability: tear down.
+            if policy.is_restrictive() && generation.epoch.get().is_some() {
+                generation.retire();
+            }
+            return;
+        }
+        let params = serde_json::to_value(&policy).unwrap_or(Value::Null);
+        let outcome = generation
+            .call_payload(
+                OutboundPayload::Raw {
+                    method: "set_policy",
+                    params,
+                },
+                Instant::now() + POLICY_PUSH_TIMEOUT,
+                false,
+            )
+            .await;
+        if !matches!(outcome, CallOutcome::Answered(_)) {
+            generation.retire();
         }
     }
 
@@ -314,6 +376,17 @@ impl BrowserHelperClient {
         let Some(epoch) = generation.epoch.get() else {
             return TabSend::Unavailable;
         };
+        // Track 6A-2: a restrictive policy never goes to a helper that cannot enforce it.
+        let browser_policy = self.browser_policy();
+        if browser_policy.is_restrictive()
+            && !generation.blocked_hosts.load(Ordering::SeqCst)
+            && !matches!(request, ScreenTabRequest::Close { .. })
+        {
+            return TabSend::Answered(ScreenTabOutcome::Refused {
+                reason: ScreenTabRefusalReason::BlockedHostsUnsupported,
+                receipt: None,
+            });
+        }
         let req_seq = generation.next_req_seq.fetch_add(1, Ordering::Relaxed);
         if req_seq == 0 || req_seq > SEQ_MAX {
             return TabSend::Unavailable;
@@ -340,6 +413,7 @@ impl BrowserHelperClient {
             thread_key: thread_key.clone(),
             request: Box::new(request),
             allowed_upload_roots,
+            browser_policy,
         };
         match generation.call_payload(payload, deadline, false).await {
             CallOutcome::NotSent => TabSend::NotSent,

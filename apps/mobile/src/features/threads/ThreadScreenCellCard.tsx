@@ -6,6 +6,10 @@ import { Pressable, View } from "react-native";
 import { FilePreviewGallery, useFilePreviewGallery } from "../../components/FilePreviewGallery";
 import type { FilePreviewItem, FilePreviewSource } from "../../components/FilePreviewModal";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import {
+  SurfaceUseIcon,
+  type MobileSurfaceUseKind,
+} from "../../components/ui/SurfaceUseIcons";
 import { AppText as Text } from "../../components/ui/AppText";
 import { PresentationSource } from "../../components/ui/NativePresentation";
 import { useGT } from "../../i18n/I18nProvider";
@@ -452,10 +456,12 @@ export function ThreadScreenCellCard(props: {
     [gt, props.environmentId, props.model.images],
   );
 
-  const targetIcon =
+  const targetSurface: MobileSurfaceUseKind =
     props.model.targetKind === "site" || props.model.targetKind === "browser"
-      ? "globe"
-      : "desktopcomputer";
+      ? "browser"
+      : props.model.targetKind === "phone"
+        ? "phone"
+        : "computer";
 
   const diagnosticBannerClasses =
     props.model.status === "failed"
@@ -487,17 +493,32 @@ export function ThreadScreenCellCard(props: {
             <Text numberOfLines={2} className="font-goat-medium text-sm text-foreground">
               {title}
             </Text>
-            {targetLabel !== null ? (
-              <View className="flex-row items-center gap-1.5">
-                <SymbolView
-                  name={targetIcon}
-                  size={12}
-                  tintColorClassName="accent-foreground-muted"
-                  type="monochrome"
+            {targetLabel !== null || props.model.activityLabel !== null ? (
+              <View className="mt-0.5 flex-row items-center self-start gap-1.5 rounded-md border border-border-subtle bg-subtle px-2 py-0.5">
+                {props.model.status === "running" ? (
+                  <View className="h-1.5 w-1.5 rounded-full bg-foreground" />
+                ) : null}
+                <SurfaceUseIcon
+                  surface={targetSurface}
+                  size={13}
+                  colorClassName="accent-foreground-muted"
                 />
-                <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
-                  {targetLabel}
-                </Text>
+                {targetLabel !== null ? (
+                  <Text
+                    numberOfLines={1}
+                    className="shrink font-goat-medium text-xs text-foreground"
+                  >
+                    {targetLabel}
+                  </Text>
+                ) : null}
+                {targetLabel !== null && props.model.activityLabel !== null ? (
+                  <Text className="text-xs text-foreground-tertiary">·</Text>
+                ) : null}
+                {props.model.activityLabel !== null ? (
+                  <Text numberOfLines={1} className="shrink-0 text-xs text-foreground-muted">
+                    {props.model.activityLabel}
+                  </Text>
+                ) : null}
               </View>
             ) : null}
           </View>
@@ -546,11 +567,10 @@ export function ThreadScreenCellCard(props: {
           >
             <View className="flex-row items-center gap-2">
               <View className="h-2 w-2 rounded-full bg-adaptive-emerald-600-400" />
-              <SymbolView
-                name={props.liveView.kind === "browser" ? "globe" : "desktopcomputer"}
-                size={13}
-                tintColorClassName="accent-foreground"
-                type="monochrome"
+              <SurfaceUseIcon
+                surface={props.liveView.kind === "browser" ? "browser" : "computer"}
+                size={14}
+                colorClassName="accent-foreground"
               />
               <Text className="font-goat-medium text-xs text-foreground">
                 {gt("Open live view")}

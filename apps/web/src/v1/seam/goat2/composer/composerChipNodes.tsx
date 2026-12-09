@@ -17,12 +17,17 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tip
 import { ContextChip, ContextChipLabel } from "../../../components/ContextChip.tsx";
 import { SKILL_CHIP_ICON_SVG } from "../../../components/composerInlineChip.ts";
 import {
+  BrowserUseIcon,
+  ComputerUseIcon,
+  PhoneUseIcon,
+} from "../../../../components/icons/SurfaceUseIcons.tsx";
+import {
   CpuIcon,
   FileIcon,
   FolderIcon,
   GlobeIcon,
   MessagesSquareIcon,
-  MonitorIcon,
+  XIcon,
 } from "../../../components/solar";
 import { serializeComposerFileLink } from "../../../../../../../packages/v1/shared/src/composerTrigger.ts";
 import { cn } from "../../../lib/utils";
@@ -127,12 +132,12 @@ export interface AppChipAttrs {
   readonly source: string;
 }
 
-export type ComposerCapabilitySlug = "browser" | "computer-use";
+export type ComposerCapabilitySlug = "browser" | "computer-use" | "phone";
 
 export interface CapabilityChipAttrs {
   readonly capability: ComposerCapabilitySlug;
-  readonly contextId: "capability_browser" | "capability_computer-use";
-  readonly label: "Browser" | "Computer";
+  readonly contextId: "capability_browser" | "capability_computer-use" | "capability_phone";
+  readonly label: "Browser" | "Computer" | "Phone";
   readonly source: string;
 }
 
@@ -286,27 +291,36 @@ export function createAppChipAttrs(
 }
 
 export function formatCapabilityChipMarkdown(capability: ComposerCapabilitySlug): string {
-  return capability === "browser"
-    ? "[@Browser](capability:browser)"
-    : "[@Computer](capability:computer-use)";
+  if (capability === "browser") return "[@Browser](capability:browser)";
+  if (capability === "phone") return "[@Phone](capability:phone)";
+  return "[@Computer](capability:computer-use)";
 }
 
 export function createCapabilityChipAttrs(
   capability: ComposerCapabilitySlug,
 ): CapabilityChipAttrs {
-  return capability === "browser"
-    ? {
-        capability: "browser",
-        contextId: "capability_browser",
-        label: "Browser",
-        source: formatCapabilityChipMarkdown("browser"),
-      }
-    : {
-        capability: "computer-use",
-        contextId: "capability_computer-use",
-        label: "Computer",
-        source: formatCapabilityChipMarkdown("computer-use"),
-      };
+  if (capability === "browser") {
+    return {
+      capability: "browser",
+      contextId: "capability_browser",
+      label: "Browser",
+      source: formatCapabilityChipMarkdown("browser"),
+    };
+  }
+  if (capability === "phone") {
+    return {
+      capability: "phone",
+      contextId: "capability_phone",
+      label: "Phone",
+      source: formatCapabilityChipMarkdown("phone"),
+    };
+  }
+  return {
+    capability: "computer-use",
+    contextId: "capability_computer-use",
+    label: "Computer",
+    source: formatCapabilityChipMarkdown("computer-use"),
+  };
 }
 
 // The wrapper carries the selection ring and the click area, so it holds the chip's max width: an inline-flex box sizes
@@ -430,7 +444,7 @@ function ComposerTabNodeView({ node, selected }: NodeViewProps) {
   );
 }
 
-export function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
+export function ComposerThreadNodeView({ node, selected, editor, deleteNode }: NodeViewProps) {
   const t = useWebT();
   const threadId = String(node.attrs.threadId ?? "");
   const host = String(node.attrs.host ?? "").trim();
@@ -468,6 +482,24 @@ export function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
             · {machineName}
           </span>
         ) : null}
+        {/* A pasted or picked thread comes off with one click as well as with Backspace. */}
+        {editor?.isEditable === true ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t("composer.removeThread", { title })}
+            data-composer-thread-remove=""
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              deleteNode();
+            }}
+            className="-me-[0.15em] inline-flex size-[1.15em] shrink-0 cursor-pointer items-center justify-center rounded-[4px] text-muted-foreground hover:bg-foreground/10 hover:text-foreground hover:duration-0"
+          >
+            <XIcon aria-hidden="true" className="size-[0.85em]!" />
+          </button>
+        ) : null}
       </ContextChip>
     </NodeViewWrapper>
   );
@@ -501,7 +533,7 @@ function ComposerAppNodeView({ node, selected }: NodeViewProps) {
           app={buildNativeAppIconRef({ bundlePath, bundleId, name })}
           iconUrl={iconUrl}
           className="size-3.5 self-center"
-          fallback={<MonitorIcon aria-hidden="true" />}
+          fallback={<ComputerUseIcon aria-hidden="true" />}
         />
         <ContextChipLabel>{label}</ContextChipLabel>
       </ContextChip>
@@ -512,14 +544,30 @@ function ComposerAppNodeView({ node, selected }: NodeViewProps) {
 function ComposerCapabilityNodeView({ node, selected }: NodeViewProps) {
   const t = useWebT();
   const capability: ComposerCapabilitySlug =
-    node.attrs.capability === "computer-use" ? "computer-use" : "browser";
+    node.attrs.capability === "computer-use"
+      ? "computer-use"
+      : node.attrs.capability === "phone"
+        ? "phone"
+        : "browser";
   const contextId =
     String(node.attrs.contextId ?? "") ||
-    (capability === "browser" ? "capability_browser" : "capability_computer-use");
+    (capability === "browser"
+      ? "capability_browser"
+      : capability === "phone"
+        ? "capability_phone"
+        : "capability_computer-use");
   const label =
-    String(node.attrs.label ?? "") || (capability === "browser" ? "Browser" : "Computer");
+    String(node.attrs.label ?? "") ||
+    (capability === "browser" ? "Browser" : capability === "phone" ? "Phone" : "Computer");
   const source = String(node.attrs.source ?? "") || formatCapabilityChipMarkdown(capability);
-  const visibleLabel = label === "Browser" ? t("settings.skillsMcp.builtin.browser.label") : label === "Computer" ? t("composer.computer") : label;
+  const visibleLabel =
+    label === "Browser"
+      ? t("settings.skillsMcp.builtin.browser.label")
+      : label === "Computer"
+        ? t("composer.computer")
+        : label === "Phone"
+          ? t("composer.phone")
+          : label;
   return (
     <NodeViewWrapper
       as="span"
@@ -536,9 +584,11 @@ function ComposerCapabilityNodeView({ node, selected }: NodeViewProps) {
         data-capability-id={contextId}
       >
         {capability === "browser" ? (
-          <GlobeIcon aria-hidden="true" />
+          <BrowserUseIcon aria-hidden="true" />
+        ) : capability === "phone" ? (
+          <PhoneUseIcon aria-hidden="true" />
         ) : (
-          <MonitorIcon aria-hidden="true" />
+          <ComputerUseIcon aria-hidden="true" />
         )}
         {/* A capability is not a person or file mention: icon + label, no '@' (v1 CapabilityContextChip.tsx:27-57). */}
         <ContextChipLabel>{visibleLabel}</ContextChipLabel>

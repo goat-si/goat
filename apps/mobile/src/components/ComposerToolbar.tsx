@@ -54,6 +54,8 @@ export function ComposerInlineControl(props: {
     <Animated.View
       style={{
         maxWidth: props.maxWidth ?? 190,
+        flexShrink: 1,
+        minWidth: 0,
         overflow: animatesLabel ? "hidden" : undefined,
       }}
     >
@@ -88,7 +90,7 @@ export function ComposerInlineControl(props: {
         ) : null}
         {props.iconOnly ? null : (
           <Animated.View
-            className="shrink"
+            className="min-w-0 shrink"
             entering={animatesLabel && !reducedMotion ? INLINE_CONTROL_LABEL_ENTERING : undefined}
           >
             <Text
@@ -97,7 +99,7 @@ export function ComposerInlineControl(props: {
                 props.emphasized || props.selected ? "text-foreground" : "text-foreground-muted",
               )}
               numberOfLines={1}
-              ellipsizeMode={props.labelEllipsizeMode}
+              ellipsizeMode={props.labelEllipsizeMode ?? "tail"}
             >
               {props.label}
             </Text>

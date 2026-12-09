@@ -40,7 +40,7 @@ test.describe("Onboarding Lane O1 pitfalls (Light & Dark, 720p & narrow split-sc
     const machineInput = page.locator("[data-identity-machine]");
     await expect(machineInput).toBeVisible();
     await machineInput.fill("My Studio Mac");
-    const suggest = page.locator("[data-identity-machine-suggest]");
+    const suggest = page.locator("[data-identity-use-slug]");
     await expect(suggest).toBeVisible();
     await suggest.click();
     await expect(machineInput).toHaveValue("my-studio-mac");

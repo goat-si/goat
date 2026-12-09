@@ -168,6 +168,7 @@ pub(super) fn encode_outbound(
             thread_key,
             request,
             allowed_upload_roots,
+            browser_policy,
         } => {
             let left = deadline.saturating_duration_since(now);
             let budget_ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);
@@ -186,6 +187,7 @@ pub(super) fn encode_outbound(
             {
                 params.insert("allowedUploadRoots".to_owned(), json!(allowed_upload_roots));
             }
+            params.insert("browserPolicy".to_owned(), json!(browser_policy));
             json!({
                 "id": wire_id,
                 "method": "tab_request",

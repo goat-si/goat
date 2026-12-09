@@ -36,6 +36,7 @@ use goat2_host_worktree::git_text_history;
 pub mod grants;
 pub mod html_render;
 pub use goat2_host_mesh::identity;
+pub use goat2_host_mesh::machine_invite;
 pub mod keep_awake;
 pub mod lifecycle;
 pub mod mcp;

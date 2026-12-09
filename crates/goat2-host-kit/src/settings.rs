@@ -33,7 +33,7 @@ impl SettingsStore {
             Err(e) => {
                 tracing::warn!(error = %e, "host settings file unreadable; using defaults");
                 (
-                    HostSettings::default(),
+                    unreadable_defaults(),
                     Some("the settings file cannot be read".to_owned()),
                 )
             }
@@ -170,7 +170,16 @@ fn read(bytes: &[u8]) -> (HostSettings, Option<String>) {
         "the settings file cannot be read"
     };
     tracing::warn!("{why}; using the default host settings");
-    (HostSettings::default(), Some(why.to_owned()))
+    (unreadable_defaults(), Some(why.to_owned()))
+}
+
+/// The defaults used while settings.json cannot be read, closed for the browser (Track 6A-2): the file may hold blocked
+/// browser hosts or agent browser access off that this build cannot read, so agents get no browser until it reads.
+fn unreadable_defaults() -> HostSettings {
+    HostSettings {
+        enable_agent_browser_access: false,
+        ..HostSettings::default()
+    }
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

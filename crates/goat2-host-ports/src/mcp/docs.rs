@@ -55,3 +55,344 @@ pub struct DocsReadArgs {
     #[serde(default)]
     pub max_bytes: Option<u32>,
 }
+
+/// One statically bundled documentation page served by `docs.search` / `docs.read` (and for user
+/// guides, by `GET /help/docs`).
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BundledDoc {
+    pub path: &'static str,
+    pub title: &'static str,
+    pub content: &'static str,
+}
+
+/// Static allowlist of plain-language user guides served by `GET /help/docs` as well as
+/// `docs.search` / `docs.read`.
+pub const USER_GUIDE_DOCS: &[BundledDoc] = &[
+    BundledDoc {
+        path: "bundled/connecting-computers.md",
+        title: "Connecting Computers and Mobile Devices",
+        content: include_str!("../../../../docs/user-guides/connecting-computers.md"),
+    },
+    BundledDoc {
+        path: "bundled/bots-and-threads.md",
+        title: "Bots, Threads, and Background Tasks",
+        content: include_str!("../../../../docs/user-guides/bots-and-threads.md"),
+    },
+    BundledDoc {
+        path: "bundled/global-instructions.md",
+        title: "Global Instructions and Memory",
+        content: include_str!("../../../../docs/user-guides/global-instructions.md"),
+    },
+    BundledDoc {
+        path: "bundled/reporting-problems.md",
+        title: "Reporting a Problem and Sharing Redacted Diagnostics",
+        content: include_str!("../../../../docs/user-guides/reporting-problems.md"),
+    },
+];
+
+pub const BUNDLED_DOCS: &[BundledDoc] = &[
+    BundledDoc {
+        path: "bundled/getting-started.md",
+        title: "Getting Started with GOAT",
+        content: r#"# Getting Started with GOAT
+
+GOAT coordinates coding threads, isolated git worktrees, provider runtimes, and host-managed tools from a single local or fleet host.
+
+## Core Features
+
+- **Projects**: Each project points to a local repository workspace root and may carry a checked-in `goat.json` configuration file.
+- **Bots, Threads, and Delegated Tasks**: Talk to GOAT Bot or member bots, run threads in the shared checkout or isolated managed git worktrees, and delegate parallel background worker tasks (see `bundled/bots-and-threads.md`).
+- **Global Instructions and Memory**: Set standing rules across all bots and threads in **Settings → General → Global Instructions** (`MEMORY.md`, see `bundled/global-instructions.md`).
+- **Agent MCP Surface**: Agents discover capabilities with `goat_describe` (`surface.describe`) and invoke paths with `goat_call` (`surface.call`).
+- **Multi-Machine Fleet**: Pair computers and mobile devices in **Settings → Machines → Add a machine** (see `bundled/connecting-computers.md`).
+- **In-App Problem Reports**: Export redacted diagnostics and optional redacted transcripts via **Report a problem** without needing GitHub (see `bundled/reporting-problems.md`).
+
+## First Steps
+
+1. Inspect projects with `project.list` or `project.read`.
+2. Check host readiness with `environment.read`, `provider.list`, and `host.status`.
+3. Search built-in and workspace guides with `docs.search`, list all guides with `docs.read {}`, and open full pages or sections with `docs.read`.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/connecting-computers.md",
+        title: "Connecting Computers and Mobile Devices",
+        content: include_str!("../../../../docs/user-guides/connecting-computers.md"),
+    },
+    BundledDoc {
+        path: "bundled/bots-and-threads.md",
+        title: "Bots, Threads, and Background Tasks",
+        content: include_str!("../../../../docs/user-guides/bots-and-threads.md"),
+    },
+    BundledDoc {
+        path: "bundled/global-instructions.md",
+        title: "Global Instructions and Memory",
+        content: include_str!("../../../../docs/user-guides/global-instructions.md"),
+    },
+    BundledDoc {
+        path: "bundled/reporting-problems.md",
+        title: "Reporting a Problem and Sharing Redacted Diagnostics",
+        content: include_str!("../../../../docs/user-guides/reporting-problems.md"),
+    },
+    BundledDoc {
+        path: "bundled/setup-and-configuration.md",
+        title: "Setup and Configuration",
+        content: r#"# Setup and Configuration
+
+GOAT stores host state under a dedicated data directory and reads optional per-repository configuration from `goat.json`.
+
+## Host Initialization
+
+- **Data Directory**: Holds host settings, thread state, logs, managed worktrees (unless overridden by `worktreesDirectory`), and durable idempotency records. It is kept private and excluded from workspace file reads.
+- **Project Registration**: Register a local repository with `project.create` or inspect existing projects with `project.list` and `project.read`.
+- **Workspace Modes**: Threads run either in `local` mode (directly in the project root) or `worktree` mode (in an isolated git worktree managed by GOAT).
+
+## Repository Configuration
+
+- **`goat.json`**: Checked into the repository root to declare team defaults such as execution mode, submodule updates, sparse excludes, symlinked directories, build outputs, and project setup scripts (see `bundled/worktrees.md` for every field).
+- **`.worktreeinclude`**: Optional gitignore-style list of ignored local config files (such as `.env.local`) to copy into new worktrees while skipping build directories.
+
+## Verifying Setup
+
+1. Run `environment.read` to verify OS details, CPU count, workspace detection, and available toolchains (`git`, `rustc`, `cargo`, `node`, `pnpm`, `python3`).
+2. Run `provider.list` and `provider.check` to verify at least one provider runtime is enabled and healthy.
+3. Run `host.status` to confirm disk space and host pressure are healthy before launching worktrees.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/providers.md",
+        title: "Providers and Model Configuration",
+        content: r#"# Providers and Model Configuration
+
+GOAT abstracts coding-agent runtimes behind configured provider instances so threads and delegated tasks can select an appropriate provider and model.
+
+## Discovering Providers
+
+- `provider.list`: Lists configured provider instances, their availability, enabled state, default marker, and supported models. Pass an optional `search` filter to narrow results.
+- `provider.check`: Runs a live readiness check against a configured provider instance and reports whether binaries, authentication, and runtime prerequisites are healthy.
+
+## Managing Defaults and Availability
+
+- `provider.set_enabled`: Enables or disables a provider instance on the host (requires `providers.manage` capability and a `clientRequestId`).
+- `provider.set_default`: Sets the default provider instance used when a thread or task omits explicit model selection.
+
+## New Machines
+
+- A newly joined machine turns on only the built-in providers installed on it. One that is not installed stays off (`enabled: false`, `installed: false`) and turns on by itself at the next check after it is installed. Once a person turns a provider on or off, GOAT keeps that choice.
+- In `host.status`, a switched-on provider that still needs setup reports `needs: "install"` or `needs: "sign_in"` next to its `status`; these are setup steps, not failures.
+
+## Selecting Models per Thread
+
+- Pass `modelSelection` (`instanceId`, `model`, and optional `options`) to `thread.launch`, or `target` (`providerInstanceId`, `model`, `options`) to `task.create` and `thread.start`, to pin a specific provider instance and model. Example: `task.create` with `target:{providerInstanceId:"codex", model:"gpt-6.1-terra", options:[{id:"reasoningEffort", value:"xhigh"}]}`; `thread.launch` with `modelSelection:{instanceId:"codex", model:"gpt-6.1-terra", options:[...]}`. Each tool also accepts the other's provider field as an alias (`target.instanceId`, `modelSelection.providerInstanceId`); sending both with different values is refused.
+- When a provider check fails, inspect the reported reason before launching threads against that instance.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/fleet-and-remote.md",
+        title: "Connections, Fleet Hosts, and Remote Mesh",
+        content: r#"# Connections, Fleet Hosts, and Remote Mesh
+
+GOAT connects bound peer machines across a private overlay mesh or direct HTTPS/SSH links so work can be inspected and dispatched across hosts. For the plain-language step-by-step pairing guide (no SSH needed for desktop-to-desktop GOAT pairing), see `bundled/connecting-computers.md`.
+
+## Peer Connections and Trust
+
+- `machine.status`: Lists bound peer machines, reachability, transport state, and cryptographic identity trust status.
+- `machine.connect`: Initiates or refreshes a connection to a peer host endpoint.
+- `machine.trust`: Records explicit person approval when trusting a new peer identity or accepting an identity key change.
+- `machine.forget`: Removes a previously bound peer machine from local trust state.
+
+## Inspecting Fleet Capacity
+
+- `host.status`: Returns local and peer reachability, pressure levels, CPU/memory/disk metrics, and optional placement rankings when `placement` filters are provided.
+- `ssh.host_list` / `ssh.host_status`: Lists configured SSH host aliases and checks reachability for remote dispatch.
+
+## Remote Execution
+
+- Pass `host` to supported dispatch paths such as `thread.launch`, `thread.read`, `thread.status`, or `thread.send`, or invoke `ssh.thread_launch` to launch work on a peer host.
+- Identity changes and untrusted peer endpoints are refused until explicitly approved through `machine.trust`.
+
+## Sending Files and Images
+
+- `thread.send`, `thread.launch`, `thread.start`, `task.create` and `origin.report` take `attachments`: up to 8 absolute paths of files on this machine. Images (PNG, JPEG, GIF, WebP) arrive as images, anything else as files; the receiving thread's message (for a report, the report that wakes the origin thread) carries them.
+- Only files inside the calling thread's workspace or worktree, its thread folder (`blobs/`, `artifacts/`) and its scratch folder (`GOAT_SCRATCH`) are sent. Links are never followed, secret-like files (`.env`, keys, credential stores, `.git`) are refused, and the caps are 10 MB per image and 50 MB per file. Copy a file into the workspace or scratch folder first, and archive a folder (`tar`, `zip`) before sending it.
+- One refused path refuses the whole call and nothing is sent. A retry with the same `clientRequestId` sends nothing again.
+- Attachments to a thread on another machine need GOAT 2 there to take them; an older machine answers `remote_outdated` before anything is sent.
+
+## Moving Artifacts Between Machines
+
+- `artifact.pull {host, threadId, path, clientRequestId}` copies one file (up to 1 GiB) of a thread on a linked machine into this thread's `artifacts/` folder and answers its local `path`, `sizeBytes` and `sha256`. The other machine serves only files inside that thread's workspace or worktree, its thread folder and its scratch folder, for a thread this thread launched there (or any thread on a full peer).
+- `artifact.push {host, threadId, path, clientRequestId}` copies one file of this thread into the `artifacts/` folder of a thread on a linked machine that this thread may write, and answers the remote `path` and `sha256`. Nothing is posted to that thread; send it the path with `thread.send`.
+- Both check SHA-256, refuse folders (archive them first), links and secret-like files, and keep 10 GiB free on the receiving volume. A pull that stopped resumes when called again; a file that changed while it was copied answers `artifact_changed`. A name already taken by other bytes gets a `-N` suffix; the same bytes answer the file already there. An older machine answers `remote_outdated` before anything is sent.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/settings-and-environment.md",
+        title: "Settings, Usage, and Environment Inspection",
+        content: r#"# Settings, Usage, and Environment Inspection
+
+Agents can inspect host runtime characteristics, usage aggregates, and allowlisted configuration without accessing secrets.
+
+## Environment and Toolchains
+
+- `environment.read`: Reports OS family/name/arch, safe machine hostname, host crate version, CPU count, workspace status, and bounded `--version` probes for allowlisted toolchains (`git`, `rustc`, `cargo`, `node`, `pnpm`, `python3`). Pass `includeToolchains: false` to skip toolchain probes.
+
+## Host Settings and Global Instructions
+
+- `environment.settings_read`: Reads allowlisted non-secret host settings and reports which keys agents may modify versus person-only keys.
+- `environment.settings_update`: Applies allowlisted settings patches with `clientRequestId` and `settings.write` authorization.
+- **Global Instructions (`MEMORY.md`)**: Standing rules applied across all standard bots and threads live in `MEMORY.md` (not in `HostSettings`), editable in **Settings → General → Global Instructions** or by agents via `memory.remember` (`scope: "global"`) and `memory.edit` (`path: "MEMORY.md"`). See `bundled/global-instructions.md`.
+
+## Usage Accounting
+
+- `environment.usage`: Reads aggregated token and estimated cost usage buckets (`today`, `week7d`, `month30d`, `all`).
+"#,
+    },
+    BundledDoc {
+        path: "bundled/worktrees.md",
+        title: "Worktrees and Project Configuration (goat.json)",
+        content: r#"# Worktrees and Project Configuration (`goat.json`)
+
+GOAT can prepare an isolated git worktree for each thread so parallel runs do not collide on uncommitted files or build folders.
+
+## `goat.json` Fields
+
+Place `goat.json` at the repository root to share worktree defaults with your team:
+
+- `defaultThreadEnvMode`: Choose `"local"` or `"worktree"` as the default execution mode.
+- `worktreeSubmodules`: Control submodule updates (`"recursive"`, `"top-level"`, or `"none"`).
+- `worktreeSparseExclude`: List up to 32 repository-relative directories omitted via sparse checkout.
+- `symlinkDirectories`: List up to 32 repository-relative directories to symlink from the project checkout into each new worktree. GOAT validates that every source path stays inside the project root, never overwrites an existing path in the new worktree, and records linked paths in the repository's git exclude file so trailing-slash `.gitignore` rules do not leave `git status` dirty.
+- `buildOutputs`: List up to 32 repository-relative build output paths. Configured build outputs are recognized as regenerable artifacts, excluded from `.worktreeinclude` copying, and accounted for during worktree cleanup.
+- `scripts`: Project run/check/setup scripts, including `runOnWorktreeCreate`.
+
+## `.worktreeinclude`
+
+A repository may also carry `.worktreeinclude` (gitignore pattern syntax) to copy untracked ignored configuration files into new worktrees. Built-in build folders (`target`, `node_modules`, `dist`, `build`, etc.) and configured `buildOutputs` are always skipped.
+
+## Worktree Inspection and Cleanup
+
+- `worktree.list` / `worktree.inventory`: Inspect managed worktrees, branch state, lock status, and disk usage.
+- `worktree.remove` / `worktree.cleanup`: Safely remove completed or stale managed worktrees once no active run holds the checkout.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/slots-and-cli.md",
+        title: "Slots and CLI",
+        content: r#"# Slots and CLI
+
+GOAT supports isolated runtime slots and command-line administration so multiple host instances can run side by side without colliding on state or ports.
+
+## Runtime Slots
+
+- **Slot Isolation**: Each named slot binds to its own data directory, Unix/HTTP control endpoint, and lock file, allowing separate stable and development hosts on the same machine.
+- **Explicit Targeting**: Always verify which slot or host endpoint you are inspecting before changing settings or dispatching threads.
+
+## CLI Workflows
+
+- **Host Lifecycle**: Start, check status, and stop a host instance with its configured data directory and listen address.
+- **Worktree and Project Inspection**: Query active projects, worktrees, and health diagnostics from the CLI or over the authenticated MCP surface.
+- **Safe Output**: Never print raw process command lines or full environment dumps when diagnosing slots or CLI invocations, because flags and environment variables may contain auth tokens.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/mcp-surface.md",
+        title: "Agent MCP Surface",
+        content: r#"# Agent MCP Surface
+
+Every agent session connects to the host over an authenticated MCP endpoint exposing two core tools:
+
+- `goat_describe` (`surface.describe`): Search capabilities by query or inspect full schemas, guides, and examples for specific paths.
+- `goat_call` (`surface.call`): Invoke any registered host capability path with typed JSON arguments.
+
+## Read vs Write Effects
+
+- **Read paths** (such as `docs.search`, `docs.read`, `environment.read`, `project.list`, `thread.read`, `host.status`) have no side effects and never consume idempotency keys.
+- **Write and destructive paths** declare required capabilities and idempotency semantics (`clientRequestId`) so retries safely replay recorded outcomes instead of duplicating mutations.
+
+## Documentation and Pagination
+
+- Call `docs.search` with `query`, optional `limit`, `scope`, and `cursor` to search bundled guides and `<workspace>/docs/`. Follow `nextCursor` when `truncated` is true.
+- Call `docs.read` without `path` or `page` to list every available bundled and workspace guide by title.
+- Call `docs.read` with `path` (or alias `page`), optional `section` to jump to a heading, `startLine`, `maxLines`, `maxBytes`, and `cursor` to continue reading truncated output cleanly.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/threads-and-tasks.md",
+        title: "Threads, Delegated Tasks, and Queues",
+        content: r#"# Threads, Delegated Tasks, and Queues
+
+GOAT supports both top-level threads and delegated child tasks with structured lifecycle reporting.
+
+## Launching and Waiting
+
+- `thread.launch`: Starts a new top-level thread (locally or on a peer host).
+- `task.create`: Delegates scoped work to a child task owned by the calling thread.
+- `task.read` / `task.cancel`: Inspect status or cancel an active delegated child task.
+- `thread.wait` / `thread.unwatch`: Wait for completion, or stop the completed-run wakes of a thread you launched (failures and questions still wake you). To get the reply to a message you sent, pass `thread.send`'s `baselineSeq` as `afterSeq` with its `inputId` and `returnReply: true` (also with `host`), or send with `waitForReply: true`.
+- MCP clients can also read `goat://threads/<threadId>/replies` (`resources/read`: the latest run end with its answer, whether a run is going, an open request) and subscribe to it with `subscriptions/listen` (MCP 2026-07-28) to get `notifications/resources/updated` when a run starts or ends or a request opens or is answered (and once when the listen starts), for threads on this machine. An outside MCP client that sends with `thread.send` and goes away reads the replies it missed later with `thread.replies_inbox` (by cursor, kept for an hour).
+- `thread.report_result` / `origin.report`: Report structured completion or progress back to the caller.
+
+## Completion Wakes
+
+- A thread you launched (`thread.launch`, remote `task.create`) wakes you once when its work is done, with its last answer marked "(observed by GOAT)". A turn that ends while that thread still has a run going or queued, a running child, an active goal, or a launch or remote task of its own that has not reported back sends nothing; the wake is sent once it goes idle, for its newest run.
+- A run that sent `origin.report` with `completed` or `failed` sends no second wake when it ends: report your final result that way. A later run (a new message to that thread) wakes you again.
+- A failed, interrupted or unknown run end, a question (`needs_input`) and a failed workspace preparation wake you at once, running children or not.
+- `notifyOnCompletion: false` or `reportDelivery: "none"` turns off only the wakes for completed runs. Failed, interrupted or unknown run ends, questions and failed workspace preparations still wake you, on this machine and from another one. With `reportDelivery: "none"` the thread's own `origin.report`s are not delivered, so they do not stop a failed run end from waking you.
+
+## Reading and Messaging Other Threads
+
+- `thread.read`, `thread.status`, and `thread.send` reach any thread, not only your children or launches: on this machine, or on another machine with `host`.
+- A send is refused when the target's runtime mode is above yours, and a thread in Plan mode cannot send. On another machine, a worker member of the mesh reaches only the threads it launched there.
+- `thread.interrupt` and `thread.stop` stay with the thread's parent or launcher.
+
+## Thread Queues and Decisions
+
+- `queue.list`, `queue.read`, `queue.edit`, `queue.reorder`, `queue.cancel`, `queue.resume`: Inspect and manage queued follow-up runs on an owned thread.
+- `decision.request`: Ask the person or parent thread to choose among concrete options. Silence never approves a decision.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/permissions-and-security.md",
+        title: "Permissions, Approvals, and Secret Safety",
+        content: r#"# Permissions, Approvals, and Secret Safety
+
+GOAT enforces fail-closed boundaries across workspace paths, host settings, credentials, and process execution.
+
+## Workspace and Docs Boundaries
+
+- Relative paths with `..` traversal, absolute roots, drive prefixes, NUL bytes, disallowed file extensions, or symlinks escaping or linking inside docs are rejected before reading or writing.
+- Host private data directories are excluded from workspace file access.
+
+## Secret Hygiene
+
+- Sensitive credentials and environment variables are never dumped by read endpoints such as `environment.read` or `environment.settings_read`.
+- When a workflow needs a secret or sensitive approval, use `handoff.create` or `decision.request` so the person handles it explicitly.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/troubleshooting.md",
+        title: "Troubleshooting GOAT",
+        content: r#"# Troubleshooting GOAT
+
+Use GOAT's read-only diagnostic paths first before inspecting internal files or retrying mutating operations. For non-developer issue reporting with automatic secret redaction, see `bundled/reporting-problems.md`.
+
+## Provider and Host Readiness
+
+- **Provider unavailable or failing**: Run `provider.list` and `provider.check` to verify the instance is enabled and healthy, and run `environment.read` to check required CLI toolchains.
+- **High host pressure or low disk space**: Run `host.status` to inspect CPU, memory, and disk space. Worktree creation refuses new checkouts when free disk space drops into the critical threshold.
+
+## Worktree Creation and Cleanup Issues
+
+- **Branch already exists**: If a branch has unique commits or an active checkout elsewhere, GOAT refuses to reset or overwrite it. Resume the existing worktree or launch with a new branch name.
+- **Dirty status with `symlinkDirectories`**: Ensure paths are listed in `goat.json` `symlinkDirectories`; GOAT records newly linked paths in the repository git exclude file so trailing-slash `.gitignore` rules still keep `git status` clean.
+- **Locked worktree**: A creation lock protects a worktree while GOAT prepares it; stale locks from dead processes are recovered automatically, while active or unknown locks require verifying no setup is running before unlocking.
+
+## Permissions, Handoffs, and Remote Connections
+
+- **`needs_human` responses**: Do not retry blindly; wait for the person to approve or complete the handoff card, then reconcile with the corresponding read path.
+- **Peer connection or trust errors**: Inspect `machine.status` and `ssh.host_status`. Identity mismatches require explicit person confirmation via `machine.trust`.
+- **Invalid parameters or unknown fields**: Inspect the live input schema with `goat_describe` for the target path; all paths reject unknown fields (`additionalProperties: false`).
+"#,
+    },
+];

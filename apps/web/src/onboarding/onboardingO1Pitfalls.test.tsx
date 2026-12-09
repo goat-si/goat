@@ -231,7 +231,7 @@ describe("O1-09: OnboardingIdentity machine slug quick-fix", () => {
     machines: 1,
   };
 
-  it("offers a valid slug suggestion for mixed-case/spaced names and hides it for Korean-only names", () => {
+  it("offers a valid slug suggestion for mixed-case/spaced and Korean names and hides it when no slug exists", () => {
     const el = mount(
       <OnboardingIdentity identity={baseIdentity} mode="first_run" onSave={async () => ({ ok: true })} />,
     );
@@ -244,17 +244,22 @@ describe("O1-09: OnboardingIdentity machine slug quick-fix", () => {
       });
     };
     setValue("My Work Mac");
-    const suggestBtn = el.querySelector<HTMLButtonElement>("[data-identity-machine-suggest]");
+    const suggestBtn = el.querySelector<HTMLButtonElement>("[data-identity-use-slug]");
     expect(suggestBtn).not.toBeNull();
     expect(suggestBtn!.textContent).toContain("my-work-mac");
     act(() => {
       suggestBtn!.click();
     });
     expect(input.value).toBe("my-work-mac");
-    expect(el.querySelector("[data-identity-machine-suggest]")).toBeNull();
+    expect(el.querySelector("[data-identity-use-slug]")).toBeNull();
 
-    // Korean-only input produces no valid ASCII slug -> button stays hidden!
+    // Korean input romanizes to a valid Pen slug via machineSlug.ts
     setValue("준의 맥북");
-    expect(el.querySelector("[data-identity-machine-suggest]")).toBeNull();
+    const koSuggest = el.querySelector<HTMLButtonElement>("[data-identity-use-slug]");
+    expect(koSuggest).not.toBeNull();
+
+    // Symbol-only input produces no valid ASCII slug -> button stays hidden
+    setValue("!!!");
+    expect(el.querySelector("[data-identity-use-slug]")).toBeNull();
   });
 });

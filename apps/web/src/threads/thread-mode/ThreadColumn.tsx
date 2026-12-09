@@ -13,6 +13,7 @@ import { QueuedMessages } from "../QueuedMessages.tsx";
 import { PressureHoldBanner } from "../PressureHoldBanner.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../../host/HostProvider.tsx";
 import { threadKey } from "../../host/threadIdentity.ts";
+import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.ts";
 import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, NewThreadHero, NewThreadToolbar, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, sideChat, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "@v1/surfaces";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
@@ -490,6 +491,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing && onSideCommand !== undefined;
   const canFork = card !== null && !card.sideChatOf && !editing;
   const [modelPickerNonce, setModelPickerNonce] = useState(0);
+  // A bot's split thread finds in itself on Cmd/Ctrl+F (ThreadMode handles a thread opened on its own).
+  useThreadFindShortcut(splitPane && !hidden && card !== null ? threadKey(card.id, card.machine) : null, splitPaneOwnsFind);
   useEffect(() => {
     if (hidden) return;
     return subscribeModelPickerToggle(({ inSideChat }) => {

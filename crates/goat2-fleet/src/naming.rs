@@ -152,6 +152,8 @@ pub struct TailscaleRead {
 pub struct TailnetDevice {
     /// Its "HostName" (may be empty).
     pub host_name: String,
+    /// Its Tailscale MagicDNS name ("DNSName", lowercased without trailing dot), when present.
+    pub dns_name: Option<String>,
     /// Its "TailscaleIPs" that parse, in Tailscale's order.
     pub ips: Vec<std::net::IpAddr>,
     /// Its "Online" (absent reads as offline).
@@ -293,6 +295,15 @@ pub fn parse_tailscale_status(raw: &str) -> TailscaleRead {
                         .and_then(|h| h.as_str())
                         .map(|h| h.trim().to_owned())
                         .unwrap_or_default(),
+                    dns_name: p
+                        .get("DNSName")
+                        .and_then(|d| d.as_str())
+                        .map(|d| d.trim().trim_end_matches('.').to_ascii_lowercase())
+                        .filter(|d| {
+                            !d.is_empty()
+                                && d.len() <= 253
+                                && !d.chars().any(|c| c.is_control() || c.is_whitespace())
+                        }),
                     ips: p
                         .get("TailscaleIPs")
                         .and_then(|ips| ips.as_array())
@@ -368,9 +379,45 @@ fn tailscale_programs() -> Vec<String> {
     out
 }
 
-/// Runs "tailscale status --json" (under the host's spawn lock, bounded to 3 s). Blocking.
+/// This machine's observed `(self_ipv4, magic_dns)` pair.
+type SelfTailscale = (Option<String>, Option<String>);
+
+/// Process-wide non-blocking cache of this machine's last observed Tailscale IPv4 and MagicDNS name.
+/// Updated whenever [read_tailscale] runs (or explicitly via [record_self_tailscale]); read by peer
+/// status snapshots without ever spawning a subprocess or adding state to `host_core::Inner`.
+static SELF_TAILSCALE_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<SelfTailscale>>> =
+    std::sync::OnceLock::new();
+
+/// Record this machine's observed Tailscale IPv4 and MagicDNS name in the process cache.
+pub fn record_self_tailscale(ipv4: Option<String>, dns_name: Option<String>) {
+    let slot = SELF_TAILSCALE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some((ipv4, dns_name));
+    }
+}
+
+/// Non-blocking read of this machine's last observed `(self_ipv4, magic_dns)`. Returns `(None, None)`
+/// before any [read_tailscale] has run or when Tailscale is not running.
+pub fn cached_self_tailscale() -> SelfTailscale {
+    let Some(slot) = SELF_TAILSCALE_CACHE.get() else {
+        return (None, None);
+    };
+    slot.lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .unwrap_or((None, None))
+}
+
+/// Runs "tailscale status --json" (under the host's spawn lock, bounded to 4 s on Windows / 3 s elsewhere). Blocking.
 pub fn read_tailscale() -> TailscaleRead {
-    read_tailscale_from(&tailscale_programs(), Duration::from_secs(3))
+    let limit = if cfg!(windows) {
+        Duration::from_secs(4)
+    } else {
+        Duration::from_secs(3)
+    };
+    let read = read_tailscale_from(&tailscale_programs(), limit);
+    record_self_tailscale(read.self_ipv4.clone(), read.magic_dns.clone());
+    read
 }
 
 /// [read_tailscale] over the given programs. The whole read is bounded: the child is killed at "limit", and its
@@ -557,7 +604,7 @@ mod tests {
     #[test]
     fn tailscale_status_gives_each_peers_addresses_and_online_state() {
         let raw = r#"{"BackendState":"Running","Self":{"HostName":"cursor"},
-            "Peer":{"k1":{"HostName":" mac-studio ","TailscaleIPs":["100.64.0.20","fd7a:115c:a1e0::20"],"Online":true,"OS":"macOS"},
+            "Peer":{"k1":{"HostName":" mac-studio ","DNSName":"Mac-Studio.Tail1234.ts.net.","TailscaleIPs":["100.64.0.20","fd7a:115c:a1e0::20"],"Online":true,"OS":"macOS"},
                     "k2":{"HostName":"phone","TailscaleIPs":["100.64.0.40","bogus"],"Online":false},
                     "k3":{"TailscaleIPs":["100.64.0.50"]}}}"#;
         let mut peers = parse_tailscale_status(raw).peers;
@@ -568,18 +615,21 @@ mod tests {
             vec![
                 TailnetDevice {
                     host_name: "mac-studio".into(),
+                    dns_name: Some("mac-studio.tail1234.ts.net".into()),
                     ips: vec![ip("100.64.0.20"), ip("fd7a:115c:a1e0::20")],
                     online: true,
                     os: "macOS".into(),
                 },
                 TailnetDevice {
                     host_name: "phone".into(),
+                    dns_name: None,
                     ips: vec![ip("100.64.0.40")],
                     online: false,
                     os: String::new(),
                 },
                 TailnetDevice {
                     host_name: String::new(),
+                    dns_name: None,
                     ips: vec![ip("100.64.0.50")],
                     online: false,
                     os: String::new(),

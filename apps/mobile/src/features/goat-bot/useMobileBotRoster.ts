@@ -1,4 +1,5 @@
 import { botRoster, botRosterGroups } from "@goat/client-runtime/goatBot";
+import type { BotProfile } from "@goat/contracts";
 import { useEffect } from "react";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironments } from "../../state/environments";
@@ -67,11 +68,13 @@ export function useMobileBotRoster() {
   };
 }
 
+const EMPTY_LISTED_BOTS: ReadonlyArray<BotProfile> = [];
+
 /**
  * The member bot a GoatBot screen names, deleted ones included; null for main. Also the main
- * bot's profile, which names the main chat. Reads the roster's own query. A named member the
- * roster does not know is reported missing only once the roster has answered, so it never falls
- * back to main.
+ * bot's profile, which names the main chat, and the computer's listed bots for `@` tagging.
+ * Reads the roster's own query. A named member the roster does not know is reported missing only
+ * once the roster has answered, so it never falls back to main.
  */
 export function useMobileGoatBotMember(botId: string | undefined) {
   const home = useMobileGoatBotHomeMode();
@@ -104,6 +107,7 @@ export function useMobileGoatBotMember(botId: string | undefined) {
   return {
     member,
     main: botRosterGroups(listed?.bots ?? []).main,
+    listedBots: listed?.bots ?? EMPTY_LISTED_BOTS,
     missing:
       botId !== undefined &&
       member === null &&

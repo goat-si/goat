@@ -9,7 +9,11 @@ import { useMemo } from "react";
 
 import { useEnvironmentServerConfig, useQuietThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
-import type { GoatBotTriggerSources, GoatBotTriggerThread } from "./goatBotComposerTriggers";
+import type {
+  GoatBotTriggerBot,
+  GoatBotTriggerSources,
+  GoatBotTriggerThread,
+} from "./goatBotComposerTriggers";
 
 /**
  * What the bot chat's box suggests: the skills and commands of the bot's model on its machine
@@ -22,8 +26,10 @@ export function useGoatBotTriggerSources(input: {
   readonly chatThreadId: string | null;
   readonly providerInstanceId: string | null;
   readonly text: string;
+  /** Active bots offered first under `@`, memoized by caller so keystrokes stay allocation-free. */
+  readonly bots?: ReadonlyArray<GoatBotTriggerBot> | undefined;
 }): GoatBotTriggerSources | null {
-  const { environmentId, chatThreadId, providerInstanceId } = input;
+  const { environmentId, chatThreadId, providerInstanceId, bots } = input;
   const config = useEnvironmentServerConfig(environmentId);
   const shells = useQuietThreadShells(environmentId !== null && input.text.includes("@"));
   const { environments } = useEnvironments();
@@ -105,6 +111,7 @@ export function useGoatBotTriggerSources(input: {
       machines,
       threads,
       threadsSortedByRecency: true,
+      ...(bots !== undefined && bots.length > 0 ? { bots } : {}),
     };
-  }, [environmentId, machines, providerCommands, skills, threads]);
+  }, [bots, environmentId, machines, providerCommands, skills, threads]);
 }

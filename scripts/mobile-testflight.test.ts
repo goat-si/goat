@@ -12,12 +12,10 @@ import {
 } from "../packages/v1/shared/src/mobileAppIdentity.ts";
 
 import {
-  apiKeyArgs,
   archiveProblems,
   assertGoatPenXcframework,
   exportOptionsPlist,
   formatDryRunDistributionSummary,
-  formatLoggedCommand,
   formatNoCredentialsFallbackNotice,
   parseOptions,
   readMachOSection,
@@ -27,6 +25,14 @@ import {
   simulatorAppProblems,
   type ArchiveFacts,
 } from "./mobile-testflight.ts";
+import { loadAscEnvOverlay, resolveAscCredentials } from "./lib/asc-testflight.ts";
+import {
+  apiKeyArgs,
+  archiveSigningArgs,
+  exportArchiveArgs,
+  formatLoggedCommand,
+  xcodebuildAuthArgs,
+} from "./lib/testflight-xcodebuild.ts";
 
 const SCRIPT_PATH = NodePath.join(
   NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
@@ -46,6 +52,7 @@ describe("parseOptions", () => {
       whatToTest: null,
       shortVersion: null,
       ascBuildId: null,
+      xcodebuildApiKey: false,
     });
   });
 
@@ -75,6 +82,7 @@ describe("parseOptions", () => {
         whatToTest: "Check pairing fix",
         shortVersion: "1.2.0",
         ascBuildId: null,
+        xcodebuildApiKey: false,
       },
     );
     assert.deepEqual(
@@ -98,6 +106,7 @@ describe("parseOptions", () => {
         whatToTest: null,
         shortVersion: null,
         ascBuildId: "build-xyz",
+        xcodebuildApiKey: false,
       },
     );
     assert.deepEqual(parseOptions(["--no-external"], 1_792_000_000_000), {
@@ -111,6 +120,7 @@ describe("parseOptions", () => {
       whatToTest: null,
       shortVersion: null,
       ascBuildId: null,
+      xcodebuildApiKey: false,
     });
     assert.deepEqual(parseOptions(["--simulator"], 1_792_000_000_000), {
       variant: "production",
@@ -123,6 +133,7 @@ describe("parseOptions", () => {
       whatToTest: null,
       shortVersion: null,
       ascBuildId: null,
+      xcodebuildApiKey: false,
     });
     assert.deepEqual(parseOptions(["--export-only"], 1_792_000_000_000), {
       variant: "production",
@@ -135,6 +146,7 @@ describe("parseOptions", () => {
       whatToTest: null,
       shortVersion: null,
       ascBuildId: null,
+      xcodebuildApiKey: false,
     });
   });
 
@@ -233,6 +245,145 @@ describe("apiKeyArgs", () => {
     assert.match(
       formatted,
       /-authenticationKeyPath \[REDACTED\] -authenticationKeyID \[REDACTED\] -authenticationKeyIssuerID \[REDACTED\] archive/,
+    );
+  });
+});
+
+describe("xcodebuild authentication", () => {
+  const ascEnv = {
+    ASC_KEY_PATH: "/keys/AuthKey_ABC123.p8",
+    ASC_KEY_ID: "ABC123",
+    ASC_ISSUER_ID: "11111111-2222-3333-4444-555555555555",
+  } as const;
+  const keyArgs = [
+    "-authenticationKeyPath",
+    NodePath.normalize("/keys/AuthKey_ABC123.p8"),
+    "-authenticationKeyID",
+    "ABC123",
+    "-authenticationKeyIssuerID",
+    "11111111-2222-3333-4444-555555555555",
+  ];
+  const exportInput = {
+    archivePath: "/out/GOAT2.xcarchive",
+    exportOptionsPlistPath: "/out/ExportOptions.plist",
+    exportPath: "/out/export",
+  } as const;
+  const baseArchiveArgs = [
+    "-allowProvisioningUpdates",
+    "-allowProvisioningDeviceRegistration",
+    "DEVELOPMENT_TEAM=U9ATA49N28",
+    "CODE_SIGN_STYLE=Automatic",
+    "CURRENT_PROJECT_VERSION=77",
+  ];
+  const baseExportArgs = [
+    "-exportArchive",
+    "-archivePath",
+    "/out/GOAT2.xcarchive",
+    "-exportOptionsPlist",
+    "/out/ExportOptions.plist",
+    "-exportPath",
+    "/out/export",
+    "-allowProvisioningUpdates",
+  ];
+
+  it("exports with Xcode's signed-in Apple Account by default while ASC REST distribution keeps the API key", () => {
+    const options = parseOptions(["--build-number", "77"]);
+    assert.equal(options.xcodebuildApiKey, false);
+    const authArgs = xcodebuildAuthArgs(options, ascEnv);
+    assert.equal(authArgs, null);
+    const args = exportArchiveArgs({ ...exportInput, authArgs });
+    assert.deepEqual(args, baseExportArgs);
+    assert.ok(!args.some((arg) => arg.startsWith("-authenticationKey")));
+    assert.deepEqual(archiveSigningArgs({ teamId: "U9ATA49N28", buildNumber: "77", authArgs }), baseArchiveArgs);
+
+    const credentials = resolveAscCredentials(ascEnv);
+    assert.notEqual(credentials, null);
+    assert.deepEqual(resolveExternalDistributionPlan(options, ascEnv, credentials), {
+      enabled: true,
+      groupTarget: "GOAT 2 Beta",
+      whatToTest: "GOAT 2 mobile beta (build 77).",
+    });
+  });
+
+  it("passes the ASC API key to xcodebuild when --xcodebuild-api-key opts in", () => {
+    const options = parseOptions(["--xcodebuild-api-key", "--export-only"]);
+    assert.equal(options.xcodebuildApiKey, true);
+    const authArgs = xcodebuildAuthArgs(options, ascEnv);
+    assert.deepEqual(authArgs, keyArgs);
+    assert.deepEqual(exportArchiveArgs({ ...exportInput, authArgs }), [...baseExportArgs, ...keyArgs]);
+    assert.deepEqual(archiveSigningArgs({ teamId: "U9ATA49N28", buildNumber: "77", authArgs }), [
+      ...baseArchiveArgs.slice(0, 2),
+      ...keyArgs,
+      ...baseArchiveArgs.slice(2),
+    ]);
+  });
+
+  it("reads GOAT2_XCODEBUILD_USE_ASC_API_KEY from ~/.appstoreconnect/goat2.env with the key", () => {
+    const overlay = (file: string) =>
+      loadAscEnvOverlay({}, { homeDir: "/home/tester", existsSync: () => true, readFileSync: () => file });
+    const keyFile = `ASC_KEY_PATH=/keys/AuthKey_ABC123.p8
+ASC_KEY_ID=ABC123
+ASC_ISSUER_ID=11111111-2222-3333-4444-555555555555
+`;
+    assert.deepEqual(
+      xcodebuildAuthArgs(parseOptions([]), overlay(`${keyFile}GOAT2_XCODEBUILD_USE_ASC_API_KEY=1
+`)),
+      keyArgs,
+    );
+    assert.equal(xcodebuildAuthArgs(parseOptions([]), overlay(`${keyFile}GOAT2_XCODEBUILD_USE_ASC_API_KEY=0
+`)), null);
+    assert.equal(xcodebuildAuthArgs(parseOptions([]), overlay(keyFile)), null);
+  });
+
+  it("passes the ASC API key to xcodebuild when GOAT2_XCODEBUILD_USE_ASC_API_KEY=1 opts in", () => {
+    const options = parseOptions([]);
+    assert.deepEqual(
+      xcodebuildAuthArgs(options, { ...ascEnv, GOAT2_XCODEBUILD_USE_ASC_API_KEY: "1" }),
+      keyArgs,
+    );
+    assert.deepEqual(
+      xcodebuildAuthArgs(options, { ...ascEnv, GOAT2_XCODEBUILD_USE_ASC_API_KEY: " 1 " }),
+      keyArgs,
+    );
+    assert.equal(xcodebuildAuthArgs(options, { ...ascEnv, GOAT2_XCODEBUILD_USE_ASC_API_KEY: "0" }), null);
+    assert.equal(xcodebuildAuthArgs(options, { ...ascEnv, GOAT2_XCODEBUILD_USE_ASC_API_KEY: "" }), null);
+    assert.throws(
+      () => xcodebuildAuthArgs(options, { ...ascEnv, GOAT2_XCODEBUILD_USE_ASC_API_KEY: "yes" }),
+      /GOAT2_XCODEBUILD_USE_ASC_API_KEY must be 1 or 0/,
+    );
+  });
+
+  it("fails fast when xcodebuild is told to use an API key that is not configured", () => {
+    assert.throws(
+      () => xcodebuildAuthArgs(parseOptions(["--xcodebuild-api-key"]), {}),
+      /--xcodebuild-api-key.*requires ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID/,
+    );
+    assert.throws(
+      () => xcodebuildAuthArgs(parseOptions([]), { GOAT2_XCODEBUILD_USE_ASC_API_KEY: "1" }),
+      /requires ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID/,
+    );
+    assert.throws(
+      () => xcodebuildAuthArgs(parseOptions(["--xcodebuild-api-key"]), { ASC_KEY_ID: "ABC123" }),
+      /ASC_KEY_PATH/,
+    );
+  });
+
+  it("rejects --xcodebuild-api-key in modes that never sign with xcodebuild", () => {
+    assert.throws(
+      () => parseOptions(["--simulator", "--xcodebuild-api-key"]),
+      /Cannot combine --simulator with --xcodebuild-api-key/,
+    );
+    assert.throws(
+      () =>
+        parseOptions([
+          "--distribute-only",
+          "--build-number",
+          "42",
+          "--short-version",
+          "1.0.0",
+          "--xcodebuild-api-key",
+        ]),
+      /Cannot combine --distribute-only with --xcodebuild-api-key/,
     );
   });
 });

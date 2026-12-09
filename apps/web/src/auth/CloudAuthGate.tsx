@@ -6,6 +6,7 @@ import "./recessedOnboarding.css";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
 import { formatEarlyAccessInputChange, isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
+import { OnboardingDiagnosticsBanner } from "../settings/onboarding/OnboardingDiagnosticsBanner.tsx";
 import { StatusPill } from "../settings/projects/styles.tsx";
 import { hasDesktopOpener, openInDesktopBrowser, startSignInFromTap } from "./signInTab.ts";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "@v1/solar";
@@ -754,11 +755,7 @@ export function CloudAuthGate({
                             {tr("authGate.handoffConnectCta")}
                           </button>
                         </div>
-                        {handoffError ? (
-                          <div role="alert" data-auth-gate-handoff-error="" className="goat2-onb-copy" style={ALERT_BOX}>
-                            {handoffError}
-                          </div>
-                        ) : null}
+                        {handoffError ? <OnboardingDiagnosticsBanner error={handoffError} stage="auth" primaryDataAttr="data-auth-gate-handoff-error" preserveRawMessage /> : null}
                       </form>
                     ) : null}
                   </div>
@@ -857,11 +854,7 @@ export function CloudAuthGate({
                     }}
                     style={CODE_INPUT_STYLE}
                   />
-                  {inviteError ? (
-                    <div role="alert" data-auth-gate-invite-error="" className="goat2-onb-copy" style={ALERT_BOX}>
-                      {inviteError}
-                    </div>
-                  ) : null}
+                  {inviteError ? <OnboardingDiagnosticsBanner error={inviteError} stage="auth" primaryDataAttr="data-auth-gate-invite-error" preserveRawMessage /> : null}
                   <button
                     type="submit"
                     className="goat2-onb-btn-primary"
@@ -922,11 +915,7 @@ export function CloudAuthGate({
                 ) : null}
               </div>
 
-              {loginError ? (
-                <div role="alert" data-auth-gate-login-error="" className="goat2-onb-copy" style={ALERT_BOX}>
-                  {loginError}
-                </div>
-              ) : null}
+              {loginError ? <OnboardingDiagnosticsBanner error={loginError} stage="auth" primaryDataAttr="data-auth-gate-login-error" preserveRawMessage /> : null}
             </div>
           ) : null}
 

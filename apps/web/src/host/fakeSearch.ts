@@ -32,9 +32,8 @@ function threadHits(thread: FakeThread, needle: string, titlesOnly: boolean, max
     for (const line of [...thread.lines].reverse()) {
       if (found.length >= max) break;
       if (line.type !== "item.completed") continue;
-      // Demo items of kinds this build does not know have no body.
-      const body = (line.item as { body?: TurnItemBody }).body;
-      if (!body) continue;
+      // A line's item carries its kind's fields itself (TurnItem is the common fields & TurnItemBody, flattened on the wire).
+      const body = line.item as TurnItemBody;
       // TurnItemBody is an open union (unknown kinds pass through), so its `type` does not narrow it.
       let message: { text: string; messageId: string; answer: boolean } | null = null;
       if (body.type === "user_message") {

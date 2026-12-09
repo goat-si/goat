@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`POST /api/mcp/oauth/login`.",
+  "properties": {
+    "clientId": {
+      "description": "A pre-registered public client id, used when the server has no Dynamic Client Registration\n(or instead of it).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scopes": {
+      "description": "Scopes to request; absent uses the server's advertised `scopes_supported` or none.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "server": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "server"
+  ],
+  "title": "McpOAuthLoginRequest",
+  "type": "object"
+}

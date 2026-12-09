@@ -21,7 +21,7 @@ import {
   textInputStyle,
 } from "./onboardingStyles.ts";
 
-const MACHINE_NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+import { derivePenMachineSlug, isValidPenMachineName } from "./machineSlug.ts";
 // Pen's owner-name rule: 1 to 64 characters, not blank, no control or format characters.
 const OWNER_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
 
@@ -32,21 +32,7 @@ export function validOwnerName(name: string): boolean {
 }
 
 export function validMachineName(name: string): boolean {
-  return MACHINE_NAME.test(name);
-}
-
-function suggestMachineSlug(raw: string): string | null {
-  const candidate = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[\s_]+/gu, "-")
-    .replace(/[^a-z0-9._-]+/gu, "")
-    .replace(/^[^a-z0-9]+/u, "")
-    .replace(/[-._]+$/u, "")
-    .slice(0, 32)
-    .replace(/[-._]+$/u, "");
-  if (!candidate || candidate === raw || !MACHINE_NAME.test(candidate)) return null;
-  return candidate;
+  return isValidPenMachineName(name);
 }
 
 export type OnboardingIdentitySaveResult = { readonly ok: true } | { readonly ok: false; readonly message: string };
@@ -101,6 +87,7 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
 
   const ownerOk = validOwnerName(ownerName);
   const machineOk = validMachineName(machineName);
+  const suggestedSlug = !machineOk ? derivePenMachineSlug(machineName) : null;
   const keepsSharedName = identity.sharedName != null && machineName === identity.machineName;
   const canSave = ownerOk && machineOk && !saving;
   const primaryLabel = saving
@@ -190,19 +177,19 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
               ? webT("onboarding.j0.machineHint", { name: machineName })
               : webT("onboarding.j0.machineInvalid")}
           </p>
-          {!machineOk ? (() => {
-            const suggested = suggestMachineSlug(machineName);
-            return suggested ? (
+          {suggestedSlug !== null ? (
+            <div data-identity-machine-slug-suggestion="" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span style={hintStyle}>{webT("onboarding.j0.machineAsciiSuggestion", { slug: suggestedSlug })}</span>
               <button
                 type="button"
-                data-identity-machine-suggest=""
-                onClick={() => setMachineName(suggested)}
-                style={{ ...secondaryButtonStyle, alignSelf: "flex-start", paddingBlock: 5, paddingInline: 10, fontSize: 12 }}
+                data-identity-use-slug=""
+                onClick={() => setMachineName(suggestedSlug)}
+                style={{ ...secondaryButtonStyle, height: 26, padding: "0 10px", fontSize: 12 }}
               >
-                {webT("onboarding.j0.machineUseSuggested", { name: suggested })}
+                {webT("onboarding.j0.machineUseSlug", { slug: suggestedSlug })}
               </button>
-            ) : null;
-          })() : null}
+            </div>
+          ) : null}
           {keepsSharedName ? (
             <p data-identity-shared-name={identity.sharedName ?? ""} style={warnStyle}>
               <TriangleAlertIcon aria-hidden="true" size={14} style={{ color: "var(--goat2-status-warn)", flexShrink: 0, marginTop: 2 }} />
