@@ -514,6 +514,11 @@ async fn fresh_default_config_readies_virtual_devices_and_usb_physical_phones() 
         DeviceIdleConfig::default(),
         factory,
     );
+    // adb reads the phone's hardware serial; an automatic USB grant needs it (plan 2026-12-09 S12).
+    devices.set_android_adb_probe_for_test(Arc::new(|serial: &str, read| {
+        (read == goat2_host_device::AndroidRead::HardwareSerial && serial == SERIAL)
+            .then(|| b"HW-1".to_vec())
+    }));
     let (_cua_tx, cua_rx) = watch::channel(ComputerUseControlState::default());
     let policy = HostPhoneAccessPolicy::new(Arc::clone(&devices), cua_rx, Arc::new(|_| None));
     let thread = ThreadId::new("thr-fresh");

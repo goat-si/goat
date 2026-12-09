@@ -1,7 +1,8 @@
-//! Plan 2026-12-09 S12: physical phones on USB start with agent control; a person's Disable/Revoke is
-//! saved and survives restart, replug and rediscovery; a revoke takes effect in memory before it is saved
-//! and stays in effect when the save fails; leases end when a phone leaves USB; the hardware serial of an
-//! automatic grant is recorded.
+//! Plan 2026-12-09 S12: physical phones on USB start with agent control once their hardware serial is
+//! read; a person's Disable/Revoke is saved (adb serial and hardware serial) and survives restart, replug,
+//! rediscovery and other transports of the same phone; a revoke takes effect in memory before it is saved
+//! and stays in effect when the save fails; an Enable is saved before it takes effect; every discovery pass
+//! ends the leases of phones that left USB or changed behind the same adb serial.
 
 use std::sync::{Arc, Mutex};
 
@@ -9,10 +10,13 @@ use async_trait::async_trait;
 
 use super::phone_relay::AndroidRead;
 use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
-use super::{DeviceService, DeviceServiceState, PhoneEngineBridge};
+use super::{
+    DeviceOpenInput, DevicePlatform, DeviceService, DeviceServiceState, PhoneEngineBridge,
+};
 
 const USB: &str = "R5CT1ABC";
 const TCP: &str = "192.168.0.7:41234";
+const EMULATOR: &str = "emulator-5554";
 
 fn phone(id: &str) -> FakeHubDevice {
     FakeHubDevice::android(id, "Pixel 9").booted().physical()
@@ -46,10 +50,42 @@ impl PhoneEngineBridge for RecordingBridge {
     }
 }
 
-async fn service(dir: &std::path::Path, fake: Arc<FakeDeviceHost>) -> Arc<DeviceService> {
+/// Hardware serials adb would read, by adb serial (absent: unreadable).
+type Identities = Arc<Mutex<Vec<(String, String)>>>;
+
+async fn service_with(
+    dir: &std::path::Path,
+    fake: Arc<FakeDeviceHost>,
+    identities: Identities,
+) -> Arc<DeviceService> {
     let svc = DeviceService::with_host(dir.to_path_buf(), "tok".into(), fake);
+    svc.set_android_adb_probe_for_test(Arc::new(move |serial: &str, read: AndroidRead| {
+        (read == AndroidRead::HardwareSerial)
+            .then(|| {
+                identities
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(s, _)| s == serial)
+                    .map(|(_, hw)| hw.clone().into_bytes())
+            })
+            .flatten()
+    }));
     enable_device_support(&svc, true).await;
     svc
+}
+
+fn identities(pairs: &[(&str, &str)]) -> Identities {
+    Arc::new(Mutex::new(
+        pairs
+            .iter()
+            .map(|(s, hw)| ((*s).to_owned(), (*hw).to_owned()))
+            .collect(),
+    ))
+}
+
+async fn service(dir: &std::path::Path, fake: Arc<FakeDeviceHost>) -> Arc<DeviceService> {
+    service_with(dir, fake, identities(&[(USB, "HW-1"), (TCP, "HW-1")])).await
 }
 
 #[tokio::test]
@@ -60,6 +96,20 @@ async fn usb_android_starts_with_control_and_wifi_stays_read_only() {
     let state = svc.list(false, None).await.unwrap();
     assert_eq!(allow_control(&state, USB), Some(Some(true)));
     assert_eq!(allow_control(&state, TCP), Some(Some(false)));
+    assert_eq!(
+        svc.android_grant_hardware_serial(None, USB).as_deref(),
+        Some("HW-1")
+    );
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn no_automatic_grant_while_the_hardware_serial_cannot_be_read() {
+    let fake = FakeDeviceHost::with_android(vec![phone(USB)]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = service_with(tmp.path(), fake, identities(&[])).await;
+    let state = svc.list(false, None).await.unwrap();
+    assert_eq!(allow_control(&state, USB), Some(Some(false)));
     svc.shutdown_all().await;
 }
 
@@ -78,7 +128,6 @@ async fn android_revoke_survives_rediscovery_replug_and_restart_until_enabled() 
         .unwrap();
     assert_eq!(allow_control(&state, USB), Some(Some(false)));
     assert!(bridge.revoked.lock().unwrap().iter().any(|s| s == USB));
-    // Rediscovery and a replug keep the revoke.
     let state = svc.list(false, None).await.unwrap();
     assert_eq!(allow_control(&state, USB), Some(Some(false)));
     assert!(fake.hub().remove_device(USB));
@@ -88,13 +137,17 @@ async fn android_revoke_survives_rediscovery_replug_and_restart_until_enabled() 
     assert_eq!(allow_control(&state, USB), Some(Some(false)));
     svc.shutdown_all().await;
 
-    // A restart keeps it too.
     let svc = service(tmp.path(), fake.clone()).await;
     let state = svc.list(false, None).await.unwrap();
     assert_eq!(allow_control(&state, USB), Some(Some(false)));
-    // Enable clears it, and that is saved as well.
     let state = svc
-        .set_physical_android_control(None, USB, true, None, svc.android_control_generation())
+        .set_physical_android_control(
+            None,
+            USB,
+            true,
+            Some("HW-1".into()),
+            svc.android_control_generation(),
+        )
         .await
         .unwrap();
     assert_eq!(allow_control(&state, USB), Some(Some(true)));
@@ -105,13 +158,33 @@ async fn android_revoke_survives_rediscovery_replug_and_restart_until_enabled() 
     svc.shutdown_all().await;
 }
 
+/// C-gate R1 #2: revoking the phone through its Wi-Fi transport also holds for its USB transport (same
+/// hardware serial), across a restart.
+#[tokio::test]
+async fn a_revoke_through_wifi_holds_for_the_same_phone_on_usb() {
+    let fake = FakeDeviceHost::with_android(vec![phone(TCP)]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = service(tmp.path(), fake.clone()).await;
+    svc.list(false, None).await.unwrap();
+    svc.set_physical_android_control(None, TCP, false, None, svc.android_control_generation())
+        .await
+        .unwrap();
+    fake.hub().add_device(phone(USB));
+    let state = svc.list(false, None).await.unwrap();
+    assert_eq!(allow_control(&state, USB), Some(Some(false)));
+    svc.shutdown_all().await;
+    let svc = service(tmp.path(), fake).await;
+    let state = svc.list(false, None).await.unwrap();
+    assert_eq!(allow_control(&state, USB), Some(Some(false)));
+    svc.shutdown_all().await;
+}
+
 #[tokio::test]
 async fn a_revoke_whose_save_fails_keeps_the_phone_read_only() {
     let fake = FakeDeviceHost::with_android(vec![phone(USB)]);
     let tmp = tempfile::tempdir().unwrap();
     let svc = service(tmp.path(), fake).await;
     svc.list(false, None).await.unwrap();
-    // A directory where config.json belongs makes every save fail.
     let config = tmp.path().join("device").join("config.json");
     std::fs::remove_file(&config).ok();
     std::fs::create_dir_all(&config).unwrap();
@@ -121,17 +194,59 @@ async fn a_revoke_whose_save_fails_keeps_the_phone_read_only() {
         .await
         .unwrap_err();
     assert_eq!(err.reason, "settings_failed");
-    let state = svc.state().await;
-    assert_eq!(allow_control(&state, USB), Some(Some(false)));
-    // Rediscovery never re-grants it while the revoke is unsaved.
+    assert_eq!(allow_control(&svc.state().await, USB), Some(Some(false)));
     let state = svc.list(false, None).await.unwrap();
     assert_eq!(allow_control(&state, USB), Some(Some(false)));
     svc.shutdown_all().await;
 }
 
+/// C-gate R1 #1: an Enable whose save fails changes nothing: no grant is published, and discovery does
+/// not grant the revoked phone either.
 #[tokio::test]
-async fn leaving_usb_ends_the_automatic_grant_and_its_lease() {
+async fn an_enable_whose_save_fails_leaves_the_phone_revoked() {
     let fake = FakeDeviceHost::with_android(vec![phone(USB)]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = service(tmp.path(), fake).await;
+    svc.list(false, None).await.unwrap();
+    svc.set_physical_android_control(None, USB, false, None, svc.android_control_generation())
+        .await
+        .unwrap();
+    let config = tmp.path().join("device").join("config.json");
+    std::fs::remove_file(&config).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let mut events = svc.subscribe();
+
+    let err = svc
+        .set_physical_android_control(
+            None,
+            USB,
+            true,
+            Some("HW-1".into()),
+            svc.android_control_generation(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, "settings_failed");
+    while let Ok(state) = events.try_recv() {
+        assert_ne!(
+            allow_control(&state, USB),
+            Some(Some(true)),
+            "an unsaved Enable was published"
+        );
+    }
+    let state = svc.list(false, None).await.unwrap();
+    assert_eq!(allow_control(&state, USB), Some(Some(false)));
+    svc.shutdown_all().await;
+}
+
+/// C-gate R1 #3: any discovery pass (here the one `open` runs, no list) ends the lease of a phone that
+/// left USB.
+#[tokio::test]
+async fn leaving_usb_ends_the_automatic_grant_and_its_lease_on_any_discovery_pass() {
+    let fake = FakeDeviceHost::with_android(vec![
+        phone(USB),
+        FakeHubDevice::android(EMULATOR, "goat-dev").booted(),
+    ]);
     let tmp = tempfile::tempdir().unwrap();
     let svc = service(tmp.path(), fake.clone()).await;
     let bridge = Arc::new(RecordingBridge::default());
@@ -139,11 +254,18 @@ async fn leaving_usb_ends_the_automatic_grant_and_its_lease() {
     let state = svc.list(false, None).await.unwrap();
     assert_eq!(allow_control(&state, USB), Some(Some(true)));
 
-    // Unplugged, the phone stays reachable over Wi-Fi only: no automatic grant there, and the USB
-    // lease is ended.
     assert!(fake.hub().remove_device(USB));
     fake.hub().add_device(phone(TCP));
-    let state = svc.list(false, None).await.unwrap();
+    svc.open(DeviceOpenInput {
+        thread_id: "thr-open".into(),
+        host_id: None,
+        device_id: EMULATOR.into(),
+        platform: DevicePlatform::Android,
+        boot: Some(false),
+    })
+    .await
+    .unwrap();
+    let state = svc.state().await;
     assert_eq!(allow_control(&state, USB), None);
     assert_eq!(allow_control(&state, TCP), Some(Some(false)));
     assert!(!svc.has_physical_android_control_grants(None));
@@ -155,14 +277,37 @@ async fn leaving_usb_ends_the_automatic_grant_and_its_lease() {
     svc.shutdown_all().await;
 }
 
+/// C-gate R1 #4: another phone behind the same adb serial never inherits the grant.
+#[tokio::test]
+async fn a_different_phone_behind_the_same_serial_loses_the_grant() {
+    let fake = FakeDeviceHost::with_android(vec![phone(USB)]);
+    let tmp = tempfile::tempdir().unwrap();
+    let ids = identities(&[(USB, "HW-1")]);
+    let svc = service_with(tmp.path(), fake, ids.clone()).await;
+    let bridge = Arc::new(RecordingBridge::default());
+    svc.attach_phone_bridge(bridge.clone());
+    let state = svc.list(false, None).await.unwrap();
+    assert_eq!(allow_control(&state, USB), Some(Some(true)));
+
+    *ids.lock().unwrap() = vec![(USB.to_owned(), "HW-2".to_owned())];
+    let state = svc.list(false, None).await.unwrap();
+    assert_eq!(allow_control(&state, USB), Some(Some(false)));
+    assert!(bridge.revoked.lock().unwrap().iter().any(|s| s == USB));
+    // The new phone is not revoked by a person: the next pass grants it under its own identity.
+    let state = svc.list(false, None).await.unwrap();
+    assert_eq!(allow_control(&state, USB), Some(Some(true)));
+    assert_eq!(
+        svc.android_grant_hardware_serial(None, USB).as_deref(),
+        Some("HW-2")
+    );
+    svc.shutdown_all().await;
+}
+
 #[tokio::test]
 async fn an_automatic_grant_records_the_hardware_serial() {
     let fake = FakeDeviceHost::with_android(vec![phone(USB)]);
     let tmp = tempfile::tempdir().unwrap();
-    let svc = service(tmp.path(), fake).await;
-    svc.set_android_adb_probe_for_test(Arc::new(|serial: &str, read: AndroidRead| {
-        (read == AndroidRead::HardwareSerial && serial == USB).then(|| b"HW-USB-1".to_vec())
-    }));
+    let svc = service_with(tmp.path(), fake, identities(&[(USB, "HW-USB-1")])).await;
     svc.list(false, None).await.unwrap();
     assert_eq!(
         svc.android_grant_hardware_serial(None, USB).as_deref(),

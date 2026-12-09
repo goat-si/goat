@@ -2828,3 +2828,47 @@ async fn physical_ios_usb_default_and_saved_disable_survive_restart() {
     restarted.shutdown_all().await;
     f.server.abort();
 }
+
+/// C-gate R1 #1 (iOS): after a restart a revoked iPhone's Enable whose save fails changes nothing, and
+/// discovery meanwhile never grants it.
+#[tokio::test]
+async fn physical_ios_enable_whose_save_fails_keeps_a_revoked_phone_read_only() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let _ = f.service.list(false, None).await.unwrap();
+    let res = f
+        .post(
+            &f.physical("control-mode"),
+            UI,
+            json!({"allowControl": false}),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let data_dir = f._dir.path().to_path_buf();
+    let backend = f.backend.clone();
+    f.service.shutdown_all().await;
+    let factory: PhysicalIosFactory =
+        Arc::new(move || Ok(Arc::new(PhysicalIosService::new(backend.clone()))));
+    let restarted = DeviceService::with_host_and_physical_ios(
+        data_dir.clone(),
+        UI.into(),
+        FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]),
+        DeviceIdleConfig::default(),
+        factory,
+    );
+    enable_device_support(&restarted, true).await;
+    let config = data_dir.join("device").join("config.json");
+    std::fs::remove_file(&config).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let phys = restarted.resolve_physical_ios().unwrap();
+    let err = restarted
+        .set_physical_ios_control(&phys, UDID, true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "settings_failed");
+    let _ = restarted.list(false, None).await.unwrap();
+    assert_eq!(physical_summary(&restarted).allow_control, Some(false));
+    restarted.shutdown_all().await;
+    f.server.abort();
+}

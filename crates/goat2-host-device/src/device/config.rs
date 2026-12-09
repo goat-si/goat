@@ -27,6 +27,12 @@ pub(super) fn android_control_key(serial: &str) -> String {
     format!("android:{serial}")
 }
 
+/// The persisted key of a physical Android phone's control choice by its hardware serial (`ro.serialno`):
+/// a revoke through one transport (Wi-Fi) then also holds for the phone's other transports (USB).
+pub(super) fn android_hardware_key(hardware_serial: &str) -> String {
+    format!("android-hw:{hardware_serial}")
+}
+
 /// Whether a physical phone on USB may be controlled by agents without a person's grant: on by
 /// default (owner 2026-12-09), never for a phone a person disabled or revoked.
 pub(super) fn usb_control_allowed(cfg: &PersistedDeviceConfig, key: &str) -> bool {
