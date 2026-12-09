@@ -2118,6 +2118,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             disabled_built_in_skills,
             provider_order,
             remote_live_access: _,
+            notifications: _,
             machine: _,
             blocked_browser_hosts: _,
         } => {

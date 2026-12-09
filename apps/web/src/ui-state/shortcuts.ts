@@ -31,6 +31,8 @@ export type DailyShortcutAction =
   | { readonly type: "copy_thread_reference" }
   | { readonly type: "open_favorite_editor" }
   | { readonly type: "open_settings" }
+  | { readonly type: "toggle_shortcuts_help" }
+  | { readonly type: "navigate_history"; readonly direction: "back" | "forward" }
   | { readonly type: "open_usage" }
   | { readonly type: "open_inbox" }
   | { readonly type: "next_needs_answer" }
@@ -68,9 +70,11 @@ export interface DailyShortcutContext {
   readonly inNonComposerInput: boolean;
   readonly inContentEditable: boolean;
   readonly inSideChat: boolean;
+  readonly inBrowserSurface?: boolean | undefined;
   readonly inKeybindingCapture: boolean;
   readonly hasOverlay: boolean;
   readonly modelPickerOpen?: boolean | undefined;
+  readonly shortcutsHelpOpen?: boolean | undefined;
   readonly hasOtherOverlay?: boolean | undefined;
   readonly inExpandedCombobox?: boolean | undefined;
   readonly canStopTurn: boolean;
@@ -134,6 +138,10 @@ export function resolveDailyShortcut(
     !ctx.inTerminal &&
     !ctx.hasOtherOverlay &&
     (!ctx.hasOverlay || ctx.modelPickerOpen === true);
+  const canToggleShortcutsHelp =
+    !ctx.inTerminal &&
+    !ctx.hasOtherOverlay &&
+    (!ctx.hasOverlay || ctx.shortcutsHelpOpen === true);
 
   if (lookup) {
     const command = lookup.resolveCommand(event, {
@@ -147,6 +155,7 @@ export function resolveDailyShortcut(
         case "commandPalette.toggle":
           return { type: "open_command_palette" };
         case "sidebar.toggle": {
+          if (event.ctrlKey && ctx.inTerminal) return null;
           const isBareModB = mod && !event.shiftKey && !event.altKey && (key === "b" || event.code === "KeyB");
           if (ctx.inContentEditable && isBareModB) return null;
           return { type: "toggle_sidebar" };
@@ -154,6 +163,10 @@ export function resolveDailyShortcut(
         case "sidebar.toggleActivity":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "toggle_sidebar_activity" };
+        case "navigation.back":
+        case "navigation.forward":
+          if (ctx.hasOverlay || ctx.inTerminal || ctx.inBrowserSurface) return null;
+          return { type: "navigate_history", direction: command === "navigation.back" ? "back" : "forward" };
         case "chat.new":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "new_thread" };
@@ -206,8 +219,17 @@ export function resolveDailyShortcut(
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "copy_thread_reference" };
         case "editor.openFavorite":
-          if (ctx.hasOverlay) return null;
+          if (ctx.hasOverlay || (event.ctrlKey && ctx.inTerminal)) return null;
           return { type: "open_favorite_editor" };
+        case "settings.open":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: "open_settings" };
+        case "shortcuts.help":
+          if (!canToggleShortcutsHelp) return null;
+          return { type: "toggle_shortcuts_help" };
+        case "thread.stop":
+          if (!ctx.canStopTurn || ctx.hasOverlay || ctx.inTerminal || ctx.inSideChat || ctx.inNonComposerInput) return null;
+          return { type: "stop_turn" };
         case "usage.open":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "open_usage" };
@@ -248,20 +270,11 @@ export function resolveDailyShortcut(
       mod &&
       !event.shiftKey &&
       !event.altKey &&
+      !(event.ctrlKey && ctx.inTerminal) &&
       (key === "\\" || event.code === "Backslash") &&
       (lookup.isDefaultCommandBinding?.("rightPanel.toggle") ?? false)
     ) {
       return { type: "toggle_right_panel" };
-    }
-    // Cmd+, (macOS) / Ctrl+, (Windows/Linux) -> open Settings (matches RailAccountMenu shortcut hint).
-    if (mod && !event.shiftKey && !event.altKey && (key === "," || event.code === "Comma")) {
-      if (ctx.hasOverlay || ctx.inTerminal) return null;
-      return { type: "open_settings" };
-    }
-    // Cmd+U (macOS) / Ctrl+U (Windows/Linux) -> toggle Usage screen (matches GOAT 1 !terminalFocus).
-    if (mod && !event.shiftKey && !event.altKey && (key === "u" || event.code === "KeyU")) {
-      if (ctx.hasOverlay || ctx.inTerminal) return null;
-      return { type: "open_usage" };
     }
     return null;
   }
@@ -304,6 +317,10 @@ export function resolveDailyShortcut(
       if (ctx.hasOverlay || ctx.inTerminal) return null;
       return { type: "copy_thread_reference" };
     }
+    if (key === "/" || key === "?" || event.code === "Slash") {
+      if (!canToggleShortcutsHelp) return null;
+      return { type: "toggle_shortcuts_help" };
+    }
     return null;
   }
 
@@ -312,20 +329,21 @@ export function resolveDailyShortcut(
     return { type: "open_command_palette" };
   }
 
-  // Cmd+B -> toggle main sidebar (skip contenteditable rich text bold).
+  // Cmd+B -> toggle main sidebar (skip contenteditable rich text bold and Windows/Linux terminal Ctrl+B).
   if (key === "b" || event.code === "KeyB") {
-    if (ctx.inContentEditable) return null;
+    if (ctx.inContentEditable || (event.ctrlKey && ctx.inTerminal)) return null;
     return { type: "toggle_sidebar" };
   }
 
-  // Cmd+\ -> toggle right panel.
+  // Cmd+\ -> toggle right panel (skip Windows/Linux terminal Ctrl+\ SIGQUIT).
   if (key === "\\" || event.code === "Backslash") {
+    if (event.ctrlKey && ctx.inTerminal) return null;
     return { type: "toggle_right_panel" };
   }
 
   // Cmd+O -> open active thread/project workspace in favorite editor (v1 editor.openFavorite).
   if (key === "o" || event.code === "KeyO") {
-    if (ctx.hasOverlay) return null;
+    if (ctx.hasOverlay || (event.ctrlKey && ctx.inTerminal)) return null;
     return { type: "open_favorite_editor" };
   }
 
@@ -354,6 +372,16 @@ export function resolveDailyShortcut(
   if (key === "w" || event.code === "KeyW") {
     if (ctx.hasOverlay) return null;
     return { type: "close_active" };
+  }
+
+  // Cmd+[ / Cmd+] -> navigation history back / forward (yield to focused browser surface & overlays).
+  if (key === "[" || event.code === "BracketLeft") {
+    if (ctx.hasOverlay || ctx.inBrowserSurface) return null;
+    return { type: "navigate_history", direction: "back" };
+  }
+  if (key === "]" || event.code === "BracketRight") {
+    if (ctx.hasOverlay || ctx.inBrowserSurface) return null;
+    return { type: "navigate_history", direction: "forward" };
   }
 
   // Cmd+, (macOS) / Ctrl+, (Windows/Linux) -> open Settings (guarded while overlay or terminal is focused).
@@ -440,32 +468,40 @@ export function readDomShortcutContext(
     Boolean(target?.closest?.('[data-goat2-composer-editor="true"]'));
   const inNonComposerInput = inEditable && !isMainComposer;
   const inSideChat = Boolean(target?.closest?.("[data-side-chat-surface]"));
+  const inBrowserSurface = Boolean(
+    tag === "WEBVIEW" || target?.closest?.("[data-goat2-browser-tab], [data-browser-surface-overlay]"),
+  );
   const inTerminal = Boolean(target?.closest?.(TERMINAL_SELECTOR));
   const inKeybindingCapture = Boolean(target?.closest?.("[data-keybinding-capture]"));
   const inExpandedCombobox = Boolean(target?.closest?.('[role="combobox"][aria-expanded="true"]'));
   let modelPickerOpen = false;
+  let shortcutsHelpOpen = false;
   let hasOtherOverlay = opts.confirmDialogActive;
+  const classifyOverlay = (el: Element) => {
+    if (typeof el.hasAttribute === "function" && el.hasAttribute("data-model-panel")) {
+      modelPickerOpen = true;
+    } else if (
+      (typeof el.hasAttribute === "function" && el.hasAttribute("data-shortcuts-cheatsheet")) ||
+      (typeof el.closest === "function" && el.closest("[data-shortcuts-cheatsheet]") !== null)
+    ) {
+      shortcutsHelpOpen = true;
+    } else {
+      hasOtherOverlay = true;
+    }
+  };
   if (doc && typeof doc.querySelectorAll === "function") {
     const overlays = doc.querySelectorAll(MODAL_OR_POPOVER_SELECTOR);
     for (const el of overlays) {
       if (isNonBlockingOverlayElement(el)) continue;
-      if (typeof el.hasAttribute === "function" && el.hasAttribute("data-model-panel")) {
-        modelPickerOpen = true;
-      } else {
-        hasOtherOverlay = true;
-      }
+      classifyOverlay(el);
     }
   } else if (doc && typeof doc.querySelector === "function") {
     const found = doc.querySelector(MODAL_OR_POPOVER_SELECTOR);
     if (found && !isNonBlockingOverlayElement(found)) {
-      if (typeof found.hasAttribute === "function" && found.hasAttribute("data-model-panel")) {
-        modelPickerOpen = true;
-      } else {
-        hasOtherOverlay = true;
-      }
+      classifyOverlay(found);
     }
   }
-  const hasOverlay = hasOtherOverlay || modelPickerOpen;
+  const hasOverlay = hasOtherOverlay || modelPickerOpen || shortcutsHelpOpen;
   const platform = opts.platform ?? (typeof navigator !== "undefined" ? navigator.platform : "");
   return {
     platform,
@@ -474,9 +510,11 @@ export function readDomShortcutContext(
     inNonComposerInput,
     inContentEditable,
     inSideChat,
+    inBrowserSurface,
     inKeybindingCapture,
     hasOverlay,
     modelPickerOpen,
+    shortcutsHelpOpen,
     hasOtherOverlay,
     inExpandedCombobox,
     canStopTurn: opts.canStopTurn,

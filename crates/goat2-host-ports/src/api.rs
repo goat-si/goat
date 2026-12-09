@@ -170,6 +170,16 @@ pub trait WsHost: Send + Sync + 'static {
     fn disconnect_ui(&self, conn_id: u64) {
         let _ = conn_id;
     }
+    /// Record a fire-and-forget client surface presence heartbeat for `conn_id`.
+    /// When `is_phone` is true, the host forces `ClientSurfaceKind::Mobile`.
+    fn update_presence(
+        &self,
+        conn_id: u64,
+        is_phone: bool,
+        update: goat2_host_kit::presence_registry::PresenceUpdate,
+    ) {
+        let _ = (conn_id, is_phone, update);
+    }
     /// The `providers` list: the current value (`None` until the first probes finished) and
     /// every change.
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {

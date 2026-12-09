@@ -102,19 +102,20 @@ export function FileChangeInlineDiff(props: {
   const workspaceRoot = selectedThreadCwd ?? undefined;
 
   const patch = ownPatch ?? (usesCheckpoint ? checkpoint.data?.diff : undefined);
+  const targetPathsKey =
+    item.type === "file_change" ? fileChangeTargetPaths(item).join("\0") : null;
   const files = useMemo(() => {
-    if (patch === undefined || item.type !== "file_change") return [];
+    if (patch === undefined || targetPathsKey === null) return [];
     const parsed = patchFiles(patch, `inline:${row.sourceItemId}`);
+    const targetPaths = targetPathsKey.length > 0 ? targetPathsKey.split("\0") : [];
     const matched = [
       ...new Set(
-        fileChangeTargetPaths(item).flatMap(
-          (path) => findPatchFile(parsed, path, workspaceRoot) ?? [],
-        ),
+        targetPaths.flatMap((path) => findPatchFile(parsed, path, workspaceRoot) ?? []),
       ),
     ];
     // An edit's own patch holds only its files, so show them even if a path is reported oddly.
     return matched.length > 0 || ownPatch === undefined ? matched : parsed;
-  }, [item, patch, ownPatch, row.sourceItemId, workspaceRoot]);
+  }, [patch, ownPatch, targetPathsKey, row.sourceItemId, workspaceRoot]);
 
   if (patch === undefined) {
     if (awaitingOwnPatch) return <InlineDiffNote>Loading diff…</InlineDiffNote>;

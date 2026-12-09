@@ -38,12 +38,12 @@ import { SplitThreadPane } from "../bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "../bot-home/SplitThreadLayout.tsx";
 import { BotPanelDock } from "../bot-home/BotPanelDock.tsx";
 import { restoreSplitFocus } from "../bot-home/splitFocus.ts";
-import { isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "@v1/surfaces";
+import { closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "@v1/surfaces";
 import { setProvidersOpener } from "../providers/navigation.ts";
 import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
 import { modShortcutLabel } from "../ui-state/shortcuts.ts";
-import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
+import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
 import { useMemoryDreamReview } from "../settings/memory/useMemoryDreamReview.ts";
 import { routineBotOptions } from "../settings/routines/types.ts";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
@@ -232,6 +232,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       },
       toggleBotRightPanel,
       closeRightPanelOverlay,
+      toggleShortcutsHelp,
+      closeShortcutsHelp,
     });
     const onKey = (e: KeyboardEvent) => {
       dispatchDailyShortcut(e, deps());
@@ -772,6 +774,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const hostedFullScreenOverlay: ReactNode = hostedFullScreenOverlayFor({ hostedTierGated, hostedAuthSnap, hostedSnap, isHostedLive, setAuthGateDismissed, showHostedMobileHandoff, showHostedMobileLite });
   const workspaceBlocked = authGateBlocking || hostedFullScreenOverlay !== null;
   const helpDialogs = useHelpDialogsState();
+  const shortcutsHelpOpen = useShortcutsHelpOpen();
   const activeReportThreadId =
     ui.mode === "threads" ? ui.threadId : ui.mode === "bots" ? (bot?.threadId ?? null) : null;
   const reportBuildStamp = build
@@ -837,6 +840,17 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           open={helpDialogs.reportOpen}
           activeThreadId={activeReportThreadId}
           build={reportBuildStamp}
+        />
+        <KeyboardShortcutsDialog
+          open={shortcutsHelpOpen}
+          onOpenSettings={() => {
+            setSettingsHash("");
+            setUi((s) => ({
+              mode: "settings",
+              settingsPath: SETTINGS_KEYBINDINGS_PATH,
+              settingsSearch: withPreservedScope(s.settingsSearch),
+            }));
+          }}
         />
       </div>
       {!authGateBlocking && hostedFullScreenOverlay ? (

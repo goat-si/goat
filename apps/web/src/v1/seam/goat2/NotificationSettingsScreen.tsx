@@ -30,9 +30,12 @@ import {
 } from "../hooks/useSettings";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select";
+import { Switch } from "../../components/ui/switch";
 import { ensureNotificationModeSynced } from "./notifications";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
+import type { HostNotificationSettings, QuietHoursSettings, TurnCompleteNotificationMode } from "@goat2/contracts-rs";
 import type * as Api from "./surfaces.types.ts";
 
 type Props = import("react").ComponentProps<typeof Api.NotificationSettingsScreen>;
@@ -106,6 +109,14 @@ export function NotificationSettingsScreen(props: Props) {
           <SettingsSection id="goat-bot-alerts" title={t("settings.notifications.botSectionTitle")}>
             <BotAlertRow {...props} />
           </SettingsSection>
+          {props.hostNotifications && props.onHostNotificationsChange ? (
+            <HostDeliverySection
+              value={props.hostNotifications}
+              onChange={props.onHostNotificationsChange}
+              saving={props.hostNotificationsSaving ?? false}
+              status={props.hostNotificationsStatus ?? null}
+            />
+          ) : null}
         </SettingsPageContainer>
       </FallbackToastProviders>
     </AppAtomRegistryProvider>
@@ -404,5 +415,248 @@ function AllowNotificationsRow() {
         </Button>
       }
     />
+  );
+}
+
+const TURN_COMPLETE_MODES: ReadonlyArray<TurnCompleteNotificationMode> = [
+  "off",
+  "unfocused",
+  "long_only",
+  "always",
+];
+
+const TURN_COMPLETE_LABEL_KEYS: Readonly<Record<TurnCompleteNotificationMode, WebTranslationKey>> = {
+  off: "settings.notifications.turnComplete.off",
+  unfocused: "settings.notifications.turnComplete.unfocused",
+  long_only: "settings.notifications.turnComplete.longOnly",
+  always: "settings.notifications.turnComplete.always",
+};
+
+const HELD_ESCALATION_PRESETS = [0, 15, 30, 60] as const;
+
+function isTurnCompleteMode(value: string | null): value is TurnCompleteNotificationMode {
+  return value === "off" || value === "unfocused" || value === "long_only" || value === "always";
+}
+
+function browserTimeZone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === "string" && tz.length > 0 ? tz : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isHhMm(value: string): boolean {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
+const DEFAULT_QUIET_HOURS: QuietHoursSettings = {
+  enabled: false,
+  start: "22:00",
+  end: "08:00",
+};
+
+function HostDeliverySection({
+  value,
+  onChange,
+  saving,
+  status,
+}: {
+  readonly value: HostNotificationSettings;
+  readonly onChange: (next: HostNotificationSettings) => void;
+  readonly saving: boolean;
+  readonly status: string | null;
+}) {
+  const t = useWebT();
+  const quietHours = value.quietHours ?? DEFAULT_QUIET_HOURS;
+  const turnCompleteChoices = TURN_COMPLETE_MODES.map((mode) => ({
+    value: mode,
+    label: t(TURN_COMPLETE_LABEL_KEYS[mode]),
+  }));
+  const currentDelay = Number(value.heldEscalationSecs);
+  const delayValues = HELD_ESCALATION_PRESETS.includes(
+    currentDelay as (typeof HELD_ESCALATION_PRESETS)[number],
+  )
+    ? [...HELD_ESCALATION_PRESETS]
+    : [...HELD_ESCALATION_PRESETS, currentDelay].sort((a, b) => a - b);
+  const delayChoices = delayValues.map((seconds) => ({
+    value: String(seconds),
+    label:
+      seconds === 0
+        ? t("settings.notifications.immediate")
+        : t("settings.notifications.seconds", { seconds }),
+  }));
+
+  return (
+    <SettingsSection id="host-delivery-quiet-hours" title={t("settings.notifications.hostSectionTitle")}>
+      <SettingsRow
+        id="turn-complete-notifications"
+        title={t("settings.notifications.turnCompleteTitle")}
+        description={t("settings.notifications.turnCompleteDescription")}
+        status={status}
+        control={
+          <Select
+            value={value.turnCompleteMode}
+            items={turnCompleteChoices}
+            disabled={saving}
+            onValueChange={(next) => {
+              if (isTurnCompleteMode(next)) {
+                onChange({ ...value, turnCompleteMode: next });
+              }
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-full sm:w-56"
+              aria-label={t("settings.notifications.turnCompleteAria")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {turnCompleteChoices.map(({ value: choiceValue, label }) => (
+                <SelectItem key={choiceValue} hideIndicator value={choiceValue}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        id="quiet-hours"
+        title={t("settings.notifications.quietHoursTitle")}
+        description={t("settings.notifications.quietHoursDescription")}
+        control={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {quietHours.enabled ? (
+              <>
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>{t("settings.notifications.quietHoursStartLabel")}</span>
+                  <Input
+                    type="time"
+                    size="sm"
+                    font="mono"
+                    className="w-36"
+                    aria-label={t("settings.notifications.quietHoursStartLabel")}
+                    disabled={saving}
+                    value={quietHours.start}
+                    onChange={(event) => {
+                      const nextStart = event.target.value;
+                      if (!isHhMm(nextStart)) return;
+                      onChange({
+                        ...value,
+                        quietHours: { ...quietHours, start: nextStart },
+                      });
+                    }}
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>{t("settings.notifications.quietHoursEndLabel")}</span>
+                  <Input
+                    type="time"
+                    size="sm"
+                    font="mono"
+                    className="w-36"
+                    aria-label={t("settings.notifications.quietHoursEndLabel")}
+                    disabled={saving}
+                    value={quietHours.end}
+                    onChange={(event) => {
+                      const nextEnd = event.target.value;
+                      if (!isHhMm(nextEnd)) return;
+                      onChange({
+                        ...value,
+                        quietHours: { ...quietHours, end: nextEnd },
+                      });
+                    }}
+                  />
+                </label>
+              </>
+            ) : null}
+            <Switch
+              checked={quietHours.enabled}
+              disabled={saving}
+              aria-label={t("settings.notifications.quietHoursTitle")}
+              onCheckedChange={(enabled) => {
+                const timezone = quietHours.timezone ?? (enabled ? browserTimeZone() : undefined);
+                onChange({
+                  ...value,
+                  quietHours: {
+                    ...quietHours,
+                    enabled,
+                    ...(timezone !== undefined ? { timezone } : {}),
+                  },
+                });
+              }}
+            />
+          </div>
+        }
+      />
+      {quietHours.enabled ? (
+        <SettingsRow
+          id="quiet-hours-exempt-needs-you"
+          title={t("settings.notifications.quietHoursExemptTitle")}
+          description={t("settings.notifications.quietHoursExemptDescription")}
+          control={
+            <Switch
+              checked={value.muteExemptNeedsYou}
+              disabled={saving}
+              aria-label={t("settings.notifications.quietHoursExemptTitle")}
+              onCheckedChange={(muteExemptNeedsYou) => {
+                onChange({ ...value, muteExemptNeedsYou });
+              }}
+            />
+          }
+        />
+      ) : null}
+      <SettingsRow
+        id="phone-only-when-away"
+        title={t("settings.notifications.phoneAwayTitle")}
+        description={t("settings.notifications.phoneAwayDescription")}
+        control={
+          <Switch
+            checked={value.phoneOnlyWhenAway}
+            disabled={saving}
+            aria-label={t("settings.notifications.phoneAwayTitle")}
+            onCheckedChange={(phoneOnlyWhenAway) => {
+              onChange({ ...value, phoneOnlyWhenAway });
+            }}
+          />
+        }
+      />
+      <SettingsRow
+        id="held-escalation-delay"
+        title={t("settings.notifications.heldEscalationTitle")}
+        description={t("settings.notifications.heldEscalationDescription")}
+        control={
+          <Select
+            value={String(currentDelay)}
+            items={delayChoices}
+            disabled={saving}
+            onValueChange={(next) => {
+              const parsed = Number(next);
+              if (Number.isFinite(parsed) && parsed >= 0) {
+                onChange({ ...value, heldEscalationSecs: parsed });
+              }
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-full sm:w-44"
+              aria-label={t("settings.notifications.heldEscalationAria")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {delayChoices.map(({ value: choiceValue, label }) => (
+                <SelectItem key={choiceValue} hideIndicator value={choiceValue}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+    </SettingsSection>
   );
 }
