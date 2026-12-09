@@ -87,22 +87,17 @@ test("Settings › Machines (Paper M1): a Fleet row's Settings… opens this mac
   await expect(settings).toContainText("Waiting on you—");
   await expect(settings).toContainText("Memory free7 GBof 16 GB");
   await expect(settings).toContainText("Load31%per core");
-  // Host-gated controls stay honestly Planned; machine details disclosure is live.
-  for (const id of ["machines-run-agents", "machines-connect", "machines-phone-notifications", "machines-pairing", "machines-add"]) {
-    await expect(page.locator(`[data-planned-tag="${id}"]`)).toBeVisible();
-  }
-  await expect(page.locator('[data-planned-tag="machines-details"]')).toHaveCount(0);
-  await expect(settings.getByRole("switch").first()).toHaveAttribute("aria-disabled", "true");
-  await expect(settings.getByRole("switch")).toHaveCount(3);
-  await expect(settings.getByRole("switch").nth(2)).toHaveAttribute("aria-disabled", "true");
-  await expect(settings.getByRole("button", { name: /Pair and revoke devices/ }).first()).toBeDisabled();
-  await expect(settings.getByRole("button", { name: /Add a machine over SSH/ })).toBeDisabled();
+  // No Planned shells: this demo host serves neither connections on this network, phones nor Add a machine over SSH,
+  // so none of those controls is drawn. The machine details disclosure is live.
+  await expect(page.locator("[data-planned], [data-planned-tag]")).toHaveCount(0);
+  await expect(settings.getByRole("switch")).toHaveCount(0);
+  await expect(page.locator("[data-machines-add]")).toHaveCount(0);
+  await expect(settings.locator("[data-phones]")).toHaveCount(0);
   const detailsButton = settings.locator("[data-machine-details] button").first();
   await expect(detailsButton).toBeEnabled();
   await detailsButton.click();
   await expect(settings.locator("[data-machine-details-panel]")).toBeVisible();
-  // No sample paired devices from the board: only the line that pairing comes later.
-  await expect(settings).toContainText("Pairing phones and computers comes with a later GOAT 2 update.");
+  // No sample paired devices from the board.
   await expect(settings).not.toContainText("iPhone");
   await page.screenshot({ path: join(out, "settings-machines-m1.png") });
 });
@@ -174,14 +169,13 @@ test("Pair a device (R-D phones): QR, the phone's code, accept, decline, remove"
   await page.getByTitle("Fleet").click();
   await page.locator("[data-fleet-screen]").getByRole("button", { name: "Settings…" }).click();
   const settings = page.locator('[data-settings-page="machines"]');
-  // A host without phones: the board's controls stay Planned.
-  await expect(page.locator('[data-planned-tag="machines-pairing"]')).toBeVisible();
+  // A host without phones: no Devices section and no phone subscription.
+  await expect(settings.locator("[data-phones]")).toHaveCount(0);
   expect(await sent("subscribe_phones")).toEqual([]);
   await page.evaluate(() => (window as unknown as { __goat2FakeHost: Host }).__goat2FakeHost.servePhones());
   const devices = settings.locator("[data-phones]");
   await expect(devices).toContainText("0 of 8");
   await expect(devices).toContainText("No paired devices.");
-  await expect(page.locator('[data-planned-tag="machines-pairing"]')).toHaveCount(0);
   // Pair a device: a QR with its countdown; the phone scans it and waits with its code.
   await devices.getByRole("button", { name: "Pair a device" }).click();
   const invite = devices.locator("[data-phone-invite]");

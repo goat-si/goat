@@ -31,13 +31,38 @@ function manualDownload(version: string | null): { manualDownload?: { version: s
 }
 
 /**
- * The Windows installer's reason for the last update that did not install, in the person's words: its message for
- * the exit code (package-platform-release.ts buildWindowsNsisScript) with the folder it names.
+ * Why the last update did not install, in the person's words: the Windows installer's message for its exit code
+ * (package-platform-release.ts buildWindowsNsisScript) with the folder it names, or the update helper's reason
+ * (windowsUpdateInstaller.ts Write-Result) with the process that kept GOAT's folder busy or its error. Without
+ * either, that the version did not install (the app does not restart for it on its own, DesktopUpdates.ts).
  */
 export function describeLastInstallFailure(state: DesktopUpdateState | null, locale?: WebLocale): string | null {
   const failure = state?.lastInstallFailure;
-  if (failure === undefined) return null;
+  if (failure === undefined) {
+    const notApplied = state?.notAppliedVersion;
+    return notApplied ? webT("desktop.updates.lastInstallNotApplied", { version: notApplied }, locale) : null;
+  }
   const { version, installerExitCode: code, folder } = failure;
+  if (code === null) {
+    switch (failure.reason) {
+      case "blocked":
+        return failure.blocker
+          ? webT("desktop.updates.lastInstallBlocked", { version, process: failure.blocker }, locale)
+          : webT("desktop.updates.lastInstallInUse", { version }, locale);
+      case "setup-missing":
+        return webT("desktop.updates.lastInstallSetupMissing", { version }, locale);
+      case "installed-missing":
+        return webT("desktop.updates.lastInstallInstalledMissing", { version }, locale);
+      case "helper-error":
+        if (failure.detail) return webT("desktop.updates.lastInstallHelperError", { version, detail: failure.detail }, locale);
+        break;
+      default:
+        break;
+    }
+    return failure.helperExitCode !== undefined
+      ? webT("desktop.updates.lastInstallHelperExit", { version, code: failure.helperExitCode }, locale)
+      : webT("desktop.updates.lastInstallNotApplied", { version }, locale);
+  }
   if (code === 4) return webT("desktop.updates.lastInstallInUse", { version }, locale);
   if (folder !== null) {
     if (code === 6) return webT("desktop.updates.lastInstallLeftover", { version, folder }, locale);

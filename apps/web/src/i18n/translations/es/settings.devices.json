@@ -21,7 +21,6 @@
   "settings.devices.pairDevice": "Emparejar un dispositivo",
   "settings.devices.pairedAgo": "Emparejado {time}",
   "settings.devices.pairingCodeAria": "Código de emparejamiento",
-  "settings.devices.plannedLine": "El emparejamiento de teléfonos y ordenadores llegará con una actualización posterior de GOAT 2.",
   "settings.devices.qrTitle": "Código QR de emparejamiento",
   "settings.devices.reading": "Leyendo dispositivos emparejados…",
   "settings.devices.removeAction": "Eliminar…",

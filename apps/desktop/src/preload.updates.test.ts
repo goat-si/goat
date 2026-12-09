@@ -159,6 +159,24 @@ describe("preload desktop updater bridge", () => {
     assert.equal(received.length, 7);
   });
 
+  it("passes the installer's and the update helper's reason for a failed install, and drops malformed ones", () => {
+    const { desktop, listeners } = loadPreload({ commit: "abc123", branch: "goat2", builtAt: null, dirty: false });
+    const received: DesktopUpdateState[] = [];
+    desktop.onUpdateState?.((state) => received.push(state));
+    const emit = (lastInstallFailure: unknown) =>
+      listeners.get(IPC_CHANNELS.UPDATE_STATE)?.({}, { ...initialState("1.0.0", "latest"), notAppliedVersion: "1.1.0", lastInstallFailure });
+    emit({ version: "1.1.0", installerExitCode: 6, folder: "C:\\P\\GOAT 2.update-new" });
+    emit({ version: "1.1.0", installerExitCode: null, folder: null, helperExitCode: 2, reason: "blocked", blocker: "goat2-host (pid 4242)" });
+    emit({ version: "1.1.0", installerExitCode: null, folder: null, helperExitCode: 9, reason: "helper-error", detail: "Access is denied." });
+    emit({ version: "1.1.0", installerExitCode: "6", folder: null });
+    emit({ version: "1.1.0", installerExitCode: null, folder: null, helperExitCode: 2.5 });
+    emit({ version: "1.1.0", installerExitCode: null, folder: null, helperExitCode: 2, blocker: 42 });
+    assert.deepEqual(
+      received.map((state) => state.lastInstallFailure?.helperExitCode ?? state.lastInstallFailure?.installerExitCode),
+      [6, 2, 9],
+    );
+  });
+
   it("withholds all updater methods from untrusted pages", () => {
     const { desktop } = loadPreload(null);
     assert.equal(desktop.getUpdateState, undefined);

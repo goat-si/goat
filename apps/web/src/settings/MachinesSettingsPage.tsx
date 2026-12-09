@@ -17,7 +17,6 @@ import {
   type MachineActions,
 } from "../fleet/machineActions.tsx";
 import { useClient, useMachineInterest, useMachineOpenState } from "../host/HostProvider.tsx";
-import { Planned, plannedProps } from "../planned/Planned.tsx";
 import { useAddMachine } from "../fleet/useAddMachine.tsx";
 import { DevicesSection } from "./DevicesSection.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
@@ -31,7 +30,6 @@ import {
   MUTED,
   NEEDS_YOU,
   OnThisMachineSection,
-  PlannedButton,
   Plus,
   Row,
   mText,
@@ -343,39 +341,8 @@ function Detail({
       )}
 
       {current ? <OnThisMachineSection /> : null}
-      {current ? (
-        <DevicesSection
-          planned={
-            <section aria-label={webT("settings.devices.title")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "space-between", minHeight: 24 }}>
-                <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
-                  <div style={mText(13, 18, INK, 600)}>{webT("settings.devices.title")}</div>
-                  <Planned id="machines-pairing" />
-                </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                  <PlannedButton id="machines-pairing" framed={false}>
-                    <span style={mText(13, 16, MUTED)}>{webT("settings.devices.revokeAllOthers")}</span>
-                  </PlannedButton>
-                  <PlannedButton id="machines-pairing">
-                    <Plus />
-                    <span style={mText(13, 16, INK, 500)}>{webT("settings.devices.pairDevice")}</span>
-                  </PlannedButton>
-                </div>
-              </div>
-              <div
-                style={{
-                  borderRadius: 12,
-                  boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
-                  paddingBlock: 12,
-                  paddingInline: 14,
-                }}
-              >
-                <div style={mText(12, 16, FAINT)}>{webT("settings.devices.plannedLine")}</div>
-              </div>
-            </section>
-          }
-        />
-      ) : null}
+      {/* A host without a phone list shows no Devices section here; System › Devices says why. */}
+      {current ? <DevicesSection unavailable={null} /> : null}
 
       <MachineDetailsDisclosure machine={machine} current={current} />
 
@@ -696,31 +663,7 @@ function MachineList(props: {
           <Plus />
           <span style={mText(13, 18, INK, 500)}>{webT("settings.machines.addMachine")}</span>
         </button>
-      ) : (
-        <button
-          type="button"
-          disabled
-          {...plannedProps("machines-add")}
-          style={{
-            all: "unset",
-            alignItems: "center",
-            borderRadius: 8,
-            boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
-            boxSizing: "border-box",
-            cursor: "default",
-            display: "flex",
-            flexShrink: 0,
-            gap: 6,
-            height: 34,
-            justifyContent: "center",
-            opacity: 0.5,
-          }}
-        >
-          <Plus />
-          <span style={mText(13, 18, INK, 500)}>{webT("settings.machines.addMachine")}</span>
-          <Planned id="machines-add" style={{ marginLeft: 4 }} />
-        </button>
-      )}
+      ) : null}
       {addMachine.dialog}
     </nav>
   );

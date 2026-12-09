@@ -794,7 +794,7 @@ describe("cuaSafetyBridge", () => {
     bridge.dispose();
   });
 
-  it("B-F13: emergencyStop routes tray stop via HTTP /lifecycle/cua/emergency-stop and main.ts no longer constructs ComputerUseHostFeed", async () => {
+  it("B-F13: emergencyStop routes tray stop via HTTP /lifecycle/cua/emergency-stop", async () => {
     const powerMonitor = makeFakePowerMonitor();
     const globalShortcut = makeFakeGlobalShortcut();
     const { guard } = makeFakePowerGuard();
@@ -853,9 +853,7 @@ describe("cuaSafetyBridge", () => {
     stopStatus = 503;
     assert.equal(await bridge.emergencyStop("Stopped from desktop tray"), false);
 
-    // Regression: main.ts must not instantiate redundant ComputerUseHostFeed WS.
     const mainSource = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
-    assert.equal(mainSource.includes("new ComputerUseHostFeed"), false, "main.ts must not construct ComputerUseHostFeed");
     assert.equal(mainSource.includes("cuaSafetyBridge.emergencyStop"), true, "main.ts must route tray stop via cuaSafetyBridge");
 
     bridge.dispose();

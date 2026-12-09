@@ -391,272 +391,22 @@ mod platform {
     }
 }
 
+/// The Windows rules the child checks, kept free of OS calls so every platform can test them.
+///
+/// The parent (goat2-host-screen win_sandbox: create_job_object, spawn_sandboxed) creates the
+/// Job Object and the creation-time mitigations; the child verifies that job and never nests its
+/// own, because Windows refuses a nested job whose hierarchy carries UI restrictions.
+#[cfg(any(target_os = "windows", test))]
+#[path = "isolation/windows_policy.rs"]
+pub(crate) mod windows_policy;
+
+#[cfg(all(target_os = "windows", test))]
+#[allow(unused_imports)]
+pub(crate) use platform::testing as windows_testing;
+
 #[cfg(target_os = "windows")]
-mod platform {
-    use std::{ffi::c_void, io, mem::size_of, ptr};
-
-    type Handle = *mut c_void;
-    type Bool = i32;
-
-    const TOKEN_QUERY: u32 = 0x0008;
-    const TOKEN_IS_APP_CONTAINER: i32 = 29;
-    const TOKEN_CAPABILITIES: i32 = 30;
-
-    const PROCESS_DYNAMIC_CODE_POLICY: i32 = 2;
-    const PROCESS_SIGNATURE_POLICY: i32 = 8;
-    const PROCESS_IMAGE_LOAD_POLICY: i32 = 10;
-    const PROCESS_CHILD_PROCESS_POLICY: i32 = 13;
-
-    const PROHIBIT_DYNAMIC_CODE: u32 = 1 << 0;
-    const NO_CHILD_PROCESS_CREATION: u32 = 1 << 0;
-    const PREFER_SYSTEM32_IMAGES: u32 = 1 << 2;
-    const MICROSOFT_SIGNED_ONLY: u32 = 1 << 0;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentProcess() -> Handle;
-        fn CloseHandle(h_object: Handle) -> Bool;
-        fn IsProcessInJob(process_handle: Handle, job_handle: Handle, result: *mut Bool) -> Bool;
-        fn GetProcessMitigationPolicy(
-            h_process: Handle,
-            mitigation_policy: i32,
-            lp_buffer: *mut c_void,
-            dw_length: usize,
-        ) -> Bool;
-        fn SetProcessMitigationPolicy(
-            mitigation_policy: i32,
-            lp_buffer: *const c_void,
-            dw_length: usize,
-        ) -> Bool;
-    }
-
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn OpenProcessToken(
-            process_handle: Handle,
-            desired_access: u32,
-            token_handle: *mut Handle,
-        ) -> Bool;
-        fn GetTokenInformation(
-            token_handle: Handle,
-            token_information_class: i32,
-            token_information: *mut c_void,
-            token_information_length: u32,
-            return_length: *mut u32,
-        ) -> Bool;
-    }
-
-    struct OwnedHandle(Handle);
-
-    impl Drop for OwnedHandle {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    CloseHandle(self.0);
-                }
-            }
-        }
-    }
-
-    fn verify_environment() -> io::Result<()> {
-        let mut keys = Vec::new();
-        for (key, _) in std::env::vars_os() {
-            let Some(name) = key.to_str() else {
-                return Err(io::Error::other(
-                    "environment: unexpected non-UTF-8 environment variable",
-                ));
-            };
-            keys.push(name.to_owned());
-        }
-        super::validate_windows_env_keys(keys.iter().map(String::as_str))
-            .map_err(|err| io::Error::other(format!("environment: {err}")))
-    }
-
-    fn verify_token(process: Handle) -> io::Result<()> {
-        let mut raw_token: Handle = ptr::null_mut();
-        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw_token) } == 0
-            || raw_token.is_null()
-        {
-            return Err(io::Error::other(format!(
-                "OpenProcessToken: {}",
-                io::Error::last_os_error()
-            )));
-        }
-        let token = OwnedHandle(raw_token);
-
-        let mut is_app_container: u32 = 0;
-        let mut returned: u32 = 0;
-        if unsafe {
-            GetTokenInformation(
-                token.0,
-                TOKEN_IS_APP_CONTAINER,
-                (&mut is_app_container as *mut u32).cast(),
-                size_of::<u32>() as u32,
-                &mut returned,
-            )
-        } == 0
-        {
-            return Err(io::Error::other(format!(
-                "TokenIsAppContainer: {}",
-                io::Error::last_os_error()
-            )));
-        }
-        if is_app_container != 1 {
-            return Err(io::Error::other(
-                "TokenIsAppContainer: child process is not running inside an AppContainer",
-            ));
-        }
-
-        let mut needed: u32 = 0;
-        unsafe {
-            GetTokenInformation(token.0, TOKEN_CAPABILITIES, ptr::null_mut(), 0, &mut needed);
-        }
-        if needed < size_of::<u32>() as u32 {
-            return Err(io::Error::other(format!(
-                "TokenCapabilities: {}",
-                io::Error::last_os_error()
-            )));
-        }
-        let mut buf = vec![0u64; (needed as usize).div_ceil(size_of::<u64>())];
-        let mut actual: u32 = 0;
-        if unsafe {
-            GetTokenInformation(
-                token.0,
-                TOKEN_CAPABILITIES,
-                buf.as_mut_ptr().cast(),
-                (buf.len() * size_of::<u64>()) as u32,
-                &mut actual,
-            )
-        } == 0
-        {
-            return Err(io::Error::other(format!(
-                "TokenCapabilities: {}",
-                io::Error::last_os_error()
-            )));
-        }
-        let group_count = u32::from_ne_bytes(
-            buf[0].to_ne_bytes()[..size_of::<u32>()]
-                .try_into()
-                .expect("u32 slice"),
-        );
-        if group_count != 0 {
-            return Err(io::Error::other(format!(
-                "TokenCapabilities: expected 0 capabilities, found {group_count}"
-            )));
-        }
-        Ok(())
-    }
-
-    fn verify_job(process: Handle) -> io::Result<()> {
-        let mut in_job: Bool = 0;
-        if unsafe { IsProcessInJob(process, ptr::null_mut(), &mut in_job) } == 0 {
-            return Err(io::Error::other(format!(
-                "IsProcessInJob: {}",
-                io::Error::last_os_error()
-            )));
-        }
-        if in_job == 0 {
-            return Err(io::Error::other(
-                "IsProcessInJob: child process is not assigned to a Job object",
-            ));
-        }
-        Ok(())
-    }
-
-    fn verify_mitigations(process: Handle) -> io::Result<()> {
-        let mut dynamic_code: u32 = 0;
-        if unsafe {
-            GetProcessMitigationPolicy(
-                process,
-                PROCESS_DYNAMIC_CODE_POLICY,
-                (&mut dynamic_code as *mut u32).cast(),
-                size_of::<u32>(),
-            )
-        } == 0
-        {
-            return Err(io::Error::other(format!(
-                "ProcessDynamicCodePolicy: {}",
-                io::Error::last_os_error()
-            )));
-        }
-        if (dynamic_code & PROHIBIT_DYNAMIC_CODE) == 0 {
-            return Err(io::Error::other(
-                "ProcessDynamicCodePolicy: dynamic code prohibition is not active",
-            ));
-        }
-
-        let mut child_process: u32 = 0;
-        if unsafe {
-            GetProcessMitigationPolicy(
-                process,
-                PROCESS_CHILD_PROCESS_POLICY,
-                (&mut child_process as *mut u32).cast(),
-                size_of::<u32>(),
-            )
-        } == 0
-        {
-            return Err(io::Error::other(format!(
-                "ProcessChildProcessPolicy: {}",
-                io::Error::last_os_error()
-            )));
-        }
-        if (child_process & NO_CHILD_PROCESS_CREATION) == 0 {
-            return Err(io::Error::other(
-                "ProcessChildProcessPolicy: child process restriction is not active",
-            ));
-        }
-        Ok(())
-    }
-
-    fn harden_delayed_mitigations(process: Handle) {
-        // Best-effort delayed mitigations; preserve any flags already set at process creation.
-        let mut image_load: u32 = 0;
-        let _ = unsafe {
-            GetProcessMitigationPolicy(
-                process,
-                PROCESS_IMAGE_LOAD_POLICY,
-                (&mut image_load as *mut u32).cast(),
-                size_of::<u32>(),
-            )
-        };
-        image_load |= PREFER_SYSTEM32_IMAGES;
-        let _ = unsafe {
-            SetProcessMitigationPolicy(
-                PROCESS_IMAGE_LOAD_POLICY,
-                (&image_load as *const u32).cast(),
-                size_of::<u32>(),
-            )
-        };
-
-        let mut signature: u32 = 0;
-        let _ = unsafe {
-            GetProcessMitigationPolicy(
-                process,
-                PROCESS_SIGNATURE_POLICY,
-                (&mut signature as *mut u32).cast(),
-                size_of::<u32>(),
-            )
-        };
-        signature |= MICROSOFT_SIGNED_ONLY;
-        let _ = unsafe {
-            SetProcessMitigationPolicy(
-                PROCESS_SIGNATURE_POLICY,
-                (&signature as *const u32).cast(),
-                size_of::<u32>(),
-            )
-        };
-    }
-
-    pub(super) fn apply() -> io::Result<()> {
-        let process = unsafe { GetCurrentProcess() };
-        verify_environment()?;
-        verify_token(process)?;
-        verify_job(process)?;
-        verify_mitigations(process)?;
-        harden_delayed_mitigations(process);
-        Ok(())
-    }
-}
+#[path = "isolation/windows.rs"]
+mod platform;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod platform {
@@ -671,7 +421,236 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    use super::windows_policy::{self as policy, JobLimits, MitigationStep};
     use super::{macos_seatbelt_profile, validate_windows_env_keys};
+
+    #[test]
+    fn windows_job_policy_accepts_the_host_limits_and_stricter_ones() {
+        assert_eq!(policy::check_job_limits(&JobLimits::required()), Ok(()));
+        let mut stricter = JobLimits::required();
+        stricter.process_memory_limit = 64 * 1024 * 1024;
+        stricter.per_process_user_time_100ns = 10_000_000;
+        // Extra flags (for example a job-wide memory limit, 0x200) are fine.
+        stricter.limit_flags |= 0x200;
+        assert_eq!(policy::check_job_limits(&stricter), Ok(()));
+    }
+
+    #[test]
+    fn windows_job_policy_refuses_each_missing_or_looser_limit() {
+        let base = JobLimits::required();
+        let cases: [(&str, JobLimits); 13] = [
+            (
+                "breakaway",
+                JobLimits {
+                    limit_flags: base.limit_flags | policy::LIMIT_BREAKAWAY_OK,
+                    ..base
+                },
+            ),
+            (
+                "breakaway",
+                JobLimits {
+                    limit_flags: base.limit_flags | policy::LIMIT_SILENT_BREAKAWAY_OK,
+                    ..base
+                },
+            ),
+            (
+                "active process",
+                JobLimits {
+                    limit_flags: base.limit_flags & !policy::LIMIT_ACTIVE_PROCESS,
+                    ..base
+                },
+            ),
+            (
+                "active process",
+                JobLimits {
+                    active_process_limit: 2,
+                    ..base
+                },
+            ),
+            (
+                "memory",
+                JobLimits {
+                    limit_flags: base.limit_flags & !policy::LIMIT_PROCESS_MEMORY,
+                    ..base
+                },
+            ),
+            (
+                "memory",
+                JobLimits {
+                    process_memory_limit: policy::MAX_PROCESS_MEMORY + 1,
+                    ..base
+                },
+            ),
+            (
+                "memory",
+                JobLimits {
+                    process_memory_limit: 0,
+                    ..base
+                },
+            ),
+            (
+                "CPU time",
+                JobLimits {
+                    limit_flags: base.limit_flags & !policy::LIMIT_PROCESS_TIME,
+                    ..base
+                },
+            ),
+            (
+                "CPU time",
+                JobLimits {
+                    per_process_user_time_100ns: policy::MAX_PROCESS_TIME_100NS + 1,
+                    ..base
+                },
+            ),
+            (
+                "CPU time",
+                JobLimits {
+                    per_process_user_time_100ns: 0,
+                    ..base
+                },
+            ),
+            (
+                "unhandled exception",
+                JobLimits {
+                    limit_flags: base.limit_flags & !policy::LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+                    ..base
+                },
+            ),
+            (
+                "kill the process",
+                JobLimits {
+                    limit_flags: base.limit_flags & !policy::LIMIT_KILL_ON_JOB_CLOSE,
+                    ..base
+                },
+            ),
+            (
+                "active process",
+                JobLimits {
+                    active_process_limit: 0,
+                    ..base
+                },
+            ),
+        ];
+        for (want, limits) in cases {
+            let err = policy::check_job_limits(&limits).expect_err(want);
+            assert!(err.contains(want), "{want}: {err}");
+        }
+        assert!(policy::check_job_limits(&JobLimits::default()).is_err());
+    }
+
+    #[test]
+    fn windows_job_policy_needs_every_ui_limit() {
+        assert_eq!(policy::check_ui_limits(0xFF), Ok(()));
+        assert_eq!(policy::check_ui_limits(0x1FF), Ok(()));
+        for missing in 0..8 {
+            let err = policy::check_ui_limits(0xFF & !(1 << missing)).unwrap_err();
+            assert!(err.contains(&format!("{:#x}", 1u32 << missing)), "{err}");
+        }
+        assert!(policy::check_ui_limits(0).is_err());
+    }
+
+    #[test]
+    fn windows_mitigation_steps_enable_what_is_missing_and_refuse_opt_outs() {
+        assert_eq!(
+            policy::dynamic_code_step(0),
+            Ok(MitigationStep::Enable(policy::PROHIBIT_DYNAMIC_CODE))
+        );
+        assert_eq!(
+            policy::dynamic_code_step(policy::PROHIBIT_DYNAMIC_CODE),
+            Ok(MitigationStep::Active)
+        );
+        for opt_out in [
+            policy::DYNAMIC_CODE_ALLOW_THREAD_OPT_OUT,
+            policy::DYNAMIC_CODE_ALLOW_REMOTE_DOWNGRADE,
+        ] {
+            assert!(policy::dynamic_code_step(policy::PROHIBIT_DYNAMIC_CODE | opt_out).is_err());
+            assert!(policy::dynamic_code_step(opt_out).is_err());
+        }
+
+        let strict = policy::RAISE_ON_INVALID_HANDLE | policy::HANDLE_EXCEPTIONS_PERMANENT;
+        assert_eq!(policy::strict_handle_step(strict), MitigationStep::Active);
+        assert_eq!(
+            policy::strict_handle_step(0),
+            MitigationStep::Enable(strict)
+        );
+        assert_eq!(
+            policy::strict_handle_step(policy::RAISE_ON_INVALID_HANDLE),
+            MitigationStep::Enable(strict)
+        );
+
+        assert_eq!(policy::extension_point_step(1), MitigationStep::Active);
+        assert_eq!(
+            policy::extension_point_step(0),
+            MitigationStep::Enable(policy::DISABLE_EXTENSION_POINTS)
+        );
+
+        assert_eq!(
+            policy::check_child_process(policy::NO_CHILD_PROCESS_CREATION),
+            Ok(())
+        );
+        assert!(policy::check_child_process(0).is_err());
+        // Audit-only (bit 1) does not restrict anything.
+        assert!(policy::check_child_process(1 << 1).is_err());
+        assert!(
+            policy::check_child_process(
+                policy::NO_CHILD_PROCESS_CREATION | policy::ALLOW_SECURE_PROCESS_CREATION
+            )
+            .is_err()
+        );
+    }
+
+    fn wide_block(entries: &[&str]) -> Vec<u16> {
+        let mut block = Vec::new();
+        for entry in entries {
+            block.extend(entry.encode_utf16());
+            block.push(0);
+        }
+        block.push(0);
+        block
+    }
+
+    #[test]
+    fn windows_env_block_names_parse_the_host_block_and_hidden_drive_entries() {
+        assert_eq!(policy::env_block_names(&[0, 0]), Ok(vec![]));
+        assert_eq!(policy::env_block_names(&[0]), Ok(vec![]));
+        let block = wide_block(&[
+            r"LOCALAPPDATA=C:\Users\u\AppData\Local\Packages\x\AC",
+            r"SystemRoot=C:\Windows",
+            "TEMP=a=b",
+            "TMP=",
+            r"=C:=C:\Windows\System32",
+            "NOVALUE",
+        ]);
+        assert_eq!(
+            policy::env_block_names(&block).unwrap(),
+            [
+                "LOCALAPPDATA",
+                "SystemRoot",
+                "TEMP",
+                "TMP",
+                "=C:",
+                "NOVALUE"
+            ]
+        );
+        // The hidden drive entry and any other name fail the allowlist.
+        let names = policy::env_block_names(&block).unwrap();
+        assert!(validate_windows_env_keys(names.iter().map(String::as_str)).is_err());
+        assert!(validate_windows_env_keys(names[..4].iter().map(String::as_str)).is_ok());
+    }
+
+    #[test]
+    fn windows_env_block_names_fail_closed_on_bad_input() {
+        // No terminating empty entry.
+        let mut open: Vec<u16> = "A=1".encode_utf16().collect();
+        assert!(policy::env_block_names(&open).is_err());
+        open.push(0);
+        assert!(policy::env_block_names(&open).is_err());
+        // An unpaired surrogate in a name.
+        let mut bad = vec![0xD800u16];
+        bad.extend("=1".encode_utf16());
+        bad.extend([0, 0]);
+        assert!(policy::env_block_names(&bad).is_err());
+    }
 
     #[test]
     fn windows_env_allowlist_accepts_empty_and_the_container_variables_case_insensitively() {

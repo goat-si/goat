@@ -314,6 +314,47 @@ describe("readWindowsInstallResult", () => {
       assert.equal(await readWindowsInstallResult(dir), null, bad);
     }
   });
+
+  it("reads the helper's own failures (no installer exit code) with the process that blocked it or the error", async () => {
+    const dir = await updatesDir();
+    const write = (text: string) => writeFile(join(dir, WINDOWS_HELPER_RESULT_FILENAME), text);
+    // ConvertTo-Json -Compress output of the helper's hashtable for each exit that starts the previous app.
+    await write('{"installerExitCode":null,"folder":"","helperExitCode":2,"reason":"blocked","blocker":"goat2-host (pid 4242)","detail":""}');
+    assert.deepEqual(await readWindowsInstallResult(dir), {
+      installerExitCode: null,
+      folder: null,
+      helperExitCode: 2,
+      reason: "blocked",
+      blocker: "goat2-host (pid 4242)",
+    });
+    await write('{"installerExitCode":null,"folder":"","helperExitCode":3,"reason":"setup-missing","blocker":"","detail":""}');
+    assert.deepEqual(await readWindowsInstallResult(dir), { installerExitCode: null, folder: null, helperExitCode: 3, reason: "setup-missing" });
+    // What this helper writes: no installerExitCode key when the installer did not fail.
+    await write('{"folder":"","helperExitCode":3,"reason":"setup-missing","blocker":"","detail":""}');
+    assert.deepEqual(await readWindowsInstallResult(dir), { installerExitCode: null, folder: null, helperExitCode: 3, reason: "setup-missing" });
+    await write('{"installerExitCode":null,"folder":"","helperExitCode":6,"reason":"installed-missing","blocker":"","detail":""}');
+    assert.deepEqual(await readWindowsInstallResult(dir), { installerExitCode: null, folder: null, helperExitCode: 6, reason: "installed-missing" });
+    // An error detail is one line without control characters, at most 300 characters.
+    await write(JSON.stringify({ installerExitCode: null, folder: "", helperExitCode: 9, reason: "helper-error", blocker: "", detail: "Access is denied.\r\nAt line:1\u0007" + "x".repeat(400) }));
+    assert.deepEqual(await readWindowsInstallResult(dir), { installerExitCode: null, folder: null, helperExitCode: 9, reason: "helper-error", detail: "Access is denied." });
+    await write(JSON.stringify({ installerExitCode: null, folder: "", helperExitCode: 9, reason: "helper-error", blocker: "", detail: "y".repeat(400) }));
+    assert.equal((await readWindowsInstallResult(dir))?.detail?.length, 300);
+    // An installer failure now also says it came from the installer (helper exit 5); the folder still counts.
+    await write('{"installerExitCode":6,"folder":"C:\\\\P\\\\GOAT 2.update-new","helperExitCode":5,"reason":"installer","blocker":"","detail":""}');
+    assert.deepEqual(await readWindowsInstallResult(dir), { installerExitCode: 6, folder: "C:\\P\\GOAT 2.update-new", helperExitCode: 5, reason: "installer" });
+    // A reason this version does not know keeps the helper's exit code.
+    await write('{"installerExitCode":null,"folder":"","helperExitCode":13,"reason":"later-reason"}');
+    assert.deepEqual(await readWindowsInstallResult(dir), { installerExitCode: null, folder: null, helperExitCode: 13 });
+    for (const bad of [
+      '{"installerExitCode":null,"folder":"","helperExitCode":0,"reason":"blocked"}',
+      '{"installerExitCode":null,"folder":"","helperExitCode":2.5,"reason":"blocked"}',
+      '{"installerExitCode":null,"folder":"","reason":"blocked"}',
+      '{"installerExitCode":null,"helperExitCode":"2"}',
+    ]) {
+      await write(bad);
+      assert.equal(await readWindowsInstallResult(dir), null, bad);
+    }
+  });
 });
 
 describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
@@ -330,12 +371,34 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     const install = script.indexOf("running the installer silently");
     assert.ok(forget > 0 && forget < install, "a result of an earlier helper is removed before this one installs");
     const failure = script.slice(script.indexOf("if ($code -ne 0) {"));
-    const record = failure.indexOf("Write-Result $code $installDir");
+    const record = failure.indexOf("Write-Result -HelperExitCode 5 -Reason 'installer' -Dir $installDir -InstallerExitCode $code");
     assert.ok(record > 0 && record < failure.indexOf("Start-Previous"), "the result is written before the previous app starts and reads it");
     // The folder each exit code's message names, in the order the installer checks them (exit 6).
     assert.match(script, /if \(\$Code -eq 6\) \{\s+foreach \(\$suffix in @\('\.update-new', '\.update-old'\)\)/u);
     assert.match(script, /\$Code -eq 7\) \{\s+\$folder = \$base \+ '\.update-old'/u);
     assert.match(script, /\$Code -eq 8\) \{\s+\$folder = \$base\s/u);
+  });
+
+  it("records a result for every exit after GOAT quit, before it starts the previous version (no silent failure)", () => {
+    const script = WINDOWS_INSTALL_HELPER_SCRIPT;
+    const expected: Array<[number, string]> = [[2, "blocked"], [3, "setup-missing"], [4, "installer-timeout"], [5, "installer"], [6, "installed-missing"], [9, "helper-error"]];
+    for (const [code, reason] of expected) {
+      const exit = new RegExp("^\\s*exit " + code + "\\s*$", "mu").exec(script);
+      assert.ok(exit, "exit " + code);
+      const record = script.indexOf("Write-Result -HelperExitCode " + code + " -Reason '" + reason + "'");
+      assert.ok(record > 0 && record < exit.index, "exit " + code + " writes its result first");
+      const between = script.slice(record, exit.index);
+      assert.doesNotMatch(between, /^\s*exit \d+/mu, "no other exit between the result and exit " + code);
+      const blockStart = script.lastIndexOf("{", record);
+      assert.doesNotMatch(script.slice(blockStart, record), /Start-Previous/u, "exit " + code + " records before it starts the previous app");
+    }
+    // The blocker is named with its process name and pid, for the watched processes too.
+    assert.match(script, /Write-Result -HelperExitCode 2 -Reason 'blocked' -Blocker \$blocker/u);
+    assert.doesNotMatch(script, /return "pid \$\(\$w\.Id\)"/u);
+    // The catch block can record even when the install folder was never resolved (Set-StrictMode).
+    assert.ok(script.indexOf("$installDir = ''") > 0 && script.indexOf("$installDir = ''") < script.indexOf("$installDir = Get-InstallDir"));
+    // Detail and blocker are cut to one short line before they are written.
+    assert.match(script, /function Format-Line/u);
   });
 });
 

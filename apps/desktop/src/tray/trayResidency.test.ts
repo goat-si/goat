@@ -66,14 +66,15 @@ it('honors menuBarResidencyEnabled across darwin, win32, and linux', () => {
 
 it('hides darwin to menu bar when enabled and emits the first-close notice exactly once', async () => {
   const { attachCloseToTray } = await import('./trayResidency.ts');
-  const { DEFAULT_RESIDENCY_NOTICE_STATE, FIRST_CLOSE_NOTICE_TEXT } = await import('../residencyNotice.ts');
+  const { DESKTOP_TEXT_EN } = await import('../i18n/desktopText.ts');
+  const FIRST_CLOSE_NOTICE_TEXT = DESKTOP_TEXT_EN.residencyNotice;
 
   let listener: (event: { preventDefault(): void }) => void = () => {};
   let hidden = 0;
   let closed = 0;
   let hideCallbacks = 0;
   let menuBarResidencyEnabled = true;
-  let noticeState = DEFAULT_RESIDENCY_NOTICE_STATE;
+  let noticeState = { residencyEnabled: true, firstCloseNoticeShown: false };
   const notices: string[] = [];
 
   const window = {

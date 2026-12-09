@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   attachAgentEgressGuard,
-  attachAgentRedirectEgressGuard,
   canonicalLoopbackOrigin,
   checkAgentEgressUrl,
   checkAgentEgressUrlWithDns,
@@ -163,7 +162,8 @@ describe("FA-P0-1: Desktop Electron agent egress guard", () => {
 
     let agentOwned = true;
     const blocked: string[] = [];
-    attachAgentRedirectEgressGuard(fakeWc, () => agentOwned, (url) => blocked.push(url));
+    // The guard TabLife installs on every guest (createWebContentsEgressRegistry -> attachAgentEgressGuard).
+    attachAgentEgressGuard(fakeWc, { isAgent: () => agentOwned, onBlocked: (url) => blocked.push(url) });
 
     let prevented = false;
     for (const fn of handlers.get("will-redirect") ?? []) {

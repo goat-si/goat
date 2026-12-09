@@ -112,6 +112,7 @@ pub(super) struct StoredTab {
     tab: ScreenTabRef,
     last_url: Option<String>,
     viewport: Option<(f64, f64)>,
+    screenshot_viewport: Option<(u64, f64, f64)>,
     element_centers: HashMap<(Option<String>, u64), (f64, f64)>,
     last_point: Option<AgentCursorPoint>,
     last_observation: Option<StoredTabObservation>,
@@ -1728,6 +1729,13 @@ async fn call_impl(
         _ => None,
     };
 
+    let is_region_screenshot = matches!(
+        &request,
+        ScreenTabRequest::Screenshot {
+            region: Some(_),
+            ..
+        }
+    );
     let effecting = method.effecting();
     let effective_upload_roots = staged_upload_roots.as_deref().unwrap_or(ctx.upload_roots);
     let ok = match send_and_unwrap_with_upload_roots(
@@ -1889,7 +1897,7 @@ async fn call_impl(
                 );
             }
             if let Some(id) = minted_id.as_deref() {
-                update_stored_tab_geometry(tabs, id, &ok.value, true);
+                update_stored_tab_geometry(tabs, id, &ok.value, TabGeometrySource::Observe);
             }
             let prev_obs = minted_id.as_deref().and_then(|id| {
                 tabs.lock()
@@ -1932,7 +1940,12 @@ async fn call_impl(
                     Err(err) => return err,
                 };
                 if let Some(id) = minted_id.as_deref() {
-                    update_stored_tab_geometry(tabs, id, &shot_reply.value, false);
+                    update_stored_tab_geometry(
+                        tabs,
+                        id,
+                        &shot_reply.value,
+                        TabGeometrySource::FullScreenshot,
+                    );
                 }
                 let obs_id = obs["observationId"].as_str().unwrap_or_default().to_owned();
                 match store_screenshot_image(&shot_reply.value, images, ctx.image_bytes, obs_id) {
@@ -1968,8 +1981,8 @@ async fn call_impl(
             obs
         }
         TabMethod::Screenshot => {
-            if let Some(id) = minted_id.as_deref() {
-                update_stored_tab_geometry(tabs, id, &ok.value, false);
+            if !is_region_screenshot && let Some(id) = minted_id.as_deref() {
+                update_stored_tab_geometry(tabs, id, &ok.value, TabGeometrySource::FullScreenshot);
             }
             let obs_id = crate::util::new_id("obs");
             match store_screenshot_image(&ok.value, images, ctx.image_bytes, obs_id) {
