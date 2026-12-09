@@ -2,9 +2,9 @@
 //! answered with `command_result`, output streams, and one serialized input queue per connection so
 //! keystrokes and resizes reach the core in the order they were typed.
 
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -12,7 +12,7 @@ use goat2_contracts::{
     TerminalSummary, ThreadId, limits,
 };
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 use super::history::HistoryRead;
@@ -43,6 +43,15 @@ enum Input {
     Resize(String, u16, u16),
 }
 
+/// The latest size per terminal that found the input queue full. A resize is never dropped like a
+/// keystroke: it waits here, superseding older ones, and reaches the core once the input queued
+/// before it has (or ahead of the next input for that terminal, whichever comes first).
+type PendingSizes = Arc<Mutex<HashMap<String, (u16, u16)>>>;
+
+fn sizes(pending: &PendingSizes) -> MutexGuard<'_, HashMap<String, (u16, u16)>> {
+    pending.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Frames of terminal output a connection holds for its socket, across all its subscriptions.
 pub const TERMINAL_FRAMES: usize = 64;
 
@@ -58,6 +67,10 @@ pub struct Conn {
     /// taken again once the queue has drained. The web client resubscribes as soon as it sees the
     /// notice, so ending the episode at once would print it again on every key of a long stall.
     resume: HashSet<String>,
+    /// Sizes that did not fit in the input queue ([PendingSizes]).
+    pending: PendingSizes,
+    /// Wakes the input task for [Self::pending] when no queued input would.
+    wake: Arc<Notify>,
     /// The connection's bounded queue of terminal output frames ([TERMINAL_FRAMES]).
     frames: mpsc::Sender<crate::ws::Tagged>,
 }
@@ -68,6 +81,8 @@ impl Conn {
             input: None,
             stopped: HashSet::new(),
             resume: HashSet::new(),
+            pending: PendingSizes::default(),
+            wake: Arc::new(Notify::new()),
             frames,
         }
     }
@@ -600,38 +615,64 @@ fn queue(conn: &mut Conn, service: &Arc<TerminalService>, tx: &Tx, input: Input)
     let id = match &input {
         Input::Write(id, _) | Input::Resize(id, ..) => id.clone(),
     };
-    if conn.stopped.contains(&id) {
+    // Only keystrokes stop in an overflow episode (a lost key can change a command line); a resize
+    // only sets the grid, so it always goes through.
+    if matches!(input, Input::Write(..)) && conn.stopped.contains(&id) {
         if !(conn.resume.contains(&id) && conn.drained()) {
             return;
         }
         conn.stopped.remove(&id);
         conn.resume.remove(&id);
     }
+    let (pending, wake) = (conn.pending.clone(), conn.wake.clone());
     let sender = conn.input.get_or_insert_with(|| {
         let (sender, mut rx) = mpsc::channel::<Input>(INPUT_QUEUE);
-        let (service, tx) = (service.clone(), tx.clone());
+        let (service, tx, pending, wake) =
+            (service.clone(), tx.clone(), pending.clone(), wake.clone());
         tokio::spawn(async move {
-            while let Some(input) = rx.recv().await {
-                let (terminal_id, result) = match input {
-                    Input::Write(id, bytes) => {
-                        let r = service.write(&id, &bytes).await;
-                        (id, r)
+            run_input(&mut rx, &pending, &wake, |input| {
+                let (service, tx) = (service.clone(), tx.clone());
+                async move {
+                    let (terminal_id, result) = match input {
+                        Input::Write(id, bytes) => {
+                            let r = service.write(&id, &bytes).await;
+                            (id, r)
+                        }
+                        Input::Resize(id, cols, rows) => {
+                            let r = service.resize(&id, cols, rows).await;
+                            (id, r)
+                        }
+                    };
+                    match result {
+                        // v1 Manager.ts:2701-2702 (write) and :2748-2755 (resize): an exited
+                        // terminal takes no input and says nothing; the drawer already shows it ended.
+                        Ok(()) | Err(TerminalError::Ended(_)) => {}
+                        Err(e) => error(&tx, None, &terminal_id, e),
                     }
-                    Input::Resize(id, cols, rows) => {
-                        let r = service.resize(&id, cols, rows).await;
-                        (id, r)
-                    }
-                };
-                match result {
-                    // v1 Manager.ts:2701-2702 (write) and :2748-2755 (resize): an exited terminal
-                    // takes no input and says nothing; the drawer already shows it ended.
-                    Ok(()) | Err(TerminalError::Ended(_)) => {}
-                    Err(e) => error(&tx, None, &terminal_id, e),
                 }
-            }
+            })
+            .await;
         });
         sender
     });
+    // A size still waiting for this terminal goes first, so it never lands after later input.
+    let waiting = sizes(&pending).remove(&id);
+    if let Some((cols, rows)) = waiting
+        && matches!(input, Input::Write(..))
+        && sender
+            .try_send(Input::Resize(id.clone(), cols, rows))
+            .is_err()
+    {
+        sizes(&pending).insert(id.clone(), (cols, rows));
+    }
+    if let Input::Resize(_, cols, rows) = input {
+        if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(input) {
+            sizes(&pending).insert(id, (cols, rows));
+            // The input task may have emptied the queue since: make sure it looks again.
+            wake.notify_one();
+        }
+        return;
+    }
     if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(input) {
         conn.stopped.insert(id.clone());
         send(
@@ -643,6 +684,35 @@ fn queue(conn: &mut Conn, service: &Arc<TerminalService>, tx: &Tx, input: Input)
                 message: format!("{id}{INPUT_OVERFLOW}"),
             },
         );
+    }
+}
+
+/// The connection's input task: queued input in order, then, whenever the queue is empty, the sizes
+/// that did not fit in it ([PendingSizes]).
+async fn run_input<F, Fut>(
+    rx: &mut mpsc::Receiver<Input>,
+    pending: &PendingSizes,
+    wake: &Notify,
+    mut apply: F,
+) where
+    F: FnMut(Input) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    loop {
+        tokio::select! {
+            biased;
+            input = rx.recv() => match input {
+                Some(input) => apply(input).await,
+                None => return,
+            },
+            () = wake.notified() => {}
+        }
+        if rx.is_empty() {
+            let waiting: Vec<_> = sizes(pending).drain().collect();
+            for (id, (cols, rows)) in waiting {
+                apply(Input::Resize(id, cols, rows)).await;
+            }
+        }
     }
 }
 
@@ -1122,6 +1192,160 @@ mod tests {
             format!("t1{INPUT_OVERFLOW}")
         );
         assert!(rx.try_recv().is_err());
+    }
+
+    /// R1-L1: a resize is never lost to a full input queue. It neither stops typing nor sends the
+    /// overflow notice; it waits as the terminal's latest size and reaches the core, after the
+    /// input queued before it, ahead of the next input.
+    #[tokio::test]
+    async fn a_resize_on_a_full_queue_is_kept_and_reaches_the_core_in_order() {
+        let service = unconnected();
+        let (frames, _) = mpsc::channel(1);
+        let mut conn = Conn::new(frames);
+        let (sender, mut held) = mpsc::channel(INPUT_QUEUE);
+        conn.input = Some(sender);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        for _ in 0..INPUT_QUEUE {
+            queue(
+                &mut conn,
+                &service,
+                &tx,
+                Input::Write("t1".into(), b"a".to_vec()),
+            );
+        }
+        queue(&mut conn, &service, &tx, Input::Resize("t1".into(), 90, 30));
+        queue(
+            &mut conn,
+            &service,
+            &tx,
+            Input::Resize("t1".into(), 100, 40),
+        );
+        assert!(rx.try_recv().is_err(), "a resize sends no overflow notice");
+        assert!(
+            !conn.stopped.contains("t1"),
+            "a resize does not stop typing"
+        );
+        for _ in 0..INPUT_QUEUE {
+            assert!(matches!(held.try_recv(), Ok(Input::Write(..))));
+        }
+        queue(
+            &mut conn,
+            &service,
+            &tx,
+            Input::Write("t1".into(), b"b".to_vec()),
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(
+            matches!(held.try_recv(), Ok(Input::Resize(id, 100, 40)) if id == "t1"),
+            "the latest size reaches the core first"
+        );
+        assert!(matches!(held.try_recv(), Ok(Input::Write(_, bytes)) if bytes == b"b"));
+        assert!(held.try_recv().is_err(), "the older size is superseded");
+    }
+
+    /// R1-L1: a resize during an overflow episode (typing stopped, queue drained) still reaches the
+    /// core; only keystrokes are held back until a new view.
+    #[tokio::test]
+    async fn a_resize_while_typing_is_stopped_still_reaches_the_core() {
+        let service = unconnected();
+        let (frames, _) = mpsc::channel(1);
+        let mut conn = Conn::new(frames);
+        let (sender, mut held) = mpsc::channel(INPUT_QUEUE);
+        conn.input = Some(sender);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        for _ in 0..=INPUT_QUEUE {
+            queue(
+                &mut conn,
+                &service,
+                &tx,
+                Input::Write("t1".into(), b"a".to_vec()),
+            );
+        }
+        assert_eq!(
+            rx.try_recv().unwrap().0["message"],
+            format!("t1{INPUT_OVERFLOW}")
+        );
+        while held.try_recv().is_ok() {}
+        queue(
+            &mut conn,
+            &service,
+            &tx,
+            Input::Resize("t1".into(), 120, 50),
+        );
+        assert!(matches!(held.try_recv(), Ok(Input::Resize(id, 120, 50)) if id == "t1"));
+        queue(
+            &mut conn,
+            &service,
+            &tx,
+            Input::Write("t1".into(), b"x".to_vec()),
+        );
+        assert!(
+            held.try_recv().is_err(),
+            "keystrokes stay stopped until a new view"
+        );
+        assert!(rx.try_recv().is_err());
+    }
+    /// R1-L1: a size parked on a full queue reaches the core once the stalled core catches up,
+    /// after the input queued before it, even when nothing more is typed.
+    #[tokio::test]
+    async fn a_parked_resize_reaches_the_core_with_no_further_input() {
+        let service = unconnected();
+        let (frames, _) = mpsc::channel(1);
+        let mut conn = Conn::new(frames);
+        let (sender, mut rx) = mpsc::channel(2);
+        conn.input = Some(sender.clone());
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (seen_tx, mut seen) = mpsc::unbounded_channel::<Input>();
+        let (pending, wake) = (conn.pending.clone(), conn.wake.clone());
+        let core_gate = gate.clone();
+        tokio::spawn(async move {
+            run_input(&mut rx, &pending, &wake, |input| {
+                let (gate, seen_tx) = (core_gate.clone(), seen_tx.clone());
+                async move {
+                    gate.acquire().await.unwrap().forget();
+                    let _ = seen_tx.send(input);
+                }
+            })
+            .await;
+        });
+        // The core takes one write and stalls on it; then the queue fills up behind it.
+        sender
+            .try_send(Input::Write("t2".into(), b"0".to_vec()))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while sender.capacity() != sender.max_capacity() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        sender
+            .try_send(Input::Write("t2".into(), b"1".to_vec()))
+            .unwrap();
+        sender
+            .try_send(Input::Write("t2".into(), b"2".to_vec()))
+            .unwrap();
+        let (tx, mut notices) = mpsc::unbounded_channel();
+        queue(
+            &mut conn,
+            &service,
+            &tx,
+            Input::Resize("t1".into(), 100, 40),
+        );
+        assert!(notices.try_recv().is_err());
+        gate.add_permits(16);
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            match tokio::time::timeout(Duration::from_secs(10), seen.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                Input::Write(_, bytes) => order.push(String::from_utf8(bytes).unwrap()),
+                Input::Resize(id, cols, rows) => order.push(format!("{id}:{cols}x{rows}")),
+            }
+        }
+        assert_eq!(order, ["0", "1", "2", "t1:100x40"]);
     }
 
     #[tokio::test]
