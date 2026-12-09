@@ -1,0 +1,285 @@
+//! Incremental JSONL, JSON, and SQLite scanner for the Usage Ledger.
+//!
+//! Discovers session logs under the configured Codex, Claude, Gemini CLI, Antigravity,
+//! OpenCode, and Cursor roots, tracks byte offsets / file identities in [`CursorStore`],
+//! handles truncation/rotation and partial trailing lines cleanly, and normalizes events
+//! into non-overlapping [`TokenCounts`].
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use super::antigravity_proto::scan_antigravity_sqlite_db;
+use super::archive::{
+    InMemoryHooks, ScanHooks, archive_cursor_preserving_totals, compact_archived_files,
+    find_matching_cursor, probe_file_identity,
+};
+use super::cursor::{CursorStore, FileCursor};
+use super::pricing_catalog::PricingCatalog;
+use super::provider_scanners::{
+    parse_gemini_chat_json, parse_opencode_message_file, scan_cursor_sqlite_db,
+    scan_opencode_sqlite_db,
+};
+use super::types::{ScanStats, UsageLedgerConfig, UsageProvider};
+
+mod discover;
+mod parse;
+mod read;
+
+use discover::{
+    discover_antigravity_files, discover_cursor_files, discover_gemini_files, discover_jsonl_files,
+    discover_opencode_files,
+};
+pub use parse::{extract_cost_usd, non_empty_str, parse_timestamp, read_optional_u64_field};
+pub(super) use read::extract_file_identity;
+use read::{scan_file, scan_sqlite_file, scan_whole_json_file};
+
+const READER_BUFFER_CAPACITY: usize = 64 * 1024;
+const EPOCH_MILLIS_THRESHOLD: i64 = 1_000_000_000_000;
+/// Maximum timestamp gap (in milliseconds) for copied ancestor `token_count` lines at
+/// the start of a forked or subagent Codex rollout.
+const CODEX_FORK_BURST_WINDOW_MS: i64 = 1_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileFormat {
+    Jsonl,
+    GeminiJson,
+    OpenCodeJson,
+    OpenCodeSqlite,
+    AntigravitySqlite,
+    CursorSqlite,
+}
+
+struct DiscoveredFile {
+    key: String,
+    path: PathBuf,
+    provider: UsageProvider,
+    format: FileFormat,
+}
+
+enum LineRead {
+    Line { bytes: u64 },
+    Oversized { bytes: u64 },
+    PartialTrailing,
+    BudgetExceeded,
+    Eof,
+}
+
+/// How a whole-file JSON log is read: its provider and parser.
+struct JsonFormat<F> {
+    provider: UsageProvider,
+    parse: F,
+}
+
+/// Discover and incrementally scan all configured provider logs, updating `store`.
+pub fn scan_all(config: &UsageLedgerConfig, store: &mut CursorStore) -> ScanStats {
+    scan_all_with_pricing(config, store, None).0
+}
+
+/// Discover and incrementally scan all configured provider logs, also reporting whether
+/// cursor metadata changed (e.g. a renamed file was migrated or a disappeared file was archived).
+pub fn scan_all_with_pricing(
+    config: &UsageLedgerConfig,
+    store: &mut CursorStore,
+    pricing: Option<&PricingCatalog>,
+) -> (ScanStats, bool) {
+    scan_all_with_hooks(config, store, pricing, &mut InMemoryHooks)
+}
+
+/// [`scan_all_with_pricing`] with storage callbacks: `hooks.load` runs before any cursor's events
+/// change, `hooks.flush` after each discovered file is scanned (see [`ScanHooks`]).
+pub(crate) fn scan_all_with_hooks(
+    config: &UsageLedgerConfig,
+    store: &mut CursorStore,
+    pricing: Option<&PricingCatalog>,
+    hooks: &mut dyn ScanHooks,
+) -> (ScanStats, bool) {
+    let mut stats = ScanStats::default();
+    let mut store_dirty = false;
+    let mut discovered = Vec::new();
+    let mut seen_keys = HashSet::new();
+
+    let codex_ok = discover_jsonl_files(
+        &config.effective_codex_dir(),
+        UsageProvider::Codex,
+        config.max_dir_depth,
+        &mut seen_keys,
+        &mut discovered,
+    );
+    let claude_ok = discover_jsonl_files(
+        &config.effective_claude_dir(),
+        UsageProvider::Claude,
+        config.max_dir_depth,
+        &mut seen_keys,
+        &mut discovered,
+    );
+    let antigravity_ok = discover_antigravity_files(config, &mut seen_keys, &mut discovered);
+    let gemini_ok = discover_gemini_files(config, &mut seen_keys, &mut discovered);
+    let opencode_ok = discover_opencode_files(config, &mut seen_keys, &mut discovered);
+    let cursor_ok = discover_cursor_files(config, &mut seen_keys, &mut discovered);
+    let grok_ok = discover_jsonl_files(
+        &config.effective_grok_dir(),
+        UsageProvider::Grok,
+        config.max_dir_depth,
+        &mut seen_keys,
+        &mut discovered,
+    );
+    let pi_ok = discover_jsonl_files(
+        &config.effective_pi_dir(),
+        UsageProvider::Pi,
+        config.max_dir_depth,
+        &mut seen_keys,
+        &mut discovered,
+    );
+    let omo_ok = discover_jsonl_files(
+        &config.effective_omo_dir(),
+        UsageProvider::Omo,
+        config.max_dir_depth,
+        &mut seen_keys,
+        &mut discovered,
+    );
+
+    discovered.sort_by(|a, b| a.key.cmp(&b.key));
+    stats.files_discovered = discovered.len();
+
+    // Separate missing cursors whose provider root was cleanly scanned (or absent).
+    // A transient permission or mount error keeps existing active cursors intact.
+    let mut missing_keys = Vec::new();
+    for (key, cursor) in &store.files {
+        if seen_keys.contains(key) {
+            continue;
+        }
+        let root_ok = match cursor.provider {
+            Some(UsageProvider::Codex) => codex_ok,
+            Some(UsageProvider::Claude) => claude_ok,
+            Some(UsageProvider::Gemini) => gemini_ok,
+            Some(UsageProvider::Antigravity) => antigravity_ok,
+            Some(UsageProvider::OpenCode) => opencode_ok,
+            Some(UsageProvider::Cursor) => cursor_ok,
+            Some(UsageProvider::Grok) => grok_ok,
+            Some(UsageProvider::Pi) => pi_ok,
+            Some(UsageProvider::Omo) => omo_ok,
+            _ => true,
+        };
+        if root_ok {
+            missing_keys.push(key.clone());
+        }
+    }
+
+    let mut missing_cursors: Vec<FileCursor> = Vec::with_capacity(missing_keys.len());
+    for key in missing_keys {
+        if let Some(cursor) = store.files.remove(&key) {
+            missing_cursors.push(cursor);
+        }
+    }
+
+    // Reconcile newly discovered paths against missing cursors (renamed files) and
+    // previously archived cursors (files that reappeared) by `(dev, inode)` or `(head_len, head_hash)`
+    // so rotated/renamed/re-scanned files are migrated without double-counting.
+    for item in &discovered {
+        if store.files.contains_key(&item.key) {
+            continue;
+        }
+        let Some(probe) = probe_file_identity(&item.path, item.provider) else {
+            continue;
+        };
+
+        if let Some(idx) = find_matching_cursor(&missing_cursors, &probe, &item.path) {
+            let migrated = missing_cursors.swap_remove(idx);
+            store.files.insert(item.key.clone(), migrated);
+            store_dirty = true;
+            continue;
+        }
+
+        if let Some(idx) = find_matching_cursor(&store.archived_files, &probe, &item.path) {
+            let restored = store.archived_files.swap_remove(idx);
+            store.files.insert(item.key.clone(), restored);
+            store_dirty = true;
+        }
+    }
+
+    // Any remaining missing cursors truly disappeared or rotated outside discovered roots.
+    // Prune them from the active `files` map, but preserve their recorded events in
+    // `store.archived_files` so historical usage totals survive log rotation and deletion.
+    let mut archived_changed = false;
+    for cursor in missing_cursors {
+        stats.files_pruned += 1;
+        store_dirty = true;
+        if cursor.has_events() {
+            archive_cursor_preserving_totals(&mut store.archived_files, cursor);
+            archived_changed = true;
+        }
+    }
+    if archived_changed {
+        compact_archived_files(&mut store.archived_files, &store.files, pricing, hooks);
+    }
+
+    for item in &discovered {
+        match item.format {
+            FileFormat::Jsonl => scan_file(
+                &item.key,
+                &item.path,
+                item.provider,
+                config,
+                store,
+                &mut stats,
+                hooks,
+            ),
+            FileFormat::GeminiJson => scan_whole_json_file(
+                &item.key,
+                &item.path,
+                JsonFormat {
+                    provider: UsageProvider::Gemini,
+                    parse: parse_gemini_chat_json,
+                },
+                config,
+                store,
+                &mut stats,
+                hooks,
+            ),
+            FileFormat::OpenCodeJson => scan_whole_json_file(
+                &item.key,
+                &item.path,
+                JsonFormat {
+                    provider: UsageProvider::OpenCode,
+                    parse: parse_opencode_message_file,
+                },
+                config,
+                store,
+                &mut stats,
+                hooks,
+            ),
+            FileFormat::OpenCodeSqlite => scan_sqlite_file(
+                &item.key,
+                &item.path,
+                UsageProvider::OpenCode,
+                store,
+                &mut stats,
+                hooks,
+                scan_opencode_sqlite_db,
+            ),
+            FileFormat::AntigravitySqlite => scan_sqlite_file(
+                &item.key,
+                &item.path,
+                UsageProvider::Antigravity,
+                store,
+                &mut stats,
+                hooks,
+                scan_antigravity_sqlite_db,
+            ),
+            FileFormat::CursorSqlite => scan_sqlite_file(
+                &item.key,
+                &item.path,
+                UsageProvider::Cursor,
+                store,
+                &mut stats,
+                hooks,
+                scan_cursor_sqlite_db,
+            ),
+        }
+        if let Some(cursor) = store.files.get_mut(&item.key) {
+            hooks.flush(&item.key, cursor);
+        }
+    }
+
+    (stats, store_dirty)
+}
