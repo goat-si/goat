@@ -801,7 +801,8 @@ function isRustOrWebProductionFile(file: string): boolean {
   const norm = normalizeRepoPath(file);
   // goat2-host and the goat2-host-* crates split out of it (PART_HOT).
   if (/^crates\/goat2-host(?:-[a-z0-9-]+)?\/src\//u.test(norm) && norm.endsWith(".rs")) {
-    if (norm.endsWith("_tests.rs") || norm.endsWith("/tests.rs") || norm === "crates/goat2-host-engines/src/engine/fake.rs") {
+    // The fake engine (engine/fake/) is a test fixture, not production.
+    if (norm.endsWith("_tests.rs") || norm.endsWith("/tests.rs") || norm.startsWith("crates/goat2-host-engines/src/engine/fake/")) {
       return false;
     }
     return true;

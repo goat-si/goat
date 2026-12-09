@@ -1,0 +1,575 @@
+//! Reads one discovered file incrementally: JSONL lines, whole JSON files and SQLite stores.
+
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::providers::usage_ledger::archive::ScanHooks;
+use crate::providers::usage_ledger::cursor::{
+    CursorStore, FileCursor, FileParserState, HEAD_HASH_MAX_BYTES, compute_head_hash,
+};
+use crate::providers::usage_ledger::provider_scanners::{
+    parse_antigravity_line, parse_cursor_line, parse_gemini_line, parse_grok_line, parse_pi_line,
+};
+use crate::providers::usage_ledger::types::{
+    ScanStats, UsageEvent, UsageLedgerConfig, UsageProvider,
+};
+
+use super::parse::{parse_claude_line, parse_codex_line};
+use super::{JsonFormat, LineRead, READER_BUFFER_CAPACITY};
+
+pub(super) fn scan_file(
+    key: &str,
+    path: &Path,
+    provider: UsageProvider,
+    config: &UsageLedgerConfig,
+    store: &mut CursorStore,
+    stats: &mut ScanStats,
+    hooks: &mut dyn ScanHooks,
+) {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to open usage log file; skipping");
+            return;
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(meta) => meta,
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to stat usage log file; skipping");
+            return;
+        }
+    };
+
+    let file_len = metadata.len();
+    let (modified_secs, modified_nanos, fallback_mtime) = extract_mtime(&metadata);
+    let (current_inode, current_dev) = extract_file_identity(&metadata);
+
+    let existed = store.files.contains_key(key);
+    let cursor = store.files.entry(key.to_owned()).or_default();
+    cursor.provider = Some(provider);
+
+    if existed
+        && file_len == cursor.offset
+        && cursor.modified_secs.is_some()
+        && cursor.modified_secs == modified_secs
+        && cursor.modified_nanos == modified_nanos
+        && cursor.inode == current_inode
+        && cursor.dev == current_dev
+    {
+        stats.files_skipped_unchanged += 1;
+        return;
+    }
+    hooks.load(cursor);
+
+    let mut needs_reset = false;
+    if existed {
+        let identity_changed = cursor.inode.is_some()
+            && current_inode.is_some()
+            && (cursor.inode != current_inode || cursor.dev != current_dev);
+
+        if file_len < cursor.offset || identity_changed {
+            needs_reset = true;
+        } else if cursor.head_len > 0 {
+            needs_reset = file_len < cursor.head_len
+                || match compute_head_hash(&mut file, cursor.head_len) {
+                    Ok(hash) => cursor.head_hash.as_deref() != Some(hash.as_str()),
+                    Err(_) => true,
+                };
+        }
+    }
+
+    if needs_reset {
+        cursor.offset = 0;
+        cursor.head_len = 0;
+        cursor.head_hash = None;
+        cursor.parser = FileParserState::default();
+        cursor.events.clear();
+        stats.files_reset_rotated += 1;
+    }
+
+    stats.files_scanned += 1;
+
+    if file.seek(SeekFrom::Start(cursor.offset)).is_err() {
+        return;
+    }
+
+    let session_fallback = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("unknown")
+        .to_owned();
+
+    let mut reader = BufReader::with_capacity(READER_BUFFER_CAPACITY, &mut file);
+    let mut line_buf = Vec::new();
+    let mut bytes_read_this_scan: u64 = 0;
+    let mut dedup_index = if matches!(
+        provider,
+        UsageProvider::Claude
+            | UsageProvider::Gemini
+            | UsageProvider::Antigravity
+            | UsageProvider::Cursor
+            | UsageProvider::Grok
+            | UsageProvider::Pi
+            | UsageProvider::Omo
+    ) {
+        Some(cursor.build_dedup_index())
+    } else {
+        None
+    };
+
+    while bytes_read_this_scan < config.max_bytes_per_file_per_scan {
+        let read_outcome = match read_next_line_bounded(
+            &mut reader,
+            &mut line_buf,
+            config.max_line_bytes,
+            config.max_bytes_per_file_per_scan,
+            bytes_read_this_scan,
+        ) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                tracing::debug!(error = %err, "error reading usage log file; stopping pass");
+                break;
+            }
+        };
+
+        match read_outcome {
+            LineRead::Eof | LineRead::BudgetExceeded => break,
+            LineRead::PartialTrailing => {
+                stats.partial_trailing_files += 1;
+                break;
+            }
+            LineRead::Oversized { bytes } => {
+                cursor.offset = cursor.offset.saturating_add(bytes);
+                bytes_read_this_scan = bytes_read_this_scan.saturating_add(bytes);
+                stats.bytes_read = stats.bytes_read.saturating_add(bytes);
+                stats.oversized_lines_skipped += 1;
+            }
+            LineRead::Line { bytes } => {
+                cursor.offset = cursor.offset.saturating_add(bytes);
+                bytes_read_this_scan = bytes_read_this_scan.saturating_add(bytes);
+                stats.bytes_read = stats.bytes_read.saturating_add(bytes);
+
+                let trimmed = line_buf.trim_ascii();
+                if trimmed.is_empty() {
+                    continue;
+                }
+
+                let value: Value = match serde_json::from_slice(trimmed) {
+                    Ok(val) => val,
+                    Err(_) => {
+                        stats.malformed_lines_skipped += 1;
+                        continue;
+                    }
+                };
+
+                let maybe_event = match provider {
+                    UsageProvider::Codex => parse_codex_line(
+                        &value,
+                        &mut cursor.parser,
+                        &session_fallback,
+                        fallback_mtime,
+                    ),
+                    UsageProvider::Claude => parse_claude_line(
+                        &value,
+                        &mut cursor.parser,
+                        &session_fallback,
+                        fallback_mtime,
+                    ),
+                    UsageProvider::Gemini => parse_gemini_line(
+                        &value,
+                        &mut cursor.parser,
+                        &session_fallback,
+                        fallback_mtime,
+                    ),
+                    UsageProvider::Antigravity => parse_antigravity_line(
+                        &value,
+                        &mut cursor.parser,
+                        &session_fallback,
+                        fallback_mtime,
+                    ),
+                    UsageProvider::Cursor => parse_cursor_line(
+                        &value,
+                        &mut cursor.parser,
+                        &session_fallback,
+                        fallback_mtime,
+                    ),
+                    UsageProvider::Grok => parse_grok_line(
+                        &value,
+                        &mut cursor.parser,
+                        &session_fallback,
+                        fallback_mtime,
+                    ),
+                    UsageProvider::Pi | UsageProvider::Omo => {
+                        parse_pi_line(&value, &mut cursor.parser, provider, &session_fallback)
+                    }
+                    UsageProvider::OpenCode | UsageProvider::Other => None,
+                };
+
+                if let Some(event) = maybe_event {
+                    let added = match dedup_index.as_mut() {
+                        Some(index) => cursor.upsert_event_indexed(event, index),
+                        None => cursor.upsert_event(event),
+                    };
+                    if added {
+                        stats.events_added += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    drop(reader);
+
+    cursor.file_len = file_len;
+    cursor.inode = current_inode;
+    cursor.dev = current_dev;
+    cursor.modified_secs = modified_secs;
+    cursor.modified_nanos = modified_nanos;
+
+    let target_head_len = cursor.offset.min(HEAD_HASH_MAX_BYTES as u64);
+    if target_head_len > cursor.head_len
+        && let Ok(hash) = compute_head_hash(&mut file, target_head_len)
+    {
+        cursor.head_len = target_head_len;
+        cursor.head_hash = Some(hash);
+    }
+}
+
+pub(super) fn scan_whole_json_file<F>(
+    key: &str,
+    path: &Path,
+    format: JsonFormat<F>,
+    config: &UsageLedgerConfig,
+    store: &mut CursorStore,
+    stats: &mut ScanStats,
+    hooks: &mut dyn ScanHooks,
+) where
+    F: Fn(&Value, &str, Option<DateTime<Utc>>) -> Vec<UsageEvent>,
+{
+    let JsonFormat {
+        provider,
+        parse: parse_fn,
+    } = format;
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to open usage JSON file; skipping");
+            return;
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(meta) => meta,
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to stat usage JSON file; skipping");
+            return;
+        }
+    };
+
+    let file_len = metadata.len();
+    let (modified_secs, modified_nanos, fallback_mtime) = extract_mtime(&metadata);
+    let (current_inode, current_dev) = extract_file_identity(&metadata);
+
+    let existed = store.files.contains_key(key);
+    let cursor = store.files.entry(key.to_owned()).or_default();
+    cursor.provider = Some(provider);
+
+    if existed
+        && file_len == cursor.file_len
+        && cursor.modified_secs.is_some()
+        && cursor.modified_secs == modified_secs
+        && cursor.modified_nanos == modified_nanos
+        && cursor.inode == current_inode
+        && cursor.dev == current_dev
+    {
+        stats.files_skipped_unchanged += 1;
+        return;
+    }
+    hooks.load(cursor);
+
+    if file_len > config.max_bytes_per_file_per_scan {
+        stats.oversized_lines_skipped += 1;
+        cursor.offset = file_len;
+        cursor.file_len = file_len;
+        cursor.inode = current_inode;
+        cursor.dev = current_dev;
+        cursor.modified_secs = modified_secs;
+        cursor.modified_nanos = modified_nanos;
+        return;
+    }
+
+    let mut bytes = Vec::with_capacity(usize::try_from(file_len).unwrap_or(0));
+    if let Err(err) = file.read_to_end(&mut bytes) {
+        tracing::debug!(error = %err, "failed to read usage JSON file; skipping");
+        return;
+    }
+
+    stats.files_scanned += 1;
+    stats.bytes_read = stats.bytes_read.saturating_add(bytes.len() as u64);
+
+    let session_fallback = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("unknown");
+
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value) => {
+            let parsed = parse_fn(&value, session_fallback, fallback_mtime);
+            let added = replace_cursor_events_deduped(cursor, parsed);
+            stats.events_added = stats.events_added.saturating_add(added);
+        }
+        Err(_) => {
+            stats.malformed_lines_skipped += 1;
+            cursor.events.clear();
+        }
+    }
+
+    cursor.offset = file_len;
+    cursor.file_len = file_len;
+    cursor.inode = current_inode;
+    cursor.dev = current_dev;
+    cursor.modified_secs = modified_secs;
+    cursor.modified_nanos = modified_nanos;
+}
+
+pub(super) fn scan_sqlite_file<F>(
+    key: &str,
+    path: &Path,
+    provider: UsageProvider,
+    store: &mut CursorStore,
+    stats: &mut ScanStats,
+    hooks: &mut dyn ScanHooks,
+    scan_fn: F,
+) where
+    F: Fn(&Path, Option<DateTime<Utc>>) -> Result<Vec<UsageEvent>, String>,
+{
+    let metadata = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to stat usage sqlite db; skipping");
+            return;
+        }
+    };
+
+    let file_len = metadata.len();
+    let (modified_secs, modified_nanos, fallback_mtime) = extract_mtime(&metadata);
+    let (current_inode, current_dev) = extract_file_identity(&metadata);
+    let wal_stamp = sqlite_wal_stamp(path);
+
+    let existed = store.files.contains_key(key);
+    let cursor = store.files.entry(key.to_owned()).or_default();
+    cursor.provider = Some(provider);
+
+    if existed
+        && file_len == cursor.file_len
+        && cursor.modified_secs.is_some()
+        && cursor.modified_secs == modified_secs
+        && cursor.modified_nanos == modified_nanos
+        && cursor.inode == current_inode
+        && cursor.dev == current_dev
+        && cursor.head_hash.as_deref() == Some(wal_stamp.as_str())
+    {
+        stats.files_skipped_unchanged += 1;
+        return;
+    }
+    hooks.load(cursor);
+
+    let parsed = match scan_fn(path, fallback_mtime) {
+        Ok(events) => events,
+        Err(err) => {
+            tracing::debug!(error = %err, "skipping unreadable/invalid usage sqlite db");
+            return;
+        }
+    };
+
+    stats.files_scanned += 1;
+    stats.bytes_read = stats.bytes_read.saturating_add(file_len);
+    let added = replace_cursor_events_deduped(cursor, parsed);
+    stats.events_added = stats.events_added.saturating_add(added);
+
+    cursor.offset = file_len;
+    cursor.file_len = file_len;
+    cursor.inode = current_inode;
+    cursor.dev = current_dev;
+    cursor.modified_secs = modified_secs;
+    cursor.modified_nanos = modified_nanos;
+    cursor.head_hash = Some(wal_stamp);
+}
+
+fn sqlite_wal_stamp(db_path: &Path) -> String {
+    let mut wal_os = db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let wal_path = PathBuf::from(wal_os);
+    match std::fs::metadata(&wal_path) {
+        Ok(meta) => {
+            let wal_len = meta.len();
+            let (secs, nanos, _) = extract_mtime(&meta);
+            let mut hasher = Sha256::new();
+            if wal_len > 0
+                && let Ok(mut file) = File::open(&wal_path)
+            {
+                let mut head = [0u8; 64];
+                if let Ok(n) = file.read(&mut head) {
+                    hasher.update(&head[..n]);
+                }
+                if wal_len > 64 {
+                    let tail_start = wal_len.saturating_sub(256);
+                    if file.seek(SeekFrom::Start(tail_start)).is_ok() {
+                        let mut tail = [0u8; 256];
+                        if let Ok(n) = file.read(&mut tail) {
+                            hasher.update(&tail[..n]);
+                        }
+                    }
+                }
+            }
+            let digest = hasher.finalize();
+            let mut hex = String::with_capacity(16);
+            for byte in &digest[..8] {
+                use std::fmt::Write as _;
+                let _ = write!(&mut hex, "{byte:02x}");
+            }
+            format!("sqlite-wal:{wal_len}:{secs:?}:{nanos:?}:{hex}")
+        }
+        Err(_) => "sqlite-wal:none".to_owned(),
+    }
+}
+
+fn replace_cursor_events_deduped(cursor: &mut FileCursor, incoming: Vec<UsageEvent>) -> usize {
+    let mut prev_keys = HashSet::new();
+    let mut prev_unkeyed: usize = 0;
+    for ev in &cursor.events {
+        if let Some(k) = ev.dedup_key.as_deref() {
+            prev_keys.insert(k.to_owned());
+        } else {
+            prev_unkeyed += 1;
+        }
+    }
+
+    let mut fresh = FileCursor::default();
+    let mut dedup_index = fresh.build_dedup_index();
+    for ev in incoming {
+        fresh.upsert_event_indexed(ev, &mut dedup_index);
+    }
+
+    let mut new_keyed: usize = 0;
+    let mut new_unkeyed: usize = 0;
+    for ev in &fresh.events {
+        if let Some(k) = ev.dedup_key.as_deref() {
+            if !prev_keys.contains(k) {
+                new_keyed += 1;
+            }
+        } else {
+            new_unkeyed += 1;
+        }
+    }
+
+    cursor.events = fresh.events;
+    new_keyed.saturating_add(new_unkeyed.saturating_sub(prev_unkeyed))
+}
+
+fn read_next_line_bounded<R: BufRead>(
+    reader: &mut R,
+    line_buf: &mut Vec<u8>,
+    max_line_bytes: usize,
+    max_bytes_per_scan: u64,
+    bytes_read_this_scan: u64,
+) -> std::io::Result<LineRead> {
+    line_buf.clear();
+    let enforce_budget = bytes_read_this_scan > 0;
+    let budget_left = max_bytes_per_scan.saturating_sub(bytes_read_this_scan);
+    let max_line_u64 = max_line_bytes as u64;
+
+    let mut total_line_bytes: u64 = 0;
+    let mut oversized = false;
+
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+
+        if available.is_empty() {
+            return if total_line_bytes == 0 {
+                Ok(LineRead::Eof)
+            } else {
+                Ok(LineRead::PartialTrailing)
+            };
+        }
+
+        let newline_pos = available.iter().position(|&b| b == b'\n');
+        let chunk_len = match newline_pos {
+            Some(pos) => pos + 1,
+            None => available.len(),
+        };
+        let next_total = total_line_bytes.saturating_add(chunk_len as u64);
+
+        if enforce_budget && next_total > budget_left {
+            line_buf.clear();
+            return Ok(LineRead::BudgetExceeded);
+        }
+
+        if !oversized && next_total > max_line_u64 {
+            oversized = true;
+            line_buf.clear();
+        }
+
+        if !oversized {
+            line_buf.extend_from_slice(&available[..chunk_len]);
+        }
+
+        reader.consume(chunk_len);
+        total_line_bytes = next_total;
+
+        if newline_pos.is_some() {
+            return if oversized {
+                Ok(LineRead::Oversized {
+                    bytes: total_line_bytes,
+                })
+            } else {
+                Ok(LineRead::Line {
+                    bytes: total_line_bytes,
+                })
+            };
+        }
+    }
+}
+
+fn extract_mtime(
+    metadata: &std::fs::Metadata,
+) -> (Option<i64>, Option<u32>, Option<DateTime<Utc>>) {
+    match metadata.modified() {
+        Ok(system_time) => {
+            let dt: DateTime<Utc> = system_time.into();
+            (
+                Some(dt.timestamp()),
+                Some(dt.timestamp_subsec_nanos()),
+                Some(dt),
+            )
+        }
+        Err(_) => (None, None, None),
+    }
+}
+
+#[cfg(unix)]
+pub(in crate::providers::usage_ledger) fn extract_file_identity(
+    metadata: &std::fs::Metadata,
+) -> (Option<u64>, Option<u64>) {
+    use std::os::unix::fs::MetadataExt;
+    (Some(metadata.ino()), Some(metadata.dev()))
+}
+
+#[cfg(not(unix))]
+pub(in crate::providers::usage_ledger) fn extract_file_identity(
+    _metadata: &std::fs::Metadata,
+) -> (Option<u64>, Option<u64>) {
+    (None, None)
+}
