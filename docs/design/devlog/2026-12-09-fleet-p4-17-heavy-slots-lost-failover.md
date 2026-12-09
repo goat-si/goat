@@ -44,3 +44,47 @@ Review: Grok 4.7 read-only, round 1 PASS (no P0/P1); its P2 (cap) and P3 (cached
 Gates on the final head are listed in the PR body.
 
 NOT RUN: live two-machine mesh with a real disconnect (covered by the candidate builder test), full CI.
+
+## Follow-up: saturated hosts (branch `goat2_p417-fleet-heavy-slots`, base `origin/goat2` `32c2eb4c6e`)
+
+Re-audit of the P4-17 brief on the new base: measured `heavySlots` and the lost-machine skip are in (#4685,
+`fb44541de7`); the remaining `heavy_slots: 0` literals in `goat2-host-core` sit only on unreachable, unsupported and
+not-queried candidates, which placement never ranks. Placement attempts keep an unknown attempt pinned to its lost
+target (`placement.rs` `place`/`recover`/`settle`), so nothing is double scheduled; no change there.
+
+Gap: `PlacementCandidate.pending` (`HostAdmission.waiting`) was read only by the fixed-cap check, and GOAT 2 has no
+fixed cap by default. `Scheduler::hold_new_runs` (restart recovery, bounded update holds) queues every new run while
+the pressure level can stay ok, so a held host reported running 0, low load, and ranked first: heavy work went there
+and queued.
+
+Change (`crates/goat2-fleet/src/placement.rs` only; `goat2-host-core/src` untouched):
+
+- ranking sorts by queue length first, ahead of pressure (elevated pressure does not hold admission; critical is
+  excluded): a host with no admission queue always ranks before a host that queues, and among queuing hosts the
+  shortest queue first. Never an exclusion: when every host queues, one still takes the work. GOAT 1 differs on
+  purpose: its single score weighs queued threads like running ones against load and +200 for elevated
+  (`apps/server/src/fleet/pressure/pressureModel.ts:728`), because it had no admission hold to detect.
+- busy work = max(running, heavy slots) + queued runs, so a queue also lowers the score (1.5 per run).
+- each eligible entry of `machine.placement` / `host.status {placement}` carries `waiting`.
+
+Failing first: `a_host_holding_queued_runs_ranks_after_every_host_without_a_queue` on the old ranking recommended the
+held host (`left: Some(Some("a-held")), right: Some(Some("b-working"))`).
+
+A-Gate (Grok 4.7 xhigh, read-only): FAIL with one P1, a boolean "has a queue" key cannot rank the shortest queue
+first (the draft already compared the count). P2: an ok held host still beat an elevated host with an empty queue;
+fixed by putting the queue key ahead of pressure (red first: recommended `d-held-ok` over `e-elevated`). P2 kept as
+is: a peer that sends no `admission` falls back to `threads.queued` (queued thread cards) for `pending`; that
+older-peer path also feeds `host.status` entry ordering, where queued threads are meant to count, and current peers
+always send `admission`.
+
+C-Gate (Grok 4.7 xhigh, read-only, on `33bd0981fb`): PASS, no P0/P1. Fix-forward P2: a host in `hold_new_runs`
+with nothing queued yet still reports `waiting: 0`, so the first heavy launch during a hold can still go there;
+closing it needs a hold flag on `HostAdmission` (contract plus host-core), a separate slice.
+
+Gates on this branch: `cargo test -p goat2-fleet -p goat2-host-mesh` (`RUST_TEST_THREADS=4`, 104 + 196 passed, 1
+ignored), `cargo test -p goat2-host-core --lib -- placement host_status` (18 passed), `cargo clippy -p goat2-fleet
+-p goat2-host-mesh --no-deps --all-targets -D warnings`, `cargo fmt --all --check`, `cargo check --workspace
+--all-targets`, `pnpm check:ratchets`, `scripts/v1-lift.py --check` (0 problems), `scripts/check-discipline.ts`
+(0 findings); `goat2-host-core/src` diff: 0 lines.
+
+NOT RUN: full CI, live mesh with a host in an admission hold.

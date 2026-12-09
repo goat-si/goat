@@ -217,6 +217,12 @@ describe("AccountSettingsPage states and interactions", () => {
     expect(container.querySelector('[data-settings-page="account"]')).not.toBeNull();
     expect(container.textContent).toContain("Ada Lovelace");
     expect(container.textContent).toContain("ada@example.com");
+    expect(container.querySelector("[data-account-id]")?.textContent).toBe("acct_••••MPLE");
+    const toggleIdBtn = container.querySelector<HTMLButtonElement>("[data-account-id-toggle]");
+    expect(toggleIdBtn).not.toBeNull();
+    act(() => {
+      toggleIdBtn?.click();
+    });
     expect(container.querySelector("[data-account-id]")?.textContent).toBe("acct_01J9EXAMPLE");
     expect(container.textContent).toContain("Signed in");
     expect(container.textContent).toContain("Pro");

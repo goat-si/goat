@@ -7,6 +7,7 @@ import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { refreshActiveMachineIdentity } from "../identity/machineIdentity.ts";
 import type { AccountSignInFlow } from "../settings/AccountSignInSheet.tsx";
 import type { EarlyAccessRedeemOutcome } from "../settings/EarlyAccessRedeemCard.tsx";
+import { resetCloudAccountManageStore } from "./cloudAccountManage.ts";
 import {
   asNullableNumber,
   asRecord,
@@ -924,6 +925,36 @@ export function useCloudAccountStore(enabled = true): CloudAccountStoreSnapshot 
   return useSyncExternalStore(enabled ? subscribe : noopSubscribe, getSnapshot, getSnapshot);
 }
 
+/** Internal bridge for sibling `cloudAccountManage.ts` (keeps `cloudAccountClient.ts` < 1000 lines). */
+export function getCloudAccountHttpBridge(): {
+  readonly config: FleetHostHttpConfig | null;
+  readonly fetchImpl: FetchLike;
+  readonly snapshot: CloudAccountStoreSnapshot;
+} {
+  return { config: activeConfig(), fetchImpl: activeFetch(), snapshot: state };
+}
+
+/** Apply an authoritative `AccountStatusPayload` returned by unbind/delete back into the reactive store. */
+export function applyCloudAccountStatusUpdate(data: CloudAccountStatusPayload): void {
+  stopLoginTimers();
+  if (!data.authenticated) {
+    writeSkippedLocalFlag(false);
+  }
+  emit({
+    ...state,
+    phase: "ready",
+    data,
+    error: null,
+    pendingLogin: null,
+    loginExpired: false,
+    loginError: null,
+    skippedLocal: false,
+    busyAction: null,
+    nowMs: Date.now(),
+  });
+  refreshActiveMachineIdentity();
+}
+
 /** Test-only store reset & dependency injection hook. */
 export function __resetCloudAccountStoreForTests(opts?: {
   readonly snapshot?: CloudAccountStoreSnapshot;
@@ -937,5 +968,6 @@ export function __resetCloudAccountStoreForTests(opts?: {
   lastBackgroundRefreshAt = 0;
   testConfigOverride = opts?.config;
   testFetchOverride = opts?.fetchImpl;
+  resetCloudAccountManageStore();
   emit(opts?.snapshot ?? makeInitialSnapshot());
 }
