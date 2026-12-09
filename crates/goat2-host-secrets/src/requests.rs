@@ -951,44 +951,6 @@ impl SecretRequests {
         self.consume_ref(secret_ref, &scope, Some(origin))
     }
 
-    /// Like [Self::consume_for_origin], but validates the stored secret under the lock before
-    /// deleting the one-use ref. If `validate` returns `Err`, the ref remains intact.
-    pub async fn consume_for_origin_if<T, E>(
-        &self,
-        secret_ref: &SecretRef,
-        thread_id: &ThreadId,
-        origin: &str,
-        validate: impl FnOnce(&str) -> Result<T, E>,
-    ) -> Result<T, UseError<E>> {
-        let scope = self
-            .ledger
-            .scope(thread_id)
-            .await
-            .map_err(|_| SecretRequestError::new(Reason::LoadFailed))?;
-        let _span = tracing::info_span!("SecretRequests.consumeForOriginIf").entered();
-        let _guard = self.lock();
-        let stored = self.read_ref(secret_ref, &scope, false)?;
-        if stored.card_thread_id.is_some() {
-            return Err(SecretRequestError::new(Reason::CardRef).into());
-        }
-        if stored.login_thread_id.is_some() {
-            return Err(SecretRequestError::new(Reason::LoginRef).into());
-        }
-        match stored.origin.as_deref() {
-            None => return Err(SecretRequestError::new(Reason::OriginRequired).into()),
-            Some(saved) if saved != origin => {
-                return Err(SecretRequestError::new(Reason::OriginMismatch).into());
-            }
-            Some(_) => {}
-        }
-        let validated = validate(&stored.value).map_err(UseError::Fill)?;
-        let name = secret_ref
-            .store_name()
-            .ok_or_else(|| SecretRequestError::new(Reason::InvalidRef))?;
-        self.remove_used(&name)?;
-        Ok(validated)
-    }
-
     /// A plain ref's value for a device fill (a phone's secure field), once, in the thread's scope.
     /// Website-bound, login and card refs are refused: they belong to a site's sign-in, never to an
     /// app on a device. `validate` runs under the lock before removal; if it fails, the ref stays.
@@ -1205,7 +1167,7 @@ impl SecretRequests {
             let _guard = self.lock();
             let stored = self.read_ref(target.secret_ref, &scope, kind == Reserved::Code)?;
             if kind == Reserved::Secret {
-                // Same order as [Self::consume_for_origin_if]; the scope was checked by read_ref.
+                // Same order as [Self::consume_ref]; the scope was checked by read_ref.
                 if stored.card_thread_id.is_some() {
                     return Err(SecretRequestError::new(Reason::CardRef).into());
                 }
