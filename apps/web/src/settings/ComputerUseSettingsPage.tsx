@@ -19,6 +19,7 @@ import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { syncHostAgentCursorSettings } from "@v1/surfaces";
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
+import { ComputerUseInputGuardsCard } from "./ComputerUseInputGuardsCard.tsx";
 import {
   ComputerUsePlatformReadinessCard,
   ComputerUseStatusPill,
@@ -496,6 +497,17 @@ export function ComputerUseSettingsMain({
           scopeGeneration={scopeGeneration}
           savePatch={savePatch}
           onSettingsUpdated={setHostSettings}
+        />
+
+        {/* Strict input guards (cuaStrictInputGuards, host default on) */}
+        <ComputerUseInputGuardsCard
+          hostSettings={hostSettings}
+          settingsStatus={settingsStatus}
+          unavailableReason={unavailableReason}
+          scopeGeneration={scopeGeneration}
+          savePatch={savePatch}
+          onPatchSaved={(patch) => setLiveSettings((prev) => (prev ? { ...prev, ...patch } : prev))}
+          cardStyle={CARD_STYLE}
         />
 
         {/* Remote live access (devices, desktop, browser: off, view or control); only needs update_settings. */}

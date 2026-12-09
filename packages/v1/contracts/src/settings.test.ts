@@ -76,8 +76,9 @@ it("defaults blocked browser hosts to empty and normalizes valid writes", () => 
   }
 });
 
-it("defaults strict computer-use input guards off for existing settings", () => {
-  expect(decodeServerSettings({}).cuaStrictInputGuards).toBe(false);
+it("defaults strict computer-use input guards on, as the GOAT 2 host does", () => {
+  // crates/goat2-contracts/src/settings.rs: a missing key must not decode as guards off.
+  expect(decodeServerSettings({}).cuaStrictInputGuards).toBe(true);
 });
 
 describe("Connect hub standing consent", () => {

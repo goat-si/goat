@@ -48,6 +48,10 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+# The human-input monitor (cua/human_input/any_input.rs): GetLastInputInfo.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
+
 [dev-dependencies]
 # The v1 golden replay (desktop/golden_tests.rs) parses JS-written floats exactly; in goat2-host this came
 # from jsonschema's dev-dependency, so the moved test asks for it itself (test builds only).

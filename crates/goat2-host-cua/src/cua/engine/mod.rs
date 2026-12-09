@@ -13,9 +13,11 @@
 //! - launch_app (bind: true answers the opened window's binding).
 //! - verify_state is the same read as get_window_state; select_text goes through the input gates
 //!   to the driver's select_text.
-//! - hover: the cell API refuses it for apps. Here it is a window-scoped move_cursor, which moves
-//!   only GOAT's cursor overlay, never the person's pointer (docs/parity/cursor.md R15), so it
-//!   cannot show an app's hover-only controls. list_menu_bar_extras is read-only.
+//! - hover: a window-scoped move_cursor, which never moves the person's pointer
+//!   (docs/parity/cursor.md R15). It answers a hover receipt only where the driver delivered a
+//!   pointer-free hover (macOS AXShowAlternateUI / Electron / Chromium, Linux Hyprland), else a
+//!   Tier 2 `hover_not_delivered` refusal; Windows refuses before dispatch (engine/hover.rs).
+//!   list_menu_bar_extras is read-only.
 //! - screenshot: an AppImage beside the value, never while secure input is on (checked by the
 //!   host every 5 ms through the capture).
 //! - Approvals: an app with no answer gets one person-only needs-you approval (cua::desk;
@@ -116,6 +118,7 @@ mod driver_adapters;
 mod errors_redaction;
 mod gate;
 mod guards;
+mod hover;
 mod input;
 mod input_reply;
 mod launch;
