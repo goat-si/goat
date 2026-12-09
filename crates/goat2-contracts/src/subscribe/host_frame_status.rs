@@ -531,6 +531,16 @@ macro_rules! host_frame_status {
                 #[ts(optional, as = "Option<Vec<crate::CodeJoinRequest>>")]
                 #[schemars(length(max = 4))]
                 code_joins: Vec<crate::CodeJoinRequest>,
+                /// Machines signed into the same GOAT account waiting for approval on this locked Pen 2 mesh.
+                /// Local desktop UI only (stripped for non-local/phone subscribers). Omitted when none.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Vec::is_empty",
+                    deserialize_with = "crate::account_join::account_join_approvals"
+                )]
+                #[ts(optional, as = "Option<Vec<crate::AccountJoinApprovalRequest>>")]
+                #[schemars(length(max = 32))]
+                account_join_approvals: Vec<crate::AccountJoinApprovalRequest>,
                 /// True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
                 /// work when they narrow). The bot Tools editor shows only then: an older host drops the
                 /// field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,

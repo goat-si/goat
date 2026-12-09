@@ -387,16 +387,3 @@ impl Host {
         let _ = self.inner.mesh.machine().set(Ok(machine));
     }
 }
-
-/// How a code join command failed, as a command error.
-pub(super) fn code_join_error(e: crate::code_join::CodeJoinError) -> goat2_contracts::CommandError {
-    match e {
-        crate::code_join::CodeJoinError::Invalid(m) => command_error(Reason::InvalidRequest, m),
-        crate::code_join::CodeJoinError::Unavailable(m) => command_error(Reason::NotAvailable, m),
-        crate::code_join::CodeJoinError::Refused(r) => r.command_error(),
-        crate::code_join::CodeJoinError::UnknownJoin => command_error(
-            Reason::InvalidRequest,
-            "No code join with that id is waiting here (it ended or was abandoned).",
-        ),
-    }
-}

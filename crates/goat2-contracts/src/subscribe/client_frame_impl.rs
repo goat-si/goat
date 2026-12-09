@@ -669,6 +669,9 @@ impl ClientFrame {
             | Self::CodeJoinAnswer {
                 client_request_id, ..
             }
+            | Self::AccountJoinAnswer {
+                client_request_id, ..
+            }
             | Self::IdentityRead {
                 client_request_id, ..
             }

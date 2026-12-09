@@ -5,9 +5,12 @@ import { HostErrorText } from "../i18n/HostErrorText";
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { FleetMachine } from "@goat2/contracts-rs";
 import { confirmDialog } from "@v1/surfaces";
+import { AccountMeshJoinPanel } from "../auth/AccountMeshJoinPanel.tsx";
 import {
   beginCloudSignIn,
+  cancelCloudMeshJoin,
   cancelCloudSignIn,
+  isBlockingMeshJoinState,
   refreshCloudAccountStatus,
   signOutCloudAccount,
   submitCloudInviteRedeem,
@@ -836,6 +839,18 @@ export function AccountSettingsMain({
               ) : null}
             </>
           )}
+
+          {useLiveCloudAccount &&
+          cloudAccount.data?.meshJoin &&
+          isBlockingMeshJoinState(cloudAccount.data.meshJoin.state) ? (
+            <AccountMeshJoinPanel
+              meshJoin={cloudAccount.data.meshJoin}
+              busy={cloudAccount.busyAction !== null}
+              onRetryStatus={() => void refreshCloudAccountStatus({ silent: false })}
+              onRetrySignIn={(provider) => void beginCloudSignIn(provider)}
+              onCancel={() => void cancelCloudMeshJoin()}
+            />
+          ) : null}
 
           {actionError && effectiveSession.status !== "signing_in" ? (
             <div role="alert" data-account-action-error="" style={ALERT_BOX_STYLE}>

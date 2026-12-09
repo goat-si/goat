@@ -73,6 +73,19 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     world.machineBrowse = demoMachineBrowse();
     world.projects = demoLocalProjects();
   }
+  if (scene === "account-join-dock") {
+    fake.serveAccountJoinApprovals([
+      {
+        id: "8D65 E213",
+        fingerprint: "8D65 E213 933E 02A1 9FE0 DB66 27B6 B56F D00D 487D",
+        name: "MacBook Pro (Work)",
+        nodeId: "node_demo_macbook_pro_001",
+        email: "owner@trygoat.ai",
+        requestedAt: DEMO_NOW.toISOString(),
+        expiresAt: new Date(DEMO_NOW.getTime() + 24 * 60 * 60 * 1000).toISOString(),
+      },
+    ]);
+  }
   if (frozen && typeof window !== "undefined") (window as unknown as { __goat2Fake?: FakeHost }).__goat2Fake = fake; // tests count frames
   // #4675: `demo=` presets put the host into hook states by navigation alone (GOAT's built-in tab); a bad list throws.
   applyDemoPresets(fake, params.get("demo"), fakeScene);

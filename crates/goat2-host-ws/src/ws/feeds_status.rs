@@ -267,11 +267,13 @@ pub(super) async fn host_status(
     let mut settings = host.watch_settings();
     let mut lan = host.watch_lan_connections();
     let mut providers_open = true;
-    let mut last: Option<(
+    type HostStatusSnapshot = (
         crate::api::HostStatusValue,
         Option<goat2_contracts::DevImportStatus>,
         Option<goat2_contracts::LanConnectionsStatus>,
-    )> = None;
+        Vec<goat2_contracts::AccountJoinApprovalRequest>,
+    );
+    let mut last: Option<HostStatusSnapshot> = None;
     loop {
         rx.borrow_and_update();
         if let Some(value) = host.host_status() {
@@ -279,9 +281,11 @@ pub(super) async fn host_status(
             // Connections on this network change on their own watch (lease, Pen's report): part of the compared value,
             // so that wake sends (slice 2b review r1).
             let lan_connections = host.lan_connections_status();
-            let current = (value, dev_import, lan_connections);
+            // Pending account-join requests belong to local desktop UI windows only (never phones).
+            let account_join_approvals = visible_account_join_approvals(local, host.as_ref());
+            let current = (value, dev_import, lan_connections, account_join_approvals);
             if last.as_ref() != Some(&current) {
-                let (value, dev_import, lan_connections) = &current;
+                let (value, dev_import, lan_connections, account_join_approvals) = &current;
                 send(
                     &tx,
                     HostFrame::HostStatus {
@@ -416,6 +420,7 @@ pub(super) async fn host_status(
                         // the machines waiting to join through this one (the Home's dock).
                         code_join: host.serves_code_join(),
                         code_joins: host.code_joins(),
+                        account_join_approvals: account_join_approvals.clone(),
                         // lane goat2_p7_host_events S1: update_bot.tools is kept.
                         bot_tools: host.serves_bot_tools(),
                         // Part 10 first run and account menu: identity_read / identity_set.
@@ -685,5 +690,110 @@ pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             },
         }
+    }
+}
+
+fn visible_account_join_approvals(
+    local: bool,
+    host: &dyn WsHost,
+) -> Vec<goat2_contracts::AccountJoinApprovalRequest> {
+    if local {
+        host.account_join_approvals()
+    } else {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod account_join_feed_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    struct ApprovalStubHost {
+        store: Arc<dyn crate::store::ThreadStore>,
+        cards_tx: tokio::sync::broadcast::Sender<crate::api::CardUpdate>,
+        thread_tx: tokio::sync::broadcast::Sender<crate::api::ThreadLive>,
+        approvals: Vec<goat2_contracts::AccountJoinApprovalRequest>,
+    }
+
+    #[async_trait::async_trait]
+    impl WsHost for ApprovalStubHost {
+        fn ui_token(&self) -> String {
+            "tok".into()
+        }
+        fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
+            self.store.clone()
+        }
+        fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
+            Vec::new()
+        }
+        fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<crate::api::CardUpdate> {
+            self.cards_tx.subscribe()
+        }
+        fn watch_thread(
+            &self,
+            _id: &goat2_contracts::ThreadId,
+        ) -> (
+            tokio::sync::broadcast::Receiver<crate::api::ThreadLive>,
+            Vec<crate::api::StreamingItem>,
+        ) {
+            (self.thread_tx.subscribe(), Vec::new())
+        }
+        fn live_streams(&self, _id: &goat2_contracts::ThreadId, _streams: &[u64]) -> HashSet<u64> {
+            HashSet::new()
+        }
+        fn running_items(
+            &self,
+            _id: &goat2_contracts::ThreadId,
+        ) -> Vec<Arc<goat2_contracts::TurnItem>> {
+            Vec::new()
+        }
+        fn item_is_running(
+            &self,
+            _id: &goat2_contracts::ThreadId,
+            _item: &Arc<goat2_contracts::TurnItem>,
+        ) -> bool {
+            false
+        }
+        async fn command(&self, _command: crate::api::Command) -> crate::api::CommandReply {
+            Err(crate::api::command_error(
+                crate::api::Reason::NotAvailable,
+                "stub",
+            ))
+        }
+        fn account_join_approvals(&self) -> Vec<goat2_contracts::AccountJoinApprovalRequest> {
+            self.approvals.clone()
+        }
+    }
+
+    #[test]
+    fn phone_status_feed_hides_account_join_approvals() {
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
+            crate::store::LaneAStore::open_unsynced(dir.path())
+                .unwrap()
+                .0,
+        );
+        let (cards_tx, _) = tokio::sync::broadcast::channel(4);
+        let (thread_tx, _) = tokio::sync::broadcast::channel(4);
+        let req: goat2_contracts::AccountJoinApprovalRequest =
+            serde_json::from_value(serde_json::json!({
+                "id": "8D65 E213",
+                "fingerprint": "8D65 E213 933E 02A1",
+                "name": "MacBook Pro",
+                "nodeId": "node_demo_001",
+                "email": "owner@trygoat.ai",
+                "requestedAt": "2026-12-10T02:00:00Z",
+                "expiresAt": "2026-12-11T02:00:00Z"
+            }))
+            .unwrap();
+        let host = ApprovalStubHost {
+            store,
+            cards_tx,
+            thread_tx,
+            approvals: vec![req.clone()],
+        };
+        assert_eq!(visible_account_join_approvals(true, &host), vec![req]);
+        assert!(visible_account_join_approvals(false, &host).is_empty());
     }
 }

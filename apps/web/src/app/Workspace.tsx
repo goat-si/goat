@@ -58,6 +58,7 @@ import { isHostedBrowserOrigin, resolveRuntimeSurfaceProfile, useHostedWorkspace
 import { HostedConnectionPill, HostedHostSwitcher, PrimaryHubOfflineBanner } from "../hosted/HostedConnectionPill.tsx";
 import { CodeJoinGate } from "../onboarding/CodeJoinGate.tsx";
 import { CodeJoinDock } from "../onboarding/CodeJoinDock.tsx";
+import { AccountJoinDock } from "../onboarding/AccountJoinDock.tsx";
 import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx";
 import { hostedAuthGateSnapshot, hostedFullScreenOverlayFor } from "./hostedGate.tsx";
 import { WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected } from "./workspaceParts.tsx";
@@ -738,7 +739,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     );
   }
   const [authGateDismissedForKey, setAuthGateDismissedForKey] = useState<string | null>(null);
-  const isForcedAuthGate = scene === "auth-gate" || scene === "auth-gate-device" || scene === "auth-gate-waitlist";
+  const isForcedAuthGate =
+    scene === "auth-gate" ||
+    scene === "auth-gate-device" ||
+    scene === "auth-gate-waitlist" ||
+    scene === "auth-gate-mesh-pending" ||
+    scene === "auth-gate-mesh-waiting" ||
+    scene === "auth-gate-mesh-conflict";
   const isHostedLive = isHostedBrowserOrigin() && !isForcedAuthGate && !scene;
   const hostedAuthSnap = useHostedAuthStore();
   const hostedAuthGateSnap: CloudAccountStoreSnapshot | null = hostedAuthGateSnapshot(isHostedLive, hostedAuthSnap);
@@ -807,6 +814,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         {!scene && !isHostedLive && !workspaceBlocked ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
         {!scene && !isHostedLive && !workspaceBlocked ? <CodeJoinGate /> : null}
         {!scene && !isHostedLive ? <CodeJoinDock /> : null}
+        {(!scene || scene === "account-join-dock") && !isHostedLive ? <AccountJoinDock /> : null}
         {commandPalette}
       </div>
       {!authGateBlocking && hostedFullScreenOverlay ? (

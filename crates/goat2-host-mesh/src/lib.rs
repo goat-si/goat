@@ -30,6 +30,7 @@ pub(crate) mod pen_service {
     pub(crate) use goat2_host_peer::pen::SERVICE;
 }
 
+pub mod account_join;
 pub mod caller_authority;
 pub mod code_join;
 pub mod control_plane;

@@ -15891,6 +15891,43 @@
     },
     {
       "additionalProperties": false,
+      "description": "Approve or deny a machine signed into the same GOAT account waiting in\n`host_status.accountJoinApprovals` on a locked Pen 2 mesh. Local UI socket only.",
+      "properties": {
+        "accept": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 64,
+          "minLength": 8,
+          "pattern": "^[0-9A-Fa-f ]{8,64}$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "account_join_answer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "id",
+        "accept"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Read this machine's owner name, machine name and how it reaches its other machines (first run, account\nmenu). Never replayed: a repeat reads Pen and Tailscale again. Local UI socket only.",
       "properties": {
         "clientRequestId": {

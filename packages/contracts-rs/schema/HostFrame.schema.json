@@ -1,5 +1,106 @@
 {
   "$defs": {
+    "AccountJoinAnswer": {
+      "additionalProperties": false,
+      "description": "Result of `account_join_answer`.",
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "minLength": 8,
+          "pattern": "^[0-9A-Fa-f ]{8,64}$",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/AccountJoinAnswerState"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "AccountJoinAnswerState": {
+      "description": "Outcome of `account_join_answer`.",
+      "oneOf": [
+        {
+          "const": "approved",
+          "description": "Request approved; the joining machine was admitted to the Pen 2 mesh.",
+          "type": "string"
+        },
+        {
+          "const": "denied",
+          "description": "Request denied; the joining machine's signing key is blocked for 24 hours.",
+          "type": "string"
+        },
+        {
+          "const": "absent",
+          "description": "No matching pending request remains (already answered or expired).",
+          "type": "string"
+        }
+      ]
+    },
+    "AccountJoinApprovalRequest": {
+      "additionalProperties": false,
+      "description": "A machine signed into the same GOAT account waiting for approval to join this locked Pen 2 mesh.",
+      "properties": {
+        "email": {
+          "description": "Signed-in account email verified in the assertion, if present.",
+          "maxLength": 254,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "description": "When the request expires if unanswered (RFC 3339, 24 hours after `requestedAt`).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "fingerprint": {
+          "description": "Full Noise public-key fingerprint shown on both machines for visual verification.",
+          "maxLength": 64,
+          "minLength": 8,
+          "pattern": "^[0-9A-Fa-f ]{8,64}$",
+          "type": "string"
+        },
+        "id": {
+          "description": "Short fingerprint ID (\"XXXX XXXX\", 9 chars) accepted by `account_join_answer.id`.",
+          "maxLength": 64,
+          "minLength": 8,
+          "pattern": "^[0-9A-Fa-f ]{8,64}$",
+          "type": "string"
+        },
+        "name": {
+          "description": "The joining machine's Pen name.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        },
+        "nodeId": {
+          "description": "The joining machine's Pen node id.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestedAt": {
+          "description": "When the request was queued (RFC 3339).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "fingerprint",
+        "name",
+        "nodeId",
+        "requestedAt",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
     "AcpRegistryDistribution": {
       "description": "v1 `AcpRegistryDistribution`.",
       "enum": [
@@ -2591,6 +2692,10 @@
             "boolean",
             "null"
           ]
+        },
+        "accountJoinAnswer": {
+          "$ref": "#/$defs/AccountJoinAnswer",
+          "description": "Result of `account_join_answer`."
         },
         "acpSessions": {
           "anyOf": [
@@ -30043,6 +30148,14 @@
     {
       "description": "Whole, live, non-persisted host status snapshot.",
       "properties": {
+        "accountJoinApprovals": {
+          "description": "Machines signed into the same GOAT account waiting for approval on this locked Pen 2 mesh.\nLocal desktop UI only (stripped for non-local/phone subscribers). Omitted when none.",
+          "items": {
+            "$ref": "#/$defs/AccountJoinApprovalRequest"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
         "admission": {
           "$ref": "#/$defs/HostAdmission"
         },

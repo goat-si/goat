@@ -243,6 +243,15 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::CodeJoinAnswer")]
             pub code_join_answer: Option<Box<crate::CodeJoinAnswer>>,
+            /// Result of `account_join_answer`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::AccountJoinAnswer")]
+            pub account_join_answer: Option<Box<crate::AccountJoinAnswer>>,
             /// Result of `tailnet_peers_list`.
             #[serde(
                 default,

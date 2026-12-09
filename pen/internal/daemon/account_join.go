@@ -1,0 +1,1100 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/login"
+	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/relay"
+)
+
+const (
+	defaultAccountJoinRetry       = 5 * time.Second
+	defaultAccountJoinPatience    = 30 * time.Minute
+	defaultAccountJoinInitialWait = 8 * time.Second
+	accountJoinSyncTimeout        = 2 * time.Minute
+)
+
+// AccountMeshJoinStatus describes the non-secret progress of joining an account's existing mesh.
+// Raw JWTs, assertions, room keys, and device codes are never stored here.
+type AccountMeshJoinStatus struct {
+	State               string `json:"state"`
+	MeshID              string `json:"meshId,omitempty"`
+	TargetMeshID        string `json:"targetMeshId,omitempty"`
+	RequestID           string `json:"requestId,omitempty"`
+	QueuedBy            string `json:"queuedBy,omitempty"`
+	Fingerprint         string `json:"fingerprint,omitempty"`
+	ExpiresAt           int64  `json:"expiresAt,omitempty"`
+	MemberCount         int    `json:"memberCount,omitempty"`
+	Reason              string `json:"reason,omitempty"`
+	Blocker             string `json:"blocker,omitempty"`
+	CanRetry            bool   `json:"canRetry,omitempty"`
+	RequiresSignIn      bool   `json:"requiresSignIn,omitempty"`
+	RegistrationPending bool   `json:"registrationPending,omitempty"`
+}
+
+func (s *AccountMeshJoinStatus) clone() *AccountMeshJoinStatus {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	return &cp
+}
+
+type accountJoinController struct {
+	gen    uint64
+	cancel context.CancelFunc
+	status *AccountMeshJoinStatus
+}
+
+func (d *Daemon) accountJoinRetryInterval() time.Duration {
+	if d.opt.AccountJoinRetry > 0 {
+		return d.opt.AccountJoinRetry
+	}
+	return defaultAccountJoinRetry
+}
+
+func (d *Daemon) accountJoinPatience() time.Duration {
+	if d.opt.AccountJoinPatience > 0 {
+		return d.opt.AccountJoinPatience
+	}
+	return defaultAccountJoinPatience
+}
+
+func (d *Daemon) accountJoinInitialWait() time.Duration {
+	if d.opt.AccountJoinInitialWait > 0 {
+		return d.opt.AccountJoinInitialWait
+	}
+	return defaultAccountJoinInitialWait
+}
+
+// cancelAccountJoinNonBlocking bumps the join generation and cancels any running background
+// account-join worker without blocking on the worker. Safe to call while holding acctSave.
+func (d *Daemon) cancelAccountJoinNonBlocking(clearStatus bool) uint64 {
+	d.acctJoinMu.Lock()
+	d.acctJoin.gen++
+	gen := d.acctJoin.gen
+	cancel := d.acctJoin.cancel
+	d.acctJoin.cancel = nil
+	if clearStatus {
+		d.acctJoin.status = nil
+	}
+	d.acctJoinMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return gen
+}
+
+func (d *Daemon) acctJoinGenCurrent(gen uint64) bool {
+	d.acctJoinMu.Lock()
+	defer d.acctJoinMu.Unlock()
+	return d.acctJoin.gen == gen
+}
+
+func (d *Daemon) setAccountJoinStatusForGen(gen uint64, st *AccountMeshJoinStatus) bool {
+	d.acctJoinMu.Lock()
+	defer d.acctJoinMu.Unlock()
+	if gen != 0 && d.acctJoin.gen != gen {
+		return false
+	}
+	d.acctJoin.status = st.clone()
+	return true
+}
+
+func (d *Daemon) setAccountJoinStatus(st *AccountMeshJoinStatus) {
+	d.acctJoinMu.Lock()
+	d.acctJoin.status = st.clone()
+	d.acctJoinMu.Unlock()
+}
+
+func (d *Daemon) accountJoinStatus() *AccountMeshJoinStatus {
+	d.acctJoinMu.Lock()
+	defer d.acctJoinMu.Unlock()
+	return d.acctJoin.status.clone()
+}
+
+// CancelAccountJoin cancels any in-flight background account-join worker and clears pending join status.
+func (d *Daemon) CancelAccountJoin() AccountStatus {
+	d.acctSave.Lock()
+	d.cancelAccountJoinNonBlocking(true)
+	d.acctSave.Unlock()
+	return d.AccountStatus()
+}
+
+func (d *Daemon) hasActiveCodeJoins() bool {
+	b := &d.codeJoins
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.pending) > 0
+}
+
+// soloMeshBlocker enforces T2 fail-closed: only a fresh, unbound solo mesh with zero peers,
+// zero prior revoked history, zero live join/pairing invites, zero registered or unvouched
+// service clients, zero active code joins, and zero host-persisted phones may transition into tok.Mesh.
+func (d *Daemon) soloMeshBlocker(startMesh string, hasHostPhones bool) string {
+	v := d.view()
+	if v == nil || v.MeshID == "" {
+		return "no_local_mesh"
+	}
+	if startMesh != "" && v.MeshID != startMesh {
+		return "mesh_changed"
+	}
+	if len(v.Members) > 1 {
+		return "multi_member_mesh"
+	}
+	if len(v.Revoked) > 0 {
+		return "prior_mesh_history"
+	}
+	if v.Account != nil {
+		return "already_account_bound"
+	}
+	now := d.now()
+	if inv := d.inviteBook(); inv != nil && inv.AnyLive(now) {
+		return "active_join_invite"
+	}
+	if d.svc.hasSoloBlocker(now) {
+		return "paired_devices_or_active_pairing"
+	}
+	if d.hasActiveCodeJoins() {
+		return "active_code_join"
+	}
+	if hasHostPhones || (d.opt.HasHostPhones != nil && d.opt.HasHostPhones()) || d.siblingHostHasPairedPhones() {
+		return "paired_devices"
+	}
+	return ""
+}
+
+// siblingHostHasPairedPhones performs a read-only, fail-closed check of `<data_dir>/mesh/phones.json`
+// relative to the Pen store dir (`<data_dir>/pen`). This dynamically catches any phone paired during
+// a background wait (pending_approval / waiting_for_online_member) right before replaceMesh under admitMu.
+func (d *Daemon) siblingHostHasPairedPhones() bool {
+	if d.st == nil {
+		return false
+	}
+	penDir := strings.TrimSpace(d.st.Dir)
+	if penDir == "" {
+		return false
+	}
+	phonesPath := filepath.Join(filepath.Dir(penDir), "mesh", "phones.json")
+	raw, err := os.ReadFile(phonesPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		return true // fail closed on unreadable phones.json
+	}
+	var parsed struct {
+		Phones []json.RawMessage `json:"phones"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Phones == nil {
+		return true // fail closed on malformed phones.json
+	}
+	return len(parsed.Phones) > 0
+}
+
+func soloMeshBlockerMessage(blocker string) string {
+	switch blocker {
+	case "multi_member_mesh":
+		return "This machine is already part of a multi-machine mesh. Leave that mesh first before joining another account fleet."
+	case "prior_mesh_history":
+		return "This machine's mesh has prior membership history and was preserved rather than overwritten."
+	case "already_account_bound":
+		return "This machine's mesh is already bound to an account. Unbind or leave it before joining another fleet."
+	case "active_join_invite":
+		return "This machine has an active machine invite. Cancel or finish it before joining another fleet."
+	case "paired_devices_or_active_pairing", "paired_devices":
+		return "This machine already has paired devices or an active pairing session. Remove paired devices before joining another fleet."
+	case "active_code_join":
+		return "A six-digit code join is currently active on this machine."
+	case "mesh_changed":
+		return "This machine's mesh changed while joining; nothing was overwritten."
+	default:
+		return "This machine is not an unbound solo mesh and was not overwritten."
+	}
+}
+
+// accountJoinRelays returns configured, learned, and (when eligible) allowlist fallback relays.
+func (d *Daemon) accountJoinRelays() []string {
+	p := d.relayPlan()
+	out := append(slices.Clip(p.configured), p.learned...)
+	out = append(out, p.fallback...)
+	return out
+}
+
+// accountJoinRelayContext mirrors pen/internal/cli/login.go:320-333 and CONTRACT.md:676:
+// never attach a relayAllowed:false pre-register entitlement JWT on outbound join dials.
+func (d *Daemon) accountJoinRelayContext(ctx context.Context, freshEntitlement string) context.Context {
+	for _, tok := range []string{freshEntitlement, d.entitlementToken()} {
+		if tok = strings.TrimSpace(tok); tok != "" && !EntitlementRefusesRelay(tok) {
+			return relay.WithEntitlement(ctx, tok)
+		}
+	}
+	return ctx
+}
+
+func cloneTokenSecrets(tok *login.Token) (*login.Token, func()) {
+	if tok == nil {
+		return nil, func() {}
+	}
+	cp := *tok
+	if tok.Assertion != nil {
+		a := *tok.Assertion
+		a.Body = slices.Clone(tok.Assertion.Body)
+		a.Sig = slices.Clone(tok.Assertion.Sig)
+		cp.Assertion = &a
+	}
+	cp.Account.Identities = slices.Clone(tok.Account.Identities)
+	if tok.Mesh != nil {
+		m := *tok.Mesh
+		m.Members = slices.Clone(tok.Mesh.Members)
+		cp.Mesh = &m
+	}
+	var entBuf []byte
+	if tok.Entitlement != "" {
+		entBuf = []byte(tok.Entitlement)
+	}
+	cleanup := func() {
+		if cp.Assertion != nil {
+			zeroSecretBytes(cp.Assertion.Body)
+			zeroSecretBytes(cp.Assertion.Sig)
+		}
+		zeroSecretBytes(entBuf)
+		cp.Entitlement = ""
+	}
+	return &cp, cleanup
+}
+
+func sanitizeAccountJoinError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(err.Error())
+	if msg == "" {
+		return "Could not join the account mesh."
+	}
+	// Never leak raw JWT or signed JSON assertion bodies.
+	if strings.Contains(msg, "eyJ") && strings.Count(msg, ".") >= 2 {
+		return "Could not join the account mesh."
+	}
+	if len(msg) > 240 {
+		msg = msg[:240]
+	}
+	return msg
+}
+
+func (d *Daemon) buildLocalAccountState(tok *login.Token, prov, loginURL string) *LocalAccountState {
+	identities := slices.Clone(tok.Account.Identities)
+	if len(identities) == 0 && tok.Account.Sub != "" {
+		identities = []login.AccountIdentity{{
+			Provider:    prov,
+			ProviderSub: tok.Account.Sub,
+			Email:       tok.Account.Email,
+			DisplayName: tok.Account.DisplayName,
+		}}
+	}
+	var entRaw []byte
+	if ent := strings.TrimSpace(tok.Entitlement); ent != "" {
+		entRaw = []byte(ent)
+	}
+	return &LocalAccountState{
+		AccountID:      tok.Account.CanonicalAccountID(),
+		Provider:       prov,
+		LoginURL:       loginURL,
+		Identities:     identities,
+		EntitlementRaw: entRaw,
+	}
+}
+
+func (d *Daemon) checkJoinNotAborted(ctx context.Context, gen uint64) error {
+	if ctx != nil && ctx.Err() != nil {
+		return errLoginFlightForgotten
+	}
+	if !d.acctJoinGenCurrent(gen) {
+		return errLoginFlightForgotten
+	}
+	if d.isAccountDeleting() {
+		return login.ErrAccountDeleting
+	}
+	if intent, hasIntent, _ := d.loadDeleteIntent(); hasIntent && intent != nil && !intent.RemoteDeleted {
+		return login.ErrAccountDeleting
+	}
+	return nil
+}
+
+// setLocalAccountStateIfJoinGen applies local account state under acctSave ONLY if gen is still
+// the active account-join generation (no concurrent logout, deletion, or newer sign-in occurred).
+func (d *Daemon) setLocalAccountStateIfJoinGen(ctx context.Context, st *LocalAccountState, expectedGen uint64) error {
+	d.acctSave.Lock()
+	if ctx != nil && ctx.Err() != nil {
+		d.acctSave.Unlock()
+		return errLoginFlightForgotten
+	}
+	if !d.acctJoinGenCurrent(expectedGen) {
+		d.acctSave.Unlock()
+		return errLoginFlightForgotten
+	}
+	if d.isAccountDeleting() {
+		d.acctSave.Unlock()
+		return login.ErrAccountDeleting
+	}
+	if intent, hasIntent, _ := d.loadDeleteIntent(); hasIntent && intent != nil && !intent.RemoteDeleted {
+		d.acctSave.Unlock()
+		return login.ErrAccountDeleting
+	}
+	d.acctSave.Unlock()
+	return d.setLocalAccountStateGuarded(ctx, st, func() error {
+		if !d.acctJoinGenCurrent(expectedGen) {
+			return errLoginFlightForgotten
+		}
+		if intent, hasIntent, _ := d.loadDeleteIntent(); hasIntent && intent != nil && !intent.RemoteDeleted {
+			return login.ErrAccountDeleting
+		}
+		return nil
+	})
+}
+
+// startAccountJoinFlow handles redeemDeviceCode when tok.Mesh names an existing mesh distinct
+// from this node's current mesh. It NEVER falls through to registering the old solo mesh and
+// NEVER calls setLocalAccountState or ClaimOwnerLineage before replaceMesh succeeds.
+func (d *Daemon) startAccountJoinFlow(
+	ctx context.Context,
+	res AccountLoginResult,
+	tok *login.Token,
+	prov, loginURL string,
+	hasHostPhones bool,
+) (AccountLoginResult, bool, error) {
+	if err := d.checkNotDeletingOrForgotten(ctx); err != nil {
+		return res, true, err
+	}
+	startMesh := d.view().MeshID
+	fp := ident.Fingerprint(d.id.NoisePub)
+	targetMesh := tok.Mesh.MeshID
+
+	// T2 fail-closed check before touching any state or dialing peers.
+	if blocker := d.soloMeshBlocker(startMesh, hasHostPhones); blocker != "" {
+		st := &AccountMeshJoinStatus{
+			State:        "conflict_non_solo",
+			MeshID:       startMesh,
+			TargetMeshID: targetMesh,
+			Fingerprint:  fp,
+			Blocker:      blocker,
+			Reason:       soloMeshBlockerMessage(blocker),
+		}
+		d.setAccountJoinStatus(st)
+		res.Account = d.AccountStatus()
+		res.EarlyAccess = res.Account.EarlyAccess
+		res.MeshJoin = st.clone()
+		return res, true, nil
+	}
+
+	// Atomically claim a fresh generation under acctSave so concurrent logout/delete orders strictly with it.
+	baseCtx := d.runContext()
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	workerCtx, workerCancel := context.WithCancel(baseCtx)
+	d.acctSave.Lock()
+	if err := d.checkNotDeletingOrForgotten(ctx); err != nil {
+		d.acctSave.Unlock()
+		workerCancel()
+		return res, true, err
+	}
+	d.acctJoinMu.Lock()
+	d.acctJoin.gen++
+	gen := d.acctJoin.gen
+	prevCancel := d.acctJoin.cancel
+	d.acctJoin.cancel = workerCancel
+	d.acctJoin.status = &AccountMeshJoinStatus{
+		State:        "joining",
+		MeshID:       startMesh,
+		TargetMeshID: targetMesh,
+		Fingerprint:  fp,
+	}
+	d.acctJoinMu.Unlock()
+	d.acctSave.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+
+	tokCopy, zeroTok := cloneTokenSecrets(tok)
+	offer := tokCopy.Mesh
+	cl := login.New(loginURL)
+
+	// No registered members listed -> enter honest waiting state without solo registration (T3).
+	if len(offer.Members) == 0 {
+		expMs := tokCopy.Assertion.A.Exp * 1000
+		st := &AccountMeshJoinStatus{
+			State:          "waiting_for_online_member",
+			MeshID:         startMesh,
+			TargetMeshID:   targetMesh,
+			Fingerprint:    fp,
+			ExpiresAt:      expMs,
+			Reason:         "Your account's fleet currently lists no machines. Bring an existing machine online or join via invite.",
+			CanRetry:       true,
+			RequiresSignIn: true,
+		}
+		d.setAccountJoinStatusForGen(gen, st)
+		workerCancel()
+		zeroTok()
+		res.Account = d.AccountStatus()
+		res.EarlyAccess = res.Account.EarlyAccess
+		res.MeshJoin = st.clone()
+		return res, true, nil
+	}
+
+	attemptCtx, attemptCancel := context.WithTimeout(workerCtx, d.accountJoinInitialWait())
+	stopLink := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			attemptCancel()
+		}
+	})
+	outcome, by, err := d.runAccountJoinAttempt(attemptCtx, gen, startMesh, hasHostPhones, tokCopy)
+	stopLink()
+	attemptCancel()
+
+	if err := d.checkJoinNotAborted(workerCtx, gen); err != nil {
+		workerCancel()
+		zeroTok()
+		return res, true, err
+	}
+
+	var refused *mesh.RefusedError
+	switch {
+	case err == nil && outcome.QueuedID == "":
+		// Unlocked mesh admitted immediately! FinishJoin -> replaceMesh -> finalize account.
+		if ferr := d.adoptAndFinalizeJoinedMesh(workerCtx, gen, startMesh, hasHostPhones, cl, tokCopy, prov, loginURL, outcome.MeshID, outcome.Records); ferr != nil {
+			workerCancel()
+			zeroTok()
+			if errors.Is(ferr, errLoginFlightForgotten) || errors.Is(ferr, login.ErrAccountDeleting) {
+				return res, true, ferr
+			}
+			// Solo blocker or sync failure already recorded structured status; never register solo mesh.
+			res.Account = d.AccountStatus()
+			res.EarlyAccess = res.Account.EarlyAccess
+			res.MeshJoin = d.accountJoinStatus()
+			return res, true, nil
+		}
+		workerCancel()
+		zeroTok()
+		res.Account = d.AccountStatus()
+		res.EarlyAccess = res.Account.EarlyAccess
+		res.MeshJoin = d.accountJoinStatus()
+		return res, true, nil
+
+	case err == nil && outcome.QueuedID != "":
+		// Locked mesh queued our request on `by`! Start background SyncApproved worker and return immediately.
+		deadline := d.now().Add(d.accountJoinPatience())
+		st := &AccountMeshJoinStatus{
+			State:        "pending_approval",
+			MeshID:       startMesh,
+			TargetMeshID: targetMesh,
+			RequestID:    outcome.QueuedID,
+			QueuedBy:     outcome.QueuedBy,
+			Fingerprint:  fp,
+			ExpiresAt:    deadline.UnixMilli(),
+		}
+		d.setAccountJoinStatusForGen(gen, st)
+		d.spawn(func() {
+			defer workerCancel()
+			defer zeroTok()
+			d.runPendingApprovalWorker(workerCtx, gen, startMesh, hasHostPhones, cl, tokCopy, prov, loginURL, by, targetMesh, deadline)
+		})
+		res.Account = d.AccountStatus()
+		res.EarlyAccess = res.Account.EarlyAccess
+		res.MeshJoin = st.clone()
+		return res, true, nil
+
+	case errors.As(err, &refused) && refused.Reason == "already a member":
+		// Issue #4252: already admitted in a prior attempt; fetch the member set via SyncApproved.
+		s, serr := d.syncAsMemberOnce(workerCtx, by, tokCopy)
+		if serr == nil {
+			if ferr := d.adoptStoreAndFinalizeJoinedMesh(workerCtx, gen, startMesh, hasHostPhones, cl, tokCopy, prov, loginURL, s); ferr == nil {
+				workerCancel()
+				zeroTok()
+				res.Account = d.AccountStatus()
+				res.EarlyAccess = res.Account.EarlyAccess
+				res.MeshJoin = d.accountJoinStatus()
+				return res, true, nil
+			}
+		}
+		// Keep retrying in background if transient.
+		deadline := d.now().Add(d.accountJoinPatience())
+		st := &AccountMeshJoinStatus{
+			State:        "waiting_for_online_member",
+			MeshID:       startMesh,
+			TargetMeshID: targetMesh,
+			Fingerprint:  fp,
+			ExpiresAt:    deadline.UnixMilli(),
+			Reason:       "This machine is already a member of your fleet; waiting to sync from an online machine.",
+			CanRetry:     true,
+		}
+		d.setAccountJoinStatusForGen(gen, st)
+		d.spawn(func() {
+			defer workerCancel()
+			defer zeroTok()
+			d.runSyncAsMemberWorker(workerCtx, gen, startMesh, hasHostPhones, cl, tokCopy, prov, loginURL, by, deadline)
+		})
+		res.Account = d.AccountStatus()
+		res.EarlyAccess = res.Account.EarlyAccess
+		res.MeshJoin = st.clone()
+		return res, true, nil
+
+	case errors.Is(err, ErrNoMemberOnline) || errors.Is(err, context.DeadlineExceeded):
+		// T3: no online member yet -> honest waiting state with background retry until assertion expires.
+		expTime := time.Unix(tokCopy.Assertion.A.Exp, 0)
+		st := &AccountMeshJoinStatus{
+			State:        "waiting_for_online_member",
+			MeshID:       startMesh,
+			TargetMeshID: targetMesh,
+			Fingerprint:  fp,
+			ExpiresAt:    expTime.UnixMilli(),
+			CanRetry:     true,
+		}
+		d.setAccountJoinStatusForGen(gen, st)
+		d.spawn(func() {
+			defer workerCancel()
+			defer zeroTok()
+			d.runWaitingOnlineWorker(workerCtx, gen, startMesh, hasHostPhones, cl, tokCopy, prov, loginURL, expTime)
+		})
+		res.Account = d.AccountStatus()
+		res.EarlyAccess = res.Account.EarlyAccess
+		res.MeshJoin = st.clone()
+		return res, true, nil
+
+	default:
+		// Hard refusal (denied 24h, revoked, 4401 entitlement, mesh mismatch, etc.) — NEVER fall through to solo registration!
+		st := &AccountMeshJoinStatus{
+			State:        "refused",
+			MeshID:       startMesh,
+			TargetMeshID: targetMesh,
+			Fingerprint:  fp,
+			Reason:       sanitizeAccountJoinError(err),
+			CanRetry:     true,
+		}
+		d.setAccountJoinStatusForGen(gen, st)
+		workerCancel()
+		zeroTok()
+		res.Account = d.AccountStatus()
+		res.EarlyAccess = res.Account.EarlyAccess
+		res.MeshJoin = st.clone()
+		return res, true, nil
+	}
+}
+
+func (d *Daemon) checkNotDeletingOrForgotten(ctx context.Context) error {
+	if ctx != nil && ctx.Err() != nil {
+		return errLoginFlightForgotten
+	}
+	if d.isAccountDeleting() {
+		return login.ErrAccountDeleting
+	}
+	if intent, hasIntent, _ := d.loadDeleteIntent(); hasIntent && intent != nil && !intent.RemoteDeleted {
+		return login.ErrAccountDeleting
+	}
+	return nil
+}
+
+func (d *Daemon) runAccountJoinAttempt(
+	ctx context.Context,
+	gen uint64,
+	startMesh string,
+	hasHostPhones bool,
+	tok *login.Token,
+) (mesh.AccountOutcome, login.OfferedMember, error) {
+	if err := d.checkJoinNotAborted(ctx, gen); err != nil {
+		return mesh.AccountOutcome{}, login.OfferedMember{}, err
+	}
+	if blocker := d.soloMeshBlocker(startMesh, hasHostPhones); blocker != "" {
+		return mesh.AccountOutcome{}, login.OfferedMember{}, fmt.Errorf("non-solo mesh: %s", blocker)
+	}
+	relays := d.accountJoinRelays()
+	if len(relays) == 0 {
+		return mesh.AccountOutcome{}, login.OfferedMember{}, errors.New("no relays configured to reach your account fleet")
+	}
+	dialCtx := d.accountJoinRelayContext(ctx, tok.Entitlement)
+	out, by, err := AccountJoin(dialCtx, relays, d.id, d.nodeName(), tok.Assertion, tok.Mesh.Members)
+	if err != nil {
+		return out, by, err
+	}
+	if out.MeshID != tok.Mesh.MeshID {
+		return mesh.AccountOutcome{}, by, fmt.Errorf("member %s offered mesh %s, but your account is registered with %s", by.Name, out.MeshID, tok.Mesh.MeshID)
+	}
+	return out, by, nil
+}
+
+func (d *Daemon) syncAsMemberOnce(ctx context.Context, first login.OfferedMember, tok *login.Token) (*mesh.Store, error) {
+	relays := d.accountJoinRelays()
+	dialCtx := d.accountJoinRelayContext(ctx, tok.Entitlement)
+	order := make([]login.OfferedMember, 0, len(tok.Mesh.Members)+1)
+	seen := map[string]bool{}
+	if first.NodeID != "" {
+		order = append(order, first)
+		seen[first.NodeID] = true
+	}
+	for _, m := range tok.Mesh.Members {
+		if !seen[m.NodeID] && m.NodeID != d.nodeID {
+			order = append(order, m)
+			seen[m.NodeID] = true
+		}
+	}
+	var lastErr error
+	for _, m := range order {
+		sctx, cancel := context.WithTimeout(dialCtx, accountJoinSyncTimeout)
+		s, err := SyncApproved(sctx, relays, d.id, m, tok.Mesh.MeshID)
+		cancel()
+		if err == nil {
+			return s, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = ErrNoMemberOnline
+	}
+	return nil, lastErr
+}
+
+func (d *Daemon) adoptAndFinalizeJoinedMesh(
+	ctx context.Context,
+	gen uint64,
+	startMesh string,
+	hasHostPhones bool,
+	cl *login.Client,
+	tok *login.Token,
+	prov, loginURL string,
+	meshID string,
+	records []*mesh.Record,
+) error {
+	s, err := mesh.CheckJoined(d.st, d.id, meshID, records)
+	if err != nil {
+		d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+			State:        "refused",
+			MeshID:       startMesh,
+			TargetMeshID: tok.Mesh.MeshID,
+			Fingerprint:  ident.Fingerprint(d.id.NoisePub),
+			Reason:       sanitizeAccountJoinError(err),
+			CanRetry:     true,
+		})
+		return err
+	}
+	return d.adoptStoreAndFinalizeJoinedMesh(ctx, gen, startMesh, hasHostPhones, cl, tok, prov, loginURL, s)
+}
+
+func (d *Daemon) adoptStoreAndFinalizeJoinedMesh(
+	ctx context.Context,
+	gen uint64,
+	startMesh string,
+	hasHostPhones bool,
+	cl *login.Client,
+	tok *login.Token,
+	prov, loginURL string,
+	s *mesh.Store,
+) error {
+	if err := d.checkJoinNotAborted(ctx, gen); err != nil {
+		return err
+	}
+	relays := d.accountJoinRelays()
+	dialCtx := d.accountJoinRelayContext(ctx, tok.Entitlement)
+	if _, _, err := FinishJoin(dialCtx, relays, d.id, s, tok.Mesh.Members, tok.Assertion); err != nil {
+		d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+			State:        "refused",
+			MeshID:       startMesh,
+			TargetMeshID: tok.Mesh.MeshID,
+			Fingerprint:  ident.Fingerprint(d.id.NoisePub),
+			Reason:       sanitizeAccountJoinError(err),
+			CanRetry:     true,
+		})
+		return err
+	}
+
+	// Acquire outgoing join barrier and re-verify T2 + T4 under admitMu right before replaceMesh.
+	end, err := d.beginOutgoingJoin(ctx)
+	if err != nil {
+		return err
+	}
+	d.admitMu.Lock()
+	if err := d.checkJoinNotAborted(ctx, gen); err != nil {
+		d.admitMu.Unlock()
+		end()
+		return err
+	}
+	if blocker := d.soloMeshBlocker(startMesh, hasHostPhones); blocker != "" {
+		d.admitMu.Unlock()
+		end()
+		d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+			State:        "conflict_non_solo",
+			MeshID:       d.view().MeshID,
+			TargetMeshID: tok.Mesh.MeshID,
+			Fingerprint:  ident.Fingerprint(d.id.NoisePub),
+			Blocker:      blocker,
+			Reason:       soloMeshBlockerMessage(blocker),
+		})
+		return fmt.Errorf("non-solo mesh: %s", blocker)
+	}
+	name := d.nodeName()
+	if self, ok := s.View().Members[d.selfKey()]; ok && self.Name != "" {
+		name = self.Name
+	}
+	// Bind the verified joined record set to d.st before replaceMesh saves mesh.json.
+	persisted, perr := mesh.CheckJoined(d.st, d.id, s.MeshID, s.Records())
+	if perr != nil {
+		d.admitMu.Unlock()
+		end()
+		return perr
+	}
+	s = persisted
+	repErr := d.replaceMesh(s, nil, name)
+	d.admitMu.Unlock()
+	end()
+	if repErr != nil {
+		d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+			State:        "refused",
+			MeshID:       startMesh,
+			TargetMeshID: tok.Mesh.MeshID,
+			Fingerprint:  ident.Fingerprint(d.id.NoisePub),
+			Reason:       sanitizeAccountJoinError(repErr),
+			CanRetry:     true,
+		})
+		return repErr
+	}
+
+	// Only AFTER releasing admitMu and joiningOut: re-check gen, advance OwnerGuard lineage
+	// against the JOINED meshID, register with login service (if assertion still live), and apply local account state.
+	return d.finalizeJoinedAccount(ctx, gen, cl, tok, prov, loginURL, s)
+}
+
+func (d *Daemon) finalizeJoinedAccount(
+	ctx context.Context,
+	gen uint64,
+	cl *login.Client,
+	tok *login.Token,
+	prov, loginURL string,
+	s *mesh.Store,
+) error {
+	if err := d.checkJoinNotAborted(ctx, gen); err != nil {
+		return err
+	}
+	joinedMeshID := s.MeshID
+	memberCount := len(s.View().Members)
+	localState := d.buildLocalAccountState(tok, prov, loginURL)
+	// Strip any pre-register relayAllowed:false JWT before persisting so uplinks never send a 403 token.
+	if len(localState.EntitlementRaw) > 0 && EntitlementRefusesRelay(string(localState.EntitlementRaw)) {
+		zeroSecretBytes(localState.EntitlementRaw)
+		localState.EntitlementRaw = nil
+	}
+
+	// OwnerGuard tombstone re-sign-up uses joinedMeshID (NEVER the discarded solo meshID).
+	if tok.Account.Sub != "" {
+		if maxGen, hasTomb := d.ownerGuard.TombstoneMaxGen(tok.Account.Sub); hasTomb {
+			if _, err := d.ClaimOwnerLineage(CanonicalOwnerLineage{
+				AccountSub: tok.Account.Sub,
+				LineageID:  joinedMeshID,
+				MeshID:     joinedMeshID,
+				Generation: maxGen + 1,
+			}); err != nil {
+				d.opt.Logf("account join owner lineage claim: %v", err)
+			}
+		}
+	}
+
+	if err := d.checkJoinNotAborted(ctx, gen); err != nil {
+		return err
+	}
+
+	// Register this node under the joined meshID; a slow approval may outlive the 600s assertion,
+	// in which case we keep replaceMesh intact and defer registration to next sign-in (CONTRACT/cli/login.go:364-380).
+	registrationPending := false
+	expired := !d.now().Before(time.Unix(tok.Assertion.A.Exp, 0).Add(login.Skew))
+	if expired {
+		registrationPending = true
+	} else {
+		reg, err := cl.RegisterWithResult(ctx, d.id, tok.Assertion, joinedMeshID)
+		if err != nil {
+			var h *login.HTTPError
+			switch {
+			case errors.Is(err, login.ErrAssertionUsed):
+				if ref, rerr := cl.RefreshEntitlement(ctx, d.id, localState.AccountID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+					localState.EntitlementRaw = []byte(strings.TrimSpace(ref.Entitlement))
+				}
+			case errors.As(err, &h) && (h.Status == http.StatusGone || strings.Contains(strings.ToLower(h.Body), "expired")):
+				registrationPending = true
+			default:
+				// Node is already a verified member of joinedMeshID; log and defer registration rather than rolling back.
+				d.opt.Logf("account join register deferred: %v", err)
+				registrationPending = true
+			}
+		} else if reg != nil && strings.TrimSpace(reg.Entitlement) != "" {
+			localState.EntitlementRaw = []byte(strings.TrimSpace(reg.Entitlement))
+		} else if len(localState.EntitlementRaw) == 0 || !entitlementAllowsRelay(string(localState.EntitlementRaw)) {
+			if ref, rerr := cl.RefreshEntitlement(ctx, d.id, localState.AccountID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+				localState.EntitlementRaw = []byte(strings.TrimSpace(ref.Entitlement))
+			}
+		}
+	}
+
+	if err := d.setLocalAccountStateIfJoinGen(ctx, localState, gen); err != nil {
+		return err
+	}
+	// Persist CLI-compatible login.json non-secret metadata best-effort.
+	_ = d.st.WriteJSON("login.json", map[string]string{
+		"loginUrl": loginURL,
+		"sub":      tok.Account.Sub,
+		"email":    tok.Account.Email,
+		"meshId":   joinedMeshID,
+	}, 0o600)
+	d.pokeEntitlementRefresh()
+	d.spawn(func() { d.pushAll(d.runCtx) })
+
+	d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+		State:               "joined",
+		MeshID:              joinedMeshID,
+		TargetMeshID:        joinedMeshID,
+		Fingerprint:         ident.Fingerprint(d.id.NoisePub),
+		MemberCount:         memberCount,
+		RegistrationPending: registrationPending,
+	})
+	return nil
+}
+
+func (d *Daemon) runPendingApprovalWorker(
+	ctx context.Context,
+	gen uint64,
+	startMesh string,
+	hasHostPhones bool,
+	cl *login.Client,
+	tok *login.Token,
+	prov, loginURL string,
+	by login.OfferedMember,
+	targetMesh string,
+	deadline time.Time,
+) {
+	retry := d.accountJoinRetryInterval()
+	timer := time.NewTimer(retry)
+	defer timer.Stop()
+	for d.now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.stopCh:
+			return
+		case <-timer.C:
+		}
+		if d.checkJoinNotAborted(ctx, gen) != nil {
+			return
+		}
+		if blocker := d.soloMeshBlocker(startMesh, hasHostPhones); blocker != "" {
+			d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+				State:        "conflict_non_solo",
+				MeshID:       d.view().MeshID,
+				TargetMeshID: targetMesh,
+				Fingerprint:  ident.Fingerprint(d.id.NoisePub),
+				Blocker:      blocker,
+				Reason:       soloMeshBlockerMessage(blocker),
+			})
+			return
+		}
+		s, err := d.syncAsMemberOnce(ctx, by, tok)
+		if err == nil {
+			if ferr := d.adoptStoreAndFinalizeJoinedMesh(ctx, gen, startMesh, hasHostPhones, cl, tok, prov, loginURL, s); ferr == nil {
+				return
+			}
+			// If another outgoing join was temporarily in progress, retry until deadline.
+			if d.accountJoinStatus() != nil && d.accountJoinStatus().State == "conflict_non_solo" {
+				return
+			}
+		} else if !errors.Is(err, ErrNotApproved) {
+			d.opt.Logf("account join approval sync (%s): %v; retrying", by.Name, err)
+		}
+		timer.Reset(retry)
+	}
+	d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+		State:          "expired",
+		MeshID:         startMesh,
+		TargetMeshID:   targetMesh,
+		Fingerprint:    ident.Fingerprint(d.id.NoisePub),
+		Reason:         "No machine approved this request in time. Sign in again to send a fresh request.",
+		CanRetry:       true,
+		RequiresSignIn: true,
+	})
+}
+
+func (d *Daemon) runWaitingOnlineWorker(
+	ctx context.Context,
+	gen uint64,
+	startMesh string,
+	hasHostPhones bool,
+	cl *login.Client,
+	tok *login.Token,
+	prov, loginURL string,
+	expTime time.Time,
+) {
+	retry := d.accountJoinRetryInterval()
+	timer := time.NewTimer(retry)
+	defer timer.Stop()
+	fp := ident.Fingerprint(d.id.NoisePub)
+	targetMesh := tok.Mesh.MeshID
+
+	for d.now().Before(expTime) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.stopCh:
+			return
+		case <-timer.C:
+		}
+		if d.checkJoinNotAborted(ctx, gen) != nil {
+			return
+		}
+		if blocker := d.soloMeshBlocker(startMesh, hasHostPhones); blocker != "" {
+			d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+				State:        "conflict_non_solo",
+				MeshID:       d.view().MeshID,
+				TargetMeshID: targetMesh,
+				Fingerprint:  fp,
+				Blocker:      blocker,
+				Reason:       soloMeshBlockerMessage(blocker),
+			})
+			return
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, d.accountJoinInitialWait())
+		outcome, by, err := d.runAccountJoinAttempt(attemptCtx, gen, startMesh, hasHostPhones, tok)
+		cancel()
+		if d.checkJoinNotAborted(ctx, gen) != nil {
+			return
+		}
+		var refused *mesh.RefusedError
+		switch {
+		case err == nil && outcome.QueuedID == "":
+			if ferr := d.adoptAndFinalizeJoinedMesh(ctx, gen, startMesh, hasHostPhones, cl, tok, prov, loginURL, outcome.MeshID, outcome.Records); ferr == nil {
+				return
+			}
+			if st := d.accountJoinStatus(); st != nil && st.State == "conflict_non_solo" {
+				return
+			}
+		case err == nil && outcome.QueuedID != "":
+			deadline := d.now().Add(d.accountJoinPatience())
+			d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+				State:        "pending_approval",
+				MeshID:       startMesh,
+				TargetMeshID: targetMesh,
+				RequestID:    outcome.QueuedID,
+				QueuedBy:     outcome.QueuedBy,
+				Fingerprint:  fp,
+				ExpiresAt:    deadline.UnixMilli(),
+			})
+			d.runPendingApprovalWorker(ctx, gen, startMesh, hasHostPhones, cl, tok, prov, loginURL, by, targetMesh, deadline)
+			return
+		case errors.As(err, &refused) && refused.Reason == "already a member":
+			deadline := d.now().Add(d.accountJoinPatience())
+			d.runSyncAsMemberWorker(ctx, gen, startMesh, hasHostPhones, cl, tok, prov, loginURL, by, deadline)
+			return
+		case errors.Is(err, ErrNoMemberOnline) || errors.Is(err, context.DeadlineExceeded):
+			// Still offline; wait and retry.
+		default:
+			d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+				State:        "refused",
+				MeshID:       startMesh,
+				TargetMeshID: targetMesh,
+				Fingerprint:  fp,
+				Reason:       sanitizeAccountJoinError(err),
+				CanRetry:     true,
+			})
+			return
+		}
+		timer.Reset(retry)
+	}
+
+	d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+		State:          "expired",
+		MeshID:         startMesh,
+		TargetMeshID:   targetMesh,
+		Fingerprint:    fp,
+		ExpiresAt:      expTime.UnixMilli(),
+		Reason:         "No machine came online before sign-in expired. Bring an existing machine online and sign in again, or join via invite.",
+		CanRetry:       true,
+		RequiresSignIn: true,
+	})
+}
+
+func (d *Daemon) runSyncAsMemberWorker(
+	ctx context.Context,
+	gen uint64,
+	startMesh string,
+	hasHostPhones bool,
+	cl *login.Client,
+	tok *login.Token,
+	prov, loginURL string,
+	first login.OfferedMember,
+	deadline time.Time,
+) {
+	retry := d.accountJoinRetryInterval()
+	timer := time.NewTimer(retry)
+	defer timer.Stop()
+	for d.now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.stopCh:
+			return
+		case <-timer.C:
+		}
+		if d.checkJoinNotAborted(ctx, gen) != nil {
+			return
+		}
+		s, err := d.syncAsMemberOnce(ctx, first, tok)
+		if err == nil {
+			if ferr := d.adoptStoreAndFinalizeJoinedMesh(ctx, gen, startMesh, hasHostPhones, cl, tok, prov, loginURL, s); ferr == nil {
+				return
+			}
+			if st := d.accountJoinStatus(); st != nil && st.State == "conflict_non_solo" {
+				return
+			}
+		}
+		timer.Reset(retry)
+	}
+	d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
+		State:          "expired",
+		MeshID:         startMesh,
+		TargetMeshID:   tok.Mesh.MeshID,
+		Fingerprint:    ident.Fingerprint(d.id.NoisePub),
+		Reason:         "Could not sync from an online machine in time. Sign in again to retry.",
+		CanRetry:       true,
+		RequiresSignIn: true,
+	})
+}
+
+// sanitizePendingViews projects Pending entries to non-secret display records (no Card, no assertion hash).
+func sanitizePendingViews(list []Pending) []PendingView {
+	out := make([]PendingView, 0, len(list))
+	for _, p := range list {
+		out = append(out, PendingView{
+			ID:          p.ID,
+			Fingerprint: p.Fingerprint,
+			Name:        p.Name,
+			NodeID:      p.NodeID,
+			Email:       p.Email,
+			At:          p.At,
+			ExpiresAt:   p.At + PendingTTL.Milliseconds(),
+		})
+	}
+	return out
+}
+
+// pendingJSONLine renders one sanitized watch line for pending.watch / account.pending.watch.
+func pendingJSONLine(list []Pending) []byte {
+	b, _ := json.Marshal(map[string]any{
+		"t":        "account-pending",
+		"requests": sanitizePendingViews(list),
+	})
+	return append(b, '\n')
+}

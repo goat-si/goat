@@ -333,6 +333,7 @@ fn spawn_pen_login_completion(state: AccountHttpState, pending: PendingHandoff) 
             "loginUrl": pending.login_url,
             "expiresIn": 120,
             "interval": 1,
+            "hasHostPhones": super::pending_http::host_has_paired_phones_flag(state.data_dir.as_deref()),
         });
         // Pen keeps polling on its own after this call times out (login_flight.go); the app's own poll joins it.
         if let Err(err) = state.client.call(pen_req, PEN_MUTATION_TIMEOUT).await {

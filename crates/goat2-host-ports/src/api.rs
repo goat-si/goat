@@ -646,6 +646,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
         Vec::new()
     }
+    /// Machines waiting for owner approval to join this account's locked mesh: sent as
+    /// `host_status.accountJoinApprovals` to local desktop UI windows only (never phones).
+    fn account_join_approvals(&self) -> Vec<goat2_contracts::AccountJoinApprovalRequest> {
+        Vec::new()
+    }
     /// This host answers `tailnet_peers_list`: sent as `host_status.tailnetPeers`.
     fn serves_tailnet_peers(&self) -> bool {
         false

@@ -89,6 +89,13 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
         queueMicrotask(() => { for (const subId of this.hostStatusSubs) this.emitHostStatus(subId); });
         return this.ok({ codeJoinAnswer: { id: frame.id, state: listed ? (frame.accept ? "accepted" : "declined") : "absent" } });
       }
+      case "account_join_answer": {
+        this.accountJoinCalls.push({ ...frame });
+        const listed = this.accountJoinApprovals.some((r) => r.id === frame.id);
+        this.accountJoinApprovals = this.accountJoinApprovals.filter((r) => r.id !== frame.id);
+        queueMicrotask(() => { for (const subId of this.hostStatusSubs) this.emitHostStatus(subId); });
+        return this.ok({ accountJoinAnswer: { id: frame.id, state: listed ? (frame.accept ? "approved" : "denied") : "absent" } });
+      }
       case "lan_lease": {
         this.lanLeaseCalls.push({ leaseId: frame.leaseId, release: frame.release });
         if (this.lanScene === null || this.lanScene.relayOnly) {

@@ -8,7 +8,7 @@ import type { BotWorkRow,ProjectCloneSnapshot,WorktreeInventory } from "@goat2/c
 import type { ConnectionState } from "../transport.ts";
 import { type InheritedHistory,type InheritedHistoryCursor,type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
-import type { AttachmentUploadRequest,ClientAppearanceSettings,ComputerUsePermissions,FleetSnapshot,MachineIdentity,MachineRef,ManagedSecretEntry,PhoneInvite,PhoneRow,Project,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
+import type { AccountJoinApprovalRequest,AttachmentUploadRequest,ClientAppearanceSettings,ComputerUsePermissions,FleetSnapshot,MachineIdentity,MachineRef,ManagedSecretEntry,PhoneInvite,PhoneRow,Project,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeTerminals } from "../fakeTerminals.ts";
 import { FakeMemory } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
@@ -195,6 +195,8 @@ export abstract class FakeHostState {
    * Every code join command lands in codeJoinCalls. Off until serveCodeJoin(). */
   protected codeJoinScene: { code: string; nodeId: string; outcome: CodeJoinOutcome; waiting: CodeJoinRequest[] } | null = null;
   readonly codeJoinCalls: Array<Record<string, unknown>> = [];
+  protected accountJoinApprovals: AccountJoinApprovalRequest[] = [];
+  readonly accountJoinCalls: Array<Record<string, unknown>> = [];
 
   /** Add a machine over SSH as goat2-host answers it (host_status.sshConnect): the hosts it lists, a host key to review
    * first, then the machine joins the fleet and the fleet feed shows it. Off until serveSshConnect(). */
