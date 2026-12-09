@@ -342,24 +342,7 @@ impl HostOptions {
     ) -> Self {
         let rollout =
             std::env::var_os("GOAT2_ADAPTIVE_PRESSURE_SAMPLING").is_some_and(|v| v == "1");
-        let mut opts = Self::new_with_pressure_rollout(
-            data_dir,
-            host_generation,
-            ui_token,
-            default_cwd,
-            rollout,
-        );
-        // SB-04: a machine's own reclaim times (goat2_host_kit::idle_reclaim::idle_ttl_override).
-        let env = |key: &str| std::env::var(key).ok();
-        opts.idle_stop = goat2_host_kit::idle_reclaim::idle_ttl_override(
-            env("GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS").as_deref(),
-            opts.idle_stop,
-        );
-        opts.idle_stop_unfocused = goat2_host_kit::idle_reclaim::idle_ttl_override(
-            env("GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS").as_deref(),
-            opts.idle_stop_unfocused,
-        );
-        opts
+        Self::new_with_pressure_rollout(data_dir, host_generation, ui_token, default_cwd, rollout)
     }
 
     pub(super) fn new_with_pressure_rollout(
@@ -380,11 +363,9 @@ impl HostOptions {
             max_runs: None,
             max_starts: MAX_CONCURRENT_STARTS,
             max_children: DEFAULT_MAX_CHILDREN_PER_PARENT,
-            idle_stop: Duration::from_secs(ENGINE_IDLE_RECLAIM_FOCUSED_SECS),
-            idle_stop_unfocused: Duration::from_secs(ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS),
-            actor_idle_retention: Some(Duration::from_secs(
-                goat2_contracts::limits::ACTOR_IDLE_RETENTION_SECS,
-            )),
+            idle_stop: goat2_host_kit::idle_reclaim::focused_ttl_from_env(),
+            idle_stop_unfocused: goat2_host_kit::idle_reclaim::unfocused_ttl_from_env(),
+            actor_idle_retention: Some(goat2_host_kit::idle_reclaim::ACTOR_IDLE_RETENTION),
             provider_wait: provider_wait::WaitBudgets::default(),
             title_deadline: crate::thread_actions::title::TITLE_DEADLINE,
             collect_window: Duration::from_millis(COLLECT_WINDOW_MS),

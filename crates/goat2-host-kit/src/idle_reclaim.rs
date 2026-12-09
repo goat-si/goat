@@ -104,6 +104,36 @@ pub fn idle_ttl_override(raw: Option<&str>, default: Duration) -> Duration {
     }
 }
 
+/// The warm slot's reclaim time on this machine: `GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS` or
+/// [goat2_contracts::limits::ENGINE_IDLE_RECLAIM_FOCUSED_SECS] ([idle_ttl_override]).
+pub fn focused_ttl_from_env() -> Duration {
+    ttl_from_env(
+        "GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS",
+        goat2_contracts::limits::ENGINE_IDLE_RECLAIM_FOCUSED_SECS,
+    )
+}
+
+/// Every other thread's reclaim time on this machine: `GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS`
+/// or [goat2_contracts::limits::ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS] ([idle_ttl_override]).
+pub fn unfocused_ttl_from_env() -> Duration {
+    ttl_from_env(
+        "GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS",
+        goat2_contracts::limits::ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS,
+    )
+}
+
+/// How long an actor whose idle engine was stopped stays in host memory
+/// ([goat2_contracts::limits::ACTOR_IDLE_RETENTION_SECS]).
+pub const ACTOR_IDLE_RETENTION: Duration =
+    Duration::from_secs(goat2_contracts::limits::ACTOR_IDLE_RETENTION_SECS);
+
+fn ttl_from_env(key: &str, default_secs: u64) -> Duration {
+    idle_ttl_override(
+        std::env::var(key).ok().as_deref(),
+        Duration::from_secs(default_secs),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
