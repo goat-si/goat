@@ -778,6 +778,8 @@ function resolvePaletteCss(
   customThemes: ReadonlyArray<ImportedThemePalette>,
   environmentTheme?: ImportedThemePalette | null,
 ): string | undefined {
+  // Same precedence as resolvePaletteColors: a built-in id always shows the built-in theme, which has no CSS.
+  if (paletteId === DEFAULT_THEME_PALETTE_ID || BUILT_IN_THEMES.some((item) => item.id === paletteId)) return undefined;
   const custom = customThemes.find((item) => item.id === paletteId);
   if (custom) return custom.css;
   return environmentTheme?.id === paletteId ? environmentTheme.css : undefined;

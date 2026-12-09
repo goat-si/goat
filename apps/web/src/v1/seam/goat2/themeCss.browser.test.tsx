@@ -153,5 +153,16 @@ describe("theme CSS from the host", () => {
 
     await vi.waitFor(() => expect(notice()).toBe(RESOURCE_NOTICE));
   });
+
+  it("never shows a theme's CSS under a built-in palette id, as the built-in colors win", async () => {
+    const target = sidebar();
+    await connected({ ...BASE, themeId: "ocean", environmentTheme: { ...COBALT, id: "ocean", css: SIDEBAR_CSS } });
+
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("ocean");
+    // A wrongly requested stylesheet would land once the lazy sanitizer import resolves: await it, then drain microtasks.
+    await import("../../../../../../packages/v1/shared/src/themeCssSanitizer.ts");
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+    expect(getComputedStyle(target).color).not.toBe("rgb(1, 2, 3)");
+  });
 });
 
