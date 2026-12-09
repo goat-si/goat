@@ -108,12 +108,12 @@ func TestDirectCandidatesArePrivateAddressesOnTheListenerPort(t *testing.T) {
 	if got := d.directCandidates(); got != nil {
 		t.Fatalf("no listener: %v, want none", got)
 	}
-	d.direct.addr = "[::]:47021"
+	d.direct.listeners = []*boundListener{{addr: "[::]:47021"}}
 	want := []string{"10.1.2.3:47021", "100.101.1.2:47021", "172.16.0.9:47021", "192.168.1.20:47021", "[fd7a:115c:a1e0::9]:47021"}
 	if got := d.directCandidates(); !slices.Equal(got, want) {
 		t.Fatalf("candidates = %v, want %v", got, want)
 	}
-	d.direct.addr = "192.168.1.20:47022"
+	d.direct.listeners = []*boundListener{{addr: "192.168.1.20:47022"}}
 	if got := d.directCandidates(); !slices.Equal(got, []string{"192.168.1.20:47022"}) {
 		t.Fatalf("bound listener: %v", got)
 	}
@@ -122,7 +122,7 @@ func TestDirectCandidatesArePrivateAddressesOnTheListenerPort(t *testing.T) {
 		many = append(many, IfaceAddr{Name: "en0", MTU: 1500, Addr: netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 1)})})
 	}
 	d = &Daemon{opt: Options{InterfaceAddrs: func() []IfaceAddr { return many }}}
-	d.direct.addr = "0.0.0.0:47021"
+	d.direct.listeners = []*boundListener{{addr: "0.0.0.0:47021"}}
 	if got := d.directCandidates(); len(got) != directaddrs.MaxAddrs {
 		t.Fatalf("%d candidates, want the cap %d", len(got), directaddrs.MaxAddrs)
 	}

@@ -523,7 +523,7 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
             } else {
                 lan.lease(&lease_id, now);
             }
-            let setting = host.inner.settings.get().lan_connections;
+            let setting = host.inner.settings.get().direct_mode_setting();
             Ok(CommandValue {
                 lan_connections: Some(Box::new(lan.status(setting, now))),
                 ..CommandValue::default()

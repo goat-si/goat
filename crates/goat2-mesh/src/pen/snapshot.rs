@@ -51,6 +51,9 @@ pub struct Snapshot {
     pub direct: Option<String>,
     /// Why the listener failed, when direct is "failed" (v1.12).
     pub direct_error: Option<String>,
+    /// The direct listener's mode in force (v1.16): off, tailnet or lan; None from an older node or for a mode this
+    /// build does not know.
+    pub direct_mode: Option<goat2_contracts::DirectMode>,
     /// The node's advice for connections on this network (v1.12): "off" or "lan"; None while undecided or from an
     /// older node (docs/design/pen-lan-off.md rule 5).
     pub lan_advice: Option<String>,
@@ -144,6 +147,9 @@ pub fn parse_snapshot(line: &str) -> Option<Snapshot> {
     };
     let direct = text("direct")?;
     let direct_error = text("directError")?;
+    let direct_mode = text("directMode")?
+        .as_deref()
+        .and_then(goat2_contracts::DirectMode::parse);
     let lan_advice = text("lanAdvice")?;
     Some(Snapshot {
         generation,
@@ -154,6 +160,7 @@ pub fn parse_snapshot(line: &str) -> Option<Snapshot> {
         relays,
         direct,
         direct_error,
+        direct_mode,
         lan_advice,
     })
 }

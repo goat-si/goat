@@ -201,6 +201,7 @@ export type * from "./DiffList.ts";
 export type * from "./DiffListState.ts";
 export type * from "./DiffPatch.ts";
 export type * from "./DiffScope.ts";
+export type * from "./DirectMode.ts";
 export type * from "./DirectRoute.ts";
 export type * from "./DirectoryBrowse.ts";
 export type * from "./DirectoryBrowseEntry.ts";

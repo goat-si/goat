@@ -142,6 +142,10 @@ func daemonOptions(st *state.Store) daemon.Options {
 	// GOAT2_PEN_SSH_USER overrides the published SSH login name; "none" publishes none.
 	opt := daemon.Options{Store: st, HostKeyGlob: os.Getenv(state.Env("HOSTKEYS")), SSHUser: os.Getenv(state.Env("SSH_USER"))}
 	opt.DirectListen, opt.DirectPrivatePeersOnly = directListen(os.Getenv(state.Env("DIRECT")))
+	// "tailnet" starts in tailnet mode: listeners on the Tailscale addresses only, at the default port, no mDNS.
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(state.Env("DIRECT"))), daemon.DirectModeTailnet) {
+		opt.DirectMode = daemon.DirectModeTailnet
+	}
 	// What op direct.set opens when GOAT2_PEN_DIRECT says off.
 	opt.DirectLAN = fmt.Sprintf(":%d", DefaultDirectPort())
 	// GOAT2_PEN_DIRECT_ADDRS adds stable IP addresses (comma separated, e.g. a fixed LAN address) to the addrs record.
@@ -188,15 +192,16 @@ func DefaultDirectPort() int {
 // directListen reads GOAT2_PEN_DIRECT: "lan" or "on" listens on every interface at DefaultDirectPort and admits peers
 // from private networks only (privateOnly); unset, blank, "off", "none", "false" or "0" runs no listener (owner decision
 // 2026-12-07: connections on this network stay off until the person turns them on; docs/design/pen-lan-off.md); any
-// other value is the address to listen on, admitting any peer. The host's switch (Settings › Machines) sets "lan" or
-// "off" when it starts Pen and changes it live with op direct.set, also for a Pen a service unit started. On Windows
-// the daemon never listens beyond loopback (relay only).
+// other value is the address to listen on, admitting any peer. "tailnet" runs no wildcard listener here: the daemon
+// listens on the Tailscale addresses only (Options.DirectMode). The host's switch (Settings › Machines) sets "off",
+// "tailnet" or "lan" when it starts Pen and changes it live with op direct.set, also for a Pen a service unit started.
+// On Windows the daemon never listens beyond loopback (relay only).
 func directListen(v string) (addr string, privateOnly bool) {
 	v = strings.TrimSpace(v)
 	switch strings.ToLower(v) {
 	case "lan", "on":
 		return fmt.Sprintf(":%d", DefaultDirectPort()), true
-	case "", "off", "none", "false", "0":
+	case "", "off", "none", "false", "0", "tailnet":
 		return "", false
 	}
 	return v, false

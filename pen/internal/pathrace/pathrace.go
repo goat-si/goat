@@ -128,6 +128,15 @@ func ForgetRelayWinners() {
 	clear(relayWinners.m)
 }
 
+// ForgetNodeRelayWinner forgets that a relay won nodeID's last race, so the next race to it gives the direct candidates
+// their head start again. A node calls it for its members when its own direct listener comes on (direct.set from off
+// to tailnet or lan): a relay win from while it had none says nothing about the paths from now on.
+func ForgetNodeRelayWinner(nodeID string) {
+	relayWinners.Lock()
+	defer relayWinners.Unlock()
+	delete(relayWinners.m, nodeID)
+}
+
 // OpenPaths races direct candidates (URLs of members' direct listeners, contract "Direct listener") and relays for
 // one session: the direct candidates first, the relays after DirectHeadStart or as soon as every direct candidate has
 // failed, and together with the direct candidates when a relay won nodeID's last such race (RelayWonLast). It is the

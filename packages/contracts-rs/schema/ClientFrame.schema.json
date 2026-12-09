@@ -1119,6 +1119,15 @@
         }
       ]
     },
+    "DirectMode": {
+      "description": "How other machines and phones may reach this one directly (Pen's op direct.set mode, contract \"Direct listener\"\nv1.16): `off` is relay only; `tailnet` listens on this machine's Tailscale addresses only (no wildcard listener, no\nLAN discovery, so no Local Network prompt); `lan` listens on every interface with LAN discovery, Tailscale included.",
+      "enum": [
+        "off",
+        "tailnet",
+        "lan"
+      ],
+      "type": "string"
+    },
     "EngineDriver": {
       "description": "The provider behind an engine, as v1 `ProviderDriverKind` values (goat\n`apps/web/src/components/settings/providerDriverMeta.ts`). It names the provider, not the\ntransport, so moving a provider between driver crates never changes persisted lines. Registry\nagents are `acpRegistry` plus the agent id. Cloud kinds are Part 3.\n\nWire: `\"codex\"`, `\"claudeAgent\"`, `\"grok\"`, ..., `{\"acpRegistry\": {\"agentId\": \"kimi\"}}`.",
       "oneOf": [
@@ -7392,6 +7401,10 @@
         "cursorWindowBorder": {
           "description": "Sets [crate::HostSettings::cursor_window_border]. Absent leaves it; null is invalid.",
           "type": "boolean"
+        },
+        "directMode": {
+          "$ref": "#/$defs/DirectMode",
+          "description": "Sets [crate::HostSettings::direct_mode] (and `lanConnections` with it: true only for lan). Absent leaves\nit; null is invalid. Wins over `lanConnections` in the same frame. A person's setting: this frame is the\nonly way to change it."
         },
         "disabledBuiltInSkills": {
           "description": "Sets [crate::HostSettings::disabled_built_in_skills]. Absent leaves it as it is; null is invalid.",

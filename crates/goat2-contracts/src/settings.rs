@@ -135,6 +135,11 @@ pub struct LanConnectionsStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub setting: Option<bool>,
+    /// The person's direct connections mode ([HostSettings::direct_mode_setting]): off, tailnet or lan; absent while
+    /// undecided, off on Windows. `setting` is true exactly when this is lan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mode: Option<DirectMode>,
     /// True while an Add a machine dialog holds connections open (rule 4 B), whatever the setting says.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
@@ -156,6 +161,60 @@ pub struct LanConnectionsStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub direct_error: Option<String>,
+}
+
+/// How other machines and phones may reach this one directly (Pen's op direct.set mode, contract "Direct listener"
+/// v1.16): `off` is relay only; `tailnet` listens on this machine's Tailscale addresses only (no wildcard listener, no
+/// LAN discovery, so no Local Network prompt); `lan` listens on every interface with LAN discovery, Tailscale included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DirectMode {
+    Off,
+    Tailnet,
+    Lan,
+}
+
+impl DirectMode {
+    /// The wire text: "off", "tailnet" or "lan".
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Tailnet => "tailnet",
+            Self::Lan => "lan",
+        }
+    }
+
+    /// The wire text read back; None for anything else (a newer mode reads as unknown).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "off" => Some(Self::Off),
+            "tailnet" => Some(Self::Tailnet),
+            "lan" => Some(Self::Lan),
+            _ => None,
+        }
+    }
+
+    /// The v1.12 switch's mode: on is lan, off (or a payload without it) is off.
+    pub fn from_lan(on: bool) -> Self {
+        if on { Self::Lan } else { Self::Off }
+    }
+}
+
+impl HostSettings {
+    /// The person's direct connections mode: [Self::direct_mode] when set, else the v1.12 switch
+    /// [Self::lan_connections] (on is lan, off is off). None only while both are absent: the migration has not
+    /// decided yet (docs/design/pen-lan-off.md rule 5).
+    pub fn direct_mode_setting(&self) -> Option<DirectMode> {
+        self.direct_mode
+            .or(self.lan_connections.map(DirectMode::from_lan))
+    }
+
+    /// Stores a person's mode: [Self::direct_mode], with [Self::lan_connections] following it (true only for lan),
+    /// so a reader of the v1.12 switch sees the same choice and the migration counts as decided.
+    pub fn set_direct_mode(&mut self, mode: DirectMode) {
+        self.direct_mode = Some(mode);
+        self.lan_connections = Some(mode == DirectMode::Lan);
+    }
 }
 
 /// Policy settings for mobile and physical device automation (`Settings -> Devices`).
@@ -292,6 +351,18 @@ pub struct HostSettings {
     #[ts(optional)]
     #[schemars(with = "bool")]
     pub lan_connections: Option<bool>,
+    /// Direct connections mode (off, tailnet or lan; Pen's op direct.set mode). Absent on settings written before it
+    /// existed: [Self::lan_connections] then decides (on is lan, off is off). Set together with
+    /// `lan_connections` ([Self::set_direct_mode]); a later `lan_connections` change from an older UI clears it, so the two
+    /// never disagree. Never anything but off on Windows.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "DirectMode")]
+    pub direct_mode: Option<DirectMode>,
     /// Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
     /// updated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default
     /// on). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written
@@ -533,6 +604,7 @@ impl Default for HostSettings {
             auto_resume_limited_threads: false,
             keep_awake_while_agents_work: true,
             lan_connections: None,
+            direct_mode: None,
             automatic_runtime_updates: true,
             automatic_server_updates: true,
             computer_use_enabled: true,
@@ -623,6 +695,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         keep_awake_while_agents_work: bool,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         lan_connections: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        direct_mode: Option<DirectMode>,
         #[serde(default = "default_true")]
         automatic_runtime_updates: bool,
         #[serde(default = "default_true")]
@@ -696,6 +770,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         auto_resume_limited_threads: f.auto_resume_limited_threads,
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
         lan_connections: f.lan_connections,
+        direct_mode: f.direct_mode,
         automatic_runtime_updates: f.automatic_runtime_updates,
         automatic_server_updates: f.automatic_server_updates,
         computer_use_enabled: f.computer_use_enabled,

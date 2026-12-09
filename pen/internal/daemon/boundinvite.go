@@ -16,7 +16,11 @@ import (
 // and invite.status with kept terminal entries and invite.ack.
 // direct.set/1 is op direct.set and the status/snapshot fields direct and lanAdvice (contract "Direct listener", v1.12).
 // service.dial/1 is op service.dial (contract "Service dial", v1.13).
-var Features = []string{"invite.subject/1", "invite.cancel/1", "invite.mint/1", "invite.status/1", "direct.set/1", ServiceDialFeature}
+var Features = []string{"invite.subject/1", "invite.cancel/1", "invite.mint/1", "invite.status/1", "direct.set/1", DirectModeFeature, ServiceDialFeature}
+
+// DirectModeFeature is op direct.set's mode ("off", "tailnet" or "lan") and directMode in status, snapshots and the
+// op's answer (contract "Direct listener", v1.16).
+const DirectModeFeature = "direct.mode/1"
 
 // boundInviteRequest is an invite op that names its subject (contract "Bound invites").
 type boundInviteRequest struct {

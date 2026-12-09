@@ -401,6 +401,7 @@ async fn host_status_sends_a_lan_connections_change_on_its_own_watch() {
     let lan = |leased: bool| goat2_contracts::LanConnectionsStatus {
         enabled: leased,
         setting: Some(false),
+        mode: Some(goat2_contracts::DirectMode::Off),
         leased,
         reason: None,
         relay_only: false,

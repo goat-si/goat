@@ -12,11 +12,12 @@ export const DEFAULT_TEXT_GENERATION_MODEL_SELECTION: ModelSelection = {
 /**
  * HostSettings fields that HostSettings::default() leaves out of its JSON (None or a skipped
  * false). A client must not invent a value for them: an absent lanConnections means "not decided
- * yet" on the host.
+ * yet" on the host, and an absent directMode means lanConnections decides the mode.
  */
 export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "worktreeCleanup",
   "lanConnections",
+  "directMode",
   "cliProxyEndpoint",
   "pullRequestWatchPolicySupported",
 ] as const;

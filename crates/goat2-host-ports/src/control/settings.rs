@@ -42,13 +42,14 @@ pub const AGENT_WRITABLE_KEYS: [&str; 19] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 24] = [
+pub const PERSON_ONLY_KEYS: [&str; 25] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
     "lanConnections",
+    "directMode",
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
     "enableAgentThemeWrites",
@@ -69,7 +70,7 @@ pub const PERSON_ONLY_KEYS: [&str; 24] = [
     "providerOrder",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 43] = [
+pub const ALL_KNOWN_KEYS: [&str; 44] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
@@ -97,6 +98,7 @@ pub const ALL_KNOWN_KEYS: [&str; 43] = [
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
     "lanConnections",
+    "directMode",
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
     "enableAgentThemeWrites",
@@ -125,7 +127,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 43] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 44] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -271,6 +273,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 43] = [
         description: "Let other machines and phones connect to this one directly on this network (off on Windows).",
     },
     SettingDescriptor {
+        key: "directMode",
+        value_type: "enum",
+        agent_writable: false,
+        description: "How other machines and phones reach this one directly: off (relays only), tailnet (Tailscale addresses only) or lan (this network and Tailscale); off on Windows.",
+    },
+    SettingDescriptor {
         key: "automaticRuntimeUpdates",
         value_type: "boolean",
         agent_writable: false,
@@ -410,7 +418,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "mcpServers" => "External MCP server configuration is person-only.",
         "goatBotAlerts" => "Bot notification routing is person-only.",
         "keepAwakeWhileAgentsWork" => "Machine sleep policy is person-only.",
-        "lanConnections" => "Connections on this network are person-only.",
+        "lanConnections" | "directMode" => "Connections on this network are person-only.",
         "automaticRuntimeUpdates" | "automaticServerUpdates" => {
             "Automatic update policy is person-only."
         }
@@ -613,6 +621,17 @@ pub fn parse_cursor_name_label(
         return Err(invalid_value_error(key));
     }
     serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))
+}
+
+/// directMode's value: "off", "tailnet" or "lan".
+pub fn parse_direct_mode(
+    key: &str,
+    value: &Value,
+) -> Result<goat2_contracts::DirectMode, Box<SurfaceError>> {
+    value
+        .as_str()
+        .and_then(goat2_contracts::DirectMode::parse)
+        .ok_or_else(|| invalid_value_error(key))
 }
 
 pub fn parse_memory_episodic_retention(
@@ -969,6 +988,7 @@ pub fn build_update_frame(
         sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work: None,
         lan_connections: None,
+        direct_mode: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
         computer_use_enabled,
@@ -1133,6 +1153,10 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_cursor_name_label(key, value)?;
             Ok(())
         }
+        "directMode" => {
+            parse_direct_mode(key, value)?;
+            Ok(())
+        }
         "memoryEpisodicRetention" => {
             parse_memory_episodic_retention(key, value)?;
             Ok(())
@@ -1227,6 +1251,7 @@ pub fn build_human_update_frame(
     let mut enable_agent_browser_access = None;
     let mut show_agent_cursor = None;
     let mut cursor_name_label = None;
+    let mut direct_mode = None;
     let mut cursor_window_border = None;
     let mut memory_enabled = None;
     let mut memory_sync_enabled = None;
@@ -1302,6 +1327,9 @@ pub fn build_human_update_frame(
             }
             "cursorNameLabel" => {
                 cursor_name_label = Some(parse_cursor_name_label(key, value)?);
+            }
+            "directMode" => {
+                direct_mode = Some(parse_direct_mode(key, value)?);
             }
             "cursorWindowBorder" => {
                 cursor_window_border = Some(parse_bool_value(key, value)?);
@@ -1401,6 +1429,7 @@ pub fn build_human_update_frame(
         sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work,
         lan_connections,
+        direct_mode,
         automatic_runtime_updates,
         automatic_server_updates,
         computer_use_enabled,
@@ -1613,6 +1642,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "agentToolListing"
             | "goatBotAlerts"
             | "cursorNameLabel"
+            | "directMode"
             | "memoryEpisodicRetention" => Value::String(raw.to_owned()),
             "textGenerationModelSelection"
             | "githubAccountChoices"

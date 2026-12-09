@@ -399,7 +399,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 43] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 44] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -618,6 +618,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 43] = [
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,
+        reason: Some("Connections on this network are person-only via CLI or settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "directMode",
+        value_type: "enum",
+        description: "How other machines and phones reach this one directly: off (relays only), tailnet (Tailscale addresses only) or lan (this network and Tailscale); off on Windows.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: Some(&["off", "tailnet", "lan"]),
         reason: Some("Connections on this network are person-only via CLI or settings UI."),
     },
     SettingSchemaSpec {

@@ -576,23 +576,56 @@ async fn relay_usage_uses_local_channel_checked_control_socket() {
     ));
     std::fs::remove_dir_all(dir).unwrap();
 }
-// docs/design/pen-lan-off.md: direct.set sends the contract line and reads the listener state; a Pen older than v1.12
-// refuses the op, and an answer without direct is no answer.
+// docs/design/pen-lan-off.md: direct.set sends the contract line (mode, with the v1.12 lan beside it for older nodes)
+// and reads the listener state and mode; a Pen older than v1.12 refuses the op, and an answer without direct is no
+// answer.
 #[tokio::test]
 async fn direct_set_sends_the_contract_line_and_reads_the_state() {
-    let (s, req, _c) = fake_node(vec![r#"{"direct":"[::]:47021"}"#.into()]);
-    assert_eq!(set_direct_on(s, true, soon()).await.unwrap(), "[::]:47021");
+    use goat2_contracts::DirectMode;
+    let (s, req, _c) = fake_node(vec![r#"{"direct":"[::]:47021","directMode":"lan"}"#.into()]);
+    assert_eq!(
+        set_direct_on(s, DirectMode::Lan, soon()).await.unwrap(),
+        DirectSetAnswer {
+            direct: "[::]:47021".into(),
+            mode: Some(DirectMode::Lan)
+        }
+    );
     let req: serde_json::Value = serde_json::from_str(&req.await.unwrap()).unwrap();
-    assert_eq!(req, serde_json::json!({"op":"direct.set","lan":true}));
+    assert_eq!(
+        req,
+        serde_json::json!({"op":"direct.set","mode":"lan","lan":true})
+    );
+
+    // Tailnet: lan false beside it, so a node older than v1.16 goes relay only instead of opening the wildcard.
+    let (s, req, _c) = fake_node(vec![
+        r#"{"direct":"100.101.1.2:47021","directMode":"tailnet"}"#.into(),
+    ]);
+    let answer = set_direct_on(s, DirectMode::Tailnet, soon()).await.unwrap();
+    assert_eq!(answer.mode, Some(DirectMode::Tailnet));
+    let req: serde_json::Value = serde_json::from_str(&req.await.unwrap()).unwrap();
+    assert_eq!(
+        req,
+        serde_json::json!({"op":"direct.set","mode":"tailnet","lan":false})
+    );
+
+    // A node older than v1.16 answers without directMode.
+    let (s, _r, _c) = fake_node(vec![r#"{"direct":"off"}"#.into()]);
+    assert_eq!(
+        set_direct_on(s, DirectMode::Tailnet, soon()).await.unwrap(),
+        DirectSetAnswer {
+            direct: "off".into(),
+            mode: None
+        }
+    );
 
     let (s, _r, _c) = fake_node(vec![r#"{"error":"unknown op"}"#.into()]);
     assert!(matches!(
-        set_direct_on(s, false, soon()).await,
+        set_direct_on(s, DirectMode::Off, soon()).await,
         Err(ControlError::Refused(_))
     ));
     let (s, _r, _c) = fake_node(vec![r#"{"ok":true}"#.into()]);
     assert!(matches!(
-        set_direct_on(s, false, soon()).await,
+        set_direct_on(s, DirectMode::Off, soon()).await,
         Err(ControlError::Unexpected(_))
     ));
 }

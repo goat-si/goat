@@ -73,23 +73,23 @@ func tailscaleAddr(a IfaceAddr, v6 map[string]bool) bool {
 	return strings.HasPrefix(n, "tailscale") || tailscaleIface(a.Name, a.MTU) && v6[a.Name]
 }
 
-// stableAddrs is what this node's addrs record should hold: its Tailscale addresses and Options.DirectAddrs, each with
-// the direct listener's port, canonical and sorted, at most 8; none when no listener runs. A listener bound to one IP
-// publishes that IP only, since it serves no other.
-func (d *Daemon) stableAddrs() []string {
-	ap, err := netip.ParseAddrPort(d.DirectAddr())
-	if err != nil || ap.Port() == 0 {
+// advertisedEndpoints is what this node's addrs record should hold: its Tailscale addresses and Options.DirectAddrs
+// that a backend listener serves (backendListeners), each with that listener's port, canonical and sorted, at most 8;
+// none when no listener runs. A wildcard listener serves every address; a listener bound to one IP (a tailnet
+// listener, a configured address) serves that IP only, so an address no listener serves is never advertised.
+func (d *Daemon) advertisedEndpoints() []string {
+	listeners := d.backendListeners()
+	if len(listeners) == 0 {
 		return nil
 	}
-	bound := ap.Addr().Unmap()
 	seen := map[string]bool{}
 	var out []string
 	add := func(ip netip.Addr) {
-		ip = ip.WithZone("").Unmap()
-		if !bound.IsUnspecified() && ip != bound {
+		ap, ok := serving(listeners, ip)
+		if !ok {
 			return
 		}
-		s := netip.AddrPortFrom(ip, ap.Port()).String()
+		s := ap.String()
 		if mesh.ValidAddr(s) && !seen[s] {
 			seen[s] = true
 			out = append(out, s)
@@ -100,17 +100,10 @@ func (d *Daemon) stableAddrs() []string {
 			add(ip)
 		}
 	}
-	ifaces := d.interfaceAddrs()
-	v6 := map[string]bool{}
-	for _, a := range ifaces {
-		if tailscaleV6.Contains(a.Addr) {
-			v6[a.Name] = true
-		}
-	}
-	for _, a := range ifaces {
-		if tailscaleAddr(a, v6) {
-			add(a.Addr)
-		}
+	// The Tailscale addresses a tailnet listener would bind: never one on a container or VM bridge, a veth pair or
+	// another VPN's utun, whatever range it is in (tailnetBindIPs).
+	for _, ip := range tailnetBindIPs(d.interfaceAddrs()) {
+		add(ip)
 	}
 	slices.Sort(out)
 	if len(out) > 8 {
@@ -118,6 +111,9 @@ func (d *Daemon) stableAddrs() []string {
 	}
 	return out
 }
+
+// stableAddrs is advertisedEndpoints: the stable addresses the addrs record holds.
+func (d *Daemon) stableAddrs() []string { return d.advertisedEndpoints() }
 
 // addrsFile keeps the list this node last signed and the mesh it signed it in, so a record a lineage's share evicted is
 // not signed again for an unchanged list (the view no longer shows it), and a node that joined another mesh signs

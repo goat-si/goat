@@ -128,6 +128,16 @@ type Options struct {
 	DirectAddrs []string
 	// DirectLAN is the address op direct.set opens when DirectListen names none (":<port>", private peers only).
 	DirectLAN string
+	// DirectMode "tailnet" starts the node in tailnet mode: listeners on this machine's Tailscale addresses only, with
+	// DirectListen's or DirectLAN's port, and no LAN discovery (GOAT2_PEN_DIRECT=tailnet). Anything else leaves the
+	// start to DirectListen.
+	DirectMode string
+	// TailnetEvery is how often tailnet mode reads the interfaces for changed Tailscale addresses (0: 5 s), and
+	// DirectSettle how long a changed set must stay unchanged before the listeners and the addrs record follow it
+	// (0: 15 s), so interface flaps never re-sign the record.
+	TailnetEvery, DirectSettle time.Duration
+	// ListenTCP, when set, replaces net.Listen for the direct listeners (tests).
+	ListenTCP func(addr string) (net.Listener, error)
 	// LANAdviceWindow bounds how long the node waits for a relay uplink before it advises keeping connections on this
 	// network on (docs/design/pen-lan-off.md rule 5); 0 means defaultLANAdviceWindow.
 	LANAdviceWindow time.Duration

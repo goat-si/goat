@@ -2785,7 +2785,7 @@ impl WsHost for Host {
         if !goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH {
             return None;
         }
-        let setting = self.inner.settings.get().lan_connections;
+        let setting = self.inner.settings.get().direct_mode_setting();
         Some(
             self.inner
                 .mesh
