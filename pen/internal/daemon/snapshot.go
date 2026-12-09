@@ -52,8 +52,7 @@ func (d *Daemon) snapshotLineLocked() []byte {
 	v := d.lastView
 	s := Snapshot{T: "snapshot", Gen: d.snapGen, Mesh: v.MeshID, Self: d.nodeID, Members: []SnapshotMember{}, Revoked: refs(v.SortedRevoked()),
 		Relays: append([]SnapshotRelay{}, d.snapRelays...), LANAdvice: d.lanAdvice}
-	s.Direct, s.DirectError = d.directReport()
-	s.DirectMode = d.DirectMode()
+	s.Direct, s.DirectError, s.DirectMode = d.directReport()
 	for _, m := range v.SortedMembers() {
 		s.Members = append(s.Members, SnapshotMember{
 			NodeID: m.NodeID, SignPub: m.SignPub, NoisePub: m.NoisePub, Name: m.Name, User: m.User,

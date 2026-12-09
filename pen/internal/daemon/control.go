@@ -322,8 +322,7 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		return d.setDirect(mode)
 	case "status":
 		s := d.status()
-		s.Direct, s.DirectError = d.directReport()
-		s.DirectMode = d.DirectMode()
+		s.Direct, s.DirectError, s.DirectMode = d.directReport()
 		s.LANAdvice = d.currentLANAdvice()
 		s.Version = Version
 		s.Features = Features

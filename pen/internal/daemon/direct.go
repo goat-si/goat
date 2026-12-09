@@ -219,17 +219,22 @@ func (d *Daemon) DirectMode() string {
 }
 
 // directReport is the listener's state for status and snapshots: "off", "failed" or the address it serves on (the
-// first one when several run).
-func (d *Daemon) directReport() (state, failure string) {
+// first one when several run), and the mode in force, read together so one report never pairs a stale address with a
+// new mode.
+func (d *Daemon) directReport() (state, failure, mode string) {
 	d.direct.mu.Lock()
 	defer d.direct.mu.Unlock()
+	mode = d.direct.mode
+	if mode == "" {
+		mode = DirectModeOff
+	}
 	switch {
 	case len(d.direct.listeners) > 0:
-		return d.direct.listeners[0].addr, ""
+		return d.direct.listeners[0].addr, "", mode
 	case d.direct.failed != "":
-		return "failed", d.direct.failed
+		return "failed", d.direct.failed, mode
 	}
-	return "off", ""
+	return "off", "", mode
 }
 
 // startDirect opens the direct listeners the options ask for: Options.DirectMode tailnet listens on the Tailscale
@@ -595,8 +600,8 @@ func (d *Daemon) setDirect(mode string) (DirectSetResult, error) {
 	d.mu.Lock()
 	d.publishSnapshotLocked()
 	d.mu.Unlock()
-	state, failure := d.directReport()
-	return DirectSetResult{Direct: state, DirectError: failure, DirectMode: mode}, nil
+	state, failure, inForce := d.directReport()
+	return DirectSetResult{Direct: state, DirectError: failure, DirectMode: inForce}, nil
 }
 
 // kickAddrsLocked asks for an addrs check: one worker runs at a time and runs again while kicks keep coming, so slow
