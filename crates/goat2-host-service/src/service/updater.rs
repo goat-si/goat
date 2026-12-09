@@ -1264,10 +1264,28 @@ fn replace_active_executable_via_rename_aside_with_remover<R>(
     from: &Path,
     to: &Path,
     old_path: &Path,
-    mut remove_fn: R,
+    remove_fn: R,
 ) -> std::io::Result<()>
 where
     R: FnMut(&Path) -> std::io::Result<()>,
+{
+    // A scanner that holds the staged or the running file for a moment refuses the rename with
+    // os error 5/32/33 on Windows; each rename is retried briefly (crate::lock_retry, #4763).
+    replace_active_executable_via_rename_aside_with_ops(from, to, old_path, remove_fn, |a, b| {
+        crate::lock_retry::retry_io(|| fs::rename(a, b))
+    })
+}
+
+fn replace_active_executable_via_rename_aside_with_ops<R, M>(
+    from: &Path,
+    to: &Path,
+    old_path: &Path,
+    mut remove_fn: R,
+    mut rename_fn: M,
+) -> std::io::Result<()>
+where
+    R: FnMut(&Path) -> std::io::Result<()>,
+    M: FnMut(&Path, &Path) -> std::io::Result<()>,
 {
     if old_path.parent().is_none() || old_path.parent() != to.parent() {
         return Err(std::io::Error::new(
@@ -1303,14 +1321,14 @@ where
                     "refusing to rename aside symlink or non-regular target",
                 ));
             }
-            fs::rename(to, &aside_path)?;
+            rename_fn(to, &aside_path)?;
             true
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
         Err(err) => return Err(err),
     };
 
-    match fs::rename(from, to) {
+    match rename_fn(from, to) {
         Ok(()) => {
             if moved_aside {
                 // Best-effort cleanup; on Windows a running `.exe` remains locked until exit and
@@ -1320,8 +1338,14 @@ where
             Ok(())
         }
         Err(swap_err) => {
-            if moved_aside {
-                let _ = fs::rename(&aside_path, to);
+            if moved_aside && let Err(restore_err) = rename_fn(&aside_path, to) {
+                return Err(std::io::Error::new(
+                    swap_err.kind(),
+                    format!(
+                        "{swap_err}; restoring the previous binary from {} also failed: {restore_err}",
+                        aside_path.display()
+                    ),
+                ));
             }
             Err(swap_err)
         }
@@ -1877,6 +1901,8 @@ fn default_binary_health_check(installed: &Path, expected_version: &str) -> Resu
         .to_str()
         .ok_or_else(|| "installed binary path is not valid UTF-8".to_owned())?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    // Windows: a scanner may hold the just-installed binary for a moment (os error 5/32/33, #4763).
+    let mut lock_waits = crate::lock_retry::BACKOFF.iter();
     let output = loop {
         // std output()'s stdio; each attempt spawns under the host's spawn lock
         // (goat2_engine_api::spawn_guard), the wait and the retry sleep outside it.
@@ -1894,6 +1920,10 @@ fn default_binary_health_check(installed: &Path, expected_version: &str) -> Resu
             Err(err) if err.raw_os_error() == Some(26) && std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
+            Err(err) if crate::lock_retry::is_transient_lock(&err) => match lock_waits.next() {
+                Some(wait) => std::thread::sleep(*wait),
+                None => return Err(format!("failed to execute updated binary: {err}")),
+            },
             result => {
                 break result.map_err(|err| format!("failed to execute updated binary: {err}"))?;
             }
@@ -2949,5 +2979,39 @@ mod tests {
         let mixed = s(&["--archive", "/tmp/pkg.tar.gz", "--manifest", "/tmp/m.json"]);
         assert!(has_archive_update_args(&mixed));
         assert!(has_signed_update_args(&mixed));
+    }
+
+    /// #4763: a swap that fails after the running binary moved aside, and whose restore fails too, must say
+    /// so; before, the restore error was dropped and only the swap error was reported.
+    #[test]
+    fn rename_aside_reports_a_failed_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (
+            dir.path().join("staged.exe"),
+            dir.path().join("goat2-host.exe"),
+        );
+        let old = dir.path().join("goat2-host.exe.old");
+        fs::write(&from, b"new").unwrap();
+        fs::write(&to, b"running").unwrap();
+        let mut calls = 0;
+        let err = replace_active_executable_via_rename_aside_with_ops(
+            &from,
+            &to,
+            &old,
+            |p| fs::remove_file(p),
+            |a, b| {
+                calls += 1;
+                match calls {
+                    1 => fs::rename(a, b),
+                    2 => Err(std::io::Error::other("swap refused")),
+                    _ => Err(std::io::Error::other("restore refused")),
+                }
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("swap refused"), "{err}");
+        assert!(err.contains("restore refused"), "{err}");
+        assert!(err.contains(&old.display().to_string()), "{err}");
     }
 }

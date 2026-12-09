@@ -1,0 +1,107 @@
+//! System tools by full path on Windows (#4763): a bare `powershell.exe`, `schtasks.exe` or `curl` is
+//! looked up in the current folder and on PATH, so a planted `powershell.exe` (or Git for Windows'
+//! OpenSSL curl ahead of the Schannel `curl.exe` that honors the Windows certificate store) would run
+//! instead. Windows answers these from the system folder; other programs and every program on Unix
+//! keep their name.
+
+use std::path::{Path, PathBuf};
+
+/// `program` under `system_dir` (the System32 folder) when it is one of the pinned system tools on
+/// Windows; else `program` unchanged. Pure, tested on every OS.
+#[must_use]
+pub fn system_tool_for(program: &str, windows: bool, system_dir: &Path) -> String {
+    if !windows {
+        return program.to_owned();
+    }
+    let relative: &[&str] = match program.to_ascii_lowercase().as_str() {
+        "powershell.exe" | "powershell" => &["WindowsPowerShell", "v1.0", "powershell.exe"],
+        "schtasks.exe" | "schtasks" => &["schtasks.exe"],
+        "curl.exe" | "curl" => &["curl.exe"],
+        _ => return program.to_owned(),
+    };
+    let mut path = system_dir.to_path_buf();
+    path.extend(relative);
+    path.to_string_lossy().into_owned()
+}
+
+/// The program to start for `program` on this OS ([system_tool_for] with the System32 folder).
+#[must_use]
+pub fn system_tool(program: &str) -> String {
+    if !cfg!(windows) {
+        return program.to_owned();
+    }
+    system_tool_for(program, true, &system_dir())
+}
+
+/// The System32 folder from GetSystemDirectoryW, which reads no environment variable.
+#[cfg(windows)]
+fn system_dir() -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+    let mut buffer = vec![0u16; 260];
+    loop {
+        // SAFETY: the buffer is writable for its whole length.
+        let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+        if len == 0 {
+            return PathBuf::from(r"C:\Windows\System32");
+        }
+        if len < buffer.len() {
+            return PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len]));
+        }
+        buffer.resize(len + 1, 0);
+    }
+}
+
+#[cfg(not(windows))]
+fn system_dir() -> PathBuf {
+    PathBuf::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_system_tools_resolve_under_system32_and_nothing_else_changes() {
+        let sys = Path::new(r"C:\Windows\System32");
+        let joined = |rel: &[&str]| {
+            let mut p = sys.to_path_buf();
+            p.extend(rel);
+            p.to_string_lossy().into_owned()
+        };
+        assert_eq!(
+            system_tool_for("powershell.exe", true, sys),
+            joined(&["WindowsPowerShell", "v1.0", "powershell.exe"])
+        );
+        assert_eq!(
+            system_tool_for("schtasks.exe", true, sys),
+            joined(&["schtasks.exe"])
+        );
+        assert_eq!(system_tool_for("curl", true, sys), joined(&["curl.exe"]));
+        assert_eq!(
+            system_tool_for("CURL.EXE", true, sys),
+            joined(&["curl.exe"])
+        );
+        assert_eq!(
+            system_tool_for("goat2-host.exe", true, sys),
+            "goat2-host.exe"
+        );
+        for program in ["powershell.exe", "schtasks.exe", "curl"] {
+            assert_eq!(system_tool_for(program, false, sys), program);
+        }
+        if !cfg!(windows) {
+            assert_eq!(system_tool("curl"), "curl");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn system_dir_is_the_real_system32() {
+        let dir = system_dir();
+        assert!(dir.join("kernel32.dll").is_file(), "{}", dir.display());
+        assert!(Path::new(&system_tool("powershell.exe")).is_file());
+    }
+}
