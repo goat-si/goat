@@ -773,6 +773,49 @@ pub async fn confirm_cursor_hidden_for(
     }
 }
 
+/// Result of restoring the native driver cursor (`set_agent_cursor_enabled(true)`) after a
+/// screenshot capture has cleared privacy, redaction, and safety gates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorRestoreOutcome {
+    pub restore_ok: bool,
+    pub transport_lost: bool,
+    pub session_dead: bool,
+}
+
+/// Restores the native driver cursor (`set_agent_cursor_enabled(true)`) for `session`, bounded
+/// strictly to [`CURSOR_RESTORE_TIMEOUT`].
+pub async fn restore_driver_cursor_for(
+    port: &dyn DriverCursorPort,
+    session: &str,
+) -> CursorRestoreOutcome {
+    let restore_deadline = tokio::time::Instant::now() + CURSOR_RESTORE_TIMEOUT;
+    let args = serde_json::to_value(cursor_enabled_input_for(true, session))
+        .expect("SetAgentCursorEnabledInput serializes to JSON");
+    let restored = port
+        .call_cursor_tool(
+            SetAgentCursorEnabledInput::TOOL_NAME,
+            args,
+            restore_deadline,
+        )
+        .await;
+    let transport_lost = is_driver_connection_lost(&restored.envelope);
+    let session_dead = is_session_dead_envelope(&restored.envelope);
+    let restore_ok = is_settled_ok(&restored.envelope);
+    if !restore_ok {
+        tracing::warn!(
+            target: "goat2_host::cua::cursor_sync",
+            transport_lost,
+            session_dead,
+            "failed to restore native agent cursor after screenshot capture"
+        );
+    }
+    CursorRestoreOutcome {
+        restore_ok,
+        transport_lost,
+        session_dead,
+    }
+}
+
 /// Runs `capture_fn` ONLY after the driver confirms no native agent cursor is visible.
 /// If `restore_enabled` is true and a native cursor overlay was actually hidden (not unavailable),
 /// restores `set_agent_cursor_enabled(true)` after `capture_fn` completes (whether capture
@@ -811,43 +854,26 @@ where
 {
     let hide_state = confirm_cursor_hidden_for(port, session, deadline).await?;
     let outcome = capture_fn().await;
-    let mut restore_transport_lost = false;
-    let mut restore_ok = true;
-    let mut restore_session_dead = false;
-    if restore_enabled && hide_state == CursorHideConfirmation::Hidden {
-        let restore_deadline = tokio::time::Instant::now() + CURSOR_RESTORE_TIMEOUT;
-        let args = serde_json::to_value(cursor_enabled_input_for(true, session))
-            .expect("SetAgentCursorEnabledInput serializes to JSON");
-        let restored = port
-            .call_cursor_tool(
-                SetAgentCursorEnabledInput::TOOL_NAME,
-                args,
-                restore_deadline,
-            )
-            .await;
-        restore_transport_lost = is_driver_connection_lost(&restored.envelope);
-        restore_session_dead = is_session_dead_envelope(&restored.envelope);
-        if !is_settled_ok(&restored.envelope) {
-            restore_ok = false;
-            tracing::warn!(
-                target: "goat2_host::cua::cursor_sync",
-                transport_lost = restore_transport_lost,
-                session_dead = restore_session_dead,
-                "failed to restore native agent cursor after screenshot capture"
-            );
+    let restored = if restore_enabled && hide_state == CursorHideConfirmation::Hidden {
+        restore_driver_cursor_for(port, session).await
+    } else {
+        CursorRestoreOutcome {
+            restore_ok: true,
+            transport_lost: false,
+            session_dead: false,
         }
-    }
+    };
     match outcome {
         Ok(value) => Ok(CursorCaptureOutcome {
             value,
-            restore_transport_lost,
-            restore_ok,
+            restore_transport_lost: restored.transport_lost,
+            restore_ok: restored.restore_ok,
         }),
         Err(error) => Err(CursorCaptureError {
             error,
-            transport_lost: restore_transport_lost,
-            restore_ok,
-            session_dead: restore_session_dead,
+            transport_lost: restored.transport_lost,
+            restore_ok: restored.restore_ok,
+            session_dead: restored.session_dead,
         }),
     }
 }
