@@ -78,9 +78,11 @@ pub(super) async fn handle_remote_read_options(
     host.thread_read(&caller, args).await
 }
 
-/// Peer side of a remote reply wait (`MESH_CAP_REMOTE_WAIT_REPLY`): the same authorization as a remote
-/// `thread.read` (the launcher, or any thread of a full peer with `RemoteThreads`), so the reply
-/// text it returns is what that caller could read anyway.
+/// Peer side of a remote wait: a reply wait (`MESH_CAP_REMOTE_WAIT_REPLY`) or a run-end wait
+/// (`MESH_CAP_REMOTE_WAIT_RUN`), under the same authorization as a remote `thread.read` and
+/// `thread.status` (the launcher, or any thread of a full peer with `RemoteThreads`), so what it
+/// returns is what that caller could read anyway. The wait ends with the caller's stream (the RPC
+/// task is dropped) or at its own bounded timeout.
 pub(super) async fn handle_remote_wait(
     host: &Host,
     peer: &Peer,
@@ -99,11 +101,15 @@ pub(super) async fn handle_remote_wait(
             false,
         );
     }
-    if !args.reply_mode() {
+    if args
+        .run_id
+        .as_ref()
+        .is_some_and(|run| run.as_str().trim().is_empty())
+    {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "invalid_params",
-            "a peer wait needs afterSeq, inputId or returnReply",
+            "runId must not be empty",
             false,
         );
     }
@@ -124,7 +130,11 @@ pub(super) async fn handle_remote_wait(
             card
         }
     };
-    host.reply_wait_on(&card, &args).await
+    if args.reply_mode() {
+        host.reply_wait_on(&card, &args).await
+    } else {
+        host.run_wait_on(None, card, &args).await
+    }
 }
 
 /// Peer side of a remote `thread.status`: the launcher, or any thread of a full peer

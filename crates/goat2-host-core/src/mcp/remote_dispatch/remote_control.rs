@@ -204,9 +204,10 @@ pub async fn thread_send_remote(
 /// @916b5ccc1b2).
 pub(super) const REMOTE_WAIT_ANSWER_MARGIN: Duration = Duration::from_secs(60);
 
-/// Remote `thread.wait` in reply mode routed over Pen 2 (`MESH_CAP_REMOTE_WAIT_REPLY`): the peer
-/// that holds the thread follows its log and answers a `ThreadReplyWait`. An older peer is refused
-/// before anything is sent.
+/// Remote `thread.wait` routed over Pen 2: the peer that holds the thread follows its log and
+/// answers a `ThreadReplyWait` in reply mode (`MESH_CAP_REMOTE_WAIT_REPLY`), else the run-end
+/// answer of a local wait (`MESH_CAP_REMOTE_WAIT_RUN`). A peer without the capability the wait
+/// needs is refused before anything is sent.
 pub async fn thread_wait_remote(
     host: &Host,
     caller: &Caller,
@@ -223,13 +224,31 @@ pub async fn thread_wait_remote(
             Ok(client) => client,
             Err(err) => return err,
         };
-    if !client.supports_wait_reply {
+    let reply_mode = args.reply_mode();
+    if reply_mode && !client.supports_wait_reply {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "remote_outdated",
             format!(
                 "GOAT 2 on {} cannot wait for a reply yet: update it, or read the thread there with thread.read and host",
+                client.peer_name
+            ),
+            false,
+        );
+    }
+    if !reply_mode && !client.supports_wait_run {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        let reply_hint = if client.supports_wait_reply {
+            ", wait for a reply there with afterSeq, inputId or returnReply"
+        } else {
+            ""
+        };
+        return SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "remote_outdated",
+            format!(
+                "GOAT 2 on {} cannot wait for a run to end yet: update it{reply_hint}, or read the thread there with thread.status and host",
                 client.peer_name
             ),
             false,
@@ -250,7 +269,11 @@ pub async fn thread_wait_remote(
     let (_guard, promotion) = host.register_inflight_wait(
         &caller.thread_id,
         &caller.run_id,
-        crate::core::wait_promotion::InflightWaitKind::RemoteReply,
+        if reply_mode {
+            crate::core::wait_promotion::InflightWaitKind::RemoteReply
+        } else {
+            crate::core::wait_promotion::InflightWaitKind::RunEnd
+        },
         None,
     );
     // Give up the run slot while the peer waits, as a local wait does.
@@ -299,10 +322,16 @@ pub async fn thread_wait_remote(
     if let Some(signal) = promoted {
         if !covered && let Some(mut result) = close_answer {
             let outcome = result.get("outcome").and_then(|v| v.as_str());
-            if matches!(outcome, Some("replied" | "needs_human"))
-                || (outcome == Some("failed")
-                    && result.get("runOutcome").and_then(|v| v.as_str()) == Some("failed"))
-            {
+            let wakes = if reply_mode {
+                matches!(outcome, Some("replied" | "needs_human"))
+                    || (outcome == Some("failed")
+                        && result.get("runOutcome").and_then(|v| v.as_str()) == Some("failed"))
+            } else {
+                // As a local promoted run wait wakes (waits.rs): a run that completed or failed.
+                result.get("released").and_then(|v| v.as_str()) == Some("completed")
+                    && matches!(outcome, Some("completed" | "failed"))
+            };
+            if wakes {
                 if let Some(obj) = result.as_object_mut() {
                     obj.insert("host".into(), json!(client.peer_name));
                 }

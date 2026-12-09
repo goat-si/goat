@@ -394,9 +394,10 @@ pub enum PeerRpcBody {
         caller_thread_id: ThreadId,
         thread_id: ThreadId,
     },
-    /// Agent- or outside-client-origin reply wait on a thread of this peer
-    /// ([crate::peer::MESH_CAP_REMOTE_WAIT_REPLY]); `args` carries no `host`. Answered with a
-    /// `ThreadReplyWait` value.
+    /// Agent- or outside-client-origin wait on a thread of this peer; `args` carries no `host`. In
+    /// reply mode ([crate::peer::MESH_CAP_REMOTE_WAIT_REPLY]) it is answered with a
+    /// `ThreadReplyWait` value; otherwise ([crate::peer::MESH_CAP_REMOTE_WAIT_RUN]) with the
+    /// run-end answer of a local `thread.wait` (`released`: completed, idle or timeout).
     WaitThread {
         caller_thread_id: ThreadId,
         args: ThreadWaitArgs,
@@ -1468,6 +1469,29 @@ mod tests {
         unknown["body"]["args"]["sinceSeq"] = json!(1);
         assert!(serde_json::from_value::<PeerRpcRequest>(unknown).is_err());
         assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_REMOTE_WAIT_REPLY));
+    }
+
+    /// A run wait (no reply arguments) is the same `wait_thread` frame with `runId` and
+    /// `untilDelegatedWorkSettled`, advertised under its own capability.
+    #[test]
+    fn run_wait_thread_wire_round_trips_and_is_gated_by_its_capability() {
+        let frame = json!({
+            "reqId": "r2",
+            "body": {
+                "op": "wait_thread",
+                "callerThreadId": "caller",
+                "args": {"threadId": "t1", "timeoutMs": 5000, "runId": "run_1", "untilDelegatedWorkSettled": true}
+            }
+        });
+        let parsed: PeerRpcRequest = serde_json::from_value(frame.clone()).unwrap();
+        let PeerRpcBody::WaitThread { args, .. } = &parsed.body else {
+            panic!("wait_thread body");
+        };
+        assert!(!args.reply_mode());
+        assert_eq!(args.run_id.as_ref().map(|r| r.as_str()), Some("run_1"));
+        assert_eq!(args.until_delegated_work_settled, Some(true));
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), frame);
+        assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_REMOTE_WAIT_RUN));
     }
 
     /// Lane AT: agent attachment ops are closed frames, classified as agent writes needing remote

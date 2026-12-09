@@ -284,6 +284,8 @@ pub(crate) struct PeerRpcClient {
     supports_machine_forget: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY].
     supports_wait_reply: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_RUN].
+    supports_wait_run: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS].
     supports_agent_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS].
