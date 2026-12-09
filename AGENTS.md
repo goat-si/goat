@@ -204,6 +204,13 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
   for or apply `ui-screenshot-waived` on a mobile runtime, i18n, UI or startup change: it is only for test or refactor PRs
   with zero runtime change. TestFlight uploads add the Release-build gate in
   `docs/operations/mobile-testflight-goat2.md`.
+- **Simulator and emulator runs pair to an isolated GOAT Dev host and show the changed screen (owner 2026-12-10).**
+  Screenshots of the first screen proved nothing. Every Simulator/emulator E2E pairs the shared device to a scratch,
+  seeded GOAT Dev host started by `node scripts/mobile-paired-e2e.ts --platform ios|android` (scratch
+  `~/.cache/goat2/scratch/mobile-paired-e2e/<run>/.goat2-dev`, Replay (dev) seed data or `--live-turn`; it refuses
+  live data homes), never to the machine's real GOAT, and opens the screen under test (`--open-thread`, `--open-bot`,
+  `--route`). A landing, splash or empty first screen is not evidence for a mobile UI change: the uploaded screenshot
+  shows the changed UI populated. Procedure: `.agents/skills/test-goat-mobile/SKILL.md`.
 - **Weekly sweep (owner routine, every machine):** `xcrun simctl delete unavailable`; delete non-shared named
   simulators unused for 7 days; erase stock devices with > 200 MB of data unused for 7 days; clear DerivedData older
   than 7 days, the CocoaPods cache, `~/.gradle/caches` when no Gradle is running, and AVD `snapshots/` when no emulator

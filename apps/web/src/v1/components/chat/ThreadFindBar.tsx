@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronDownIcon, ChevronUpIcon, XIcon } from "~/components/solar";
 import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
@@ -27,6 +27,8 @@ interface ThreadFindBarProps {
   readonly onNext: () => void;
   readonly onPrevious: () => void;
   readonly onClose: () => void;
+  /** GOAT 2: extra controls before Close (the Search history button). */
+  readonly actions?: ReactNode;
 }
 
 export const THREAD_FIND_BAR_RESERVED_HEIGHT = 36 + THREAD_DETAILS_CARD_GAP;
@@ -138,6 +140,7 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
           >
             <ChevronDownIcon />
           </Button>
+          {props.actions}
           <Button size="icon-xs" variant="ghost" aria-label="Close find" onClick={props.onClose}>
             <XIcon />
           </Button>
