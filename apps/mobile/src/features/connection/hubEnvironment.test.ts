@@ -34,10 +34,13 @@ import {
   CONNECTION_CATALOG_KEY,
   LEGACY_CONNECTIONS_KEY,
 } from "../../connection/catalog-store";
+import { appAtomRegistry } from "../../state/atom-registry";
 import {
   loadHubEnvironmentId,
   rememberHubEnvironment,
   selectHubEnvironmentId,
+  setHubEnvironment,
+  storedHubIdAtom,
 } from "./hubEnvironment";
 
 const a = EnvironmentId.make("hub-a");
@@ -249,5 +252,33 @@ describe("catalog-backed hub identity", () => {
           expect(memory.localValues.get(CATALOG_METADATA_KEY)).toBe(before);
         }).pipe(Effect.provide(context));
       }).pipe(Effect.scoped),
+  );
+
+  it.effect("setHubEnvironment persists first, updates storedHubIdAtom, and keeps all saved machines", () =>
+    Effect.gen(function* () {
+      const memory = makeStorage();
+      const context = yield* memory.build();
+      yield* Effect.gen(function* () {
+        const registrations = yield* Persistence.ConnectionRegistrationStore;
+        const entryA = registration(a);
+        const entryB = registration(b);
+        yield* registrations.register(entryA, [entryA.target]);
+        yield* registrations.register(entryB, [entryB.target]);
+        yield* rememberHubEnvironment({ intent: "hub", pairedEnvironmentId: a });
+        expect(appAtomRegistry.get(storedHubIdAtom)).toBe(a);
+
+        // Switching Hub to b keeps both a and b saved and updates storedHubIdAtom.
+        yield* setHubEnvironment(b);
+        expect(yield* loadHubEnvironmentId()).toBe(b);
+        expect(appAtomRegistry.get(storedHubIdAtom)).toBe(b);
+        expect(memory.read().targets.map((t) => t.environmentId)).toEqual([a, b]);
+
+        // A failing write leaves storedHubIdAtom untouched on b.
+        memory.failWrites();
+        const err = yield* setHubEnvironment(c).pipe(Effect.flip);
+        expect(err._tag).toBe("ConnectionTransientError");
+        expect(appAtomRegistry.get(storedHubIdAtom)).toBe(b);
+      }).pipe(Effect.provide(context));
+    }).pipe(Effect.scoped),
   );
 });

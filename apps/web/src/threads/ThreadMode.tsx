@@ -221,7 +221,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const markReadRef = useLatestRef(markRead);
   const selectedLoaded = selected !== null;
   // The open thread id that already showed the new-thread hero (cards caught up, no card for it): a later cards_reset
-  // keeps that draft on screen instead of blanking it (the blank pane is only for a card that has not arrived yet).
+  // keeps that draft on screen instead of showing it as opening (opening is only for a card that has not arrived yet).
   // Cleared once the card is there, so a thread whose card came after its start_thread result is never a draft again.
   const [draftThreadId, setDraftThreadId] = useState<string | null>(null);
   // Settled during render, so the frame that loses the card already knows whether it showed the draft.
@@ -231,6 +231,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     setDraftThreadId(ui.threadId);
   }
   const opening = ui.threadId !== null && !selectedLoaded && !snap.cardsCaughtUp && draftThreadId !== ui.threadId;
+  // The started canvas's key: the open card's, or while it is opening the thread id it will have (the same key).
+  const canvasKey = selectedKey ?? (opening && ui.threadId !== null ? ui.threadId : null);
   useEffect(() => {
     const id = ui.threadId;
     if (!id) return;
@@ -675,8 +677,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         );
       })() : null}
       main={<div style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
-        {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
-            until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
+        {/* An open thread whose card has not arrived yet (cold start without a cache, hosted, or after cards_reset): its
+            canvas says it is opening above its own composer until the cards catch up, never the new-thread hero; once
+            caught up a thread id with no card is a new thread. */}
         <div ref={parentColumn} onScrollCapture={(event) => {
           if (!nativePlace && ui.threadId && event.target instanceof HTMLElement && event.target.classList.contains("messages-timeline-scroll")) {
             const scroller = event.target;
@@ -687,18 +690,17 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             };
           }
         }} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, visibility: nativePlace ? "hidden" : "visible" }}>
-        {opening
-          ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "var(--goat2-faint, #8F8F8F)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
-              {webT(snap.connection === "closed" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, modeLocale)}
-            </div>
-          : selected === null && pendingRemote !== null
+        {/* P4-C frame 1: an opening thread renders the started canvas with the thread's own composer (ThreadColumn
+            pendingThread), keyed like the loaded view, so text typed before the card arrives stays in the same editor. */}
+        {!opening && selected === null && pendingRemote !== null
           ? <RemoteThreadPending key={ui.threadId} machine={pendingRemote.machine} threadId={pendingRemote.threadId} settled={snap.cardsCaughtUp} inferred={isInferredThreadKey(ui.threadId)}
               onRedirect={(key) => { replaceNextThreadRedirect(); setUi({ threadId: key, nativeAgent: null }); }} />
-          : selected === null || selectedKey === null
+          : canvasKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
-          : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={threadCards} stamp={stamp}
-              agents={<V1AgentsDetailsSection threadId={selectedKey} card={selected} cards={threadCards} onOpenThread={openThreadKey} />}>
-            <ThreadColumn card={selected} cards={threadCards} onStarted={openFromThread} onOpenThreadKey={openThreadKey} onDeleteThread={() => deleteThread(selectedKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
+          : <V1StartedThreadCanvas key={canvasKey} threadId={canvasKey} card={selected} cards={threadCards} stamp={stamp}
+              {...(selected ? { agents: <V1AgentsDetailsSection threadId={canvasKey} card={selected} cards={threadCards} onOpenThread={openThreadKey} /> } : {})}>
+            <ThreadColumn card={selected} cards={threadCards} onStarted={openFromThread} onOpenThreadKey={openThreadKey} onDeleteThread={() => deleteThread(canvasKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
+            {...(selected === null ? { pendingThread: { id: threadKeyParts(canvasKey)?.threadId ?? canvasKey, machine: pendingMachine } } : {})}
             {...(sideChatAvailable ? { onSideCommand: (prompt: string, contextRecords?: ReadonlyArray<ComposerContextRecord>) => {
               // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
               if (prompt === "") { sideChats.showSideChat(); return true; }

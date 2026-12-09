@@ -100,6 +100,7 @@
                 push_target: None,
                 artifacts: crate::api::WsHost::artifact_render(&*host)
                     .map(|svc| goat2_host_assets::artifact_render::router(Some(svc))),
+                ..PhoneServices::default()
             },
         );
         let (tx, rx) = mpsc::channel(32);

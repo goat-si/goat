@@ -40,8 +40,8 @@ function mount(host: HostContextValue, sceneState: Partial<UiState>) {
 }
 
 if (new URLSearchParams(location.search).has("v1fixture")) {
-  // CSS scoping / portal fixture for e2e/v1fixture.spec.ts.
-  void import("@v1/surfaces").then(({ V1Fixture }) => createRoot(rootEl).render(<V1Fixture />));
+  // CSS scoping / portal fixture for e2e/v1fixture.spec.ts: its own chunk, never part of the production entry.
+  void import("@v1/surfaces").then(({ loadV1Fixture }) => loadV1Fixture()).then((V1Fixture) => createRoot(rootEl).render(<V1Fixture />));
 } else {
   // A real host (desktop, ?host=, hosted, or none) renders in this task; the fake host for ?fake= scenes and the
   // prototype demo is a separate chunk (host/demoHost.ts) loaded first, and so is a ?fake= scene's UI state

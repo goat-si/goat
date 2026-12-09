@@ -405,6 +405,7 @@ pub(super) fn is_reserved_read_command(frame: &Command) -> bool {
             | Command::ListComputerUseApps { .. }
             | Command::ListDesktopApps { .. }
             | Command::NativeAppIconUrl { .. }
+            | Command::SurfaceIconUrl { .. }
             | Command::GetThreadWorkspaceStatus { .. }
     ) || (matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves())
         // Settings > Devices reads rerun on a repeat; its setup changes are keyed writes (a late
@@ -533,6 +534,10 @@ pub(super) async fn handle_read_command(host: &Host, key: String, frame: Command
     if let Command::NativeAppIconUrl { app, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         return Box::pin(native_app_icon_url(host, app.clone())).await;
+    }
+    if let Command::SurfaceIconUrl { icon_hash, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Box::pin(surface_icon_url(host, icon_hash.clone())).await;
     }
     if let Command::GetThreadWorkspaceStatus { thread_id, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;

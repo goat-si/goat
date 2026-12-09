@@ -257,7 +257,16 @@ impl CellState<'_> {
         if body.get("error").is_none()
             && let Some(url) = tab_url
         {
-            actions.lock().unwrap().note_tab_url(url, tab_id.as_deref());
+            let thread_id = goat2_contracts::ThreadId::new(thread);
+            let icon_hash = tab_id.as_deref().and_then(|tid| {
+                tab_port
+                    .as_deref()?
+                    .favicon_hash_for_tab(&thread_id, tid, url)
+            });
+            actions
+                .lock()
+                .unwrap()
+                .note_tab_url(url, tab_id.as_deref(), icon_hash);
         }
         let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
         reply

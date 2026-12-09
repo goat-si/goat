@@ -422,9 +422,16 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
             fallback_arguments()
         }
     };
+    // GOAT's server runs a tool by its path or name (goat2_host_mcp_catalog::entry): name the
+    // tool it runs, so screen.run is GOAT's screen tool and surface.call its dispatcher.
     let call = |server: &str, tool: &str, arguments: Value| McpCall {
         server: server.to_owned(),
-        tool: tool.to_owned(),
+        tool: match (server == SERVER_NAME, tool) {
+            (true, "screen.run") => "goat_screen_run",
+            (true, "surface.call" | "goat_surface_call") => "goat_call",
+            _ => tool,
+        }
+        .to_owned(),
         arguments,
     };
     if meta.and_then(|m| m.get("is_mcp_tool_call")) == Some(&Value::Bool(true))

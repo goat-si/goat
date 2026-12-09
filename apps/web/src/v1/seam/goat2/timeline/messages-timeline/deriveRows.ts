@@ -809,5 +809,45 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
     ),
     input.cloudRun ?? null,
   );
-  return markMemoryAndWorkLogRows(result);
+  return attachRunEndTurnDiffSummaries(markMemoryAndWorkLogRows(result), timelineEntries, input.turnDiffSummaries);
+}
+
+type TimelineTurnDiffSummary = MessagesTimelineRowsInput["turnDiffSummaries"][number];
+
+/**
+ * A run that was stopped, failed or lost before it wrote any assistant text has no message to carry its changed-files
+ * card, so the card goes under the row holding that run's last end entry ("Run interrupted", or its error in the work
+ * log). Matched by item type and run: fork history rewrites the end rows' ids.
+ */
+function attachRunEndTurnDiffSummaries(
+  rows: MessagesTimelineRow[],
+  timelineEntries: ReadonlyArray<TimelineEntry>,
+  summaries: ReadonlyArray<TimelineTurnDiffSummary>,
+): MessagesTimelineRow[] {
+  const unanchoredByRunId = new Map<string, TimelineTurnDiffSummary>();
+  for (const summary of summaries) {
+    if (summary.assistantMessageId === null) unanchoredByRunId.set(summary.runId, summary);
+  }
+  if (unanchoredByRunId.size === 0) return rows;
+  const lastEndEntryIdByRunId = new Map<string, string>();
+  for (const entry of timelineEntries) {
+    const end =
+      entry.kind === "event"
+        ? (entry.projectedItem.item.type === "run_interrupt_result" || entry.projectedItem.item.type === "error") &&
+          entry.projectedItem.item.runId
+        : entry.kind === "work" && entry.entry.itemType === "error" && entry.entry.runId;
+    if (end && unanchoredByRunId.has(end)) lastEndEntryIdByRunId.set(end, entry.id);
+  }
+  const summaryByEndEntryId = new Map<string, TimelineTurnDiffSummary>();
+  for (const [runId, entryId] of lastEndEntryIdByRunId) summaryByEndEntryId.set(entryId, unanchoredByRunId.get(runId)!);
+  if (summaryByEndEntryId.size === 0) return rows;
+  return rows.map((row) => {
+    const summary =
+      row.kind === "event"
+        ? summaryByEndEntryId.get(row.id)
+        : row.kind === "work"
+          ? row.groupedEntries.map((entry) => summaryByEndEntryId.get(entry.id)).find((found) => found !== undefined)
+          : undefined;
+    return summary === undefined ? row : { ...row, turnDiffSummary: summary };
+  });
 }

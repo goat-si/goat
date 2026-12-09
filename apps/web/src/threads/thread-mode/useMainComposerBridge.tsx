@@ -12,8 +12,10 @@ import type { HostSnapshot } from "../../host/client.ts";
 import type { ThreadColumnFollowUp, ThreadComposerInputRef } from "./threadColumnHelpers.ts";
 
 /** Publishes a main thread's composer for its side chat and Browser Ask, and gives a side chat its Send to main thread button. */
-export function useMainComposerBridge({ card, sideChatOf, dock, modelPending, snap, followUp, draft, inputRef, locale, editing, composer, remoteThreadContextSupported, setError, mounted }: {
+export function useMainComposerBridge({ card, pending = false, sideChatOf, dock, modelPending, snap, followUp, draft, inputRef, locale, editing, composer, remoteThreadContextSupported, setError, mounted }: {
   readonly card: ThreadCard | null;
+  /** An opening thread's column (card not here yet): it is not the new-thread page, so it publishes nothing. */
+  readonly pending?: boolean;
   readonly sideChatOf: ThreadCard | undefined;
   readonly dock: Pick<ReturnType<typeof useComposerDock>, "active" | "onInput">;
   readonly modelPending: boolean;
@@ -41,7 +43,7 @@ export function useMainComposerBridge({ card, sideChatOf, dock, modelPending, sn
   const typeRef = useLatestRef({ draft, onInput: dock.onInput });
   // The new-thread page publishes too (under NEW_THREAD_COMPOSER), so a Browser tab's Ask can start a thread about a page;
   // it has no thread to follow up yet, so its send never goes out (only a real thread's composer is asked to send).
-  const publishes = card === null ? sideChatOf === undefined : !card.sideChatOf && sideChatOf === undefined;
+  const publishes = card === null ? sideChatOf === undefined && !pending : !card.sideChatOf && sideChatOf === undefined;
   useEffect(() => {
     if (!publishes) return;
     return publishMainComposer(card?.id ?? NEW_THREAD_COMPOSER, {

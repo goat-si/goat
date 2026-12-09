@@ -99,8 +99,8 @@ pub(crate) use child_plan::{
     check_child_plan_support, check_child_plan_support_now, child_interaction_mode,
 };
 pub(crate) use folder_status::folders_not_responding;
+use goat2_host_service::host_process::group_rss_snapshot as read_os_group_rss_snapshot;
 use host_adapters::{HostMemoryLabels, RegistryUsage, SignInValues};
-use host_maintenance::read_os_group_rss_snapshot;
 use host_options::platform_sandbox_probe;
 pub use host_options::{HostOptions, SandboxProbeRunner, StartDispatchHook, StopRequestHook};
 pub use queued_start::QueuedStart;

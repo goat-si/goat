@@ -484,6 +484,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
   };
   /** This connection's ports, one per thread, with their event subscriptions. */
   const ports = new Map<string, { readonly port: AutomationPort; readonly off: () => void }>();
+  const sentFaviconByTab = new Map<string, string>();
 
   const closePorts = () => {
     for (const { port, off } of ports.values()) {
@@ -512,6 +513,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     activeGuideId = null;
     guideReplies.clear();
     guideFloor.clear();
+    sentFaviconByTab.clear();
     const old = socket;
     socket = null;
     attached = false;
@@ -595,12 +597,37 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     const entry = { cancelled: false };
     serving.set(id, entry);
     const clock = () => (entry.cancelled ? Number.POSITIVE_INFINITY : monotonic());
-    void serveRequest(port, id, request as Record<string, unknown>, deadline, clock, deps.log).then((outcome) => {
+    const reqObj = request as Record<string, unknown>;
+    void serveRequest(port, id, reqObj, deadline, clock, deps.log).then((outcome) => {
       if (serving.get(id) === entry) {
         serving.delete(id);
         settleRelayRequest(id);
       }
       if (outcome.kind === "refused" && outcome.reason === "expired") rememberExpired(id);
+      if (outcome.kind === "ok" && attached && typeof port.readTabFavicon === "function") {
+        const ref = outcome.tabRef ?? (isTabRef(reqObj["tabRef"]) ? reqObj["tabRef"] : null);
+        const fav = ref ? port.readTabFavicon(ref) : null;
+        if (
+          ref &&
+          fav &&
+          fav.origin.length > 0 &&
+          fav.dataUrl.startsWith("data:image/png;base64,") &&
+          fav.dataUrl.length <= 12_288
+        ) {
+          const dedupeKey = `${fav.origin}\0${fav.dataUrl}`;
+          if (sentFaviconByTab.get(ref.tabId) !== dedupeKey) {
+            if (sentFaviconByTab.size >= 256) sentFaviconByTab.clear();
+            sentFaviconByTab.set(ref.tabId, dedupeKey);
+            send(own, {
+              type: "screen_tab_favicon",
+              threadKey,
+              tabId: ref.tabId,
+              origin: fav.origin,
+              dataUrl: fav.dataUrl,
+            });
+          }
+        }
+      }
       reply(outcome);
     });
   };

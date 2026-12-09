@@ -748,3 +748,83 @@ rl.on("line", (line) => {
 
     client.shutdown().await;
 }
+
+#[tokio::test]
+async fn tab_favicon_side_channel_frame_is_ingested_without_retiring_helper() {
+    let dir = TempDir::new().unwrap();
+    let mock_script = r#"
+const readline = require("node:readline");
+const EPOCH = "0123456789abcdef0123456789abcdef";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === "initialize") {
+    process.stdout.write(JSON.stringify({ id: req.id, result: { protocol: 1, epoch: EPOCH, browserAvailable: true } }) + "\n");
+    return;
+  }
+  if (req.method === "probe") {
+    process.stdout.write(JSON.stringify({ id: req.id, result: { browserAvailable: true } }) + "\n");
+    return;
+  }
+  if (req.method === "tab_request") {
+    const p = req.params;
+    process.stdout.write(JSON.stringify({
+      t: "tabFavicon",
+      tabId: "tab-fav-1",
+      origin: "https://example.org",
+      dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    }) + "\n");
+    process.stdout.write(JSON.stringify({
+      id: req.id,
+      result: {
+        outcome: {
+          kind: "ok",
+          tabRef: { threadId: p.threadKey, tabId: "tab-fav-1", generation: 1 },
+          receipt: { kind: "dispatched", requestId: p.requestId },
+          value: { url: "https://example.org/docs", title: "Docs" },
+          truncated: false,
+        },
+      },
+    }) + "\n");
+    return;
+  }
+  if (req.method === "shutdown") {
+    process.stdout.write(JSON.stringify({ id: req.id, result: { ok: true } }) + "\n");
+    process.exit(0);
+  }
+});
+"#;
+    let script = write_mock_script(&dir, "favicon.js", mock_script);
+    let fake_browser = write_fake_browser_file(&dir);
+    let client = BrowserHelperClient::new(make_config(script, Some(fake_browser)));
+    let expected_hash = "a".repeat(64);
+    let expected_for_cb = expected_hash.clone();
+    client.set_surface_icon_store(Arc::new(move |data_url: &str| {
+        assert!(data_url.starts_with("data:image/png;base64,"));
+        Some(expected_for_cb.clone())
+    }));
+
+    let thread_key = ScreenRelayThreadKey::new("env:thread-fav").unwrap();
+    let res = client
+        .send(&thread_key, open_req("https://example.org/docs"), soon())
+        .await;
+    match res {
+        TabSend::Answered(ScreenTabOutcome::Ok {
+            tab_ref: Some(tab), ..
+        }) => {
+            assert_eq!(tab.tab_id.as_str(), "tab-fav-1");
+        }
+        other => panic!("expected Ok after tabFavicon side-channel frame, got {other:?}"),
+    }
+    assert_eq!(
+        client.favicon_hash_for_tab("tab-fav-1", "https://example.org"),
+        Some(expected_hash)
+    );
+    assert_eq!(
+        client.favicon_hash_for_tab("tab-fav-1", "https://other.example.org"),
+        None
+    );
+
+    client.shutdown().await;
+}

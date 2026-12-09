@@ -196,12 +196,22 @@ const attachFamily = Atom.family((key: string) => {
     let subId: string | undefined;
     let waitingForAttach = false;
     const stop = client.watchTerminal(terminalId, grid, (frame) => {
-      if (frame.subId !== undefined && frame.subId !== subId) {
+      // Read before they move: a reset on a new subscription or after a lost core is an attach, never a clear.
+      const freshSubscription = frame.subId !== undefined && frame.subId !== subId;
+      const awaitingAttach = waitingForAttach;
+      if (freshSubscription) {
         subId = frame.subId;
         waitingForAttach = false;
       }
       switch (frame.type) {
         case "terminal_output": {
+          // terminal_clear (ws.rs: an empty reset under a new epoch on this subscription) erases in place as v1's
+          // `cleared` event: the modes the program set, the status and the output generation stay, so the drawer
+          // neither resets its emulator nor resends its grid (terminalMethods.ts does the same for native views).
+          if (frame.reset && frame.data.length === 0 && frame.gap !== true && !freshSubscription && !awaitingAttach && buffer.version > 0) {
+            buffer = applyTerminalAttachStreamEvent(buffer, { type: "cleared", threadId, terminalId });
+            break;
+          }
           if (frame.reset) waitingForAttach = false;
           const newAttach = buffer.version === 0 || frame.reset || frame.gap;
           if (newAttach) {

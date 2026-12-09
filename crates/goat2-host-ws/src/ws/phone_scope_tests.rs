@@ -343,3 +343,164 @@ async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
     }
     srv.abort();
 }
+
+#[tokio::test]
+async fn phone_account_routes_require_listed_owner_with_scopes_and_reject_verified_browser() {
+    struct MockAccountPen;
+    #[async_trait::async_trait]
+    impl crate::account_http::PenAccountClient for MockAccountPen {
+        async fn call(
+            &self,
+            request: serde_json::Value,
+            _timeout: std::time::Duration,
+        ) -> Result<serde_json::Value, crate::account_http::PenAccountError> {
+            match request.get("op").and_then(serde_json::Value::as_str) {
+                Some("account.status") => Ok(serde_json::json!({
+                    "bound": true,
+                    "signedIn": true,
+                    "accountId": "acct_mobile_1",
+                    "provider": "google",
+                    "account_identities": [{ "provider": "google", "email": "owner@trygoat.ai", "displayName": "Owner" }]
+                })),
+                Some("account.logout") => Ok(serde_json::json!({ "signedOut": true })),
+                other => Err(crate::account_http::PenAccountError::Refused(format!(
+                    "unexpected {other:?}"
+                ))),
+            }
+        }
+    }
+
+    let phones = Arc::new(Phones::in_memory());
+    phones.add_phone_for_test(OWNER.0, OWNER.1);
+    phones.add_phone_with_grant_for_test(
+        READER.0,
+        READER.1,
+        goat2_contracts::PhoneTrustLevel::Owner,
+        vec!["orchestration:read".into()],
+    );
+    phones.add_phone_with_grant_for_test(
+        OPERATOR.0,
+        OPERATOR.1,
+        goat2_contracts::PhoneTrustLevel::Owner,
+        vec!["orchestration:read".into(), "orchestration:operate".into()],
+    );
+    let clients: std::collections::HashMap<&'static str, Arc<ServiceClient>> = [
+        ("owner", client(OWNER.0, OWNER.1, false)),
+        ("reader", client(READER.0, READER.1, false)),
+        ("operator", client(OPERATOR.0, OPERATOR.1, false)),
+        (
+            "verified",
+            client("web-acct:0123456789abcdef", VERIFIED_KEY, true),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    let clients = Arc::new(clients);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
+        crate::store::LaneAStore::open_unsynced(tmp.path())
+            .unwrap()
+            .0,
+    );
+    let (cards_tx, _) = tokio::sync::broadcast::channel(4);
+    let (thread_tx, _) = tokio::sync::broadcast::channel(4);
+    let host: Arc<dyn WsHost> = Arc::new(NullWsHost {
+        store,
+        cards_tx,
+        thread_tx,
+    });
+    let account_router = crate::account_http::phone_account_router_with_client(
+        Arc::new(MockAccountPen),
+        Some(tmp.path().to_path_buf()),
+        crate::account_http::AccountHttpEnv::for_test(
+            false,
+            false,
+            crate::account_http::DEFAULT_LOGIN_URL,
+        ),
+        Some(host.clone()),
+    );
+    let router = phone_router_with_services(
+        host,
+        phones,
+        PhoneGate::new(),
+        WsOptions::default(),
+        PhoneServices {
+            account_router: Some(account_router),
+            ..PhoneServices::default()
+        },
+    )
+    .layer(axum::middleware::from_fn(
+        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+            let clients = clients.clone();
+            async move {
+                let who = req
+                    .headers()
+                    .get("x-test-phone")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                let client = clients.get(who.as_str()).expect("known test phone").clone();
+                req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
+                next.run(req).await
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let http = reqwest::Client::new();
+
+    // P0-1: Unlisted account_verified browser, read-only pairing, and operator without settings:write MUST get 403!
+    for denied_who in ["verified", "reader", "operator"] {
+        let resp = http
+            .get(format!("http://{addr}/api/account/status"))
+            .header("x-test-phone", denied_who)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "{denied_who} must be refused on /api/account/status"
+        );
+        let del = http
+            .post(format!("http://{addr}/api/account/delete"))
+            .header("x-test-phone", denied_who)
+            .header("content-type", "application/json")
+            .body(r#"{"confirm":true,"confirmPhrase":"DELETE ACCOUNT","confirmEmail":"owner@trygoat.ai"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            del.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "{denied_who} must be refused on /api/account/delete"
+        );
+    }
+
+    // Listed Owner with default owner scopes (includes settings:write + orchestration:operate) -> 200 OK!
+    let ok_resp = http
+        .get(format!("http://{addr}/api/account/status"))
+        .header("x-test-phone", "owner")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+    let body: serde_json::Value = ok_resp.json().await.unwrap();
+    assert_eq!(body["authenticated"], true);
+    assert_eq!(body["account"]["accountId"], "acct_mobile_1");
+    assert!(body["activeRunsCount"].is_null());
+
+    // Phone router must NEVER expose login/handoff or oauth/callback -> 404.
+    let no_oauth = http
+        .get(format!("http://{addr}/api/account/oauth/callback"))
+        .header("x-test-phone", "owner")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_oauth.status(), reqwest::StatusCode::NOT_FOUND);
+    srv.abort();
+}

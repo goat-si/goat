@@ -25,6 +25,45 @@ use ts_rs::TS;
 mod inspect;
 pub use inspect::*;
 
+/// Maximum wire length of a side-channel PNG favicon data URL sent from the desktop screen relay.
+pub const MAX_SURFACE_FAVICON_DATA_URL_LEN: usize = 12_288;
+
+/// Bounded PNG `data:image/png;base64,...` favicon sent over the desktop screen relay side channel.
+/// Custom `Debug` always redacts raw bytes so image payloads never enter trace/debug logs.
+#[derive(Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(transparent)]
+#[ts(type = "string")]
+pub struct SurfaceFaviconDataUrl(#[schemars(length(min = 23, max = 12288))] String);
+
+impl SurfaceFaviconDataUrl {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SurfaceFaviconDataUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "SurfaceFaviconDataUrl([redacted; {} bytes])",
+            self.0.len()
+        )
+    }
+}
+
+impl<'de> Deserialize<'de> for SurfaceFaviconDataUrl {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(d)?;
+        if raw.len() > MAX_SURFACE_FAVICON_DATA_URL_LEN
+            || !raw.starts_with("data:image/png;base64,")
+            || raw.len() <= "data:image/png;base64,".len()
+        {
+            return Err(serde::de::Error::custom("invalid surface favicon data url"));
+        }
+        Ok(Self(raw))
+    }
+}
+
 /// The only relay protocol version. 2 since stage 3: requests carry budgetMs and deadlineAtMs
 /// and ids name the host start; a version-1 peer is refused version_unsupported, never served.
 pub const SCREEN_RELAY_VERSION: u8 = 2;

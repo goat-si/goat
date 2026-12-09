@@ -15,6 +15,7 @@ function withTerminal(run: (view: {
   status: () => string;
   error: () => string | null;
   grid: () => { readonly cols: number; readonly rows: number } | null;
+  generation: () => number;
   subId: string;
   terminalId: string;
   sent: ClientFrame[];
@@ -53,6 +54,7 @@ function withTerminal(run: (view: {
       status: () => buffer().status,
       error: () => buffer().error,
       grid: () => buffer().grid,
+      generation: () => buffer().output.generation,
       subId: subscribe!.subId, terminalId, sent, threadId,
     });
   } finally {
@@ -76,6 +78,38 @@ it("buffers hidden output and clears the renderer history on either a gap or a r
     expect(replay()).toBe("after gap and more");
     output(13, 3, "new", { reset: true });
     expect(replay()).toBe("new");
+  });
+});
+
+it("applies a host clear in place: modes, status and generation stay, as v1's cleared event", () => {
+  withTerminal(({ emit, replay, status, generation, subId, terminalId, sent }) => {
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 1, position: 12 }, data: "\u001b[?2004hprompt$ " });
+    emit({ type: "terminal_exited", subId, terminalId, reason: "killed" });
+    expect(status()).toBe("exited");
+    const before = generation();
+    // terminal_clear: an empty reset under a new epoch on the same subscription (ws.rs a_clear_resets_every_open_view).
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 2, position: 0 }, data: "", reset: true });
+    expect(status()).toBe("exited");
+    expect(generation()).toBe(before);
+    // A fresh emulator still replays the bracketed-paste mode the program set before the erase.
+    expect(replay().startsWith("\u001b[?2004h")).toBe(true);
+    expect(replay()).not.toBe("\u001b[?2004hprompt$ ");
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 2, position: 5 }, data: "after" });
+    expect(replay().endsWith("after")).toBe(true);
+    expect(sent.filter((frame) => frame.type === "subscribe_terminal")).toHaveLength(1);
+  });
+});
+
+it("still treats an empty reset after a lost core connection as a new attach", () => {
+  withTerminal(({ emit, replay, status, generation, subId, terminalId }) => {
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 1, position: 3 }, data: "old" });
+    emit({ type: "terminal_exited", subId, terminalId, reason: "core_disconnected" });
+    expect(status()).toBe("starting");
+    const before = generation();
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 2, position: 0 }, data: "", reset: true });
+    expect(replay()).toBe("");
+    expect(status()).toBe("running");
+    expect(generation()).not.toBe(before);
   });
 });
 

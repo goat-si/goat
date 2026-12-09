@@ -48,8 +48,10 @@ impl Store {
         if let Err(e) = self.write_cache(&mut slot) {
             slot.stale = true;
             slot.cache_error = Some(e.to_string());
+            self.want_flush();
             return Err(e);
         }
+        self.want_flush();
         Ok(Some(self.with_counts(slot.card.clone())))
     }
 

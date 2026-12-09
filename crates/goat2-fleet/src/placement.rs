@@ -341,6 +341,8 @@ pub struct RankedCandidate {
     pub pressure_level: Option<HostPressureLevel>,
     pub load_per_core: Option<f64>,
     pub running: u32,
+    /// Runs the machine's scheduler is holding in its admission queue (HostAdmission.waiting).
+    pub pending: u32,
     pub heavy_slots: u32,
     pub relayed: bool,
 }
@@ -403,6 +405,7 @@ impl PlacementRanking {
                     "pressure": r.pressure_level,
                     "loadPerCore": r.load_per_core,
                     "running": r.running,
+                    "waiting": r.pending,
                     "heavySlots": r.heavy_slots,
                     "relayed": r.relayed,
                 })
@@ -473,11 +476,16 @@ fn normalized_memory_free(ratio: Option<f64>) -> f64 {
 }
 
 /// Work a candidate already carries, for ranking: its running runs or the heavy-work slots it
-/// holds, whichever is larger (heavy slots also count parked runs and workspace preparations).
+/// holds, whichever is larger (heavy slots also count parked runs and workspace preparations),
+/// plus the runs its scheduler holds in the admission queue (P4-17: a hold during restart recovery
+/// or an update, or a pressure hold, queues new runs while running and load stay low).
 /// The fixed-cap check stays on running + pending: the target's scheduler frees a parked run's
 /// slot, so parked work does not fill `max_runs` there.
 fn busy(candidate: &PlacementCandidate) -> u32 {
-    candidate.running.max(candidate.heavy_slots)
+    candidate
+        .running
+        .max(candidate.heavy_slots)
+        .saturating_add(candidate.pending)
 }
 
 fn candidate_score(candidate: &PlacementCandidate, prefer_direct: bool) -> f64 {
@@ -593,8 +601,14 @@ pub fn score_and_rank_candidates(
     }
 
     eligible.sort_by(|a, b| {
-        a.pressure
-            .cmp(&b.pressure)
+        // A machine whose scheduler already queues new runs is saturated: heavy work sent there
+        // waits whatever its load or pressure (elevated pressure does not hold admission; critical
+        // is excluded above), so it ranks after every machine without a queue, the shortest queue
+        // first. Never an exclusion: when every machine queues, one still takes the work.
+        a.candidate
+            .pending
+            .cmp(&b.candidate.pending)
+            .then_with(|| a.pressure.cmp(&b.pressure))
             .then_with(|| a.relayed_penalty.cmp(&b.relayed_penalty))
             .then_with(|| a.load.partial_cmp(&b.load).unwrap_or(Ordering::Equal))
             .then_with(|| busy(a.candidate).cmp(&busy(b.candidate)))
@@ -621,6 +635,7 @@ pub fn score_and_rank_candidates(
             pressure_level: item.candidate.pressure_level.clone(),
             load_per_core: item.candidate.load_per_core,
             running: item.candidate.running,
+            pending: item.candidate.pending,
             heavy_slots: item.candidate.heavy_slots,
             relayed: item.candidate.relayed,
         })

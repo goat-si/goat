@@ -1549,6 +1549,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./TimelineUserMessageRow | LIFT | apps/web/src/components/chat/TimelineUserMessageRow.tsx |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./TimelineAssistantRows | LIFT | apps/web/src/components/chat/TimelineAssistantRows.tsx |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./TimelineV2EventRow | LIFT | apps/web/src/components/chat/TimelineV2EventRow.tsx |
+| apps/web/src/components/chat/MessagesTimeline.tsx | ../../seam/components/chat/RunEndChangedFilesRow | SEAM | apps/web/src/v1/seam/components/chat/RunEndChangedFilesRow.tsx |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./useTimelineEndPin | LIFT | apps/web/src/components/chat/useTimelineEndPin.ts |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./useTimelinePositionRestore | LIFT | apps/web/src/components/chat/useTimelinePositionRestore.ts |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./timelineViewport | LIFT | apps/web/src/components/chat/timelineViewport.ts |

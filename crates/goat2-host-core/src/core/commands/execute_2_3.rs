@@ -374,7 +374,7 @@ pub(super) async fn execute_2(
             Reason::NotAvailable,
             "desktop apps listing is not available on this host",
         )),
-        Command::NativeAppIconUrl { .. } => Err(Refused::passing(
+        Command::NativeAppIconUrl { .. } | Command::SurfaceIconUrl { .. } => Err(Refused::passing(
             Reason::NotAvailable,
             "native app icons are not available on this host",
         )),

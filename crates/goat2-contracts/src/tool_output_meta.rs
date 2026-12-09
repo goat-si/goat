@@ -344,6 +344,11 @@ pub struct CodeRunInnerCall {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
+/// Returns `true` iff `raw` is a lowercase 64-character SHA-256 hex digest.
+pub fn is_valid_surface_icon_hash(raw: &str) -> bool {
+    raw.len() == 64 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Safe bound target display label for a `goat_screen_run` cell (GOAT 1 `ScreenTargetLabel`
 /// parity): desktop app name + optional bundle id, or browser tab hostname + optional tab id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -367,6 +372,16 @@ pub struct ScreenTargetLabel {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub tab_id: Option<String>,
+    /// Optional 64-hex SHA-256 hash of a cached PNG icon on the host (minted via
+    /// `surface_icon_url`, never raw base64 bytes).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub icon_hash: Option<String>,
     /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
     #[serde(flatten)]
     #[ts(skip)]
@@ -749,6 +764,16 @@ pub fn fit_compact_tool_output(meta: &mut CompactToolOutput) {
             call.summary = None;
         }
     }
+    if !compact_tool_output_is_writable(meta)
+        && let Some(targets) = meta
+            .screen_run
+            .as_mut()
+            .and_then(|screen| screen.targets.as_mut())
+    {
+        for target in targets.iter_mut() {
+            target.icon_hash = None;
+        }
+    }
     while !compact_tool_output_is_writable(meta) {
         let Some(calls) = meta.inner_calls.as_mut() else {
             break;
@@ -764,6 +789,16 @@ pub fn fit_compact_tool_output(meta: &mut CompactToolOutput) {
     if !compact_tool_output_is_writable(meta) {
         meta.inner_calls = None;
         meta.inner_calls_total = None;
+    }
+    if !compact_tool_output_is_writable(meta)
+        && let Some(targets) = meta
+            .screen_run
+            .as_mut()
+            .and_then(|screen| screen.targets.as_mut())
+    {
+        for target in targets.iter_mut() {
+            target.icon_hash = None;
+        }
     }
     while !compact_tool_output_is_writable(meta) {
         let Some(calls) = meta
@@ -839,7 +874,7 @@ mod keys {
         "errorCode",
         "parallel",
     ];
-    pub const SCREEN_TARGET: &[&str] = &["kind", "label", "bundleId", "tabId"];
+    pub const SCREEN_TARGET: &[&str] = &["kind", "label", "bundleId", "tabId", "iconHash"];
     pub const SCREEN_RUN: &[&str] = &[
         "cellId",
         "title",
