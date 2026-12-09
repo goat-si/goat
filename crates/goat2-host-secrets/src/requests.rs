@@ -1396,12 +1396,14 @@ impl SecretRequests {
         };
         // Only a regular file the first call wrote counts (never a link or a directory there).
         if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
-            // A fill holding this ref decides it; the file is not handed out alongside it.
-            let held = matches!(
-                self.store.get(&name),
-                Ok(Some(bytes)) if serde_json::from_slice::<StoredSecret>(&bytes)
-                    .is_ok_and(|stored| stored.login_in_flight == Some(true))
-            );
+            // A fill holding this ref decides it; the file is not handed out alongside it. A row
+            // that cannot be read or decoded counts as held (fail closed).
+            let held = match self.store.get(&name) {
+                Ok(None) => false,
+                Ok(Some(bytes)) => serde_json::from_slice::<StoredSecret>(&bytes)
+                    .map_or(true, |stored| stored.login_in_flight == Some(true)),
+                Err(_) => true,
+            };
             if held {
                 return Err(Reason::RefUnavailable.into());
             }

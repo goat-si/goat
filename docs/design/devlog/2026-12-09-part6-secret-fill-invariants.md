@@ -42,6 +42,15 @@ Baseline `origin/goat2` 7cc3109adb (2026-12-09).
 - C-Gate round 1 P2/P3 folded in: `PhoneDriver::fill_secret` documents that `Err`/`NotSent` mean
   nothing was committed; `save_to_file` refuses a ref a fill is holding; the crate doc names
   `use_device_secret`.
+- C-Gate round 2 (P1, present on `origin/goat2` before this branch): `fillLoginFields` and
+  `fillCardFields` answer `delivery: "none"` when a page listener throws after a field was set, and
+  the host restored the login or card on that answer. The host now settles a desktop `"none"` for
+  login and card as uncertain (spent) and keeps `"none"` in the receipt. Trade-off: a login or card
+  ref is also spent when no field matched. Round 2 P2: `save_to_file` treats an unreadable or
+  undecodable row as held. Round 2 confirmed the `REFUSED_BEFORE_TYPING` list: no listed code is
+  produced after a setter.
+- Desktop follow-up (outside this lane): `AutomationDomHelpers.ts` should read `exceptionDetails`
+  after `Runtime.callFunctionOn` and report `unavailable`, so its answers say what happened.
 - `consume_for_origin_if` had no caller left and was a non-reserving path to the same values: removed.
 - Cell-visible codes for device fills are unchanged (`secret_scope_mismatch`, `credential_unavailable`,
   `invalid_argument`).
@@ -56,10 +65,11 @@ On the branch tip (2026-12-09):
 - `cargo test -p goat2-host-secrets` -> 149 passed (new: plain sign-in hold/restore/spend, failed fill
   spends, device hold and refusals). Red proof: with the in-flight check removed from `read_ref`, the
   hold test fails.
-- `cargo test -p goat2-host-screen --lib` -> 333 passed. Red on 7cc3109adb:
+- `cargo test -p goat2-host-screen --lib` -> 334 passed. Red on 7cc3109adb:
   `tab_fill_secret_refused_before_typing_keeps_one_use_ref`,
   `a_device_fill_refused_after_resolving_keeps_the_ref`. Red on d79698c8cb (before the round 1 fix):
-  `tab_fill_secret_refused_after_the_page_may_hold_the_value_spends_the_ref`.
+  `tab_fill_secret_refused_after_the_page_may_hold_the_value_spends_the_ref`. Red on bcf0833937
+  (before the round 2 fix): `tab_fill_login_answered_none_spends_the_ref`.
 - `cargo test -p goat2-phone` -> 66 passed.
 - `cargo clippy -p goat2-host-secrets -p goat2-host-screen --all-targets -- -D warnings`, `cargo fmt --check`,
   `cargo check -p goat2-host-core -p goat2-host --all-targets`, `pnpm check:ratchets`,

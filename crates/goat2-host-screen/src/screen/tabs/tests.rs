@@ -3548,6 +3548,140 @@ async fn tab_fill_secret_refused_after_the_page_may_hold_the_value_spends_the_re
     }
 }
 
+/// A login or card fill the desktop answers with `delivery: "none"` spends the ref: the desktop
+/// reports that same reply when a page listener threw after a field was already set, so the page
+/// may hold the value. The receipt still says what the desktop reported.
+#[tokio::test]
+async fn tab_fill_login_answered_none_spends_the_ref() {
+    use crate::secrets::{
+        FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
+        system_clock,
+    };
+    use goat2_contracts::{
+        RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput, SecretRequestKind,
+        SecretRequestStatus, ThreadId,
+    };
+
+    struct MemLedger(std::sync::Mutex<std::collections::HashMap<String, SecretRequest>>);
+    #[async_trait::async_trait]
+    impl SecretRequestLedger for MemLedger {
+        async fn load(
+            &self,
+            _thread_id: &ThreadId,
+            request_id: &RequestId,
+        ) -> Result<Option<LedgerRequest>, LedgerError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .get(request_id.as_str())
+                .cloned()
+                .map(|request| LedgerRequest {
+                    request,
+                    asker_active: true,
+                }))
+        }
+        async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
+            Ok("proj-1".into())
+        }
+        async fn record(
+            &self,
+            _thread_id: &ThreadId,
+            request: &SecretRequest,
+        ) -> Result<(), LedgerError> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(request.request_id.as_str().to_owned(), request.clone());
+            Ok(())
+        }
+    }
+
+    let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/w2c");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let dir = tempfile::tempdir_in(&scratch).unwrap();
+    let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
+    let ledger = Arc::new(MemLedger(std::sync::Mutex::new(
+        std::collections::HashMap::new(),
+    )));
+    let secrets =
+        Arc::new(SecretRequests::new(store, ledger.clone(), None, system_clock()).unwrap());
+    let tid = ThreadId::new("t");
+    ledger.0.lock().unwrap().insert(
+        "req-login".to_owned(),
+        SecretRequest {
+            request_id: RequestId::from("req-login"),
+            kind: SecretRequestKind::Login,
+            label: "cred".into(),
+            reason: "login".into(),
+            placeholder: None,
+            delivery: None,
+            status: SecretRequestStatus::Pending,
+            site_origin: Some("https://app.example".into()),
+            requested_by: tid.clone(),
+            device: None,
+        },
+    );
+    secrets
+        .answer(SecretRequestAnswerInput {
+            thread_id: tid.clone(),
+            request_id: RequestId::from("req-login"),
+            answer: SecretRequestAnswer::SaveLogin {
+                username: "canary-user".into(),
+                password: "CANARY-NONE-PW-444".into(),
+                authenticator_setup_key: None,
+            },
+        })
+        .await
+        .unwrap();
+    let login_ref = secrets
+        .saved_ref(&tid, &RequestId::from("req-login"))
+        .unwrap();
+
+    let relay = relay();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Status { .. } => Some(ok(Some(
+            json!({"url": "https://app.example/login", "title": "Login", "phase": "loaded"}),
+        ))),
+        ScreenTabRequest::FillLogin { .. } => {
+            Some(ok(Some(json!({"filled": false, "delivery": "none"}))))
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
+
+    let res = cell(
+        &s,
+        "turn-none-login",
+        "c-none-login",
+        &format!(
+            r#"
+                const t = await screen.openTab({{url: 'https://app.example/login'}});
+                const out = [];
+                for (let i = 0; i < 2; i++) {{
+                    try {{ out.push(await t.fillLogin('{}')); }}
+                    catch (e) {{ out.push([e.code, e.nothingSent]); }}
+                }}
+                return out;
+                "#,
+            login_ref.as_str(),
+        ),
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(
+        res.frame["value"],
+        json!([
+            {"filled": false, "delivery": "none"},
+            ["credential_unavailable", true]
+        ]),
+        "{}",
+        res.frame
+    );
+    assert!(!res.frame.to_string().contains("CANARY-NONE-PW-444"));
+}
+
 #[tokio::test]
 async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
     let workspace = tempfile::TempDir::new().unwrap();

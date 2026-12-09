@@ -76,6 +76,18 @@ pub(super) fn delivery_after_refusal(body: &Value) -> crate::secrets::LoginDeliv
     }
 }
 
+/// A login or card fill the desktop answered with `delivery: "none"` is still settled as uncertain,
+/// so the ref is spent: the desktop gives that same answer when a page listener threw after a field
+/// was set, and the page may hold the value. The receipt keeps what the desktop reported.
+pub(super) fn spent_unless_sent_nothing(
+    delivery: crate::secrets::LoginDelivery,
+) -> crate::secrets::LoginDelivery {
+    match delivery {
+        crate::secrets::LoginDelivery::None => crate::secrets::LoginDelivery::Uncertain,
+        other => other,
+    }
+}
+
 pub(super) fn parse_delivery(value: &Value) -> crate::secrets::LoginDelivery {
     match value.get("delivery").and_then(Value::as_str) {
         Some("none") => crate::secrets::LoginDelivery::None,
@@ -285,9 +297,11 @@ pub(super) async fn handle_secret_fill(
         }
         TabMethod::FillLogin => {
             let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+            let reported: Mutex<Option<crate::secrets::LoginDelivery>> = Mutex::new(None);
             let outcome = secrets
                 .use_login(fill_target, |login| {
                     let refused_slot = &refused_before_send;
+                    let reported_slot = &reported;
                     async move {
                         let (Some(username), Some(password)) = (
                             ScreenRelaySecretValue::new(login.username),
@@ -311,7 +325,11 @@ pub(super) async fn handle_secret_fill(
                             password,
                         };
                         match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
-                            Ok(ok) => Ok(parse_delivery(&ok.value)),
+                            Ok(ok) => {
+                                let delivery = parse_delivery(&ok.value);
+                                *reported_slot.lock().unwrap() = Some(delivery);
+                                Ok(spent_unless_sent_nothing(delivery))
+                            }
                             Err((err_body, false)) => {
                                 let delivery = delivery_after_refusal(&err_body);
                                 *refused_slot.lock().unwrap() = Some((err_body, false));
@@ -326,16 +344,21 @@ pub(super) async fn handle_secret_fill(
                 return err;
             }
             match outcome {
-                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
+                Ok(delivery) => {
+                    let delivery = reported.into_inner().unwrap().unwrap_or(delivery);
+                    (json!({"result": {"v": delivery_receipt(delivery)}}), true)
+                }
                 Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
                 Err(crate::secrets::UseError::Fill(err)) => err,
             }
         }
         TabMethod::FillCard => {
             let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+            let reported: Mutex<Option<crate::secrets::LoginDelivery>> = Mutex::new(None);
             let outcome = secrets
                 .use_card(fill_target, |card| {
                     let refused_slot = &refused_before_send;
+                    let reported_slot = &reported;
                     async move {
                         let (
                             Some(number),
@@ -372,7 +395,11 @@ pub(super) async fn handle_secret_fill(
                             name,
                         };
                         match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
-                            Ok(ok) => Ok(parse_delivery(&ok.value)),
+                            Ok(ok) => {
+                                let delivery = parse_delivery(&ok.value);
+                                *reported_slot.lock().unwrap() = Some(delivery);
+                                Ok(spent_unless_sent_nothing(delivery))
+                            }
                             Err((err_body, false)) => {
                                 let delivery = delivery_after_refusal(&err_body);
                                 *refused_slot.lock().unwrap() = Some((err_body, false));
@@ -387,7 +414,10 @@ pub(super) async fn handle_secret_fill(
                 return err;
             }
             match outcome {
-                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
+                Ok(delivery) => {
+                    let delivery = reported.into_inner().unwrap().unwrap_or(delivery);
+                    (json!({"result": {"v": delivery_receipt(delivery)}}), true)
+                }
                 Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
                 Err(crate::secrets::UseError::Fill(err)) => err,
             }
