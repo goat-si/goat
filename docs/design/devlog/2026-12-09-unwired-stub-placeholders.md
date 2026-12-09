@@ -1,0 +1,66 @@
+# 2026-12-09 unwired-stub-placeholders audit
+
+Lane: `goat2_hygiene_unwired_stub_placeholders`, base `f218e68581` (origin/goat2).
+Ratchet: `unwired-stub-placeholders` (`scripts/lib/ratchet-source.ts` `PLACEHOLDER`:
+`(not|isn't|aren't) available yet|coming soon` in production code, plus JSX `snapshot={null}`). Ceiling 41, measured 41.
+Excluded paths (owned by open PRs): `apps/web/src/host/**`, `apps/web/src/v1/**`, `apps/web/src/threads/ThreadMode*`,
+`apps/web/src/sidebar/cardShell*`, `apps/web/src/entities/**`, `apps/web/src/decisions/**`.
+
+## Outcome
+
+All 41 findings were read in context. None is a dead stub, a leftover `snapshot={null}` or obsolete placeholder text:
+each is a reachable runtime refusal of an option that has not shipped, a refusal for a feed a host does not serve, a
+wire-compatibility string, a real runtime wait state, or a data-limit note; one sits in a path an open PR owns. The
+refusals need a product feature (wiring the option) or a product decision (dropping it from the catalog); the wire and
+fallback strings must stay; the 3 wait-state false positives need a reviewed detector allowlist with fixtures, which is
+a ratchet change outside this lane. Eliminated: 0. Ceiling stays at 41.
+
+## Rejected approach
+
+The first plan moved the duplicated refusal sentences into shared constants in `goat2-host-ports` (one per option)
+and lowered the ceiling 41 -> 18. The independent plan audit (Codex gpt-6.1-terra xhigh) raised a P1: the same 7 options
+and 9 ws feed paths would still refuse, so the drop would come only from call sites no longer containing the text, which
+is detector gaming under the owner's rule. Agreed and reverted. Single-sourcing remains a reasonable maintenance change
+only together with a detector that counts the constant's uses, so the ceiling would not move; that is follow-up work, not
+part of this lane.
+
+## Audit table
+
+| # | Finding | Kind | Why it stays / what removing it needs |
+|---|---|---|---|
+| 12 | Schedule refusals: webhook schedules and `freshSession` (`goat2-host-mcp` mcp/call_pipeline.rs:976,984,1006,1018; `goat2-host-core` core/mcp_ops/schedules.rs:218,225,350,361; core/commands/execute_11_13.rs:96,125,231,257) | Unshipped option, refused at the pre-approval router check, the host effect and the command path | Product feature: GOAT 1 documents webhook and freshSession in its schedule contract (`packages/v1/contracts/src/agentSurface/entries/schedule.ts` lines 11-13, 98-100); GOAT 2 refuses them honestly. Each layer is live (router refuses before approval; effect guards other entry paths). |
+| 4 | Checkpoint fork / merge-back (call_pipeline.rs:1299,1331; core/mcp_ops/thread_actions.rs:102,138) | Unshipped option | Product feature (fork or merge back from a checkpoint source point). |
+| 3 | `stopCascade` (call_pipeline.rs:1385; core/mcp_ops/thread_read_wait.rs:405; mcp/remote_dispatch/remote_control.rs:374) | Unshipped option, local and remote | Product feature. |
+| 2 | Attachments to another thread (call_pipeline.rs:1465; core/mcp_ops.rs:289) | Unshipped option | Product feature. |
+| 2 | `reportDelivery: "inbox"` (`goat2-host-ports` mcp/remote_dispatch.rs:89; `goat2-host-core` mcp/remote_dispatch/peer_launch.rs:65) | Unshipped option, sender and receiver prechecks | Product feature. |
+| 11 | "this feed is not available yet" (`goat2-host-ws` ws/mod.rs:1646,1653,1658,1684,1979,1989,2010,2073; ws/peer/panel.rs:338; `goat2-host-ports` api.rs:190; `goat2-parity` mesh30/server.rs:38) | Refusal for a `watch_*` feed a WsHost does not provide | Reachable through the `WsHost` trait defaults (fake/test hosts, the parity mesh-30 host). The TS host double (`packages/v1/client-runtime/src/goat2/testing/hostDouble.ts`) mirrors the text. Wording change alone would be gaming. |
+| 1 | `goat2-host-checkpoint` checkpoint/mod.rs:2113 "The {} scope is not available yet." | Fallback for diff scopes `diff_list` does not serve | Commit diffs are served by `serve_commit_diff`; older remote hosts emit this exact text. |
+| 1 | `goat2-host-ws` ws/remote_panel/stream.rs:973 "The commit scope is not available yet." | Wire compatibility | Matches older remote hosts' message to tell the user to update that host. Must not change. |
+| 1 | `goat2-host-cua` cua/live_control.rs:289 window bounds | Runtime wait state | The window has no bounds yet; detector false positive. |
+| 1 | `apps/mobile` agent-awareness/remoteRegistration.ts:944 | Debug log of an async wait for the push token event | Detector false positive. |
+| 1 | `apps/mobile` threads/ThreadWorkflowGroup.tsx:174 accessibility hint | Runtime state (child thread not created yet) | Detector false positive. |
+| 1 | `apps/mobile` usage/UsageRouteSections.tsx:254 per-model daily note | Data limit: only a period total exists for that model | Wiring needs per-model daily totals from the host usage model (and the mobile simulator gate). |
+| 1 | `apps/web/src/host/remoteAction.ts`:2 | Not categorised | Excluded path owned by an open PR; not inspected for removal here. |
+
+Total: 12 + 4 + 3 + 2 + 2 + 11 + 1 + 1 + 1 + 1 + 1 + 1 + 1 = 41.
+
+## Follow-ups for the owner
+
+- Decide per unshipped MCP option (webhook schedules, freshSession, checkpoint fork/merge-back, stopCascade,
+  cross-thread attachments, inbox report delivery): wire it, or drop it from the catalog schema. Either removes its
+  2-4 findings.
+- Detector false positives (3 runtime wait states): an explicit, reviewed allowlist with fixtures in
+  `scripts/lib/unwired-seams.test.ts` would correct the count honestly.
+- Optional maintenance: single-source the refusal texts once the detector counts constant references.
+
+## Verification
+
+Observed now on the lane branch (docs-only diff on base `f218e68581`):
+
+- `pnpm check:ratchets`: exit 0, `unwired-stub-placeholders 41 / 41`, no ratchet failing.
+- `python3 scripts/v1-lift.py --check`: 0 problems.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Plan audit and final review: Codex gpt-6.1-terra xhigh review tasks (plan audit P1 accepted, see above).
+
+NOT RUN: typecheck, vitest, cargo check and cargo tests (no code change ships; the reverted constants draft was
+not compiled to completion).
