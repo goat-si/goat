@@ -190,9 +190,7 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
   const t = useWebT();
   const decoration = use(ToolRowDecorationsContext).get(itemId ?? "");
   const innerCalls = decoration?.innerCalls;
-  const cellSource = decoration?.cellSource;
   const [listOpen, setListOpen] = useState(false);
-  const [sourceOpen, setSourceOpen] = useState(false);
   const [expandedRows, setExpandedRows] = useState<Readonly<Record<number, boolean>>>({});
 
   if (innerCalls === undefined || innerCalls.length === 0) return null;
@@ -412,27 +410,6 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
             </div>
           ) : null}
 
-          {cellSource !== undefined ? (
-            <>
-              <button
-                type="button"
-                aria-expanded={sourceOpen}
-                data-code-mode-cell-source-toggle=""
-                className="self-start cursor-pointer rounded-sm px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                onClick={() => setSourceOpen(!sourceOpen)}
-              >
-                {sourceOpen ? t("chat.hideCellJs") : t("chat.viewCellJs")}
-              </button>
-              {sourceOpen ? (
-                <pre
-                  data-code-mode-cell-source=""
-                  className="mb-1 max-h-64 overflow-auto whitespace-pre rounded-md bg-muted/40 px-2 py-1.5 font-mono text-2xs text-foreground/90 select-text"
-                >
-                  {cellSource}
-                </pre>
-              ) : null}
-            </>
-          ) : null}
         </div>
       ) : null}
     </div>

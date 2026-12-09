@@ -236,31 +236,32 @@ describe("CodeModeInnerCallsCard", () => {
     expect(classesUnder(card)).not.toContain("success");
   });
 
-  it("offers the cell's JS behind a quiet toggle at the end of the list", () => {
+  it("counts a run of parallel calls once, by its longest call, and marks them", () => {
     const { container } = mountWithDecorations(
-      <CodeModeInnerCallsCard itemId="code-src" />,
+      <CodeModeInnerCallsCard itemId="code-parallel" />,
       new Map<string, ToolRowDecoration>([
-        ["code-src", { innerCalls: PR_CALLS, cellSource: 'await goat.call("pull_request.link", {});' }],
-        ["code-nosrc", { innerCalls: PR_CALLS }],
+        [
+          "code-parallel",
+          {
+            innerCalls: [
+              { path: "project.list", status: "completed", durationMs: 100 },
+              { path: "worktree.status", status: "completed", durationMs: 300, parallel: true },
+              { path: "thread.list", status: "completed", durationMs: 500, parallel: true },
+              { path: "memory.search", status: "completed", durationMs: 200 },
+            ],
+          },
+        ],
       ]),
     );
-    act(() => cardOf(container).toggle.click());
-    const sourceToggle = container.querySelector<HTMLButtonElement>("[data-code-mode-cell-source-toggle]")!;
-    expect(sourceToggle.textContent).toBe("View cell JS…");
-    expect(sourceToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector("[data-code-mode-cell-source]")).toBeNull();
-    act(() => sourceToggle.click());
-    expect(container.querySelector("[data-code-mode-cell-source]")?.textContent).toBe(
-      'await goat.call("pull_request.link", {});',
-    );
-    expect(sourceToggle.textContent).toBe("Hide cell JS");
-
-    const other = mountWithDecorations(
-      <CodeModeInnerCallsCard itemId="code-nosrc" />,
-      new Map<string, ToolRowDecoration>([["code-nosrc", { innerCalls: PR_CALLS }]]),
-    );
-    act(() => cardOf(other.container).toggle.click());
-    expect(other.container.querySelector("[data-code-mode-cell-source-toggle]")).toBeNull();
+    const { toggle } = cardOf(container);
+    // 100 + max(300, 500) + 200, not the 1.1s sum.
+    expect(toggle.querySelector("[data-code-mode-total-duration]")?.textContent).toBe("800ms");
+    act(() => toggle.click());
+    expect(
+      [...container.querySelectorAll("[data-code-mode-inner-call]")]
+        .filter((row) => row.querySelector("[data-code-mode-parallel]") !== null)
+        .map((row) => row.getAttribute("data-code-mode-inner-call")),
+    ).toEqual(["worktree.status", "thread.list"]);
   });
 });
 
