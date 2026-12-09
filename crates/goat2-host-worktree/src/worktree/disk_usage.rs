@@ -158,6 +158,10 @@ fn link_key(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
 
 /// The bytes only this file owns (APFS clones share the rest), never through a link; `None` where
 /// the volume does not report it.
+///
+/// A write whose blocks APFS has not allocated yet (delayed allocation, seconds at most) can report
+/// 0 here, like a clone whose blocks are all shared; nothing in the file's attributes tells the two
+/// apart, so such a file counts 0 until its data reaches the disk.
 #[cfg(target_os = "macos")]
 fn private_size(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
@@ -295,17 +299,26 @@ mod tests {
         }
     }
 
+    /// Writes `bytes` and flushes them, so APFS has allocated the blocks before a test measures
+    /// them (a write still in delayed allocation reports 0 private bytes).
+    fn write_synced(path: &Path, bytes: &[u8]) {
+        use std::io::Write;
+        let mut file = std::fs::File::create(path).unwrap();
+        file.write_all(bytes).unwrap();
+        file.sync_all().unwrap();
+    }
+
     #[test]
     fn counts_real_bytes_and_never_follows_a_link() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("wt");
         std::fs::create_dir_all(root.join("src/deep")).unwrap();
-        std::fs::write(root.join("src/deep/a.bin"), vec![7u8; 256 * 1024]).unwrap();
-        std::fs::write(root.join("b.txt"), b"hello").unwrap();
+        write_synced(&root.join("src/deep/a.bin"), &vec![7u8; 256 * 1024]);
+        write_synced(&root.join("b.txt"), b"hello");
         // A link to a large folder outside, and one to a large file: neither may count.
         let outside = dir.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(outside.join("huge.bin"), vec![1u8; 4 * 1024 * 1024]).unwrap();
+        write_synced(&outside.join("huge.bin"), &vec![1u8; 4 * 1024 * 1024]);
         std::os::unix::fs::symlink(&outside, root.join("node_modules")).unwrap();
         std::os::unix::fs::symlink(outside.join("huge.bin"), root.join("huge-link")).unwrap();
         // A loop must not hang the walk.
@@ -323,10 +336,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("wt");
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("a.bin"), vec![3u8; 1024 * 1024]).unwrap();
+        write_synced(&root.join("a.bin"), &vec![3u8; 1024 * 1024]);
         let one = measure(&root, &big()).unwrap();
+        assert!(one.bytes >= 1024 * 1024, "{one:?}");
         std::fs::hard_link(root.join("a.bin"), root.join("b.bin")).unwrap();
         let two = measure(&root, &big()).unwrap();
+        assert_eq!(two.files, 2, "{two:?}");
         assert!(two.bytes < one.bytes + 512 * 1024, "{one:?} {two:?}");
     }
 
