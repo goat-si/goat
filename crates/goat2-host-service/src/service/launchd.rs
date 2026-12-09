@@ -1342,6 +1342,8 @@ mod manager {
             macos: RefCell<&'static str>,
             /// `launchctl print` calls that still find the job after a plain bootout.
             lingers: RefCell<u32>,
+            /// The job a plain bootout is still unloading.
+            unloading: RefCell<Option<String>>,
             /// `launchctl print` fails with this (not absence) after a plain bootout.
             print_error: RefCell<Option<&'static str>>,
         }
@@ -1373,10 +1375,12 @@ mod manager {
                     {
                         Err(RunError::Failed(self.print_error.borrow().unwrap().into()))
                     }
-                    Some("print") if *self.lingers.borrow() > 0 => {
+                    Some("print")
+                        if *self.lingers.borrow() > 0 && self.unloading.borrow().is_some() =>
+                    {
                         *self.lingers.borrow_mut() -= 1;
                         Ok(Output {
-                            stdout: self.bootstrap_job.clone(),
+                            stdout: self.unloading.borrow().clone().unwrap(),
                         })
                     }
                     Some("print") => self
@@ -1418,7 +1422,10 @@ mod manager {
                         if timeout < self.bootout_delay {
                             return Err(RunError::Timeout);
                         }
-                        *self.job.borrow_mut() = None;
+                        let unloading = self.job.borrow_mut().take();
+                        if args.get(1) != Some(&"--wait") {
+                            *self.unloading.borrow_mut() = unloading;
+                        }
                         Ok(Output {
                             stdout: String::new(),
                         })
@@ -1479,6 +1486,7 @@ mod manager {
                 contest: false,
                 macos: RefCell::new("15.0"),
                 lingers: RefCell::new(0),
+                unloading: RefCell::new(None),
                 print_error: RefCell::new(None),
             }
         }
