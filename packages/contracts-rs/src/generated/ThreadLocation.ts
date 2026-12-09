@@ -6,4 +6,9 @@ import type { ThreadLocationOutcome } from "./ThreadLocationOutcome.ts";
 /**
  * Location of a thread, including peers that could not answer.
  */
-export type ThreadLocation = { threadId: ThreadId, outcome: ThreadLocationOutcome, machine?: MachineRef, owners?: Array<MachineRef>, unreachable?: Array<MachineRef>, };
+export type ThreadLocation = { threadId: ThreadId, outcome: ThreadLocationOutcome, machine?: MachineRef, owners?: Array<MachineRef>, unreachable?: Array<MachineRef>,
+/**
+ * Machines that did not answer beyond the ones listed in `unreachable` (its 16-machine cap):
+ * absent when every machine that did not answer is listed (null is invalid).
+ */
+unreachableOmitted?: number, };

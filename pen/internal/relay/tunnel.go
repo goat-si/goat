@@ -27,7 +27,8 @@ type Tunnels struct {
 	IdleClose time.Duration
 	// UnsupportedFor is how long a relay that refused a tunnel is not probed again (TunnelUnsupportedFor when zero).
 	UnsupportedFor time.Duration
-	// ProbeTimeout bounds a probe: the upgrade and its pong (DialRaceTimeout when zero).
+	// ProbeTimeout bounds a probe (the upgrade and its pong) and the upgrade of a shared tunnel (DialRaceTimeout when
+	// zero).
 	ProbeTimeout time.Duration
 	// Entitlement, when set, returns a signed relay entitlement JWT attached as
 	// "Authorization: Bearer <token>" on /v2/tunnel WebSocket upgrades when ctx carries none.
@@ -219,7 +220,7 @@ func (t *Tunnels) open(ctx context.Context, relayURL, nodeID string, control boo
 			s = t.newSock(u, relayURL)
 			t.socks[u] = s
 			t.mu.Unlock()
-			go s.connect(ctx, false)
+			go t.connectShared(ctx, s)
 		} else {
 			t.mu.Unlock()
 		}
@@ -227,6 +228,9 @@ func (t *Tunnels) open(ctx context.Context, relayURL, nodeID string, control boo
 		case <-s.ready:
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err // ready and given up at once: select picks either, the dial is over
 		}
 		if s.setupErr != nil {
 			return nil, s.setupErr
@@ -243,6 +247,25 @@ func (t *Tunnels) open(ctx context.Context, relayURL, nodeID string, control boo
 	}
 	// Tunnels here keep ending as soon as they open: this dial takes a socket of its own.
 	return nil, errTunnelUnsupported
+}
+
+// connectShared dials s for every session that will wait on it, not only for the dial that created it: the upgrade
+// keeps ctx's values (its entitlement) but not its cancellation, and has a deadline of its own (ProbeTimeout, else
+// DialRaceTimeout). A creating dial that is given up (a path race the direct path won, a cancelled open) then no longer
+// sends the other waiting sessions to client sockets of their own; each waiter still returns on its own context.
+// Once up, the tunnel starts its idle close (or ends, if Retire came during the upgrade) unless a session took it:
+// every dial that waited for it may have been given up meanwhile.
+func (t *Tunnels) connectShared(ctx context.Context, s *tunnelSock) {
+	timeout := t.ProbeTimeout
+	if timeout <= 0 {
+		timeout = DialRaceTimeout
+	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+	s.connect(dctx, false)
+	if s.setupErr == nil {
+		s.armIdleIfEmpty()
+	}
 }
 
 type tunnelSock struct {
@@ -442,22 +465,18 @@ func (s *tunnelSock) end(code uint16, err error) {
 }
 
 func (s *tunnelSock) retire() {
-	select {
-	case <-s.ready:
-	default:
-		// Still connecting: connect ends it once the socket is up.
-		s.mu.Lock()
-		s.retired = true
-		s.mu.Unlock()
-		return
-	}
-	if s.setupErr != nil {
-		return
-	}
 	s.mu.Lock()
 	s.retired = true
 	s.mu.Unlock()
-	s.endIfRetiredAndEmpty()
+	select {
+	case <-s.ready:
+		if s.setupErr == nil {
+			s.endIfRetiredAndEmpty()
+		}
+	default:
+		// Still connecting: connect (and connectShared's idle arm after it) sees retired and ends it once the socket
+		// is up. Marked first, so an upgrade finishing in between is ended by one side or the other.
+	}
 }
 
 func (s *tunnelSock) endIfRetiredAndEmpty() {

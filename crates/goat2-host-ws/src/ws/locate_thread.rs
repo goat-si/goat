@@ -90,7 +90,7 @@ impl Cache {
     fn put(&self, value: &ThreadLocation) {
         let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
         entries.retain(|(key, expiry, _)| *key != value.thread_id && *expiry > Instant::now());
-        if value.unreachable.is_some() {
+        if value.unreachable.is_some() || value.unreachable_omitted.is_some() {
             return;
         }
         let ttl = match value.outcome {
@@ -105,17 +105,21 @@ impl Cache {
     }
 }
 
+/// The answer: owners and unreachable machines sorted by node id; `unreachable` keeps its first [MAX_PEERS] entries
+/// (the caller passes them best ranked first) and `unreachableOmitted` counts the rest.
 fn fold(
     id: ThreadId,
     mut owners: Vec<MachineRef>,
     mut unreachable: Vec<MachineRef>,
 ) -> ThreadLocation {
+    let mut seen = std::collections::BTreeSet::new();
+    unreachable.retain(|m| seen.insert(m.node_id.clone()));
+    let omitted = unreachable.len().saturating_sub(MAX_PEERS);
+    unreachable.truncate(MAX_PEERS);
     owners.sort_by(|a, b| a.node_id.cmp(&b.node_id));
     owners.dedup_by(|a, b| a.node_id == b.node_id);
     unreachable.sort_by(|a, b| a.node_id.cmp(&b.node_id));
-    unreachable.dedup_by(|a, b| a.node_id == b.node_id);
     owners.truncate(MAX_PEERS);
-    unreachable.truncate(MAX_PEERS);
     let outcome = match owners.len() {
         0 => ThreadLocationOutcome::NotFound,
         1 => ThreadLocationOutcome::Remote,
@@ -134,6 +138,7 @@ fn fold(
         } else {
             Some(unreachable)
         },
+        unreachable_omitted: (omitted > 0).then(|| u32::try_from(omitted).unwrap_or(u32::MAX)),
         outcome,
     }
 }
@@ -218,6 +223,7 @@ async fn locate(
             machine: None,
             owners: None,
             unreachable: None,
+            unreachable_omitted: None,
         });
     }
     let mut candidates: BTreeMap<String, (ProbeRank, MachineRef)> = BTreeMap::new();
@@ -302,7 +308,7 @@ async fn locate(
     drop(results);
     unreachable.extend(pending.into_values());
     unreachable.sort_by(|a, b| order.get(&a.node_id).cmp(&order.get(&b.node_id)));
-    unreachable.truncate(MAX_PEERS);
+    // fold keeps the best ranked MAX_PEERS and counts the rest (the person learns how many more did not answer).
     let result = fold(id, owners, unreachable);
     cache.put(&result);
     Ok(result)
@@ -462,6 +468,40 @@ mod tests {
         assert_eq!(probe_concurrency(23), 4);
         assert_eq!(probe_concurrency(100), 8);
         assert_eq!(probe_concurrency(1000), 8);
+    }
+
+    /// Fleet of 100 (docs/lanes/goat2_fleet_scale_100.md H9 fix-forward): 99 machines that did not answer come back
+    /// as the 16 best ranked by name plus a count of the 83 others, never a silent cut; such an answer is not cached.
+    #[test]
+    fn unreachable_past_the_wire_cap_is_counted_and_keeps_the_best_ranked() {
+        let ranked: Vec<_> = (0..99u32)
+            .map(|n| machine(&format!("z{:03}", 98 - n)))
+            .collect();
+        let mut with_repeat = ranked.clone();
+        with_repeat.push(machine("z098"));
+        let found = fold(id("t"), vec![], with_repeat);
+        assert_eq!(found.outcome, ThreadLocationOutcome::NotFound);
+        let listed = found.unreachable.clone().unwrap();
+        assert_eq!(listed.len(), MAX_PEERS);
+        assert_eq!(
+            listed[0].node_id, "z083",
+            "the 16 best ranked, sorted by node id"
+        );
+        assert_eq!(listed[15].node_id, "z098");
+        assert_eq!(found.unreachable_omitted, Some(83));
+        let wire = serde_json::to_value(&found).unwrap();
+        assert_eq!(wire["unreachableOmitted"], 83);
+        let cache = Cache::default();
+        cache.put(&found);
+        assert!(cache.get(&id("t")).is_none());
+        let under = fold(id("u"), vec![], ranked[..16].to_vec());
+        assert_eq!(under.unreachable_omitted, None);
+        assert!(
+            serde_json::to_value(&under)
+                .unwrap()
+                .get("unreachableOmitted")
+                .is_none()
+        );
     }
 
     #[tokio::test(start_paused = true)]

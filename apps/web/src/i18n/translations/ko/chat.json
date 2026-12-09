@@ -47,6 +47,7 @@
   "chat.loadingImage": "이미지를 불러오는 중…",
   "chat.loadingVideo": "동영상을 불러오는 중…",
   "chat.machineUnreachable": "{machine}에 있음 · 연결할 수 없어요",
+  "chat.machinesUnreachableMore": "기기 {count}대가 더 응답하지 않았어요",
   "chat.mediaAudioUnavailable": "오디오를 사용할 수 없어요",
   "chat.mediaAudioUnavailableAlt": "오디오를 사용할 수 없어요: {name}",
   "chat.mediaCopyImage": "이미지 복사",

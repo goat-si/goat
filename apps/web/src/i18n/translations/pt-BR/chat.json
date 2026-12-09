@@ -47,6 +47,7 @@
   "chat.loadingImage": "Carregando imagem…",
   "chat.loadingVideo": "Carregando vídeo…",
   "chat.machineUnreachable": "Em {machine} · inacessível",
+  "chat.machinesUnreachableMore": "Mais {count} máquinas não responderam",
   "chat.mediaAudioUnavailable": "Áudio indisponível",
   "chat.mediaAudioUnavailableAlt": "Áudio indisponível: {name}",
   "chat.mediaCopyImage": "Copiar imagem",
