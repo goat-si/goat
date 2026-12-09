@@ -45,6 +45,10 @@ export {
 export { installDesktopPasskeyIpc } from "./passkeys/DesktopPasskeyIpc.ts";
 export { MacPasskeyExecutor } from "./passkeys/MacPasskeyExecutor.ts";
 export { PasskeyBridgeServer } from "./passkeys/PasskeyBridgeServer.ts";
+// Served only through the installed tray and by renderer IPC (no window exists before install): kept out of the boot chunk.
+export { handleTrayStopComputerUse, resolveHostEmergencyStopTarget, stopComputerUseOnHost } from "./tray/stopComputerUse.ts";
+export { parseTrayMenuPayload } from "./tray/trayMenuPayload.ts";
+export { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } from "./shell/fileDrag.ts";
 export {
   buildEarlyDesktopSubsystems,
   buildLateDesktopSubsystems,

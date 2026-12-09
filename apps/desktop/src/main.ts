@@ -11,11 +11,8 @@ import { openExternalUrlSafe } from "./shell/openExternal.ts";
 //
 // Window, menu, protocol, single-instance and recovery behaviour are lifted from GOAT v1
 // apps/desktop (docs/PROVENANCE.md, "apps/desktop" rows); host supervision is new (hostSupervisor.ts).
-import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
-import { homedir, hostname } from "node:os";
+import { accessSync, constants as fsConstants, existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -42,13 +39,9 @@ import {
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
 import { readHostRecord } from "./hostAttach.ts";
 import { createTrayPicks, dispatchTrayAction } from "./tray/trayPicks.ts";
-import { parseTrayMenuPayload, type TrayAction, type TrayComputerUse } from "./tray/trayMenuPayload.ts";
-import {
-  handleTrayStopComputerUse,
-  resolveHostEmergencyStopTarget,
-  stopComputerUseOnHost,
-  type StopComputerUseOutcome,
-} from "./tray/stopComputerUse.ts";
+// Types only: the tray payload parser and the emergency stop load with the subsystems (lazy.*), see mainSubsystems.ts.
+import type { parseTrayMenuPayload, TrayAction, TrayComputerUse } from "./tray/trayMenuPayload.ts";
+import type { StopComputerUseOutcome } from "./tray/stopComputerUse.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
 import { applyForgeHelperEnv } from "./backend/forgeHelperEnv.ts";
@@ -81,7 +74,6 @@ import {
 } from "./app/desktopChannel.ts";
 import * as DesktopAppSettings from "./settings/DesktopAppSettings.ts";
 import { dropSshSessionEnvironment } from "./shell/sshSessionEnvironment.ts";
-import { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } from "./shell/fileDrag.ts";
 import {
   attachDevToolsCloseShortcut,
   configureApplicationMenu,
@@ -126,7 +118,7 @@ import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { backgroundRelaunch } from "./updates/updatePresence.ts";
 import { hostEndpointOf } from "./app/hostEndpoint.ts";
 import { appOwnerId } from "./app/appOwnerId.ts";
-import { readBuildInfo } from "./app/readBuildInfo.ts";
+import { readBuildInfo, versionLabelOf } from "./app/readBuildInfo.ts";
 import { hostReady, windowTitle } from "./app/hostWindowTitle.ts";
 import { restartAttachedHost } from "./app/restartAttachedHost.ts";
 import { createScreenRelayTargetLookup } from "./app/screenRelayTarget.ts";
@@ -143,7 +135,7 @@ import { createDevelopmentLoadController, createRendererRecovery } from "./windo
 import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
 import { createMainQuit } from "./mainQuit.ts";
 import { createMainIpcHandlers } from "./mainIpcHandlers.ts";
-import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, protocolClientOptions } from "./mainReady.ts";
+import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, protocolClientOptions, setDesktopAboutPanel } from "./mainReady.ts";
 import { desktopSettingsDeps } from "./mainSettingsBridge.ts";
 import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
 import { createAfterFirstPaint, FIRST_PAINT_CAP_MS } from "./app/afterFirstPaint.ts";
@@ -187,7 +179,14 @@ const droppedSshSessionNames = dropSshSessionEnvironment(process.env, process.pl
 const REPO_ROOT = resolve(HERE, "../../..");
 // The build channel is stamped into build-info.json when the app is packaged (scripts/build-dev-app.sh
 // --channel); unpackaged runs and bundles without a stamp are Dev (apps/desktop/src/app/desktopChannel.ts).
-const build = readBuildInfo(REPO_ROOT);
+// Without build-info.json (an unpackaged checkout) git describes it in the background (P4-A): the title, About and
+// goat2:host-info show "unknown" until it answers, and git never holds the first window back.
+let build = readBuildInfo(REPO_ROOT, app.getAppPath(), (described) => {
+  build = described;
+  versionLabel = versionLabelOf(described);
+  updateTitles(supervisor.state);
+  if (app.isReady()) setDesktopAboutPanel(DISPLAY_NAME, versionLabel);
+});
 const CHANNEL = desktopChannelIdentity(resolveDesktopBuildChannel(build.channel));
 /** Shown in the menu, About and the title bar. */
 const DISPLAY_NAME = CHANNEL.displayName;
@@ -207,7 +206,7 @@ const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
 registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
 configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
 app.setPath("userData", join(DATA_DIR, "desktop"));
-const versionLabel = `${build.branch} ${build.commit}${build.dirty ? "+dirty" : ""}`;
+let versionLabel = versionLabelOf(build);
 const startedInBackground = backgroundRelaunch(process.argv);
 const hostExeName = process.platform === "win32" ? "goat2-host.exe" : "goat2-host";
 const hostBinary = app.isPackaged
@@ -300,31 +299,12 @@ const hostEnv: NodeJS.ProcessEnv = {
 };
 delete hostEnv.GOAT2_HOST_TOKEN;
 
-/** userData/host-owner-id, made once per data dir's app settings (letters, digits and dashes). */
-const engineHelperEntry = applyEngineHelperEnv(hostEnv, {
-  packaged: app.isPackaged,
-  resourcesPath: process.resourcesPath,
-  execPath: process.execPath,
-  exists: existsSync,
-});
-const forgeHelperEntry = applyForgeHelperEnv(hostEnv, {
-  packaged: app.isPackaged,
-  resourcesPath: process.resourcesPath,
-  execPath: process.execPath,
-  exists: existsSync,
-});
-const browserHelperEntry = applyBrowserHelperEnv(hostEnv, {
-  packaged: app.isPackaged,
-  resourcesPath: process.resourcesPath,
-  execPath: process.execPath,
-  exists: existsSync,
-});
-const speechHelperEntry = applySpeechHelperEnv(hostEnv, {
-  packaged: app.isPackaged,
-  resourcesPath: process.resourcesPath,
-  execPath: process.execPath,
-  exists: existsSync,
-});
+// The bundled helpers (packaged apps) the host starts; each apply* rewrites only its own names in hostEnv.
+const helperLocation = { packaged: app.isPackaged, resourcesPath: process.resourcesPath, execPath: process.execPath, exists: existsSync };
+const engineHelperEntry = applyEngineHelperEnv(hostEnv, helperLocation);
+const forgeHelperEntry = applyForgeHelperEnv(hostEnv, helperLocation);
+const browserHelperEntry = applyBrowserHelperEnv(hostEnv, helperLocation);
+const speechHelperEntry = applySpeechHelperEnv(hostEnv, helperLocation);
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
 let syncTrayComputerUseFromSafety: (() => void) | undefined;
 
@@ -486,7 +466,7 @@ syncTrayComputerUseFromSafety = () => {
 };
 ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
   if (!trustedInvoke(event)) return;
-  const menu = parseTrayMenuPayload(value);
+  const menu = lazy.parseTrayMenuPayload(value);
   if (!menu) return;
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win || win.isDestroyed()) return;
@@ -516,8 +496,8 @@ async function stopAllComputerUseFromMain(): Promise<StopComputerUseOutcome> {
   const bridgeStopped = await cuaSafetyBridge.emergencyStop("Stopped from desktop tray");
   const outcome: StopComputerUseOutcome = bridgeStopped
     ? { ok: true }
-    : await stopComputerUseOnHost({
-        target: resolveHostEmergencyStopTarget(supervisor.state, () => readHostRecord(DATA_DIR)),
+    : await lazy.stopComputerUseOnHost({
+        target: lazy.resolveHostEmergencyStopTarget(supervisor.state, () => readHostRecord(DATA_DIR)),
         log,
       });
   if (outcome.ok) {
@@ -561,7 +541,7 @@ function activateTrayWindow(): void {
 }
 function pickTrayAction(action: TrayAction): void {
   if (action.kind === "stop-all-computer-use") {
-    void handleTrayStopComputerUse({
+    void lazy.handleTrayStopComputerUse({
       action,
       stopOnHost: stopAllComputerUseFromMain,
       dispatch: (pending, onUndeliveredPassive) =>
