@@ -46,3 +46,32 @@ the W1 seam entries (#4638). Observed now with `python3 docs/lanes/PART_HOT_W4_m
   `host/client/forge.ts` (slice W5's forge port types) and the three browser tests that import the v1 stylesheets
   (`bot-home/BotChatGrokRhythm.browser.test.tsx`, `bot-home/BotReadReceipt.browser.test.tsx`,
   `shell/overlayScrollbars.browser.test.ts`): they need an allow-list decision like `main.tsx` or a shared stylesheet entry.
+
+## 2026-12-09 final lock-in (lane R, after A0..A8, B0/B1b/B1c, F1/F2, W1..W7)
+Branch `goat2_w4_final_ratchet_lockin`, base `origin/goat2` `095b8a9e96` (A8 #4670). Observed now with
+`node scripts/check-ratchets.ts --lower`, which lowered six ceilings in `scripts/ratchets.json`:
+
+| Ratchet | Before | After |
+|---|---|---|
+| `host-core-inner-fields` | 143 | 61 |
+| `host-core-inner-locks` | 54 | 29 |
+| `host-core-src-lines` | 172,923 | 170,313 |
+| `web-v1-inward-imports` | 4 | 3 |
+| `web-v1-lift-outward-imports` | 9 | 0 |
+| `rust-file-lines-over-1000` | 231 | 230 |
+
+`host-core-inner-pub-fields` (0), `host-core-internal-deps` (36) and `forge-helper-v1-files` (0) were already at their
+counts. `node scripts/audit-unwired-seams.ts --update-baseline` locked two wired items (320 -> 318:
+`resetAgentCursorSettingsForTests`, `reloadPersonHoldsForTests`). `isBudgetedFile` in `scripts/lib/ratchet-source.ts`
+no longer exempts `apps/forge-helper/v1/`: the folder is gone (0 tracked files, `apps/forge-helper/scripts/check-v1.ts`
+fails if it exists), so a copy brought back counts in every code budget as well as in `forge-helper-v1-files`.
+
+The 3 inward files left are the browser tests that import the v1 stylesheets
+(`bot-home/BotChatGrokRhythm.browser.test.tsx`, `bot-home/BotReadReceipt.browser.test.tsx`,
+`shell/overlayScrollbars.browser.test.ts`); reaching the §7 target of 0 still needs the allow-list or stylesheet-entry
+decision recorded above.
+
+Proofs on the lock-in commit: `pnpm check:ratchets` exit 0 with no LOWERABLE line; `node scripts/audit-unwired-seams.ts`
+exit 0 (318 / 318); `pnpm --filter @goat2/web typecheck` exit 0; `pnpm --filter @goat2/web test src/lib/ratchets.test.ts`
+8 pass; `node --test scripts/lib/ratchets.test.ts` 15 pass; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+NOT RUN: macOS or Windows recount of `host-core-src-lines` (Linux only); full CI.

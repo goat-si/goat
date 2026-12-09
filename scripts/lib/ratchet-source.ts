@@ -110,7 +110,7 @@ export function isBudgetedFile(filePath: string): boolean {
   if (IGNORED_DIRS_PATTERN.test(file) || GENERATED_PATTERN.test(file)) return false;
   // Verbatim-lifted v1 trees are verified by scripts/v1-lift.py --check / manifest.json;
   // apps/web/src/v1/seam/** is GOAT 2 authored and stays in scope.
-  if (file.startsWith("packages/v1/") || file.startsWith("apps/forge-helper/v1/")) return false;
+  if (file.startsWith("packages/v1/")) return false;
   if (file.startsWith("apps/web/src/v1/") && !file.startsWith("apps/web/src/v1/seam/")) {
     return false;
   }
