@@ -1,10 +1,11 @@
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { Platform, Pressable, View } from "react-native";
 
-import { AppText as Text } from "../../components/ui/AppText";
 import { NewThreadButton } from "../../components/NewThreadButton";
-import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
+import { useSafeGT } from "../../i18n/safeGT";
 import type { WorkspaceTab } from "../workspace/workspace-tabs-state";
 
 export function WorkspaceEmptyDetail(props: {
@@ -12,6 +13,7 @@ export function WorkspaceEmptyDetail(props: {
   readonly onStartNewTask?: () => void;
   readonly onAddConnection?: () => void;
 }) {
+  const gt = useSafeGT();
   const pullRequests = props.tab === "pullRequests";
   const settings = props.tab === "settings";
   if (props.tab === "inbox" || props.tab === "library") return <View className="flex-1 bg-screen" />;
@@ -26,12 +28,12 @@ export function WorkspaceEmptyDetail(props: {
       {props.onAddConnection ? (
         <View className="w-full max-w-[430px]">
           <EmptyState
-            title="Connect your hub"
-            detail="Scan the QR code your hub shows to see its sessions here."
+            title={gt("Connect your hub")}
+            detail={gt("Scan the QR code your hub shows to see its sessions here.")}
             variant="plain"
             action={
               <FloatingActionButton
-                label="Scan QR code"
+                label={gt("Scan QR code")}
                 icon="qrcode.viewfinder"
                 variant="extended"
                 tone="primary"
@@ -48,21 +50,21 @@ export function WorkspaceEmptyDetail(props: {
             tintColorClassName="accent-icon-subtle"
             type="hierarchical"
           />
-          <Text className="text-center text-xl font-goat-bold">
+          <Text className="text-center text-xl font-goat-semibold">
             {settings
-              ? "Select a setting"
+              ? gt("Select a setting")
               : pullRequests
-                ? "Select a pull request"
-                : "Select a thread"}
+                ? gt("Select a pull request")
+                : gt("Select a thread")}
           </Text>
           <Text className="text-center text-base text-foreground-muted">
             {settings
-              ? "Choose a page from the sidebar."
+              ? gt("Choose a page from the sidebar.")
               : pullRequests
-                ? "Choose a pull request from the sidebar to review it."
+                ? gt("Choose a pull request from the sidebar to review it.")
                 : Platform.OS === "android"
-                  ? "Choose a thread from the sidebar or start a new thread."
-                  : "Choose a thread from the sidebar or start a new task."}
+                  ? gt("Choose a thread from the sidebar or start a new thread.")
+                  : gt("Choose a thread from the sidebar or start a new task.")}
           </Text>
           {props.onStartNewTask && !pullRequests && !settings ? (
             Platform.OS === "android" ? (
@@ -70,10 +72,13 @@ export function WorkspaceEmptyDetail(props: {
             ) : (
               <Pressable
                 accessibilityRole="button"
-                className="mt-2 flex-row items-center gap-2 rounded-full bg-primary px-5 py-3 active:opacity-70"
+                accessibilityLabel={gt("New thread")}
+                className="mt-2 min-h-11 flex-row items-center gap-2 rounded-full bg-primary px-5 py-3 active:opacity-70"
                 onPress={props.onStartNewTask}
               >
-                <Text className="text-base font-goat-bold text-primary-foreground">New thread</Text>
+                <Text className="text-base font-goat-semibold text-primary-foreground">
+                  {gt("New thread")}
+                </Text>
               </Pressable>
             )
           ) : null}

@@ -299,6 +299,9 @@ function serializeReadableContextReference(record: ComposerContextRecord): strin
       ? `[Thread: ${title}](thread:${encodeURIComponent(host)}:${safeId})`
       : `[Thread: ${title}](thread:${safeId})`;
   }
+  if (record.kind === "phone-capability") {
+    return "[@Phone](capability:phone)";
+  }
   if (record.kind === "capability" && "capability" in record) {
     const app = capabilityRecordApp(record);
     if (app) {

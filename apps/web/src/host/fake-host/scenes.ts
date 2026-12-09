@@ -3,7 +3,7 @@
 import { fakeWorktreeInventory } from "../fakeWorktreeInventory.ts";
 import type { BotWorkRow,ProjectCloneSnapshot } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
-import type { AccountJoinApprovalRequest,ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineRef,ManagedSecretEntry,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
+import type { AccountJoinApprovalRequest,ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeMemory,type MemorySceneKind } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
 import { composerSkillToWire,DEFAULT_FAKE_COMPOSER_SKILLS,DEFAULT_FAKE_DESKTOP_APPS } from "../composerCatalogRpc.ts";
@@ -222,6 +222,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.sshScene !== null ? { sshConnect: true } : {}),
       ...(this.tailnetPeers !== null ? { tailnetPeers: true } : {}),
       ...(this.codeJoinScene !== null ? { codeJoin: true } : {}),
+      ...(this.machineInviteScene !== null ? { machineInvite: true } : {}),
       ...(this.codeJoinScene !== null && this.codeJoinScene.waiting.length > 0 ? { codeJoins: this.codeJoinScene.waiting.map((r) => ({ ...r })) } : {}),
       ...(this.accountJoinApprovals.length > 0 ? { accountJoinApprovals: this.accountJoinApprovals.map((r) => ({ ...r })) } : {}),
       ...(this.botWatchdog ? { botWorkLedger: true, botStallAlerts: true, ...(this.botStallStopServed ? { botStallStop: true } : {}) } : {}),
@@ -395,6 +396,10 @@ export abstract class FakeHostScenes extends FakeHostState {
   }
   serveCodeJoin(scene: { code: string; nodeId: string; outcome: CodeJoinOutcome; waiting?: CodeJoinRequest[] }) {
     this.codeJoinScene = { ...scene, waiting: (scene.waiting ?? []).map((r) => ({ ...r })) };
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  serveMachineInvite(scene: { invite?: MachineInvite; createError?: string; joinError?: string; joinedMachines?: number }) {
+    this.machineInviteScene = { ...scene };
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   setCodeJoinWaiting(waiting: CodeJoinRequest[]) {

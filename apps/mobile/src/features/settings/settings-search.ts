@@ -7,6 +7,16 @@ import type { GoatSettingsPageTarget } from "./components/goat-settings-page-tar
 /** What each page holds besides its row's label, so search finds a setting by its own name. */
 const SETTINGS_SEARCH_TERMS = {
   account: ["sign in", "sign out", "login", "clerk", "connect"],
+  SettingsAccount: [
+    "account",
+    "profile",
+    "sign out",
+    "delete account",
+    "unbind",
+    "mesh",
+    "early access",
+    "relay",
+  ],
   SettingsEnvironments: [
     "machines",
     "environments",

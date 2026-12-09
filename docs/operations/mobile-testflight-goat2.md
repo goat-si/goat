@@ -30,8 +30,10 @@ names, and Xcode scheme names come from
 1. **Signing credentials for team `U9ATA49N28`** (overridable via `GOAT_IOS_TEAM_ID`):
    - Sign in to Xcode with an Apple account in the team (**Xcode > Settings > Accounts > + > Apple
      Account**). The script verifies that the team appears in Xcode's provisioning accounts.
-   - Or supply an App Store Connect API key (App Manager or Admin role) via `ASC_KEY_PATH` (path to
-     the `.p8` file; supports `~/` expansion), `ASC_KEY_ID`, and `ASC_ISSUER_ID`. Credentials are
+     `xcodebuild archive` and `-exportArchive` always sign with this account by default.
+   - Supply an App Store Connect API key (App Manager or Admin role) via `ASC_KEY_PATH` (path to
+     the `.p8` file; supports `~/` expansion), `ASC_KEY_ID`, and `ASC_ISSUER_ID` for automatic
+     external TestFlight distribution through the App Store Connect REST API. Credentials are
      discovered in precedence order: `process.env` > repository `.env.local` > repository `.env` >
      user-level env file (`ASC_ENV_FILE` if set, otherwise `~/.appstoreconnect/goat2.env`). Keep the
      `.p8` file and env file outside the repository with `chmod 600`.
@@ -45,9 +47,17 @@ names, and Xcode scheme names come from
      ASC_ISSUER_ID=00000000-0000-0000-0000-000000000000
      # Optional override for production external TestFlight group (default: "GOAT 2 Beta")
      # ASC_EXTERNAL_GROUP=GOAT 2 Beta
+     # Headless Mac without an Xcode account only: sign archive/export with this key
+     # GOAT2_XCODEBUILD_USE_ASC_API_KEY=1
      EOF
      chmod 600 ~/.appstoreconnect/goat2.env ~/.appstoreconnect/AuthKey_XXXXXXXXXX.p8
      ```
+
+     The key is not passed to `xcodebuild` unless you opt in with `--xcodebuild-api-key` or
+     `GOAT2_XCODEBUILD_USE_ASC_API_KEY=1`. Passing `-authenticationKey*` overrides the signed-in
+     Xcode account, and an App Manager key fails `-exportArchive` with `Cloud signing permission
+     error`. Opt in only on a headless Mac with no Xcode account, using a key whose role can cloud
+     sign (Admin). Opting in without a complete key fails fast.
 2. **CocoaPods**: Install CocoaPods (`brew install cocoapods`).
 3. **Registered device**: Automatic signing archives with a development profile before export
    re-signs for App Store Connect, and Apple generates a development profile only when the team has
@@ -79,6 +89,7 @@ node scripts/mobile-testflight.ts --simulator                             # ad h
 node scripts/mobile-testflight.ts --export-only                           # signed IPA in apps/mobile/.testflight, no upload
 node scripts/mobile-testflight.ts --dry-run                               # print prebuild, xcodebuild, and distribution plan (no network calls)
 node scripts/mobile-testflight.ts --build-number 42                       # override the default build number
+node scripts/mobile-testflight.ts --xcodebuild-api-key                    # headless Mac: sign archive/export with the ASC API key instead of the Xcode account
 ```
 
 Or via pnpm workspace scripts:

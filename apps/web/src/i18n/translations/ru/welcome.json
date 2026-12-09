@@ -66,5 +66,6 @@
   "welcome.providers.setupAction": "Настроить",
   "welcome.providers.skip": "Пока пропустить",
   "welcome.providers.title": "Подключите агентов",
-  "welcome.providers.unknown": "Состояние неизвестно"
+  "welcome.providers.unknown": "Состояние неизвестно",
+  "welcome.providers.zeroConnectedHint": "Агенты ещё не подключены. Можно пропустить этот шаг и установить или войти позже через выбор модели или Настройки › Провайдеры."
 }

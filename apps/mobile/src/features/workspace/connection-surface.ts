@@ -61,5 +61,8 @@ export function useConnectionSurfaceTab(tab: WorkspaceTab, settingsOpen: boolean
   useEffect(() => {
     homeInboxTabActive = tab === "inbox" && !settingsOpen;
     setMobileConnectionTab(tab, settingsOpen);
+    return () => {
+      homeInboxTabActive = false;
+    };
   }, [tab, settingsOpen]);
 }

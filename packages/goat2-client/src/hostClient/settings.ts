@@ -3,7 +3,7 @@
 import { type HostStatus } from "../hostStatus.ts";
 import { type ArtifactsFeed } from "../artifactsFeed.ts";
 import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
-import type { MachineIdentity, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, AccountJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
+import type { MachineIdentity, MachineInvite, MachineJoinResult, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, AccountJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "../wire.ts";
 import type { ClientFrame, HostSettings, McpServerInput, ThreadId } from "@goat2/contracts-rs";
 import type { ClientAppearanceSettings, MachineRef } from "@goat2/contracts-rs";
@@ -279,6 +279,16 @@ export abstract class HostClientSettings extends HostClientWatches {
   /** Approve or deny a machine waiting in host_status.accountJoinApprovals (account_join_answer). */
   accountJoinAnswer(id: string, accept: boolean): Promise<{ readonly ok: true; readonly value: AccountJoinAnswer } | { readonly ok: false; readonly message: string }> {
     return this.machineCommand({ type: "account_join_answer", id, accept } as CommandBody, "accountJoinAnswer", HostClientSettings.NO_ANSWER);
+  }
+
+  /** Mint a single-use Pen 2 desktop-to-desktop invite token and OS install commands (machine_invite_create). */
+  machineInviteCreate(): Promise<{ readonly ok: true; readonly value: MachineInvite } | { readonly ok: false; readonly message: string }> {
+    return this.machineCommand({ type: "machine_invite_create" } as CommandBody, "machineInvite", HostClientSettings.NO_ANSWER, { timeoutMs: MACHINE_COMMAND_TIMEOUT_MS.machine_invite_create });
+  }
+
+  /** Join another machine's Pen 2 fleet with a single-use invite token (machine_join_invite). */
+  machineJoinInvite(input: { readonly token: string; readonly name?: string }): Promise<{ readonly ok: true; readonly value: MachineJoinResult } | { readonly ok: false; readonly message: string }> {
+    return this.machineCommand({ type: "machine_join_invite", ...input } as CommandBody, "machineJoin", HostClientSettings.NO_ANSWER, { timeoutMs: MACHINE_COMMAND_TIMEOUT_MS.machine_join_invite });
   }
 
   /** This machine's owner name, machine name and Tailscale-only state (identity_read; never replayed by the host). */

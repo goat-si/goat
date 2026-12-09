@@ -27,11 +27,13 @@ import type { LegendListRef } from "@legendapp/list/react-native";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import {
+  memo,
   useContext,
   useEffect,
   useEffectEvent,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -51,7 +53,9 @@ import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type EnvironmentId,
+  type OrchestrationV2ProjectedTurnItem,
   type RunId,
+  type ScopedThreadRef,
   type ThreadId,
   type ToolActivityIcon,
 } from "@goat/contracts";
@@ -59,6 +63,7 @@ import { useAtomValue } from "@effect/atom-react";
 import * as DateTime from "effect/DateTime";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
+import { useReasoningText } from "../../state/entities";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
@@ -72,8 +77,13 @@ import {
   computerUseRun,
   hasComputerUseHistory,
 } from "@goat/client-runtime/work-log/computer-use";
+import { compactWorkEntryText } from "../../lib/workEntryRowLabel";
 import { commandCodeText, ReplCodeText } from "./ReplCodeText";
-import { parseScreenCellEntry } from "./screenCellPresentation";
+import {
+  formatScreenCellInlineRow,
+  parseScreenCellEntry,
+  screenCellSurfaceKind,
+} from "./screenCellPresentation";
 import { threadComputerUseEntry } from "./threadComputerUseEntry";
 import type { ScreenCellLiveViewAction } from "./ThreadScreenCellCard";
 
@@ -97,6 +107,7 @@ import {
   type ThreadWorkGroupScrollPosition,
 } from "./thread-feed-live-follow";
 import {
+  liveThoughtLine,
   resolveWorkEntryToolPresentation,
   toolGroupAction,
   type ToolGroupSummaryKind,
@@ -157,9 +168,12 @@ function WorkLogIcon(props: {
       />
     );
   }
-  if (props.icon === "computer") {
+  if (props.icon === "computer" || props.icon === "browser" || props.icon === "device") {
     return (
       <BrowserAppIcon
+        surface={
+          props.icon === "browser" ? "browser" : props.icon === "device" ? "phone" : "computer"
+        }
         size={14}
         {...(colorClassName ? { colorClassName } : { color: props.color })}
       />
@@ -167,15 +181,7 @@ function WorkLogIcon(props: {
   }
   return (
     <SymbolView
-      name={
-        props.icon === "pull-request"
-          ? PullRequestGlyph.pullRequest
-          : props.icon === "browser"
-            ? { ios: "globe", android: "public" }
-            : props.icon === "device"
-              ? { ios: "iphone", android: "smartphone" }
-              : props.icon
-      }
+      name={props.icon === "pull-request" ? PullRequestGlyph.pullRequest : props.icon}
       size={14}
       weight="medium"
       {...(colorClassName ? { tintColorClassName: colorClassName } : { tintColor: props.color })}
@@ -441,6 +447,7 @@ interface ThreadWorkLogProps {
   readonly anchorKey: string;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly detailRef?: ScopedThreadRef | null | undefined;
   readonly workspaceRoot?: string | null | undefined;
   readonly copiedRowId: string | null;
   readonly expandedRows: Readonly<Record<string, boolean>>;
@@ -461,26 +468,76 @@ interface ThreadWorkLogProps {
   }) => void;
 }
 
+interface ThreadWorkLogRowConfig {
+  readonly anchorKey: string;
+  readonly copiedRowId: string | null;
+  readonly expandedRows: Readonly<Record<string, boolean>>;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly detailRef: ScopedThreadRef | null | undefined;
+  readonly workspaceRoot: string | null | undefined;
+  readonly iconSubtleColor: ColorValue;
+  readonly onCopyRow: (rowId: string, value: string) => void;
+  readonly onToggleRow: (rowId: string, anchorKey: string, groupId?: string) => void;
+  readonly renderImage: MarkdownImageRenderer;
+  readonly renderReasoning: (text: string) => ReactNode;
+  readonly onPressPreview: (source: FilePreviewSource) => void;
+  readonly onOpenLiveView?: ThreadWorkLogProps["onOpenLiveView"];
+  readonly themeAppearance: "light" | "dark";
+}
+
+const LiveReasoningMarkdown = memo(function LiveReasoningMarkdown(props: {
+  readonly detailRef: ScopedThreadRef | null | undefined;
+  readonly row: ThreadFeedActivity;
+  readonly fallbackText: string;
+  readonly renderReasoning: (text: string) => ReactNode;
+}) {
+  const streaming =
+    props.row.projectedItem.item.type === "reasoning" &&
+    props.row.projectedItem.item.streaming === true;
+  const liveText = useReasoningText(
+    streaming ? (props.detailRef ?? null) : null,
+    props.row.projectedItem,
+  );
+  return <>{props.renderReasoning(liveText ?? props.fallbackText)}</>;
+});
+
 export function ThreadWorkLog(props: ThreadWorkLogProps) {
-  const renderRow = (row: ThreadFeedActivity) => (
-    <ThreadWorkLogRow
-      key={row.id}
-      row={row}
-      anchorKey={props.anchorKey}
-      copied={props.copiedRowId === row.id}
-      expanded={props.expandedRows[row.id] ?? false}
-      environmentId={props.environmentId}
-      threadId={props.threadId}
-      workspaceRoot={props.workspaceRoot}
-      iconSubtleColor={props.iconSubtleColor}
-      onCopyRow={props.onCopyRow}
-      onToggleRow={props.onToggleRow}
-      renderImage={props.renderImage}
-      renderReasoning={props.renderReasoning}
-      onPressPreview={props.onPressPreview}
-      {...(props.onOpenLiveView === undefined ? {} : { onOpenLiveView: props.onOpenLiveView })}
-      themeAppearance={props.themeAppearance}
-    />
+  const rowConfig = useMemo<ThreadWorkLogRowConfig>(
+    () => ({
+      anchorKey: props.anchorKey,
+      copiedRowId: props.copiedRowId,
+      expandedRows: props.expandedRows,
+      environmentId: props.environmentId,
+      threadId: props.threadId,
+      detailRef: props.detailRef,
+      workspaceRoot: props.workspaceRoot,
+      iconSubtleColor: props.iconSubtleColor,
+      onCopyRow: props.onCopyRow,
+      onToggleRow: props.onToggleRow,
+      renderImage: props.renderImage,
+      renderReasoning: props.renderReasoning,
+      onPressPreview: props.onPressPreview,
+      onOpenLiveView: props.onOpenLiveView,
+      themeAppearance: props.themeAppearance,
+    }),
+    [
+      props.anchorKey,
+      props.copiedRowId,
+      props.expandedRows,
+      props.environmentId,
+      props.threadId,
+      props.detailRef,
+      props.workspaceRoot,
+      props.iconSubtleColor,
+      props.onCopyRow,
+      props.onToggleRow,
+      props.renderImage,
+      props.renderReasoning,
+      props.onPressPreview,
+      props.onOpenLiveView,
+      props.themeAppearance,
+    ],
   );
 
   if (props.activities.length === 0) {
@@ -511,7 +568,14 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
     return (
       <ScrollView nestedScrollEnabled className="ml-7 max-h-96 py-1">
         {props.activities.map((row) => (
-          <View key={row.id}>{props.renderReasoning(row.workEntry.detail ?? "")}</View>
+          <View key={row.id}>
+            <LiveReasoningMarkdown
+              detailRef={props.detailRef}
+              row={row}
+              fallbackText={row.workEntry.detail ?? ""}
+              renderReasoning={props.renderReasoning}
+            />
+          </View>
         ))}
       </ScrollView>
     );
@@ -527,10 +591,34 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
           groupId={props.anchorKey}
           rowSizing={props.rowSizing}
           scrollPositions={props.scrollPositions}
-          renderRow={renderRow}
+          rowConfig={rowConfig}
         />
       ) : (
-        <WorkLogRows>{props.activities.map(renderRow)}</WorkLogRows>
+        <WorkLogRows>
+          {props.activities.map((row) => (
+            <ThreadWorkLogRow
+              key={row.id}
+              row={row}
+              anchorKey={rowConfig.anchorKey}
+              copied={rowConfig.copiedRowId === row.id}
+              expanded={rowConfig.expandedRows[row.id] ?? false}
+              environmentId={rowConfig.environmentId}
+              threadId={rowConfig.threadId}
+              detailRef={rowConfig.detailRef}
+              workspaceRoot={rowConfig.workspaceRoot}
+              iconSubtleColor={rowConfig.iconSubtleColor}
+              onCopyRow={rowConfig.onCopyRow}
+              onToggleRow={rowConfig.onToggleRow}
+              renderImage={rowConfig.renderImage}
+              renderReasoning={rowConfig.renderReasoning}
+              onPressPreview={rowConfig.onPressPreview}
+              {...(rowConfig.onOpenLiveView === undefined
+                ? {}
+                : { onOpenLiveView: rowConfig.onOpenLiveView })}
+              themeAppearance={rowConfig.themeAppearance}
+            />
+          ))}
+        </WorkLogRows>
       )}
     </WorkLogBlock>
   );
@@ -543,7 +631,7 @@ function ThreadWorkGroupList(props: {
   readonly groupId: string;
   readonly rowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
   readonly scrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
-  readonly renderRow: (row: ThreadFeedActivity) => ReactNode;
+  readonly rowConfig: ThreadWorkLogRowConfig;
 }) {
   const estimatedRowsHeight = workLogRowsHeight(
     props.activities,
@@ -666,7 +754,26 @@ function ThreadWorkGroupList(props: {
       : props.rowSizing.fixedRowHeight + (index < props.activities.length - 1 ? WORK_ROW_GAP : 0);
   const renderItem = ({ item, index }: { item: ThreadFeedActivity; index: number }) => (
     <View className={index < props.activities.length - 1 ? "pb-px" : undefined}>
-      {props.renderRow(item)}
+      <ThreadWorkLogRow
+        row={item}
+        anchorKey={props.rowConfig.anchorKey}
+        copied={props.rowConfig.copiedRowId === item.id}
+        expanded={props.rowConfig.expandedRows[item.id] ?? false}
+        environmentId={props.rowConfig.environmentId}
+        threadId={props.rowConfig.threadId}
+        detailRef={props.rowConfig.detailRef}
+        workspaceRoot={props.rowConfig.workspaceRoot}
+        iconSubtleColor={props.rowConfig.iconSubtleColor}
+        onCopyRow={props.rowConfig.onCopyRow}
+        onToggleRow={props.rowConfig.onToggleRow}
+        renderImage={props.rowConfig.renderImage}
+        renderReasoning={props.rowConfig.renderReasoning}
+        onPressPreview={props.rowConfig.onPressPreview}
+        {...(props.rowConfig.onOpenLiveView === undefined
+          ? {}
+          : { onOpenLiveView: props.rowConfig.onOpenLiveView })}
+        themeAppearance={props.rowConfig.themeAppearance}
+      />
     </View>
   );
 
@@ -685,7 +792,7 @@ function ThreadWorkGroupList(props: {
           restoringPosition && initialPosition ? { keys: [initialPosition.rowId] } : undefined
         }
         recycleItems={false}
-        extraData={props.renderRow}
+        extraData={props.rowConfig}
         renderItem={renderItem}
         sharedValues={sharedValues}
         onLayout={finishPendingAppend}
@@ -858,7 +965,7 @@ export function SetupScriptSkipButton(props: SetupScriptSkipProps) {
   );
 }
 
-const ThreadWorkLogRow = function ThreadWorkLogRow(
+const ThreadWorkLogRow = memo(function ThreadWorkLogRow(
   props: Omit<
     ThreadWorkLogProps,
     | "continuesWorkLog"
@@ -1073,9 +1180,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     );
   const toolPresentation = resolveWorkEntryToolPresentation(row.workEntry);
   const computerUse = computerUseRun(row.projectedItem.item);
+  const screenCellInline = screenCell ? formatScreenCellInlineRow(screenCell) : null;
+  const screenCellSurface = screenCell ? screenCellSurfaceKind(screenCell) : null;
   const previewText = relativizeWorkLabelPaths(
     row.groupStandIn?.label ??
-      screenCell?.title ??
+      screenCellInline?.primary ??
       computerUse?.summary ??
       workEntryRowLabel(row.workEntry, false, props.workspaceRoot),
     row.workEntry.changedFiles,
@@ -1084,11 +1193,14 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const answerPreview = row.workEntry.questionAnswer
     ? getQuestionAnswerPreview(row.workEntry.questionAnswer)
     : null;
-  const toolSummary = workEntryToolSummary(row.workEntry.structuredPayload);
+  const toolSummary =
+    screenCellInline !== null
+      ? screenCellInline.meta
+      : workEntryToolSummary(row.workEntry.structuredPayload);
   const accessiblePreview = [previewText, answerPreview, toolSummary].filter(Boolean).join(": ");
   const displayText = relativizeWorkLabelPaths(
     row.groupStandIn?.label ??
-      screenCell?.title ??
+      screenCellInline?.primary ??
       workEntryRowLabel(row.workEntry, expanded, props.workspaceRoot),
     row.workEntry.changedFiles,
     props.workspaceRoot,
@@ -1108,10 +1220,20 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       : null;
   const computerUseApp = computerUse ? computerUseAppName(computerUse.app, observedApp) : null;
   const toolIcon =
-    row.workEntry.toolIcon ??
-    row.workEntry.toolSource?.icon ??
-    (computerUse ? computerUseAppToolIcon(computerUse.app, observedApp) : undefined);
-  const icon = reasoning ? "brain" : (toolPresentation?.icon ?? workRowSymbolName(row.icon));
+    screenCellSurface !== null
+      ? undefined
+      : (row.workEntry.toolIcon ??
+        row.workEntry.toolSource?.icon ??
+        (computerUse ? computerUseAppToolIcon(computerUse.app, observedApp) : undefined));
+  const icon: WorkContentIcon = reasoning
+    ? "brain"
+    : screenCellSurface !== null
+      ? screenCellSurface === "browser"
+        ? "browser"
+        : screenCellSurface === "phone"
+          ? "device"
+          : "computer"
+      : (toolPresentation?.icon ?? workRowSymbolName(row.icon));
   const lineCounts = fileChangeLineCounts(row.projectedItem.item);
 
   return (
@@ -1322,7 +1444,12 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             contentContainerStyle={{ paddingRight: 8 }}
           >
             {reasoning ? (
-              props.renderReasoning(reasoning.text)
+              <LiveReasoningMarkdown
+                detailRef={props.detailRef}
+                row={row}
+                fallbackText={reasoning.text}
+                renderReasoning={props.renderReasoning}
+              />
             ) : call ? (
               [
                 commandCodeText(call.command, props.themeAppearance),
@@ -1391,7 +1518,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       ) : null}
     </Animated.View>
   );
-};
+});
 
 export function ThreadWorkGroupToggle(props: {
   readonly environmentId: EnvironmentId;
@@ -1408,15 +1535,26 @@ export function ThreadWorkGroupToggle(props: {
   readonly hasFailure: boolean;
   readonly shimmer: boolean;
   readonly thought?: string | undefined;
+  readonly detailRef?: ScopedThreadRef | null | undefined;
+  readonly liveThoughtItem?: OrchestrationV2ProjectedTurnItem | undefined;
   readonly lineCounts?: WorkLogLineCounts | undefined;
   readonly trailing?: ReactNode;
   readonly onToggle: () => void;
 }) {
+  const liveReasoningText = useReasoningText(
+    props.liveThoughtItem ? (props.detailRef ?? null) : null,
+    props.liveThoughtItem,
+  );
+  const liveThought =
+    liveReasoningText !== null && liveReasoningText.trim() !== ""
+      ? compactWorkEntryText(liveThoughtLine(liveReasoningText))
+      : undefined;
+  const thought = liveThought || props.thought;
   const summaryLabel = props.lineCounts
     ? `${props.summary}, ${lineCountsAccessibilityText(props.lineCounts)}`
     : props.summary;
   const statusLabel = props.hasFailure ? `${summaryLabel}, tool call failed` : summaryLabel;
-  const accessibilityLabel = props.thought ? `${props.thought} ${statusLabel}` : statusLabel;
+  const accessibilityLabel = thought ? `${thought} ${statusLabel}` : statusLabel;
   const icon =
     props.summaryToolIcon ??
     (props.toolSurface
@@ -1425,7 +1563,7 @@ export function ThreadWorkGroupToggle(props: {
 
   return (
     <WorkLogBlock layout="group-header">
-      {props.thought ? (
+      {thought ? (
         <Pressable
           accessible={false}
           onPress={props.onToggle}
@@ -1441,7 +1579,7 @@ export function ThreadWorkGroupToggle(props: {
             ellipsizeMode="tail"
             className="min-w-0 flex-1 py-0.5 text-sm text-foreground-muted"
           >
-            {props.thought}
+            {thought}
           </Text>
         </Pressable>
       ) : null}

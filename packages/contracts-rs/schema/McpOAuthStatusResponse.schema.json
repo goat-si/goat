@@ -1,0 +1,203 @@
+{
+  "$defs": {
+    "McpOAuthClientKind": {
+      "description": "How GOAT obtained its OAuth client id for a server.",
+      "oneOf": [
+        {
+          "const": "dynamic",
+          "description": "RFC 7591 Dynamic Client Registration.",
+          "type": "string"
+        },
+        {
+          "const": "static",
+          "description": "A client id the person entered.",
+          "type": "string"
+        }
+      ]
+    },
+    "McpOAuthConnection": {
+      "description": "One HTTP MCP server's OAuth connection, metadata only.",
+      "properties": {
+        "client": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpOAuthClientKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpOAuthErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAtMs": {
+          "description": "When the current access token expires (Unix ms), if the server said.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "issuer": {
+          "description": "Authorization server issuer, once discovered.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "server": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/McpOAuthState"
+        },
+        "updatedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "server",
+        "state"
+      ],
+      "type": "object"
+    },
+    "McpOAuthErrorCode": {
+      "description": "Fixed, secret-free reason a sign-in or refresh failed.",
+      "oneOf": [
+        {
+          "const": "not_http_server",
+          "description": "The server is not a configured HTTP MCP server.",
+          "type": "string"
+        },
+        {
+          "const": "oauth_unsupported",
+          "description": "The server did not advertise OAuth (no RFC 9728 / RFC 8414 metadata).",
+          "type": "string"
+        },
+        {
+          "const": "discovery",
+          "description": "Metadata could not be fetched or did not validate (issuer or resource mismatch).",
+          "type": "string"
+        },
+        {
+          "const": "unsafe_endpoint",
+          "description": "A metadata, registration or token URL pointed somewhere GOAT refuses to call (SSRF guard).",
+          "type": "string"
+        },
+        {
+          "const": "pkce_unsupported",
+          "description": "The authorization server does not offer PKCE S256.",
+          "type": "string"
+        },
+        {
+          "const": "registration_unavailable",
+          "description": "No registration endpoint and no static client id.",
+          "type": "string"
+        },
+        {
+          "const": "registration",
+          "description": "Dynamic Client Registration failed.",
+          "type": "string"
+        },
+        {
+          "const": "token_exchange",
+          "description": "The authorization code exchange failed.",
+          "type": "string"
+        },
+        {
+          "const": "refresh",
+          "description": "Refreshing the access token failed.",
+          "type": "string"
+        },
+        {
+          "const": "invalid_state",
+          "description": "The callback state is unknown, used or expired.",
+          "type": "string"
+        },
+        {
+          "const": "issuer_mismatch",
+          "description": "The callback `iss` did not match the authorization server (RFC 9207).",
+          "type": "string"
+        },
+        {
+          "const": "access_denied",
+          "description": "The person or the server declined the authorization.",
+          "type": "string"
+        },
+        {
+          "const": "store",
+          "description": "The encrypted token store could not be read or written.",
+          "type": "string"
+        },
+        {
+          "const": "invalid_request",
+          "description": "The request was malformed.",
+          "type": "string"
+        }
+      ]
+    },
+    "McpOAuthState": {
+      "description": "Sign-in state of one HTTP MCP server.",
+      "oneOf": [
+        {
+          "const": "signed_out",
+          "description": "No OAuth session: engines get the server with its configured headers only.",
+          "type": "string"
+        },
+        {
+          "const": "pending",
+          "description": "A browser sign-in was started and its callback has not arrived yet.",
+          "type": "string"
+        },
+        {
+          "const": "connected",
+          "description": "Tokens are stored; engines reach the server through the gateway.",
+          "type": "string"
+        },
+        {
+          "const": "needs_sign_in",
+          "description": "The server refused the stored tokens and refresh failed: sign in again.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`GET /api/mcp/oauth/status`: one entry per configured HTTP MCP server.",
+  "properties": {
+    "connections": {
+      "items": {
+        "$ref": "#/$defs/McpOAuthConnection"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "connections"
+  ],
+  "title": "McpOAuthStatusResponse",
+  "type": "object"
+}

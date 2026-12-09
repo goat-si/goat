@@ -1,5 +1,6 @@
 import { ToolRowDecorationsContext } from "../../goat2/timeline/toolRowDecorations";
 import { screenRunPresentation } from "../../goat2/timeline/screenCellRow";
+import { ScreenRunInlineSummary, ScreenRunRowIcon } from "../../seam/components/chat/ScreenRunInline";
 import { SetupRefusalContext, SetupRefusalPrompt } from "../../seam/goat2/worktree/setupRefusalContext";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import { ScreenCellThumbnails } from "./ScreenCellThumbnails";
@@ -478,7 +479,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const hasHistory = hasComputerUseHistory(workEntry.projectedItem?.item);
 
   const canExpandProjectedItem =
-    Boolean(screenMeta?.calls?.length) || hasHistory ||
+    Boolean(screenMeta?.calls?.length || screenMeta?.steps?.length || screenMeta?.errorCode) || hasHistory ||
     ((noticeMessage === null || noticeCutOff) &&
       (plainOutput !== undefined
         ? Boolean(plainOutput || viewedImage || workEntry.questionAnswer || plainOutputFetches)
@@ -561,17 +562,29 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               : (computerUseApp ?? undefined)
           }
         >
-          <ToolActivityIconView
-            icon={entryToolIcon}
-            fallbackName={entryIconName}
-            className="block size-[0.71875rem] shrink-0 stroke-2"
-            muted
-          />
+          {screenMeta && !showWarningIndicator && !showDestructiveRowStyle ? (
+            <ScreenRunRowIcon screenRun={screenMeta} />
+          ) : (
+            <ToolActivityIconView
+              icon={entryToolIcon}
+              fallbackName={entryIconName}
+              className="block size-[0.71875rem] shrink-0 stroke-2"
+              muted
+            />
+          )}
         </span>
       }
       label={
         <div className="min-w-0 flex-1 overflow-hidden">
           <p className="flex min-w-0 w-full items-baseline gap-1.5 text-work-log">
+            {screenMeta ? (
+              <ScreenRunInlineSummary
+                screenRun={screenMeta}
+                outcome={screenPresentation?.outcome}
+                fallbackTitle={previewText}
+              />
+            ) : (
+              <>
             {changedFilesTooltip !== null && !isReasoning && threadLabel === null ? (
               <Tooltip>
                 <TooltipTrigger render={<span ref={labelRef} className={labelClassName} />}>
@@ -605,11 +618,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               </span>
             )}
 
-            {screenPresentation?.outcome ? (
-              <span className="shrink-0 rounded-sm bg-muted px-1.5 text-2xs text-muted-foreground" data-screen-outcome={screenPresentation.outcome}>
-                {screenPresentation.outcome}
-              </span>
-            ) : null}
             {answerPreview ? (
               <span
                 className={cn(
@@ -628,6 +636,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               <span className="min-w-0 truncate text-muted-foreground">{toolSummary}</span>
             ) : null}
             {lineCounts ? <WorkLogLineCountsLabel counts={lineCounts} /> : null}
+              </>
+            )}
           </p>
         </div>
       }

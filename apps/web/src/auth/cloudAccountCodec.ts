@@ -53,7 +53,7 @@ export interface CloudAccountMeshJoinInfo {
 export interface CloudAccountStatusPayload {
   readonly authenticated: boolean;
   readonly authGateRequired: boolean;
-  readonly status: "anonymous" | "signed_in" | "error";
+  readonly status: "anonymous" | "signed_in" | "deleting" | "error";
   readonly loginUrl: string;
   readonly providers: {
     readonly google: CloudProviderAvailability;
@@ -62,6 +62,13 @@ export interface CloudAccountStatusPayload {
   readonly account: CloudAccountInfo | null;
   readonly earlyAccess: CloudEarlyAccessInfo | null;
   readonly meshJoin?: CloudAccountMeshJoinInfo | null;
+  readonly meshBound?: boolean;
+  readonly deletionPending?: boolean;
+  readonly pendingDeletionAccountId?: string | null;
+  readonly pendingDeletionEmail?: string | null;
+  readonly deletionHold?: boolean;
+  readonly activeRunsCount?: number | null;
+  readonly pushDevicesCount?: number;
 }
 
 export interface CloudLoginStartPayload {
@@ -215,11 +222,23 @@ export function parseCloudAccountStatus(raw: unknown): CloudAccountStatusPayload
     : null;
   const authenticated = rec.authenticated === true && account !== null && account.accountId.length > 0;
   const rawStatus = asString(rec.status);
-  const status: CloudAccountStatusPayload["status"] =
-    rawStatus === "signed_in" || authenticated ? "signed_in" : rawStatus === "error" ? "error" : "anonymous";
+  const deletionPending = rec.deletionPending === true || rawStatus === "deleting";
+  const status: CloudAccountStatusPayload["status"] = deletionPending
+    ? "deleting"
+    : rawStatus === "signed_in" || authenticated
+      ? "signed_in"
+      : rawStatus === "error"
+        ? "error"
+        : "anonymous";
   const meshJoin = parseMeshJoinInfo(rec.meshJoin);
+  const meshBound = rec.meshBound === true;
+  const pendingDeletionAccountId = asString(rec.pendingDeletionAccountId);
+  const pendingDeletionEmail = asString(rec.pendingDeletionEmail);
+  const deletionHold = rec.deletionHold === true;
+  const activeRunsCount = asNullableNumber(rec.activeRunsCount);
+  const pushDevicesCount = asNullableNumber(rec.pushDevicesCount) ?? 0;
   return {
-    authenticated,
+    authenticated: deletionPending ? false : authenticated,
     authGateRequired: rec.authGateRequired === true,
     status,
     loginUrl: asString(rec.loginUrl) ?? DEFAULT_LOGIN_URL,
@@ -227,9 +246,16 @@ export function parseCloudAccountStatus(raw: unknown): CloudAccountStatusPayload
       google: providersRec?.google === "disabled" ? "disabled" : "enabled",
       github: providersRec?.github === "enabled" ? "enabled" : "disabled",
     },
-    account: authenticated ? account : null,
-    earlyAccess: authenticated ? parseEarlyAccessInfo(rec.earlyAccess) : null,
+    account: !deletionPending && authenticated ? account : null,
+    earlyAccess: !deletionPending && authenticated ? parseEarlyAccessInfo(rec.earlyAccess) : null,
     ...(meshJoin ? { meshJoin } : {}),
+    meshBound,
+    deletionPending,
+    pendingDeletionAccountId: deletionPending ? pendingDeletionAccountId : null,
+    pendingDeletionEmail: deletionPending ? pendingDeletionEmail : null,
+    deletionHold,
+    activeRunsCount,
+    pushDevicesCount,
   };
 }
 
@@ -261,6 +287,11 @@ export function buildFakeAccountSnapshot(scene: AuthGateFakeScene, nowMs = Date.
           displayName: "Jun Kim",
           provider: "google",
         },
+        meshBound: true,
+        deletionPending: false,
+        deletionHold: false,
+        activeRunsCount: 0,
+        pushDevicesCount: 2,
         earlyAccess: {
           status: "earlyAccess",
           relayAllowed: true,
@@ -458,6 +489,7 @@ export function toAccountSessionState(snap: CloudAccountStoreSnapshot): AccountS
       accountId: snap.data.account.accountId,
       displayName: snap.data.account.displayName || snap.data.account.email,
       email: snap.data.account.email,
+      provider: snap.data.account.provider,
       plan: { name: tierName },
     };
     return { status: "signed_in", profile };

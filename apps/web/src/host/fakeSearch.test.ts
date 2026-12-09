@@ -10,7 +10,7 @@ function thread(id: string, title: string, updatedAt: string, projectId: string 
 function answer(runId: string, text: string, at: string): LogLine {
   return {
     v: 1, seq: 2, at, type: "item.completed", runId,
-    item: { id: "i", threadId: "t", ordinal: 0, status: "completed", updatedAt: at, body: { type: "assistant_message", messageId: "m-" + runId, text, streaming: false } },
+    item: { id: "i", threadId: "t", ordinal: 0, status: "completed", updatedAt: at, type: "assistant_message", messageId: "m-" + runId, text, streaming: false },
   } as unknown as LogLine;
 }
 

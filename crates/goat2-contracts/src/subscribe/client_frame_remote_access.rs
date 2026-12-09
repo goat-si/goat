@@ -352,6 +352,42 @@ macro_rules! client_frame_remote_access {
                 id: String,
                 accept: bool,
             },
+            /// Mint a single-use Pen 2 machine invite token so another computer can join this fleet over relays.
+            /// Never cached for replay (the reply holds a secret token). Local UI socket only.
+            #[serde(deserialize_with = "closed_machine_invite_create")]
+            #[schemars(extend("additionalProperties" = false))]
+            MachineInviteCreate {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+            },
+            /// Join another machine's Pen 2 fleet using a single-use invite token (`goat2pen1_...` / `goat2devpen1_...`).
+            /// Refused by Pen if this machine is already in a multi-member fleet. Never replayed. Local UI socket only.
+            #[serde(deserialize_with = "closed_machine_join_invite")]
+            #[schemars(extend("additionalProperties" = false))]
+            MachineJoinInvite {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// Single-use Pen 2 invite token minted by the target machine.
+                #[schemars(length(min = 8, max = 512), regex(pattern = r"^[\x21-\x7e]{8,512}$"))]
+                token: String,
+                /// Optional Pen name for this machine in the joined fleet.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(
+                    with = "String",
+                    length(min = 1, max = 32),
+                    regex(pattern = r"^[a-z0-9][a-z0-9._-]*$")
+                )]
+                name: Option<String>,
+            },
             /// Read this machine's owner name, machine name and how it reaches its other machines (first run, account
             /// menu). Never replayed: a repeat reads Pen and Tailscale again. Local UI socket only.
             #[serde(deserialize_with = "closed_identity_read")]

@@ -148,7 +148,11 @@ export function useMobileGoatBotModelMenu() {
     main,
   );
   if (model === null) return null;
-  const rawMenu = goatBotModelMenu(model.state, goatBotName(main));
+  const rawMenu = goatBotModelMenu(
+    model.state,
+    goatBotName(main),
+    model.settings.providerInstances,
+  );
   return {
     ...rawMenu,
     environmentId,

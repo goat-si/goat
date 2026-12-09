@@ -196,6 +196,11 @@ export declare const NotificationSettingsScreen: ComponentType<{
   /** A status line under the bot alerts row (a save that failed). */
   readonly botAlertsStatus: string | null;
   readonly botAlertsSaving: boolean;
+  /** Host-owned cross-surface notification settings (quiet hours, turn completion, phone-away/hold). */
+  readonly hostNotifications?: import("@goat2/contracts-rs").HostNotificationSettings;
+  readonly onHostNotificationsChange?: (value: import("@goat2/contracts-rs").HostNotificationSettings) => void;
+  readonly hostNotificationsSaving?: boolean;
+  readonly hostNotificationsStatus?: string | null;
 }>;
 /** P3-D: one diff line comment from the Changes tab, waiting for its thread's next message (opaque to GOAT 2 code). */
 export interface V1ReviewComment {

@@ -106,7 +106,14 @@ export async function startCloudAccountLogin(
   if (!deviceCode || !userCode || !verificationUri) {
     throw new Error("incomplete sign-in response from host");
   }
-  const expiresAtMs = asNullableNumber(rec?.expiresAtMs) ?? Date.now() + 10 * 60 * 1000;
+  const explicitExpiresInSec = asNullableNumber(rec?.expiresInSec) ?? asNullableNumber(rec?.expiresIn);
+  const rawExpiresAt = asNullableNumber(rec?.expiresAtMs) ?? asNullableNumber(rec?.expiresAt);
+  const expiresAtMs =
+    explicitExpiresInSec !== null && explicitExpiresInSec > 0
+      ? Date.now() + explicitExpiresInSec * 1000
+      : rawExpiresAt !== null && rawExpiresAt > 0
+        ? (rawExpiresAt < 10_000_000_000 ? rawExpiresAt * 1000 : rawExpiresAt)
+        : Date.now() + 10 * 60 * 1000;
   const intervalSec = Math.max(2, Math.min(30, asNullableNumber(rec?.intervalSec) ?? 5));
   return {
     provider: rec?.provider === "github" ? "github" : provider,

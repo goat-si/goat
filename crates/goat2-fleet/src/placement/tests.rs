@@ -650,3 +650,59 @@ fn a_lost_machine_is_skipped_and_the_next_healthy_one_is_chosen() {
         })
     );
 }
+
+/// P4-17: a host whose scheduler is holding new runs (restart recovery, a bounded update hold, a
+/// pressure hold) reports running 0, waiting N and can still read pressure ok with a low load. It
+/// is saturated: heavy work sent there only queues, so any host without a queue ranks first.
+#[test]
+fn a_host_holding_queued_runs_ranks_after_every_host_without_a_queue() {
+    let reqs = PlacementRequirements::default();
+    let mut held = candidate(Some("a-held"));
+    held.load_per_core = Some(0.05);
+    held.max_threads = None;
+    held.pending = 3;
+    let mut working = candidate(Some("b-working"));
+    working.load_per_core = Some(0.40);
+    working.max_threads = None;
+    working.running = 1;
+    working.heavy_slots = 2;
+
+    let r = score_and_rank_candidates(&[held.clone(), working.clone()], &reqs);
+    assert_eq!(r.recommended, Some(Some("b-working".to_owned())));
+    assert!(r.skipped.is_empty(), "a queue never excludes a host");
+    let out = Value::Object(r.to_json());
+    assert_eq!(out["eligible"][0]["host"], "b-working");
+    assert_eq!(out["eligible"][0]["waiting"], 0);
+    assert_eq!(out["eligible"][1]["host"], "a-held");
+    assert_eq!(out["eligible"][1]["waiting"], 3);
+    // Queued runs are busy work too: 1.5 each, on top of what the host holds. Load 0.5 keeps the
+    // score below the 100 ceiling so the full penalty shows.
+    let at_half = |pending: u32| {
+        let mut c = held.clone();
+        c.load_per_core = Some(0.5);
+        c.heavy_slots = 2;
+        c.pending = pending;
+        score_and_rank_candidates(&[c], &reqs).eligible[0].score
+    };
+    assert_eq!(at_half(0) - at_half(3), 4.5);
+
+    // Every host saturated: the one with the least work, queue included, is still recommended.
+    let mut less = held.clone();
+    less.host_key = Some("c-less".to_owned());
+    less.pending = 1;
+    less.load_per_core = Some(0.30);
+    let r = score_and_rank_candidates(&[held, less], &reqs);
+    assert_eq!(r.recommended, Some(Some("c-less".to_owned())));
+    assert_eq!(r.no_eligible_host(), None);
+
+    // Elevated pressure does not hold admission, so a host there with no queue starts the work at
+    // once and ranks before an ok host whose scheduler holds new runs.
+    let mut held_ok = candidate(Some("d-held-ok"));
+    held_ok.max_threads = None;
+    held_ok.pending = 5;
+    let mut elevated = candidate(Some("e-elevated"));
+    elevated.max_threads = None;
+    elevated.pressure_level = Some(HostPressureLevel::Elevated);
+    let r = score_and_rank_candidates(&[held_ok, elevated], &reqs);
+    assert_eq!(r.recommended, Some(Some("e-elevated".to_owned())));
+}

@@ -12,7 +12,8 @@ import {
 } from "@goat/client-runtime/work-log/computer-use";
 import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
-import { ChevronDownIcon, ClockIcon, MonitorIcon } from "../../../components/solar";
+import { ComputerUseIcon } from "../../../../components/icons/SurfaceUseIcons.tsx";
+import { ChevronDownIcon, ClockIcon } from "../../../components/solar";
 import { Badge } from "../../../components/ui/badge";
 import { cn } from "../../../lib/utils";
 import { ComputerUseHistorySection } from "./ComputerUseHistorySection.tsx";
@@ -231,7 +232,7 @@ export function ComputerUseRunCard(props: ComputerUseRunCardProps) {
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <MonitorIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          <ComputerUseIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
           {status !== null ? (
             <Badge size="sm" variant={STATUS_VARIANT[status]} data-computer-use-status={status}>
               {t(STATUS_LABEL_KEY[status])}

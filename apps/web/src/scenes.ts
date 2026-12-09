@@ -16,7 +16,7 @@ export function sceneUi(scene: string): Partial<UiState> {
     // Lane F verification scenes (not boards): v1 plan card and compaction row; an interrupted run.
     case "v1-rows": case "v1-interrupted": return { ...base, mode: "threads", threadId: "t-billing" };
     // P3-R verification scenes (not boards): Explored reads in the billing turn; Settings > General (tool calls in chat).
-    case "v1-toolcalls": case "v1-minimap": case "v1-inspector": case "v1-live-output": case "v1-html-render": case "v1-html-lost": return { ...base, mode: "threads", threadId: "t-billing" };
+    case "v1-toolcalls": case "v1-minimap": case "v1-inspector": case "v1-live-output": case "v1-html-render": case "v1-html-lost": case "v1-3use-chips": return { ...base, mode: "threads", threadId: "t-billing" };
     // Rich block alignment (not boards): a reply with tables, a chart, a live-html visual and Mermaid in the billing
     // thread and in the Reviewer bot's chat, sidebar and side panels closed so the chat has spare width
     // (e2e/chat-rich-block-alignment.spec.ts).

@@ -21,12 +21,17 @@ const harness = vi.hoisted(() => ({
   environments: [] as ReadonlyArray<GoatBotEnvironmentInput>,
   botRef: null as ChannelBotRef | null,
   loaded: true,
+  prefsLoading: false,
+  permitted: true,
+  sessionState: null as AsyncResult.AsyncResult<unknown, unknown> | null,
   supportsTaskThreads: false,
   /** Whether the host takes input tied to a task (a GOAT 2 host does not). */
   taskScopedIngest: true,
   listedTaskIds: [] as ReadonlyArray<string>,
   /** A computer's work list per bot ("env/main", "env/scout"); a missing key is not read yet. */
   lists: {} as Record<string, ReadonlyArray<string>>,
+  /** When true, missing list keys simulate an in-flight reconnect query (waiting: true). */
+  listPending: false,
   run: vi.fn(),
   save: vi.fn(),
   items: [] as ReadonlyArray<unknown>,
@@ -67,7 +72,10 @@ vi.mock("../../state/attachments", () => ({
 }));
 vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => true,
-  environmentSession: { preparedConnectionValueAtom: () => preparedConnection },
+  environmentSession: {
+    preparedConnectionValueAtom: () => preparedConnection,
+    sessionStateAtom: () => sessionStateAtom,
+  },
 }));
 vi.mock("../../state/use-composer-drafts", () => ({
   releaseUnusedComposerAttachmentFiles: harness.release,
@@ -76,16 +84,18 @@ const connection = AsyncResult.success({ phase: "connected", generation: 1 });
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: Atom.Atom<unknown>) =>
     atom === permissionAtom
-      ? true
+      ? harness.permitted
       : atom === taskIngestAtom
         ? harness.taskScopedIngest
-        : atom === connectionAtom
-        ? connection
-        : atom === historyStatusAtom
-          ? harness.historyStatus
-          : atom === historyErrorAtom
-            ? harness.historyError
-            : listAnswer(threadsAtoms.get(atom as Atom.Atom<unknown>)),
+        : atom === sessionStateAtom
+          ? (harness.sessionState ?? defaultSessionState)
+          : atom === connectionAtom
+            ? connection
+            : atom === historyStatusAtom
+              ? harness.historyStatus
+              : atom === historyErrorAtom
+                ? harness.historyError
+                : listAnswer(threadsAtoms.get(atom as Atom.Atom<unknown>)),
   useAtomSet: () => harness.save,
   useAtomRefresh: () => harness.refresh,
 }));
@@ -163,6 +173,8 @@ import { useMobileGoatBotSession } from "./useMobileGoatBotSession";
 
 const permissionAtom = Atom.make(true);
 const taskIngestAtom = Atom.make(true);
+const defaultSessionState = AsyncResult.success({ scopes: ["orchestration.operate"] });
+const sessionStateAtom = Atom.make<unknown>(defaultSessionState);
 const connectionAtom = Atom.make(connection);
 const detailAtom = Atom.make<unknown>(null);
 const historyStatusAtom = Atom.make<unknown>("live");
@@ -189,10 +201,12 @@ function rowsOf(ids: ReadonlyArray<string>) {
 }
 /** A scope's own list when a test sets one; otherwise listedTaskIds, unread while empty. */
 function listAnswer(scope: string | undefined) {
-  if (scope === undefined) return AsyncResult.initial();
+  if (scope === undefined) return AsyncResult.initial(false);
   const own = harness.lists[scope];
   if (own !== undefined) return rowsOf(own);
-  return harness.listedTaskIds.length > 0 ? rowsOf(harness.listedTaskIds) : AsyncResult.initial();
+  return harness.listedTaskIds.length > 0
+    ? rowsOf(harness.listedTaskIds)
+    : AsyncResult.initial(harness.listPending);
 }
 const registry = Object.assign(AtomRegistry.make(), {
   get: (atom: unknown) =>
@@ -244,10 +258,14 @@ export function setupSession() {
   harness.environments = [];
   harness.botRef = null;
   harness.loaded = true;
+  harness.prefsLoading = false;
+  harness.permitted = true;
+  harness.sessionState = AsyncResult.success({ scopes: ["orchestration.operate"] });
   harness.supportsTaskThreads = harness.openAsks = false;
   harness.taskScopedIngest = true;
   harness.listedTaskIds = [];
   harness.lists = {};
+  harness.listPending = false;
   harness.items = [];
   harness.itemReads.length = 0;
   harness.historyStatus = "live";

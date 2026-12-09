@@ -81,6 +81,9 @@ export abstract class HostClientConnection extends HostClientForge {
     for (const watch of this.vcsStatusWatches) this.subscribeVcsStatusWatch(watch);
     for (const watch of this.vcsBranchWatches) this.subscribeVcsBranchWatch(watch);
     for (const watch of this.previewFrameWatches) this.subscribePreviewFrameWatch(watch);
+    if (this.lastClientPresence) {
+      this.send({ type: "set_client_presence", seq: ++this.clientPresenceSeq, ...this.lastClientPresence });
+    }
   }
 
   private resetAfterClose() {

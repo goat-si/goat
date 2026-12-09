@@ -9,6 +9,8 @@ import ts from "typescript";
 interface MenuItemLike {
   readonly label?: string;
   readonly accelerator?: string;
+  readonly registerAccelerator?: boolean;
+  readonly click?: () => void;
   readonly submenu?: ReadonlyArray<MenuItemLike>;
 }
 
@@ -64,6 +66,20 @@ describe("DesktopApplicationMenu Cmd/Ctrl+W hygiene", () => {
         accelerators.some((acc) => /(?:^|\+)W$/i.test(acc)),
         false,
         `platform=${platform} must not register a global W menu accelerator, found: ${accelerators.join(", ")}`,
+      );
+    }
+  });
+
+  it("leaves Cmd/Ctrl+F to the renderer's thread and bot find bar (no menu accelerator claims it)", () => {
+    const { buildApplicationMenuTemplate } = loadDesktopApplicationMenu();
+    for (const platform of ["darwin", "linux", "win32"] as const) {
+      const accelerators = collectAccelerators(
+        buildApplicationMenuTemplate({ displayName: "GOAT 2", platform, startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {} }),
+      );
+      assert.equal(
+        accelerators.some((acc) => /(?:^|\+)F$/i.test(acc)),
+        false,
+        `platform=${platform} must not register a global F menu accelerator, found: ${accelerators.join(", ")}`,
       );
     }
   });
@@ -147,5 +163,47 @@ describe("DesktopApplicationMenu Cmd/Ctrl+W hygiene", () => {
     opened?.();
     opened?.();
     assert.equal(attachCount, 1);
+  });
+
+  it("exposes Settings and Keyboard Shortcuts menu items with registerAccelerator: false and no F/W accelerators", () => {
+    const { buildApplicationMenuTemplate } = loadDesktopApplicationMenu();
+    const flatten = (items: ReadonlyArray<MenuItemLike>): MenuItemLike[] =>
+      items.flatMap((item) => [item, ...(Array.isArray(item.submenu) ? flatten(item.submenu) : [])]);
+
+    for (const platform of ["darwin", "linux", "win32"] as const) {
+      const openSettings = mock.fn();
+      const openShortcutsHelp = mock.fn();
+      const template = buildApplicationMenuTemplate({
+        displayName: "GOAT 2",
+        platform,
+        startHost() {},
+        restartHost() {},
+        openSettings,
+        openShortcutsHelp,
+        zoomMain() {},
+        runMainContentsCommand() {},
+      });
+      const all = flatten(template);
+      const settingsItem = all.find((item) => item.label === "settings");
+      const shortcutsItem = all.find((item) => item.label === "keyboardShortcuts");
+      assert.ok(settingsItem, `platform=${platform} must expose Settings menu item`);
+      assert.equal(settingsItem.accelerator, "CmdOrCtrl+,");
+      assert.equal(settingsItem.registerAccelerator, false);
+      settingsItem.click?.();
+      assert.equal(openSettings.mock.callCount(), 1);
+
+      assert.ok(shortcutsItem, `platform=${platform} must expose Keyboard Shortcuts menu item`);
+      assert.equal(shortcutsItem.accelerator, "Shift+CmdOrCtrl+/");
+      assert.equal(shortcutsItem.registerAccelerator, false);
+      shortcutsItem.click?.();
+      assert.equal(openShortcutsHelp.mock.callCount(), 1);
+
+      const accelerators = collectAccelerators(template);
+      assert.equal(
+        accelerators.some((acc) => /(?:^|\+)[FW]$/i.test(acc)),
+        false,
+        `platform=${platform} must not register global F or W accelerators`,
+      );
+    }
   });
 });

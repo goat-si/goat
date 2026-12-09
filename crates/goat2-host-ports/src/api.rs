@@ -9,6 +9,7 @@
 
 pub use goat2_host_api::*;
 
+use crate::unshipped::Unshipped;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -169,6 +170,16 @@ pub trait WsHost: Send + Sync + 'static {
     fn disconnect_ui(&self, conn_id: u64) {
         let _ = conn_id;
     }
+    /// Record a fire-and-forget client surface presence heartbeat for `conn_id`.
+    /// When `is_phone` is true, the host forces `ClientSurfaceKind::Mobile`.
+    fn update_presence(
+        &self,
+        conn_id: u64,
+        is_phone: bool,
+        update: goat2_host_kit::presence_registry::PresenceUpdate,
+    ) {
+        let _ = (conn_id, is_phone, update);
+    }
     /// The `providers` list: the current value (`None` until the first probes finished) and
     /// every change.
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
@@ -192,7 +203,7 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_projects(
         &self,
     ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Err("this feed is not available yet".to_owned())
+        Err(Unshipped::Feed.message().to_owned())
     }
     fn watch_project_clones(
         &self,
@@ -430,6 +441,14 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = opts;
         None
     }
+    /// Builds a host-assembled, double-scrubbed problem report bundle (`POST /diagnostics/problem-report`).
+    async fn build_problem_report(
+        &self,
+        request: crate::diagnostics::ProblemReportRequest,
+    ) -> Option<crate::diagnostics::ProblemReportBundle> {
+        let _ = request;
+        None
+    }
     /// Resolves the bound device id for an authenticated Pen 2 `pen_node_id`, when known.
     fn peer_device_id(&self, _pen_node_id: &str) -> Option<String> {
         None
@@ -524,6 +543,11 @@ pub trait WsHost: Send + Sync + 'static {
     }
     /// The desktop tab relay screen cells use (P3-S); None = this host takes no relay.
     fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
+        None
+    }
+    /// The screen cell supervisor: `screen.app({ host })` routing and this machine's own desktop
+    /// engine for another machine's remote app calls. None = no desktop automation here.
+    fn desktop_screen_supervisor(&self) -> Option<Arc<crate::screen::supervisor::Supervisor>> {
         None
     }
     /// This host's test-only overflow trigger (the mesh test switch, debug builds only); None everywhere else.
@@ -641,6 +665,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_code_join(&self) -> bool {
         false
     }
+    /// This host answers `machine_invite_create` and `machine_join_invite`: sent as
+    /// `host_status.machineInvite`.
+    fn serves_machine_invite(&self) -> bool {
+        false
+    }
     /// Machines waiting to join through this one with a code: sent as `host_status.codeJoins` (the host wakes the
     /// status feed when the list changes).
     fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
@@ -748,6 +777,10 @@ pub trait WsHost: Send + Sync + 'static {
     /// Current Remote MCP Connect status, settings, tunnel state, and active grant metadata.
     async fn remote_mcp_status(&self) -> Result<serde_json::Value, RemoteMcpHttpError> {
         Err(RemoteMcpHttpError::not_supported())
+    }
+    /// The MCP OAuth broker behind `/api/mcp/oauth/*` (W4-5); None leaves those routes unmounted.
+    fn mcp_oauth_api(&self) -> Option<std::sync::Arc<dyn crate::mcp_oauth::McpOAuthApi>> {
+        None
     }
     /// Update opt-in Remote MCP settings (`enabled`, `defaultScope`, `gatewayUrl`) and reconcile
     /// the outbound WebSocket tunnel immediately.

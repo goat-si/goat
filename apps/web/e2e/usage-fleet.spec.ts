@@ -65,6 +65,7 @@ async function openFleetUsage(page: Page, theme: "light" | "dark") {
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.addInitScript((mode) => window.localStorage.setItem("goat2:theme", mode), theme);
   await page.goto("/?fake=1");
+  await page.waitForFunction(() => "__goat2FakeHost" in window);
 
   const now = Date.now();
   const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString();
@@ -89,16 +90,33 @@ async function openFleetUsage(page: Page, theme: "light" | "dark") {
   };
   const local = [codexEntry({ checkedAt: at, sessionUsed: 34, weeklyUsed: 33, sessionReset: aSession, weeklyReset: aWeekly }), ...missing(at)];
 
-  await page.evaluate(({ machines, local }) => {
+  // Track C-2: remote machines come only from the host's subscribe_fleet_usage feed, as goat2-host serves it: each
+  // reading with the route its instance used (an OpenCodex endpoint is "custom").
+  const fleetUsage = Object.entries(machines).map(([nodeId, entries]) => ({
+    machine: { nodeId, name: nodeId },
+    state: "online",
+    lastSeenAt: iso(-5_000),
+    providers: entries.flatMap((entry) => {
+      if (!("usage" in entry)) return [];
+      const route = (entry.probe.auth as { endpoint?: string }).endpoint !== undefined ? "custom" : "native";
+      return [{ instanceId: entry.instanceId, driver: entry.driver, usage: { ...entry.usage, route } }];
+    }),
+  }));
+  await page.evaluate(({ fleetUsage, local }) => {
     const host = (window as unknown as {
-      __goat2FakeHost: { serveFleetProviders(byNode: unknown, local: unknown): void; showFleetSnapshot(snapshot: unknown): void };
+      __goat2FakeHost: {
+        serveFleetProviders(byNode: unknown, local: unknown): void;
+        serveFleetUsage(machines: unknown): void;
+        showFleetSnapshot(snapshot: unknown): void;
+      };
     }).__goat2FakeHost;
-    host.serveFleetProviders(machines, local);
+    host.serveFleetProviders({}, local);
+    host.serveFleetUsage(fleetUsage);
     const machine = (nodeId: string, remote: boolean) => ({
       status: { machine: { nodeId, name: nodeId }, state: "online", version: "0.0.0+demo", ...(remote ? { path: "direct" } : {}) },
     });
-    host.showFleetSnapshot({ machines: [machine("cc-01", false), ...Object.keys(machines).map((nodeId) => machine(nodeId, true))] });
-  }, { machines, local });
+    host.showFleetSnapshot({ machines: [machine("cc-01", false), ...fleetUsage.map((m) => machine(m.machine.nodeId, true))] });
+  }, { fleetUsage, local });
 
   // The rail button's title names the platform shortcut (⌘U or Ctrl+U); its name is the same everywhere.
   await page.getByRole("button", { name: "Usage", exact: true }).click();
@@ -115,6 +133,13 @@ for (const theme of ["light", "dark"] as const) {
   test("Usage fleet: one OpenCodex account on three machines shows once; unset providers collapse (" + theme + ")", async ({ page }) => {
     const usage = await openFleetUsage(page, theme);
     await page.screenshot({ path: join(out, "usage-fleet-" + theme + ".png") });
+
+    // One host stream for every machine: the page opened no provider stream per remote machine.
+    const perMachine = await page.evaluate(() =>
+      (window as unknown as { __goat2FakeHost: { received: Array<{ type: string; machine?: unknown }> } }).__goat2FakeHost.received
+        .filter((f) => f.type === "subscribe_providers" && f.machine !== undefined).length,
+    );
+    expect(perMachine).toBe(0);
 
     // Account A from three OpenCodex machines is one card listing all three; the freshest reading (cc-01) is shown.
     const likely = usage.locator("[data-usage-account-card]").filter({ has: page.locator("[data-usage-account-inferred]") });

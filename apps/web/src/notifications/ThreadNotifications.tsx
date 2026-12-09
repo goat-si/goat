@@ -8,6 +8,7 @@ import { useClient } from "../host/HostProvider.tsx";
 import { botRows, type HostState } from "../host/store.ts";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { startThreadNotifications, type NotificationEnv } from "./coordinator.ts";
+import { startClientPresence } from "./clientPresence.ts";
 import { activeInboxThreadId } from "../inbox/inboxSelection.ts";
 import { notificationPrefs } from "./prefs.ts";
 import { setNotificationBadge } from "./badge.ts";
@@ -70,23 +71,36 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
 
   useEffect(() => notificationPrefs.attach(client), [client]);
 
-  useEffect(
-    () =>
-      startThreadNotifications({
-        kit: v1Notifications,
-        // The client itself: watchCards wakes it from host frames, also while the window is hidden or covered (no
-        // animation frames then; S19), coalesced and with the changed cards only.
-        source: client,
-        env: domEnv(),
-        threadAlerts: notificationPrefs.threadAlerts,
-        botAlerts: notificationPrefs.botAlerts,
-        openThreadIds: () => threadsOnScreen(ui.get(), client.getSnapshot().state),
-        inboxFocused: () => ui.get().mode === "inbox",
-        open: (threadId) => ui.set(openThreadPatch(threadId, client.getSnapshot().state)),
-        announce: region.announce,
-      }),
-    [client, ui, region],
-  );
+  useEffect(() => {
+    const stopNotif = startThreadNotifications({
+      kit: v1Notifications,
+      // The client itself: watchCards wakes it from host frames, also while the window is hidden or covered (no
+      // animation frames then; S19), coalesced and with the changed cards only.
+      source: client,
+      env: domEnv(),
+      threadAlerts: notificationPrefs.threadAlerts,
+      botAlerts: notificationPrefs.botAlerts,
+      hostNotifications: notificationPrefs.hostNotifications,
+      openThreadIds: () => threadsOnScreen(ui.get(), client.getSnapshot().state),
+      inboxFocused: () => ui.get().mode === "inbox",
+      open: (threadId) => ui.set(openThreadPatch(threadId, client.getSnapshot().state)),
+      announce: region.announce,
+    });
+    const stopPresence = startClientPresence({
+      client,
+      ui,
+      openThreadIds: threadsOnScreen,
+      isDesktop: () => Boolean(window.goat2Desktop),
+      bannersDeliverable: () =>
+        v1Notifications.hasDesktopNotifications(v1Notifications.mode()) &&
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted",
+    });
+    return () => {
+      stopNotif();
+      stopPresence();
+    };
+  }, [client, ui, region]);
 
   // v1 applyMode (:734-743): browsers need a gesture before audio plays later; Electron needs none.
   useEffect(() => {

@@ -3,7 +3,7 @@ import { ComposerContextId } from "@goat/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { EnvironmentId } from "@goat/contracts";
 import { encodeComposerContextFragment } from "@goat/shared/composerContextClipboard";
 import { collectComposerContextReferences } from "@goat/shared/composerContextReferences";
@@ -23,6 +23,8 @@ import {
   useComposerDraft,
 } from "../state/use-composer-drafts";
 import { importComposerContextClipboard } from "../lib/composerContextClipboard";
+import { chipPastedThreadLinks } from "../lib/pastedThreadChips";
+import { environmentThreadShells } from "../state/threads";
 import { useThreadContextHosts } from "../lib/useThreadContextHosts";
 import { startComposerDraftOperation } from "../state/composerDraftOperations";
 import { appAtomRegistry } from "../state/atom-registry";
@@ -64,16 +66,47 @@ export function ComposerEditor({
   const preferredEnterBehavior = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value.composerEnterBehavior
     : undefined;
-  const contextHistory = createComposerDraftContextHistory();
+  const contextHistory = useMemo(() => createComposerDraftContextHistory(), [draftKey]);
   useEffect(() => () => contextHistory.dispose(), [contextHistory]);
-  const changeText = (text: string) => {
+  // The caret after a pasted link became a chip: the native editor then reports the raw paste's selection for the same
+  // edit, which would land inside the new reference.
+  const chippedCaret = useRef<{ readonly text: string; readonly caret: number } | null>(null);
+  const changeText = (incoming: string) => {
+    const before = draftKey ? getComposerDraftSnapshot(draftKey) : draft;
+    // A pasted thread link (Copy thread, an agent's goat-thread:// link) becomes a thread chip, as on the web.
+    const chipped =
+      draftKey && environmentId && !props.readOnly && props.editable !== false
+        ? chipPastedThreadLinks({
+            previousText: before.text,
+            text: incoming,
+            environmentId,
+            contextThreadId: null,
+            shells: appAtomRegistry.get(environmentThreadShells.quietThreadShellsAtom),
+          })
+        : null;
+    const text = chipped?.text ?? incoming;
     const restored = contextHistory.restore(
       text,
       draftKey ? getComposerDraftSnapshot(draftKey) : draft,
     );
     props.onChangeText(text);
     if (draftKey) {
-      setComposerDraftContext(draftKey, restored.context);
+      if (chipped) {
+        const added = new Set<string>(chipped.records.map((record) => record.contextId));
+        const kept = (restored.context?.records ?? []).filter(
+          (record) => !added.has((record as { readonly contextId: string }).contextId),
+        );
+        setComposerDraftContext(draftKey, {
+          ...restored.context,
+          version: 1,
+          records: [...kept, ...chipped.records],
+        });
+        rememberComposerDraftSelection(draftKey, text, { start: chipped.caret, end: chipped.caret });
+        chippedCaret.current = { text, caret: chipped.caret };
+      } else {
+        chippedCaret.current = null;
+        setComposerDraftContext(draftKey, restored.context);
+      }
       appendComposerDraftAttachments(draftKey, restored.attachments, { allowOverflow: true });
     }
   };
@@ -203,13 +236,13 @@ export function ComposerEditor({
           }
           setSelected(selection);
         }}
-        onSelectionChange={(selection) => {
-          if (draftKey)
-            rememberComposerDraftSelection(
-              draftKey,
-              getComposerDraftSnapshot(draftKey).text,
-              selection,
-            );
+        onSelectionChange={(raw) => {
+          const draftText = draftKey ? getComposerDraftSnapshot(draftKey).text : props.value;
+          const pending = chippedCaret.current;
+          chippedCaret.current = null;
+          const selection =
+            pending !== null && pending.text === draftText ? { start: pending.caret, end: pending.caret } : raw;
+          if (draftKey) rememberComposerDraftSelection(draftKey, draftText, selection);
           props.onSelectionChange?.(selection);
         }}
       />

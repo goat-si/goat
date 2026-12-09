@@ -1,6 +1,7 @@
 //! report_result and the schedule writes: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
+use goat2_host_ports::unshipped::Unshipped;
 
 impl Host {
     /// The [McpHost::report_result] effect.
@@ -812,11 +813,7 @@ fn schedule_create_refusal(
         return Some(err(ErrorCode::InvalidRequest, "invalid_params", msg));
     }
     if args.fresh_session == Some(true) {
-        return Some(err(
-            ErrorCode::Unavailable,
-            "not_available",
-            "freshSession is not available yet; use bindToCurrentThread: false for a fresh thread per run",
-        ));
+        return Some(Unshipped::FreshSession.surface());
     }
     (args.schedule.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook)
         .then(webhook_unavailable)
@@ -830,11 +827,7 @@ fn schedule_update_refusal(
         return Some(err(ErrorCode::InvalidRequest, "invalid_params", msg));
     }
     if args.fresh_session == Some(true) {
-        return Some(err(
-            ErrorCode::Unavailable,
-            "not_available",
-            "freshSession is not available yet; use bindToCurrentThread: false for a fresh thread per run",
-        ));
+        return Some(Unshipped::FreshSession.surface());
     }
     args.schedule
         .as_ref()
@@ -843,9 +836,5 @@ fn schedule_update_refusal(
 }
 
 fn webhook_unavailable() -> SurfaceResult {
-    err(
-        ErrorCode::Unavailable,
-        "not_available",
-        "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
-    )
+    Unshipped::WebhookSchedule.surface()
 }

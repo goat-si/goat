@@ -325,6 +325,8 @@ pub(super) fn dedupe_args(frame: &Command) -> Value {
         Command::SshHostPrepare {
             join_code: Some(_), ..
         } => true,
+        // Machine join invite carries a single-use Pen 2 join token secret: digest only.
+        Command::MachineJoinInvite { .. } => true,
         _ => false,
     };
     if secret { digest_of(&args) } else { args }

@@ -180,7 +180,7 @@ packages/contracts/src/hubSettings.ts
 packages/contracts/src/humanStepResult.ts
 packages/contracts/src/index.ts
 adapted:packages/contracts/src/ipc.ts 4c712f2cb449e963e332131fc0c706fd6f41575451db4385421ef424d20fb901  # GOAT 2 browser2150 + perf1800 + verdict92: idle close IPC, responsiveness, downloading and slow-loading states
-adapted:packages/contracts/src/keybindings.ts e2262138227e7d0669191357e9a6b1cca84c3c2a732b527a51719664e926281a  # GOAT 2 shortcut commands and labels
+adapted:packages/contracts/src/keybindings.ts 16f8de4627afc6d8dbe70d400b2f3e4046f854c8c19fe6e7cb0a8c69edb5dd7a  # GOAT 2 shortcut commands and labels
 packages/contracts/src/legacyT3Names.ts
 packages/contracts/src/mcpApps.ts
 packages/contracts/src/mcpClampedInt.ts
@@ -200,7 +200,7 @@ packages/contracts/src/memoryRpc.ts
 packages/contracts/src/memoryStoreBudget.ts
 packages/contracts/src/memorySuggestions.ts
 packages/contracts/src/messageSenderNote.ts
-packages/contracts/src/model.ts
+adapted:packages/contracts/src/model.ts 76b2658bd0e6b1af5860eff41b8660ad102b051c8e7227028b5ee9c204b1694a  # GOAT 2 native video input: optional ModelCapabilities.videoInput schema field for provider/model video capability projection
 packages/contracts/src/modelSelection.ts
 packages/contracts/src/notes.ts
 packages/contracts/src/notesRpc.ts

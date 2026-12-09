@@ -253,7 +253,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::super::{
-        AccountHttpEnv, PenAccountClient, PenAccountError, router_with_client_and_data_dir,
+        AccountHttpEnv, PenAccountClient, PenAccountError, router_with_client_and_host,
     };
     use crate::http_guard::HttpGuard;
 
@@ -295,9 +295,10 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let guard = HttpGuard::for_server(port);
-        let app = router_with_client_and_data_dir(
+        let app = router_with_client_and_host(
             client,
             data_dir,
+            None,
             AccountHttpEnv::for_test(false, false, "https://auth.trygoat.ai"),
             ui_token.to_owned(),
             guard,
@@ -467,8 +468,11 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
         let calls = client.calls.lock().unwrap();
-        assert_eq!(calls[0]["op"], "account.login.complete");
-        assert_eq!(calls[0]["hasHostPhones"], true);
+        let complete_call = calls
+            .iter()
+            .find(|c| c["op"] == "account.login.complete")
+            .expect("account.login.complete call");
+        assert_eq!(complete_call["hasHostPhones"], true);
         handle.abort();
     }
 }

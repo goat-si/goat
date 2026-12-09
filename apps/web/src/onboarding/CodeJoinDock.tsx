@@ -63,13 +63,15 @@ export function CodeJoinDock() {
       data-code-join-dock=""
       style={{
         position: "fixed",
-        right: 20,
-        bottom: 20,
+        right: 16,
+        bottom: 16,
         zIndex: 900,
         display: "flex",
         flexDirection: "column",
         gap: 12,
-        maxWidth: 380,
+        maxWidth: "min(380px, calc(100vw - 32px))",
+        maxHeight: "calc(100dvh - 32px)",
+        overflowY: "auto",
       }}
     >
       {visibleRequests.map((request) => (

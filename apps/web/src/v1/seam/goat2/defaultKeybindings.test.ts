@@ -2,7 +2,8 @@
 // The global core (rules that hold anywhere, not only in a feature's focus such as the terminal, file tree,
 // preview, usage page, model picker or composer) is about 35 commands; feature keys stay as feature defaults.
 import { describe, expect, it } from "vitest";
-import { DEFAULT_KEYBINDINGS } from "@goat/shared/keybindings";
+import { DEFAULT_KEYBINDINGS, DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+import { buildKeybindingRows } from "../../components/settings/KeybindingsSettings.logic";
 
 const FEATURE_CONTEXTS = [
   "terminalFocus",
@@ -55,6 +56,12 @@ describe("GOAT 2 default keybindings", () => {
     expect(keyOf("terminal.toggle")).toEqual(["mod+j"]);
     expect(keyOf("sideChat.toggle")).toEqual(["mod+/"]);
     expect(keyOf("usage.open")).toEqual(["mod+u"]);
+    expect(keyOf("settings.open")).toEqual(["mod+,"]);
+    expect(keyOf("shortcuts.help")).toEqual(["mod+shift+/"]);
+    expect(keyOf("chat.find")).toEqual(["mod+f"]);
+    expect(keyOf("projectSearch.toggle")).toEqual(["mod+shift+f"]);
+    expect(keyOf("files.find")).toEqual(["mod+f"]);
+    expect(keyOf("preview.find")).toEqual(["mod+f"]);
     expect(keyOf("inbox.open")).toEqual([]);
     expect(keyOf("workspace.nextNeedsAnswer")).toEqual(["mod+shift+u"]);
     expect(keyOf("modelPicker.toggle")).toEqual(["mod+shift+m"]);
@@ -86,8 +93,18 @@ describe("GOAT 2 default keybindings", () => {
       ),
     );
     expect(core.size).toBeGreaterThanOrEqual(30);
-    // #4246 added bot.previous, bot.next and thread.rename (asked for by name); the cap still guards against drift.
-    expect(core.size).toBeLessThanOrEqual(42);
+    // #4246 added bot.previous, bot.next, thread.rename (41); keyboard shortcuts alignment adds settings.open and shortcuts.help (43).
+    expect(core.size).toBe(43);
+  });
+
+  it("has zero conflicting default chords on macOS, Windows, and Linux", () => {
+    for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
+      const rows = buildKeybindingRows(DEFAULT_RESOLVED_KEYBINDINGS, platform);
+      const conflicts = rows
+        .filter((row) => row.conflicts.length > 0)
+        .map((row) => `${platform}:${row.command}(${row.key})->${row.conflicts.join(",")}`);
+      expect(conflicts).toEqual([]);
+    }
   });
 });
 

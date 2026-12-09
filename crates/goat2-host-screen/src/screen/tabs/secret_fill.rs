@@ -231,6 +231,12 @@ pub(super) async fn handle_secret_fill(
             false,
         );
     }
+    if goat2_contracts::blocked_browser_hosts::url_is_blocked(
+        live_url,
+        &ctx.browser_policy.browser_policy().blocked_hosts,
+    ) {
+        return (super::blocked_host::blocked(), false);
+    }
     let Some(origin_url) = ScreenRelayUrl::new(&origin) else {
         return (
             refused(

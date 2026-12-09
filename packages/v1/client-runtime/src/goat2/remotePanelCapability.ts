@@ -32,3 +32,22 @@ export function remoteSideChatForkCapability(environmentId: string | null): bool
 export function subscribeRemoteSideChatForkCapability(listener: () => void): () => void {
   return sideChatForkFlags.subscribe(listener);
 }
+
+/**
+ * host_status.remoteThreadCommands of each paired GOAT 2 session: that host forwards pin, settle, snooze and rename of
+ * a thread on another machine to that machine (commandMethod.ts REMOTE_FORWARDED_COMMANDS). False before a status and
+ * for a host before the flag, so a client offers those actions only where they run.
+ */
+const threadCommandFlags = createOwnedFlags<boolean>({ notifyClaim: "changed" });
+export function setRemoteThreadCommandsCapability(environmentId: string, owner: object, supported: boolean): void {
+  threadCommandFlags.claim(environmentId, owner, supported);
+}
+export function clearRemoteThreadCommandsCapability(environmentId: string, owner: object): void {
+  threadCommandFlags.release(environmentId, owner);
+}
+export function remoteThreadCommandsCapability(environmentId: string | null): boolean {
+  return environmentId !== null && threadCommandFlags.read(environmentId) === true;
+}
+export function subscribeRemoteThreadCommandsCapability(listener: () => void): () => void {
+  return threadCommandFlags.subscribe(listener);
+}

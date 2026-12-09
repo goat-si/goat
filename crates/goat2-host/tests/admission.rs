@@ -1270,6 +1270,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         ssh_connect: false,
         bot_proposals: false,
         code_join: false,
+        machine_invite: false,
         code_joins: Vec::new(),
         account_join_approvals: Vec::new(),
         tailnet_peers: false,

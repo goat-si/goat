@@ -13,6 +13,8 @@ import { t as webT, useWebT, type WebLocale, type WebTranslationKey } from "../.
 import { avatarInitial, useMachineIdentity } from "../../../identity/machineIdentity.ts";
 import { openIdentityEditor } from "../../../onboarding/identityEditorStore.ts";
 import {
+  BookOpenIcon,
+  BugIcon,
   InfoIcon,
   KeyboardIcon,
   LaptopIcon,
@@ -38,6 +40,8 @@ import {
 } from "../../components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { isMacPlatform } from "../../lib/utils";
+import { effectiveShortcutsForCommand, formatShortcutLabel } from "../../keybindings";
+import { useResolvedKeybindings } from "./keybindingsStore.ts";
 import { useTheme, type ThemeMode } from "../hooks/useTheme";
 import { V1Boundary } from "../V1Boundary";
 import { HintTooltip } from "./HintTooltip.tsx";
@@ -239,6 +243,10 @@ export interface RailAccountMenuProps {
   readonly onOpen: (path: string) => void;
   /** Opens the machine list (rail Machines / Fleet); the menu shows "Machines" only when set. */
   readonly onOpenMachines?: (() => void) | undefined;
+  /** Opens the built-in Help & Capabilities dialog; shown only when set. */
+  readonly onOpenHelp?: (() => void) | undefined;
+  /** Opens the in-app Report a Problem modal; shown only when set. */
+  readonly onOpenReportProblem?: (() => void) | undefined;
 }
 
 const THEME_OPTIONS: ReadonlyArray<{
@@ -269,6 +277,8 @@ export function RailAccountMenu({
   platform,
   onOpen,
   onOpenMachines,
+  onOpenHelp,
+  onOpenReportProblem,
 }: RailAccountMenuProps) {
   const translate = useWebT();
   const { theme, resolvedTheme, setAppearanceMode } = useTheme();
@@ -295,9 +305,27 @@ export function RailAccountMenu({
   const derivedIdentity = deriveRailAccountIdentity({ identity, owner, hostStatus, localMachine });
   const initial = owner && !identity?.name?.trim() ? avatarInitial(owner.ownerName) : "";
   const canEditNames = hostIdentity !== null && hostIdentity.machineName != null;
+  const effectivePlatform =
+    platform ?? (typeof navigator !== "undefined" ? navigator.platform : "");
   const isMac = isEffectiveMacPlatform(platform);
-  const settingsShortcut = isMac ? "⌘," : "Ctrl+,";
-  const settingsAriaKeyShortcut = isMac ? "Meta+," : "Control+,";
+  const keybindings = useResolvedKeybindings();
+  const settingsBinding =
+    effectiveShortcutsForCommand(keybindings, "settings.open", {
+      platform: effectivePlatform,
+      context: { terminalFocus: false },
+    })[0] ?? null;
+  const settingsShortcut = settingsBinding ? formatShortcutLabel(settingsBinding, effectivePlatform) : null;
+  const settingsAriaKeyShortcut = settingsBinding
+    ? [
+        settingsBinding.ctrlKey || (settingsBinding.modKey && !isMac) ? "Control" : null,
+        settingsBinding.altKey ? "Alt" : null,
+        settingsBinding.shiftKey ? "Shift" : null,
+        settingsBinding.metaKey || (settingsBinding.modKey && isMac) ? "Meta" : null,
+        settingsBinding.key === " " ? "Space" : settingsBinding.key.length === 1 ? settingsBinding.key.toUpperCase() : settingsBinding.key,
+      ]
+        .filter((part): part is string => part !== null)
+        .join("+")
+    : undefined;
   const resolvedThemeLabel =
     resolvedTheme === "dark"
       ? translate("rail.account.themeDark")
@@ -414,7 +442,7 @@ export function RailAccountMenu({
             >
               <SettingsIcon />
               <span>{translate("rail.account.actionSettings")}</span>
-              <MenuShortcut aria-hidden="true">{settingsShortcut}</MenuShortcut>
+              {settingsShortcut ? <MenuShortcut aria-hidden="true">{settingsShortcut}</MenuShortcut> : null}
             </MenuItem>
             <MenuItem
               data-rail-account-action="shortcuts"
@@ -423,6 +451,30 @@ export function RailAccountMenu({
               <KeyboardIcon />
               <span>{translate("rail.account.actionShortcuts")}</span>
             </MenuItem>
+            {onOpenHelp ? (
+              <MenuItem
+                data-rail-account-action="help"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenHelp();
+                }}
+              >
+                <BookOpenIcon />
+                <span>{translate("rail.account.actionHelp")}</span>
+              </MenuItem>
+            ) : null}
+            {onOpenReportProblem ? (
+              <MenuItem
+                data-rail-account-action="report-problem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenReportProblem();
+                }}
+              >
+                <BugIcon />
+                <span>{translate("rail.account.actionReportProblem")}</span>
+              </MenuItem>
+            ) : null}
           </MenuGroup>
 
           <MenuSeparator />

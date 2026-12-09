@@ -500,6 +500,15 @@
       },
       "type": "object"
     },
+    "ClientSurfaceKind": {
+      "description": "Client surface category carried by `ClientFrame::SetClientPresence`.\nPaired phone sockets are always forced to `Mobile` on the host regardless of the frame value.",
+      "enum": [
+        "desktop",
+        "web",
+        "mobile"
+      ],
+      "type": "string"
+    },
     "ClosedMachineRef": {
       "additionalProperties": false,
       "properties": {
@@ -1503,6 +1512,54 @@
         "off"
       ],
       "type": "string"
+    },
+    "HostNotificationSettings": {
+      "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
+      "properties": {
+        "awayAfterSecs": {
+          "default": 60,
+          "description": "Seconds of desktop HID inactivity before treating the person as away (`5..=3600`).",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 5,
+          "type": "integer"
+        },
+        "heldEscalationSecs": {
+          "default": 30,
+          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding).",
+          "format": "uint32",
+          "maximum": 300,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "muteExemptNeedsYou": {
+          "default": true,
+          "description": "When `true` (default), `needs_you` asks bypass quiet hours.",
+          "type": "boolean"
+        },
+        "phoneOnlyWhenAway": {
+          "default": true,
+          "description": "Only send non-urgent mobile pushes when the person is away from desktop (default `true`).",
+          "type": "boolean"
+        },
+        "quietHours": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuietHoursSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional quiet hours window evaluated across host doorbell and desktop notifier."
+        },
+        "turnCompleteMode": {
+          "$ref": "#/$defs/TurnCompleteNotificationMode",
+          "default": "unfocused",
+          "description": "Policy for finished-turn notifications across desktop and mobile."
+        }
+      },
+      "type": "object"
     },
     "InheritedHistoryCursor": {
       "additionalProperties": false,
@@ -4242,6 +4299,34 @@
       ],
       "type": "string"
     },
+    "QuietHoursSettings": {
+      "description": "Optional wall-clock quiet hours window.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Whether quiet hours suppression is active.",
+          "type": "boolean"
+        },
+        "end": {
+          "default": "08:00",
+          "description": "End wall-clock time in 24-hour `HH:MM` format (for example `\"08:00\"`).\nWhen `start == end`, quiet hours fail open (inactive).",
+          "type": "string"
+        },
+        "start": {
+          "default": "22:00",
+          "description": "Start wall-clock time in 24-hour `HH:MM` format (for example `\"22:00\"`).",
+          "type": "string"
+        },
+        "timezone": {
+          "description": "IANA timezone (for example `\"America/New_York\"`), `\"UTC\"`, `±HH:MM`, or `\"local\"` / `None`\nfor the host's local timezone. Invalid values fail open (inactive).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "RemoteCardCursor": {
       "additionalProperties": false,
       "description": "Where the client stands in one remote machine's cards (R-D). Opaque to the client: the host numbers each\nmachine's cards in its own projection, so `cardSeq` keeps rising when that machine's store changes epoch\n(the host sends that as card_changed / card_removed), and `epoch` changes only when the host's\nprojection of the machine starts over (a host restart), which makes an older cursor unservable. So\nafter a host restart every `includeRemote` subscription gets one machine-scoped `cards_reset` per machine\non its next resubscribe (unless the host keeps its projection on disk): expected, not an error.",
@@ -4878,7 +4963,9 @@
             "unsupported_op",
             "version_unsupported",
             "not_authorized",
-            "expired"
+            "expired",
+            "blocked_host",
+            "blocked_hosts_unsupported"
           ],
           "type": "string"
         },
@@ -5645,6 +5732,31 @@
         {
           "const": "all",
           "description": "Every thread.",
+          "type": "string"
+        }
+      ]
+    },
+    "TurnCompleteNotificationMode": {
+      "description": "When finished turns notify across surfaces.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Never notify for turn completions.",
+          "type": "string"
+        },
+        {
+          "const": "unfocused",
+          "description": "Notify when the person is unfocused or away from the thread (default).",
+          "type": "string"
+        },
+        {
+          "const": "long_only",
+          "description": "Notify only for long-running turns (>= 60 s) when unfocused or away.",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "Notify for finished turns on any thread not currently open on screen.",
           "type": "string"
         }
       ]
@@ -7449,6 +7561,13 @@
           "description": "Sets [crate::HostSettings::automatic_server_updates]. Absent leaves it; null is invalid.\nA person's setting: this frame is the only way to change it.",
           "type": "boolean"
         },
+        "blockedBrowserHosts": {
+          "description": "Replaces [crate::HostSettings::blocked_browser_hosts] (whole list). Absent leaves it; null or an\nentry that is not a host name refuses the update. A person's setting.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7573,6 +7692,10 @@
           "description": "Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;\nnull is invalid.",
           "type": "boolean"
         },
+        "notifications": {
+          "$ref": "#/$defs/HostNotificationSettings",
+          "description": "Sets [crate::HostSettings::notifications]. Absent leaves it unchanged; null is invalid."
+        },
         "providerOrder": {
           "description": "Sets [crate::HostSettings::provider_order] (goat-si/goat#4257): at most\n[crate::MAX_PROVIDER_ORDER] provider instance ids, each listed once; `[]` returns to the\nbuilt-in order. Absent leaves it; null is invalid. A person's setting: this frame is the\nonly way to change it.",
           "items": {
@@ -7657,6 +7780,73 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Fire-and-forget client surface presence heartbeat used by the host presence registry\nand held-event escalation policy. Paired phone sockets are forced to `Mobile` on the host.",
+      "properties": {
+        "activeThreadIds": {
+          "description": "Thread ids currently displayed on screen on this connection (capped on the host).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bannersDeliverable": {
+          "default": false,
+          "description": "Whether OS banners are deliverable on this connection (permission granted and enabled).",
+          "type": "boolean"
+        },
+        "deviceKind": {
+          "$ref": "#/$defs/ClientSurfaceKind",
+          "description": "Surface kind reported by the client (host overrides to `Mobile` on phone sockets)."
+        },
+        "focused": {
+          "description": "Whether the window/app currently holds focus.",
+          "type": "boolean"
+        },
+        "mode": {
+          "description": "Current top-level UI mode (for example `\"threads\"`, `\"inbox\"`, `\"bots\"`, `\"settings\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selectedInboxRequestId": {
+          "description": "Currently selected inbox request id on this connection, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "description": "Monotonic sequence number per connection (`seq < last` dropped, `seq == last` refreshes TTL).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "set_client_presence",
+          "type": "string"
+        },
+        "visible": {
+          "description": "Whether the window/app is currently visible (not minimized/backgrounded).",
+          "type": "boolean"
+        },
+        "voiceActive": {
+          "default": false,
+          "description": "Whether voice capture is active on this connection.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "seq",
+        "deviceKind",
+        "focused",
+        "visible"
       ],
       "type": "object"
     },
@@ -15923,6 +16113,73 @@
         "clientRequestId",
         "id",
         "accept"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Mint a single-use Pen 2 machine invite token so another computer can join this fleet over relays.\nNever cached for replay (the reply holds a secret token). Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "machine_invite_create",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Join another machine's Pen 2 fleet using a single-use invite token (`goat2pen1_...` / `goat2devpen1_...`).\nRefused by Pen if this machine is already in a multi-member fleet. Never replayed. Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "description": "Optional Pen name for this machine in the joined fleet.",
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "token": {
+          "description": "Single-use Pen 2 invite token minted by the target machine.",
+          "maxLength": 512,
+          "minLength": 8,
+          "pattern": "^[\\x21-\\x7e]{8,512}$",
+          "type": "string"
+        },
+        "type": {
+          "const": "machine_join_invite",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "token"
       ],
       "type": "object"
     },

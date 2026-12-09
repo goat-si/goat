@@ -11,6 +11,7 @@ pub mod launch;
 pub mod models;
 pub mod probe;
 pub mod process;
+pub mod project_mcp;
 pub mod protocol;
 mod skill_dispatch;
 pub mod skills;

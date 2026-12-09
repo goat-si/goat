@@ -50,6 +50,7 @@ import { Switch } from "../../components/ui/switch";
 import { Textarea } from "../../components/ui/textarea";
 import { randomUUID } from "../../lib/utils";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
+import { McpOAuthRow } from "./McpOAuthRow";
 import { useHostSkillsMcpSettings, type HostSkillsMcpState } from "./skillsMcpHost";
 import {
   AGENT_TOOL_LISTING_LABEL_KEYS,
@@ -404,7 +405,9 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                       />
                     }
                   />
-                ) : null}
+                ) : host.remoteTarget ? null : (
+                  <McpOAuthRow server={name} />
+                )}
               </Fragment>
             );
           })}

@@ -75,6 +75,10 @@ export declare const RailAccountMenu: ComponentType<{
   readonly onOpen: (path: string) => void;
   /** Opens the machine list (rail Machines / Fleet); the menu shows "Machines" only when set. */
   readonly onOpenMachines?: (() => void) | undefined;
+  /** Opens the built-in Help & Capabilities dialog; shown only when set. */
+  readonly onOpenHelp?: (() => void) | undefined;
+  /** Opens the in-app Report a Problem modal; shown only when set. */
+  readonly onOpenReportProblem?: (() => void) | undefined;
 }>;
 export declare const RailDestinationTooltip: ComponentType<{
   readonly label: ReactNode;
@@ -389,6 +393,16 @@ export declare const DeveloperSettingsScreen: ComponentType<DeveloperSettingsScr
 
 /** Settings > Shortcuts (W6-W4): Verbatim GOAT 1 KeybindingsSettingsPanel backed by local custom overrides. */
 export declare const ShortcutsSettingsScreen: ComponentType;
+export declare const KeyboardShortcutsDialog: ComponentType<{
+  readonly open: boolean;
+  readonly onOpenChange?: ((open: boolean) => void) | undefined;
+  readonly onOpenSettings: () => void;
+  readonly platform?: string | undefined;
+}>;
+export declare function openShortcutsHelp(): void;
+export declare function closeShortcutsHelp(): void;
+export declare function toggleShortcutsHelp(): void;
+export declare function useShortcutsHelpOpen(): boolean;
 /** Resolves a keyboard event against the live merged keybindings (defaults + local custom overrides). */
 export declare function resolveKeybindingCommand(
   event: {

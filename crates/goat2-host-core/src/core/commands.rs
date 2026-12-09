@@ -1124,9 +1124,10 @@ async fn locked_admission<'a>(
     // invite_already_created refusal BEFORE the invite is made, so a repeat, concurrent or later, gets that refusal
     // and never the QR; only this first call answers the QR. A refusal from making the invite replaces the
     // reservation (passing ones rerun).
-    if let (Command::CreatePhoneInvite { .. }, Some(phones)) =
-        (&frame, host.inner.mesh.phones().get().cloned())
-    {
+    let invite_early = matches!(frame, Command::MachineInviteCreate { .. })
+        || (matches!(frame, Command::CreatePhoneInvite { .. })
+            && host.inner.mesh.phones().get().is_some());
+    if invite_early {
         host.inner.dedupe.lock().expect("dedupe").insert(
             key.clone(),
             DedupeEntry {
@@ -1140,15 +1141,43 @@ async fn locked_admission<'a>(
             },
         );
         drop(guard);
-        let refused = match phones.create_invite().await {
-            Ok(invite) => {
-                tracing::info!(invite = %invite.invite_id, "phone invite made for the local UI");
-                return Ok(CommandValue {
-                    phone_invite: Some(invite),
-                    ..CommandValue::default()
-                });
+        let refused = match frame {
+            Command::CreatePhoneInvite { .. } => {
+                if let Some(phones) = host.inner.mesh.phones().get().cloned() {
+                    match phones.create_invite().await {
+                        Ok(invite) => {
+                            tracing::info!(invite = %invite.invite_id, "phone invite made for the local UI");
+                            return Ok(CommandValue {
+                                phone_invite: Some(invite),
+                                ..CommandValue::default()
+                            });
+                        }
+                        Err(e) => invite_refusal(e),
+                    }
+                } else {
+                    Refused::passing(
+                        Reason::NotAvailable,
+                        "phones are not available on this host",
+                    )
+                }
             }
-            Err(e) => invite_refusal(e),
+            Command::MachineInviteCreate { .. } => {
+                match crate::machine_invite::create_invite(&host.inner.opts.data_dir).await {
+                    Ok(invite) => {
+                        return Ok(CommandValue {
+                            machine_invite: Some(Box::new(invite)),
+                            ..CommandValue::default()
+                        });
+                    }
+                    Err(crate::machine_invite::MachineInviteError::Unavailable(m)) => {
+                        Refused::passing(Reason::NotAvailable, m)
+                    }
+                    Err(crate::machine_invite::MachineInviteError::Refused(m)) => {
+                        command_error(Reason::InvalidRequest, m).into()
+                    }
+                }
+            }
+            _ => unreachable!(),
         };
         let _guard = host.inner.command_lock.lock(command_label).await;
         let reply: CommandReply = Err(refused.error.clone());
@@ -1262,6 +1291,7 @@ async fn locked_admission<'a>(
             | Command::CodeJoinFinish { .. }
             | Command::CodeJoinAnswer { .. }
             | Command::AccountJoinAnswer { .. }
+            | Command::MachineJoinInvite { .. }
             // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
             // lan_lease changes the in-memory switch only (docs/design/pen-lan-off.md rule 4 B).
             | Command::LanLease { .. }
@@ -1433,6 +1463,8 @@ async fn locked_admission<'a>(
             // A code join is a live session with Pen: a repeat starts or ends that session again, never a replay.
             | Command::CodeJoinStart { .. }
             | Command::CodeJoinFinish { .. }
+            // Joining with an invite token talks to Pen directly: never replay a stale result.
+            | Command::MachineJoinInvite { .. }
             // A lease renewal is a fresh lease each time (rule 4 B), never a replay.
             | Command::LanLease { .. }
             );
@@ -1936,6 +1968,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CodeJoinFinish { .. }
         | Command::CodeJoinAnswer { .. }
         | Command::AccountJoinAnswer { .. }
+        | Command::MachineInviteCreate { .. }
+        | Command::MachineJoinInvite { .. }
         | Command::LanLease { .. }
         | Command::TailnetPeersList { .. }
         | Command::IdentityRead { .. }
@@ -1947,7 +1981,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::DismissDevImportOffer { .. } => 13,
         Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }
-        | Command::WatchThreadPullRequest { .. } => 16,
+        | Command::WatchThreadPullRequest { .. }
+        | Command::SetClientPresence { .. } => 16,
     }
 }
 
@@ -2032,6 +2067,9 @@ impl WsHost for Host {
     }
     async fn remote_mcp_status(&self) -> Result<Value, crate::api::RemoteMcpHttpError> {
         self.inner.mcp.remote_mcp().status().await
+    }
+    fn mcp_oauth_api(&self) -> Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>> {
+        Some(self.inner.mcp.oauth()?.clone())
     }
     async fn remote_mcp_update_settings(
         &self,
@@ -2131,6 +2169,9 @@ impl WsHost for Host {
         true
     }
     fn serves_code_join(&self) -> bool {
+        true
+    }
+    fn serves_machine_invite(&self) -> bool {
         true
     }
     fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
@@ -2411,8 +2452,26 @@ impl WsHost for Host {
 
     fn disconnect_ui(&self, conn_id: u64) {
         self.artifact_render_disconnect(conn_id);
+        if self.inner.bot.presence().disconnect(conn_id)
+            && let Some(doorbell) = self.inner.doorbell.get()
+        {
+            doorbell.flush_held_on_away();
+        }
         if let Some(links) = self.inner.mesh.pen_links_expect() {
             links.disconnect_ui(conn_id);
+        }
+    }
+
+    fn update_presence(
+        &self,
+        conn_id: u64,
+        is_phone: bool,
+        update: goat2_host_kit::presence_registry::PresenceUpdate,
+    ) {
+        if self.inner.bot.presence().update(conn_id, is_phone, update)
+            && let Some(doorbell) = self.inner.doorbell.get()
+        {
+            doorbell.flush_held_on_away();
         }
     }
 
@@ -2774,6 +2833,9 @@ impl WsHost for Host {
     fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
         Some(self.inner.screen.screen_relay().clone())
     }
+    fn desktop_screen_supervisor(&self) -> Option<Arc<crate::screen::supervisor::Supervisor>> {
+        Some(self.inner.screen.supervisor().clone())
+    }
 
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         let machine = match self.inner.mesh.machine().get()? {
@@ -2940,6 +3002,96 @@ impl WsHost for Host {
             &self.inner.forge.host().forge_quota_with_spend().await,
         );
         Some(snapshot)
+    }
+
+    async fn build_problem_report(
+        &self,
+        request: crate::diagnostics::ProblemReportRequest,
+    ) -> Option<crate::diagnostics::ProblemReportBundle> {
+        let mut literals = crate::diagnostics::PrivateLiterals::default();
+        literals
+            .paths
+            .push(self.options().data_dir.to_string_lossy().into_owned());
+        for key in ["HOME", "USERPROFILE"] {
+            if let Ok(val) = std::env::var(key) {
+                literals.paths.push(val);
+            }
+        }
+        for key in ["USER", "USERNAME", "HOSTNAME"] {
+            if let Ok(val) = std::env::var(key) {
+                literals.identifiers.push(val);
+            }
+        }
+        let diagnostics_val = if request.include_diagnostics {
+            let snap = crate::api::WsHost::diagnostics_snapshot(
+                self,
+                crate::diagnostics::HostDiagnosticsOptions {
+                    include_logs: true,
+                    log_limit: 80,
+                    min_log_level: None,
+                    log_category: None,
+                    rescan_strays: false,
+                    rescan_storage: false,
+                },
+            )
+            .await;
+            if let Some(ref s) = snap {
+                for fq in &s.forge_quota {
+                    if let Some(ref acct) = fq.account {
+                        literals.identifiers.push(acct.clone());
+                    }
+                }
+            }
+            snap.and_then(|s| serde_json::to_value(s).ok())
+        } else {
+            None
+        };
+        let (thread_outline, transcript_turns) = if let Some(ref raw_tid) = request.thread_id
+            && (request.include_thread_outline || request.include_redacted_transcript)
+        {
+            let tid = ThreadId::new(raw_tid.trim());
+            literals.identifiers.push(tid.as_str().to_owned());
+            if let Some(card) = self.store().card(&tid) {
+                if let Some(ref ws) = card.workspace {
+                    if !ws.root.is_empty() {
+                        literals.paths.push(ws.root.clone());
+                    }
+                    if let Some(ref wt) = ws.worktree_path {
+                        literals.paths.push(wt.clone());
+                    }
+                }
+                let last = self.store().last_seq(&tid).unwrap_or(0);
+                // Strictly ONE bounded tail page (never read_after(thread, 0)).
+                let lines = self
+                    .store()
+                    .read_page(&tid, last.saturating_add(1), 200)
+                    .map(|(l, _)| l)
+                    .unwrap_or_default();
+                let (outline, turns) =
+                    crate::diagnostics::extract_thread_report_data(card.kind.as_str(), &lines);
+                (
+                    request.include_thread_outline.then_some(outline),
+                    if request.include_redacted_transcript {
+                        turns
+                    } else {
+                        Vec::new()
+                    },
+                )
+            } else {
+                (None, Vec::new())
+            }
+        } else {
+            (None, Vec::new())
+        };
+        Some(crate::diagnostics::build_problem_report(
+            crate::diagnostics::ProblemReportInput {
+                request,
+                diagnostics: diagnostics_val,
+                thread_outline,
+                transcript_turns,
+                private_literals: literals,
+            },
+        ))
     }
 
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {

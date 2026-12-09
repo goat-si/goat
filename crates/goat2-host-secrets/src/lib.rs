@@ -16,6 +16,7 @@
 pub mod approval_values;
 pub mod authenticator;
 pub mod blocked_hosts;
+pub mod mcp_oauth_store;
 pub mod one_password;
 pub mod passkeys;
 mod public_suffix;

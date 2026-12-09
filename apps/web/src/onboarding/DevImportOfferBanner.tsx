@@ -24,10 +24,12 @@ import {
 const bannerStyle: CSSProperties = {
   ...dockCardStyle,
   position: "fixed",
-  right: 20,
-  bottom: 20,
+  right: 16,
+  bottom: 16,
   zIndex: 45,
-  maxWidth: 420,
+  maxWidth: "min(420px, calc(100vw - 32px))",
+  maxHeight: "calc(100dvh - 32px)",
+  overflowY: "auto",
 };
 
 const errorBoxStyle: CSSProperties = {
@@ -94,7 +96,7 @@ export function DevImportOfferBanner() {
           setError(outcome.message);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Could not import settings from GOAT 2 (Dev).");
+        setError(err instanceof Error ? err.message : webT("devImport.importErrorFallback"));
       }
     })().finally(() => setBusy(null));
   };
@@ -110,7 +112,7 @@ export function DevImportOfferBanner() {
           setError(outcome.message);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Could not dismiss the import offer.");
+        setError(err instanceof Error ? err.message : webT("devImport.dismissErrorFallback"));
       }
     })().finally(() => setBusy(null));
   };

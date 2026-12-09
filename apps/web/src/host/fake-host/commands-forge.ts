@@ -96,6 +96,27 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
         queueMicrotask(() => { for (const subId of this.hostStatusSubs) this.emitHostStatus(subId); });
         return this.ok({ accountJoinAnswer: { id: frame.id, state: listed ? (frame.accept ? "approved" : "denied") : "absent" } });
       }
+      case "machine_invite_create": {
+        this.machineInviteCalls.push({ type: frame.type });
+        if (this.machineInviteScene === null) return this.fail("not_available", "Machine invites need a real host.");
+        if (this.machineInviteScene.createError) return this.fail("invalid_request", this.machineInviteScene.createError);
+        const invite = this.machineInviteScene.invite ?? {
+          token: "goat2pen1_demoInviteToken987654",
+          relay: "https://relay.goat.example",
+          expiresAt: "2026-12-10T00:10:00Z",
+          command: "curl -fsSL https://dl.goat.example/install.sh | sh -s -- --join goat2pen1_demoInviteToken987654",
+          windowsCommand: "irm https://dl.goat.example/install.ps1 | iex; goat2-pen join goat2pen1_demoInviteToken987654",
+        };
+        return this.ok({ machineInvite: { ...invite } });
+      }
+      case "machine_join_invite": {
+        this.machineInviteCalls.push({ type: frame.type, hasToken: frame.token.length > 0, ...(frame.name ? { name: frame.name } : {}) });
+        if (this.machineInviteScene === null) return this.fail("not_available", "Machine invites need a real host.");
+        if (this.machineInviteScene.joinError) return this.fail("invalid_request", this.machineInviteScene.joinError);
+        const machines = this.machineInviteScene.joinedMachines ?? 2;
+        if (this.machineIdentity !== null) this.machineIdentity = { ...this.machineIdentity, machines };
+        return this.ok({ machineJoin: { machines } });
+      }
       case "lan_lease": {
         this.lanLeaseCalls.push({ leaseId: frame.leaseId, release: frame.release });
         if (this.lanScene === null || this.lanScene.relayOnly) {

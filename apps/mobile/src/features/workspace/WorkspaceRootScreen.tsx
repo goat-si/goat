@@ -92,6 +92,36 @@ function WorkspaceRootTitle(props: {
 }
 
 function WorkspaceRootContent(props: { readonly linkedTab?: WorkspaceTab }) {
+  const { layout } = useAdaptiveWorkspaceLayout();
+  const deviceType = useDeviceType();
+  // iPhone uses the Muse floating dock on both tabs and Settings (tabs-only on Settings so users can leave Settings).
+  // iPad keeps WorkspaceSidebarTabs in WorkspaceNativeTabs, and Duo keeps its dedicated bottom bar.
+  const usesMuseDock =
+    !layout.usesSplitView && !isDuoDevice(deviceType) && deviceType !== "pad";
+  return usesMuseDock ? (
+    <WorkspaceRootBody linkedTab={props.linkedTab} usesMuseDock keyboardHeight={0} />
+  ) : (
+    <WorkspaceRootKeyboardAwareBody linkedTab={props.linkedTab} />
+  );
+}
+
+function WorkspaceRootKeyboardAwareBody(props: { readonly linkedTab?: WorkspaceTab }) {
+  const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
+  return (
+    <WorkspaceRootBody
+      linkedTab={props.linkedTab}
+      usesMuseDock={false}
+      keyboardHeight={keyboardHeight}
+    />
+  );
+}
+
+function WorkspaceRootBody(props: {
+  readonly linkedTab?: WorkspaceTab;
+  readonly usesMuseDock: boolean;
+  readonly keyboardHeight: number;
+}) {
+  const { usesMuseDock, keyboardHeight } = props;
   const gt = useSafeGT();
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
@@ -118,7 +148,6 @@ function WorkspaceRootContent(props: { readonly linkedTab?: WorkspaceTab }) {
   const width = columnMetrics?.width ?? windowWidth;
   const insets = useSafeAreaInsets();
   const bottomBarInset = useDuoBottomBarInset();
-  const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
   const workspace = useWorkspaceTabs()!;
   const { state, dispatch } = workspace;
 
@@ -196,10 +225,6 @@ function WorkspaceRootContent(props: { readonly linkedTab?: WorkspaceTab }) {
   const settingsOpen = workspace.settingsOpen;
   useConnectionSurfaceTab(state.selectedTab, settingsOpen);
   const tab = state.tabs[settingsOpen ? "settings" : state.selectedTab];
-  // iPhone uses the Muse floating dock on both tabs and Settings (tabs-only on Settings so users can leave Settings).
-  // iPad keeps WorkspaceSidebarTabs in WorkspaceNativeTabs, and Duo keeps its dedicated bottom bar.
-  const usesMuseDock =
-    !layout.usesSplitView && !isDuoDevice(deviceType) && deviceType !== "pad";
   // Every phone tab draws the same WorkspaceTabHeader, so the avatar and top row never move on a
   // tab switch. iPad and Duo keep Threads' native header with its integrated search.
   const usesCustomHeader =

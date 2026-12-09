@@ -521,6 +521,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 code_join: bool,
+                /// True when this host answers `machine_invite_create` and `machine_join_invite` (Pen 2 desktop-to-desktop
+                /// invite token pairing). Omitted when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                machine_invite: bool,
                 /// Machines waiting to join this fleet through this machine with a code (the Home's dock, J4), soonest to
                 /// expire first; at most 4. Omitted when none.
                 #[serde(

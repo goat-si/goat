@@ -170,11 +170,33 @@ fn now_unix_ms() -> i64 {
 }
 
 pub(super) fn build_auth_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(AUTH_HANDOFF_TIMEOUT)
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .timeout(AUTH_HANDOFF_TIMEOUT);
+    for env_key in ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"] {
+        let Ok(path) = std::env::var(env_key) else {
+            continue;
+        };
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(pem) = std::fs::read(trimmed) else {
+            continue;
+        };
+        if let Ok(certs) = reqwest::Certificate::from_pem_bundle(&pem) {
+            for cert in certs {
+                builder = builder.add_root_certificate(cert);
+            }
+        }
+    }
+    builder.build().unwrap_or_else(|_| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(AUTH_HANDOFF_TIMEOUT)
+            .build()
+            .expect("default auth http client")
+    })
 }
 
 /// Strictly validate `localCallbackOrigin`: ONLY `http://127.0.0.1:<port>` or
@@ -235,11 +257,16 @@ pub(super) fn build_direct_oauth_url(
     );
     let mut parsed = url::Url::parse(&base).ok()?;
     let callback_url = format!("{local_callback_origin}/api/account/oauth/callback");
-    parsed
-        .query_pairs_mut()
-        .append_pair("code", user_code)
-        .append_pair("callback", &callback_url)
-        .append_pair("state", state);
+    {
+        let mut pairs = parsed.query_pairs_mut();
+        pairs
+            .append_pair("code", user_code)
+            .append_pair("callback", &callback_url)
+            .append_pair("state", state);
+        if provider == "google" {
+            pairs.append_pair("prompt", "select_account");
+        }
+    }
     Some(parsed.into())
 }
 
@@ -287,7 +314,35 @@ async fn redeem_handoff_at_auth(
 
     let status = resp.status();
     if status.is_success() {
-        return Ok(());
+        if status == reqwest::StatusCode::NO_CONTENT {
+            return Ok(());
+        }
+        let content_type = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if content_type.contains("text/html") || content_type.contains("application/xhtml+xml") {
+            return Err(HandoffRedeemError::Upstream(
+                "Received an HTML page instead of the GOAT auth service (check Wi-Fi captive portal or proxy).".to_owned(),
+            ));
+        }
+        let body_bytes = resp
+            .bytes()
+            .await
+            .map(|b| b.slice(..b.len().min(MAX_AUTH_ERROR_BYTES)))
+            .unwrap_or_default();
+        let valid_json_obj = !body_bytes.is_empty()
+            && serde_json::from_slice::<Value>(&body_bytes)
+                .ok()
+                .is_some_and(|v| v.is_object());
+        if valid_json_obj {
+            return Ok(());
+        }
+        return Err(HandoffRedeemError::Upstream(
+            "Received an unexpected non-JSON response from the GOAT auth service (check network proxy or captive portal).".to_owned(),
+        ));
     }
 
     let body_bytes = resp
@@ -594,6 +649,9 @@ pub(super) async fn post_login_handoff(
 }
 
 async fn handle_manual_handoff(state: &AccountHttpState, req: LoginHandoffRequestBody) -> Response {
+    if let Some(resp) = super::manage::reject_if_deleting(state).await {
+        return resp;
+    }
     let handoff_code = req.handoff_code.trim();
     if !is_valid_token_param(handoff_code, 4, 256) {
         return json_response(

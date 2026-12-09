@@ -22,11 +22,17 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 
 use crate::http_guard::HttpGuard;
 
+#[path = "account_manage_http.rs"]
+mod manage;
 #[path = "account_oauth_handoff.rs"]
 mod oauth_handoff;
 #[path = "account_pending_http.rs"]
 mod pending_http;
 
+pub use manage::{
+    AccountDeleteResponsePayload, AccountUnbindResponsePayload, DELETE_ACCOUNT_CONFIRM_PHRASE,
+    DeleteAccountStepPayload, phone_account_router, phone_account_router_with_client,
+};
 pub use oauth_handoff::AccountHandoffCompletePayload;
 pub use pending_http::AccountMeshJoinPayload;
 
@@ -166,7 +172,9 @@ impl PenAccountClient for SocketPenAccountClient {
             let val: Value = serde_json::from_slice(&line).map_err(|_| {
                 PenAccountError::Protocol("Pen returned malformed JSON.".to_owned())
             })?;
-            if let Some(err) = val.get("error").and_then(Value::as_str) {
+            if let Some(err) = val.get("error").and_then(Value::as_str)
+                && !val.get("steps").is_some_and(Value::is_array)
+            {
                 return Err(PenAccountError::Refused(sanitize_pen_error(err)));
             }
             Ok(val)
@@ -236,6 +244,15 @@ pub struct AccountStatusPayload {
     pub early_access: Option<EarlyAccessPayload>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mesh_join: Option<AccountMeshJoinPayload>,
+    pub mesh_bound: bool,
+    pub deletion_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_deletion_account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_deletion_email: Option<String>,
+    pub deletion_hold: bool,
+    pub active_runs_count: Option<u32>,
+    pub push_devices_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +263,8 @@ pub struct AccountLoginStartPayload {
     pub user_code: String,
     pub verification_uri: String,
     pub expires_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_sec: Option<i64>,
     pub interval_sec: u32,
     #[serde(rename = "directOAuthUrl", skip_serializing_if = "Option::is_none")]
     pub direct_oauth_url: Option<String>,
@@ -293,6 +312,7 @@ struct RedeemRequestBody {
 struct AccountHttpState {
     client: Arc<dyn PenAccountClient>,
     data_dir: Option<PathBuf>,
+    host: Option<Arc<dyn crate::api::WsHost>>,
     env: AccountHttpEnv,
     ui_token: String,
     http_guard: HttpGuard,
@@ -301,14 +321,51 @@ struct AccountHttpState {
     login_prior_accounts: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
     pending_handoffs: oauth_handoff::PendingHandoffStore,
     http_client: reqwest::Client,
+    mutation_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// Mount `/api/account/{status,login,login/complete,redeem,logout}` with Bearer `ui_token` auth
-/// and `http_guard` CORS/Origin enforcement.
+impl AccountHttpState {
+    fn new_for_phone(
+        client: Arc<dyn PenAccountClient>,
+        data_dir: Option<PathBuf>,
+        env: AccountHttpEnv,
+        host: Option<Arc<dyn crate::api::WsHost>>,
+        http_guard: HttpGuard,
+    ) -> Self {
+        let mutation_lock = manage::mutation_lock_for_data_dir(data_dir.as_deref());
+        Self {
+            client,
+            data_dir,
+            host,
+            env,
+            ui_token: String::new(),
+            http_guard,
+            redeemed_cache: Arc::new(Mutex::new(None)),
+            last_seen_account_id: Arc::new(Mutex::new(None)),
+            login_prior_accounts: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            pending_handoffs: oauth_handoff::PendingHandoffStore::default(),
+            http_client: oauth_handoff::build_auth_http_client(),
+            mutation_lock,
+        }
+    }
+}
+
+/// Mount `/api/account/{status,login,login/complete,redeem,logout,unbind,delete}` with Bearer
+/// `ui_token` auth and `http_guard` CORS/Origin enforcement.
 pub fn router(data_dir: PathBuf, ui_token: String, http_guard: HttpGuard) -> Router {
-    router_with_client_and_data_dir(
+    router_with_host(data_dir, None, ui_token, http_guard)
+}
+
+pub fn router_with_host(
+    data_dir: PathBuf,
+    host: Option<Arc<dyn crate::api::WsHost>>,
+    ui_token: String,
+    http_guard: HttpGuard,
+) -> Router {
+    router_with_client_and_host(
         Arc::new(SocketPenAccountClient::new(data_dir.clone())),
         Some(data_dir),
+        host,
         AccountHttpEnv::from_process_env(),
         ui_token,
         http_guard,
@@ -321,19 +378,22 @@ pub fn router_with_client(
     ui_token: String,
     http_guard: HttpGuard,
 ) -> Router {
-    router_with_client_and_data_dir(client, None, env, ui_token, http_guard)
+    router_with_client_and_host(client, None, None, env, ui_token, http_guard)
 }
 
-fn router_with_client_and_data_dir(
+pub fn router_with_client_and_host(
     client: Arc<dyn PenAccountClient>,
     data_dir: Option<PathBuf>,
+    host: Option<Arc<dyn crate::api::WsHost>>,
     env: AccountHttpEnv,
     ui_token: String,
     http_guard: HttpGuard,
 ) -> Router {
+    let mutation_lock = manage::mutation_lock_for_data_dir(data_dir.as_deref());
     let state = AccountHttpState {
         client,
         data_dir,
+        host,
         env,
         ui_token,
         http_guard,
@@ -342,6 +402,7 @@ fn router_with_client_and_data_dir(
         login_prior_accounts: Arc::new(Mutex::new(std::collections::HashMap::new())),
         pending_handoffs: oauth_handoff::PendingHandoffStore::default(),
         http_client: oauth_handoff::build_auth_http_client(),
+        mutation_lock,
     };
     Router::new()
         .route(
@@ -391,6 +452,14 @@ fn router_with_client_and_data_dir(
         .route(
             "/api/account/join/cancel",
             post(pending_http::post_join_cancel).options(preflight_post),
+        )
+        .route(
+            "/api/account/unbind",
+            post(manage::post_unbind_local).options(preflight_post),
+        )
+        .route(
+            "/api/account/delete",
+            post(manage::post_delete_local).options(preflight_post),
         )
         .with_state(state)
 }
@@ -760,6 +829,8 @@ fn build_status_payload(
         .and_then(|u| validate_login_url(u).ok())
         .unwrap_or_else(|| state.env.resolved_default_login_url());
     let providers = providers_payload(&state.env);
+    let deletion_hold = manage::read_deletion_hold(state.data_dir.as_deref());
+    let active_runs_count = manage::host_active_runs_count(state.host.as_ref());
 
     let Some(v) = raw else {
         let authenticated = false;
@@ -772,6 +843,13 @@ fn build_status_payload(
             account: None,
             early_access: None,
             mesh_join: None,
+            mesh_bound: false,
+            deletion_pending: false,
+            pending_deletion_account_id: None,
+            pending_deletion_email: None,
+            deletion_hold,
+            active_runs_count,
+            push_devices_count: 0,
         };
     };
 
@@ -796,6 +874,8 @@ fn build_status_payload(
         .get("deleting")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let push_devices_count = manage::raw_push_devices_count(v);
+    let raw_email = manage::raw_extract_email(v);
     // Respect explicit signedIn=false (after local logout while mesh.json remains bound) and
     // never report a deleting account as authenticated.
     let authenticated = if deleting {
@@ -823,6 +903,13 @@ fn build_status_payload(
             account: None,
             early_access: None,
             mesh_join,
+            mesh_bound: bound,
+            deletion_pending: deleting,
+            pending_deletion_account_id: deleting.then_some(account_id).flatten(),
+            pending_deletion_email: deleting.then_some(raw_email).flatten(),
+            deletion_hold,
+            active_runs_count,
+            push_devices_count,
         };
     }
 
@@ -896,6 +983,13 @@ fn build_status_payload(
         }),
         early_access: Some(early_access),
         mesh_join,
+        mesh_bound: bound,
+        deletion_pending: false,
+        pending_deletion_account_id: None,
+        pending_deletion_email: None,
+        deletion_hold,
+        active_runs_count,
+        push_devices_count,
     }
 }
 
@@ -946,27 +1040,7 @@ async fn get_status(State(state): State<AccountHttpState>, headers: HeaderMap) -
         attach_no_store_headers(&mut unauth);
         unauth
     } else {
-        let pen_res = state
-            .client
-            .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
-            .await;
-        match pen_res {
-            Ok(val) => {
-                let payload = build_status_payload(&state, Some(&val), None);
-                if let Ok(mut last) = state.last_seen_account_id.lock() {
-                    *last = payload
-                        .authenticated
-                        .then(|| payload.account.as_ref().map(|a| a.account_id.clone()))
-                        .flatten();
-                }
-                json_response(StatusCode::OK, payload)
-            }
-            Err(PenAccountError::Unavailable(msg)) if !state.env.is_auth_gate_disabled() => {
-                // Do not falsely report Pen-down/warming as signed-out HTTP 200 anonymous.
-                pen_error_response(PenAccountError::Unavailable(msg))
-            }
-            Err(_) => json_response(StatusCode::OK, build_status_payload(&state, None, None)),
-        }
+        manage::handle_status_core(&state).await
     };
     attach_origin_cors(&state.http_guard, &headers, &mut resp);
     resp
@@ -1050,6 +1124,10 @@ async fn post_login(
                             }
                             _ => None,
                         };
+                        if let Some(mut r) = manage::reject_if_deleting(&state).await {
+                            attach_origin_cors(&state.http_guard, &headers, &mut r);
+                            return r;
+                        }
                         let pen_req = json!({
                             "op": "account.login",
                             "provider": provider,
@@ -1076,19 +1154,32 @@ async fn post_login(
                                             .duration_since(UNIX_EPOCH)
                                             .map(|d| d.as_millis() as i64)
                                             .unwrap_or(0);
-                                        let expires_at_ms = val
+                                        let explicit_expires_in = val
+                                            .get("expiresIn")
+                                            .or_else(|| val.get("expiresInSec"))
+                                            .and_then(Value::as_i64)
+                                            .filter(|&s| s > 0);
+                                        let (expires_at_ms, expires_in_sec) = if let Some(secs) =
+                                            explicit_expires_in
+                                        {
+                                            (now_ms.saturating_add(secs.saturating_mul(1000)), secs)
+                                        } else if let Some(raw_exp) = val
                                             .get("expiresAtMs")
                                             .or_else(|| val.get("expiresAt"))
                                             .and_then(Value::as_i64)
-                                            .filter(|&ms| ms > 0)
-                                            .unwrap_or_else(|| {
-                                                let secs = val
-                                                    .get("expiresIn")
-                                                    .and_then(Value::as_i64)
-                                                    .filter(|&s| s > 0)
-                                                    .unwrap_or(600);
-                                                now_ms.saturating_add(secs.saturating_mul(1000))
-                                            });
+                                            .filter(|&v| v > 0)
+                                        {
+                                            let ms = if raw_exp < 10_000_000_000 {
+                                                raw_exp.saturating_mul(1000)
+                                            } else {
+                                                raw_exp
+                                            };
+                                            let secs =
+                                                ((ms.saturating_sub(now_ms)) / 1000).clamp(1, 3600);
+                                            (ms, secs)
+                                        } else {
+                                            (now_ms.saturating_add(600_000), 600)
+                                        };
                                         let interval_sec = val
                                             .get("intervalSec")
                                             .or_else(|| val.get("interval"))
@@ -1139,6 +1230,7 @@ async fn post_login(
                                                 user_code,
                                                 verification_uri,
                                                 expires_at_ms,
+                                                expires_in_sec: Some(expires_in_sec),
                                                 interval_sec,
                                                 direct_oauth_url,
                                             },
@@ -1220,6 +1312,10 @@ async fn post_login_complete(
                             .interval
                             .filter(|&secs| secs > 0 && secs <= 30)
                             .unwrap_or(2);
+                        if let Some(mut r) = manage::reject_if_deleting(&state).await {
+                            attach_origin_cors(&state.http_guard, &headers, &mut r);
+                            return r;
+                        }
                         let pen_req = json!({
                             "op": "account.login.complete",
                             "provider": provider,
@@ -1345,6 +1441,10 @@ async fn post_redeem(
                         }),
                     ),
                     Some(code) => {
+                        if let Some(mut r) = manage::reject_if_deleting(&state).await {
+                            attach_origin_cors(&state.http_guard, &headers, &mut r);
+                            return r;
+                        }
                         let mut pen_req = json!({
                             "op": "account.early_access.redeem",
                             "code": code,
@@ -1416,39 +1516,15 @@ async fn post_logout(
         attach_no_store_headers(&mut unauth);
         unauth
     } else {
-        match read_bounded_body(&headers, body, MAX_BODY_BYTES).await {
-            Err(r) => *r,
-            Ok(_) => {
-                if let Ok(mut cache) = state.redeemed_cache.lock() {
-                    *cache = None;
-                }
-                if let Ok(mut last) = state.last_seen_account_id.lock() {
-                    *last = None;
-                }
-                if let Ok(mut priors) = state.login_prior_accounts.lock() {
-                    priors.clear();
-                }
-                state.pending_handoffs.clear();
-                match state
-                    .client
-                    .call(json!({ "op": "account.logout" }), PEN_MUTATION_TIMEOUT)
-                    .await
-                {
-                    Err(err) => pen_error_response(err),
-                    Ok(_) => {
-                        if let Some(dir) = &state.data_dir {
-                            let _ = std::fs::remove_file(dir.join("account").join("state.json"));
-                        }
-                        let payload = build_status_payload(&state, None, None);
-                        json_response(StatusCode::OK, payload)
-                    }
-                }
-            }
-        }
+        manage::handle_logout_core(&state, &headers, body).await
     };
     attach_origin_cors(&state.http_guard, &headers, &mut resp);
     resp
 }
+
+#[cfg(test)]
+#[path = "account_manage_http_tests.rs"]
+mod manage_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1958,9 +2034,10 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr: SocketAddr = listener.local_addr().unwrap();
         let guard = HttpGuard::for_server(addr.port());
-        let app = router_with_client_and_data_dir(
+        let app = router_with_client_and_host(
             ultra_client,
             Some(dir.path().to_path_buf()),
+            None,
             AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
             "tok".to_owned(),
             guard.clone(),

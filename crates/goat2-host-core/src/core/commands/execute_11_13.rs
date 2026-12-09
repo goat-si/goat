@@ -1,6 +1,7 @@
 //! Command parts 11 to 13 of `execute_part`, with the schedule command helpers.
 
 use super::*;
+use goat2_host_ports::unshipped::Unshipped;
 
 pub(super) fn schedule_command_error(
     error: crate::scheduled_tasks::ScheduleError,
@@ -93,7 +94,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             if fresh_session == Some(true) {
                 return Err(command_error(
                     Reason::NotAvailable,
-                    "freshSession is not available yet; omit boundThreadId for a fresh thread per run",
+                    Unshipped::FreshSessionWsCreate.message(),
                 )
                 .into());
             }
@@ -122,7 +123,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             if stored_schedule.is_webhook() {
                 return Err(command_error(
                     Reason::NotAvailable,
-                    "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
+                    Unshipped::WebhookSchedule.message(),
                 )
                 .into());
             }
@@ -228,7 +229,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             if fresh_session == Some(true) {
                 return Err(command_error(
                     Reason::NotAvailable,
-                    "freshSession is not available yet; unbind boundThreadId for a fresh thread per run",
+                    Unshipped::FreshSessionWsUpdate.message(),
                 )
                 .into());
             }
@@ -254,7 +255,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             {
                 return Err(command_error(
                     Reason::NotAvailable,
-                    "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
+                    Unshipped::WebhookSchedule.message(),
                 )
                 .into());
             }
@@ -544,11 +545,57 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
             host.inner.sched.touch();
             Ok(v)
         }
+        // machine_invite_create runs before this match (its token is never kept for a replay).
+        Command::MachineInviteCreate { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "machine invites are not available on this host",
+        )),
+        Command::MachineJoinInvite { token, name, .. } => {
+            let result = crate::machine_invite::join_invite(
+                &host.inner.opts.data_dir,
+                &token,
+                name.as_deref(),
+            )
+            .await
+            .map_err(|e| match e {
+                crate::machine_invite::MachineInviteError::Unavailable(m) => {
+                    Refused::passing(Reason::NotAvailable, m)
+                }
+                crate::machine_invite::MachineInviteError::Refused(m) => {
+                    command_error(Reason::InvalidRequest, m).into()
+                }
+            })?;
+            host.inner.sched.touch();
+            Ok(CommandValue {
+                machine_join: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
         Command::TailnetPeersList { .. } => {
-            let peers = crate::tailnet::list(
+            let self_device_id = WsHost::this_machine(host).map(|m| m.node_id);
+            let fleet_members = match host.inner.mesh.pen_links() {
+                Some(links) => {
+                    let ssh_aliases = tokio::task::spawn_blocking(|| {
+                        goat2_host_service::config::ssh_home_dir()
+                            .map(|h| {
+                                goat2_host_service::ssh::config_hosts::ssh_config_alias_hostnames(
+                                    &h,
+                                )
+                            })
+                            .unwrap_or_default()
+                    })
+                    .await
+                    .unwrap_or_default();
+                    links.tailnet_match_hints(self_device_id.as_deref(), &ssh_aliases)
+                }
+                None => Vec::new(),
+            };
+            let peers = crate::tailnet::list_with_fleet(
                 &host.inner.opts.data_dir,
                 host.identity_probes(),
                 host.goat_probe(),
+                self_device_id.as_deref(),
+                &fleet_members,
             )
             .await;
             Ok(CommandValue {

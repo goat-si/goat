@@ -1,0 +1,290 @@
+//! RFC 9728 protected-resource and RFC 8414 / OpenID authorization-server discovery for one MCP
+//! server, validated fail-closed: the resource must match the server URL, the issuer must match
+//! the metadata, every endpoint passes the SSRF guard, and PKCE S256 must be offered.
+
+use goat2_contracts::McpOAuthErrorCode;
+use reqwest::header::HeaderMap;
+use serde_json::{Value, json};
+use url::Url;
+
+use super::fetch::{self, Body, FetchError};
+use super::net_guard::{EndpointPolicy, GuardRefusal, IpClass, NetGuard};
+
+/// What discovery learned about one server.
+#[derive(Debug, Clone)]
+pub struct Discovered {
+    /// RFC 8707 resource indicator sent with every authorization and token request.
+    pub resource: String,
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub registration_endpoint: Option<String>,
+    pub revocation_endpoint: Option<String>,
+    /// Scopes to request when the person named none.
+    pub scopes: Vec<String>,
+    pub token_auth_methods: Vec<String>,
+    pub iss_parameter_supported: bool,
+    pub policy: EndpointPolicy,
+}
+
+fn guard_error(err: FetchError) -> McpOAuthErrorCode {
+    match err {
+        FetchError::Guard(
+            GuardRefusal::Address | GuardRefusal::InsecureScheme | GuardRefusal::Shape,
+        ) => McpOAuthErrorCode::UnsafeEndpoint,
+        FetchError::Guard(GuardRefusal::Resolve) | FetchError::Network | FetchError::TooLarge => {
+            McpOAuthErrorCode::Discovery
+        }
+    }
+}
+
+fn strings(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn same_ignoring_trailing_slash(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
+/// RFC 9728 section 3.3: the advertised resource must be the server URL, or the same origin
+/// with a path the server URL starts with.
+pub fn resource_matches(resource: &str, server_url: &str) -> bool {
+    let (Ok(r), Ok(s)) = (Url::parse(resource), Url::parse(server_url)) else {
+        return false;
+    };
+    if r.origin() != s.origin() || r.query().is_some() || r.fragment().is_some() {
+        return false;
+    }
+    let rp = r.path().trim_end_matches('/');
+    let sp = s.path().trim_end_matches('/');
+    rp == sp || sp.starts_with(&format!("{rp}/")) || rp.is_empty()
+}
+
+/// Well-known candidates for `base` with `suffix` inserted between origin and path (RFC 8414
+/// section 3.1 / RFC 9728 section 3.1), then at the root.
+fn well_known(base: &Url, suffix: &str) -> Vec<String> {
+    let origin = base.origin().ascii_serialization();
+    let path = base.path().trim_end_matches('/');
+    let mut out = Vec::new();
+    if !path.is_empty() {
+        out.push(format!("{origin}/.well-known/{suffix}{path}"));
+    }
+    out.push(format!("{origin}/.well-known/{suffix}"));
+    out
+}
+
+async fn probe_challenge(
+    guard: &NetGuard,
+    policy: EndpointPolicy,
+    server_url: &str,
+) -> Result<Option<String>, McpOAuthErrorCode> {
+    let init = json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "goat2-oauth-probe", "version": env!("CARGO_PKG_VERSION")}
+        }
+    });
+    let resp = fetch::send(
+        guard,
+        policy,
+        reqwest::Method::POST,
+        server_url,
+        Body::Json(&init),
+        None,
+        HeaderMap::new(),
+    )
+    .await
+    .map_err(guard_error)?;
+    if resp.status == 401 {
+        return Ok(resp.www_authenticate);
+    }
+    Ok(None)
+}
+
+async fn authorization_server_metadata(
+    guard: &NetGuard,
+    policy: EndpointPolicy,
+    issuer: &str,
+) -> Result<Option<Value>, McpOAuthErrorCode> {
+    let parsed = Url::parse(issuer).map_err(|_| McpOAuthErrorCode::Discovery)?;
+    let mut candidates = well_known(&parsed, "oauth-authorization-server");
+    candidates.extend(well_known(&parsed, "openid-configuration"));
+    candidates.push(format!(
+        "{}/.well-known/openid-configuration",
+        issuer.trim_end_matches('/')
+    ));
+    candidates.dedup();
+    for candidate in candidates {
+        match fetch::get_json(guard, policy, &candidate).await {
+            Ok(Some(meta)) => {
+                let advertised = meta.get("issuer").and_then(Value::as_str).unwrap_or("");
+                if !same_ignoring_trailing_slash(advertised, issuer) {
+                    return Err(McpOAuthErrorCode::Discovery);
+                }
+                return Ok(Some(meta));
+            }
+            Ok(None) => continue,
+            Err(err) => {
+                let code = guard_error(err);
+                if code == McpOAuthErrorCode::UnsafeEndpoint {
+                    return Err(code);
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Discovers and validates the OAuth configuration of the MCP server at `server_url`.
+pub async fn discover(guard: &NetGuard, server_url: &str) -> Result<Discovered, McpOAuthErrorCode> {
+    let class = guard
+        .server_class(server_url)
+        .await
+        .map_err(|_| McpOAuthErrorCode::Discovery)?;
+    if class == IpClass::Forbidden {
+        return Err(McpOAuthErrorCode::UnsafeEndpoint);
+    }
+    let policy = EndpointPolicy::for_server_class(class);
+    let server = Url::parse(server_url).map_err(|_| McpOAuthErrorCode::NotHttpServer)?;
+
+    let challenge = probe_challenge(guard, policy, server_url).await?;
+    let challenge_scopes: Vec<String> = challenge
+        .as_deref()
+        .and_then(|h| fetch::auth_param(h, "scope"))
+        .map(|s| {
+            s.split(' ')
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut prm_candidates = Vec::new();
+    if let Some(url) = challenge
+        .as_deref()
+        .and_then(|h| fetch::auth_param(h, "resource_metadata"))
+    {
+        prm_candidates.push(url);
+    }
+    prm_candidates.extend(well_known(&server, "oauth-protected-resource"));
+
+    let mut prm = None;
+    for candidate in prm_candidates {
+        match fetch::get_json(guard, policy, &candidate).await {
+            Ok(Some(doc)) => {
+                prm = Some(doc);
+                break;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let code = guard_error(err);
+                if code == McpOAuthErrorCode::UnsafeEndpoint {
+                    return Err(code);
+                }
+            }
+        }
+    }
+
+    let (resource, issuer, prm_scopes) = match &prm {
+        Some(doc) => {
+            let resource = doc
+                .get("resource")
+                .and_then(Value::as_str)
+                .ok_or(McpOAuthErrorCode::Discovery)?;
+            if !resource_matches(resource, server_url) {
+                return Err(McpOAuthErrorCode::Discovery);
+            }
+            let issuer = strings(doc.get("authorization_servers"))
+                .into_iter()
+                .next()
+                .ok_or(McpOAuthErrorCode::Discovery)?;
+            (
+                resource.to_owned(),
+                issuer,
+                strings(doc.get("scopes_supported")),
+            )
+        }
+        // Servers from before RFC 9728 put the authorization server at their own origin.
+        None => (
+            server_url.to_owned(),
+            server.origin().ascii_serialization(),
+            Vec::new(),
+        ),
+    };
+
+    let meta = match authorization_server_metadata(guard, policy, &issuer).await? {
+        Some(meta) => meta,
+        None if prm.is_none() => return Err(McpOAuthErrorCode::OauthUnsupported),
+        None => return Err(McpOAuthErrorCode::Discovery),
+    };
+
+    if !strings(meta.get("code_challenge_methods_supported"))
+        .iter()
+        .any(|m| m == "S256")
+    {
+        return Err(McpOAuthErrorCode::PkceUnsupported);
+    }
+    let endpoint = |key: &str| meta.get(key).and_then(Value::as_str).map(str::to_owned);
+    let authorization_endpoint =
+        endpoint("authorization_endpoint").ok_or(McpOAuthErrorCode::Discovery)?;
+    let token_endpoint = endpoint("token_endpoint").ok_or(McpOAuthErrorCode::Discovery)?;
+    let registration_endpoint = endpoint("registration_endpoint");
+    let revocation_endpoint = endpoint("revocation_endpoint");
+    let mut to_check = vec![authorization_endpoint.clone(), token_endpoint.clone()];
+    to_check.extend(registration_endpoint.iter().cloned());
+    to_check.extend(revocation_endpoint.iter().cloned());
+    for url in &to_check {
+        guard
+            .check(url, policy)
+            .await
+            .map_err(|_| McpOAuthErrorCode::UnsafeEndpoint)?;
+    }
+    let scopes = if !challenge_scopes.is_empty() {
+        challenge_scopes
+    } else {
+        prm_scopes
+    };
+    Ok(Discovered {
+        resource,
+        issuer,
+        authorization_endpoint,
+        token_endpoint,
+        registration_endpoint,
+        revocation_endpoint,
+        scopes,
+        token_auth_methods: strings(meta.get("token_endpoint_auth_methods_supported")),
+        iss_parameter_supported: meta
+            .get("authorization_response_iss_parameter_supported")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        policy,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resource_matches;
+
+    #[test]
+    fn resource_must_be_the_server_or_a_same_origin_prefix() {
+        let s = "https://mcp.example.com/v1/mcp";
+        assert!(resource_matches("https://mcp.example.com/v1/mcp", s));
+        assert!(resource_matches("https://mcp.example.com/v1/mcp/", s));
+        assert!(resource_matches("https://mcp.example.com/", s));
+        assert!(resource_matches("https://mcp.example.com/v1", s));
+        assert!(!resource_matches("https://mcp.example.com/v1/m", s));
+        assert!(!resource_matches("https://evil.example.com/v1/mcp", s));
+        assert!(!resource_matches("http://mcp.example.com/v1/mcp", s));
+        assert!(!resource_matches("https://mcp.example.com:444/v1/mcp", s));
+    }
+}

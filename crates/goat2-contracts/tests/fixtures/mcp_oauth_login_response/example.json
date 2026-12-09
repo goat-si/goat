@@ -1,0 +1,5 @@
+{
+  "server": "linear",
+  "authorizationUrl": "https://auth.linear.app/oauth/authorize?response_type=code&client_id=goat-desktop&state=st-1&code_challenge_method=S256",
+  "expiresAtMs": 1765300600000
+}

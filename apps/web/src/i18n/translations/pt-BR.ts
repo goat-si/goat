@@ -39,6 +39,7 @@ import ns_fleetUpdates from "./pt-BR/fleetUpdates.json";
 import ns_forge from "./pt-BR/forge.json";
 import ns_fork from "./pt-BR/fork.json";
 import ns_handoff from "./pt-BR/handoff.json";
+import ns_help from "./pt-BR/help.json";
 import ns_hostError from "./pt-BR/hostError.json";
 import ns_hosted from "./pt-BR/hosted.json";
 import ns_inbox from "./pt-BR/inbox.json";
@@ -49,10 +50,12 @@ import ns_nav from "./pt-BR/nav.json";
 import ns_newBot from "./pt-BR/newBot.json";
 import ns_newThread from "./pt-BR/newThread.json";
 import ns_onboarding from "./pt-BR/onboarding.json";
+import ns_onboardingDiag from "./pt-BR/onboardingDiag.json";
 import ns_outbox from "./pt-BR/outbox.json";
 import ns_passkeys from "./pt-BR/passkeys.json";
 import ns_planned from "./pt-BR/planned.json";
 import ns_prLink from "./pt-BR/prLink.json";
+import ns_prWatch from "./pt-BR/prWatch.json";
 import ns_preview from "./pt-BR/preview.json";
 import ns_previewSessions from "./pt-BR/previewSessions.json";
 import ns_providers from "./pt-BR/providers.json";
@@ -99,6 +102,8 @@ import ns_settings_snapshots from "./pt-BR/settings.snapshots.json";
 import ns_settings_sourceControl from "./pt-BR/settings.sourceControl.json";
 import ns_settings_storage from "./pt-BR/settings.storage.json";
 import ns_settings_voice from "./pt-BR/settings.voice.json";
+import ns_setupChecklist from "./pt-BR/setupChecklist.json";
+import ns_shortcuts from "./pt-BR/shortcuts.json";
 import ns_sideChat from "./pt-BR/sideChat.json";
 import ns_sidebar from "./pt-BR/sidebar.json";
 import ns_sidebarUndo from "./pt-BR/sidebarUndo.json";
@@ -161,6 +166,7 @@ const catalog = {
   ...ns_forge,
   ...ns_fork,
   ...ns_handoff,
+  ...ns_help,
   ...ns_hostError,
   ...ns_hosted,
   ...ns_inbox,
@@ -171,10 +177,12 @@ const catalog = {
   ...ns_newBot,
   ...ns_newThread,
   ...ns_onboarding,
+  ...ns_onboardingDiag,
   ...ns_outbox,
   ...ns_passkeys,
   ...ns_planned,
   ...ns_prLink,
+  ...ns_prWatch,
   ...ns_preview,
   ...ns_previewSessions,
   ...ns_providers,
@@ -221,6 +229,8 @@ const catalog = {
   ...ns_settings_sourceControl,
   ...ns_settings_storage,
   ...ns_settings_voice,
+  ...ns_setupChecklist,
+  ...ns_shortcuts,
   ...ns_sideChat,
   ...ns_sidebar,
   ...ns_sidebarUndo,

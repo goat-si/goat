@@ -9,6 +9,7 @@ import { useCallback, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useThreadShell } from "../../state/entities";
+import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
 import { mobileBotOpenChats, mobileBotSelectedChat } from "./mobileBotChatTabs";
 
 type ChatTabsBot = Pick<BotProfile, "botId" | "environmentId" | "sessionThreadId" | "name" | "chatTabs">;
@@ -87,8 +88,14 @@ export function useMobileBotChatTabs(
     supported,
     canReopen: (bot.chatTabs ?? []).some((tab) => Boolean(tab.closedAt)),
     busy,
-    select: (threadId) => remember(threadId === bot.sessionThreadId ? null : threadId),
-    open: () => void run({ op: "open" }),
+    select: (threadId) => {
+      triggerGoatBotSelectionHaptic();
+      remember(threadId === bot.sessionThreadId ? null : threadId);
+    },
+    open: () => {
+      triggerGoatBotSelectionHaptic();
+      void run({ op: "open" });
+    },
     close: (threadId) =>
       void run({ op: "close", threadId }, () => {
         if (threadId !== selected) return;

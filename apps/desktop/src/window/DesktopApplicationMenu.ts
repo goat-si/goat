@@ -15,6 +15,8 @@ export interface DesktopApplicationMenuActions {
   readonly startHost: () => void;
   readonly restartHost: () => void;
   readonly checkForUpdates?: () => void;
+  readonly openSettings?: () => void;
+  readonly openShortcutsHelp?: () => void;
   readonly zoomMain: (direction: MainWindowZoomDirection) => void;
   readonly runMainContentsCommand: (command: MainWindowContentsCommand) => void;
 }
@@ -37,6 +39,18 @@ export function buildApplicationMenuTemplate(
         ...(actions.checkForUpdates
           ? [{ label: t("checkUpdates"), click: actions.checkForUpdates }]
           : []),
+        ...(actions.openSettings
+          ? [
+              { type: "separator" as const },
+              {
+                label: t("settings"),
+                // Display hint only: keep renderer focus, terminal, overlay, and keybinding-capture guards intact.
+                accelerator: "CmdOrCtrl+,",
+                registerAccelerator: false,
+                click: actions.openSettings,
+              },
+            ]
+          : []),
         { type: "separator" },
         { role: "services" },
         { type: "separator" },
@@ -58,6 +72,16 @@ export function buildApplicationMenuTemplate(
         ...(platform !== "darwin" && actions.checkForUpdates
           ? [{ label: t("checkUpdates"), click: actions.checkForUpdates }]
           : []),
+        ...(platform !== "darwin" && actions.openSettings
+          ? [
+              {
+                label: t("settings"),
+                accelerator: "CmdOrCtrl+,",
+                registerAccelerator: false,
+                click: actions.openSettings,
+              },
+            ]
+          : []),
         // Do NOT register an application-menu accelerator for CmdOrCtrl+W: Electron intercepts
         // menu accelerators before the renderer receives keydown, which steals Cmd/Ctrl+W from
         // renderer tab/panel close (`rightPanel.close` / `terminal.close`). DevTools Cmd/Ctrl+W
@@ -70,6 +94,7 @@ export function buildApplicationMenuTemplate(
     },
     {
       label: t("edit"),
+      // No Find item: Cmd/Ctrl+F reaches the renderer, which opens the thread and bot find bar (or the preview's own find).
       submenu: [
         { role: "undo" },
         { role: "redo" },
@@ -146,6 +171,18 @@ export function buildApplicationMenuTemplate(
           click: zoomClick("out"),
         },
         { type: "separator" },
+        ...(actions.openShortcutsHelp
+          ? [
+              {
+                label: t("keyboardShortcuts"),
+                // Display hint only: renderer owns focus, terminal, overlay, and custom rebind resolution.
+                accelerator: "Shift+CmdOrCtrl+/",
+                registerAccelerator: false,
+                click: actions.openShortcutsHelp,
+              },
+              { type: "separator" as const },
+            ]
+          : []),
         { role: "togglefullscreen" },
       ],
     },

@@ -215,7 +215,7 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
     expect(getHostedWorkspaceSnapshot().activeNodeId).toBe(MBP_HUB_NODE_ID);
 
     expect(buildHostedWebOAuthStartUrl("google", "https://nightly.app.trygoat.ai")).toBe(
-      "https://auth.trygoat.ai/v1/oauth/google/web-start?return_to=https%3A%2F%2Fnightly.app.trygoat.ai",
+      "https://auth.trygoat.ai/v1/oauth/google/web-start?return_to=https%3A%2F%2Fnightly.app.trygoat.ai&prompt=select_account",
     );
     startHostedProviderSignIn("google");
     expect(navigated[0]).toContain("https://auth.trygoat.ai/v1/oauth/google/web-start?return_to=");

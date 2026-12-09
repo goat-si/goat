@@ -17,6 +17,14 @@ describe("decodeDoorbell", () => {
 
   it("accepts the version as a string, as FCM data messages deliver every value as a string", () => {
     expect(decodeDoorbell({ v: "1", kind: "needs_you", eventId: "ev-3" })?.kind).toBe("needs_you");
+    expect(decodeDoorbell({ v: "1", kind: "turn_completed", eventId: "ev-4", threadId: "t-4", environmentId: "env-1" })).toEqual({
+      v: 1,
+      kind: "turn_completed",
+      eventId: "ev-4",
+      threadId: "t-4",
+      environmentId: "env-1",
+    });
+    expect(decodeDoorbell({ v: 1, kind: "turn_failed", eventId: "ev-5" })?.kind).toBe("turn_failed");
   });
 
   it("rejects other versions, kinds, missing event ids and non-objects", () => {
@@ -79,5 +87,16 @@ describe("doorbellTapRoute", () => {
     expect(
       doorbellTapRoute({ v: 1, kind: "needs_you", eventId: "e", environmentId: "env-1", threadId: "t" }, options),
     ).toBe("/decisions");
+  });
+
+  it("opens the thread for turn_completed and turn_failed when the environment is paired", () => {
+    const options = { isKnownEnvironment: known(["env-1"]) };
+    expect(
+      doorbellTapRoute({ v: 1, kind: "turn_completed", eventId: "e", environmentId: "env-1", threadId: "thr-1" }, options),
+    ).toBe("/threads/env-1/thr-1");
+    expect(
+      doorbellTapRoute({ v: 1, kind: "turn_failed", eventId: "e", environmentId: "env-1", threadId: "thr-2" }, options),
+    ).toBe("/threads/env-1/thr-2");
+    expect(doorbellTapRoute({ v: 1, kind: "turn_completed", eventId: "e" }, options)).toBe("/bot");
   });
 });

@@ -22,7 +22,7 @@ export const SHELL_STYLE: CSSProperties = {
   overflowY: "auto",
   backgroundColor: WELL,
   display: "flex",
-  alignItems: "center",
+  alignItems: "flex-start",
   justifyContent: "center",
   padding: 24,
   boxSizing: "border-box",
@@ -31,6 +31,7 @@ export const SHELL_STYLE: CSSProperties = {
 export const COLUMN_STYLE: CSSProperties = {
   width: "100%",
   maxWidth: 420,
+  margin: "auto",
   boxSizing: "border-box",
 };
 
@@ -44,7 +45,7 @@ export const CARD_STYLE: CSSProperties = {
 
 export const PRIMARY_BTN: CSSProperties = {
   display: "inline-flex",
-  alignItems: "center",
+  alignItems: "flex-start",
   justifyContent: "center",
   gap: 8,
   width: "100%",
@@ -60,7 +61,7 @@ export const PRIMARY_BTN: CSSProperties = {
 
 export const SECONDARY_BTN: CSSProperties = {
   display: "inline-flex",
-  alignItems: "center",
+  alignItems: "flex-start",
   justifyContent: "center",
   gap: 8,
   width: "100%",
@@ -84,7 +85,7 @@ export const COMPACT_BTN: CSSProperties = {
 
 export const QUIET_BTN: CSSProperties = {
   display: "inline-flex",
-  alignItems: "center",
+  alignItems: "flex-start",
   justifyContent: "center",
   padding: "6px 12px",
   minHeight: 36,

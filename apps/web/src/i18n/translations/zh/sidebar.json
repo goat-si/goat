@@ -60,6 +60,7 @@
   "sidebar.list.searchResultsAria": "线程搜索结果",
   "sidebar.list.showMore": "再显示 {count} 项",
   "sidebar.list.threads": "线程",
+  "sidebar.menu.copyThread": "复制线程",
   "sidebar.organize.advanced": "高级",
   "sidebar.organize.archivedOnly": "仅看已归档",
   "sidebar.organize.decreaseRows": "减少每个项目行数",

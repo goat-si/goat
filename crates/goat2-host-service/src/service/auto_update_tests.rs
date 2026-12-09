@@ -250,6 +250,9 @@ struct FakeHost {
     updater_done: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     /// The host accepted a stop.
     stopping: Mutex<bool>,
+    /// Each start's blocking scheduler command, run the way the Windows one-shot task start runs
+    /// schtasks and PowerShell.
+    start_contexts: Mutex<Vec<Result<(), String>>>,
 }
 
 struct HoldGuard(Arc<AtomicU64>);
@@ -278,6 +281,7 @@ impl FakeHost {
             open_holds: Arc::new(AtomicU64::new(0)),
             updater_done: Arc::new(Mutex::new(None)),
             stopping: Mutex::new(false),
+            start_contexts: Mutex::new(Vec::new()),
         }
     }
     fn later(&self, ms: u64) {
@@ -304,6 +308,17 @@ impl AutoUpdateHost for FakeHost {
         self.replaces_server
     }
     fn start_server_replacement(&self, version: &str) -> Result<UpdaterWatch, String> {
+        // The real start blocks: systemd-run's confirmation, or on Windows schtasks and PowerShell
+        // through task::ProcessRunner, which drives its own runtime and so cannot run on one.
+        let blocking =
+            std::panic::catch_unwind(blocking_scheduler_command).unwrap_or_else(|panic| {
+                Err(panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_else(|| "panicked".to_owned()))
+            });
+        self.start_contexts.lock().unwrap().push(blocking);
         self.replacements.lock().unwrap().push(version.to_owned());
         let (sender, done) = tokio::sync::oneshot::channel();
         *self.updater_done.lock().unwrap() = Some(sender);
@@ -329,6 +344,49 @@ impl AutoUpdateHost for FakeHost {
     async fn machine_busy(&self, target_id: &str) -> Option<u32> {
         self.remote_busy.lock().unwrap().get(target_id).copied()
     }
+}
+
+/// A scheduler command through [crate::service::task::ProcessRunner], as the Windows one-shot task
+/// start runs schtasks.exe and powershell.exe: a program every OS has, run to its end.
+fn blocking_scheduler_command() -> Result<(), String> {
+    use crate::service::task::Runner as _;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let out = crate::service::task::ProcessRunner.run(
+        &exe.to_string_lossy(),
+        &["--list", "--exact", "no-such-test"],
+        Duration::from_secs(60),
+    )?;
+    (out.code == Some(0))
+        .then_some(())
+        .ok_or_else(|| format!("exit {:?}", out.code))
+}
+
+/// DESKTOP-7ITA50E (Windows 11 Nightly): a service host starts its server updater as a one-shot
+/// scheduled task, through schtasks and PowerShell run by task::ProcessRunner, which blocks on a
+/// runtime of its own. The round called the start on its async worker, where that cannot run, so
+/// the update never started. The start runs off the async workers and its blocking calls succeed.
+#[tokio::test(start_paused = true)]
+async fn the_server_replacement_starts_off_the_async_workers() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    let host = Arc::new(FakeHost::new(true));
+    let runner = runner(&fleet, &host, None);
+
+    let state = runner.run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
+    assert_eq!(
+        *host.start_contexts.lock().unwrap(),
+        [Ok(())],
+        "the updater start runs off the async workers"
+    );
 }
 
 fn runner(fleet: &Arc<FakeFleet>, host: &Arc<FakeHost>, path: Option<PathBuf>) -> AutoUpdateRunner {

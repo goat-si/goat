@@ -349,11 +349,21 @@ fn map_git_error(err: GitRunError) -> ProjectsError {
     }
 }
 
+const GIT_MISSING_FALLBACK_WARNING: &str = "Git isn't installed on this machine. Created the project folder without Git; install Git later for branches and commits.";
+
 fn scaffold_repository(
     cwd: &Path,
     name: &str,
     git_bin: Option<&Path>,
 ) -> Result<Option<String>, ProjectsError> {
+    fs::write(cwd.join("README.md"), named_project_readme(name))
+        .map_err(|e| folder_err(format!("Failed to write README.md: {e}")))?;
+    let assets_dir = cwd.join("assets");
+    fs::create_dir_all(&assets_dir)
+        .map_err(|e| folder_err(format!("Failed to create assets folder: {e}")))?;
+    fs::write(assets_dir.join("icon.svg"), named_project_icon_svg(name))
+        .map_err(|e| folder_err(format!("Failed to write assets/icon.svg: {e}")))?;
+
     let branch = match run_git(
         git_bin,
         cwd,
@@ -370,28 +380,25 @@ fn scaffold_repository(
         }
         Ok(_) => "main".to_owned(),
         Err(GitRunError::MissingExecutable) => {
-            return Err(map_git_error(GitRunError::MissingExecutable));
+            return Ok(Some(GIT_MISSING_FALLBACK_WARNING.to_owned()));
         }
         Err(_) => "main".to_owned(),
     };
 
     let init_flag = format!("--initial-branch={branch}");
-    let init =
-        run_git(git_bin, cwd, &["init", &init_flag], GIT_QUICK_TIMEOUT).map_err(map_git_error)?;
+    let init = match run_git(git_bin, cwd, &["init", &init_flag], GIT_QUICK_TIMEOUT) {
+        Ok(out) => out,
+        Err(GitRunError::MissingExecutable) => {
+            return Ok(Some(GIT_MISSING_FALLBACK_WARNING.to_owned()));
+        }
+        Err(err) => return Err(map_git_error(err)),
+    };
     if init.exit_code != Some(0) {
         return Err(folder_err(format!(
             "Failed to initialize Git repository: {}",
             init.stderr.trim()
         )));
     }
-
-    fs::write(cwd.join("README.md"), named_project_readme(name))
-        .map_err(|e| folder_err(format!("Failed to write README.md: {e}")))?;
-    let assets_dir = cwd.join("assets");
-    fs::create_dir_all(&assets_dir)
-        .map_err(|e| folder_err(format!("Failed to create assets folder: {e}")))?;
-    fs::write(assets_dir.join("icon.svg"), named_project_icon_svg(name))
-        .map_err(|e| folder_err(format!("Failed to write assets/icon.svg: {e}")))?;
 
     let add = run_git(
         git_bin,
@@ -423,9 +430,7 @@ fn scaffold_repository(
     ) {
         Ok(out) if out.exit_code == Some(0) => None,
         Ok(out) => Some(describe_commit_failure(&out.stderr)),
-        Err(GitRunError::MissingExecutable) => {
-            Some("Git isn't installed on this machine. Install Git to create a project.".to_owned())
-        }
+        Err(GitRunError::MissingExecutable) => Some(GIT_MISSING_FALLBACK_WARNING.to_owned()),
         Err(GitRunError::Failed(msg)) => Some(msg),
     };
     Ok(commit_error)

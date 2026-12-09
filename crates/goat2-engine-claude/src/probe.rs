@@ -120,6 +120,25 @@ async fn read_bounded_stdout(
     String::from_utf8_lossy(&kept).into_owned()
 }
 
+#[derive(Debug, Clone)]
+enum ProbeRunError {
+    NotFound(String),
+    PermissionDenied(String),
+    TimedOut(String),
+    SpawnFailed(String),
+}
+
+impl ProbeRunError {
+    fn into_message(self) -> String {
+        match self {
+            Self::NotFound(m)
+            | Self::PermissionDenied(m)
+            | Self::TimedOut(m)
+            | Self::SpawnFailed(m) => m,
+        }
+    }
+}
+
 /// Runs `claude <args>` with the instance's environment; (success, stdout, stderr).
 pub(crate) async fn run_output(
     options: &LaunchOptions,
@@ -133,6 +152,16 @@ async fn run_output_with_timeout(
     args: &[&str],
     timeout: Duration,
 ) -> Result<(bool, String, String), String> {
+    run_output_detailed(options, args, timeout)
+        .await
+        .map_err(ProbeRunError::into_message)
+}
+
+async fn run_output_detailed(
+    options: &LaunchOptions,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(bool, String, String), ProbeRunError> {
     let mut launch = crate::process::Launch::new(&options.binary);
     launch.args = args.iter().map(std::ffi::OsString::from).collect();
     launch.nice = options.nice;
@@ -147,8 +176,14 @@ async fn run_output_with_timeout(
         .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)))
         .collect();
 
-    let mut child =
-        crate::process::ChildProcess::spawn(&launch).map_err(|error| error.to_string())?;
+    let mut child = crate::process::ChildProcess::spawn(&launch).map_err(|error| {
+        let msg = error.to_string();
+        match error.kind() {
+            std::io::ErrorKind::NotFound => ProbeRunError::NotFound(msg),
+            std::io::ErrorKind::PermissionDenied => ProbeRunError::PermissionDenied(msg),
+            _ => ProbeRunError::SpawnFailed(msg),
+        }
+    })?;
     // Close stdin immediately so a child reading stdin sees EOF (matching Stdio::null).
     drop(child.take_stdin());
     let stdout_pipe = child.take_stdout();
@@ -173,11 +208,11 @@ async fn run_output_with_timeout(
         }
         Err(_) => {
             child.terminate_group().await;
-            Err(format!(
+            Err(ProbeRunError::TimedOut(format!(
                 "{} {} timed out",
                 options.binary.display(),
                 args.join(" ")
-            ))
+            )))
         }
     }
 }
@@ -817,9 +852,9 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
         let trimmed = display.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     };
-    let version = match run_output(options, &["--version"]).await {
+    let version = match run_output_detailed(options, &["--version"], PROBE_TIMEOUT).await {
         Ok((true, stdout, stderr)) => parse_version(&stdout).or_else(|| parse_version(&stderr)),
-        _ => {
+        Err(ProbeRunError::NotFound(_)) => {
             return (
                 ProviderProbeResult {
                     slash_commands: None,
@@ -837,6 +872,63 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
                         "Claude Code CLI was not found at {}. Install it or set the binary path.",
                         options.binary.display()
                     )),
+                },
+                false,
+            );
+        }
+        other => {
+            let detail = match other {
+                Ok((false, stdout, stderr)) => {
+                    let snippet = stderr.trim();
+                    let snippet = if snippet.is_empty() {
+                        stdout.trim()
+                    } else {
+                        snippet
+                    };
+                    let first = snippet.lines().next().unwrap_or("").trim();
+                    let bounded: String = first.chars().take(180).collect();
+                    if bounded.is_empty() {
+                        format!(
+                            "Claude Code CLI at {} failed to run `--version`. Check its permissions and runtime PATH.",
+                            options.binary.display()
+                        )
+                    } else {
+                        format!(
+                            "Claude Code CLI at {} failed to run: {}",
+                            options.binary.display(),
+                            goat2_secret_redaction::redact_diagnostic(&bounded)
+                        )
+                    }
+                }
+                Err(ProbeRunError::PermissionDenied(_)) => format!(
+                    "Claude Code CLI at {} could not be executed (permission denied). Check file permissions.",
+                    options.binary.display()
+                ),
+                Err(ProbeRunError::TimedOut(_)) => format!(
+                    "Claude Code CLI at {} timed out while checking its version.",
+                    options.binary.display()
+                ),
+                Err(ProbeRunError::SpawnFailed(msg)) => format!(
+                    "Claude Code CLI at {} failed to start: {}",
+                    options.binary.display(),
+                    goat2_secret_redaction::redact_diagnostic(&msg)
+                ),
+                Ok((true, _, _)) | Err(ProbeRunError::NotFound(_)) => unreachable!(),
+            };
+            return (
+                ProviderProbeResult {
+                    slash_commands: None,
+                    skills: None,
+                    installed: true,
+                    version: None,
+                    installed_version: None,
+                    cli: Some(ServerProviderCli::Present),
+                    binary_path,
+                    status: ServerProviderState::Error,
+                    auth: auth(ServerProviderAuthStatus::Unknown),
+                    models: Vec::new(),
+                    checked_at,
+                    message: Some(detail),
                 },
                 false,
             );
@@ -2424,5 +2516,61 @@ sys.stderr.flush()
             !alive,
             "grandchild pid {grandchild_pid} must be reaped when run_output_with_timeout expires"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_distinguishes_broken_cli_shim_from_missing_binary() {
+        let dir =
+            std::env::temp_dir().join(format!("goat2-claude-broken-shim-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let broken_cli = dir.join("claude");
+        crate::test_script::write_script(
+            &broken_cli,
+            "#!/bin/sh\necho 'env: node: No such file or directory' >&2\nexit 127\n",
+        );
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let run = std::process::Command::new(&broken_cli)
+                .arg("--version")
+                .output();
+            if run.as_ref().is_ok_and(|out| out.status.code() == Some(127)) {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "broken fake CLI never exited 127 within 10 s: {run:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let opts = LaunchOptions {
+            binary: broken_cli,
+            ..LaunchOptions::default()
+        };
+        let (result, _) = probe_core(&opts).await;
+        assert!(
+            result.installed,
+            "broken CLI shim must stay installed so RepairCard renders"
+        );
+        assert_eq!(result.cli, Some(ServerProviderCli::Present));
+        assert_eq!(result.status, ServerProviderState::Error);
+        assert!(
+            result
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("env: node: No such file or directory")),
+            "{:?}",
+            result.message
+        );
+
+        let missing_opts = LaunchOptions {
+            binary: dir.join("definitely-missing-claude"),
+            ..LaunchOptions::default()
+        };
+        let (missing_result, _) = probe_core(&missing_opts).await;
+        assert!(!missing_result.installed);
+        assert_eq!(missing_result.cli, Some(ServerProviderCli::Missing));
+        assert_eq!(missing_result.status, ServerProviderState::Error);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

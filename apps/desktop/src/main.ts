@@ -623,7 +623,7 @@ function createWindow(): BrowserWindow {
     log,
     browserSessions,
     installGuestContextMenu: (owner, contents, write) => lazy.installGuestContextMenu(owner, contents, write),
-    prepareWebview: (contents) => previewManager.prepareWebview(contents),
+    previewManager,
   });
   win.once("ready-to-show", () => {
     afterFirstPaint.painted("ready-to-show");
@@ -697,7 +697,7 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
     wsUrl: endpoint.wsUrl,
     token: endpoint.token,
     status: endpoint.status,
-    ...(endpoint.serviceVersion !== undefined ? { serviceVersion: endpoint.serviceVersion } : {}),
+    ...(endpoint.serviceVersion !== undefined ? { serviceVersion: endpoint.serviceVersion } : {}), ...(endpoint.reason !== undefined ? { reason: endpoint.reason } : {}),
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
   };
 });
@@ -917,7 +917,7 @@ if (!app.requestSingleInstanceLock()) {
     desktopTray = installDesktopTraySafe({
       DISPLAY_NAME, pickTrayAction, liveAppWindows, stopAllComputerUseFromMain,
       onComputerUseCleared: () => desktopTray?.updateComputerUse(null),
-      activateTrayWindow, identity: CHANNEL, lazy, log,
+      activateTrayWindow, identity: CHANNEL, install: (options) => lazy.installDesktopTray(options), log,
     });
     app.once('will-quit', () => desktopTray?.destroy());
     const stopSystemWake = lazy.installDesktopSystemWake(
