@@ -95,7 +95,21 @@ function desk() {
   };
   const attention = (events: ChannelAttentionEvent[]) =>
     transport.emit({ type: "attention", subId: last("subscribe_attention")!.subId, events });
-  return { transport, client, shown, sounds, stop, last, connect, live, attention };
+  const gap = (from: number, to: number) =>
+    transport.emit({ type: "attention", subId: last("subscribe_attention")!.subId, events: [], gap: { from, to } });
+  const refuse = () =>
+    transport.emit({ type: "error", subId: last("subscribe_attention")!.subId, code: "not_available", message: "no feed" });
+  /** The socket drops and comes back; the cards caught up on the new subscription hold these changes. */
+  const reconnect = (cards: ThreadCard[]) => {
+    transport.setState("closed");
+    transport.setState("open");
+    const sub = last("subscribe_cards")!;
+    for (const c of cards) transport.emit({ type: "card_changed", subId: sub.subId, card: c });
+    transport.emit({ type: "bot_changed", subId: sub.subId, bot: builder } as HostFrame);
+    transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e", cardSeq: written } });
+    vi.advanceTimersByTime(1000);
+  };
+  return { transport, client, shown, sounds, stop, last, connect, live, attention, gap, refuse, reconnect };
 }
 
 describe("bot alerts from the host attention stream", () => {
@@ -158,6 +172,57 @@ describe("bot alerts from the host attention stream", () => {
     d.transport.emit({ type: "error", subId: d.last("subscribe_attention")!.subId, code: "not_available", message: "no feed" });
     d.live(worker("w", asking));
     expect(d.shown.map((n) => n.title)).toEqual(["Remote bot needs approval", "Builder needs approval"]);
+    d.stop();
+    d.client.close();
+  });
+
+  it("a resend hold on a local bot's work alerts from its card: the host writes no attention event for it", () => {
+    const d = desk();
+    d.connect([card("bot", { kind: "bot", botId: "builder" }), worker("w")]);
+    d.live(worker("w", { status: "needs_you", openResends: 1, needsYou: { kind: "resend", summary: "Resend or drop it?" } as ThreadCard["needsYou"] }));
+    expect(d.shown.map((n) => n.title)).toEqual(["Builder has a question"]);
+    d.stop();
+    d.client.close();
+  });
+
+  it("an ask the cards showed first alerts from them once the feed is refused after a reconnect", () => {
+    const d = desk();
+    d.connect([card("bot", { kind: "bot", botId: "builder" }), worker("w")]);
+    // The ask opened while the socket was down: the caught-up cards show it before the host refuses the feed.
+    d.reconnect([worker("w", asking)]);
+    expect(d.shown).toEqual([]);
+    d.refuse();
+    expect(d.shown.map((n) => n.title)).toEqual(["Builder needs approval"]);
+    d.stop();
+    d.client.close();
+  });
+
+  it("an ask whose event the host lost (a gap) alerts from its card; one already heard never alerts twice", () => {
+    const d = desk();
+    d.connect([card("bot", { kind: "bot", botId: "builder" }), worker("w"), worker("v")]);
+    // v's event arrives before its card: covered, so neither a gap nor a refusal shows it again.
+    d.attention([event(1, "approval", "v", at(61))]);
+    d.live(worker("v", asking));
+    d.live(worker("w", asking));
+    expect(d.shown.map((n) => n.title)).toEqual(["Builder needs approval"]);
+    d.gap(2, 9);
+    expect(d.shown.map((n) => n.title)).toEqual(["Builder needs approval", "Builder needs approval"]);
+    d.refuse();
+    expect(d.shown).toHaveLength(2);
+    d.stop();
+    d.client.close();
+  });
+
+  it("the replay ends at the backlog's last page; a snoozed thread's result stays quiet", () => {
+    const d = desk();
+    d.connect([card("bot", { kind: "bot", botId: "builder" }), worker("w"), worker("s", { snoozedUntil: at(900), snoozedAt: at(0) })]);
+    d.attention([event(1, "approval", "w", at(10))]);
+    expect(d.shown).toEqual([]);
+    // A live event after the backlog alerts even when the host's clock is behind the client's.
+    d.attention([event(2, "question", "w", at(59))]);
+    expect(d.shown.map((n) => n.title)).toEqual(["Builder has a question"]);
+    d.attention([event(3, "finished", "s", at(62))]);
+    expect(d.shown).toHaveLength(1);
     d.stop();
     d.client.close();
   });

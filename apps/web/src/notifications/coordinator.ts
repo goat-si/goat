@@ -177,6 +177,10 @@ const sameRoute = (a: NotificationRoute, b: NotificationRoute) =>
 
 /** Attention event ids kept to drop a repeated event (a re-sent page, a resumed subscription overlapping the last). */
 const SEEN_ATTENTION_EVENTS = 2048;
+/** An attention event and the card change it stands for may arrive in either order: one this recent covers the card. */
+const ATTENTION_MATCH_MS = 60_000;
+/** Newest ask kinds the host writes no attention event for (alerts.rs found: a resend hold, a usage limit). */
+const NO_ATTENTION_EVENT: ReadonlySet<string> = new Set(["resend", "usage_limit"]);
 const ATTENTION_KINDS: ReadonlySet<string> = new Set<BotAttentionKind>(["question", "approval", "sign_in", "failed", "finished"]);
 const isAttentionKind = (kind: string): kind is BotAttentionKind => ATTENTION_KINDS.has(kind);
 
@@ -261,6 +265,10 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   // The host serves subscribe_attention (assumed from the subscription until it is refused).
   let hostAttention = false;
   const seenEvents = new Set<string>();
+  // Card alerts left to the host's feed, per thread, until its event arrives; shown by the card rules if the feed is
+  // refused (also after the card arrived first, as on a reconnect) or reports a gap. heardAt: a thread's last event.
+  const deferred = new Map<string, "input" | "completion">();
+  const heardAt = new Map<string, number>();
 
   const viewing = (threadId: string) => env.focused() && deps.openThreadIds().includes(threadId);
 
@@ -410,9 +418,23 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (!hostAttention || state.route.kind !== "bot" || state.card.machine !== undefined) return false;
     const event = botAttentionKind(state.route, state.card, kind, state.status);
     if (event === null) return false;
+    if (event !== "finished" && event !== "failed") {
+      const newest = state.card.needsYou?.kind;
+      if (newest === undefined || NO_ATTENTION_EVENT.has(newest)) return false;
+    }
     const parent = state.card.parent?.threadId;
     const worker = !state.route.own && parent !== undefined && botIndex(source.getSnapshot().state.bots).has(parent);
     return event === "finished" || event === "failed" ? worker : state.route.own || worker;
+  };
+  /** Shows by the card rules what was left to the feed and is still true (an ask still open). */
+  const flushDeferred = () => {
+    const held = [...deferred];
+    deferred.clear();
+    for (const [threadId, kind] of held) {
+      const state = previous.get(threadId);
+      if (!state || state.route.kind !== "bot" || (kind === "input" && !asking(state))) continue;
+      presentBot(state, kind);
+    }
   };
 
   /** One attention frame: each ask on its own banner, results (finished, failed) as one summary when several arrive
@@ -420,17 +442,28 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   const presentAttention = (batch: AttentionBatch) => {
     if (stopped) return;
     const mode = deps.botAlerts();
+    const now = env.now();
+    const cards = source.getSnapshot().state.cards;
     const asks: Array<{ readonly event: AttentionBatch["events"][number]; readonly kind: BotAttentionKind }> = [];
     const results: Array<{ readonly event: AttentionBatch["events"][number]; readonly kind: BotAttentionKind }> = [];
     for (const event of batch.events) {
       if (seenEvents.has(event.eventId)) continue;
-      seenEvents.add(event.eventId);
-      if (seenEvents.size > SEEN_ATTENTION_EVENTS) seenEvents.delete(seenEvents.values().next().value as string);
       // History a cursorless subscription replays: only what happened since this coordinator started is news.
       if (batch.replay && !(Date.parse(event.occurredAt) >= startedAt)) continue;
+      seenEvents.add(event.eventId);
+      if (seenEvents.size > SEEN_ATTENTION_EVENTS) seenEvents.delete(seenEvents.values().next().value as string);
+      deferred.delete(event.threadId);
+      heardAt.delete(event.threadId);
+      heardAt.set(event.threadId, now);
+      if (heardAt.size > SEEN_ATTENTION_EVENTS) heardAt.delete(heardAt.keys().next().value as string);
+      // A snoozed or archived thread stays quiet, as the card gate keeps it.
+      const card = cards[event.threadId];
+      if (card && (card.archivedAt !== null || cardSnoozed(card, now))) continue;
       if (!isAttentionKind(event.kind) || !allowsBotAlert(mode, event.kind) || viewing(event.threadId)) continue;
       (event.kind === "finished" || event.kind === "failed" ? results : asks).push({ event, kind: event.kind });
     }
+    // Events the host lost: what the card rules left to them is shown from the cards instead.
+    if (batch.gap !== null) flushDeferred();
     if (asks.length > 0 && kit.hasNotificationSound(kit.mode())) playSound("input");
     if (results.length > 0 && kit.hasNotificationSound(kit.mode())) playSound("completion");
     if (!botBannerOk()) return;
@@ -451,7 +484,6 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       { n: failed, verb: "failed" },
     ].filter((part) => part.n > 0);
     const title = parts.map((part, i) => (i === 0 ? part.n + (part.n === 1 ? " thread " : " threads ") : part.n + " ") + part.verb).join(", ");
-    const cards = source.getSnapshot().state.cards;
     const titles = results.map((r) => cards[r.event.threadId]?.title ?? r.event.botName);
     const shown = titles.slice(0, 3).join(", ");
     show(
@@ -470,7 +502,11 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (stopped) return;
     const state = previous.get(threadId);
     if (!state) return;
-    if (hostAlerts(state, kind)) return;
+    if (hostAlerts(state, kind)) {
+      const heard = heardAt.get(threadId);
+      if (heard === undefined || env.now() - heard > ATTENTION_MATCH_MS) deferred.set(threadId, kind);
+      return;
+    }
     if (heldResults && isResult(state, kind)) {
       heldResults.push({ state, kind });
       return;
@@ -492,6 +528,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     gates.delete(threadId);
     asks.delete(threadId);
     announced.delete(threadId);
+    deferred.delete(threadId);
     closeAsks(threadId);
   };
 
@@ -657,6 +694,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     events: presentAttention,
     served: (served) => {
       hostAttention = served;
+      if (!served) flushDeferred();
     },
   });
   const stopFocus = env.onFocus(clearPending);

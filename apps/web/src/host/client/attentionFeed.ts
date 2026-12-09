@@ -7,6 +7,10 @@
 // feed, store_error when its event file cannot be read) is published as not served and retried on the next connection.
 import type { AttentionGap, ChannelAttentionEvent, ClientFrame, HostFrame } from "@goat2/contracts-rs";
 
+/** Events per attention page (goat2-host-ports bot::alerts PAGE_SIZE): a cursorless subscription's backlog arrives as
+ * full pages back to back, so its first shorter frame ends the replay. */
+export const ATTENTION_PAGE_SIZE = 50;
+
 export interface AttentionBatch {
   /** New events, oldest first. */
   readonly events: ReadonlyArray<ChannelAttentionEvent>;
@@ -28,7 +32,7 @@ export class AttentionFeedController {
   private open = false;
   /** The newest sequence delivered (or skipped past a gap); null until the first event. */
   private after: number | null = null;
-  /** The current subscription was sent without afterSequence. */
+  /** The current subscription was sent without afterSequence and its backlog has not ended yet. */
   private replay = false;
   private served: boolean | null = null;
   private readonly send: (frame: ClientFrame) => void;
@@ -72,12 +76,14 @@ export class AttentionFeedController {
         ? frame.events.filter((e) => Number.isSafeInteger(e.sequence) && (this.after === null || e.sequence > this.after))
         : [];
       const gap = frame.gap ?? null;
+      const replay = this.replay;
+      if (replay && (!Array.isArray(frame.events) || frame.events.length < ATTENTION_PAGE_SIZE)) this.replay = false;
       let newest = this.after;
       for (const e of events) if (newest === null || e.sequence > newest) newest = e.sequence;
       if (gap !== null && Number.isSafeInteger(gap.to) && (newest === null || gap.to > newest)) newest = gap.to;
       this.after = newest;
       if (events.length === 0 && gap === null) return true;
-      const batch: AttentionBatch = { events, gap, replay: this.replay };
+      const batch: AttentionBatch = { events, gap, replay };
       for (const w of [...this.watchers]) if (this.watchers.has(w)) w.events(batch);
       return true;
     }

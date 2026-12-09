@@ -49,6 +49,14 @@ Baseline `b3a2e624eeb` (goat2, 2026-12-09). Inferred from reading code at that c
   feed keep the card rules. The demo host now refuses the feed so its bots keep alerting.
 - Several results in one attention frame (a resumed subscription after an outage) show one summary
   banner, as the card path does after an outage.
+- Review round 1 (Grok 4.7, REQUEST_CHANGES, two P1s) fixed:
+  - Resend holds and usage limits stay on the card rules, because the host writes no attention event
+    for them.
+  - A card alert left to the feed is held per thread until its event arrives. A refusal (which can
+    come after a reconnect's card snapshot) or a gap shows it from the card if the thread still
+    asks. An event heard in the last minute covers the card, so it never alerts twice.
+  - The replay ends at the first frame shorter than the host's page size (50), and attention
+    events skip snoozed and archived threads.
 
 ## Active Branches/SHAs
 
@@ -69,6 +77,7 @@ files) and pass with the change.
    and desktop share the inbox stream but not the attention stream.
 2. The dock badge still counts host cards (`apps/web/src/notifications/needsYouBadge.ts`); they
    include relayed machines, so the count already covers remote asks.
-3. The replay baseline compares the host's `occurredAt` with the client's clock; a Web client
-   whose clock differs from its host's by more than a few seconds may alert or skip an event at
-   the edge of the coordinator's start.
+3. The replay baseline compares the host's `occurredAt` with the client's clock for the backlog
+   pages only. A Web client whose clock differs from its host's may alert or skip an event at the
+   edge of the coordinator's start. With no backlog at all, the first live frame is judged the same
+   way.
