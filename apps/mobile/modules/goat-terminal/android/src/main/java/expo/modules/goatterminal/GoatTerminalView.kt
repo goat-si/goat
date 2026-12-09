@@ -3,9 +3,7 @@ package expo.modules.goatterminal
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
-import android.text.Editable
 import android.text.InputType
-import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -59,7 +57,9 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private var rows = 0
   private var measuredCols = 0
   private var measuredRows = 0
-  private var clearingInput = false
+  private val textInput = TerminalTextInputWatcher(inputView, { readOnly }) { data ->
+    onInput(mapOf("data" to data))
+  }
   private var isCleanedUp = false
   private var backgroundColorValue = Color.parseColor("#24292E")
   private var foregroundColorValue = Color.parseColor("#D1D5DA")
@@ -259,43 +259,25 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       EditorInfo.IME_FLAG_NO_EXTRACT_UI or
       EditorInfo.IME_FLAG_NO_FULLSCREEN or
       EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-    inputView.inputType = InputType.TYPE_CLASS_TEXT or
-      InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
-      InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    // A password variation makes Korean, Japanese and Chinese keyboards switch to Latin only;
+    // their composition is mirrored by TerminalTextInputWatcher instead.
+    inputView.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
     inputView.setPadding(0, 0, 0, 0)
     inputView.setOnEditorActionListener(
       TerminalEnterListener({ readOnly }) {
         // Enter must send CR: raw-mode TUIs treat LF as Ctrl+J (insert newline).
         onInput(mapOf("data" to "\r"))
+        textInput.reset()
       },
     )
     inputView.setOnKeyListener(
       createTerminalHardwareKeyListener({ readOnly }) { sequence ->
+        // A hardware key moves the shell's cursor or line, so the keyboard's context no longer matches it.
+        textInput.reset()
         onInput(mapOf("data" to sequence))
       },
     )
-    inputView.addTextChangedListener(
-      object : TextWatcher {
-        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-
-        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-          if (readOnly) return
-          if (clearingInput || s == null || count <= 0) return
-          val end = (start + count).coerceAtMost(s.length)
-          if (start < end) {
-            val insertedText = s.subSequence(start, end).toString()
-            onInput(mapOf("data" to insertedText))
-          }
-        }
-
-        override fun afterTextChanged(editable: Editable?) {
-          if (clearingInput || editable.isNullOrEmpty()) return
-          clearingInput = true
-          editable.clear()
-          clearingInput = false
-        }
-      },
-    )
+    inputView.addTextChangedListener(textInput)
   }
 
   @Suppress("ComplexCondition")
@@ -367,6 +349,7 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   private fun recreateTerminal() {
     if (terminalHandle == 0L) return
+    textInput.reset()
     destroyTerminal()
     createTerminal()
     if (!hasPendingBuffer) feedPendingBuffer()

@@ -1,0 +1,101 @@
+package expo.modules.goatterminal
+
+import android.content.Context
+import android.text.Editable
+import android.text.Spannable
+import android.text.TextWatcher
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+
+/**
+ * Keeps the PTY in step with the hidden field the software keyboard types into.
+ *
+ * Korean, Japanese and Chinese keyboards compose in place: Gboard rewrites its composing region
+ * (ㅎ, then 하, then 한) before it commits. Each edit reaches the PTY as one DEL per code point it
+ * must lose followed by the new tail, so the shell line always matches the field. Mirrors iOS
+ * `TerminalTextInputMirror` in `TerminalTextInputMirror.swift`.
+ */
+internal class TerminalTextInputMirror {
+  /** Field text the PTY already holds. */
+  var mirrored: String = ""
+    private set
+
+  /** The field now reads [text]; returns the bytes that bring the PTY to the same text. */
+  fun update(text: String): String {
+    val old = mirrored.codePoints().toArray()
+    val new = text.codePoints().toArray()
+    var common = 0
+    while (common < old.size && common < new.size && old[common] == new[common]) common += 1
+    mirrored = text
+    val output = StringBuilder()
+    repeat(old.size - common) { output.append(DELETE) }
+    for (index in common until new.size) output.appendCodePoint(new[index])
+    return output.toString()
+  }
+
+  /** The field was cleared without the PTY changing. */
+  fun reset() {
+    mirrored = ""
+  }
+
+  companion object {
+    const val DELETE = "\u007F"
+  }
+}
+
+/**
+ * Mirrors [field] to the PTY and clears it once nothing is composing, so committed text never
+ * piles up. The clear waits for the keyboard's batch edit to finish: clearing between Gboard's
+ * commit and its next composing region would detach that region.
+ */
+internal class TerminalTextInputWatcher(
+  private val field: EditText,
+  private val isReadOnly: () -> Boolean,
+  private val emit: (String) -> Unit,
+) : TextWatcher {
+  private val mirror = TerminalTextInputMirror()
+  private var resetting = false
+  private var clearPosted = false
+
+  override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+
+  override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+
+  override fun afterTextChanged(editable: Editable?) {
+    if (resetting || editable == null) return
+    val output = mirror.update(editable.toString())
+    if (output.isNotEmpty() && !isReadOnly()) emit(output)
+    if (editable.isNotEmpty() && !isComposing(editable) && !clearPosted) {
+      clearPosted = true
+      field.post {
+        clearPosted = false
+        val current = field.text
+        if (current != null && current.isNotEmpty() && !isComposing(current)) reset()
+      }
+    }
+  }
+
+  /** Clears the field without sending anything: Return, a hardware key or a new terminal moved the shell line. */
+  fun reset() {
+    val editable = field.text ?: return
+    val wasComposing = isComposing(editable)
+    resetting = true
+    try {
+      editable.clear()
+    } finally {
+      resetting = false
+    }
+    mirror.reset()
+    if (wasComposing) {
+      val inputMethodManager =
+        field.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+      inputMethodManager?.restartInput(field)
+    }
+  }
+
+  private fun isComposing(text: CharSequence): Boolean {
+    val spannable = text as? Spannable ?: return false
+    return BaseInputConnection.getComposingSpanStart(spannable) >= 0
+  }
+}

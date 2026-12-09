@@ -138,8 +138,13 @@ private final class TerminalInputField: UITextField {
   }
 
   override func deleteBackward() {
-    onDeleteBackward?()
+    // Text in the field is mirrored to the PTY, so its deletion arrives as a field change;
+    // only a Backspace with nothing left to delete is sent here.
+    let wasEmpty = (text ?? "").isEmpty && markedTextRange == nil
     super.deleteBackward()
+    if wasEmpty {
+      onDeleteBackward?()
+    }
   }
 
   @objc
@@ -204,6 +209,7 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
   private var surfaceCreationFailed = false
   private var appearance = TerminalAppearanceScheme.dark
   private var backgroundColorValue = UIColor(hexString: "#24292e")
+  private var inputMirror = TerminalTextInputMirror()
 
   let onInput = EventDispatcher()
   let onResize = EventDispatcher()
@@ -343,17 +349,22 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
     inputField.smartDashesType = .no
     inputField.smartQuotesType = .no
     inputField.returnKeyType = .send
-    inputField.keyboardType = .asciiCapable
+    // .asciiCapable hides Korean, Japanese and Chinese keyboards; composition is mirrored instead.
+    inputField.keyboardType = .default
     inputField.enablesReturnKeyAutomatically = false
     inputField.translatesAutoresizingMaskIntoConstraints = false
     inputField.alpha = 0.02
     inputField.isAccessibilityElement = false
     inputField.accessibilityElementsHidden = true
     inputField.addTarget(self, action: #selector(handleInputEditingDidBegin), for: .editingDidBegin)
+    inputField.addTarget(self, action: #selector(handleInputEditingChanged), for: .editingChanged)
+    inputField.addTarget(self, action: #selector(resetInputContext), for: .editingDidEnd)
     inputField.onDeleteBackward = { [weak self] in
       self?.emitInput("\u{7F}")
     }
     inputField.onInsert = { [weak self] data in
+      // A hardware key moves the shell's cursor or line, so the keyboard's context no longer matches it.
+      self?.resetInputContext()
       self?.emitInput(data)
     }
 
@@ -412,21 +423,44 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
   }
 
   public func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
-    if !string.isEmpty {
-      // Some software keyboards deliver Return through this delegate instead of
-      // textFieldShouldReturn, so normalize that path too.
-      emitInput(TerminalInputSequence.normalizingReturn(string))
+    if readOnly {
       return false
     }
-
-    emitInput("\u{7F}")
-    return false
+    // Some software keyboards deliver Return through this delegate instead of
+    // textFieldShouldReturn, so normalize that path too.
+    if string.contains("\n") || string.contains("\r") {
+      emitInput(TerminalInputSequence.normalizingReturn(string))
+      resetInputContext()
+      return false
+    }
+    // Let the field keep the edit: CJK keyboards compose against the text they inserted.
+    // handleInputEditingChanged mirrors the result to the PTY.
+    return true
   }
 
   public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
     emitInput(TerminalInputSequence.carriageReturn)
-    textField.text = ""
+    resetInputContext()
     return false
+  }
+
+  @objc
+  private func handleInputEditingChanged() {
+    let text = inputField.text ?? ""
+    emitInput(inputMirror.update(to: text))
+    // Marked text (kana, pinyin) is still being revised; keep all of it until it commits.
+    guard inputField.markedTextRange == nil,
+          let kept = TerminalTextInputMirror.retainedContext(of: text) else { return }
+    inputField.text = kept
+    inputMirror.reset(to: kept)
+  }
+
+  @objc
+  private func resetInputContext() {
+    if !(inputField.text ?? "").isEmpty {
+      inputField.text = ""
+    }
+    inputMirror.reset()
   }
 
   @objc
@@ -544,6 +578,7 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
 
   private func resetSurface() {
     destroySurface()
+    resetInputContext()
     lastAppliedBuffer = ""
     lastViewportSize = .zero
     lastContentScale = 0
