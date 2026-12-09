@@ -124,6 +124,27 @@ func TestServiceDialDirectNeverFallsBackToARelay(t *testing.T) {
 	}
 }
 
+// A member with nothing to dial is answered no_direct_path even when every service stream place is taken: the answer
+// comes before a place is needed (a busy answer would read as "try again" to the host).
+func TestServiceDialDirectWithNoDirectAddressIsNotBusyWhenThePlacesAreFull(t *testing.T) {
+	old := serviceDialCap
+	serviceDialCap = 1
+	defer func() { serviceDialCap = old }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	_, b, _, _ := openSilent(t, ctx, rs)
+	am := memberNamed(t, b, "a")
+	if busy := serviceDial(t, b, dialLine(am, "goat2"), nil); busy.reply["t"] != "busy" {
+		t.Fatalf("plain answer %v, want busy: the one place is taken", busy.reply)
+	}
+	dc := serviceDial(t, b, directDialLine(am, "goat2"), nil)
+	if dc.reply["t"] != "failed" || dc.reply["code"] != "no_direct_path" {
+		t.Fatalf("answer %v, want failed with code no_direct_path", dc.reply)
+	}
+}
+
 // status lists service.dial.direct/1 among its features.
 func TestStatusNamesServiceDialDirect(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

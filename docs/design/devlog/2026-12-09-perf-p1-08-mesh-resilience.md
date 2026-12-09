@@ -72,6 +72,22 @@ pump during the attempt and reused `CardSource::open`. All four P1s were folded 
   goat2-host-mesh --lib` 212 passed, 1 ignored (`pen_dial::e2e_tests` needs a built goat2-pen); `cargo clippy -p
   goat2-mesh -p goat2-host-mesh --tests -- -D warnings` clean; `cargo fmt --all`.
 - All new Rust tests run on tokio's paused clock; no wall-clock sleeps were added.
+- Real node: `pen_dial::e2e_tests` with a `goat2-pen` built from this branch (scratch folder, `GOAT2_PEN_E2E_BIN`)
+  passed, including a new case: a direct-only dial to a member running no listener answers `no_direct_path`, no relay,
+  no pipe.
+
+## Review (C-Gate, codex gpt-6.1-terra xhigh)
+
+Round 1: APPROVE, no P0/P1. Two P2s fixed forward:
+
+- `no_direct_path` came after the stream place was taken, so a saturated node answered `busy` for a member with nothing
+  to dial. The check now runs before the place is taken; `TestServiceDialDirectWithNoDirectAddressIsNotBusyWhenThePlacesAreFull`.
+- A same-cardSeq refresh (C5-3) the relay delivered before the commit can sit behind the older content in the
+  candidate's buffer. Those buffered frames apply in one batch window under one hub lock and are published as one
+  event ending with the refreshed content; `a_same_seq_refresh_across_the_handoff_ends_with_the_refreshed_content`.
+
+GOAT 1 (`origin/dev` `packages/client-runtime/src/connection/connectedLease.ts:18-32,82-94`) checks a client lease for
+a better route every 60 s and probes silent connections; no GOAT 1 host-to-host card stream equivalent was found.
 
 Out of scope: phone sessions (`pen/mobile`, client-runtime): they re-race on every foreground resume and W4-2 races
 stale requests; a foreground phone pinned to a relay for a long time is a follow-up.

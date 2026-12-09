@@ -378,3 +378,52 @@ async fn a_relay_that_ends_during_the_attempt_drops_it_and_reconnects() {
     assert_eq!(l.commits.load(std::sync::atomic::Ordering::SeqCst), 0);
     l.task.abort();
 }
+
+/// A same-cardSeq refresh (C5-3, e.g. mark_read) that the relay delivered before the commit, and that the candidate
+/// also holds behind the older content in its buffer: the candidate's buffered frames apply in one batch window under
+/// one hub lock, published as one event, so the refreshed content is what the projection ends with.
+#[tokio::test(start_paused = true)]
+async fn a_same_seq_refresh_across_the_handoff_ends_with_the_refreshed_content() {
+    const REFRESHED: &str = "2026-11-30T00:00:01Z";
+    let mut l = path_link(true);
+    let relayed = l.connect_and_catch_up().await;
+    let (_, reply) = l.attempt().await;
+    relayed
+        .send(SourceFrame::Changed(Box::new(card("y", 11, T))))
+        .unwrap();
+    relayed
+        .send(SourceFrame::Changed(Box::new(card("y", 11, REFRESHED))))
+        .unwrap();
+    bounded(l.changed()).await;
+    let (direct_tx, direct_rx) = mpsc::unbounded_channel();
+    // The candidate subscribed before the refresh: its buffer holds the older content, then the refresh.
+    direct_tx
+        .send(SourceFrame::Changed(Box::new(card("y", 11, T))))
+        .unwrap();
+    direct_tx
+        .send(SourceFrame::Changed(Box::new(card("y", 11, REFRESHED))))
+        .unwrap();
+    reply.send(Some(direct_rx)).unwrap();
+    bounded(relayed.closed()).await;
+    bounded(l.changed()).await;
+    let y = l
+        .hub
+        .answer_one("m")
+        .unwrap()
+        .changes
+        .into_iter()
+        .find_map(|c| match c {
+            crate::cards::CardChange::Changed(card) if card.id == ThreadId::new("y") => {
+                Some(card.updated_at.clone())
+            }
+            _ => None,
+        });
+    assert_eq!(y.as_deref(), Some(REFRESHED));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), l.changed())
+            .await
+            .is_err(),
+        "the candidate's buffered frames were one batch"
+    );
+    l.task.abort();
+}

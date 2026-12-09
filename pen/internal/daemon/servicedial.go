@@ -79,6 +79,14 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 		fail(errors.New("service.dial runs on the control socket only"))
 		return
 	}
+	// A direct-only dial to a member with nothing to dial is answered before it takes a stream place, so a node whose
+	// places are full still says no_direct_path (not busy) and the host stops asking for that member.
+	if direct {
+		if m, err := exactMember(d.view(), req.NodeID, req.NoisePub); err == nil && len(directURLs(m)) == 0 {
+			reply(map[string]string{"t": "failed", "code": noDirectPathCode, "error": fmt.Sprintf("node %s publishes no direct address", m.NodeID)})
+			return
+		}
+	}
 	select {
 	case d.dialSlots <- struct{}{}:
 	default:
@@ -92,10 +100,6 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 	m, err := exactMember(d.view(), req.NodeID, req.NoisePub)
 	if err != nil {
 		reply(map[string]string{"t": "refused", "error": err.Error()})
-		return
-	}
-	if direct && len(directURLs(m)) == 0 {
-		reply(map[string]string{"t": "failed", "code": noDirectPathCode, "error": fmt.Sprintf("node %s publishes no direct address", m.NodeID)})
 		return
 	}
 	pre, _ := r.Peek(r.Buffered())
