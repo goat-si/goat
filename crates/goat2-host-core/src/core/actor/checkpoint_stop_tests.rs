@@ -81,7 +81,8 @@ async fn thread_in_repo(
     host.start(&[]).await.unwrap();
     // Far longer than the bounds below: a Stop that waits for the checkpoint fails the test.
     host.inner
-        .checkpoints
+        .forge
+        .checkpoints()
         .set_baseline_budget_for_test(Duration::from_secs(30));
     let tid = host
         .command(ClientFrame::StartThread {
@@ -208,7 +209,13 @@ async fn first_run_checkpointed_then_reverted(
     std::fs::write(repo.join("a.txt"), "first run\n").unwrap();
     assert!(fake.finish_turn(tid, "first done"));
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !host.inner.checkpoints.has_checkpoint(tid, &cwd, 1).await {
+        while !host
+            .inner
+            .forge
+            .checkpoints()
+            .has_checkpoint(tid, &cwd, 1)
+            .await
+        {
             // discipline-allow: test-fixed-sleep polling a condition with a bound
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -238,7 +245,7 @@ async fn a_stop_during_a_slow_pre_run_checkpoint_answers_without_waiting_for_it(
     let (host, fake, _repo, tid, first_run) = thread_in_repo(dir.path()).await;
 
     // The first run's seal is held after it takes its locks, as a slow capture would be.
-    let (entered, release) = host.inner.checkpoints.arm_seal_pause();
+    let (entered, release) = host.inner.forge.checkpoints().arm_seal_pause();
     assert!(fake.finish_turn(&tid, "first done"));
     tokio::time::timeout(Duration::from_secs(10), entered)
         .await
@@ -268,7 +275,7 @@ async fn a_stop_in_the_checkpoints_first_steps_still_archives_the_revert_undo() 
     first_run_checkpointed_then_reverted(&host, &fake, &repo, &tid).await;
 
     // The next start is held right after it marked itself under way, before the Undo goes.
-    let (entered, release) = host.inner.checkpoints.arm_start_pause();
+    let (entered, release) = host.inner.forge.checkpoints().arm_start_pause();
     send(&host, &tid, "second").await;
     tokio::time::timeout(Duration::from_secs(10), entered)
         .await
@@ -303,7 +310,7 @@ async fn a_stop_before_the_start_mark_keeps_a_later_reverts_undo() {
     let (host, fake, repo, tid, first_run) = thread_in_repo(dir.path()).await;
     first_run_checkpointed_then_reverted(&host, &fake, &repo, &tid).await;
 
-    let (entered, release) = host.inner.checkpoints.arm_mark_pause();
+    let (entered, release) = host.inner.forge.checkpoints().arm_mark_pause();
     send(&host, &tid, "second").await;
     tokio::time::timeout(Duration::from_secs(10), entered)
         .await
@@ -377,10 +384,11 @@ async fn a_stopped_starts_checkpoint_does_nothing_after_shutdown() {
     let (host, fake, repo, tid, first_run) = thread_in_repo(dir.path()).await;
     first_run_checkpointed_then_reverted(&host, &fake, &repo, &tid).await;
     host.inner
-        .checkpoints
+        .forge
+        .checkpoints()
         .set_seal_shutdown_wait_for_test(Duration::from_millis(200));
 
-    let (entered, release) = host.inner.checkpoints.arm_start_pause();
+    let (entered, release) = host.inner.forge.checkpoints().arm_start_pause();
     send(&host, &tid, "second").await;
     tokio::time::timeout(Duration::from_secs(10), entered)
         .await

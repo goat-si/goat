@@ -281,8 +281,8 @@ pub(crate) async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, a
     });
     let watches = host
         .inner
-        .pr_watch_cache
-        .lock()
+        .forge
+        .lock_pr_watch_cache()
         .expect("pr watch cache")
         .get(thread)
         .map_or(0, Vec::len);

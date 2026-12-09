@@ -57,8 +57,8 @@ impl Actor {
         self.preparing = false;
         self.host
             .inner
-            .preparations
-            .lock()
+            .forge
+            .lock_preparations()
             .unwrap()
             .remove(&self.id);
         let ready = result.is_ok();
@@ -90,13 +90,13 @@ impl Actor {
         let strategy = self
             .host
             .inner
-            .workspace_strategies
-            .lock()
+            .forge
+            .lock_workspace_strategies()
             .unwrap()
             .get(&self.id)
             .cloned();
         let extras = {
-            let mut extras = self.host.inner.workspace_extras.lock().unwrap();
+            let mut extras = self.host.inner.forge.lock_workspace_extras().unwrap();
             let current = extras.get(&self.id).cloned();
             if let Some(entry) = extras.get_mut(&self.id) {
                 entry.skip_setup = false;
@@ -162,7 +162,7 @@ impl Actor {
                 }
             }
         };
-        let mut registry = self.host.inner.preparations.lock().unwrap();
+        let mut registry = self.host.inner.forge.lock_preparations().unwrap();
         if self.host.is_shutting_down() {
             return;
         }
@@ -601,8 +601,8 @@ impl Actor {
         let known = self
             .host
             .inner
-            .workspace_strategies
-            .lock()
+            .forge
+            .lock_workspace_strategies()
             .unwrap()
             .contains_key(&self.id);
         if !known {
@@ -623,24 +623,24 @@ impl Actor {
             if extras != crate::worktree::prepare::PrepareExtras::default() {
                 self.host
                     .inner
-                    .workspace_extras
-                    .lock()
+                    .forge
+                    .lock_workspace_extras()
                     .unwrap()
                     .insert(self.id.clone(), extras);
             }
             if let Some(strategy) = strategy {
                 self.host
                     .inner
-                    .workspace_strategies
-                    .lock()
+                    .forge
+                    .lock_workspace_strategies()
                     .unwrap()
                     .insert(self.id.clone(), strategy);
             }
         }
         self.host
             .inner
-            .workspace_extras
-            .lock()
+            .forge
+            .lock_workspace_extras()
             .unwrap()
             .entry(self.id.clone())
             .or_default()
@@ -676,8 +676,8 @@ impl Actor {
             || self
                 .host
                 .inner
-                .workspace_strategies
-                .lock()
+                .forge
+                .lock_workspace_strategies()
                 .unwrap()
                 .contains_key(&self.id)
         {

@@ -415,7 +415,12 @@ mod tests {
         };
         // Not ready yet (providers not probed): the generator is not called, so an empty commit
         // message is refused as without text generation.
-        let before = host.inner.forge.git_run_action(blank_commit(), None).await;
+        let before = host
+            .inner
+            .forge
+            .host()
+            .git_run_action(blank_commit(), None)
+            .await;
         assert!(before.is_err());
         assert_eq!(factory.requests.lock().unwrap().len(), 0);
         let mut providers = host.providers_subscribe();
@@ -432,7 +437,12 @@ mod tests {
                 .git_text_generation
         );
         // Ready: the blank message is generated through the engine factory.
-        let result = host.inner.forge.git_run_action(blank_commit(), None).await;
+        let result = host
+            .inner
+            .forge
+            .host()
+            .git_run_action(blank_commit(), None)
+            .await;
         assert!(result.is_ok());
         assert_eq!(factory.requests.lock().unwrap().len(), 1);
         host.inner

@@ -23,21 +23,21 @@ impl Host {
     pub fn watch_project_clones(
         &self,
     ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        self.inner.project_clones.subscribe()
+        self.inner.forge.project_clones().subscribe()
     }
 
     pub fn start_project_clone(
         &self,
         req: crate::projects::StartProjectCloneRequest,
     ) -> Result<goat2_contracts::ProjectCloneStarted, Box<goat2_contracts::CommandError>> {
-        self.inner.project_clones.start(req)
+        self.inner.forge.project_clones().start(req)
     }
 
     pub async fn cancel_project_clone(
         &self,
         id: &str,
     ) -> goat2_contracts::ProjectCloneActionResult {
-        self.inner.project_clones.cancel(id).await
+        self.inner.forge.project_clones().cancel(id).await
     }
 
     /// Build the host and settle the previous generation's runs (PRD runtime.md "재시작").
@@ -416,8 +416,15 @@ impl Host {
         let host = Self {
             inner: Arc::new(Inner {
                 doorbell: OnceLock::new(),
-                storage_cleanup: Default::default(),
-                worktree_snapshots: crate::worktree::snapshot::SnapshotStore::new(&opts.data_dir),
+                forge: host_forge::ForgeState::new(
+                    &opts.data_dir,
+                    checkpoints,
+                    forge,
+                    pr_watch_cache,
+                    projects,
+                    project_clones,
+                    project_scripts,
+                ),
                 title_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
                 title_running: Mutex::new(Default::default()),
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
@@ -434,12 +441,8 @@ impl Host {
                 card_forward: Default::default(),
                 live: Mutex::new(HashMap::new()),
                 actors: Mutex::new(HashMap::new()),
-                workspace_strategies: Mutex::new(HashMap::new()),
-                workspace_extras: Mutex::new(HashMap::new()),
-                preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
                 read_refreshes: Mutex::new(HashMap::new()),
-                repository_keys: repository_keys::RepositoryKeys::default(),
                 mcp: host_mcp::McpState::new(
                     Arc::new(remote_mcp_tunnel::RemoteMcpController::new(
                         data_dir_for_remote_mcp,
@@ -503,7 +506,6 @@ impl Host {
                 fences: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
-                worktree_adoption_started: std::sync::atomic::AtomicBool::new(false),
                 starting: Mutex::new(HashMap::new()),
                 retiring_engines: Arc::new(Mutex::new(HashMap::new())),
                 retire_seq: std::sync::atomic::AtomicU64::new(0),
@@ -516,13 +518,6 @@ impl Host {
                 fork_cleanup_claims: Mutex::new(HashMap::new()),
                 command_lock: command_lock::CommandLock::default(),
                 change_fences: Mutex::new(HashMap::new()),
-                checkpoints,
-                forge,
-                pr_watch_lock: tokio::sync::Mutex::new(()),
-                pr_sync_policy: Mutex::new(pr_sync::SweepPolicy::default()),
-                pr_watch_cache: Mutex::new(pr_watch_cache),
-                pr_watch_reads: Mutex::new(pr_watch::ReadState::default()),
-                pr_watch_flushing: Mutex::new(HashMap::new()),
                 files: host_files::FilesState::new(
                     artifacts,
                     terminals,
@@ -532,9 +527,6 @@ impl Host {
                 ),
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
-                projects,
-                project_clones,
-                project_scripts,
                 settings,
                 appearance,
                 skills,
@@ -556,8 +548,6 @@ impl Host {
                 shutdown_lock: tokio::sync::Mutex::new(()),
                 #[cfg(test)]
                 merge_shutdown: tokio::sync::Notify::new(),
-                #[cfg(test)]
-                adoption_done: Arc::new(tokio::sync::Notify::new()),
                 publish_order: Mutex::new(HashMap::new()),
                 dev_import_lock: Mutex::new(()),
             }),
@@ -604,7 +594,8 @@ impl Host {
         };
         if self
             .inner
-            .worktree_adoption_started
+            .forge
+            .worktree_adoption_started()
             .swap(true, std::sync::atomic::Ordering::AcqRel)
         {
             return;
@@ -615,7 +606,7 @@ impl Host {
         // the thread store), so the store and its lock never outlive the host through it.
         let store = Arc::downgrade(&self.inner.store);
         #[cfg(test)]
-        let adoption_done = self.inner.adoption_done.clone();
+        let adoption_done = self.inner.forge.adoption_done().clone();
         runtime.spawn(async move {
             let timeout = std::time::Duration::from_secs(30);
             let deadline = std::time::Instant::now() + timeout;

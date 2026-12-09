@@ -89,7 +89,12 @@ impl Actor {
         // mutating this folder (R2 P1-1): wait with no timeout budget until the restore finishes.
         let checkpoint_cwd = crate::worktree::wiring::resolve_thread_cwd(&card).await;
         if let Ok(cwd) = &checkpoint_cwd {
-            self.host.inner.checkpoints.wait_while_restoring(cwd).await;
+            self.host
+                .inner
+                .forge
+                .checkpoints()
+                .wait_while_restoring(cwd)
+                .await;
         }
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
@@ -175,7 +180,7 @@ impl Actor {
         match &checkpoint_cwd {
             Ok(cwd) => {
                 let earlier = self.abandoned_checkpoint.take();
-                let mut checkpoint = self.host.inner.checkpoints.spawn_before_run(
+                let mut checkpoint = self.host.inner.forge.checkpoints().spawn_before_run(
                     &self.id,
                     cwd,
                     &run_id,

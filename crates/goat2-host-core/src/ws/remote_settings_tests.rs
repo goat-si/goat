@@ -927,10 +927,12 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
         }))
         .unwrap()
     };
-    host.inner
-        .storage_cleanup
-        .publish_run(run("run-1", 1, Some(format!("failed: {LONG_SECRET}"))));
-    host.inner.storage_cleanup.publish(report("run-1"));
+    host.inner.forge.storage_cleanup().publish_run(run(
+        "run-1",
+        1,
+        Some(format!("failed: {LONG_SECRET}")),
+    ));
+    host.inner.forge.storage_cleanup().publish(report("run-1"));
 
     let snapshot = execute_peer_settings_frame(
         &host,
@@ -965,7 +967,8 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
         },
     ] {
         host.inner
-            .storage_cleanup
+            .forge
+            .storage_cleanup()
             .publish_run(serde_json::from_value(odd).unwrap());
         let refused = execute_peer_settings_frame(
             &host,
@@ -980,7 +983,8 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
         assert_eq!(refused.reason, "internal", "{refused:?}");
         assert!(!refused.message.contains(LONG_SECRET));
         host.inner
-            .storage_cleanup
+            .forge
+            .storage_cleanup()
             .publish_run(run("run-9", 9, None));
     }
     host.shutdown().await;
@@ -1005,15 +1009,15 @@ async fn peer_cleanup_run_key_is_durable_across_a_restart_and_never_runs_twice()
         .unwrap()
         .to_owned();
     // Let the run end so a second run could start: wait on the run feed, bounded.
-    let mut runs = host.inner.storage_cleanup.watch_run();
+    let mut runs = host.inner.forge.storage_cleanup().watch_run();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while host.inner.storage_cleanup.active_run().is_some() {
+        while host.inner.forge.storage_cleanup().active_run().is_some() {
             runs.changed().await.expect("run feed open");
         }
     })
     .await
     .expect("the cleanup run ends");
-    let started = host.inner.storage_cleanup.runs_started();
+    let started = host.inner.forge.storage_cleanup().runs_started();
     // Same key again: the same run, now in its current state; nothing new starts.
     let again = execute_peer_settings_frame(&host, run_frame("k1"), "node-a")
         .await
@@ -1023,7 +1027,7 @@ async fn peer_cleanup_run_key_is_durable_across_a_restart_and_never_runs_twice()
         run_id.as_str(),
         "{again}"
     );
-    assert_eq!(host.inner.storage_cleanup.runs_started(), started);
+    assert_eq!(host.inner.forge.storage_cleanup().runs_started(), started);
 
     // After a restart the receipt survives: the run is gone from the new feed, so the key answers
     // "already ran" and still starts nothing.
@@ -1047,11 +1051,11 @@ async fn peer_cleanup_run_key_is_durable_across_a_restart_and_never_runs_twice()
         .await
         .unwrap_err();
     assert_eq!(after.reason, "cleanup_already_ran", "{after:?}");
-    assert_eq!(host.inner.storage_cleanup.runs_started(), 0);
+    assert_eq!(host.inner.forge.storage_cleanup().runs_started(), 0);
     // A new key is a new run.
     execute_peer_settings_frame(&host, run_frame("k2"), "node-a")
         .await
         .unwrap();
-    assert_eq!(host.inner.storage_cleanup.runs_started(), 1);
+    assert_eq!(host.inner.forge.storage_cleanup().runs_started(), 1);
     host.shutdown().await;
 }

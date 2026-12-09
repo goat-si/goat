@@ -954,7 +954,7 @@ pub fn run_import(
                 })?;
                 pre_state.record_source_dir(&source_root);
                 save_state_file(target_data_dir, &pre_state).map_err(DevImportError::Internal)?;
-                let projects = host.inner.projects.as_ref().map_err(|_| {
+                let projects = host.inner.forge.projects().as_ref().map_err(|_| {
                     DevImportError::Internal("Projects store is unavailable on this host.".into())
                 })?;
                 let wrote = projects.import_if_absent(staged.rows).map_err(|_| {

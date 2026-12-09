@@ -248,7 +248,7 @@ fn load_thread(
         ));
     }
     let (project_root, project_scripts) = if let Some(pid) = &card.project_id {
-        let Ok(projects) = &host.inner.projects else {
+        let Ok(projects) = host.inner.forge.projects() else {
             return Err(RestoreError::passing(
                 RestoreErrorKind::ProjectUnavailable,
                 "The thread's project is no longer available.",
@@ -264,7 +264,7 @@ fn load_thread(
             PathBuf::from(project.workspace_root.as_str()),
             project.scripts,
         )
-    } else if let Ok(projects) = &host.inner.projects
+    } else if let Ok(projects) = host.inner.forge.projects()
         && let Ok(Some(project)) = projects.get_by_workspace_root(&workspace.root, false)
     {
         (
@@ -1697,7 +1697,8 @@ async fn spawn_async_setup(
         if stop_on_settle {
             match host
                 .inner
-                .project_scripts
+                .forge
+                .project_scripts()
                 .spawn_tracked_setup_script(
                     since,
                     thread_id,
@@ -2162,7 +2163,8 @@ pub async fn get_thread_workspace_status(
 
     let snapshot = host
         .inner
-        .worktree_snapshots
+        .forge
+        .worktree_snapshots()
         .latest_for_thread(&git, thread_id.as_str())
         .await
         .and_then(|row| wire_snapshot(&row));
@@ -2358,7 +2360,7 @@ async fn restore_in_place(
     for_start: bool,
 ) -> Result<ThreadWorkspaceRestoreResult, RestoreError> {
     // Before the thread is checked: a stop, delete or settle from here on refuses a tracked setup.
-    let since = host.inner.project_scripts.script_epochs(thread_id);
+    let since = host.inner.forge.project_scripts().script_epochs(thread_id);
     let loaded = load_thread(host, thread_id)?;
     crate::mcp::remote_dispatch::check_peer_workspace_binding(&loaded.card)
         .map_err(|e| RestoreError::passing(RestoreErrorKind::Busy, e.message))?;
@@ -2647,7 +2649,8 @@ async fn restore_folder(
 
         let snapshot_row = if saved.is_none() {
             host.inner
-                .worktree_snapshots
+                .forge
+                .worktree_snapshots()
                 .latest_for_thread(git, thread_id.as_str())
                 .await
         } else {
@@ -2911,7 +2914,11 @@ async fn restore_folder(
     .map_err(|e| RestoreError::failed(RestoreErrorKind::VerifyFailed, e))?;
 
     if let Some(snapshot_ref) = &state.snapshot_ref
-        && let Err(e) = host.inner.worktree_snapshots.mark_restored(snapshot_ref)
+        && let Err(e) = host
+            .inner
+            .forge
+            .worktree_snapshots()
+            .mark_restored(snapshot_ref)
     {
         tracing::warn!(snapshot_ref, error = %e, "worktree restored, but snapshot ledger update failed");
     }
@@ -2985,7 +2992,7 @@ async fn start_fresh(
     thread_id: &ThreadId,
 ) -> Result<ThreadWorkspaceRestoreResult, RestoreError> {
     // Before the thread is checked: a stop, delete or settle from here on refuses a tracked setup.
-    let since = host.inner.project_scripts.script_epochs(thread_id);
+    let since = host.inner.forge.project_scripts().script_epochs(thread_id);
     let loaded = load_thread(host, thread_id)?;
     crate::mcp::remote_dispatch::check_peer_workspace_binding(&loaded.card)
         .map_err(|e| RestoreError::passing(RestoreErrorKind::Busy, e.message))?;
@@ -3084,7 +3091,8 @@ async fn start_fresh(
         None
     } else {
         host.inner
-            .worktree_snapshots
+            .forge
+            .worktree_snapshots()
             .latest_for_thread(&git, thread_id.as_str())
             .await
     };
@@ -3374,7 +3382,8 @@ async fn start_fresh(
     if let Some(row) = &snapshot
         && let Err(e) = host
             .inner
-            .worktree_snapshots
+            .forge
+            .worktree_snapshots()
             .mark_restored(&row.snapshot_ref)
     {
         tracing::warn!(snapshot_ref = %row.snapshot_ref, error = %e, "fresh worktree made, but snapshot ledger update failed");

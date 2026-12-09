@@ -980,7 +980,7 @@ impl Host {
         use crate::core::actor::Refusal;
 
         // Before the checks below: a stop, delete or settle after them refuses the start.
-        let since = self.inner.project_scripts.script_epochs(thread_id);
+        let since = self.inner.forge.project_scripts().script_epochs(thread_id);
         let card = self
             .inner
             .store
@@ -998,7 +998,7 @@ impl Host {
                 format!("Thread {thread_id} does not belong to a project."),
             )
         })?;
-        let projects = self.inner.projects.as_ref().map_err(|err| {
+        let projects = self.inner.forge.projects().as_ref().map_err(|err| {
             Refusal::new(
                 Reason::NotAvailable,
                 format!("Projects are unavailable: {err}"),
@@ -1044,7 +1044,8 @@ impl Host {
             .unwrap_or_else(default_shell);
 
         self.inner
-            .project_scripts
+            .forge
+            .project_scripts()
             .spawn_tracked_script(
                 since,
                 thread_id.clone(),
@@ -1095,7 +1096,7 @@ pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &Thread
     let Some(project_id) = settled.project_id.clone() else {
         return;
     };
-    let Ok(projects) = &host.inner.projects else {
+    let Ok(projects) = host.inner.forge.projects() else {
         return;
     };
     let Some(project) = projects.get(&project_id, false) else {
@@ -1105,11 +1106,11 @@ pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &Thread
         .into_iter()
         .map(|s| s.id.as_str().to_owned())
         .collect();
-    let has_tracked_stop = host.inner.project_scripts.has_stop_on_settle_candidates(
-        thread_id,
-        &worktree_path,
-        &stop_script_ids,
-    );
+    let has_tracked_stop = host
+        .inner
+        .forge
+        .project_scripts()
+        .has_stop_on_settle_candidates(thread_id, &worktree_path, &stop_script_ids);
     let settle_script = settle_project_script(&project.scripts).cloned();
     if !has_tracked_stop && stop_script_ids.is_empty() && settle_script.is_none() {
         return;
@@ -1157,7 +1158,8 @@ pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &Thread
     {
         let mut seen = host
             .inner
-            .project_scripts
+            .forge
+            .project_scripts()
             .settle_action_run_at
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -1171,7 +1173,8 @@ pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &Thread
     if has_tracked_stop || !stop_script_ids.is_empty() {
         let stopped = host
             .inner
-            .project_scripts
+            .forge
+            .project_scripts()
             .stop_scripts_on_settle(thread_id, &worktree_path, &stop_script_ids)
             .await;
         if stopped > 0 {
@@ -1248,7 +1251,8 @@ pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &Thread
 /// Non-blocking: never holds the run open, and a failing check is recorded as evidence only.
 pub(crate) fn on_run_completed(host: &Host, thread_id: ThreadId, run_id: RunId) {
     host.inner
-        .project_scripts
+        .forge
+        .project_scripts()
         .mark_in_flight(&thread_id, &run_id);
     let host_clone = host.clone();
     let handle = tokio::spawn(async move {
@@ -1263,7 +1267,7 @@ pub(crate) fn on_run_completed(host: &Host, thread_id: ThreadId, run_id: RunId) 
             }
         }
         let _guard = InFlightGuard {
-            scripts: host_clone.inner.project_scripts.clone(),
+            scripts: host_clone.inner.forge.project_scripts().clone(),
             thread_id: thread_id.clone(),
             run_id: run_id.clone(),
         };
@@ -1301,7 +1305,7 @@ impl Drop for InterruptOnDrop {
 }
 
 async fn observe_completed_run(host: &Host, thread_id: &ThreadId, run_id: &RunId) {
-    let scripts = host.inner.project_scripts.clone();
+    let scripts = host.inner.forge.project_scripts().clone();
     let claim_not_run = || {
         scripts.claim(
             thread_id,
@@ -1343,7 +1347,7 @@ async fn observe_completed_run(host: &Host, thread_id: &ThreadId, run_id: &RunId
         claim_not_run();
         return;
     };
-    let Ok(projects) = &host.inner.projects else {
+    let Ok(projects) = host.inner.forge.projects() else {
         claim_not_run();
         return;
     };

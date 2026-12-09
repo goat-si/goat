@@ -11,7 +11,7 @@ impl crate::memory::MemoryLabelResolver for HostMemoryLabels {
         let Some(inner) = self.0.upgrade() else {
             return Vec::new();
         };
-        let Ok(projects) = &inner.projects else {
+        let Ok(projects) = inner.forge.projects() else {
             return Vec::new();
         };
         projects

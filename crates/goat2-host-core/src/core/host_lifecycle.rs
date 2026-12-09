@@ -66,7 +66,7 @@ impl Host {
         }
         self.spawn_secret_sweep();
         self.spawn_live_sweep();
-        if let Ok(projects) = &self.inner.projects {
+        if let Ok(projects) = self.inner.forge.projects() {
             let live = projects.list(false);
             if let Err(err) = crate::worktree::setup_script::seed_existing_project_approvals_once(
                 &self.inner.opts.data_dir,
@@ -268,10 +268,10 @@ impl Host {
         {
             task.abort();
         }
-        self.inner.project_clones.shutdown();
+        self.inner.forge.project_clones().shutdown();
         self.inner.secrets.memory().shutdown();
         self.inner.usage_ledger.shutdown();
-        self.inner.forge.shutdown().await;
+        self.inner.forge.host().shutdown().await;
         if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
             let _ = phone_engine.emergency_stop_all().await;
         }
@@ -312,8 +312,8 @@ impl Host {
         // with the task (cancel-safe runs), and the card stays `preparing` for the next start.
         let preparations: Vec<_> = self
             .inner
-            .preparations
-            .lock()
+            .forge
+            .lock_preparations()
             .expect("preparations")
             .drain()
             .map(|(_, task)| task)
@@ -480,7 +480,7 @@ impl Host {
         // they get a bounded wait, the rest are stopped and awaited, all while this host still
         // holds its store, so none of them touches a work tree, ref or index the next host owns
         // (goat2_win_store_write_gate R1 P1).
-        self.inner.checkpoints.shutdown().await;
+        self.inner.forge.checkpoints().shutdown().await;
         // Bot attention events and read marks reach the disk once runs have ended (events a
         // run's end makes are included), off the async workers.
         let host = self.clone();

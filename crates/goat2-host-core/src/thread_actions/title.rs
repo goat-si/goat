@@ -480,7 +480,7 @@ async fn generate(
     }
     let _title_slot = title_slot;
     let project_title = card.project_id.as_ref().and_then(|pid| {
-        let projects = host.inner.projects.as_ref().ok()?;
+        let projects = host.inner.forge.projects().as_ref().ok()?;
         Some(projects.get(pid, false)?.title.as_str().to_owned())
     });
     let prompt = build_thread_title_prompt(&TitlePromptInput {

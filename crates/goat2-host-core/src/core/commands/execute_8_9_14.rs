@@ -473,7 +473,7 @@ pub(super) async fn execute_9(
                 );
             }
             if let Some(ms) = automatic_git_fetch_interval {
-                host.inner.forge.set_automatic_git_fetch_interval(ms);
+                host.inner.forge.host().set_automatic_git_fetch_interval(ms);
             }
             // P0-01.8: the policy moved; outside the fence, each live session that carries the
             // withdrawn memory drops the engine's own copy of it (its actor's task, bounded). The
@@ -690,6 +690,7 @@ pub(super) async fn execute_14(host: &Host, frame: Command) -> Executed {
                 Some(
                     host.inner
                         .forge
+                        .host()
                         .git_worktree_root(&cwd_path)
                         .await
                         .map_err(|e| {
@@ -704,6 +705,7 @@ pub(super) async fn execute_14(host: &Host, frame: Command) -> Executed {
             let repo_lock = host
                 .inner
                 .forge
+                .host()
                 .git_repository_lock(&cwd_path)
                 .await
                 .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
@@ -712,7 +714,7 @@ pub(super) async fn execute_14(host: &Host, frame: Command) -> Executed {
                 None => None,
             };
             let options = git_text_options(host, thread_id.as_ref(), action).await;
-            match Box::pin(host.inner.forge.git_run_action_guarded(
+            match Box::pin(host.inner.forge.host().git_run_action_guarded(
                 input,
                 thread_id.clone(),
                 &options,

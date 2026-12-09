@@ -821,7 +821,7 @@ impl Host {
     ) -> tokio::sync::watch::Receiver<
         Option<Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
     > {
-        self.inner.storage_cleanup.watch()
+        self.inner.forge.storage_cleanup().watch()
     }
 
     /// Wakes when admission changes or a pressure reading arrives.

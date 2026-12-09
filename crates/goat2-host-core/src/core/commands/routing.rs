@@ -277,7 +277,7 @@ pub(super) fn box_forge_execute_read<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
     Box::pin(crate::forge::ws::execute_read(
         host,
-        &host.inner.forge,
+        host.inner.forge.host(),
         request,
     ))
 }

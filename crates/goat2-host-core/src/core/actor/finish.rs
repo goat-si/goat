@@ -438,7 +438,8 @@ impl Actor {
                 Ok(cwd) => {
                     self.host
                         .inner
-                        .checkpoints
+                        .forge
+                        .checkpoints()
                         .after_run(&self.id, &cwd, &run.run_id);
                 }
                 Err(err) => {
@@ -455,7 +456,8 @@ impl Actor {
         if outcome == RunOutcome::Completed {
             self.host
                 .inner
-                .project_scripts
+                .forge
+                .project_scripts()
                 .mark_in_flight(&self.id, &run.run_id);
         }
         // Every stream of the run leaves the live set before its cut items and run.finished are
@@ -550,7 +552,8 @@ impl Actor {
             } else {
                 self.host
                     .inner
-                    .project_scripts
+                    .forge
+                    .project_scripts()
                     .clear_in_flight(&self.id, &run.run_id);
             }
         }

@@ -109,15 +109,20 @@ async fn fixture(script: FakeScript, others: &[(&str, &str)]) -> Fixture {
     let cwd = repo.to_string_lossy().into_owned();
     let run = RunId::new("run-ckpt-1");
     host.inner
-        .checkpoints
+        .forge
+        .checkpoints()
         .before_run_with(&restorer, &cwd, &run, crate::checkpoint::PreviousRun::None)
         .await;
     std::fs::write(repo.join("a.txt"), "v1\n").unwrap();
-    host.inner.checkpoints.after_run(&restorer, &cwd, &run);
+    host.inner
+        .forge
+        .checkpoints()
+        .after_run(&restorer, &cwd, &run);
     for _ in 0..250 {
         if host
             .inner
-            .checkpoints
+            .forge
+            .checkpoints()
             .has_checkpoint(&restorer, &cwd, 1)
             .await
         {
@@ -127,7 +132,8 @@ async fn fixture(script: FakeScript, others: &[(&str, &str)]) -> Fixture {
     }
     assert!(
         host.inner
-            .checkpoints
+            .forge
+            .checkpoints()
             .has_checkpoint(&restorer, &cwd, 1)
             .await
     );
@@ -183,7 +189,7 @@ async fn runs_starting_in_a_folder_inside_or_around_a_restore_wait_for_it() {
         &[("thr-inside", "sub"), ("thr-around", "")],
     )
     .await;
-    let (entered, release) = f.host.inner.checkpoints.arm_restore_pause();
+    let (entered, release) = f.host.inner.forge.checkpoints().arm_restore_pause();
     let host = f.host.clone();
     let revert = tokio::spawn(async move { host.command(revert_frame()).await });
     entered

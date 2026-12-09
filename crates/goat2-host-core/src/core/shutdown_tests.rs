@@ -337,7 +337,7 @@ async fn the_store_lock_is_released_while_a_service_with_a_write_gate_outlives_t
     )
     .unwrap();
     // Stand-ins for a seal task and a terminal reader still running after the host is gone.
-    let checkpoints = host.inner.checkpoints.clone();
+    let checkpoints = host.inner.forge.checkpoints().clone();
     let terminals = host.inner.files.terminals().clone();
     host.shutdown().await;
     assert_eq!(Arc::strong_count(&host.inner), 1);
@@ -421,12 +421,16 @@ async fn a_seal_in_flight_at_shutdown_never_touches_the_next_hosts_refs_or_index
 
     let old = open_host(store);
     old.inner
-        .checkpoints
+        .forge
+        .checkpoints()
         .set_seal_shutdown_wait_for_test(Duration::from_millis(200));
-    let (entered, release) = old.inner.checkpoints.arm_seal_pause();
+    let (entered, release) = old.inner.forge.checkpoints().arm_seal_pause();
     std::fs::write(repo.join("a.txt"), "old run\n").unwrap();
     let old_run = RunId::new("run-old-host");
-    old.inner.checkpoints.after_run(&thread, &cwd, &old_run);
+    old.inner
+        .forge
+        .checkpoints()
+        .after_run(&thread, &cwd, &old_run);
     tokio::time::timeout(PAUSED_BOUND, entered)
         .await
         .expect("the seal reached its pause")

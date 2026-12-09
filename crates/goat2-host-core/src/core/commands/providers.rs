@@ -360,7 +360,7 @@ pub(super) async fn list_acp_sessions(
         ));
     }
     let root = {
-        let projects = host.inner.projects.as_ref().map_err(|_| {
+        let projects = host.inner.forge.projects().as_ref().map_err(|_| {
             Refused::passing(
                 Reason::NotAvailable,
                 "projects are not available in this host",

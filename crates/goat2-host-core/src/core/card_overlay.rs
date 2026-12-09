@@ -71,13 +71,13 @@ impl Inner {
             card.can_promote_to_steer = can_promote_to_steer;
         }
         if card.machine.is_none() {
-            let linked = self.forge.linked_thread_prs(&card.id);
+            let linked = self.forge.host().linked_thread_prs(&card.id);
             if linked.is_empty() {
                 card.pull_requests = None;
             } else {
                 let watches = self
-                    .pr_watch_cache
-                    .lock()
+                    .forge
+                    .lock_pr_watch_cache()
                     .expect("pr watch cache")
                     .get(&card.id)
                     .cloned()
@@ -93,8 +93,8 @@ impl Inner {
         // The repository key of the card's folder ([repository_keys]), never stored. A card relayed from
         // another machine keeps the key its owner served: its folder is on that machine.
         if card.machine.is_none() {
-            card.repository_key = self.repository_keys.key_for(&card);
-            card.checkout = self.repository_keys.checkout_for(&card);
+            card.repository_key = self.forge.repository_keys().key_for(&card);
+            card.checkout = self.forge.repository_keys().checkout_for(&card);
         }
         // A launch from another machine recorded before the device-id fix names its launcher by the Pen 2 node id;
         // served, it names it by the device id this host bound to that node, the id every client holds the

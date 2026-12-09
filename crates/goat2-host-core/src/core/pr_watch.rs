@@ -178,7 +178,11 @@ pub(crate) fn load_card_states(data_dir: &Path) -> HashMap<ThreadId, Vec<WatchCa
 
 fn save_and_sync(host: &Host, watches: &[Watch]) -> std::io::Result<()> {
     save(&path(host), watches)?;
-    *host.inner.pr_watch_cache.lock().expect("pr watch cache") = build_card_states(watches);
+    *host
+        .inner
+        .forge
+        .lock_pr_watch_cache()
+        .expect("pr watch cache") = build_card_states(watches);
     Ok(())
 }
 
@@ -345,7 +349,7 @@ pub(crate) fn eligible(card: Option<&goat2_contracts::ThreadCard>) -> bool {
 
 async fn remove_generation(host: &Host, generation: &str) -> std::io::Result<()> {
     let removed_thread = {
-        let _lock = host.inner.pr_watch_lock.lock().await;
+        let _lock = host.inner.forge.lock_pr_watch().await;
         let mut watches = read(&path(host))?;
         let removed_thread = watches
             .iter()
@@ -410,7 +414,7 @@ pub(crate) fn pending_wake(host: &Host, thread: &ThreadId, id: &str) -> std::io:
 
 pub(crate) async fn end_thread(host: &Host, thread: &ThreadId) -> std::io::Result<Vec<String>> {
     let (changed, ids) = {
-        let _lock = host.inner.pr_watch_lock.lock().await;
+        let _lock = host.inner.forge.lock_pr_watch().await;
         let mut watches = read(&path(host))?;
         let before = watches.len();
         let ids = watches
@@ -682,7 +686,7 @@ pub(crate) async fn watching(
     thread: &ThreadId,
     pr: &PullRequestRef,
 ) -> std::io::Result<bool> {
-    let _lock = host.inner.pr_watch_lock.lock().await;
+    let _lock = host.inner.forge.lock_pr_watch().await;
     Ok(read(&path(host))?.iter().any(|w| same(w, thread, pr)))
 }
 
@@ -739,7 +743,7 @@ pub(crate) async fn register(
     // A stored or thread folder from another machine polls through the host's own credentials.
     let cwd = host.forge().credential_context_cwd(&cwd).await;
     let already_watching = {
-        let _lock = host.inner.pr_watch_lock.lock().await;
+        let _lock = host.inner.forge.lock_pr_watch().await;
         if !eligible(host.inner.store.card(&thread).as_ref()) {
             return Err(format!(
                 "Thread {thread} is settled or archived and cannot watch pull requests."
@@ -777,7 +781,7 @@ pub(crate) async fn register(
         .fence(caller)
         .await
         .map_err(|_| "calling run ended while starting the watch".to_owned())?;
-    let _lock = host.inner.pr_watch_lock.lock().await;
+    let _lock = host.inner.forge.lock_pr_watch().await;
     if !eligible(host.inner.store.card(&thread).as_ref()) {
         return Err(format!(
             "Thread {thread} is settled or archived and cannot watch pull requests."
@@ -921,7 +925,7 @@ pub(crate) async fn register_ui(
     // A thread folder from another machine (or none) watches through the host's own credentials.
     let cwd = host.forge().credential_context_cwd(&cwd).await;
     {
-        let _lock = host.inner.pr_watch_lock.lock().await;
+        let _lock = host.inner.forge.lock_pr_watch().await;
         if !eligible(host.inner.store.card(&thread).as_ref()) {
             return Err(Refused::passing(
                 Reason::NotAllowed,
@@ -961,7 +965,7 @@ pub(crate) async fn register_ui(
     // Link and watch commit atomically under pr_watch_lock so a concurrent unlink cannot
     // tombstone the PR between link and watch save and leave a hidden live watch.
     let already_watching = {
-        let _lock = host.inner.pr_watch_lock.lock().await;
+        let _lock = host.inner.forge.lock_pr_watch().await;
         if !eligible(host.inner.store.card(&thread).as_ref()) {
             return Err(Refused::passing(
                 Reason::NotAllowed,
@@ -1032,7 +1036,7 @@ async fn unregister_without_caller(
     pr: &PullRequestRef,
 ) -> std::io::Result<bool> {
     let (removed, ids, cwd_opt) = {
-        let _lock = host.inner.pr_watch_lock.lock().await;
+        let _lock = host.inner.forge.lock_pr_watch().await;
         let mut watches = read(&path(host))?;
         let before = watches.len();
         let cwd_opt = watches
@@ -1097,7 +1101,7 @@ pub(crate) async fn unlink_thread_pr_and_unwatch(
     pr: &PullRequestRef,
 ) -> Result<bool, Refused> {
     let (unlinked, removed_watch, ids, cwd_opt) = {
-        let _lock = host.inner.pr_watch_lock.lock().await;
+        let _lock = host.inner.forge.lock_pr_watch().await;
         let mut watches =
             read(&path(host)).map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
         let mut removed_watches = Vec::new();
@@ -1168,7 +1172,7 @@ pub(crate) async fn unregister(
         .fence(caller)
         .await
         .map_err(|_| std::io::Error::other("calling run ended while stopping the watch"))?;
-    let _lock = host.inner.pr_watch_lock.lock().await;
+    let _lock = host.inner.forge.lock_pr_watch().await;
     let mut watches = read(&path(host))?;
     let before = watches.len();
     let ids: Vec<&Watch> = watches
@@ -1652,7 +1656,7 @@ async fn apply(
     let Some(detail) = detail else {
         return Ok(());
     };
-    let _lock = host.inner.pr_watch_lock.lock().await;
+    let _lock = host.inner.forge.lock_pr_watch().await;
     let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
     let Some(index) = watches
         .iter()
@@ -2495,7 +2499,7 @@ mod tests {
             .expect("unregister was not polled")
             .expect("unregister task failed before parking");
         assert!(
-            host.inner.pr_watch_lock.try_lock().is_ok(),
+            host.inner.forge.try_lock_pr_watch().is_ok(),
             "unregister holds pr_watch_lock while waiting for the caller fence"
         );
         let (reply, stopped) = tokio::sync::oneshot::channel();
@@ -2773,7 +2777,7 @@ mod tests {
             .await
             .expect("register_ui entered snapshot");
 
-        let lock_guard = host.inner.pr_watch_lock.lock().await;
+        let lock_guard = host.inner.forge.lock_pr_watch().await;
         release.notify_one();
         // Give register_ui a chance to proceed past snapshot up to pr_watch_lock.
         tokio::task::yield_now().await;

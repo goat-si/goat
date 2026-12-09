@@ -252,7 +252,7 @@ impl Host {
 
         if let Some(explicit_pid) = args.project_id.as_deref().map(str::trim)
             && explicit_pid != caller_project_id
-            && let Ok(projects) = &self.inner.projects
+            && let Ok(projects) = self.inner.forge.projects()
         {
             let listed = projects.list(false);
             if !listed.is_empty() && !listed.iter().any(|p| p.id.as_str() == explicit_pid) {

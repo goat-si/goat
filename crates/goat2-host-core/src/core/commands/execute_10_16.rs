@@ -74,7 +74,7 @@ pub(super) async fn execute_10(
             {
                 return Err(Refused::passing_error(err));
             }
-            match host.inner.forge.git_pull(cwd_path, thread_id).await {
+            match host.inner.forge.host().git_pull(cwd_path, thread_id).await {
                 Ok(result) => Ok(CommandValue {
                     git_pull: Some(result),
                     ..Default::default()
@@ -117,6 +117,7 @@ pub(super) async fn execute_10(
                 Some(
                     host.inner
                         .forge
+                        .host()
                         .git_worktree_root(&cwd_path)
                         .await
                         .map_err(|e| {
@@ -131,6 +132,7 @@ pub(super) async fn execute_10(
             let repo_lock = host
                 .inner
                 .forge
+                .host()
                 .git_repository_lock(&cwd_path)
                 .await
                 .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
@@ -141,6 +143,7 @@ pub(super) async fn execute_10(
             match host
                 .inner
                 .forge
+                .host()
                 .git_create_branch_guarded(input, repo_guard.as_ref())
                 .await
             {
@@ -237,6 +240,7 @@ pub(super) async fn execute_10(
             match host
                 .inner
                 .forge
+                .host()
                 .git_prepare_pull_request_thread(cwd, reference, mode, available)
                 .await
             {
@@ -281,6 +285,7 @@ pub(super) async fn execute_10(
                 Some(
                     host.inner
                         .forge
+                        .host()
                         .git_worktree_root(&cwd_path)
                         .await
                         .map_err(|e| {
@@ -295,6 +300,7 @@ pub(super) async fn execute_10(
             let repo_lock = host
                 .inner
                 .forge
+                .host()
                 .git_repository_lock(&cwd_path)
                 .await
                 .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?;
@@ -305,6 +311,7 @@ pub(super) async fn execute_10(
             match host
                 .inner
                 .forge
+                .host()
                 .git_checkout_branch_guarded(input, repo_guard.as_ref())
                 .await
             {
@@ -386,7 +393,7 @@ pub(super) async fn execute_10(
                     remote_name,
                     protocol,
                 };
-                match host.inner.forge.publish_repository(input).await {
+                match host.inner.forge.host().publish_repository(input).await {
                     Ok(result) => Ok(CommandValue {
                         publish_repository: Some(Box::new(result)),
                         ..Default::default()
@@ -450,7 +457,7 @@ pub(super) async fn execute_10(
             {
                 return Err(Refused::passing_error(err));
             }
-            match host.inner.forge.git_init(cwd_path).await {
+            match host.inner.forge.host().git_init(cwd_path).await {
                 Ok(result) => Ok(CommandValue {
                     git_init: Some(result),
                     ..Default::default()
@@ -502,7 +509,7 @@ pub(super) async fn execute_10(
                 branch,
                 force: force == Some(true),
             };
-            match host.inner.forge.git_delete_branch(input).await {
+            match host.inner.forge.host().git_delete_branch(input).await {
                 Ok(result) => Ok(CommandValue {
                     git_delete_branch: Some(result),
                     ..Default::default()
@@ -611,7 +618,7 @@ pub(super) async fn execute_16(host: &Host, frame: Command) -> Executed {
                 }
             });
             {
-                let _watch_lock = host.inner.pr_watch_lock.lock().await;
+                let _watch_lock = host.inner.forge.lock_pr_watch().await;
                 forge
                     .try_link_thread_pr(
                         thread_id.clone(),
@@ -752,7 +759,7 @@ pub(super) fn global_skill_refusal(err: crate::skills::GlobalSkillError) -> Refu
 /// whose projects.json could not be opened answers `not_available` with the reason.
 pub(super) async fn project_frame(host: &Host, frame: &Command) -> Executed {
     use crate::projects::frames::{FrameAnswer, HostThreads, ProjectFrame};
-    let projects = match &host.inner.projects {
+    let projects = match host.inner.forge.projects() {
         Ok(projects) => projects.clone(),
         Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
     };

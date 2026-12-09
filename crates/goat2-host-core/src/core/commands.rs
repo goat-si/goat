@@ -1913,7 +1913,7 @@ fn execute_boxed<'a>(
         13 => Box::pin(execute_13(host, frame)),
         14 => Box::pin(execute_14(host, frame)),
         15 => Box::pin(async move {
-            crate::forge::ws::pr_writes::execute_write(host, &host.inner.forge, frame)
+            crate::forge::ws::pr_writes::execute_write(host, host.inner.forge.host(), frame)
                 .await
                 .map_err(Into::into)
         }),
@@ -2016,10 +2016,10 @@ impl WsHost for Host {
         Host::search_index(self).cloned()
     }
     fn forge(&self) -> Option<Arc<crate::forge::host::ForgeHost>> {
-        Some(self.inner.forge.clone())
+        Some(self.inner.forge.host().clone())
     }
     fn serves_forge(&self) -> bool {
-        self.inner.forge.serves_forge()
+        self.inner.forge.host().serves_forge()
     }
     fn serves_secrets(&self) -> bool {
         Host::serves_secrets(self)
@@ -2351,7 +2351,7 @@ impl WsHost for Host {
     fn watch_projects(
         &self,
     ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        match &self.inner.projects {
+        match self.inner.forge.projects() {
             Ok(projects) => Ok(projects.subscribe()),
             Err(reason) => Err(reason.clone()),
         }
@@ -2632,7 +2632,7 @@ impl WsHost for Host {
     fn watch_storage_cleanup_run(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<crate::worktree::storage::RunFeed>> {
-        Some(self.inner.storage_cleanup.watch_run())
+        Some(self.inner.forge.storage_cleanup().watch_run())
     }
 
     fn watch_artifacts(
@@ -2804,7 +2804,7 @@ impl WsHost for Host {
     }
 
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
-        Some(self.inner.checkpoints.clone())
+        Some(self.inner.forge.checkpoints().clone())
     }
 
     fn watch_usage(
@@ -2843,7 +2843,7 @@ impl WsHost for Host {
         snapshot.memory_withdrawals = Some(self.memory_withdrawals());
         snapshot.mcp_servers = Some(self.mcp_telemetry_snapshot().await);
         snapshot.forge_quota = crate::diagnostics::forge_quota_diagnostics(
-            &self.inner.forge.forge_quota_with_spend().await,
+            &self.inner.forge.host().forge_quota_with_spend().await,
         );
         Some(snapshot)
     }

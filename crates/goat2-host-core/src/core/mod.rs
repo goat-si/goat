@@ -34,6 +34,7 @@ mod host_adapters;
 mod host_background;
 mod host_bot;
 mod host_files;
+mod host_forge;
 mod host_lifecycle;
 mod host_maintenance;
 mod host_mcp;
@@ -704,13 +705,6 @@ pub struct Inner {
     /// at its latest mark ([Host::read_refreshed_since]). Never evicted, so a subscriber away for any
     /// number of marks gets them all when it resumes; it holds at most one entry per thread.
     read_refreshes: Mutex<HashMap<ThreadId, u64>>,
-    /// The repository key of each card folder, served on every card ([repository_keys]).
-    pub(crate) repository_keys: repository_keys::RepositoryKeys,
-    /// The latest storage cleanup report (P5-W, C5-37; worktree/storage.rs).
-    pub(crate) storage_cleanup: crate::worktree::storage::StorageCleanup,
-    /// The worktree snapshot ledger (worktree/snapshot.rs): one per host, so its lock covers every
-    /// writer of `<data dir>/worktree-snapshots.json`.
-    pub(crate) worktree_snapshots: crate::worktree::snapshot::SnapshotStore,
     pub(crate) store: Arc<dyn ThreadStore>,
     /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
     /// lines written since the previous one.
@@ -742,15 +736,6 @@ pub struct Inner {
     live: Mutex<HashMap<ThreadId, LiveThread>>,
     actors: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<Msg>>>,
     pub(crate) runtime: Mutex<HashMap<ThreadId, Runtime>>,
-    /// The workspace strategy each thread was started with (P5-W), for its preparation task.
-    /// Memory only: a card left `preparing` without an entry was interrupted by a host stop.
-    pub(crate) workspace_strategies: Mutex<HashMap<ThreadId, goat2_contracts::WorkspaceStrategy>>,
-    /// What a start adds to its strategy that the contract does not carry (a fork's pinned
-    /// snapshot of uncommitted changes). Memory only, like [Self::workspace_strategies].
-    pub(crate) workspace_extras: Mutex<HashMap<ThreadId, crate::worktree::prepare::PrepareExtras>>,
-    /// Running workspace preparation tasks (P5-W); shutdown aborts and awaits them, so no git
-    /// or setup process outlives the host. An aborted preparation is settled at the next start.
-    preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
     /// MCP grants, Code Mode probes, reply inboxes and mailboxes, cell recovery, MCP servers,
     /// telemetry and the keyed-record store (core/host_mcp.rs); its locks are private to that
     /// module.
@@ -780,7 +765,6 @@ pub struct Inner {
     /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
     /// after that is shut down instead of registered.
     pub(crate) shutting_down: std::sync::atomic::AtomicBool,
-    worktree_adoption_started: std::sync::atomic::AtomicBool,
     /// Engine starts admitted before shutdown that are not registered or discarded yet (also
     /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
     /// together with `shutting_down`: shutdown waits for them within its budget and kills the
@@ -807,18 +791,10 @@ pub struct Inner {
     pub(crate) fork_cleanup_claims: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
     pub(crate) command_lock: command_lock::CommandLock,
     pub(crate) change_fences: Mutex<HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-    /// Turn checkpoints and the Changes tab's diffs (lane P3-D).
-    pub(crate) checkpoints: Arc<crate::checkpoint::CheckpointService>,
-    /// Forge, PR, and local Git actions coordinator (lane P3-G).
-    pub(crate) forge: Arc<crate::forge::host::ForgeHost>,
-    pub(crate) pr_watch_lock: tokio::sync::Mutex<()>,
-    pub(crate) pr_sync_policy: Mutex<pr_sync::SweepPolicy>,
-    pub(crate) pr_watch_cache: Mutex<HashMap<ThreadId, Vec<pr_watch::WatchCardState>>>,
-    /// What the pull request watch sweeps last read, kept in memory (pr_watch/reads.rs).
-    pub(crate) pr_watch_reads: Mutex<pr_watch::ReadState>,
-    /// Threads whose pending pull request watch updates are being sent (one send at a time), and
-    /// whether another send was asked for meanwhile (the running one then goes again).
-    pub(crate) pr_watch_flushing: Mutex<HashMap<ThreadId, bool>>,
+    /// Repository keys, storage cleanup, worktree snapshots and workspace preparation, checkpoints,
+    /// the forge coordinator, the pull request watch and sync state, and projects
+    /// (core/host_forge.rs); its locks are private to that module.
+    pub(crate) forge: host_forge::ForgeState,
     /// Artifacts, terminals, thread files, attachment uploads and recorded html.render pages
     /// (core/host_files.rs); its lock is private to that module.
     pub(crate) files: host_files::FilesState,
@@ -827,12 +803,6 @@ pub struct Inner {
     signin_links: Mutex<SigninLinks>,
     /// Provider instances, probes and the `providers` list (docs/part2/provider-wire.md).
     pub(crate) providers: Arc<crate::providers::Providers>,
-    /// Projects in `<dataDir>/projects.json` (lane P5-P), or why the file could not be opened (it is
-    /// then never written; the `projects` feed answers with the reason).
-    pub(crate) projects: Result<Arc<crate::projects::Projects>, String>,
-    pub(crate) project_clones: Arc<crate::projects::ProjectCloneTracker>,
-    /// Project lifecycle scripts (`runOnSettle` dedupe + `runAsCheck` observed check ledger, lane P5-P).
-    pub(crate) project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
     pub(crate) settings: Arc<crate::settings::SettingsStore>,
     /// <dataDir>/settings/{client,keybindings}.json (appearance theme, machine color, keybindings).
@@ -859,8 +829,6 @@ pub struct Inner {
     shutdown_lock: tokio::sync::Mutex<()>,
     #[cfg(test)]
     merge_shutdown: tokio::sync::Notify,
-    #[cfg(test)]
-    pub(crate) adoption_done: Arc<tokio::sync::Notify>,
     /// Per-thread lock held from a log write until its lines and card are broadcast, so live
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
@@ -880,7 +848,7 @@ struct EngineGroupsNotifier {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        self.project_clones.shutdown();
+        self.forge.project_clones().shutdown();
     }
 }
 

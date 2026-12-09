@@ -94,7 +94,7 @@ impl Host {
     /// P1:281 (GOAT 1 #3236 / P0-01.4): keeps every project's repository identity filled from its configured
     /// git remote, without credentials ([crate::projects::repository_identity]).
     pub(super) fn spawn_repository_identity_sync(&self) {
-        let Ok(projects) = &self.inner.projects else {
+        let Ok(projects) = self.inner.forge.projects() else {
             return;
         };
         let task = tokio::spawn(
@@ -120,7 +120,7 @@ impl Host {
         let Some(every) = self.inner.opts.auto_pull_sweep else {
             return;
         };
-        let Ok(projects) = &self.inner.projects else {
+        let Ok(projects) = self.inner.forge.projects() else {
             return;
         };
         let mut projects_rx = projects.subscribe();

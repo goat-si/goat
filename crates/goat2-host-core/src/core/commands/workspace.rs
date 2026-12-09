@@ -28,6 +28,7 @@ pub(super) async fn matching_thread_checkout(
     let root = host
         .inner
         .forge
+        .host()
         .git_worktree_root(&cwd)
         .await
         .map_err(|_| warn("thread_git_root"))
@@ -193,6 +194,7 @@ pub(super) async fn change_thread_workspace(
     let path = if local {
         host.inner
             .forge
+            .host()
             .git_worktree_root(&path)
             .await
             .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?
@@ -218,6 +220,7 @@ pub(super) async fn change_thread_workspace(
     let lock = host
         .inner
         .forge
+        .host()
         .git_repository_lock(&source)
         .await
         .map_err(|e| Refused::passing_error(crate::forge::ws::map_forge_error(e)))?
@@ -395,6 +398,7 @@ pub(super) async fn authorize_phone_workspace_change(
                 .map_or_else(|| card.resolved_cwd(), |workspace| workspace.root.as_str());
             host.inner
                 .forge
+                .host()
                 .git_worktree_root(std::path::Path::new(root))
                 .await
                 .map_err(crate::forge::ws::map_forge_error)?

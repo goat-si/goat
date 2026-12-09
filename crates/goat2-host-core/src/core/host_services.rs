@@ -80,7 +80,7 @@ impl Host {
     }
 
     pub fn forge(&self) -> Arc<crate::forge::host::ForgeHost> {
-        self.inner.forge.clone()
+        self.inner.forge.host().clone()
     }
 
     /// Configured SSH transport used by `ssh_host_prepare` / `ssh.host_prepare`.
@@ -451,7 +451,7 @@ impl Host {
         let Some(diag) = self.inner.diagnostics.clone() else {
             return;
         };
-        let forge = self.inner.forge.clone();
+        let forge = self.inner.forge.host().clone();
         let task = tokio::spawn(async move {
             const FORGE_SPEND_LOG_INTERVAL: Duration = Duration::from_secs(3_600);
             let mut interval = tokio::time::interval_at(

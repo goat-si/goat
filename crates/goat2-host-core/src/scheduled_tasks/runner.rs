@@ -2221,7 +2221,8 @@ pub(crate) fn resolve_new_thread_defaults(
 
     let project = project_id_opt.as_ref().and_then(|pid| {
         host.inner
-            .projects
+            .forge
+            .projects()
             .as_ref()
             .ok()
             .and_then(|projects| projects.get(pid, false))

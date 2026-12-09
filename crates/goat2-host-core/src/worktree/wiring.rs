@@ -93,8 +93,8 @@ pub(crate) fn stage_initial_workspace(
             },
         )?;
         host.inner
-            .workspace_strategies
-            .lock()
+            .forge
+            .lock_workspace_strategies()
             .unwrap()
             .insert(id.clone(), strategy);
     }
@@ -107,7 +107,11 @@ pub(crate) fn stage_initial_workspace(
 /// store commits `ThreadCreated` to the log before writing its cache, so a cache-write error
 /// leaves a committed `Preparing` thread that restart will recover using this saved launch.
 pub(crate) fn rollback_staged_workspace(host: &crate::core::Host, id: &ThreadId) {
-    host.inner.workspace_strategies.lock().unwrap().remove(id);
+    host.inner
+        .forge
+        .lock_workspace_strategies()
+        .unwrap()
+        .remove(id);
 }
 
 /// Records a new thread's workspace before its first input, so the actor prepares it before the
@@ -152,14 +156,14 @@ pub(crate) fn record_workspace_with(
         )?;
         if extras != PrepareExtras::default() {
             host.inner
-                .workspace_extras
-                .lock()
+                .forge
+                .lock_workspace_extras()
                 .unwrap()
                 .insert(card.id.clone(), extras);
         }
         host.inner
-            .workspace_strategies
-            .lock()
+            .forge
+            .lock_workspace_strategies()
             .unwrap()
             .insert(card.id.clone(), strategy);
     }
@@ -572,7 +576,7 @@ fn snapshot_root_candidates(
             }
         }
     }
-    if let Ok(projects) = &host.inner.projects {
+    if let Ok(projects) = host.inner.forge.projects() {
         for project in projects.list(true) {
             roots.insert(PathBuf::from(project.workspace_root.as_str()));
         }

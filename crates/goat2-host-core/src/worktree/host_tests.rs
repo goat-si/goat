@@ -1422,7 +1422,7 @@ mod removal_tests {
         let host2 = empty_host(&f).await;
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            host2.inner.adoption_done.notified(),
+            host2.inner.forge.adoption_done().notified(),
         )
         .await
         .unwrap();
@@ -2306,7 +2306,7 @@ mod removal_tests {
         };
         let out = remove(
             &f.git,
-            &host.inner.worktree_snapshots,
+            host.inner.forge.worktree_snapshots(),
             &input,
             Some(&complete),
             async || None,
@@ -2611,7 +2611,7 @@ mod removal_tests {
             .await
             .expect("fresh start");
         assert_eq!(fresh.restored_from, WorkspaceRestoredFrom::Snapshot);
-        let rows = host.inner.worktree_snapshots.rows().unwrap();
+        let rows = host.inner.forge.worktree_snapshots().rows().unwrap();
         assert!(
             rows.iter()
                 .filter(|r| r.thread_id == tid.as_str())
@@ -2884,7 +2884,8 @@ mod removal_tests {
         // A run over 150 worktrees outlasts eventually_true's 30 s: wait up to 10 minutes.
         while !host
             .inner
-            .storage_cleanup
+            .forge
+            .storage_cleanup()
             .ended_run(&id)
             .is_some_and(|r| r.state == StorageCleanupRunState::Finished)
         {
@@ -2897,7 +2898,7 @@ mod removal_tests {
         }
         let run_time = ran.elapsed();
         let after_run = spawns();
-        let report = host.inner.storage_cleanup.latest().unwrap();
+        let report = host.inner.forge.storage_cleanup().latest().unwrap();
         let by_sub = |list: &[String]| {
             let mut m = std::collections::BTreeMap::<String, usize>::new();
             for s in list {
@@ -3060,7 +3061,13 @@ mod removal_tests {
     async fn five_confirms_while_a_pass_runs_join_one_run() {
         let (f, [a, b], host, first) = previewed("wc-join").await;
         let preview = first.worktree_preview.unwrap();
-        let held = host.inner.storage_cleanup.run_lock().lock_owned().await;
+        let held = host
+            .inner
+            .forge
+            .storage_cleanup()
+            .run_lock()
+            .lock_owned()
+            .await;
         let mut answers = Vec::new();
         for i in 0..5 {
             let host = host.clone();
@@ -3106,9 +3113,15 @@ mod removal_tests {
 
         let (f, [a, b], host, first) = previewed("wc-bg").await;
         let preview = first.worktree_preview.clone().unwrap();
-        let mut feed = host.inner.storage_cleanup.watch_run();
-        let started_before = host.inner.storage_cleanup.runs_started();
-        let held = host.inner.storage_cleanup.run_lock().lock_owned().await;
+        let mut feed = host.inner.forge.storage_cleanup().watch_run();
+        let started_before = host.inner.forge.storage_cleanup().runs_started();
+        let held = host
+            .inner
+            .forge
+            .storage_cleanup()
+            .run_lock()
+            .lock_owned()
+            .await;
         let mut ids = std::collections::HashSet::new();
         for i in 0..5 {
             let asked = std::time::Instant::now();
@@ -3135,7 +3148,7 @@ mod removal_tests {
         assert_eq!(ids.len(), 1, "{ids:?}");
         let id = ids.into_iter().next().unwrap();
         assert_eq!(
-            host.inner.storage_cleanup.runs_started(),
+            host.inner.forge.storage_cleanup().runs_started(),
             started_before + 1
         );
         drop(held);
@@ -3159,7 +3172,7 @@ mod removal_tests {
                 .unwrap();
         }
         let end = states.last().unwrap();
-        let report = host.inner.storage_cleanup.latest().unwrap();
+        let report = host.inner.forge.storage_cleanup().latest().unwrap();
         assert_eq!(report.counts.removed, 2, "{report:?}");
         assert!(report.worktree_preview.is_none(), "{report:?}");
         assert_eq!(end.counts, report.counts, "{states:#?}");
@@ -3175,7 +3188,7 @@ mod removal_tests {
         );
         assert!(!a.exists() && !b.exists());
         assert_eq!(passes(&f), 2, "the preview run and one pass");
-        assert!(host.inner.storage_cleanup.active_run().is_none());
+        assert!(host.inner.forge.storage_cleanup().active_run().is_none());
         host.shutdown().await;
     }
 
@@ -3201,10 +3214,15 @@ mod removal_tests {
         tokio::time::timeout(std::time::Duration::from_secs(60), reached.notified())
             .await
             .expect("the automatic pass gated");
-        let active = host.inner.storage_cleanup.active_run().expect("a run");
+        let active = host
+            .inner
+            .forge
+            .storage_cleanup()
+            .active_run()
+            .expect("a run");
         let value = cleanup_command(&host, confirm("wc-late", &preview.id.0, true)).await;
         assert_eq!(value.storage_cleanup_run.unwrap().run_id.0, active);
-        assert!(host.inner.storage_cleanup.follow_up_pending());
+        assert!(host.inner.forge.storage_cleanup().follow_up_pending());
         release.notify_one();
         let report = auto.await.unwrap().expect("the run's report");
         assert_eq!(report.counts.removed, 2, "{report:?}");
@@ -3249,10 +3267,11 @@ mod removal_tests {
         .await
         .expect("the waiter hears the end");
         assert!(!matches!(outcome, Some(Ok(_))), "{outcome:?}");
-        assert!(host.inner.storage_cleanup.active_run().is_none());
+        assert!(host.inner.forge.storage_cleanup().active_run().is_none());
         let ended = host
             .inner
-            .storage_cleanup
+            .forge
+            .storage_cleanup()
             .ended_run(&started.run_id.0)
             .expect("its end is published");
         assert_eq!(ended.state, StorageCleanupRunState::Finished, "{ended:?}");
@@ -3331,25 +3350,31 @@ mod removal_tests {
             o.storage_cleanup_sweep = Some(std::time::Duration::from_millis(40));
         })
         .await;
-        let held = host.inner.storage_cleanup.run_lock().lock_owned().await;
+        let held = host
+            .inner
+            .forge
+            .storage_cleanup()
+            .run_lock()
+            .lock_owned()
+            .await;
         cleanup_rules(&host, false);
         eventually_true("a scheduled run started", || {
-            host.inner.storage_cleanup.active_run().is_some()
+            host.inner.forge.storage_cleanup().active_run().is_some()
         })
         .await;
-        let id = host.inner.storage_cleanup.active_run().unwrap();
-        let started = host.inner.storage_cleanup.runs_started();
+        let id = host.inner.forge.storage_cleanup().active_run().unwrap();
+        let started = host.inner.forge.storage_cleanup().runs_started();
         // discipline-allow: test-fixed-sleep negative check: ten 40 ms ticks pass and must start nothing; no event marks a skipped tick
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         assert_eq!(
-            host.inner.storage_cleanup.runs_started(),
+            host.inner.forge.storage_cleanup().runs_started(),
             started,
             "ticks start nothing"
         );
-        assert!(!host.inner.storage_cleanup.follow_up_pending());
-        host.inner.storage_cleanup.request_sweep();
+        assert!(!host.inner.forge.storage_cleanup().follow_up_pending());
+        host.inner.forge.storage_cleanup().request_sweep();
         eventually_true("the sweep request reached the run", || {
-            host.inner.storage_cleanup.follow_up_pending()
+            host.inner.forge.storage_cleanup().follow_up_pending()
         })
         .await;
         drop(held);
@@ -4263,7 +4288,8 @@ mod worktree_safety_tests {
         .unwrap();
         host.start(&[]).await.unwrap();
         host.inner
-            .projects
+            .forge
+            .projects()
             .as_ref()
             .unwrap()
             .create(crate::projects::ProjectCreate {
