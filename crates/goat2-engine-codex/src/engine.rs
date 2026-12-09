@@ -1054,7 +1054,10 @@ async fn start_launched(
             );
     let mut subagents = crate::subagents::Subagents::default();
     subagents.set_default_model(&spec.engine.model_selection.model);
+    // Part 4 P4-D: the driver's own busy state ([Actor::is_quiet]), read by the host's idle reclaim.
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let actor = Actor {
+        busy: busy.clone(),
         rejected,
         instance,
         redact: redact.clone(),
@@ -1120,6 +1123,7 @@ async fn start_launched(
     };
     let mut actor = actor;
     actor.arm_idle();
+    actor.publish_busy();
     read_usage(
         actor.conn.clone(),
         actor.internal.clone(),
@@ -1139,6 +1143,7 @@ async fn start_launched(
     Ok(EngineHandle {
         session: Box::new(CodexSession {
             commands,
+            busy,
             goal_delivery,
             pgid,
             redact,
@@ -1549,6 +1554,9 @@ enum Command {
 /// The handle the host holds.
 pub struct CodexSession {
     commands: mpsc::UnboundedSender<Command>,
+    /// Part 4 P4-D: set by the driver while it is not quiet ([Actor::is_quiet]): a native turn GOAT
+    /// does not own, a native subagent still working, pending work, steers or dispatch.
+    busy: Arc<std::sync::atomic::AtomicBool>,
     goal_delivery: Arc<std::sync::Mutex<GoalDelivery>>,
     pgid: u32,
     conn: Connection,
@@ -1875,6 +1883,12 @@ impl EngineSession for CodexSession {
     /// Part 4 P4-D: a later process continues the thread with thread/resume.
     fn is_resumable(&self) -> bool {
         true
+    }
+
+    /// Part 4 P4-D: what keeps the driver's own idle exit away keeps the host's idle reclaim away
+    /// too (v1 CodexTurnStartGuard.ts:78-105: a working thread is busy).
+    fn has_pending_background_work(&self) -> bool {
+        self.busy.load(std::sync::atomic::Ordering::Acquire)
     }
 
     async fn shutdown(&self) {
@@ -2305,6 +2319,8 @@ struct Actor {
     /// settles without owning it, the turn is stopped like any late turn.
     late_deferred: HashSet<String>,
     idle_deadline: Option<Instant>,
+    /// Part 4 P4-D: shared with [CodexSession::has_pending_background_work].
+    busy: Arc<std::sync::atomic::AtomicBool>,
     /// Last native Code Mode flag emitted via [EngineEvent::NativeCodeModeDetected] for this
     /// session, so repeated `config/read` calls do not spam duplicate capability events.
     native_code_mode_reported: Option<bool>,

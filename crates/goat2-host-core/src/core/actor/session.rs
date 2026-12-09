@@ -81,16 +81,25 @@ impl Actor {
     }
 
     /// Part 4 P4-D: the idle timer fired with no run, no runless request and no live engine
-    /// subagent. The engine stops only when its next turn can resume it and nothing still runs
-    /// inside it ([goat2_host_kit::idle_reclaim]); a queued engine continuation lives only in this
-    /// session, so it holds the engine like background work. The thread holding the warm slot
-    /// keeps it longer. After the stop the timer is armed for [Self::evict].
+    /// subagent. The engine stops only when its next turn resumes it (the card holds this
+    /// session's engine reference and the driver can resume it) and nothing still needs this
+    /// process ([goat2_host_kit::idle_reclaim]): the driver's own background work, or work only
+    /// this session can finish ([Self::session_holds_work]: an open sign-in the person may still
+    /// complete, a queued continuation). The thread holding the warm slot keeps it longer. After
+    /// the stop the timer is armed for [Self::evict].
     pub(super) async fn reclaim_idle_engine(&mut self) {
+        let holds_work = self.session_holds_work();
+        let card_ref = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.engine_ref);
         let Some(session) = &self.session else { return };
         let engine = IdleEngine {
-            resumable: session.session.is_resumable(),
-            background_work: session.session.has_pending_background_work()
-                || !self.continuations.is_empty(),
+            resumable: session.session.is_resumable()
+                && card_ref.is_some_and(|r| !r.id.is_empty() && r == session.engine_ref),
+            background_work: holds_work || session.session.has_pending_background_work(),
             focused: self.host.holds_warm_slot(&self.id),
         };
         match idle_verdict(engine, self.idle_since.elapsed(), self.idle_ttl()) {
@@ -161,9 +170,12 @@ impl Actor {
     /// Part 4 P4-D (PERF-P1-03): after an [Msg::IdleCheck] with no engine, leave host memory once
     /// [HostOptions::actor_idle_retention] has passed since the engine stopped and the actor is
     /// [Self::quiescent]. Under the actors lock, the map entry and this actor's own sender must be
-    /// the only senders and the mailbox empty: a sender is only handed out under that lock, so no
-    /// message can be on its way. A message a weak sender (a timer) slips in before the mailbox
-    /// closes goes to the fresh actor the next message spawns. True: the caller ends the actor.
+    /// the only strong senders and the mailbox empty: a strong sender is only handed out under that
+    /// lock, so no host message can be on its way. Weak senders (the idle and provider-wait timers,
+    /// the start-interrupt waiter's Tick) can still upgrade: a message they sent before the mailbox
+    /// closed is forwarded to a fresh actor, one sent after it is dropped. Each is a wake-up with
+    /// nothing left to do for a quiescent actor (no run, no pending input, no armed waiter), and a
+    /// fresh actor re-reads everything from the store. True: the caller ends the actor.
     pub(super) fn evict(&mut self, rx: &mut mpsc::UnboundedReceiver<Msg>) -> bool {
         let Some(retention) = self.host.inner.opts.actor_idle_retention else {
             return false;

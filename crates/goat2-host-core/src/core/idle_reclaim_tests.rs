@@ -252,3 +252,44 @@ async fn an_actor_with_a_live_engine_is_never_evicted() {
     assert!(has_actor(&t, &id), "an actor with a live engine stays");
     t.host.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_sign_in_keeps_a_resumable_engine() {
+    // Review P1 on 86e3a09e27: a sign-in only this process can finish holds the engine.
+    let t = open(false, |_| {}).await;
+    let id = start(&t, "signin").await;
+    until("running", || t.fake.active_turn(&id).is_some()).await;
+    t.fake.set_background_work(&id, true);
+    t.fake.finish_turn(&id, "done");
+    until("held by background work", || {
+        t.fake.resumable_queries(&id) >= 1
+    })
+    .await;
+    t.fake.emit(
+        &id,
+        crate::engine::EngineEvent::AuthRequired {
+            key: Some("login-key".into()),
+            turn_id: None,
+            url: Some("https://auth.example.invalid/device".into()),
+            message: "Sign in to continue".into(),
+        },
+    );
+    until("sign-in open", || {
+        t.host
+            .inner
+            .store
+            .card(&id)
+            .and_then(|c| c.needs_you)
+            .is_some_and(|n| n.kind == goat2_contracts::RequestKind::Signin)
+    })
+    .await;
+    let seen = t.fake.resumable_queries(&id);
+    t.fake.set_background_work(&id, false);
+    // A reclaim would end the checks; two more prove the first one after the work ended kept it.
+    until("two more idle checks", || {
+        t.fake.resumable_queries(&id) >= seen + 2
+    })
+    .await;
+    assert!(!shut_down(&t, &id), "the open sign-in keeps the engine");
+    t.host.shutdown().await;
+}
