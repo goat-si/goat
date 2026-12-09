@@ -35,6 +35,60 @@ pub fn default_owner_scopes() -> Vec<String> {
         .collect()
 }
 
+/// A paired phone's trust level as kept on disk: one this build knows, or one a newer host wrote.
+/// An unknown level is kept as written, so a host rolled back to this build never drops or rewrites
+/// the pairing, and it is never authorized: [Phones::session_grant], [Phones::lists] and
+/// [Phones::connect] refuse it until a host that knows the level reads the file again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredTrustLevel {
+    Known(PhoneTrustLevel),
+    /// Written by a newer host (1..=64 bytes).
+    Unknown(String),
+}
+
+impl Default for StoredTrustLevel {
+    fn default() -> Self {
+        Self::Known(PhoneTrustLevel::default())
+    }
+}
+
+impl From<PhoneTrustLevel> for StoredTrustLevel {
+    fn from(level: PhoneTrustLevel) -> Self {
+        Self::Known(level)
+    }
+}
+
+impl StoredTrustLevel {
+    /// The level when this build knows it; `None` refuses the pairing (fail closed).
+    pub fn known(&self) -> Option<PhoneTrustLevel> {
+        match self {
+            Self::Known(level) => Some(*level),
+            Self::Unknown(_) => None,
+        }
+    }
+}
+
+impl Serialize for StoredTrustLevel {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Known(level) => level.serialize(s),
+            Self::Unknown(raw) => s.serialize_str(raw),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StoredTrustLevel {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(d)?;
+        match PhoneTrustLevel::deserialize(serde::de::value::StrDeserializer::<D::Error>::new(&raw))
+        {
+            Ok(level) => Ok(Self::Known(level)),
+            Err(_) if (1..=64).contains(&raw.len()) => Ok(Self::Unknown(raw)),
+            Err(_) => Err(serde::de::Error::custom("invalid phone trust level")),
+        }
+    }
+}
+
 /// One paired phone as kept on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,12 +104,15 @@ pub struct StoredPhone {
     pub last_seen_at: Option<String>,
     /// Trust level assigned by this host. Legacy `phones.json` records default to `owner`.
     #[serde(default)]
-    pub trust_level: PhoneTrustLevel,
+    pub trust_level: StoredTrustLevel,
     /// Host-authoritative GOAT 1 scopes granted to this paired device.
     /// Legacy records omitting this field default to `AUTH_STANDARD_CLIENT_SCOPES`; an explicit
     /// empty list (`[]`) remains empty and grants zero scopes (fail-closed).
     #[serde(default = "default_owner_scopes")]
     pub scopes: Vec<String>,
+    /// Fields a newer host wrote that this build does not read: kept so a save writes them back.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub newer_fields: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -499,9 +556,9 @@ impl Phones {
     pub fn connect(self: &Arc<Self>, id: &str, noise_pub: &str) -> Option<PhoneConnectionGuard> {
         let snapshot = {
             let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
-            let phone = list
-                .iter_mut()
-                .find(|p| p.id == id && p.noise_pub == noise_pub)?;
+            let phone = list.iter_mut().find(|p| {
+                p.id == id && p.noise_pub == noise_pub && p.trust_level.known().is_some()
+            })?;
             phone.last_seen_at = Some(rfc3339_ms(now_ms()));
             let mut connected = self.connected.lock().unwrap_or_else(|p| p.into_inner());
             *connected.entry(id.to_owned()).or_insert(0) += 1;
@@ -557,6 +614,9 @@ impl Phones {
     }
 
     fn client_pairs(&self) -> Vec<(String, String)> {
+        // Every row, unknown trust levels included: the node keeps admitting the phone's Noise key (a
+        // vouched list that dropped it would tell the phone it is no longer paired), and this host refuses
+        // the delivery itself ([Phones::lists]).
         self.list
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -689,7 +749,7 @@ impl Phones {
         let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
         list.iter()
             .find(|p| p.id == id && p.noise_pub == noise_pub)
-            .map(|p| (p.trust_level, p.scopes.clone()))
+            .and_then(|p| Some((p.trust_level.known()?, p.scopes.clone())))
     }
 
     /// Tests: insert a paired phone directly in memory without a Pen pairing handshake.
@@ -721,8 +781,9 @@ impl Phones {
             platform: "ios".to_owned(),
             paired_at: rfc3339_ms(now_ms()),
             last_seen_at: None,
-            trust_level,
+            trust_level: trust_level.into(),
             scopes,
+            newer_fields: serde_json::Map::new(),
         });
         drop(list);
         self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
@@ -761,13 +822,14 @@ impl Phones {
         saved.map_err(|()| RemoveError::NotSaved)
     }
 
-    /// Whether this host lists the phone now (slice 4 checks every phone delivery against it).
+    /// Whether this host lists the phone now with a trust level it knows (slice 4 checks every phone
+    /// delivery against it); a row from a newer host's trust level is listed but never admitted.
     pub fn lists(&self, id: &str, noise_pub: &str) -> bool {
         self.list
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .iter()
-            .any(|p| p.id == id && p.noise_pub == noise_pub)
+            .any(|p| p.id == id && p.noise_pub == noise_pub && p.trust_level.known().is_some())
     }
 
     /// The pairing feed besides the list: every pairing that starts or ends from now on.
@@ -1215,8 +1277,9 @@ impl Phones {
             platform: view.platform,
             paired_at: rfc3339_ms(now_ms()),
             last_seen_at: None,
-            trust_level: PhoneTrustLevel::Owner,
+            trust_level: PhoneTrustLevel::Owner.into(),
             scopes: default_owner_scopes(),
+            newer_fields: serde_json::Map::new(),
         });
         *self.list.lock().unwrap_or_else(|p| p.into_inner()) = next;
         if let Err(e) = self.save() {

@@ -51,6 +51,14 @@ pub const PHONE_VOICE_TRANSCRIBE_PATH: &str = "/api/voice/transcribe";
 /// `VOICE_TRANSCRIPTION_MAX_REQUEST_BYTES` in `packages/v1/contracts/src/voice.ts:14`).
 pub const VOICE_TRANSCRIBE_MAX_BODY_BYTES: usize = 22 * 1024 * 1024;
 
+/// The scope every phone speech route needs (`/ws/speech/{session_id}`, `/api/voice/prewarm`,
+/// `/api/voice/transcribe`): GOAT 1 voice input requires `orchestration:operate`
+/// (`apps/server/src/voiceTranscription.ts:446`).
+pub const PHONE_SPEECH_SCOPE: &str = "orchestration:operate";
+
+/// The scopes a phone needs to set a project's scripts (create with scripts, or update them).
+const PROJECT_SCRIPT_EDIT_SCOPES: &[&str] = &["orchestration:operate", "settings:write"];
+
 /// The phone wire protocol range this host speaks (`phone_hello.hello.protocolVersion`,
 /// `minProtocolVersion`), matching `ws/peer.rs` (`MESH_PROTOCOL` / `MESH_MIN_PROTOCOL`).
 pub const PHONE_PROTOCOL: u32 = crate::ws::peer::MESH_PROTOCOL;
@@ -500,15 +508,24 @@ pub fn phone_router_with_services_and_mode(
         )
         .layer(DefaultBodyLimit::max(VOICE_TRANSCRIBE_MAX_BODY_BYTES))
         .with_state(app.clone());
-    let mut router = Router::new()
-        .route(PHONE_WS_PATH, axum::routing::get(upgrade))
+    // Speech runs on the pairing's live scopes, checked before any handler reads the body or
+    // registers a session.
+    let speech_routes = Router::new()
         .route(SPEECH_WS_PATH, axum::routing::get(phone_speech_upgrade))
         .route(
             PHONE_VOICE_PREWARM_PATH,
             axum::routing::post(phone_voice_prewarm),
         )
+        .with_state(app.clone())
+        .merge(transcribe_route)
+        .route_layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            require_phone_speech_scope,
+        ));
+    let mut router = Router::new()
+        .route(PHONE_WS_PATH, axum::routing::get(upgrade))
         .with_state(app)
-        .merge(transcribe_route);
+        .merge(speech_routes);
     if let Some(assets) = assets_router {
         router = router.merge(assets);
     }
@@ -538,6 +555,27 @@ async fn require_paired_phone(
     };
     if !client_admitted(&auth.phones, client) {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
+}
+
+/// Runs after [require_paired_phone] on the speech routes: the client's effective scopes (the
+/// pairing's live grant, or owner scopes for a same-account client) must hold [PHONE_SPEECH_SCOPE].
+async fn require_phone_speech_scope(
+    State(auth): State<PhoneAuth>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let allowed = req
+        .extensions()
+        .get::<ConnectInfo<PhoneAddr>>()
+        .and_then(|ConnectInfo(PhoneAddr(client))| client_session_grant(&auth.phones, client))
+        .is_some_and(|(_, scopes)| scopes.iter().any(|s| s == PHONE_SPEECH_SCOPE));
+    if !allowed {
+        return voice_json_error(
+            StatusCode::FORBIDDEN,
+            format!("Voice input requires {PHONE_SPEECH_SCOPE}."),
+        );
     }
     next.run(req).await
 }
@@ -1259,6 +1297,13 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ListBotProposals { .. }
         | ClientFrame::ListBotWork { .. } => PhoneFramePolicy::Scope("orchestration:read"),
 
+        // A project script edit sets commands this machine runs: `settings:write` beside operate, as
+        // GOAT 1 gates script settings (`requiredScopesForServerSettingsPatch`, contracts auth.ts).
+        // Edits that leave scripts alone stay in the operate group below.
+        ClientFrame::UpdateProject {
+            scripts: Some(_), ..
+        } => PhoneFramePolicy::Scopes(PROJECT_SCRIPT_EDIT_SCOPES),
+
         // orchestration:operate (includes remote-thread writes routed to bound peers)
         ClientFrame::SendInput { .. }
         | ClientFrame::StartThread { .. }
@@ -1440,7 +1485,18 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 PhoneFramePolicy::LocalUiOnly
             }
         }
-        ClientFrame::CreateProject { machine, .. } | ClientFrame::OpenProjectFolder { machine, .. } => {
+        ClientFrame::CreateProject {
+            machine, scripts, ..
+        } => {
+            if machine.is_some() {
+                PhoneFramePolicy::LocalUiOnly
+            } else if scripts.as_ref().is_some_and(|s| !s.is_empty()) {
+                PhoneFramePolicy::Scopes(PROJECT_SCRIPT_EDIT_SCOPES)
+            } else {
+                PhoneFramePolicy::Scope("orchestration:operate")
+            }
+        }
+        ClientFrame::OpenProjectFolder { machine, .. } => {
             if machine.is_none() {
                 PhoneFramePolicy::Scope("orchestration:operate")
             } else {

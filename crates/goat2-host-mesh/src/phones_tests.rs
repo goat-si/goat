@@ -16,8 +16,9 @@ fn phone(id: &str, key: &str) -> StoredPhone {
         platform: "android".into(),
         paired_at: "2026-11-30T09:00:00Z".into(),
         last_seen_at: None,
-        trust_level: PhoneTrustLevel::Owner,
+        trust_level: PhoneTrustLevel::Owner.into(),
         scopes: default_owner_scopes(),
+        newer_fields: Default::default(),
     }
 }
 
