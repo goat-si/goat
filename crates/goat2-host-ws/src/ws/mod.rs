@@ -15,6 +15,7 @@ mod peer_open;
 pub mod phone;
 mod preview;
 mod push;
+pub mod remote_app;
 mod remote_artifacts;
 pub mod remote_panel;
 mod remote_projects;
@@ -377,6 +378,8 @@ fn router_inner(
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
     pause: Option<Arc<WriterPause>>,
 ) -> Router {
+    // screen.app({ host }) reaches other machines through this host's Pen 2 dialer.
+    remote_app::install(&host);
     Router::new()
         .route("/ws", get(upgrade))
         .route("/diagnostics", get(get_diagnostics))
