@@ -113,6 +113,10 @@ pub(super) fn readable_roots_for_client_read(
 }
 
 /// Merge the flavor's command with the host's `SessionSpec.launch` overrides.
+/// Gemini CLI's switch that trusts the workspace for one run (docs/cli/trusted-folders.md).
+pub(crate) const GEMINI_TRUST_WORKSPACE_ENV: &str = "GEMINI_CLI_TRUST_WORKSPACE";
+
+ /// Merge the flavor's command with the host's `SessionSpec.launch` overrides.
 pub(crate) fn launch_for(
     flavor: &dyn AcpFlavor,
     spec: &SessionSpec,
@@ -135,6 +139,18 @@ pub(crate) fn launch_for(
         }
     }
     flavor.finish_launch_for(spec, &mut command)?;
+    // PERF-P0-09: Gemini CLI ignores an untrusted workspace's `.gemini/settings.json` (its MCP
+    // servers included) unless this variable trusts it. GOAT never passes it on from the host's
+    // own environment; only a provider instance that sets it in its launch environment keeps it.
+    if !command
+        .env
+        .iter()
+        .any(|(name, _)| name == GEMINI_TRUST_WORKSPACE_ENV)
+    {
+        command
+            .env_remove
+            .push(GEMINI_TRUST_WORKSPACE_ENV.to_owned());
+    }
     let mut launch = Launch::new(command.program).without_host_identity();
     launch.args = command.args.into_iter().map(Into::into).collect();
     launch.cwd = Some(PathBuf::from(&spec.engine.cwd));
