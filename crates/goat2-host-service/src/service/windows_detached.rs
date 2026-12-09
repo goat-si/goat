@@ -46,6 +46,113 @@ pub fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<std::p
     })
 }
 
+/// `JOB_OBJECT_LIMIT_BREAKAWAY_OK`: a child may ask to leave the job.
+pub const JOB_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
+/// `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`: every child leaves the job.
+pub const JOB_LIMIT_SILENT_BREAKAWAY_OK: u32 = 0x0000_1000;
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: every process in the job ends when its last handle closes.
+pub const JOB_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+/// Whether a process this one starts outlives it, from this process's job limit flags (None: no
+/// job). Fine without a job, in a job that allows breakaway, or in a job that does not kill its
+/// processes on close (a child left in it runs on). A job that kills on close and allows no
+/// breakaway would end the child with this process (#4763). Pure, tested on every OS.
+pub fn breakaway_verdict(job_limits: Option<u32>) -> Result<(), String> {
+    match job_limits {
+        None => Ok(()),
+        Some(flags) if flags & (JOB_LIMIT_BREAKAWAY_OK | JOB_LIMIT_SILENT_BREAKAWAY_OK) != 0 => Ok(()),
+        Some(flags) if flags & JOB_LIMIT_KILL_ON_JOB_CLOSE == 0 => Ok(()),
+        Some(_) => Err(
+            "this process runs in a Windows job that ends its processes with it and allows no breakaway, so a server it started would stop with it; run goat2-host update from a terminal or let the service update it"
+                .into(),
+        ),
+    }
+}
+
+/// [breakaway_verdict] for this process. A job that cannot be read refuses.
+pub fn breakaway_preflight() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let limits = job::current_limits()
+            .map_err(|e| format!("cannot read this process's Windows job ({e})"))?;
+        breakaway_verdict(limits)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
+/// [spawn_with_breakaway_fallback], except that the retry without breakaway runs only when
+/// `check` (normally [breakaway_preflight]) accepts: a server must never be started inside a job
+/// that would end it with this process, even when an earlier check passed (#4763).
+pub fn spawn_with_checked_fallback<T>(
+    mut spawn: impl FnMut(u32) -> std::io::Result<T>,
+    check: impl FnOnce() -> Result<(), String>,
+) -> std::io::Result<T> {
+    match spawn(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => match check() {
+            Ok(()) => spawn(CREATE_NEW_PROCESS_GROUP),
+            Err(why) => Err(std::io::Error::new(
+                e.kind(),
+                format!("{e}; leaving this process's job was refused and {why}"),
+            )),
+        },
+        other => other,
+    }
+}
+
+/// [spawn_detached] with [spawn_with_checked_fallback]: for a server that must outlive this process.
+pub fn spawn_detached_checked(
+    cmd: &mut std::process::Command,
+) -> std::io::Result<std::process::Child> {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    spawn_with_checked_fallback(
+        |flags| {
+            cmd.no_console_window_with(flags);
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        },
+        breakaway_preflight,
+    )
+}
+
+#[cfg(windows)]
+mod job {
+    use windows_sys::Win32::System::JobObjects::{
+        IsProcessInJob, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    /// The limit flags of the job this process is in; None outside any job.
+    pub fn current_limits() -> std::io::Result<Option<u32>> {
+        let mut in_job = 0;
+        // SAFETY: the pseudo handle of this process; `in_job` is writable.
+        if unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut in_job) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if in_job == 0 {
+            return Ok(None);
+        }
+        // SAFETY: zeroed plain data, filled by the call below.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a null job handle names this process's job; the buffer is the struct's size.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                std::ptr::null_mut(),
+                JobObjectExtendedLimitInformation,
+                (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Some(info.BasicLimitInformation.LimitFlags))
+    }
+}
+
 /// Takes a leading `--detached-log <file>` off `args` (the arguments after the program).
 pub fn take_detached_log(args: &mut Vec<String>) -> Result<Option<PathBuf>, String> {
     if args.first().map(String::as_str) != Some(DETACHED_LOG_FLAG) {

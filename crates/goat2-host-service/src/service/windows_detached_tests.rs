@@ -6,6 +6,68 @@ use base64::Engine as _;
 use std::cell::RefCell;
 use std::io::{Error, ErrorKind};
 
+/// #4763: a server started inside a job that kills its processes on close and allows no breakaway
+/// would end with the updater; every other placement keeps it running.
+#[test]
+fn only_a_kill_on_close_job_without_breakaway_is_refused() {
+    assert_eq!(breakaway_verdict(None), Ok(()));
+    assert_eq!(breakaway_verdict(Some(0)), Ok(()));
+    assert_eq!(breakaway_verdict(Some(JOB_LIMIT_BREAKAWAY_OK)), Ok(()));
+    for allowed in [JOB_LIMIT_BREAKAWAY_OK, JOB_LIMIT_SILENT_BREAKAWAY_OK] {
+        assert_eq!(
+            breakaway_verdict(Some(JOB_LIMIT_KILL_ON_JOB_CLOSE | allowed)),
+            Ok(())
+        );
+    }
+    let refused = breakaway_verdict(Some(JOB_LIMIT_KILL_ON_JOB_CLOSE)).unwrap_err();
+    assert!(refused.contains("allows no breakaway"), "{refused}");
+    // Other limit bits (a memory cap, 0x200) do not change the answer.
+    assert!(breakaway_verdict(Some(JOB_LIMIT_KILL_ON_JOB_CLOSE | 0x200)).is_err());
+}
+
+/// #4763: the retry without breakaway runs only when the job check accepts; a refused check means
+/// one start only, and an error that is not os error 5 never asks the check.
+#[test]
+fn the_checked_fallback_never_starts_inside_a_killing_job() {
+    let mut seen = Vec::new();
+    let err = spawn_with_checked_fallback(
+        |flags| -> std::io::Result<()> {
+            seen.push(flags);
+            Err(Error::from_raw_os_error(5))
+        },
+        || Err("kills on close".into()),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("kills on close"), "{err}");
+    assert_eq!(seen, [CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB]);
+
+    let mut seen = Vec::new();
+    let started = spawn_with_checked_fallback(
+        |flags| {
+            seen.push(flags);
+            if flags & CREATE_BREAKAWAY_FROM_JOB != 0 {
+                Err(Error::from_raw_os_error(5))
+            } else {
+                Ok("started")
+            }
+        },
+        || Ok(()),
+    );
+    assert_eq!(started.unwrap(), "started");
+    assert_eq!(seen.len(), 2);
+
+    let mut checked = false;
+    let err = spawn_with_checked_fallback(
+        |_| -> std::io::Result<()> { Err(Error::from_raw_os_error(2)) },
+        || {
+            checked = true;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!((err.raw_os_error(), checked), (Some(2), false));
+}
+
 #[test]
 fn breakaway_is_dropped_only_when_the_job_refuses_it_with_os_error_5() {
     // Task Scheduler's job: os error 5 with breakaway, a start without it.

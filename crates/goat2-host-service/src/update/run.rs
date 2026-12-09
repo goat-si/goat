@@ -33,9 +33,17 @@ pub fn run(options: &Options) -> Result<String, String> {
     let status = crate::service::status_for_update(&options.data_dir, &options.prefix)
         .map_err(|(_, e)| format!("{installed} Service status failed: {e}"))?;
     if status["installed"] != true {
-        switch()?;
         let server = &status["server"];
-        if options.restart_unmanaged && server["running"] == true && server["owner"] == "service" {
+        let restarts =
+            options.restart_unmanaged && server["running"] == true && server["owner"] == "service";
+        // Before the launchers switch (#4763): a server this updater would start must not die
+        // with it, else nothing is changed.
+        if restarts {
+            crate::service::windows_detached::breakaway_preflight()
+                .map_err(|e| format!("{installed} Not restarting the running server: {e}."))?;
+        }
+        switch()?;
+        if restarts {
             refuse_past_deadline(options.not_after_ms, now_unix_ms())
                 .map_err(|e| format!("{installed} {e}"))?;
             let pid = server["pid"]
@@ -257,6 +265,11 @@ pub const UNMANAGED_COME_BACK: std::time::Duration = std::time::Duration::from_s
 
 /// What restarting a service-owned server that no service manager runs needs; tests fake it.
 pub trait UnmanagedHost {
+    /// Whether a server [UnmanagedHost::start] starts outlives this process; checked before
+    /// anything is stopped (#4763). Fakes accept.
+    fn preflight(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// Threads with work on the running server, from its own authenticated lifecycle answer.
     fn busy_threads(&self) -> Result<u64, String>;
     /// Stops the server this data dir records as `pid`, through its authenticated stop path.
@@ -300,6 +313,9 @@ pub fn restart_unmanaged(
             waited += step;
         }
     };
+    // A server started here must outlive this updater; refused before the old one stops (#4763).
+    host.preflight()
+        .map_err(|e| format!("Not restarting the running server: {e}."))?;
     match host.busy_threads() {
         Ok(0) => {}
         Ok(n) => {
@@ -355,6 +371,9 @@ pub(super) struct LiveUnmanaged {
 }
 
 impl UnmanagedHost for LiveUnmanaged {
+    fn preflight(&self) -> Result<(), String> {
+        crate::service::windows_detached::breakaway_preflight()
+    }
     fn busy_threads(&self) -> Result<u64, String> {
         crate::host_process::service_busy_threads(&self.data_dir)
     }
@@ -398,7 +417,7 @@ impl UnmanagedHost for LiveUnmanaged {
         // leaves this updater's Job Object when the job allows it (see
         // crate::service::windows_detached::spawn_with_breakaway_fallback).
         #[cfg(windows)]
-        let spawned = crate::service::windows_detached::spawn_detached(&mut cmd);
+        let spawned = crate::service::windows_detached::spawn_detached_checked(&mut cmd);
         #[cfg(not(windows))]
         let spawned = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
         spawned
