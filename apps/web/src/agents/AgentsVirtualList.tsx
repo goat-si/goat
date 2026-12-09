@@ -1,5 +1,5 @@
 import { LegendList } from '@legendapp/list/react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
 import { useWebT, webT, type WebTranslationKey } from '../i18n/index.ts'
 import { AgentAvatar } from './AgentAvatar'
@@ -133,19 +133,12 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
     return map
   })()
 
-  const ordered = useMemo(() => orderAgentsForList(entries), [entries])
-  const visible = useMemo(
-    () =>
-      normalizedQuery
-        ? ordered.filter(agent => matchesAgentQuery(agent, entryIndexByKey.get(agent.key) ?? 0, normalizedQuery))
-        : ordered,
-    [entryIndexByKey, normalizedQuery, ordered],
-  )
+  const ordered = orderAgentsForList(entries)
+  const visible = normalizedQuery
+    ? ordered.filter(agent => matchesAgentQuery(agent, entryIndexByKey.get(agent.key) ?? 0, normalizedQuery))
+    : ordered
 
-  const extraData = useMemo(
-    () => ({ providers, bot, activeKey, results, pending, stopEnabled, entryIndexByKey, visible, onDetail, onOpenThread, onStop, tr }),
-    [providers, bot, activeKey, results, pending, stopEnabled, entryIndexByKey, visible, onDetail, onOpenThread, onStop, tr],
-  )
+  const extraData = { providers, bot, activeKey, results, pending, stopEnabled, entryIndexByKey, visible, onDetail, onOpenThread, onStop, tr }
 
   return (
     <div className="flex h-full min-h-0 flex-col">

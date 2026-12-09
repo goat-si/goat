@@ -1,11 +1,11 @@
 // Settings › Developer (#6D): live client & host diagnostics inside the [data-v1] boundary,
 // fed exclusively from live GOAT 2 host selectors, host context, projects feed, and provider entries.
-import { useLayoutEffect, useMemo } from "react";
-import { DeveloperSettingsScreen, setV1Location, V1Boundary, type DeveloperDiagnosticsData } from "@v1/surfaces";
+import { DeveloperSettingsScreen, V1Boundary, type DeveloperDiagnosticsData } from "@v1/surfaces";
 import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
-import { SETTINGS_DEVELOPER_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_DEVELOPER_PATH } from "./SettingsMode.tsx";
+import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 
 export { SETTINGS_DEVELOPER_PATH };
 
@@ -26,12 +26,9 @@ export function DeveloperSettingsMain() {
   const providerEntries = useProviderEntries();
   const providersRefused = useProvidersRefused();
 
-  useLayoutEffect(() => {
-    setV1Location({ pathname: SETTINGS_DEVELOPER_PATH });
-    return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
-  }, []);
+  useSettingsV1Location(SETTINGS_DEVELOPER_PATH);
 
-  const data = useMemo<DeveloperDiagnosticsData>(() => {
+  const data = ((): DeveloperDiagnosticsData => {
     const cards = Object.values(snapshot.cards);
     let activeRunningThreads = 0;
     let needsYouThreads = 0;
@@ -83,7 +80,7 @@ export function DeveloperSettingsMain() {
             })),
       providersUnavailable: providersRefused !== null,
     };
-  }, [build, desktop, projects.length, projectsUnavailable, providerEntries, providersRefused, snapshot]);
+  })();
 
   return (
     <V1Boundary

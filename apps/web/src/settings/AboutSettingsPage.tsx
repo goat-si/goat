@@ -1,16 +1,13 @@
-import { useLayoutEffect } from "react";
-import { AboutSettingsScreen, setV1Location, V1Boundary } from "@v1/surfaces";
+import { AboutSettingsScreen, V1Boundary } from "@v1/surfaces";
 import { useDesktopUpdates } from "../desktop/desktopUpdates.ts";
-import { SETTINGS_ABOUT_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_ABOUT_PATH } from "./SettingsMode.tsx";
+import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 
 export { SETTINGS_ABOUT_PATH };
 
 export function AboutSettingsMain() {
   const updates = useDesktopUpdates();
-  useLayoutEffect(() => {
-    setV1Location({ pathname: SETTINGS_ABOUT_PATH });
-    return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
-  }, []);
+  useSettingsV1Location(SETTINGS_ABOUT_PATH);
 
   const onAction =
     updates.summary.actionKind === "check"

@@ -2,14 +2,15 @@
 // live preview & agent device access (DeviceSettingsScreen), plus paired mobile devices & QR pairing (DevicesSection).
 // Device config belongs to the host this app is connected to, so the page edits that machine; another machine picked
 // in the scope selector gets a notice until device settings reach other machines.
-import { Suspense, useEffect, useLayoutEffect, useState, type CSSProperties } from "react";
+import { Suspense, useEffect, useState, type CSSProperties } from "react";
 import type { Project } from "@goat2/contracts-rs";
-import { DeviceSettingsScreen, setV1Location, V1Boundary, type V1DeviceSettingsTarget } from "@v1/surfaces";
+import { DeviceSettingsScreen, V1Boundary, type V1DeviceSettingsTarget } from "@v1/surfaces";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "./DevicesSection.tsx";
-import { SETTINGS_DEVICES_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_DEVICES_PATH } from "./SettingsMode.tsx";
 import { useSettingsMachineScope, type ResolvedSettingsMachineScope } from "./settingsScope.tsx";
+import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 
 export { SETTINGS_DEVICES_PATH };
 
@@ -68,12 +69,7 @@ export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onO
   const client = useOptionalHostClient();
   const target = deviceSettingsTarget(useSettingsMachineScope()?.scope ?? null);
   const projectTitles = useProjectTitles();
-  // The lifted settings container reads its path from the router seam (SettingsPageLead, search targets).
-  // oxlint-disable-next-line goat/react-effect-budget -- sync lifted v1 router location for SettingsPageLead and #row targets
-  useLayoutEffect(() => {
-    setV1Location({ pathname: SETTINGS_DEVICES_PATH });
-    return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
-  }, []);
+  useSettingsV1Location(SETTINGS_DEVICES_PATH);
   const pairedDevicesSlot =
     client && target.kind === "local" ? (
       <section

@@ -1,16 +1,13 @@
 // Settings › Appearance (Wave 6-W3, Part 6): theme mode (System / Light / Dark), contrast, diff colors,
 // reading width, font sizes, and reduced motion inside the [data-v1] boundary.
-import { useLayoutEffect } from "react";
-import { AppearanceSettingsScreen, setV1Location, V1Boundary } from "@v1/surfaces";
-import { SETTINGS_APPEARANCE_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
+import { AppearanceSettingsScreen, V1Boundary } from "@v1/surfaces";
+import { SETTINGS_APPEARANCE_PATH } from "./SettingsMode.tsx";
+import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 
 export { SETTINGS_APPEARANCE_PATH };
 
 export function AppearanceSettingsMain() {
-  useLayoutEffect(() => {
-    setV1Location({ pathname: SETTINGS_APPEARANCE_PATH });
-    return () => setV1Location({ pathname: SETTINGS_PROVIDERS_PATH });
-  }, []);
+  useSettingsV1Location(SETTINGS_APPEARANCE_PATH);
   return (
     <V1Boundary
       data-settings-page="appearance"

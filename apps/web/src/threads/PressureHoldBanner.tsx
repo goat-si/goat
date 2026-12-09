@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { HostStatus } from "../host/hostStatus.ts";
@@ -26,7 +26,7 @@ function statusStore(client: StatusClient | null) {
 }
 
 function useLocalStatus(client: StatusClient | null, enabled: boolean) {
-  const store = useMemo(() => statusStore(enabled ? client : null), [client, enabled]);
+  const store = statusStore(enabled ? client : null);
   return useSyncExternalStore(store.subscribe, store.getSnapshot, () => null);
 }
 
