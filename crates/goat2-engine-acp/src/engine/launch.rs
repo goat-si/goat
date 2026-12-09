@@ -16,10 +16,6 @@ pub const GOAT_ACP_BRIDGE_CALL_HINT: &str = "Without GOAT tools, run `\"$GOAT_AC
 /// sentence only to agents with tool search.
 pub const GOAT_ACP_TOOL_FALLBACK: &str = "With tool search (Grok), `search_tool` finds `goat_describe` and `goat_call`. Without GOAT tools, run `\"$GOAT_ACP_MCP_CALL\" acp-mcp-call <path> '<json>'`; in Windows PowerShell, `'{}' | & $env:GOAT_ACP_MCP_CALL acp-mcp-call <path> -` with non-ASCII as `\\uXXXX`.";
 
-pub(super) fn has_acp_tool_fallback_hint(text: &str) -> bool {
-    text.contains("acp-mcp-call") || text.contains("search_tool")
-}
-
 pub(super) fn references_goat_orchestration(text: &str) -> bool {
     text.contains("## GOAT orchestration") || text.contains("goat_describe")
 }
@@ -39,7 +35,9 @@ pub(super) fn acp_tool_hint(has_tool_search: bool, has_bridge_call: bool) -> Opt
 }
 
 /// Append [acp_tool_hint] to ACP instructions when GOAT MCP is active and the session carries
-/// GOAT orchestration instructions without already naming the fallback.
+/// GOAT orchestration instructions. Each sentence is deduplicated on its own: instructions that
+/// already name `search_tool` skip the search hint, ones that name `acp-mcp-call` skip the
+/// bridge hint.
 pub(super) fn with_acp_tool_fallback(
     append: Option<String>,
     preamble: Option<String>,
@@ -50,14 +48,16 @@ pub(super) fn with_acp_tool_fallback(
     if !has_mcp {
         return (append, preamble);
     }
-    let Some(hint) = acp_tool_hint(has_tool_search, has_bridge_call) else {
+    let mentions = |needle: &str| {
+        append.as_deref().is_some_and(|t| t.contains(needle))
+            || preamble.as_deref().is_some_and(|t| t.contains(needle))
+    };
+    let Some(hint) = acp_tool_hint(
+        has_tool_search && !mentions("search_tool"),
+        has_bridge_call && !mentions("acp-mcp-call"),
+    ) else {
         return (append, preamble);
     };
-    let already_present = append.as_deref().is_some_and(has_acp_tool_fallback_hint)
-        || preamble.as_deref().is_some_and(has_acp_tool_fallback_hint);
-    if already_present {
-        return (append, preamble);
-    }
     if let Some(text) = append {
         if references_goat_orchestration(&text) {
             return (Some(format!("{text}\n\n{hint}")), preamble);

@@ -555,7 +555,7 @@ fn acp_tool_fallback_hint_appends_only_when_mcp_and_orchestration_are_active() {
         (Some(orchestration.into()), None)
     );
 
-    // Deduplicated when already present in append or preamble.
+    // Each sentence is deduplicated on its own when already present in append or preamble.
     assert_eq!(
         with_acp_tool_fallback(Some(text.clone()), None, true, true, true),
         (Some(text.clone()), None)
@@ -564,6 +564,15 @@ fn acp_tool_fallback_hint_appends_only_when_mcp_and_orchestration_are_active() {
         with_acp_tool_fallback(Some(bridge_only.clone()), None, true, false, true),
         (Some(bridge_only.clone()), None)
     );
+    // Grok whose instructions already carry the bridge sentence still gets the search hint.
+    assert_eq!(
+        with_acp_tool_fallback(Some(bridge_only.clone()), None, true, true, true),
+        (
+            Some(format!("{bridge_only}\n\n{GOAT_ACP_SEARCH_TOOL_HINT}")),
+            None
+        )
+    );
+    // Instructions that already name `search_tool` still get the bridge hint.
     assert_eq!(
         with_acp_tool_fallback(
             Some(orchestration.into()),
@@ -573,7 +582,7 @@ fn acp_tool_fallback_hint_appends_only_when_mcp_and_orchestration_are_active() {
             true
         ),
         (
-            Some(orchestration.into()),
+            Some(format!("{orchestration}\n\n{GOAT_ACP_BRIDGE_CALL_HINT}")),
             Some("Already uses search_tool".into())
         )
     );

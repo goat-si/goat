@@ -90,7 +90,10 @@ mod tests {
             assert!(prompt.ends_with("Title this"), "{}", flavor.driver());
             assert_eq!(prompt != "Title this", wraps, "{}", flavor.driver());
             if wraps {
-                assert!(prompt.starts_with("Use only the input below."), "{prompt}");
+                assert_eq!(
+                    prompt,
+                    "Use only the input below. Do not use tools, read or write files, run commands, or ask questions.\nReturn only the requested JSON object.\n\nTitle this"
+                );
             }
         }
     }
