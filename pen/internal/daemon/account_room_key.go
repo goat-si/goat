@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -26,20 +25,21 @@ import (
 // member of a bound mesh holds the same (epoch, key, revoked phones, revoked members) state: members
 // replicate it to each other over member-only Noise_IK sessions (stream "account-room-key"), a phone
 // revocation or member revocation mints a fresh key at a higher epoch, and a phone receives the key
-// only while it is not revoked mesh-wide and (on a multi-member mesh) after this node exchanged state
-// with every other member within roomKeyFreshnessWindow.
+// only while it is not revoked mesh-wide and (on a multi-member mesh) right after this node exchanged
+// state with every other non-revoked member during the same request.
 const (
 	accountRoomKeyStream     = "account-room-key"
 	accountRoomStateFile     = "account-room-state.json"
 	legacyAccountRoomKeyFile = "account-room-key.json"
 	accountRoomKeyBytes      = 32
-	accountRoomKeyMaxFrame   = 64 << 10
-	maxRoomKeyRevokedPhones  = 512
-	maxRoomKeyRevokedMembers = 512
+	accountRoomKeyMaxFrame   = 768 << 10
 	maxRoomKeyRevokePerCall  = 64
 	maxRoomKeyIDLen          = 128
-	roomKeyFreshnessWindow   = 2 * time.Minute
 	roomKeyPeerSyncTimeout   = 3 * time.Second
+	// Revocations are never pruned (a dropped one would let a phone still listed elsewhere back in).
+	// A state past these bounds is refused by every peer, so key issuance fails closed.
+	maxRoomKeyRevokedPhones  = 4096
+	maxRoomKeyRevokedMembers = 4096
 
 	roomKeySyncType  = "room-key-sync"
 	roomKeyReplyType = "room-key-reply"
@@ -49,8 +49,8 @@ const (
 // ErrPhoneRevoked: the calling phone's Noise key was revoked mesh-wide after it was paired here.
 var ErrPhoneRevoked = errors.New("phone_revoked")
 
-// ErrRevocationSyncRequired: a multi-member mesh could not exchange room-key state with every other
-// member within roomKeyFreshnessWindow, so the key is not handed out (fail closed).
+// ErrRevocationSyncRequired: on a multi-member mesh this node could not exchange room-key state with
+// every other non-revoked member just now, so the key is not handed out (fail closed).
 var ErrRevocationSyncRequired = errors.New("revocation_sync_required")
 
 // AccountRoomKeyResult is returned by local control op account.room.key so the host can deliver
@@ -288,16 +288,29 @@ func (b *roomKeyBook) swapLocked(next *roomKeyState) error {
 	return nil
 }
 
-func (b *roomKeyBook) allPeersFreshLocked(v *mesh.View, selfNodeID string, now time.Time) bool {
+// memberRevokedLocked: the member's sign key is revoked in the mesh view or in the replicated state
+// (a peer may learn a member revocation through the room key before its mesh view catches up).
+func (b *roomKeyBook) memberRevokedLocked(v *mesh.View, m mesh.Member) bool {
+	if v != nil {
+		if _, ok := v.Revoked[m.SignPub]; ok {
+			return true
+		}
+	}
+	return b.cur != nil && b.cur.RevokedMembers[m.SignPub]
+}
+
+// allPeersSyncedSinceLocked: every other non-revoked member exchanged state with this node at or
+// after since.
+func (b *roomKeyBook) allPeersSyncedSinceLocked(v *mesh.View, selfNodeID string, since time.Time) bool {
 	if v == nil {
 		return false
 	}
 	for _, m := range v.Members {
-		if m.NodeID == selfNodeID {
+		if m.NodeID == selfNodeID || b.memberRevokedLocked(v, m) {
 			continue
 		}
 		at, ok := b.peerSyncAt[m.NodeID]
-		if !ok || now.Sub(at) > roomKeyFreshnessWindow || at.After(now.Add(time.Minute)) {
+		if !ok || at.Before(since) {
 			return false
 		}
 	}
@@ -332,33 +345,6 @@ func revokedMemberSet(v *mesh.View) map[string]bool {
 	return out
 }
 
-// capRevokedPhones keeps the newest maxRoomKeyRevokedPhones revocations.
-func capRevokedPhones(m map[string]int64) {
-	if len(m) <= maxRoomKeyRevokedPhones {
-		return
-	}
-	keys := slices.Collect(maps.Keys(m))
-	sort.Slice(keys, func(i, j int) bool {
-		if m[keys[i]] != m[keys[j]] {
-			return m[keys[i]] < m[keys[j]]
-		}
-		return keys[i] < keys[j]
-	})
-	for _, k := range keys[:len(keys)-maxRoomKeyRevokedPhones] {
-		delete(m, k)
-	}
-}
-
-func capRevokedMembers(m map[string]bool) {
-	if len(m) <= maxRoomKeyRevokedMembers {
-		return
-	}
-	keys := slices.Sorted(maps.Keys(m))
-	for _, k := range keys[maxRoomKeyRevokedMembers:] {
-		delete(m, k)
-	}
-}
-
 func unionRevocations(a, b *roomKeyState) (map[string]int64, map[string]bool) {
 	phones := maps.Clone(a.RevokedPhones)
 	if phones == nil {
@@ -380,8 +366,6 @@ func unionRevocations(a, b *roomKeyState) (map[string]int64, map[string]bool) {
 			members[k] = true
 		}
 	}
-	capRevokedPhones(phones)
-	capRevokedMembers(members)
 	return phones, members
 }
 
@@ -555,7 +539,6 @@ func (d *Daemon) ensureRoomKeyMemberRevocations(sc roomKeyScope) error {
 		for k := range revoked {
 			next.RevokedMembers[k] = true
 		}
-		capRevokedMembers(next.RevokedMembers)
 		next.Epoch++
 		next.UpdatedAt = d.now().UnixMilli()
 		next.CreatedBy = d.nodeID
@@ -597,11 +580,13 @@ func (d *Daemon) syncRoomKeyPeers(ctx context.Context, sc roomKeyScope) bool {
 		return false
 	}
 	var peers []mesh.Member
+	d.roomKeys.mu.Lock()
 	for _, m := range v.SortedMembers() {
-		if m.NodeID != d.nodeID {
+		if m.NodeID != d.nodeID && !d.roomKeys.memberRevokedLocked(v, m) {
 			peers = append(peers, m)
 		}
 	}
+	d.roomKeys.mu.Unlock()
 	if len(peers) == 0 {
 		return true
 	}
@@ -704,6 +689,12 @@ func (d *Daemon) syncRoomKeyWithPeer(ctx context.Context, sc roomKeyScope, peer 
 	case roomKeyNoneType:
 		// The peer holds no account room (signed out, or deleting): it has no key to hand out.
 	case roomKeyReplyType:
+		d.roomKeys.mu.Lock()
+		revoked := d.roomKeys.memberRevokedLocked(d.view(), peer)
+		d.roomKeys.mu.Unlock()
+		if revoked {
+			return false
+		}
 		if err := d.mergeRemoteRoomKey(sc, rep); err != nil {
 			return false
 		}
@@ -746,11 +737,23 @@ func (d *Daemon) serveAccountRoomKey(ctx context.Context, sec *session.Secure) {
 	if err := d.ensureRoomKeyMemberRevocations(sc); err != nil {
 		return
 	}
+	b := d.roomKeys
+	revoked := func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.memberRevokedLocked(d.view(), peer)
+	}
+	// A member revoked anywhere in the mesh neither feeds a key in nor gets one back.
+	if revoked() {
+		return
+	}
 	if err := d.mergeRemoteRoomKey(sc, req); err != nil {
 		return
 	}
+	if revoked() {
+		return
+	}
 	d.markRoomKeyPeerSynced(peer.NodeID)
-	b := d.roomKeys
 	b.mu.Lock()
 	has := b.cur.matches(sc.accountID, sc.meshID)
 	b.mu.Unlock()
@@ -776,8 +779,8 @@ func parsePairedAtMs(s string) int64 {
 
 // AccountRoomKeyForPhone returns the mesh's current room key for a listed owner phone (the host
 // checked the pairing): refused when the phone was revoked mesh-wide at or after pairedAt, and on a
-// multi-member mesh unless this node exchanged state with every other member within
-// roomKeyFreshnessWindow. The first signed-in member mints epoch 1.
+// multi-member mesh unless this node exchanged state with every other non-revoked member during this
+// request. The first signed-in member mints epoch 1.
 func (d *Daemon) AccountRoomKeyForPhone(ctx context.Context, callerNoisePub, callerPairedAt string) (AccountRoomKeyResult, error) {
 	caller := strings.TrimSpace(callerNoisePub)
 	if _, err := ident.DecodeKey(caller); err != nil {
@@ -793,17 +796,18 @@ func (d *Daemon) AccountRoomKeyForPhone(ctx context.Context, callerNoisePub, cal
 	}
 	b := d.roomKeys
 	multi := len(sc.view.Members) > 1
-	fresh := func() (has, allFresh bool) {
+	has := func() bool {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		return b.cur.matches(sc.accountID, sc.meshID), b.allPeersFreshLocked(d.view(), d.nodeID, d.now())
+		return b.cur.matches(sc.accountID, sc.meshID)
 	}
-	has, allFresh := fresh()
-	if multi && (!has || !allFresh) {
+	// No cached freshness: a revocation made on another member while this node was cut off must
+	// never let it hand out the old key, so every issuance exchanges state with every member first.
+	since := d.now()
+	if multi {
 		d.syncRoomKeyPeers(ctx, sc)
-		has, _ = fresh()
 	}
-	if !has {
+	if !has() {
 		minted := false
 		err := d.commitRoomKey(sc, func(cur *roomKeyState, v *mesh.View) (*roomKeyState, error) {
 			if cur != nil {
@@ -829,11 +833,15 @@ func (d *Daemon) AccountRoomKeyForPhone(ctx context.Context, callerNoisePub, cal
 			return AccountRoomKeyResult{}, err
 		}
 		if minted && multi {
+			since = d.now()
 			d.syncRoomKeyPeers(ctx, sc)
 		}
 	}
 	if multi {
-		if _, allFresh = fresh(); !allFresh {
+		b.mu.Lock()
+		synced := b.allPeersSyncedSinceLocked(d.view(), d.nodeID, since)
+		b.mu.Unlock()
+		if !synced {
 			return AccountRoomKeyResult{}, ErrRevocationSyncRequired
 		}
 	}
@@ -856,18 +864,25 @@ func (d *Daemon) AccountRoomKeyForPhone(ctx context.Context, callerNoisePub, cal
 
 // RotateAccountRoomKey records revoked phone Noise keys and mints a fresh key at the next epoch,
 // persisting before the old key is zeroed, then pushes the new state to the other members. A node
-// with no account room (signed out or unbound) has nothing to rotate and reports Rotated false.
-func (d *Daemon) RotateAccountRoomKey(ctx context.Context, revokeNoisePubs []string) (AccountRoomRotateResult, error) {
-	if len(revokeNoisePubs) > maxRoomKeyRevokePerCall {
+// with no account room (signed out or unbound) reports Rotated false: the host keeps the revocation
+// journaled and hands it over again once this node holds the room.
+func (d *Daemon) RotateAccountRoomKey(ctx context.Context, revokePhones map[string]int64) (AccountRoomRotateResult, error) {
+	if len(revokePhones) > maxRoomKeyRevokePerCall {
 		return AccountRoomRotateResult{}, errors.New("too many phone keys to revoke at once")
 	}
-	pubs := make([]string, 0, len(revokeNoisePubs))
-	for _, raw := range revokeNoisePubs {
+	// Each phone carries the time it was removed (ms), so a revocation replayed late never refuses
+	// a pairing made after the removal; a missing or future time becomes now.
+	nowMs := d.now().UnixMilli()
+	pubs := make(map[string]int64, len(revokePhones))
+	for raw, at := range revokePhones {
 		pub := strings.TrimSpace(raw)
 		if _, err := ident.DecodeKey(pub); err != nil {
 			return AccountRoomRotateResult{}, errors.New("invalid phone key to revoke")
 		}
-		pubs = append(pubs, pub)
+		if at <= 0 || at > nowMs+time.Minute.Milliseconds() {
+			at = nowMs
+		}
+		pubs[pub] = at
 	}
 	// A binding that changes mid-rotation (sign-out and sign-in again) is read again, so the
 	// revocation lands in whatever account room this node holds now.
@@ -889,7 +904,7 @@ func (d *Daemon) RotateAccountRoomKey(ctx context.Context, revokeNoisePubs []str
 	return AccountRoomRotateResult{}, errRoomKeyScopeChanged
 }
 
-func (d *Daemon) rotateRoomKeyIn(sc roomKeyScope, pubs []string) (uint64, error) {
+func (d *Daemon) rotateRoomKeyIn(sc roomKeyScope, pubs map[string]int64) (uint64, error) {
 	var epoch uint64
 	err := d.commitRoomKey(sc, func(cur *roomKeyState, v *mesh.View) (*roomKeyState, error) {
 		key, err := randomRoomKey()
@@ -912,13 +927,11 @@ func (d *Daemon) rotateRoomKeyIn(sc roomKeyScope, pubs []string) (uint64, error)
 				next.RevokedMembers[k] = true
 			}
 		}
-		for _, pub := range pubs {
-			if nowMs > next.RevokedPhones[pub] {
-				next.RevokedPhones[pub] = nowMs
+		for pub, at := range pubs {
+			if at > next.RevokedPhones[pub] {
+				next.RevokedPhones[pub] = at
 			}
 		}
-		capRevokedPhones(next.RevokedPhones)
-		capRevokedMembers(next.RevokedMembers)
 		next.UpdatedAt = nowMs
 		next.CreatedBy = d.nodeID
 		next.Key = key

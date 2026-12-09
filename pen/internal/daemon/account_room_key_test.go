@@ -132,18 +132,31 @@ func TestAccountRoomKeyWireRejectsOversizedOrMalformedRecords(t *testing.T) {
 
 func TestAccountRoomKeyPerPeerFreshnessAndDurableState(t *testing.T) {
 	now := time.Unix(1_770_000_000, 0)
-	v := &mesh.View{Members: map[string]mesh.Member{"nodeA": {NodeID: "nodeA"}, "nodeB": {NodeID: "nodeB"}, "nodeC": {NodeID: "nodeC"}}}
+	v := &mesh.View{Members: map[string]mesh.Member{
+		"sA": {NodeID: "nodeA", SignPub: "sA"}, "sB": {NodeID: "nodeB", SignPub: "sB"}, "sC": {NodeID: "nodeC", SignPub: "sC"},
+	}}
 	b := &roomKeyBook{peerSyncAt: map[string]time.Time{"nodeB": now}}
-	if b.allPeersFreshLocked(v, "nodeA", now) {
+	if b.allPeersSyncedSinceLocked(v, "nodeA", now) {
 		t.Fatal("2 of 3 members synced must fail closed (nodeC missing)")
 	}
-	b.peerSyncAt["nodeC"] = now.Add(-roomKeyFreshnessWindow - time.Second)
-	if b.allPeersFreshLocked(v, "nodeA", now) {
-		t.Fatal("a stale nodeC must fail closed")
+	b.peerSyncAt["nodeC"] = now.Add(-time.Millisecond)
+	if b.allPeersSyncedSinceLocked(v, "nodeA", now) {
+		t.Fatal("an exchange from before this request must fail closed")
 	}
 	b.peerSyncAt["nodeC"] = now
-	if !b.allPeersFreshLocked(v, "nodeA", now) {
-		t.Fatal("every other member fresh must pass")
+	if !b.allPeersSyncedSinceLocked(v, "nodeA", now) {
+		t.Fatal("every other member synced during the request must pass")
+	}
+	// A member revoked in the replicated state (its mesh view revocation not arrived yet) is neither
+	// waited for nor treated as a peer.
+	delete(b.peerSyncAt, "nodeC")
+	b.cur = testRoomState(2, "nodeA", nil, map[string]bool{"sC": true}, testRoomKey(t, 1))
+	if !b.allPeersSyncedSinceLocked(v, "nodeA", now) || !b.memberRevokedLocked(v, v.Members["sC"]) || b.memberRevokedLocked(v, v.Members["sB"]) {
+		t.Fatal("replicated member revocation not honoured")
+	}
+	v.Revoked = map[string]mesh.Member{"sB": v.Members["sB"]}
+	if !b.memberRevokedLocked(v, v.Members["sB"]) {
+		t.Fatal("mesh view member revocation not honoured")
 	}
 
 	// Revocation applies to pairings made at or before it, never to a later re-pairing.
@@ -230,7 +243,7 @@ func TestAccountRoomKeyCommitIsFencedBySignOut(t *testing.T) {
 	if err := a.d.mergeRemoteRoomKey(sc, remote.toWire(roomKeyReplyType)); err == nil {
 		t.Fatal("merge after sign-out succeeded")
 	}
-	if _, err := a.d.rotateRoomKeyIn(sc, []string{testPhonePub(t)}); err == nil {
+	if _, err := a.d.rotateRoomKeyIn(sc, map[string]int64{testPhonePub(t): time.Now().UnixMilli()}); err == nil {
 		t.Fatal("rotation after sign-out succeeded")
 	}
 	a.d.roomKeys.mu.Lock()
@@ -284,7 +297,7 @@ func TestAccountRoomKeyTwoDesktopReplicationAndMeshWidePhoneRevocation(t *testin
 	}
 
 	// A revokes phone1: epoch 2 reaches B, which refuses phone1 although B's own phone list never changed.
-	rot, err := a.d.RotateAccountRoomKey(ctx, []string{phone1})
+	rot, err := a.d.RotateAccountRoomKey(ctx, map[string]int64{phone1: time.Now().UnixMilli()})
 	if err != nil || !rot.Rotated || rot.Epoch != 2 {
 		t.Fatalf("A rotate: %+v err=%v", rot, err)
 	}
@@ -300,11 +313,8 @@ func TestAccountRoomKeyTwoDesktopReplicationAndMeshWidePhoneRevocation(t *testin
 		t.Fatalf("A and B diverged after rotation: err=%v", err)
 	}
 
-	// Partition: B down and A's last exchange with it stale -> A refuses to hand out the key.
+	// Partition: B down -> A refuses to hand out the key although it exchanged state with B moments ago.
 	b.d.Stop()
-	a.d.roomKeys.mu.Lock()
-	a.d.roomKeys.peerSyncAt[b.d.nodeID] = a.d.now().Add(-10 * time.Minute)
-	a.d.roomKeys.mu.Unlock()
 	if _, err := a.d.AccountRoomKeyForPhone(ctx, phone2, paired); !errors.Is(err, ErrRevocationSyncRequired) {
 		t.Fatalf("partitioned A did not fail closed: %v", err)
 	}

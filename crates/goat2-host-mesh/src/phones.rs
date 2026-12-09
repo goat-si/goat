@@ -363,6 +363,8 @@ pub struct Phones {
     own_list: std::sync::atomic::AtomicBool,
     /// Guards mesh/phones.room-revocations.json (phones_room_revocations.rs).
     room_revocations: Mutex<()>,
+    /// Revocations the journal file could not hold, retried like the journal until Pen takes them.
+    room_unjournaled: Mutex<room_revocations::RoomRevocations>,
     /// One journal replay to Pen at a time.
     room_flush: tokio::sync::Mutex<()>,
     /// A background replay task is running.
@@ -540,6 +542,7 @@ impl Phones {
             qr_direct: std::sync::atomic::AtomicBool::new(qr_direct_from_env()),
             own_list: std::sync::atomic::AtomicBool::new(false),
             room_revocations: Mutex::new(()),
+            room_unjournaled: Mutex::new(Default::default()),
             room_flush: tokio::sync::Mutex::new(()),
             room_rotating: std::sync::atomic::AtomicBool::new(false),
         }
@@ -819,16 +822,17 @@ impl Phones {
     /// (and the list is sent again until it does), then a save failure.
     pub async fn remove(self: &Arc<Self>, ids: &[String]) -> Result<(), RemoveError> {
         let _change = self.change.lock().await;
-        let revoked: Vec<String> = {
+        let removed_at = now_ms();
+        let revoked: room_revocations::RoomRevocations = {
             let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
             list.iter()
                 .filter(|p| ids.contains(&p.id))
-                .map(|p| p.noise_pub.clone())
+                .map(|p| (p.noise_pub.clone(), removed_at))
                 .collect()
         };
         // Journal first (phones_room_revocations.rs): a crash after the list changed never loses the
         // mesh-wide account room key rotation. A journal that cannot be written does not hold the
-        // removal back; the rotation is then tried once directly.
+        // removal back: the revocations are retried from memory and the removal reports NotSaved.
         let journaled = revoked.is_empty()
             || {
                 let res = self.journal_room_revocations(&revoked);
@@ -844,11 +848,7 @@ impl Phones {
             before != list.len()
         };
         if removed {
-            if journaled {
-                self.flush_room_revocations_later();
-            } else {
-                self.rotate_room_key_once(revoked);
-            }
+            self.flush_room_revocations_later();
         }
         if !removed {
             // nothing left to drop here; still say so while the node has not taken the last list
@@ -867,6 +867,9 @@ impl Phones {
         if !at_node {
             self.resend_later();
             return Err(RemoveError::NotRevokedAtNode);
+        }
+        if !journaled {
+            return Err(RemoveError::NotSaved);
         }
         saved.map_err(|()| RemoveError::NotSaved)
     }

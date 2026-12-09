@@ -19,16 +19,20 @@
   side has the lower epoch, it mints a fresh key at max(epoch)+1. Otherwise the higher epoch wins, then the lower
   CreatedBy, then the lower key bytes.
   `account.room.key` takes the caller's Noise key and pairing time. It refuses a phone revoked mesh-wide at or after its
-  pairing time (`phone_revoked`). On a multi-member mesh it also refuses until this node has exchanged state with every
-  other member within 2 minutes (`revocation_sync_required`). `account.room.rotate` records revoked phones, mints the
+  pairing time (`phone_revoked`). On a multi-member mesh it first exchanges state with every other non-revoked member
+  and refuses unless all of them answered during that same request (`revocation_sync_required`; no cached freshness).
+  A member revoked in the mesh view or in the replicated state neither feeds a key in nor gets one back. `account.room.rotate` records revoked phones, mints the
   next epoch and pushes it. A member revocation in the mesh view also mints a new key.
 - Every key commit runs under `acctSave` and checks `acctGen`, sign-in and the binding, so a sync or rotation that
   finishes after sign-out, deletion or `replaceMesh` cannot bring a key back. Logout, deletion and `replaceMesh` zero and
   delete the state. The old `LocalAccountState.RoomKey` field is removed.
-- `crates/goat2-host-mesh/src/phones_room_revocations.rs`: `Phones::remove` writes the removed Noise keys to
+- `crates/goat2-host-mesh/src/phones_room_revocations.rs`: `Phones::remove` writes the removed Noise keys and their removal times to
   `mesh/phones.room-revocations.json` before it changes memory, the node or `phones.json`. A background task replays
-  the journal to Pen `account.room.rotate` on every Pen registration (1 s doubling to 60 s) and drops each chunk only after
-  Pen confirms it. If the journal cannot be written, the removal still happens and the rotation is tried once directly.
+  the journal to Pen `account.room.rotate` on every Pen registration (1 s doubling to 5 min) and drops each chunk only after
+  Pen answers `rotated: true`. A Pen with no account room yet answers `rotated: false`, and the entry stays until it has
+  one. The removal time travels with the key, so a late replay never refuses a phone paired after the removal. If the
+  journal cannot be written, the removal still happens, the revocation is retried from memory, and the removal reports
+  `NotSaved`.
 - `crates/goat2-host-ws`: `require_owner_phone_account_access` attaches the verified phone (Noise key and `paired_at`),
   and `GET /api/account/room-key` forwards both to Pen. It maps 403 `phone_revoked` and 503
   `revocation_sync_required`, adds `epoch` to the response, and refuses a key that comes without an epoch.
@@ -38,18 +42,28 @@
 - **Three regressions fixed while porting**: (1) #4948's revoked set only grew, so a phone removed and later paired
   again could never fetch the key again. The check here compares the revocation time with the pairing time.
   (2) Rotating on a signed-out or unbound node returned an error, which would have blocked phone removal on QR-only
-  hosts; here it answers `rotated: false`. (3) Rotation and merge ran outside `acctSave`; here they are fenced.
+  hosts. Here Pen answers `rotated: false`, and the host keeps the journal entry without blocking the removal.
+  (3) Rotation and merge ran outside `acctSave`; here they are fenced.
 - **Not lifted**: the three-step staged phone commit (`phones.staged.json` / `phone_staged_block.json`). #4929's
   `acctGen` fence with checked rollback already covers the logout race, and porting it would duplicate that path.
   Also not lifted: the desktop presence publisher and epoch-bound room tags (`pen/internal/accountroom`), which change the
   wire format mobile reads and need a mobile change; and the mobile sign-out invalidation store, which lives in
   `apps/mobile`.
-- **Availability tradeoff (kept from #4948)**: on a multi-member mesh, one member that has been unreachable for over
-  2 minutes makes every member refuse the room key (503) until it is reachable. A member that answers with no account
-  room (signed out) counts as synced.
-- **Known limits**: revocation times from different machines are compared across their clocks; revoked sets keep the
-  newest 512 phones and 512 members; removing a phone on one machine does not remove it from another machine's
-  `phones.json`, which only loses access to the room key.
+- **Availability tradeoff**: on a multi-member mesh, every key issuance needs every other non-revoked member to answer
+  right then, so one unreachable member makes the room key unavailable (503) until it is back. A member that answers
+  with no account room (signed out) counts as answered. This replaces #4948's 2-minute cache, which let a partitioned
+  member serve the old key after a removal elsewhere (C-Gate R1).
+- **Known limits**: revocation times from different machines are compared across their clocks. Revocations are never
+  pruned; past 4096 phones or members, peers refuse the state and issuance fails closed. Removing a phone on one
+  machine does not remove it from another machine's `phones.json`; that machine only stops giving it the room key.
+  A revocation held only in memory, because the journal could not be written, is lost if the host stops before Pen
+  takes it; that removal reports `NotSaved`.
+
+## Gates
+
+- C-Gate R1 (`codex / gpt-6.1-terra / xhigh`): five P1s and one P2: a revoked member served from a stale view, signed-out
+  rotation dropping the journal, the cached freshness window, pruned revocations, a lost revocation after a journal
+  write failure, and a late replay refusing a re-pairing. All fixed as described above.
 
 ## Verification
 

@@ -222,13 +222,16 @@ func TestPhoneAccountAdmitSecurityAndLifecycle(t *testing.T) {
 		t.Fatal("account.room.key without the caller phone key succeeded")
 	}
 	var rot AccountRoomRotateResult
-	if err := Call(a.st, Request{Op: "account.room.rotate", RevokeNoisePubs: []string{phoneID.NoisePub()}}, &rot); err != nil || !rot.Rotated || rot.Epoch != 2 {
+	// The host replays the removal with the time it happened (30 minutes ago), which still covers the
+	// pairing made an hour ago but never a re-pairing made after the removal.
+	removedAt := time.Now().Add(-30 * time.Minute).UnixMilli()
+	if err := Call(a.st, Request{Op: "account.room.rotate", RevokePhones: map[string]int64{phoneID.NoisePub(): removedAt}}, &rot); err != nil || !rot.Rotated || rot.Epoch != 2 {
 		t.Fatalf("account.room.rotate = %+v err=%v, want rotated epoch 2", rot, err)
 	}
 	if err := Call(a.st, keyReq, &rk2); err == nil || !strings.Contains(err.Error(), ErrPhoneRevoked.Error()) {
 		t.Fatalf("revoked pairing got the room key: err=%v", err)
 	}
-	repaired := Request{Op: "account.room.key", CallerNoisePub: phoneID.NoisePub(), CallerPairedAt: time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)}
+	repaired := Request{Op: "account.room.key", CallerNoisePub: phoneID.NoisePub(), CallerPairedAt: time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339Nano)}
 	var rk3 AccountRoomKeyResult
 	if err := Call(a.st, repaired, &rk3); err != nil || rk3.Epoch != 2 || rk3.RoomKey == rk1.RoomKey {
 		t.Fatalf("re-paired phone: epoch=%d sameAsOld=%v err=%v, want the epoch 2 key", rk3.Epoch, rk3.RoomKey == rk1.RoomKey, err)
@@ -245,7 +248,7 @@ func TestPhoneAccountAdmitSecurityAndLifecycle(t *testing.T) {
 	if _, err := os.Stat(a.st.Path(accountRoomStateFile)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("%s survived logout: %v", accountRoomStateFile, err)
 	}
-	if err := Call(a.st, Request{Op: "account.room.rotate", RevokeNoisePubs: []string{phoneID.NoisePub()}}, &rot); err != nil || rot.Rotated {
+	if err := Call(a.st, Request{Op: "account.room.rotate", RevokePhones: map[string]int64{phoneID.NoisePub(): removedAt}}, &rot); err != nil || rot.Rotated {
 		t.Fatalf("signed-out account.room.rotate = %+v err=%v, want rotated=false", rot, err)
 	}
 }
