@@ -55,6 +55,16 @@ pub type AndroidAdbProbe = Arc<dyn Fn(&str, AndroidRead) -> Option<Vec<u8>> + Se
 /// Device tab does).
 const RELAY_OWNER: &str = "operator";
 
+/// Refuses with the fence's reason when the remote live access ticket lost its admission.
+pub(crate) fn fence_check(
+    ticket: Option<&goat2_host_kit::live_access::LiveAccessTicket>,
+) -> Result<(), DeviceError> {
+    match ticket.map(goat2_host_kit::live_access::LiveAccessTicket::check) {
+        Some(Err(denied)) => Err(relay_error(denied.reason(), denied.message(), false)),
+        _ => Ok(()),
+    }
+}
+
 fn withheld(reason: &str) -> PhoneRelayFrame {
     PhoneRelayFrame {
         secure_screen: true,
@@ -583,6 +593,22 @@ impl DeviceService {
         device_id: &str,
         input: &PhoneRelayInput,
     ) -> Result<Value, DeviceError> {
+        self.relay_phone_input_fenced(host_id, device_id, input, None)
+            .await
+    }
+
+    /// [Self::relay_phone_input] for a request admitted under the remote live access fence: the
+    /// ticket is checked again right before the input leaves (no await between the check and the
+    /// first byte to the device), so an opt-out that lands while the input waits stops it. A
+    /// `releaseHid` only lets go of the device and is never fenced.
+    pub async fn relay_phone_input_fenced(
+        self: &Arc<Self>,
+        host_id: Option<&str>,
+        device_id: &str,
+        input: &PhoneRelayInput,
+        ticket: Option<goat2_host_kit::live_access::LiveAccessTicket>,
+    ) -> Result<Value, DeviceError> {
+        let ticket = ticket.filter(|_| !matches!(input, PhoneRelayInput::ReleaseHid));
         if !input.is_valid() {
             return Err(DeviceError::invalid_input(
                 "Points must be within the picture (0..=10000) and keys short and printable.",
@@ -602,6 +628,7 @@ impl DeviceService {
         {
             match physical_ios_input(input)? {
                 Some(command) => {
+                    fence_check(ticket.as_ref())?;
                     phys.send_input(&device.id, RELAY_OWNER, command)
                         .await
                         .map_err(|e| physical_lock_error(e, host, &device.id))?;
@@ -656,7 +683,9 @@ impl DeviceService {
         let input = input.clone();
         let exchange = tokio::spawn(async move {
             let _hub_lease = hub_lease;
-            service.send_hub_input(&ready.origin, &device, &input).await
+            service
+                .send_hub_input(&ready.origin, &device, &input, ticket.as_ref())
+                .await
         });
         let _abort = AbortOnDrop(exchange.abort_handle());
         match exchange.await {
@@ -712,6 +741,7 @@ impl DeviceService {
         origin: &str,
         device: &DeviceSummary,
         input: &PhoneRelayInput,
+        ticket: Option<&goat2_host_kit::live_access::LiveAccessTicket>,
     ) -> Result<(), DeviceError> {
         let encoded: String = url::form_urlencoded::byte_serialize(device.id.as_bytes()).collect();
         let ios = device.platform == DevicePlatform::Ios;
@@ -782,6 +812,8 @@ impl DeviceService {
             )
         };
         let total = messages.len();
+        // The last check before the device: nothing awaits between it and the first message.
+        fence_check(ticket)?;
         for (i, message) in messages.into_iter().enumerate() {
             if ws.send(message).await.is_err() {
                 return Err(unknown());

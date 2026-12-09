@@ -70,6 +70,14 @@ pub(super) async fn panel_stream_connection(
     };
     let peer_live_view_queue =
         crate::ws::LiveViewControlQueue::spawn(app.host.clone(), tx.clone(), live_control_conn_id);
+    // Remote live access (owner 2026-12-09, opt-out): a lowering clears this stream's control tokens
+    // of that surface synchronously (inside the settings write) and drops its previews of surfaces
+    // it may no longer watch (the select arm below).
+    let live_access_fence = app.host.live_access();
+    let _live_access_listener = live_access_fence
+        .as_ref()
+        .map(|fence| fence.on_lowered(peer_live_view_queue.surface_revoker()));
+    let mut live_access_rx = live_access_fence.as_ref().map(|fence| fence.subscribe());
     // Active preview subscriptions on this peer stream, each holding a viewer slot under the same
     // per-connection and host-wide caps as the local UI socket (Part 6A-4). They enforce
     // Privacy Rule 5 on the receiving host for both browser and desktop live views: remote
@@ -120,6 +128,15 @@ pub(super) async fn panel_stream_connection(
                         "not_allowed",
                         "Peer is not permitted to access this feed on this machine",
                     );
+                }
+            }
+            state = crate::ws::live_access::changed(&mut live_access_rx) => {
+                for surface in crate::ws::live_access::unwatchable(&state) {
+                    for id in preview_subs.sub_ids_on(surface) {
+                        subs.remove(&id);
+                        release_preview_sub(&mut preview_subs, &peer_live_view_queue, &id);
+                        error(&tx, Some(id), None, "live_access_off", "This machine no longer shares this live view with other devices.");
+                    }
                 }
             }
             incoming = stream.next() => {
@@ -258,6 +275,15 @@ pub(super) async fn panel_stream_connection(
                                 error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
                                 continue;
                             }
+                            let watched_surface =
+                                surface.unwrap_or(goat2_contracts::PreviewFrameSurface::Desktop);
+                            let view_ticket = match crate::ws::live_access::admit(&*app.host, watched_surface, goat2_contracts::LiveAccessMode::View) {
+                                Ok(ticket) => ticket,
+                                Err(denied) => {
+                                    error(&tx, Some(sub_id), None, denied.reason(), denied.message());
+                                    continue;
+                                }
+                            };
                             if let Err(err) = crate::ws::remote_panel::validate_peer_thread_cwd(
                                 &*app.host,
                                 &thread_id,
@@ -267,6 +293,11 @@ pub(super) async fn panel_stream_connection(
                             .await
                             {
                                 error(&tx, Some(sub_id), None, &err.reason, &err.message);
+                                continue;
+                            }
+                            // An opt-out that landed during the await above stops this subscription.
+                            if let Some(denied) = crate::ws::live_access::ticket_refusal(view_ticket.as_ref()) {
+                                error(&tx, Some(sub_id), None, denied.reason(), denied.message());
                                 continue;
                             }
                             subs.remove(&sub_id);
@@ -301,6 +332,13 @@ pub(super) async fn panel_stream_connection(
                                 send(&tx, HostFrame::command_err(req_id, crate::ws::live_view_control_err("not_available", "Open remote live view before taking control.")));
                                 continue;
                             }
+                            let ticket = match crate::ws::live_access::admit(&*app.host, surface, goat2_contracts::LiveAccessMode::Control) {
+                                Ok(ticket) => ticket,
+                                Err(denied) => {
+                                    send(&tx, HostFrame::command_err(req_id, crate::ws::live_access::denied_error(denied)));
+                                    continue;
+                                }
+                            };
                             if let Err(err) = crate::ws::remote_panel::validate_peer_thread_cwd(
                                 &*app.host,
                                 &thread_id,
@@ -321,6 +359,7 @@ pub(super) async fn panel_stream_connection(
                             }
                             peer_live_view_queue.enqueue_take(
                                 req_id,
+                                ticket,
                                 live_control_guard.current_alive(),
                                 thread_id,
                                 surface,
@@ -352,8 +391,16 @@ pub(super) async fn panel_stream_connection(
                                 send(&tx, HostFrame::command_err(req_id, crate::ws::live_view_control_err("not_available", "Open remote live view before sending input.")));
                                 continue;
                             }
+                            let ticket = match crate::ws::live_access::admit(&*app.host, surface, goat2_contracts::LiveAccessMode::Control) {
+                                Ok(ticket) => ticket,
+                                Err(denied) => {
+                                    send(&tx, HostFrame::command_err(req_id, crate::ws::live_access::denied_error(denied)));
+                                    continue;
+                                }
+                            };
                             peer_live_view_queue.enqueue_input(
                                 req_id,
+                                ticket,
                                 thread_id,
                                 surface,
                                 tab_id,

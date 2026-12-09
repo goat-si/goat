@@ -2073,6 +2073,26 @@
       ],
       "type": "object"
     },
+    "LiveAccessMode": {
+      "description": "How far remote people may reach one live surface. Ordered: `off` < `view` < `control`.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No remote picture and no remote input.",
+          "type": "string"
+        },
+        {
+          "const": "view",
+          "description": "Remote people watch; taking over and input are refused.",
+          "type": "string"
+        },
+        {
+          "const": "control",
+          "description": "Remote people watch, take over and send input (the default).",
+          "type": "string"
+        }
+      ]
+    },
     "LiveViewHistoryDirection": {
       "description": "Browser history step direction for paired-person live-view control.",
       "enum": [
@@ -4250,6 +4270,21 @@
         "epoch",
         "cardSeq"
       ],
+      "type": "object"
+    },
+    "RemoteLiveAccessPatch": {
+      "description": "`update_settings.remoteLiveAccess`: the surfaces to change; absent ones stay. At least one is\nrequired and `null` is refused.",
+      "properties": {
+        "browser": {
+          "$ref": "#/$defs/LiveAccessMode"
+        },
+        "desktop": {
+          "$ref": "#/$defs/LiveAccessMode"
+        },
+        "devices": {
+          "$ref": "#/$defs/LiveAccessMode"
+        }
+      },
       "type": "object"
     },
     "ReplyModelOverride": {
@@ -7516,6 +7551,10 @@
         "pullRequestWatchPolicy": {
           "$ref": "#/$defs/PullRequestWatchPolicy",
           "description": "Replace the pull request watch policy; absent leaves it unchanged."
+        },
+        "remoteLiveAccess": {
+          "$ref": "#/$defs/RemoteLiveAccessPatch",
+          "description": "Changes [crate::HostSettings::remote_live_access] for the surfaces it names; absent\nleaves it, null and an empty object are invalid. A person's setting: never built by\nthe agent surface."
         },
         "reqId": {
           "maxLength": 256,

@@ -9330,6 +9330,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
     // 1. Take control on t1 and wait for command_result ok.
     queue.enqueue_take(
         "take-1".into(),
+        None,
         conn_alive.clone(),
         t1.clone(),
         PreviewFrameSurface::Browser,
@@ -9349,6 +9350,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
     tokio::pin!(started_wait);
     queue.enqueue_input(
         "in-block".into(),
+        None,
         t1.clone(),
         PreviewFrameSurface::Browser,
         tab.clone(),
@@ -9362,6 +9364,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
     for i in 0..(LIVE_VIEW_CONTROL_QUEUE_CAP - 1) {
         queue.enqueue_input(
             format!("in-flood-{i}"),
+            None,
             t1.clone(),
             PreviewFrameSurface::Browser,
             tab.clone(),
@@ -9370,6 +9373,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
     }
     queue.enqueue_take(
         "take-t2-queued".into(),
+        None,
         conn_alive.clone(),
         t2.clone(),
         PreviewFrameSurface::Browser,
@@ -9378,6 +9382,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
     // Confirm queue is indeed full: an extra input returns "overloaded".
     queue.enqueue_input(
         "in-overflow".into(),
+        None,
         t1.clone(),
         PreviewFrameSurface::Browser,
         tab.clone(),

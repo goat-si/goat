@@ -7,6 +7,7 @@ mod cards_remote;
 mod feeds_fleet;
 mod feeds_inbox;
 mod feeds_status;
+mod live_access;
 mod live_view_control;
 mod locate_thread;
 pub mod peer;
@@ -312,6 +313,10 @@ impl Sub {
     fn with_preview_guard(mut self, guard: PreviewSubGuard) -> Self {
         self._preview_guard = Some(guard);
         self
+    }
+    /// The live surface a preview subscription watches.
+    fn preview_surface(&self) -> Option<goat2_contracts::PreviewFrameSurface> {
+        self._preview_guard.as_ref().map(|guard| guard.surface)
     }
 }
 impl Drop for Sub {
@@ -1074,6 +1079,14 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
         conn_id,
     ));
     let preview_sub_counts: PreviewSubCounts = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    // A paired phone is a remote viewer: this host's remote live access governs its live views
+    // (live_access.rs). A lowering clears its control tokens synchronously and drops previews of
+    // surfaces it may no longer watch. The local UI is this machine's person: not fenced.
+    let live_access_fence = phone.as_ref().and(app.host.live_access());
+    let _live_access_listener = live_access_fence
+        .as_ref()
+        .map(|fence| fence.on_lowered(live_view_queue.surface_revoker()));
+    let mut live_access_rx = live_access_fence.as_ref().map(|fence| fence.subscribe());
     // This connection's desktop tab relay attachment, once it attached with the relay credential.
     let mut relay_seq: Option<u64> = None;
     let mut subs: HashMap<String, Sub> = HashMap::new();
@@ -1712,6 +1725,12 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 subs.remove(&sub_id);
                                 let effective_surface =
                                     surface.unwrap_or(goat2_contracts::PreviewFrameSurface::Desktop);
+                                if phone.is_some()
+                                    && let Err(denied) = live_access::admit(&*app.host, effective_surface, goat2_contracts::LiveAccessMode::View)
+                                {
+                                    error(&tx, Some(sub_id), None, denied.reason(), denied.message());
+                                    continue;
+                                }
                                 let guard_tid = thread_id.clone();
                                 if !preview_connection_has_room(&preview_sub_counts) {
                                     error(&tx, Some(sub_id), None, PREVIEW_VIEWER_LIMIT, PREVIEW_CONNECTION_LIMIT_MESSAGE);
@@ -1777,8 +1796,20 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     );
                                     continue;
                                 }
+                                let ticket = if phone.is_some() {
+                                    match live_access::admit(&*app.host, surface, goat2_contracts::LiveAccessMode::Control) {
+                                        Ok(ticket) => ticket,
+                                        Err(denied) => {
+                                            send(&tx, HostFrame::command_err(req_id, live_access::denied_error(denied)));
+                                            continue;
+                                        }
+                                    }
+                                } else {
+                                    None
+                                };
                                 live_view_queue.enqueue_take(
                                     req_id,
+                                    ticket,
                                     conn_alive.clone(),
                                     thread_id,
                                     surface,
@@ -1829,8 +1860,20 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     );
                                     continue;
                                 }
+                                let ticket = if phone.is_some() {
+                                    match live_access::admit(&*app.host, surface, goat2_contracts::LiveAccessMode::Control) {
+                                        Ok(ticket) => ticket,
+                                        Err(denied) => {
+                                            send(&tx, HostFrame::command_err(req_id, live_access::denied_error(denied)));
+                                            continue;
+                                        }
+                                    }
+                                } else {
+                                    None
+                                };
                                 live_view_queue.enqueue_input(
                                     req_id,
+                                    ticket,
                                     thread_id,
                                     surface,
                                     tab_id,
@@ -2265,6 +2308,18 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                 }
             }, if phone.is_some() => {
                 break;
+            }
+            state = live_access::changed(&mut live_access_rx) => {
+                let gone = live_access::unwatchable(&state);
+                let ended: Vec<String> = subs
+                    .iter()
+                    .filter(|(_, sub)| sub.preview_surface().is_some_and(|s| gone.contains(&s)))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in ended {
+                    subs.remove(&id);
+                    error(&tx, Some(id), None, "live_access_off", "This machine no longer shares this live view with other devices.");
+                }
             }
             _ = timer.tick() => {
                 let silence=last_seen.elapsed().saturating_sub(Duration::from_millis(app.host.stalled_ms_since(last_seen)));

@@ -49,6 +49,9 @@ struct BoundHost {
 
 #[async_trait]
 impl WsHost for BoundHost {
+    fn live_access(&self) -> Option<goat2_host_kit::live_access::LiveAccessFence> {
+        WsHost::live_access(&self.host)
+    }
     fn thread_child_machines(&self, _thread_id: &ThreadId, devices: &[String]) -> Vec<Value> {
         // As the real owner does: only the machines the ask named.
         self.child_machines
@@ -4925,5 +4928,97 @@ async fn remote_artifact_commands_and_feed_run_on_owner() {
         }
     };
     assert_ne!(ended["code"], "artifacts_resync", "{ended}");
+    mesh.close().await;
+}
+
+/// Remote live access (owner opt-out): B lowering its desktop to off ends A's live picture of B's
+/// thread and refuses a new one; view refuses a takeover, and control allows it again.
+#[tokio::test]
+async fn a_remote_live_preview_follows_the_owners_remote_live_access() {
+    use goat2_contracts::LiveAccessMode;
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    let subscribe = |sub: &str| json!({"type":"subscribe_preview_frames","subId":sub,"threadId":id,"machine":remote(),"maxWidth":160,"frameIntervalMs":500});
+    send(&mut ws, subscribe("pf")).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = receive(&mut ws).await;
+            assert_ne!(frame["type"], "error", "{frame}");
+            if frame["type"] == "preview_frame" && frame["event"]["type"] == "frame" {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("a picture from B");
+
+    // View: a takeover is refused on B.
+    mesh.b
+        .host
+        .settings_store()
+        .update(|s| s.remote_live_access.desktop = LiveAccessMode::View)
+        .unwrap();
+    send(&mut ws, json!({"type":"live_view_take_control","reqId":"take","clientRequestId":"take-k","threadId":id,"machine":remote(),"surface":"desktop"})).await;
+    let take = command_result(&mut ws, "take").await;
+    assert_eq!(take["ok"], false, "{take}");
+    assert_eq!(take["error"]["reason"], "live_access_view_only", "{take}");
+
+    // Off: the running picture ends and a new one is refused.
+    mesh.b
+        .host
+        .settings_store()
+        .update(|s| s.remote_live_access.desktop = LiveAccessMode::Off)
+        .unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = receive(&mut ws).await;
+            if frame["subId"] == "pf"
+                && (frame["type"] == "error"
+                    || (frame["type"] == "preview_frame"
+                        && frame["event"]["type"] == "unavailable"))
+            {
+                return frame;
+            }
+        }
+    })
+    .await
+    .expect("the picture ends on A");
+    assert!(
+        ended.to_string().contains("live_access_off") || ended["type"] == "preview_frame",
+        "{ended}"
+    );
+    let after = tokio::time::timeout(Duration::from_millis(1500), async {
+        loop {
+            let frame = receive(&mut ws).await;
+            if frame["type"] == "preview_frame"
+                && frame["subId"] == "pf"
+                && frame["event"]["type"] == "frame"
+            {
+                return frame;
+            }
+        }
+    })
+    .await;
+    assert!(after.is_err(), "no picture after off: {after:?}");
+    send(&mut ws, subscribe("pf-2")).await;
+    let refused = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = receive(&mut ws).await;
+            assert!(
+                !(frame["type"] == "preview_frame" && frame["event"]["type"] == "frame"),
+                "a picture while off: {frame}"
+            );
+            if frame["subId"] == "pf-2"
+                && (frame["type"] == "error" || frame["event"]["type"] == "unavailable")
+            {
+                return frame;
+            }
+        }
+    })
+    .await
+    .expect("refused while off");
+    assert!(refused.to_string().contains("live_access_off"), "{refused}");
+    drop(ws);
     mesh.close().await;
 }

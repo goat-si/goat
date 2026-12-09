@@ -244,6 +244,15 @@
           "description": "This settings feed's host accepts pullRequestWatchPolicy updates; never inferred for old peers.",
           "type": "boolean"
         },
+        "remoteLiveAccess": {
+          "$ref": "#/$defs/RemoteLiveAccess",
+          "default": {
+            "browser": "control",
+            "desktop": "control",
+            "devices": "control"
+          },
+          "description": "How far people on other machines and paired phones reach this machine's live surfaces\n(devices, desktop, browser: `off`, `view` or `control`; default `control` each, owner\n2026-12-09 opt-out). A person's setting: agents never change it ([crate::live_access])."
+        },
         "showAgentCursor": {
           "default": true,
           "description": "Whether the agent cursor overlay is shown during screen automation (default true).",
@@ -353,6 +362,26 @@
         }
       },
       "type": "object"
+    },
+    "LiveAccessMode": {
+      "description": "How far remote people may reach one live surface. Ordered: `off` < `view` < `control`.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No remote picture and no remote input.",
+          "type": "string"
+        },
+        {
+          "const": "view",
+          "description": "Remote people watch; taking over and input are refused.",
+          "type": "string"
+        },
+        {
+          "const": "control",
+          "description": "Remote people watch, take over and send input (the default).",
+          "type": "string"
+        }
+      ]
     },
     "McpSecretSlot": {
       "description": "Redacted metadata for one external MCP server `env` or HTTP `header` secret.\n\nStructurally incapable of holding raw secret bytes: `settings.json` and `HostFrame::Settings`\ncarry this metadata only, while secret bytes live exclusively in `FileSecretStore`.",
@@ -576,6 +605,24 @@
         "ignore"
       ],
       "type": "string"
+    },
+    "RemoteLiveAccess": {
+      "description": "[crate::HostSettings::remote_live_access]: one [LiveAccessMode] per surface.",
+      "properties": {
+        "browser": {
+          "$ref": "#/$defs/LiveAccessMode",
+          "default": "control"
+        },
+        "desktop": {
+          "$ref": "#/$defs/LiveAccessMode",
+          "default": "control"
+        },
+        "devices": {
+          "$ref": "#/$defs/LiveAccessMode",
+          "default": "control"
+        }
+      },
+      "type": "object"
     },
     "SnoozePreset": {
       "description": "One snooze menu entry (v1 `SnoozePresetSetting`, snoozePresets.ts:19-30): `after` wakes a fixed\ntime from now (1..=[MAX_SNOOZE_PRESET_MINUTES] minutes); `at` wakes at a local `HH:MM` time on a\nday. Checked on read and on write.",

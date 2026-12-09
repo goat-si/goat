@@ -227,6 +227,8 @@ pub(crate) struct PeerRpcClient {
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT].
     supports_ui_remote_mcp_edit: bool,
     supports_ui_watch_policy: bool,
+    /// Peer advertises [goat2_contracts::LIVE_ACCESS_CAPABILITY] (it enforces remote live access).
+    supports_live_access: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SOURCE_CONTROL].
     supports_ui_remote_source_control: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_COMPUTER_USE].
