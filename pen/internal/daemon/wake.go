@@ -31,6 +31,12 @@ func (d *Daemon) wakeLoop(ctx context.Context) {
 		if slept := wall - (awake - lastAwake); slept > wakeJump {
 			d.opt.Logf("woke after about %v asleep; redialing the relays", slept.Round(time.Second))
 			d.redialUplinks()
+			d.forgetRelayWinners()
+			d.direct.op.Lock()
+			if d.direct.runCtx != nil && !d.direct.stopping {
+				d.kickAddrsLocked(d.direct.runCtx)
+			}
+			d.direct.op.Unlock()
 		}
 		lastWall, lastAwake = now, awake
 	}

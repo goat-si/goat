@@ -321,7 +321,11 @@ func (d *Daemon) bindAccountAndApply(ctx context.Context, acct *mesh.Account, lo
 	cur := d.view().Account
 	if acct == nil && cur == nil || acct != nil && cur != nil && *acct == *cur {
 		if localState != nil {
-			d.SetLocalAccountState(localState)
+			if err := d.setLocalAccountState(ctx, localState); err != nil {
+				return nil, err
+			}
+		} else if acct != nil {
+			d.syncLocalAccountFromBinding(acct)
 		}
 		return nil, nil
 	}
@@ -344,12 +348,17 @@ func (d *Daemon) bindAccountAndApply(ctx context.Context, acct *mesh.Account, lo
 		return nil, err
 	}
 	if localState != nil {
-		d.SetLocalAccountState(localState)
+		if err := d.setLocalAccountState(ctx, localState); err != nil {
+			return nil, err
+		}
 	} else if acct != nil {
 		d.syncLocalAccountFromBinding(acct)
 	}
-	if acct == nil {
+	if acct == nil || (cur != nil && (cur.AccountID != acct.AccountID || cur.Sub != acct.Sub)) {
 		d.closeAccountVerifiedClients()
+		if cur != nil && cur.Sub != "" && (acct == nil || cur.Sub != acct.Sub) {
+			d.ownerGuard.ForceReleaseOwnerLineage(cur.Sub)
+		}
 	}
 	d.viewChanged()
 	return d.pushAll(ctx), nil
@@ -847,6 +856,7 @@ func (d *Daemon) syncLocalAccountFromBinding(acct *mesh.Account) {
 			d.opt.Logf("%s: %v", entitlementTokenFile, err)
 		}
 	}
+	d.setSignedOutMarker(false)
 	d.signInEndsRequestLocked()
 	d.acctSave.Unlock()
 	d.liftDeletionHold() // this node's own bind: a sign-in
@@ -884,11 +894,41 @@ func LoadEntitlementToken(st *state.Store) string {
 	return tok
 }
 
+// accountSignedOutFile marks an explicit local sign-out while mesh.json remains bound:
+// AccountStatus reports SignedIn=false and entitlementRefreshLoop does not silently recreate localAcct.
+const accountSignedOutFile = "account-signed-out"
+
+func (d *Daemon) setSignedOutMarker(on bool) {
+	if d.st == nil {
+		return
+	}
+	if on {
+		if err := d.st.WriteAtomic(accountSignedOutFile, []byte("1\n"), 0o600); err != nil {
+			d.opt.Logf("%s: %v", accountSignedOutFile, err)
+		}
+		return
+	}
+	if err := os.Remove(d.st.Path(accountSignedOutFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		d.opt.Logf("%s: %v", accountSignedOutFile, err)
+	}
+}
+
+func (d *Daemon) isSignedOutMarker() bool {
+	if d.st == nil {
+		return false
+	}
+	_, err := os.Stat(d.st.Path(accountSignedOutFile))
+	return err == nil
+}
+
 // allowRelayUplinks reports whether the daemon is permitted to open relay uplinks.
 // When ZeroRelayAnonymous is true, anonymous mode (no active local account or entitlement) holds
 // zero relay uplinks at boot and after logout or account deletion, unless the node is meant to be
 // reached (reach.go: another member in its mesh, or a live join invite).
 func (d *Daemon) allowRelayUplinks() bool {
+	if d.deletionHolds() {
+		return false
+	}
 	if !d.opt.ZeroRelayAnonymous {
 		return true
 	}
@@ -998,6 +1038,9 @@ func (d *Daemon) SetEntitlementToken(token string) {
 	if err := d.persistEntitlementToken([]byte(token)); err != nil {
 		d.opt.Logf("%s: %v", entitlementTokenFile, err)
 	}
+	if token != "" {
+		d.setSignedOutMarker(false)
+	}
 	d.signInEndsRequestLocked()
 	d.acctSave.Unlock()
 	d.liftDeletionHold() // a non-empty entitlement is a sign-in (coordinator 2026-12-04); an empty one is not signed in
@@ -1011,7 +1054,25 @@ func (d *Daemon) SetEntitlementToken(token string) {
 // account (or when no prior account ID was set), an existing entitlement token is preserved.
 // When the daemon is running, uplinks are reconciled or redialed immediately to reflect the change.
 func (d *Daemon) SetLocalAccountState(st *LocalAccountState) {
+	_ = d.setLocalAccountState(context.Background(), st)
+}
+
+// setLocalAccountState replaces the daemon's cached local account state atomically under acctSave.
+// When ctx is cancelled (e.g. a login flight forgotten by a concurrent logout/deletion) or a
+// deletion is in progress while writing non-nil state, it aborts under acctSave before mutating
+// localAcct, clearing account-signed-out, or lifting account-deleted.hold.
+func (d *Daemon) setLocalAccountState(ctx context.Context, st *LocalAccountState) error {
 	d.acctSave.Lock()
+	if st != nil {
+		if ctx != nil && ctx.Err() != nil {
+			d.acctSave.Unlock()
+			return errLoginFlightForgotten
+		}
+		if d.isAccountDeleting() {
+			d.acctSave.Unlock()
+			return login.ErrAccountDeleting
+		}
+	}
 	d.mu.Lock()
 	var prevTok string
 	var preservedEnt []byte
@@ -1065,11 +1126,15 @@ func (d *Daemon) SetLocalAccountState(st *LocalAccountState) {
 	if err := d.persistEntitlementToken(entToPersist); err != nil {
 		d.opt.Logf("%s: %v", entitlementTokenFile, err)
 	}
+	if st != nil && (strings.TrimSpace(st.AccountID) != "" || len(bytes.TrimSpace(st.EntitlementRaw)) > 0) {
+		d.setSignedOutMarker(false)
+	}
 	d.signInEndsRequestLocked()
 	d.acctSave.Unlock()
 	d.liftDeletionHold() // a sign-in; a nil or empty state is not signed in and lifts nothing
 	d.reconcileAccountUplinks(prevTok != nextTok)
 	d.pokeEntitlementRefresh()
+	return nil
 }
 
 // AccountEarlyAccess carries non-secret tier and relay-quota metadata decoded from the local
@@ -1089,6 +1154,7 @@ type AccountEarlyAccess struct {
 // AccountStatus summarizes the daemon's current account binding and local account state.
 type AccountStatus struct {
 	Bound       bool                    `json:"bound"`
+	SignedIn    bool                    `json:"signedIn"`
 	AccountID   string                  `json:"accountId,omitempty"`
 	Sub         string                  `json:"sub,omitempty"`
 	LoginURL    string                  `json:"loginUrl,omitempty"`
@@ -1250,6 +1316,7 @@ func (d *Daemon) AccountStatus() AccountStatus {
 	if out.Bound || out.AccountID != "" {
 		out.EarlyAccess = decodeEntitlementEarlyAccess(d.entitlementToken())
 	}
+	out.SignedIn = d.signedIn() && !out.Deleting && !d.isSignedOutMarker()
 	return out
 }
 
@@ -1337,6 +1404,12 @@ func (d *Daemon) AccountRedeemEarlyAccessCode(ctx context.Context, code, loginUR
 	}
 	if ent := strings.TrimSpace(res.Entitlement); ent != "" {
 		d.SetEntitlementToken(ent)
+	} else if res.RelayAllowed || res.Redeemed {
+		if ref, rerr := login.New(validatedURL).RefreshEntitlement(ctx, d.id, acctID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+			d.SetEntitlementToken(ref.Entitlement)
+		} else {
+			d.pokeEntitlementRefresh()
+		}
 	}
 	// Never return raw secret JWT bytes back over the control reply.
 	res.Entitlement = ""
@@ -1402,8 +1475,8 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 		Account:         d.AccountStatus(),
 	}
 	deadline := time.Now().Add(time.Duration(st.ExpiresIn) * time.Second)
-	return d.completeDeviceOnce(ctx, deviceLoginKey(loginURL, prov, st.DeviceCode), res, deadline, func() (AccountLoginResult, bool, error) {
-		return d.redeemDeviceCode(ctx, res, st, prov, loginURL, deadline)
+	return d.completeDeviceOnce(ctx, deviceLoginKey(loginURL, prov, st.DeviceCode), res, deadline, func(flightCtx context.Context) (AccountLoginResult, bool, error) {
+		return d.redeemDeviceCode(flightCtx, res, st, prov, loginURL, deadline)
 	})
 }
 
@@ -1417,8 +1490,21 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 	if err != nil {
 		return res, false, err
 	}
-	if d.isAccountDeleting() {
-		return res, true, login.ErrAccountDeleting
+	checkCanBind := func() error {
+		if ctx.Err() != nil {
+			return errLoginFlightForgotten
+		}
+		if d.isAccountDeleting() {
+			return login.ErrAccountDeleting
+		}
+		if intent, hasIntent, _ := d.loadDeleteIntent(); hasIntent && intent != nil && !intent.RemoteDeleted {
+			// Never silently drop an unfinished remote account deletion on a fresh sign-in.
+			return login.ErrAccountDeleting
+		}
+		return nil
+	}
+	if err := checkCanBind(); err != nil {
+		return res, true, err
 	}
 	identities := slices.Clone(tok.Account.Identities)
 	if len(identities) == 0 && tok.Account.Sub != "" {
@@ -1460,6 +1546,20 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 				localState.EntitlementRaw = []byte(strings.TrimSpace(ref.Entitlement))
 			}
 		}
+		// Fresh verified IdP re-sign-up after a prior account deletion in this daemon process:
+		// claim maxGen + 1 with the active lineage ID while keeping tombstones & ReconcileView gen-1 rejection intact.
+		if tok.Account.Sub != "" {
+			if maxGen, hasTomb := d.ownerGuard.TombstoneMaxGen(tok.Account.Sub); hasTomb {
+				if _, err := d.ClaimOwnerLineage(CanonicalOwnerLineage{
+					AccountSub: tok.Account.Sub,
+					LineageID:  meshID,
+					MeshID:     meshID,
+					Generation: maxGen + 1,
+				}); err != nil {
+					return res, true, err
+				}
+			}
+		}
 		bindAcct := &mesh.Account{
 			LoginURL:  loginURL,
 			LoginKey:  mesh.LoginKey{Kid: tok.LoginKey.Kid, Pub: tok.LoginKey.Pub},
@@ -1467,11 +1567,27 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 			AccountID: tok.Account.AccountID,
 			Provider:  prov,
 		}
+		// Re-check right before mutating local state so a concurrent sign-out or deletion
+		// that arrived during Register/Refresh cannot be overwritten by this flight.
+		if err := checkCanBind(); err != nil {
+			return res, true, err
+		}
+		// Apply local state & lift account-deleted.hold on this verified fresh sign-in BEFORE
+		// pushAll runs inside bindAccountAndApply so multi-member re-sign-up doesn't stall behind halted uplinks.
+		// setLocalAccountState re-checks ctx.Err() and isAccountDeleting() under acctSave.
+		if err := d.setLocalAccountState(ctx, localState); err != nil {
+			return res, true, err
+		}
 		if _, err := d.bindAccountAndApply(ctx, bindAcct, localState); err != nil {
 			return res, true, err
 		}
 	} else {
-		d.SetLocalAccountState(localState)
+		if err := checkCanBind(); err != nil {
+			return res, true, err
+		}
+		if err := d.setLocalAccountState(ctx, localState); err != nil {
+			return res, true, err
+		}
 	}
 	d.pokeEntitlementRefresh()
 	res.Account = d.AccountStatus()
@@ -1598,9 +1714,12 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	d.mu.Unlock()
 	acctErr := d.persistLocalAccountState(nil)
 	entErr := d.persistEntitlementToken(nil)
-	d.acctSave.Unlock()
-	// A late completion of a code redeemed before this sign-out must not report that sign-in again.
+	d.setSignedOutMarker(true)
+	// Cancel and mark all live login flights BEFORE releasing acctSave or closing clients so no
+	// racing redeemDeviceCode can clear account-signed-out or re-bind after sign-out.
 	d.loginFlights.forget()
+	d.acctSave.Unlock()
+	d.closeAccountVerifiedClients()
 	persistErr := errors.Join(acctErr, entErr)
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
 		if accountID == "" {
@@ -1721,7 +1840,10 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		StartedAtMs: d.now().UnixMilli(),
 	}
 	if hasIntent && prevIntent != nil {
-		intent = *prevIntent
+		// Never reuse an already-finished remote delete intent from a different account.
+		if !prevIntent.RemoteDeleted || opts.AccountID == "" || prevIntent.AccountID == "" || prevIntent.AccountID == opts.AccountID {
+			intent = *prevIntent
+		}
 	}
 
 	// Resolve canonical accountId and loginUrl: delete_intent.json -> opts -> localAcct -> mesh.Account.
@@ -1735,8 +1857,12 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	}
 	pushDevices := slices.Clone(opts.PushDeviceIDs)
 
+	hasRemoteAccountBinding := v != nil && v.Account != nil
 	d.mu.Lock()
 	if st := d.localAcct; st != nil {
+		if len(st.EntitlementRaw) > 0 {
+			hasRemoteAccountBinding = true
+		}
 		if accountID == "" {
 			accountID = st.AccountID
 		}
@@ -1807,6 +1933,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		}()
 	}
 	intentSaveErr := d.saveDeleteIntent(intent)
+	d.loginFlights.forget()
 	closedAcct := d.closeAllAccountSessions()
 	clearedPending, pendErr := d.pending.clearAll()
 	cancelledInvites, invErr := d.inviteBook().CancelAllLive(d.now())
@@ -1834,11 +1961,28 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 			Status: "skipped",
 			Detail: "already deleted remotely in prior attempt",
 		})
-	} else if loginURL == "" || accountID == "" {
+	} else if (accountID == "" && (v == nil || v.Account == nil)) || (loginURL == "" && !hasRemoteAccountBinding) {
+		// Nothing remotely bound/configured; persist RemoteDeleted=true before clearing local state so
+		// the invariant "delete_intent.json is removed only when RemoteDeleted is true" always holds.
+		intent.RemoteDeleted = true
+		if saveErr := d.saveDeleteIntent(intent); saveErr != nil {
+			recordErr(saveErr)
+		}
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "delete_remote_account",
 			Status: "skipped",
 			Detail: "no login service or account id configured",
+		})
+	} else if loginURL == "" || accountID == "" {
+		// A bound/entitled remote account exists but loginURL or accountID is missing: refuse to
+		// orphan the remote account or remove delete_intent.json before remote deletion completes.
+		err := errors.New("cannot delete remote account without login URL and account ID")
+		recordErr(err)
+		remoteBlocked = true
+		res.Steps = append(res.Steps, DeleteAccountStep{
+			Step:   "delete_remote_account",
+			Status: "failed",
+			Detail: err.Error(),
 		})
 	} else {
 		if _, err := login.New(loginURL).DeleteAccount(ctx, d.id, accountID, d.now()); err != nil {
@@ -1894,7 +2038,12 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	}
 
 	// Step 3: revoke_devices_and_push
-	revokedClients, closedClientSessions := d.revokeAllServiceClients()
+	revokedClients, closedClientSessions, revokedClientIDs := d.revokeAllServiceClientsWithIDs()
+	for _, cid := range revokedClientIDs {
+		if cid != "" && !slices.Contains(pushDevices, cid) {
+			pushDevices = append(pushDevices, cid)
+		}
+	}
 	var pushErr error
 	pushInvoked := false
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
@@ -1940,6 +2089,10 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	}
 
 	// Step 4: unbind_mesh_account
+	oldBoundSub := ""
+	if curBound := d.view().Account; curBound != nil {
+		oldBoundSub = curBound.Sub
+	}
 	if d.view().Account == nil {
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "unbind_mesh_account",
@@ -1954,6 +2107,9 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 			Detail: err.Error(),
 		})
 	} else {
+		if oldBoundSub != "" {
+			d.ownerGuard.ForceReleaseOwnerLineage(oldBoundSub)
+		}
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "unbind_mesh_account",
 			Status: "ok",
@@ -1977,12 +2133,20 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	acctFileErr := d.persistLocalAccountState(nil)
 	d.loginFlights.forget()
 	entFileErr := d.persistEntitlementToken(nil)
+	var loginFileErr error
+	if d.st != nil {
+		if err := os.Remove(d.st.Path("login.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			loginFileErr = err
+		}
+	}
 	d.acctSave.Unlock()
 	var intentRmErr error
-	if firstErr == nil {
+	// Remove delete_intent.json ONLY once RemoteDeleted is true and local credential files are gone.
+	// Never remove an unfinished intent whose remote delete has not succeeded yet.
+	if intent.RemoteDeleted && acctFileErr == nil && entFileErr == nil {
 		intentRmErr = d.removeDeleteIntent()
 	}
-	if err := errors.Join(forgetErr, pendErr2, acctFileErr, entFileErr, intentRmErr); err != nil {
+	if err := errors.Join(forgetErr, pendErr2, acctFileErr, entFileErr, loginFileErr, intentRmErr); err != nil {
 		recordErr(err)
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "clear_local_state",
@@ -2057,6 +2221,11 @@ func (d *Daemon) clearServiceInvites() int {
 }
 
 func (d *Daemon) revokeAllServiceClients() (clientsRevoked, sessionsClosed int) {
+	clientsRevoked, sessionsClosed, _ = d.revokeAllServiceClientsWithIDs()
+	return clientsRevoked, sessionsClosed
+}
+
+func (d *Daemon) revokeAllServiceClientsWithIDs() (clientsRevoked, sessionsClosed int, clientIDs []string) {
 	d.mu.Lock()
 	d.svc.mu.Lock()
 	var unconfirmed []relay.Conn
@@ -2064,15 +2233,22 @@ func (d *Daemon) revokeAllServiceClients() (clientsRevoked, sessionsClosed int) 
 	for _, reg := range d.svc.byName {
 		hadClients := len(reg.clients) > 0
 		clientsRevoked += len(reg.clients)
+		for _, id := range reg.clients {
+			if id != "" {
+				clientIDs = append(clientIDs, id)
+			}
+		}
 		reg.clients = nil
 		if reg.invite != nil {
 			zeroSecretBytes(reg.invite.psk)
 			reg.invite = nil
 		}
 		if hadClients {
-			// Bump generation locally; do not push unsolicited "t":"clients" lines onto the
+			// Bump generation and advance vouched locally so revoked phones get 4403 errUnlisted
+			// instead of looping on 4401; do not push unsolicited "t":"clients" lines onto the
 			// service holder stream, which expects "t":"clients" only as an op reply.
 			reg.gen++
+			reg.vouched = reg.gen
 		}
 		u, h := reg.handshakesLocked(func(hs *handshake) bool { return true })
 		unconfirmed = append(unconfirmed, u...)
@@ -2084,7 +2260,7 @@ func (d *Daemon) revokeAllServiceClients() (clientsRevoked, sessionsClosed int) 
 
 	d.closeAndWait(mine, waits)
 	closeHandshakes(unconfirmed, handshakes)
-	return clientsRevoked, len(waits)
+	return clientsRevoked, len(waits), clientIDs
 }
 
 func pushRevokeContext(ctx context.Context) (context.Context, context.CancelFunc) {

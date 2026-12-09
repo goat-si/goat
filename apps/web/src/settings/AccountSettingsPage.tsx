@@ -844,8 +844,13 @@ export function AccountSettingsMain({
           ) : null}
         </section>
 
-        {resolvedEarlyAccess !== undefined || effectiveOnRedeemEarlyAccessCode !== undefined ? (
-          <EarlyAccessRedeemCard earlyAccess={resolvedEarlyAccess} onRedeemCode={effectiveOnRedeemEarlyAccessCode} />
+        {(resolvedEarlyAccess !== undefined || effectiveOnRedeemEarlyAccessCode !== undefined) &&
+        (!useLiveCloudAccount || effectiveSession.status === "signed_in") ? (
+          <EarlyAccessRedeemCard
+            key={effectiveSession.status === "signed_in" ? effectiveSession.profile.accountId : "anon"}
+            earlyAccess={resolvedEarlyAccess}
+            onRedeemCode={effectiveOnRedeemEarlyAccessCode}
+          />
         ) : null}
 
         {/* Card 3: Local-Only Mode (shown only when caller/host supports toggling local-only mode) */}

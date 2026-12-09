@@ -737,7 +737,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       </>
     );
   }
-  const [authGateDismissed, setAuthGateDismissed] = useState(false);
+  const [authGateDismissedForKey, setAuthGateDismissedForKey] = useState<string | null>(null);
   const isForcedAuthGate = scene === "auth-gate" || scene === "auth-gate-device" || scene === "auth-gate-waitlist";
   const isHostedLive = isHostedBrowserOrigin() && !isForcedAuthGate && !scene;
   const hostedAuthSnap = useHostedAuthStore();
@@ -746,6 +746,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const hostedTierGated = isHostedLive && hostedAuthSnap.status === "tier_gated";
   const authGateEligible = !isHostedLive && ((!client.getSnapshot().demo && !scene) || isForcedAuthGate);
   const cloudAccountSnap = useCloudAccountStore(authGateEligible);
+  const authGateKey = `${cloudAccountSnap.data?.account?.accountId ?? "anon"}:${cloudAccountSnap.data?.authenticated ? "1" : "0"}:${cloudAccountSnap.data?.earlyAccess?.tier ?? ""}`;
+  const authGateDismissed = authGateDismissedForKey === authGateKey;
+  const setAuthGateDismissed = (dismissed: boolean) => setAuthGateDismissedForKey(dismissed ? authGateKey : null);
   const authGateBlocking =
     hostedAuthBlocking ||
     (!authGateDismissed && authGateEligible && shouldShowCloudAuthGate(cloudAccountSnap, isForcedAuthGate));
@@ -800,9 +803,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
             ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
             : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
         </div>
-        {!scene && !isHostedLive ? <DevImportOfferBanner /> : null}
-        {!scene && !isHostedLive ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
-        {!scene && !isHostedLive ? <CodeJoinGate /> : null}
+        {!scene && !isHostedLive && !workspaceBlocked ? <DevImportOfferBanner /> : null}
+        {!scene && !isHostedLive && !workspaceBlocked ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
+        {!scene && !isHostedLive && !workspaceBlocked ? <CodeJoinGate /> : null}
         {!scene && !isHostedLive ? <CodeJoinDock /> : null}
         {commandPalette}
       </div>
@@ -820,6 +823,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         />
       ) : authGateEligible && !authGateDismissed ? (
         <CloudAuthGate
+          key={cloudAccountSnap.data?.account?.accountId ?? "anon"}
           forceVisible={isForcedAuthGate}
           onUnlocked={() => setAuthGateDismissed(true)}
         />

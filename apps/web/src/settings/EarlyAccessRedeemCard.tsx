@@ -332,13 +332,12 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
               type="text"
               value={codeInput}
               onChange={(event) => {
-                setCodeInput(event.target.value.toUpperCase());
+                setCodeInput(event.target.value.trim().toUpperCase().slice(0, 14));
                 if (errorMessage) setErrorMessage(null);
               }}
               placeholder={webT("settings.account.earlyAccessCodePlaceholder")}
               autoComplete="off"
               spellCheck={false}
-              maxLength={14}
               disabled={submitting}
               data-early-access-code-input=""
               style={CODE_INPUT_STYLE}
