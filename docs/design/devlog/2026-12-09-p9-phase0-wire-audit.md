@@ -37,24 +37,52 @@ Confirmed gaps (both observed by reading code, then pinned by the red tests belo
 ## Decisions
 
 - Fix 1: the shared upgrade runs under its own deadline (`ProbeTimeout`, else `DialRaceTimeout`) on a context that keeps
-  the caller's values (the entitlement) but not its cancellation; each waiter still returns on its own context.
+  the caller's values (the entitlement) but not its cancellation; each waiter still returns on its own context (and
+  re-checks it when the upgrade and its cancel are ready at once). Once up with no session the tunnel starts its idle
+  close, or ends at once if `Retire` came during the upgrade (A-gate P1: a detached upgrade every waiter gave up must
+  not stay open).
 - Fix 2: `ThreadLocation.unreachableOmitted` (absent when 0, null invalid): machines that did not answer beyond the
   16 listed. The web link card says how many more did not answer, and the pending view treats a listed cap or any
-  omitted count as "not everyone answered".
+  omitted count (or an older host's full list of 16) as "not everyone answered", both for the redirect and for
+  "this thread isn't there" (A-gate P1). The host counts after dedup and before truncation, and never caches such an
+  answer (A-gate P2).
 - Out of scope by the no-overlap rules: `apps/mobile`, `crates/goat2-host-core/src`, `pen/internal/daemon/account*`.
 
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| goat2_p9_phase0_wire_hardening | P9 Phase 0 wire lane | the two fixes above | (filled at push) |
+| goat2_p9_phase0_wire_hardening | P9 Phase 0 wire lane | the two fixes above | c008e2de59 (code), pushed to origin, not merged |
 
 ## Verification Proofs
 
-(filled as checks run)
+Observed on c008e2de59 (Linux VM):
+
+- Red first: `go test ./internal/relay -run TestASharedTunnelDialOutlivesTheDialThatStartedIt` on the base tunnel.go:
+  FAIL "client sockets 1, tunnel upgrades 3"; `TestAnAbandonedSharedTunnelUpgradeDoesNotStayOpen/idle` without the idle
+  arm: FAIL "timed out waiting for the abandoned tunnel to close". Web: `RemoteThreadPending.test.tsx` and
+  `MarkdownThreadLink.remote.test.tsx` with the base sources: 3 failed. Rust: the new fold test and the
+  `unreachableOmitted` assertions do not compile or fail on the base (no field, list cut silently).
+- `go test ./internal/relay ./mobile ./internal/relayserver -count=1`: ok; the two new tests `-count=50 -race -p 4 -parallel 4`: ok.
+- `RUST_TEST_THREADS=4 cargo test -p goat2-contracts -p goat2-host-ws`: 1055 passed, 0 failed.
+- `cargo test -p goat2-host --test remote_thread_view locate_`: 6 passed (100-machine fleet: 16 listed, 83 counted).
+- `cargo clippy -p goat2-contracts -p goat2-host-ws --tests -- -D warnings`: exit 0. `cargo fmt --all --check`: exit 0.
+- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`: regenerated `ThreadLocation.ts` and the schema.
+- `apps/web` vitest (the two files): 23 passed. `apps/web` typecheck: exit 0 (the first run hit a Node heap OOM on this
+  15 GB VM; rerun with `NODE_OPTIONS=--max-old-space-size=12288`).
+- `pnpm check:ratchets`: pass. `python3 scripts/v1-lift.py --check`: 0 problems. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+
+NOT RUN: `cargo test --workspace`, full `apps/web` unit suite, Playwright, a real phone over a production relay, a real
+100-machine fleet, macOS and Windows runs.
+
+Reviews (Codex gpt-6.1-terra, xhigh): A-gate BLOCK on the plan with two P1s and two P2s, all taken in (Decisions).
 
 ## Open Gaps
 
 1. Compact persisted card index for cold starts past 512 KiB: needs phone persistence (`apps/mobile/src/connection/runtime.ts`
    baseline store) to keep card bodies in a compact form so `subscribe_cards.options.known` can be sent; owner: the
-   `apps/mobile` lane. The host half is ready.
+   `apps/mobile` lane. The host half is ready, but a compact index alone is not enough (A-gate P2): the phone must
+   keep usable card bodies, negotiate push/1 (`known` is push/1-only, `crates/goat2-host-ws/src/ws/cards_feed.rs:12-30`),
+   send epoch and `cardSeq` per card (`packages/v1/client-runtime/src/goat2/shellMethod.ts` sends no `known` today), and
+   test removals and remote generations.
+2. UI copy for `unreachableOmitted` on the phone (`apps/mobile` lane), if the phone shows locate answers.
