@@ -11,8 +11,7 @@ import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { HostProvider, createHostFromLocation, type HostContextValue } from "./host/HostProvider.tsx";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
 import { installOverlayScrollbars } from "./shell/overlayScrollbars.ts";
-import { UiStore } from "./ui-state/uiState.ts";
-import { sceneUi } from "./scenes.ts";
+import { UiStore, type UiState } from "./ui-state/uiState.ts";
 
 guardDomAgainstPageTranslation();
 initializeAppearance();
@@ -21,8 +20,8 @@ installOverlayScrollbars();
 const rootEl = document.getElementById("root")!;
 const scene = new URLSearchParams(location.search).get("fake");
 
-function mount(host: HostContextValue) {
-  const ui = new UiStore(scene ? sceneUi(scene) : {}, scene ? null : host.client.getSnapshot().demo ? "goat2.demo.ui.v1" : "goat2.ui.v1");
+function mount(host: HostContextValue, sceneState: Partial<UiState>) {
+  const ui = new UiStore(sceneState, scene ? null : host.client.getSnapshot().demo ? "goat2.demo.ui.v1" : "goat2.ui.v1");
   if (scene === "12P-1") host.client.sendMessage({ botId: "reviewer", threadId: "t-reviewer" }, "#7712: if the list comes back empty, keep the previous list", "followup");
   createRoot(rootEl).render(
     <StrictMode>
@@ -44,12 +43,16 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
   void import("@v1/surfaces").then(({ V1Fixture }) => createRoot(rootEl).render(<V1Fixture />));
 } else {
   // A real host (desktop, ?host=, hosted, or none) renders in this task; the fake host for ?fake= scenes and the
-  // prototype demo is a separate chunk (host/demoHost.ts) loaded first.
+  // prototype demo is a separate chunk (host/demoHost.ts) loaded first, and so is a ?fake= scene's UI state
+  // (scenes.ts, SB-05): both load in parallel.
   const host = createHostFromLocation();
-  if (host) mount(host);
-  else void import("./host/demoHost.ts").then(
-    ({ createDemoHost }) => mount(createDemoHost(new URLSearchParams(location.search), scene)),
-    // The demo chunk did not load: the root error screen says so (and reloads once for a stale chunk).
+  if (host && scene === null) mount(host, {});
+  else void Promise.all([
+    host ?? import("./host/demoHost.ts").then(({ createDemoHost }) => createDemoHost(new URLSearchParams(location.search), scene)),
+    scene === null ? {} : import("./scenes.ts").then(({ sceneUi }) => sceneUi(scene)),
+  ]).then(
+    ([loaded, sceneState]) => mount(loaded, sceneState),
+    // A chunk did not load: the root error screen says so (and reloads once for a stale chunk).
     (error: unknown) => createRoot(rootEl).render(<RootErrorBoundary><Rethrow error={error} /></RootErrorBoundary>),
   );
 }
