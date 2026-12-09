@@ -168,7 +168,7 @@ async function scrollTo(scroller: HTMLElement, top: number) {
 
 async function openShortList(host: HTMLElement) {
   if (toggleOf(host).getAttribute("aria-expanded") !== "true") await userEvent.click(toggleOf(host));
-  await vi.waitFor(() => expect(moreButton(host)?.textContent?.trim()).toBe("+" + (CHILD_COUNT - SHORT_LIST) + " more"));
+  await vi.waitFor(() => expect(moreButton(host)?.textContent?.trim()).toBe("+" + Math.min(CHILD_COUNT - SHORT_LIST, LAUNCH_GROUP_PAGE_COUNT) + " more"));
   expect(childRows(host)).toHaveLength(SHORT_LIST);
   await settle();
 }

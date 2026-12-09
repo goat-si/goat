@@ -225,13 +225,14 @@ describe("sidebar Show more resets when its group is collapsed", () => {
     const { container } = mount(launchCards(130));
     await click(groupToggle(container));
     expect(listed(container, "Worker", 130)).toBe(5);
-    expect(moreButton(container)?.textContent).toBe("+125 more");
+    expect(moreButton(container)?.textContent).toBe("+50 more");
 
     await click(moreButton(container));
     expect(listed(container, "Worker", 130)).toBe(55);
-    expect(moreButton(container)?.textContent).toBe("+75 more");
+    expect(moreButton(container)?.textContent).toBe("+50 more");
     await click(moreButton(container));
     expect(listed(container, "Worker", 130)).toBe(105);
+    expect(moreButton(container)?.textContent).toBe("+25 more");
     await click(moreButton(container));
     expect(listed(container, "Worker", 130)).toBe(130);
     expect(moreButton(container)).toBeUndefined();

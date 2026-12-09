@@ -176,3 +176,19 @@ full CI.
    (12).
 2. Phone launch groups: "+N more" still lists every child (`launchFold.ts:350` showAll), in a per-row virtualized list,
    so the mount stays bounded; the list model is not paged.
+
+### Reviews (Wave 2)
+
+- A-Gate round 1 (Grok 4.7 xhigh, read-only, on b61f4d54e2): BLOCK, one P1: the GPU proxy does not show
+  63 -> <=40 `vmmap` regions, and the timeline had not been broken down. Answered in ca991cb99c: the timeline
+  breakdown above, no region number claimed, the target left open with a NOT RUN line. P2/P3 fixed the same way:
+  green proofs and NOT RUN lines recorded, the test's leftover poster forgotten, the paging comment corrected.
+- C-Gate round 1 (Grok 4.7 xhigh, read-only, on b61f4d54e2): PASS, no P0/P1. P2s:
+  - "+N more" named the whole remainder while a press reveals 50: it now names the next page,
+    `min(hidden, 50)`, like the sections' "Show N more" (`Goat2SidebarLaunchGroup.tsx`; tests updated).
+  - Known limit, kept: Base UI re-measures the details card's overflow when the viewport box resizes, not when its
+    content does (the lifted `ThreadDetailsCard.tsx` ScrollArea does not set `observeContent`). The card grows with
+    its content, so growth re-measures, except when the card already sits at its height cap (835 px at 1440 x 900)
+    with content that exactly fits, or content grows wider after mount. Then the idle rule keeps the viewport
+    unscrollable until the next resize of the viewport. A plain `overflow: auto` does not drop the layers (81 shared
+    images, 23 layers on the probe), so only `hidden` saves them.
