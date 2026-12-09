@@ -44,9 +44,18 @@ fn unknown_fields_and_secret_shaped_args_are_refused() {
     assert!(serde_json::from_value::<RemotePhoneRequest>(raw).is_err());
     // A fill's handle (or any other key) rides no method's args.
     for (method, args) in [
-        (RemotePhoneMethod::Type, json!({"ref": "@e1", "text": "x", "handle": {"ref": "secret:a"}})),
-        (RemotePhoneMethod::Tap, json!({"ref": "@e1", "secretRef": "secret:a"})),
-        (RemotePhoneMethod::Type, json!({"ref": "@e1", "mode": "keypad"})),
+        (
+            RemotePhoneMethod::Type,
+            json!({"ref": "@e1", "text": "x", "handle": {"ref": "secret:a"}}),
+        ),
+        (
+            RemotePhoneMethod::Tap,
+            json!({"ref": "@e1", "secretRef": "secret:a"}),
+        ),
+        (
+            RemotePhoneMethod::Type,
+            json!({"ref": "@e1", "mode": "keypad"}),
+        ),
         (RemotePhoneMethod::Describe, json!({"x": 1})),
     ] {
         assert_eq!(
@@ -60,13 +69,20 @@ fn unknown_fields_and_secret_shaped_args_are_refused() {
         .flat_map(|m| m.arg_keys().iter())
     {
         let key = key.to_ascii_lowercase();
-        assert!(!key.contains("secret") && key != "handle" && key != "mode", "{key}");
+        assert!(
+            !key.contains("secret") && key != "handle" && key != "mode",
+            "{key}"
+        );
     }
 }
 
 #[test]
 fn device_id_and_limits_follow_the_method() {
-    assert!(request(RemotePhoneMethod::Bind, None, json!({"deviceId": "auto"})).validate().is_ok());
+    assert!(
+        request(RemotePhoneMethod::Bind, None, json!({"deviceId": "auto"}))
+            .validate()
+            .is_ok()
+    );
     assert_eq!(
         request(RemotePhoneMethod::Bind, Some("sim"), json!({})).validate(),
         Err(RemotePhoneInvalid::DeviceId)
@@ -85,12 +101,24 @@ fn device_id_and_limits_follow_the_method() {
         Err(RemotePhoneInvalid::DeviceId)
     );
     assert_eq!(
-        request(RemotePhoneMethod::EmergencyStop, Some("sim"), json!({"all": true})).validate(),
+        request(
+            RemotePhoneMethod::EmergencyStop,
+            Some("sim"),
+            json!({"all": true})
+        )
+        .validate(),
         Err(RemotePhoneInvalid::UnknownArg)
     );
-    assert!(request(RemotePhoneMethod::EmergencyStop, Some("sim"), json!({})).validate().is_ok());
+    assert!(
+        request(RemotePhoneMethod::EmergencyStop, Some("sim"), json!({}))
+            .validate()
+            .is_ok()
+    );
     let mut big = request(RemotePhoneMethod::Type, Some("sim"), json!({"ref": "@e1"}));
-    big.args.insert("text".into(), json!("x".repeat(REMOTE_PHONE_ARGS_MAX_BYTES)));
+    big.args.insert(
+        "text".into(),
+        json!("x".repeat(REMOTE_PHONE_ARGS_MAX_BYTES)),
+    );
     assert_eq!(big.validate(), Err(RemotePhoneInvalid::ArgsTooLarge));
     let mut limits = request(RemotePhoneMethod::Observe, Some("sim"), json!({}));
     limits.image_bytes = crate::screen_run::SCREEN_IMAGE_BYTES + 1;
@@ -120,10 +148,17 @@ fn reads_need_view_input_needs_control_and_stops_need_nothing() {
 
 #[test]
 fn request_and_outcome_round_trip() {
-    let req = request(RemotePhoneMethod::Swipe, Some("emulator-5554"), json!({"startX": 1, "startY": 2, "endX": 3, "endY": 4}));
+    let req = request(
+        RemotePhoneMethod::Swipe,
+        Some("emulator-5554"),
+        json!({"startX": 1, "startY": 2, "endX": 3, "endY": 4}),
+    );
     let wire = serde_json::to_value(&req).unwrap();
     assert_eq!(wire["method"], "swipe");
-    assert_eq!(serde_json::from_value::<RemotePhoneRequest>(wire).unwrap(), req);
+    assert_eq!(
+        serde_json::from_value::<RemotePhoneRequest>(wire).unwrap(),
+        req
+    );
     let out = RemotePhoneOutcome::Refused {
         code: "live_access_off".into(),
         message: "m".into(),
@@ -135,5 +170,8 @@ fn request_and_outcome_round_trip() {
     };
     let wire = serde_json::to_value(&out).unwrap();
     assert_eq!(wire["outcome"], "refused");
-    assert_eq!(serde_json::from_value::<RemotePhoneOutcome>(wire).unwrap(), out);
+    assert_eq!(
+        serde_json::from_value::<RemotePhoneOutcome>(wire).unwrap(),
+        out
+    );
 }

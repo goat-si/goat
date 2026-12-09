@@ -148,7 +148,11 @@ async fn owner_advertises_remote_phone_beside_live_access() {
         goat2_contracts::LIVE_ACCESS_CAPABILITY,
         goat2_contracts::remote_phone::REMOTE_PHONE_CAPABILITY,
     ] {
-        assert!(hello.capabilities.iter().any(|c| c == cap), "{cap}: {:?}", hello.capabilities);
+        assert!(
+            hello.capabilities.iter().any(|c| c == cap),
+            "{cap}: {:?}",
+            hello.capabilities
+        );
     }
     mesh.close().await;
 }
@@ -158,16 +162,25 @@ async fn control_drives_a_remote_simulator_as_the_owners_own_caller() {
     let (mesh, engine, _dir) = phone_mesh().await;
     let phone = router_of(&mesh.a.host);
     // No deviceId: Mac B picks a booted simulator or emulator, never its physical iPhone.
-    let binding = bind(&phone, json!({"deviceId": "auto", "host": "device-b"})).await.unwrap();
+    let binding = bind(&phone, json!({"deviceId": "auto", "host": "device-b"}))
+        .await
+        .unwrap();
     assert_eq!(binding.host.as_deref(), Some("device-b"));
-    assert!(binding.device_id == SIM || binding.device_id == EMU, "{binding:?}");
+    assert!(
+        binding.device_id == SIM || binding.device_id == EMU,
+        "{binding:?}"
+    );
 
     phone
         .call(ctx(Some(&binding)), PhoneMethod::PhoneObserve, json!({}))
         .await
         .unwrap();
     let tap = phone
-        .call(ctx(Some(&binding)), PhoneMethod::PhoneTap, json!({"x": 10, "y": 20}))
+        .call(
+            ctx(Some(&binding)),
+            PhoneMethod::PhoneTap,
+            json!({"x": 10, "y": 20}),
+        )
         .await
         .unwrap();
     assert_eq!(tap.effect, Effect::Started);
@@ -176,10 +189,17 @@ async fn control_drives_a_remote_simulator_as_the_owners_own_caller() {
     let calls = engine.calls.lock().unwrap();
     assert_eq!(
         calls.iter().map(|c| c.0).collect::<Vec<_>>(),
-        vec![PhoneMethod::PhoneBind, PhoneMethod::PhoneObserve, PhoneMethod::PhoneTap]
+        vec![
+            PhoneMethod::PhoneBind,
+            PhoneMethod::PhoneObserve,
+            PhoneMethod::PhoneTap
+        ]
     );
     for (_, thread, _, _) in calls.iter() {
-        assert_eq!(thread, "peer:node-a:thr_agent", "Mac B runs it as this remote caller");
+        assert_eq!(
+            thread, "peer:node-a:thr_agent",
+            "Mac B runs it as this remote caller"
+        );
     }
     assert_eq!(calls[2].2.as_deref(), Some(binding.device_id.as_str()));
     assert_eq!(calls[2].3, json!({"x": 10, "y": 20}));
@@ -191,7 +211,9 @@ async fn control_drives_a_remote_simulator_as_the_owners_own_caller() {
 async fn view_allows_reads_only_and_off_refuses_the_phone() {
     let (mesh, engine, _dir) = phone_mesh().await;
     let phone = router_of(&mesh.a.host);
-    let binding = bind(&phone, json!({"deviceId": SIM, "host": "device-b"})).await.unwrap();
+    let binding = bind(&phone, json!({"deviceId": SIM, "host": "device-b"}))
+        .await
+        .unwrap();
 
     set_devices_access(&mesh, LiveAccessMode::View);
     phone
@@ -217,7 +239,9 @@ async fn view_allows_reads_only_and_off_refuses_the_phone() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), "live_access_off");
-    let err = bind(&phone, json!({"deviceId": SIM, "host": "device-b"})).await.unwrap_err();
+    let err = bind(&phone, json!({"deviceId": SIM, "host": "device-b"}))
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), "live_access_off");
     assert!(err.nothing_sent());
     // Stopping and giving back still work while off.
@@ -228,7 +252,11 @@ async fn view_allows_reads_only_and_off_refuses_the_phone() {
 
     assert_eq!(
         engine.methods(),
-        vec![PhoneMethod::PhoneBind, PhoneMethod::PhoneObserve, PhoneMethod::PhoneReleaseHid],
+        vec![
+            PhoneMethod::PhoneBind,
+            PhoneMethod::PhoneObserve,
+            PhoneMethod::PhoneReleaseHid
+        ],
         "no refused call reached Mac B's phone"
     );
     mesh.close().await;
@@ -238,7 +266,9 @@ async fn view_allows_reads_only_and_off_refuses_the_phone() {
 async fn a_physical_phone_fails_closed_until_its_owner_allows_it() {
     let (mesh, engine, _dir) = phone_mesh().await;
     let phone = router_of(&mesh.a.host);
-    let err = bind(&phone, json!({"deviceId": IPHONE, "host": "device-b"})).await.unwrap_err();
+    let err = bind(&phone, json!({"deviceId": IPHONE, "host": "device-b"}))
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), "remote_physical_phone_refused");
     assert!(err.nothing_sent());
     // A forged binding to it is refused too, before Mac B's engine.
@@ -248,7 +278,11 @@ async fn a_physical_phone_fails_closed_until_its_owner_allows_it() {
         host: Some("device-b".into()),
     };
     let err = phone
-        .call(ctx(Some(&forged)), PhoneMethod::PhoneTap, json!({"x": 1, "y": 1}))
+        .call(
+            ctx(Some(&forged)),
+            PhoneMethod::PhoneTap,
+            json!({"x": 1, "y": 1}),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.code(), "remote_physical_phone_refused");
@@ -261,7 +295,9 @@ async fn a_physical_phone_fails_closed_until_its_owner_allows_it() {
         .set_remote_agent_physical_devices(true)
         .await
         .unwrap();
-    let binding = bind(&phone, json!({"deviceId": IPHONE, "host": "device-b"})).await.unwrap();
+    let binding = bind(&phone, json!({"deviceId": IPHONE, "host": "device-b"}))
+        .await
+        .unwrap();
     assert_eq!(binding.device_id, IPHONE);
     mesh.close().await;
 }
@@ -270,7 +306,9 @@ async fn a_physical_phone_fails_closed_until_its_owner_allows_it() {
 async fn fill_secret_and_wait_auth_never_leave_this_machine() {
     let (mesh, engine, _dir) = phone_mesh().await;
     let phone = router_of(&mesh.a.host);
-    let binding = bind(&phone, json!({"deviceId": EMU, "host": "device-b"})).await.unwrap();
+    let binding = bind(&phone, json!({"deviceId": EMU, "host": "device-b"}))
+        .await
+        .unwrap();
     let before = engine.methods().len();
     let err = phone
         .call(
@@ -283,11 +321,19 @@ async fn fill_secret_and_wait_auth_never_leave_this_machine() {
     assert_eq!(err.code(), "secret_fill_remote_refused");
     assert!(err.nothing_sent());
     let err = phone
-        .call(ctx(Some(&binding)), PhoneMethod::PhoneWaitAuth, json!({"reason": "unlock"}))
+        .call(
+            ctx(Some(&binding)),
+            PhoneMethod::PhoneWaitAuth,
+            json!({"reason": "unlock"}),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.code(), "remote_phone_unsupported");
-    assert_eq!(engine.methods().len(), before, "Mac B never saw either call");
+    assert_eq!(
+        engine.methods().len(),
+        before,
+        "Mac B never saw either call"
+    );
     mesh.close().await;
 }
 
@@ -302,9 +348,14 @@ async fn workers_voters_and_phones_cannot_drive_remote_phones() {
             .unwrap_err();
         assert!(err.nothing_sent(), "{role:?}: {}", err.code());
     }
-    assert!(engine.methods().is_empty(), "no role below a full peer reached the phone");
+    assert!(
+        engine.methods().is_empty(),
+        "no role below a full peer reached the phone"
+    );
     mesh.access.set_member_role("node-a", PeerRole::Peer);
-    bind(&phone, json!({"deviceId": SIM, "host": "device-b"})).await.unwrap();
+    bind(&phone, json!({"deviceId": SIM, "host": "device-b"}))
+        .await
+        .unwrap();
     mesh.close().await;
 }
 
@@ -317,7 +368,9 @@ async fn an_owner_without_remote_phone_is_remote_outdated() {
         goat2_contracts::LIVE_ACCESS_CAPABILITY,
     ])));
     let phone = router_of(&a.host);
-    let err = bind(&phone, json!({"deviceId": SIM, "host": "device-b"})).await.unwrap_err();
+    let err = bind(&phone, json!({"deviceId": SIM, "host": "device-b"}))
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), "remote_outdated");
     assert!(err.nothing_sent());
     a.host.shutdown().await;

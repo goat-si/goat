@@ -244,7 +244,8 @@ impl RemotePhoneRequest {
         if size > REMOTE_PHONE_ARGS_MAX_BYTES {
             return Err(RemotePhoneInvalid::ArgsTooLarge);
         }
-        let device_ok = |id: &String| !id.trim().is_empty() && id.len() <= REMOTE_PHONE_DEVICE_ID_MAX;
+        let device_ok =
+            |id: &String| !id.trim().is_empty() && id.len() <= REMOTE_PHONE_DEVICE_ID_MAX;
         let device_valid = match (self.method, &self.device_id) {
             (RemotePhoneMethod::Bind, Some(_)) => false,
             (RemotePhoneMethod::Bind, None) => true,

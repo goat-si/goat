@@ -32,7 +32,10 @@ impl DeviceService {
 
     /// Sets [Self::remote_agent_physical_devices]. Turning it off takes effect in memory before the
     /// save (a failed save stays off); turning it on is saved first.
-    pub async fn set_remote_agent_physical_devices(&self, allowed: bool) -> Result<(), DeviceError> {
+    pub async fn set_remote_agent_physical_devices(
+        &self,
+        allowed: bool,
+    ) -> Result<(), DeviceError> {
         let _save = self.config_save_lock.lock().await;
         let next = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -70,7 +73,9 @@ impl DeviceService {
         let rows: Vec<&DeviceSummary> = state
             .devices
             .iter()
-            .filter(|d| d.id.eq_ignore_ascii_case(device_id) || d.id.eq_ignore_ascii_case(&resolved))
+            .filter(|d| {
+                d.id.eq_ignore_ascii_case(device_id) || d.id.eq_ignore_ascii_case(&resolved)
+            })
             .collect();
         if rows.is_empty() {
             RemoteDeviceClass::Unknown

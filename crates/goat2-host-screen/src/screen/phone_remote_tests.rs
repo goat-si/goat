@@ -65,16 +65,19 @@ impl PhoneEngine for FakeEngine {
             }
             _ => json!({"ok": true, "imageRef": "img-1"}),
         };
-        let image = (method == PhoneMethod::PhoneObserve && args["screenshot"] == true).then(|| {
-            AppImage {
+        let image =
+            (method == PhoneMethod::PhoneObserve && args["screenshot"] == true).then(|| AppImage {
                 image_ref: "img-1".into(),
                 mime_type: "image/png",
                 bytes: vec![1, 2, 3],
-            }
-        });
+            });
         Ok(PhoneReply {
             value,
-            effect: if input { Effect::Started } else { Effect::NotSent },
+            effect: if input {
+                Effect::Started
+            } else {
+                Effect::NotSent
+            },
             image,
         })
     }
@@ -87,7 +90,11 @@ impl PhoneEngine for FakeEngine {
 /// Answers each request with what `answer` builds; `me` names this machine.
 struct FakeTransport {
     sent: Mutex<Vec<(String, ThreadId, RemotePhoneRequest)>>,
-    answer: Box<dyn Fn(&RemotePhoneRequest) -> Result<RemotePhoneOutcome, RemotePhoneTransportError> + Send + Sync>,
+    answer: Box<
+        dyn Fn(&RemotePhoneRequest) -> Result<RemotePhoneOutcome, RemotePhoneTransportError>
+            + Send
+            + Sync,
+    >,
 }
 
 impl FakeTransport {
@@ -172,7 +179,10 @@ fn remote_binding() -> PhoneBinding {
     }
 }
 
-fn router(local: Option<Arc<FakeEngine>>, transport: Option<Arc<FakeTransport>>) -> RoutingPhoneEngine {
+fn router(
+    local: Option<Arc<FakeEngine>>,
+    transport: Option<Arc<FakeTransport>>,
+) -> RoutingPhoneEngine {
     let engine = RoutingPhoneEngine::new(local.map(|l| l as Arc<dyn PhoneEngine>));
     if let Some(t) = transport {
         engine.attach_remote_transport(t);
@@ -189,7 +199,11 @@ async fn a_bind_with_host_goes_to_the_peer_and_the_binding_keeps_it() {
     let engine = router(Some(local.clone()), Some(transport.clone()));
 
     let bound = engine
-        .call(ctx(None), PhoneMethod::PhoneBind, json!({"deviceId": "auto", "host": "mac-b"}))
+        .call(
+            ctx(None),
+            PhoneMethod::PhoneBind,
+            json!({"deviceId": "auto", "host": "mac-b"}),
+        )
         .await
         .unwrap();
     assert_eq!(bound.value["host"], "mac-b");
@@ -197,23 +211,41 @@ async fn a_bind_with_host_goes_to_the_peer_and_the_binding_keeps_it() {
     assert_eq!(binding, remote_binding());
 
     let observed = engine
-        .call(ctx(Some(binding.clone())), PhoneMethod::PhoneObserve, json!({"screenshot": true}))
+        .call(
+            ctx(Some(binding.clone())),
+            PhoneMethod::PhoneObserve,
+            json!({"screenshot": true}),
+        )
         .await
         .unwrap();
     assert_eq!(observed.image.as_ref().unwrap().bytes, vec![1, 2, 3]);
-    assert_eq!(observed.value["targetRef"]["generation"], 2, "{}", observed.value);
+    assert_eq!(
+        observed.value["targetRef"]["generation"], 2,
+        "{}",
+        observed.value
+    );
     engine
-        .call(ctx(Some(binding)), PhoneMethod::PhoneTap, json!({"x": 1, "y": 2}))
+        .call(
+            ctx(Some(binding)),
+            PhoneMethod::PhoneTap,
+            json!({"x": 1, "y": 2}),
+        )
         .await
         .unwrap();
 
-    assert!(local.calls.lock().unwrap().is_empty(), "nothing ran on this host");
+    assert!(
+        local.calls.lock().unwrap().is_empty(),
+        "nothing ran on this host"
+    );
     let sent = transport.sent.lock().unwrap();
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[0].0, "mac-b");
     assert_eq!(sent[0].1.as_str(), "thr_caller");
     assert_eq!(sent[0].2.method, RemotePhoneMethod::Bind);
-    assert!(!sent[0].2.args.contains_key("host"), "host is routing, not a device argument");
+    assert!(
+        !sent[0].2.args.contains_key("host"),
+        "host is routing, not a device argument"
+    );
     assert_eq!(sent[2].2.method, RemotePhoneMethod::Tap);
     assert_eq!(sent[2].2.device_id.as_deref(), Some("sim-b"));
     assert_eq!(sent[2].2.control_epoch, Some(4));
@@ -225,7 +257,11 @@ async fn a_host_naming_this_machine_binds_here() {
     let transport = FakeTransport::ok();
     let engine = router(Some(local.clone()), Some(transport.clone()));
     let bound = engine
-        .call(ctx(None), PhoneMethod::PhoneBind, json!({"deviceId": "sim-a", "host": "me"}))
+        .call(
+            ctx(None),
+            PhoneMethod::PhoneBind,
+            json!({"deviceId": "sim-a", "host": "me"}),
+        )
         .await
         .unwrap();
     assert_eq!(bound.value["deviceId"], "sim-a");
@@ -244,9 +280,16 @@ async fn local_calls_keep_this_hosts_readiness_and_no_engine_means_unavailable()
     });
     let engine = router(Some(local.clone()), Some(FakeTransport::ok()));
     // The cell gate defers to the per-call check once a remote route exists.
-    assert_eq!(engine.readiness(&ThreadId::new("t")).await, PhoneReadiness::Ready);
+    assert_eq!(
+        engine.readiness(&ThreadId::new("t")).await,
+        PhoneReadiness::Ready
+    );
     let err = engine
-        .call(ctx(None), PhoneMethod::PhoneBind, json!({"deviceId": "auto"}))
+        .call(
+            ctx(None),
+            PhoneMethod::PhoneBind,
+            json!({"deviceId": "auto"}),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.code(), "device_support_disabled");
@@ -263,7 +306,10 @@ async fn local_calls_keep_this_hosts_readiness_and_no_engine_means_unavailable()
     let bare = router(None, None);
     assert!(matches!(
         bare.readiness(&ThreadId::new("t")).await,
-        PhoneReadiness::NotReady { code: "phone_unavailable", .. }
+        PhoneReadiness::NotReady {
+            code: "phone_unavailable",
+            ..
+        }
     ));
     let err = bare
         .call(ctx(None), PhoneMethod::PhoneBind, json!({"host": "mac-b"}))
@@ -277,7 +323,10 @@ async fn local_calls_keep_this_hosts_readiness_and_no_engine_means_unavailable()
 async fn fill_secret_and_wait_auth_never_reach_another_machine() {
     // INV-4 negative: a remote binding's fillSecret is refused before any dial.
     let transport = FakeTransport::ok();
-    let engine = router(Some(Arc::new(FakeEngine::default())), Some(transport.clone()));
+    let engine = router(
+        Some(Arc::new(FakeEngine::default())),
+        Some(transport.clone()),
+    );
     for (method, args, code) in [
         (
             PhoneMethod::PhoneFillSecret,
@@ -302,7 +351,10 @@ async fn fill_secret_and_wait_auth_never_reach_another_machine() {
         assert_eq!(err.code(), code, "{method:?}");
         assert!(err.nothing_sent(), "{method:?}");
     }
-    assert!(transport.sent.lock().unwrap().is_empty(), "nothing was sent");
+    assert!(
+        transport.sent.lock().unwrap().is_empty(),
+        "nothing was sent"
+    );
     assert!(remote_method(PhoneMethod::PhoneFillSecret).is_err());
     for method in PhoneMethod::ALL {
         if let Ok(remote) = remote_method(method) {
@@ -321,12 +373,20 @@ async fn a_lost_answer_is_unknown_for_input_and_not_sent_for_reads() {
     });
     let engine = router(None, Some(after_send));
     let tap = engine
-        .call(ctx(Some(remote_binding())), PhoneMethod::PhoneTap, json!({"x": 1, "y": 1}))
+        .call(
+            ctx(Some(remote_binding())),
+            PhoneMethod::PhoneTap,
+            json!({"x": 1, "y": 1}),
+        )
         .await
         .unwrap_err();
     assert_eq!(tap.effect(), Effect::Unknown, "input may have landed");
     let read = engine
-        .call(ctx(Some(remote_binding())), PhoneMethod::PhoneObserve, json!({}))
+        .call(
+            ctx(Some(remote_binding())),
+            PhoneMethod::PhoneObserve,
+            json!({}),
+        )
         .await
         .unwrap_err();
     assert!(read.nothing_sent());
@@ -339,7 +399,11 @@ async fn a_lost_answer_is_unknown_for_input_and_not_sent_for_reads() {
     });
     let engine = router(None, Some(before_send));
     let tap = engine
-        .call(ctx(Some(remote_binding())), PhoneMethod::PhoneTap, json!({"x": 1, "y": 1}))
+        .call(
+            ctx(Some(remote_binding())),
+            PhoneMethod::PhoneTap,
+            json!({"x": 1, "y": 1}),
+        )
         .await
         .unwrap_err();
     assert_eq!(tap.code(), "remote_outdated");
@@ -361,12 +425,20 @@ async fn the_owners_refusal_keeps_its_code_and_effect() {
     });
     let engine = router(None, Some(transport));
     let err = engine
-        .call(ctx(Some(remote_binding())), PhoneMethod::PhoneTap, json!({"x": 1, "y": 1}))
+        .call(
+            ctx(Some(remote_binding())),
+            PhoneMethod::PhoneTap,
+            json!({"x": 1, "y": 1}),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.code(), "live_access_view_only");
     // This host's own fixed texts: another machine's message never becomes one.
-    assert!(err.message().contains("Remote access: View"), "{}", err.message());
+    assert!(
+        err.message().contains("Remote access: View"),
+        "{}",
+        err.message()
+    );
     assert_ne!(err.next_step(), Some("ask the owner"));
     assert_eq!(err.detail().unwrap().as_str(), "driver_refused_unknown");
     assert!(err.nothing_sent());
@@ -383,7 +455,11 @@ async fn the_owners_refusal_keeps_its_code_and_effect() {
         })
     });
     let err = router(None, Some(odd))
-        .call(ctx(Some(remote_binding())), PhoneMethod::PhoneTap, json!({"x": 1, "y": 1}))
+        .call(
+            ctx(Some(remote_binding())),
+            PhoneMethod::PhoneTap,
+            json!({"x": 1, "y": 1}),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.code(), "remote_phone_refused");
@@ -427,9 +503,19 @@ impl RemotePhoneOwner for Classes {
 fn owner() -> Classes {
     Classes {
         rows: vec![
-            ("iphone", RemoteDeviceClass::Physical { remote_allowed: false }),
+            (
+                "iphone",
+                RemoteDeviceClass::Physical {
+                    remote_allowed: false,
+                },
+            ),
             ("sim-1", RemoteDeviceClass::Virtual),
-            ("pixel", RemoteDeviceClass::Physical { remote_allowed: true }),
+            (
+                "pixel",
+                RemoteDeviceClass::Physical {
+                    remote_allowed: true,
+                },
+            ),
         ],
         ..Default::default()
     }
@@ -469,7 +555,11 @@ fn code(outcome: &RemotePhoneOutcome) -> &str {
     }
 }
 
-async fn serve(engine: &FakeEngine, mode: Option<LiveAccessMode>, r: RemotePhoneRequest) -> RemotePhoneOutcome {
+async fn serve(
+    engine: &FakeEngine,
+    mode: Option<LiveAccessMode>,
+    r: RemotePhoneRequest,
+) -> RemotePhoneOutcome {
     let fence = mode.map(fence);
     serve_remote_phone_call(engine, &owner(), fence.as_ref(), &caller(), r).await
 }
@@ -481,7 +571,11 @@ async fn off_refuses_everything_but_stopping_and_giving_back() {
     for r in [
         req(RemotePhoneMethod::Bind, None, json!({"deviceId": "sim-1"})),
         req(RemotePhoneMethod::Observe, Some("sim-1"), json!({})),
-        req(RemotePhoneMethod::Tap, Some("sim-1"), json!({"x": 1, "y": 1})),
+        req(
+            RemotePhoneMethod::Tap,
+            Some("sim-1"),
+            json!({"x": 1, "y": 1}),
+        ),
     ] {
         assert_eq!(code(&serve(&engine, off, r).await), "live_access_off");
     }
@@ -491,7 +585,10 @@ async fn off_refuses_everything_but_stopping_and_giving_back() {
         RemotePhoneMethod::ReleaseControl,
         RemotePhoneMethod::EmergencyStop,
     ] {
-        assert_eq!(code(&serve(&engine, off, req(m, Some("sim-1"), json!({}))).await), "ok");
+        assert_eq!(
+            code(&serve(&engine, off, req(m, Some("sim-1"), json!({}))).await),
+            "ok"
+        );
     }
 }
 
@@ -499,12 +596,21 @@ async fn off_refuses_everything_but_stopping_and_giving_back() {
 async fn view_reads_and_refuses_input_control_does_both() {
     let engine = FakeEngine::default();
     let view = Some(LiveAccessMode::View);
-    let bound = serve(&engine, view, req(RemotePhoneMethod::Bind, None, json!({"deviceId": "auto"}))).await;
+    let bound = serve(
+        &engine,
+        view,
+        req(RemotePhoneMethod::Bind, None, json!({"deviceId": "auto"})),
+    )
+    .await;
     assert_eq!(code(&bound), "ok");
     let observed = serve(
         &engine,
         view,
-        req(RemotePhoneMethod::Observe, Some("sim-1"), json!({"screenshot": true})),
+        req(
+            RemotePhoneMethod::Observe,
+            Some("sim-1"),
+            json!({"screenshot": true}),
+        ),
     )
     .await;
     match &observed {
@@ -514,25 +620,61 @@ async fn view_reads_and_refuses_input_control_does_both() {
         }
         other => panic!("{other:?}"),
     }
-    for m in [RemotePhoneMethod::Tap, RemotePhoneMethod::ClaimControl, RemotePhoneMethod::OpenApp] {
+    for m in [
+        RemotePhoneMethod::Tap,
+        RemotePhoneMethod::ClaimControl,
+        RemotePhoneMethod::OpenApp,
+    ] {
         let args = match m {
             RemotePhoneMethod::Tap => json!({"x": 1, "y": 1}),
             RemotePhoneMethod::OpenApp => json!({"bundleId": "com.apple.Preferences"}),
             _ => json!({}),
         };
-        assert_eq!(code(&serve(&engine, view, req(m, Some("sim-1"), args)).await), "live_access_view_only");
+        assert_eq!(
+            code(&serve(&engine, view, req(m, Some("sim-1"), args)).await),
+            "live_access_view_only"
+        );
     }
-    assert_eq!(engine.calls.lock().unwrap().len(), 2, "only the bind and the observe ran");
+    assert_eq!(
+        engine.calls.lock().unwrap().len(),
+        2,
+        "only the bind and the observe ran"
+    );
 
     let control = Some(LiveAccessMode::Control);
-    let tapped = serve(&engine, control, req(RemotePhoneMethod::Tap, Some("sim-1"), json!({"x": 1, "y": 1}))).await;
-    assert!(matches!(tapped, RemotePhoneOutcome::Ok { effect: RemotePhoneEffect::Started, .. }), "{tapped:?}");
+    let tapped = serve(
+        &engine,
+        control,
+        req(
+            RemotePhoneMethod::Tap,
+            Some("sim-1"),
+            json!({"x": 1, "y": 1}),
+        ),
+    )
+    .await;
+    assert!(
+        matches!(
+            tapped,
+            RemotePhoneOutcome::Ok {
+                effect: RemotePhoneEffect::Started,
+                ..
+            }
+        ),
+        "{tapped:?}"
+    );
     let calls = engine.calls.lock().unwrap();
     let (method, thread, binding, no_secrets, _) = calls.last().unwrap();
     assert_eq!(*method, PhoneMethod::PhoneTap);
-    assert_eq!(thread.as_str(), "peer:node-a:thr_caller", "leases are the remote caller's own");
+    assert_eq!(
+        thread.as_str(),
+        "peer:node-a:thr_caller",
+        "leases are the remote caller's own"
+    );
     assert_eq!(binding.as_ref().unwrap().device_id, "sim-1");
-    assert!(*no_secrets, "INV-4: the owner's call never holds a secret store");
+    assert!(
+        *no_secrets,
+        "INV-4: the owner's call never holds a secret store"
+    );
 }
 
 #[tokio::test]
@@ -540,7 +682,12 @@ async fn physical_phones_fail_closed_unless_the_owner_allows_them() {
     let engine = FakeEngine::default();
     let control = Some(LiveAccessMode::Control);
     // A bind naming a physical phone is refused before the engine runs.
-    let bound = serve(&engine, control, req(RemotePhoneMethod::Bind, None, json!({"deviceId": "iphone"}))).await;
+    let bound = serve(
+        &engine,
+        control,
+        req(RemotePhoneMethod::Bind, None, json!({"deviceId": "iphone"})),
+    )
+    .await;
     assert_eq!(code(&bound), "remote_physical_phone_refused");
     // Nor is it read, driven, stopped or released from another machine.
     for m in [
@@ -549,12 +696,24 @@ async fn physical_phones_fail_closed_unless_the_owner_allows_them() {
         RemotePhoneMethod::EmergencyStop,
         RemotePhoneMethod::ReleaseHid,
     ] {
-        let args = if m == RemotePhoneMethod::Tap { json!({"x": 1, "y": 1}) } else { json!({}) };
-        assert_eq!(code(&serve(&engine, control, req(m, Some("iphone"), args)).await), "remote_physical_phone_refused");
+        let args = if m == RemotePhoneMethod::Tap {
+            json!({"x": 1, "y": 1})
+        } else {
+            json!({})
+        };
+        assert_eq!(
+            code(&serve(&engine, control, req(m, Some("iphone"), args)).await),
+            "remote_physical_phone_refused"
+        );
     }
     assert!(engine.calls.lock().unwrap().is_empty());
     // `auto` picks a simulator or emulator, never the physical phone listed first.
-    let auto = serve(&engine, control, req(RemotePhoneMethod::Bind, None, json!({}))).await;
+    let auto = serve(
+        &engine,
+        control,
+        req(RemotePhoneMethod::Bind, None, json!({})),
+    )
+    .await;
     match &auto {
         RemotePhoneOutcome::Ok { value, .. } => assert_eq!(value["deviceId"], "sim-1"),
         other => panic!("{other:?}"),
@@ -562,15 +721,52 @@ async fn physical_phones_fail_closed_unless_the_owner_allows_them() {
     assert_eq!(engine.calls.lock().unwrap()[0].4["deviceId"], "sim-1");
     // A phone the device service does not list is refused too.
     assert_eq!(
-        code(&serve(&engine, control, req(RemotePhoneMethod::Tap, Some("ghost"), json!({"x": 1, "y": 1}))).await),
+        code(
+            &serve(
+                &engine,
+                control,
+                req(
+                    RemotePhoneMethod::Tap,
+                    Some("ghost"),
+                    json!({"x": 1, "y": 1})
+                )
+            )
+            .await
+        ),
         "device_not_found"
     );
-    let bound = serve(&engine, control, req(RemotePhoneMethod::Bind, None, json!({"deviceId": "ghost"}))).await;
+    let bound = serve(
+        &engine,
+        control,
+        req(RemotePhoneMethod::Bind, None, json!({"deviceId": "ghost"})),
+    )
+    .await;
     assert_eq!(code(&bound), "device_not_found");
     // The owner's switch lets a physical phone through.
-    assert_eq!(code(&serve(&engine, control, req(RemotePhoneMethod::Bind, None, json!({"deviceId": "pixel"}))).await), "ok");
     assert_eq!(
-        code(&serve(&engine, control, req(RemotePhoneMethod::Tap, Some("pixel"), json!({"x": 1, "y": 1}))).await),
+        code(
+            &serve(
+                &engine,
+                control,
+                req(RemotePhoneMethod::Bind, None, json!({"deviceId": "pixel"}))
+            )
+            .await
+        ),
+        "ok"
+    );
+    assert_eq!(
+        code(
+            &serve(
+                &engine,
+                control,
+                req(
+                    RemotePhoneMethod::Tap,
+                    Some("pixel"),
+                    json!({"x": 1, "y": 1})
+                )
+            )
+            .await
+        ),
         "ok"
     );
 }
@@ -579,11 +775,29 @@ async fn physical_phones_fail_closed_unless_the_owner_allows_them() {
 async fn no_fence_no_service_and_a_read_lowered_midway_is_dropped() {
     let engine = FakeEngine::default();
     assert_eq!(
-        code(&serve(&engine, None, req(RemotePhoneMethod::Observe, Some("sim-1"), json!({}))).await),
+        code(
+            &serve(
+                &engine,
+                None,
+                req(RemotePhoneMethod::Observe, Some("sim-1"), json!({}))
+            )
+            .await
+        ),
         "remote_phone_unavailable"
     );
     assert_eq!(
-        code(&serve(&engine, Some(LiveAccessMode::Control), req(RemotePhoneMethod::Tap, Some("sim-1"), json!({"secret": "x"}))).await),
+        code(
+            &serve(
+                &engine,
+                Some(LiveAccessMode::Control),
+                req(
+                    RemotePhoneMethod::Tap,
+                    Some("sim-1"),
+                    json!({"secret": "x"})
+                )
+            )
+            .await
+        ),
         "remote_phone_unknown_arg"
     );
 
@@ -601,10 +815,18 @@ async fn no_fence_no_service_and_a_read_lowered_midway_is_dropped() {
         &owner(),
         Some(&live),
         &caller(),
-        req(RemotePhoneMethod::Observe, Some("sim-1"), json!({"screenshot": true})),
+        req(
+            RemotePhoneMethod::Observe,
+            Some("sim-1"),
+            json!({"screenshot": true}),
+        ),
     )
     .await;
-    assert_eq!(code(&read), "live_access_revoked", "the picture taken during the lowering is dropped");
+    assert_eq!(
+        code(&read),
+        "live_access_revoked",
+        "the picture taken during the lowering is dropped"
+    );
 }
 
 #[tokio::test]
@@ -626,12 +848,25 @@ async fn a_lowering_during_the_checks_refuses_input_before_the_engine() {
         &owner,
         Some(&live),
         &caller(),
-        req(RemotePhoneMethod::Tap, Some("sim-1"), json!({"x": 1, "y": 1})),
+        req(
+            RemotePhoneMethod::Tap,
+            Some("sim-1"),
+            json!({"x": 1, "y": 1}),
+        ),
     )
     .await;
     assert_eq!(code(&tap), "live_access_view_only");
-    assert!(matches!(tap, RemotePhoneOutcome::Refused { effect: RemotePhoneEffect::NotSent, .. }));
-    assert!(engine.calls.lock().unwrap().is_empty(), "nothing reached the phone");
+    assert!(matches!(
+        tap,
+        RemotePhoneOutcome::Refused {
+            effect: RemotePhoneEffect::NotSent,
+            ..
+        }
+    ));
+    assert!(
+        engine.calls.lock().unwrap().is_empty(),
+        "nothing reached the phone"
+    );
 }
 
 #[tokio::test]
@@ -716,6 +951,12 @@ async fn a_screen_cell_drives_another_machines_phone_through_the_guest() {
             RemotePhoneMethod::Tap
         ]
     );
-    assert!(sent.iter().all(|s| s.0 == "mac-b" && s.1.as_str() == "thr_cell"));
-    assert_eq!(sent[3].2.args, json!({"x": 5, "y": 6}).as_object().cloned().unwrap());
+    assert!(
+        sent.iter()
+            .all(|s| s.0 == "mac-b" && s.1.as_str() == "thr_cell")
+    );
+    assert_eq!(
+        sent[3].2.args,
+        json!({"x": 5, "y": 6}).as_object().cloned().unwrap()
+    );
 }

@@ -46,7 +46,8 @@ impl RemotePhoneTransport for PeerPhoneTransport {
         if !client.supports(REMOTE_PHONE_CAPABILITY)
             || !client.supports(goat2_contracts::LIVE_ACCESS_CAPABILITY)
         {
-            let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+            let _ =
+                tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
             return Err(unsent("remote_outdated"));
         }
         let input = request.method.need() == Some(goat2_contracts::LiveAccessMode::Control);
@@ -84,16 +85,29 @@ struct HostRemotePhoneOwner<'a>(&'a Host);
 #[async_trait]
 impl RemotePhoneOwner for HostRemotePhoneOwner<'_> {
     async fn device_class(&self, device_id: &str) -> RemoteDeviceClass {
-        self.0.inner.screen.devices().remote_phone_class(device_id).await
+        self.0
+            .inner
+            .screen
+            .devices()
+            .remote_phone_class(device_id)
+            .await
     }
 
     async fn default_virtual_device(&self) -> Option<String> {
-        self.0.inner.screen.devices().remote_default_virtual_device().await
+        self.0
+            .inner
+            .screen
+            .devices()
+            .remote_default_virtual_device()
+            .await
     }
 
     fn phone_use_disabled(&self) -> bool {
         let settings = self.0.inner.settings.get();
-        settings.disabled_built_in_skills.iter().any(|s| s == "phone-use")
+        settings
+            .disabled_built_in_skills
+            .iter()
+            .any(|s| s == "phone-use")
     }
 }
 

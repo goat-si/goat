@@ -114,7 +114,8 @@ impl RoutingPhoneEngine {
         mut args: Value,
     ) -> Result<PhoneReply, PhoneError> {
         let remote = remote_method(method)?;
-        if remote == RemotePhoneMethod::EmergencyStop && args.get("all") == Some(&Value::Bool(true)) {
+        if remote == RemotePhoneMethod::EmergencyStop && args.get("all") == Some(&Value::Bool(true))
+        {
             return Err(PhoneError::not_sent(
                 "remote_phone_unsupported",
                 "phone.emergencyStop({ all: true }) stops only this machine's phones; call phone.emergencyStop() on the remote phone to stop it. Nothing was sent.",
@@ -122,7 +123,10 @@ impl RoutingPhoneEngine {
         }
         // This machine's phone emergency stop also halts its agents' input on other machines.
         if remote.need() == Some(LiveAccessMode::Control)
-            && self.local.as_ref().is_some_and(|l| l.is_emergency_stopped())
+            && self
+                .local
+                .as_ref()
+                .is_some_and(|l| l.is_emergency_stopped())
         {
             return Err(PhoneError::not_sent(
                 "phone_emergency_stopped",
@@ -135,7 +139,11 @@ impl RoutingPhoneEngine {
         let args = match args {
             Value::Object(map) => map,
             Value::Null => Default::default(),
-            _ => return Err(invalid("Phone call arguments must be an object; nothing was sent.")),
+            _ => {
+                return Err(invalid(
+                    "Phone call arguments must be an object; nothing was sent.",
+                ));
+            }
         };
         let binding = ctx.binding.as_ref();
         let now = tokio::time::Instant::now();
@@ -286,7 +294,9 @@ impl PhoneEngine for RoutingPhoneEngine {
     }
 
     fn is_emergency_stopped(&self) -> bool {
-        self.local.as_ref().is_some_and(|l| l.is_emergency_stopped())
+        self.local
+            .as_ref()
+            .is_some_and(|l| l.is_emergency_stopped())
     }
 
     fn is_device_stopped(&self, device_id: &str) -> bool {
@@ -374,7 +384,9 @@ fn transport_error(failure: RemotePhoneTransportError, method: RemotePhoneMethod
         "peer_unreachable" if !failure.sent => {
             "The phone's machine did not answer (asleep, offline or its Pen link is down); nothing was sent."
         }
-        _ => "The phone's machine did not answer this call in time; observe the phone before acting again.",
+        _ => {
+            "The phone's machine did not answer this call in time; observe the phone before acting again."
+        }
     };
     let code = if failure.sent {
         "remote_phone_failed"
@@ -588,11 +600,7 @@ impl RemotePhoneCaller {
     /// `screen-cell:<thread>`) never mix with this host's threads or another caller's. No card has it,
     /// so the owner's agent device access host default applies.
     pub fn owner_thread(&self) -> ThreadId {
-        ThreadId::new(format!(
-            "peer:{}:{}",
-            self.node_id,
-            self.thread_id.as_str()
-        ))
+        ThreadId::new(format!("peer:{}:{}", self.node_id, self.thread_id.as_str()))
     }
 }
 
@@ -687,7 +695,12 @@ pub async fn serve_remote_phone_call(
     // The phone this call acts on, decided before the engine runs: a bind's own choice (`auto` is a
     // simulator or emulator only), else the bound device.
     let target = if method == RemotePhoneMethod::Bind {
-        match request.args.get("deviceId").and_then(Value::as_str).map(str::trim) {
+        match request
+            .args
+            .get("deviceId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+        {
             Some(id) if !id.is_empty() && id != "auto" => Some(id.to_owned()),
             _ => {
                 let Some(id) = owner.default_virtual_device().await else {
