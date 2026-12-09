@@ -55,7 +55,7 @@ function observeSources() {
 }
 
 /** One agent tab over a fake CDP session; `onSend` runs after each CDP call is recorded, before it answers. */
-function harness() {
+function harness(options?: { readonly inject?: <T>(tabId: string, run: () => Promise<T>, opts?: { readonly kind?: string }) => Promise<T> }) {
   const states = new Map<string, DesktopPreviewTabState>();
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const sent: Sent[] = [];
@@ -83,6 +83,7 @@ function harness() {
       goBack: async () => undefined,
       goForward: async () => undefined,
       observeSources: async () => observeSources(),
+      ...(options?.inject ? { withAgentInputInjection: options.inject } : {}),
       cdp: async () => ({
         devtoolsOpen: () => false,
         onEvent: (l: (method: string, params: unknown) => void) => (cdpListeners.add(l), () => cdpListeners.delete(l)),
@@ -242,6 +243,55 @@ test("an intercepted HTML5 drop consumes the press: no reset follows it, but a t
   assert.equal(cut.kind, "unknown");
   assert.equal(h.sent.some((c) => c.method === "Input.dispatchDragEvent" && c.params["type"] === "drop"), false, "no drop after the takeover");
   assert.ok(h.sent.some((c) => c.method === "Input.cancelDragging"), "the intercepted drag is cancelled");
+  h.destroy();
+});
+
+test("a takeover while the intercepted drop is in flight sends no reset after the drop", async () => {
+  const h = harness();
+  const tabRef = await openTab(h);
+  h.onSend((call) => {
+    if (isMouse("mouseMoved")(call) && call.params["buttons"] === 1) h.intercept();
+    if (call.method === "Input.dispatchDragEvent" && call.params["type"] === "drop") h.takeOver();
+  });
+  await serveRequest(
+    h.port,
+    reqId(10),
+    { op: "drag", tabRef, from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 210, y: 10 } } },
+    60_000,
+    () => 0,
+  );
+  await settle();
+  const dropAt = h.sent.findIndex((c) => c.method === "Input.dispatchDragEvent" && c.params["type"] === "drop");
+  assert.ok(dropAt >= 0, "the drop went out");
+  assert.deepEqual(
+    h.sent.slice(dropAt + 1).filter((c) => c.method === "Input.cancelDragging" || isMouse("mouseReleased")(c)),
+    [],
+    "the drop consumed the press",
+  );
+  h.destroy();
+});
+
+test("a release still waiting to reach the page goes out before the next lease's input", async () => {
+  let openGate: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (openGate = resolve));
+  // The release runs in a kind "any" injection window; here its wake is slow, every other input goes at once.
+  const h = harness({ inject: async (_tabId, run, opts) => (opts?.kind === "any" ? gate.then(run) : run()) });
+  const tabRef = await openTab(h);
+  let clock = 0;
+  h.onSend((call) => {
+    if (isMouse("mousePressed")(call) && call.params["x"] === 12) clock = 120_000;
+  });
+  const first = await serveRequest(h.port, reqId(11), { op: "click", tabRef, target: { kind: "point", point: { x: 12, y: 9 } } }, 60_000, () => clock);
+  assert.equal(first.kind, "unknown");
+  clock = 0;
+  const second = serveRequest(h.port, reqId(12), { op: "click", tabRef, target: { kind: "point", point: { x: 80, y: 70 } } }, 60_000, () => clock);
+  setImmediate(openGate);
+  assert.equal((await second).kind, "ok");
+  await settle();
+  const releaseAt = h.sent.findIndex((c) => isMouse("mouseReleased")(c) && c.params["buttons"] === 0 && c.params["x"] === 12);
+  const nextPressAt = h.sent.findIndex((c) => isMouse("mousePressed")(c) && c.params["x"] === 80);
+  assert.ok(releaseAt >= 0 && nextPressAt >= 0, "both went out");
+  assert.ok(releaseAt < nextPressAt, `the old button is released (at ${releaseAt}) before the next press (at ${nextPressAt})`);
   h.destroy();
 });
 
