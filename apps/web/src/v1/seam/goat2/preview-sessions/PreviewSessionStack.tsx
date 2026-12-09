@@ -33,6 +33,7 @@ import { deriveThread } from "../../../../host/store.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { useGoat2HostedBrowserTab } from "../browser/Goat2BrowserHost.tsx";
+import { useEscapeLayer } from "../cua/useEscapeLayer.ts";
 import {
   clearDesktopExplicitHumanTakeover,
   explicitTakeoverTabIdsForThread,
@@ -157,6 +158,15 @@ function CardHeaderIcon({ card }: { readonly card: PreviewCard }) {
     );
   }
   return <ComputerUseIcon className="size-4" />;
+}
+
+/** A dialog, menu or listbox owns Escape before the card behind it: the one the key comes from, or any open popup. */
+const ESCAPE_OWNER_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+const OPEN_POPUP_SELECTOR = ':is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])[data-open]';
+
+function isInsideEscapeOwner(target: EventTarget | null): boolean {
+  if (target instanceof Element && target.closest(ESCAPE_OWNER_SELECTOR) !== null) return true;
+  return typeof document !== "undefined" && document.querySelector(OPEN_POPUP_SELECTOR) !== null;
 }
 
 function CardTooltip({
@@ -396,17 +406,15 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
   const storedPinned = usePreviewSessionStack((state) => (threadId ? state.pinned[threadId] ?? EMPTY_PINNED : EMPTY_PINNED));
   const toggleStoredPin = usePreviewSessionStack((state) => state.togglePin);
   const syncStoredPinned = usePreviewSessionStack((state) => state.syncPinned);
-  useEffect(() => {
-    if (!expanded || dockedHidden) return;
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      event.preventDefault();
-      event.stopPropagation();
-      setExpanded(null);
-    };
-    window.addEventListener("keydown", onEscape, true);
-    return () => window.removeEventListener("keydown", onEscape, true);
-  }, [dockedHidden, expanded, threadId, setStoredExpanded]);
+  // Bare Escape collapses the expanded card without stopping automation, as the overlay-panel layer of the Escape
+  // coordinator: a popover, dialog or menu above the card (its own session-info popover included) answers first.
+  useEscapeLayer({
+    tier: "overlayPanel",
+    enabled: expanded !== null && !dockedHidden,
+    claims: (event) =>
+      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && openInfoCardId === null && !isInsideEscapeOwner(event.target),
+    onEscape: () => setExpanded(null),
+  });
   useEffect(() => {
     if (threadId) {
       syncStoredPinned(threadId, cards);
@@ -635,15 +643,6 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
             data-auto-dismissing={isAutoDismissing ? "true" : undefined}
             data-stack-interactive=""
             aria-label={`${target}: ${t(`previewSessions.${status}`)}`}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape" || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-              // Bare Escape collapses an expanded preview card without stopping automation.
-              if (large) {
-                event.preventDefault();
-                event.stopPropagation();
-                setExpanded(null);
-              }
-            }}
             className={`group/card pointer-events-auto shrink-0 overflow-hidden rounded-xl border bg-popover/95 p-0 text-popover-foreground shadow-md backdrop-blur-sm transition-opacity duration-300 motion-reduce:transition-none ${isAutoDismissing ? "opacity-60" : ""}`}
             style={{
               width: isDevice

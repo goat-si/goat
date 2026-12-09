@@ -18,6 +18,23 @@ export interface HeldInputSnapshot {
   readonly keys: ReadonlyArray<HeldKey>;
 }
 
+/** Thrown inside a send when its lease ended before the input went out: nothing reached the page. */
+export const NOT_DISPATCHED: Error = new Error("The CDP lease ended before the input went out.");
+
+/** One snapshot of several, each button and key once (the first snapshot's press point wins); null when nothing is held. */
+export function mergeHeldInput(snapshots: ReadonlyArray<HeldInputSnapshot | null>): HeldInputSnapshot | null {
+  const buttons = new Map<string, HeldButton>();
+  const keys = new Map<string, HeldKey>();
+  for (const snapshot of snapshots) {
+    for (const b of snapshot?.buttons ?? []) if (!buttons.has(b.button)) buttons.set(b.button, b);
+    for (const k of snapshot?.keys ?? []) {
+      const id = k.code !== undefined && k.code !== "" ? k.code : k.key;
+      if (!keys.has(id)) keys.set(id, k);
+    }
+  }
+  return buttons.size === 0 && keys.size === 0 ? null : { buttons: [...buttons.values()], keys: [...keys.values()] };
+}
+
 export interface HeldAgentInput {
   /** Records an input step whose receipt is dispatched or unknown (an unknown press may have landed). */
   note(method: string, params: Record<string, unknown>, receipt: "dispatched" | "unknown"): void;
