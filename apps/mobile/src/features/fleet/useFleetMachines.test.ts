@@ -341,6 +341,30 @@ describe("Plane ① authoritative host counts", () => {
     expect(merged[0]).toMatchObject({ runningCount: 0, waitingCount: 0 });
   });
 
+  it("does not let a cached hot-shell count come back on a machine switched Off on its hub (#4778)", () => {
+    const id = EnvironmentId.make("p1-switched-off");
+    const summaries = buildFleetMachineSummaries([{ environmentId: id, label: "Laptop", connectionState: "switched_off" }]);
+    const merged = applyHotShellSummariesToNonLiveMachines(summaries, {
+      liveMachineIds: new Set(),
+      hotShellSnapshot: {
+        schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+        savedAt: 0,
+        lastRoute: null,
+        activeMachineId: null,
+        machines: [
+          { id: String(id), name: "Laptop", status: "online", route: "via-home", waiting: 2, running: 3, unread: 0, lastActivityMs: 0, summarySeq: 1 },
+        ],
+        cards: [],
+        pinnedBots: [],
+        inboxCounts: { needsYou: 0, unread: 0, pendingApprovals: 0 },
+        cursors: {},
+        composerDrafts: {},
+        outboxCount: 0,
+      },
+    });
+    expect(merged[0]).toMatchObject({ status: "switched_off", runningCount: 0, waitingCount: 0 });
+  });
+
   it("never regresses to an out-of-order lower counterSeq and adopts a new storeEpoch", () => {
     const environmentId = EnvironmentId.make("p1-seq");
     const hostCounts = (work: { running: number; attention: number; storeEpoch: string; counterSeq: number }) => {

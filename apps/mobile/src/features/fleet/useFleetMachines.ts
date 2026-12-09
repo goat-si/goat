@@ -241,7 +241,8 @@ export function applyHotShellSummariesToNonLiveMachines(
   let changed = false;
   const merged = summaries.map((summary) => {
     const id = String(summary.environmentId);
-    if (options.liveMachineIds.has(id) || summary.hostCounted) {
+    // Switched Off on its hub (#4778): the cached counts are from before the switch, like its host's.
+    if (options.liveMachineIds.has(id) || summary.hostCounted || summary.status === "switched_off") {
       return summary;
     }
     const cached = cachedById.get(id);

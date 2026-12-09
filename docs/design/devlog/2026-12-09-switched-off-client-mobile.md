@@ -43,3 +43,40 @@ works now.
   `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts origin/goat2 HEAD`.
 - NOT RUN by rule: simulator boot (macmini: no Xcode builds, owner directive 2026-12-09).
 
+## Done line (narrowed after the A-Gate)
+
+The phone reads a machine as switched off when its fleet snapshot carries `status.enabled === false`: the whole-fleet
+feed (`subscribe_fleet`, the fallback) and any injected snapshot. Current hosts answer `subscribe_fleet_summary` first,
+and `FleetMachineSummary` has no `enabled` (`crates/goat2-contracts/src/machine.rs`, not copied by
+`crates/goat2-host-ws/src/ws/feeds_fleet.rs` `project_fleet_summary`), so on those hosts the phone still sees
+`state: "online"` until a host slice adds the field and `fleetMachineOfSummary` copies it. The mobile code here is ready
+for that. Follow-up (Rust + contracts lane): add `enabled` (and `hidden`) to `FleetMachineSummary`.
+
+## Plan audit (Grok xai/grok-4.7 xhigh, round 1): no P0; P1s folded
+
+- `sameFleetMembers` (`packages/goat2-client/src/fleet.ts`) compared raw `state`, so an Off flip alone never
+  republished the phone's fleet (`fleetInterest.ts`): it now compares `fleetMachineState` (red test in `fleet.test.ts`).
+- Summary feed has no `enabled`: done line narrowed above.
+- Stale counts: a switched-off machine keeps no host counts on the phone, its counter entry is `offline`, and
+  `applyHotShellSummariesToNonLiveMachines` no longer fills cached counts back on it (red test).
+- Folded P2s: the bot row ternary maps `switched_off` explicitly; `mapConnectionStateToFleetStatus` checks
+  `switched_off` before the transport's sleeping return. `switched_off` is offline (health filter), never online.
+- GOAT 1 (`origin/dev` `apps/web/src/components/settings/ConnectionsSettings.logic.ts:128-129`) reads a switched-off
+  entry as Off before its live phase; v1 has no presence bit and no summary that strips `enabled`.
+
+## Verification
+
+- Red first on base, green after: `fleetMachineState.test.ts` (new), `fleetLiveHeads.test.ts`, `fleetCounters.test.ts`
+  (`orderFleetMachines` offline, `hostCountedRemoteMachines`), `fleet.test.ts` (`sameFleetMembers`); mobile
+  `useFleetMachines.test.ts` (switched-off row and hot-shell), `FleetSwitcherSheet.test.tsx`, `mobileBotComputerRows.test.ts`,
+  `SettingsAboutRouteScreen.test.tsx` (iOS URL is `join/zJ5YWq8h`, never `join/4PXeSgXv`). The mobile
+  `fleetLiveHeads.test.ts` case passes through the shared client fix.
+- `@goat2/client`: vitest 76 files / 604 tests, `tsc -p tsconfig.json` clean.
+- `apps/mobile`: full `pnpm run test` (unit + react) 842 files / 8085 passed, 1 skipped (before the hot-shell fold);
+  after it fleet, goat-bot, About and i18n 137 files / 1218 passed; `tsc --noEmit` clean.
+- `pnpm check:ratchets` pass, `python3 scripts/v1-lift.py --check` 0 problems,
+  `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- NOT RUN: GOAT Dev iPhone simulator boot and screenshot (owner directive 2026-12-09 for this lane: no Xcode builds on the
+  macmini; PR labelled `ui-screenshot-waived` on the owner's instruction). NOT RUN: cargo (pure TS, no Rust touched).
+
+
