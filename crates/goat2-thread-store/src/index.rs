@@ -70,6 +70,19 @@ pub fn is_corruption(err: &rusqlite::Error) -> bool {
         if e.code == ErrorCode::NotADatabase || e.code == ErrorCode::DatabaseCorrupt)
 }
 
+/// True when a stored row decodes to the wrong shape (a NULL id, text where a mark belongs). A cut
+/// or zero-filled page can read back as such rows without SQLITE_CORRUPT (SQLite returns the
+/// missing bytes of a short read as zeros), so [Index::load_all] treats them as damage in a
+/// rebuildable cache.
+pub fn is_damaged_row(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..)
+    )
+}
+
 fn remove_files(path: &Path) -> std::io::Result<()> {
     for suffix in ["", "-wal", "-shm"] {
         let mut p = path.as_os_str().to_owned();
