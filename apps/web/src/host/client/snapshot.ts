@@ -1,9 +1,9 @@
 // HostClient layer 1: the published snapshot, card publishing and card watchers, change notification, the local cache write and the raw frame send.
 import { publishCardRevision } from "../cardRevisions.ts";
-import { threadKey } from "../threadIdentity.ts";
 import { goat2PerfHook } from "../perfHook.ts";
 import { clearEndedThreadTransient, isEndedCardStatus, type HostState } from "../store.ts";
 import type { ClientFrame, LogLine, ThreadCard } from "../wire.ts";
+import { selectCachedCards, selectCachedThreads } from "@goat2/client";
 import { CACHE_LINES, type CardChanges, CARD_WATCH_INTERVAL_MS, CARD_PUBLISH_MS, CARD_PUBLISH_HIDDEN_MS, type CardWatcher, type HostSnapshot, TOOL_OUTPUT_BATCH_MS } from "./shared.ts";
 import { CACHE_CARDS_MAX, CACHE_THREADS_MAX } from "./cache.ts";
 import { HostClientState } from "./state.ts";
@@ -188,44 +188,13 @@ export abstract class HostClientSnapshot extends HostClientState {
   protected saveCache() {
     if (!this.cache || this.snapshot.accessRefused) return;
     const allCards = this.snapshot.state.cards;
-    const cardList = Object.values(allCards);
-    let cards: Record<string, ThreadCard>;
-    if (cardList.length <= CACHE_CARDS_MAX) {
-      cards = allCards;
-      this.cardsShared = true;
-    } else {
-      const priority: ThreadCard[] = [];
-      const running: ThreadCard[] = [];
-      const rest: ThreadCard[] = [];
-      for (const c of cardList) {
-        if (c.kind === "bot" || Boolean(c.pinnedAt) || c.status === "needs_you" || (c.openAsks ?? 0) > 0 || (c.openResends ?? 0) > 0) {
-          priority.push(c);
-        } else if (c.status === "running") {
-          // Running work next (docs/lanes/goat2_fleet_scale_100.md W5): at 100 machines the first paint after a
-          // restart shows the threads in flight, not only the newest idle ones; waiting ones still come first.
-          running.push(c);
-        } else {
-          rest.push(c);
-        }
-      }
-      const byRecent = (a: ThreadCard, b: ThreadCard) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id);
-      priority.sort(byRecent);
-      running.sort(byRecent);
-      rest.sort(byRecent);
-      const selected = [...priority, ...running, ...rest].slice(0, CACHE_CARDS_MAX);
-      cards = Object.fromEntries(selected.map((c) => [threadKey(c.id, c.machine), c]));
-    }
+    // Waiting, pinned and bot cards first, then running ones, then the newest (@goat2/client cardCache.ts).
+    const cards = selectCachedCards(allCards, CACHE_CARDS_MAX);
+    // The published map itself goes to the cache: a later card must copy it first.
+    if (cards === allCards) this.cardsShared = true;
     const lines: Record<string, LogLine[]> = {};
     const replayRules: Record<string, number> = {};
-    const threadEntries = Object.values(this.snapshot.state.threads)
-      .filter((t) => t.lines.length > 0)
-      .sort((a, b) => {
-        const ua = allCards[a.threadId]?.updatedAt ?? "";
-        const ub = allCards[b.threadId]?.updatedAt ?? "";
-        return ub.localeCompare(ua) || b.threadId.localeCompare(a.threadId);
-      })
-      .slice(0, CACHE_THREADS_MAX);
-    for (const t of threadEntries) {
+    for (const t of selectCachedThreads(Object.values(this.snapshot.state.threads), allCards, CACHE_THREADS_MAX)) {
       lines[t.threadId] = t.lines.slice(-CACHE_LINES);
       if (t.replayRule !== undefined) replayRules[t.threadId] = t.replayRule;
     }

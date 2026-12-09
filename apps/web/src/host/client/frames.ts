@@ -6,9 +6,8 @@ import { recordCardsReset } from "../sendTrace.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "../wire.ts";
 import type { HostFrame, LogLine } from "../wire.ts";
 import { sanitizeProviderEntries } from "../../providers/sanitize.ts";
-import { collectAcceptedClientRequestIds, foldInboxSnapshot, isStaleCardUpdate, namesRejectedCommand, orderFleetMachines, rejectedCommandType, unsupportedCommandResult } from "@goat2/client";
+import { collectAcceptedClientRequestIds, foldInboxSnapshot, isStaleCardUpdate, namesRejectedCommand, orderFleetMachines, parseUsageLedgerCommandValue, parseUsageLedgerSnapshot, rejectedCommandType, unsupportedCommandResult } from "@goat2/client";
 import { NO_STORAGE_CLEANUP, type AgentCursorFrameEvent, THREAD_STREAM_FRAMES, type ComputerUseStateSnapshot, INITIAL_COMPUTER_USE_STATE } from "./shared.ts";
-import { extractUsageLedgerSnapshot, extractUsageLedgerFromCommandValue } from "./usageLedger.ts";
 import { HostClientConnection } from "./connection.ts";
 
 export abstract class HostClientFrames extends HostClientConnection {
@@ -369,7 +368,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     // Usage ledger (subscribe_usage / query_usage): tolerate older hosts gracefully without breaking the WS connection.
     if (frame.type === "usage") {
       if (frame.subId === this.usageSubId) {
-        const parsed = extractUsageLedgerSnapshot(frame.snapshot);
+        const parsed = parseUsageLedgerSnapshot(frame.snapshot);
         this.set(parsed ? { usageLedger: parsed, usageLedgerUnavailable: false } : { usageLedgerUnavailable: true });
       }
       return;
@@ -551,7 +550,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       if (usageWaiter) {
         this.usagePending.delete(frame.reqId);
         clearTimeout(usageWaiter.timer);
-        const parsed = frame.ok ? extractUsageLedgerFromCommandValue(frame.value) : null;
+        const parsed = frame.ok ? parseUsageLedgerCommandValue(frame.value) : null;
         if (parsed) this.set({ usageLedger: parsed, usageLedgerUnavailable: false });
         usageWaiter.resolve(parsed);
         return;

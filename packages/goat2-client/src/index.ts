@@ -42,6 +42,7 @@ export {
   type PersistThrottle,
 } from "./cardSync.ts";
 export { cardSnoozed, type SnoozeFields } from "./cardSnooze.ts";
+export { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
 export {
   CONTEXT_MENTION_ID_PATTERN,
   MAX_COMPOSER_CONTEXT_RECORDS,
@@ -340,6 +341,7 @@ export {
   threadKeyParts,
 } from "./threadIdentity.ts";
 export { utf8ByteLength } from "./utf8.ts";
+export { parseUsageLedgerCommandValue, parseUsageLedgerSnapshot } from "./usageLedger.ts";
 export {
   CLIENT_FRAME_MAX_BYTES,
   HOST_SILENCE_TIMEOUT_MS,

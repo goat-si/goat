@@ -1,5 +1,6 @@
-// Usage ledger frame validation for HostClient (split out of client.ts).
-import type { UsageLedgerSnapshot } from "../wire.ts";
+// Usage ledger validation shared by the web host client and the phone runtime: a ledger frame from the host is checked
+// row by row before a Usage page reads it.
+import type { UsageLedgerSnapshot } from "@goat2/contracts-rs";
 
 const USAGE_LEDGER_AGGREGATE_NUMBERS = [
   "eventCount", "inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens", "reasoningTokens", "totalTokens",
@@ -20,7 +21,6 @@ function isUsageLedgerRowList(value: unknown, row: (rec: Record<string, unknown>
   return Array.isArray(value) && value.every((item) => isPlainRecord(item) && typeof item.provider === "string" && isUsageLedgerAggregateLike(item.aggregate) && row(item));
 }
 
-/** Every row the Usage page reads is checked, so a malformed frame reads as "could not report usage", never a crash. */
 function isUsageLedgerBucketLike(value: unknown): boolean {
   if (!isPlainRecord(value)) return false;
   return (
@@ -41,7 +41,9 @@ function isUsageLedgerBucketLike(value: unknown): boolean {
   );
 }
 
-export function extractUsageLedgerSnapshot(value: unknown): UsageLedgerSnapshot | null {
+/** A host usage ledger (subscribe_usage `usage` frame, query_usage answer) with every row the Usage page reads checked, or
+ * null: a malformed ledger reads as "could not report usage", never a crash in the page. */
+export function parseUsageLedgerSnapshot(value: unknown): UsageLedgerSnapshot | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const rec = value as Record<string, unknown>;
   if (
@@ -57,13 +59,15 @@ export function extractUsageLedgerSnapshot(value: unknown): UsageLedgerSnapshot 
   return value as UsageLedgerSnapshot;
 }
 
-export function extractUsageLedgerFromCommandValue(value: unknown): UsageLedgerSnapshot | null {
+/** The ledger in a query_usage command value (`usageLedger`, `snapshot`, `usage` or the value itself), or null. */
+export function parseUsageLedgerCommandValue(value: unknown): UsageLedgerSnapshot | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const rec = value as Record<string, unknown>;
   return (
-    extractUsageLedgerSnapshot(rec.usageLedger) ??
-    extractUsageLedgerSnapshot(rec.snapshot) ??
-    extractUsageLedgerSnapshot(rec.usage) ??
-    extractUsageLedgerSnapshot(rec)
+    parseUsageLedgerSnapshot(rec.usageLedger) ??
+    parseUsageLedgerSnapshot(rec.snapshot) ??
+    parseUsageLedgerSnapshot(rec.usage) ??
+    parseUsageLedgerSnapshot(rec)
   );
 }
+

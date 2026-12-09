@@ -486,4 +486,17 @@ describe("phone wire", () => {
     expect((err as Goat2CommandError).code).toBe("permission_denied");
     expect((err as Goat2CommandError).reason).toBe("not_authorized");
   });
+  it("refuses a malformed usage ledger and keeps a missing one as unsupported (null)", async () => {
+    // A ledger missing its buckets and rows: the wire type cannot say it, so the fixture is cast.
+    const malformedValue = { usageLedger: { generatedAt: "2026-12-01T12:00:00.000Z", today: { window: "today" } } } as unknown as Record<string, never>;
+    const malformedHost = makeHostDouble({
+      queryUsage: () => ({ type: "command_result", ok: true, value: malformedValue }),
+    });
+    const err = await run(scoped((_h, w) => Effect.flip(w.queryUsage()), malformedHost));
+    expect(err).toBeInstanceOf(Goat2WireError);
+    expect((err as Goat2WireError).message).toBe("The host sent a malformed usage ledger.");
+
+    const emptyHost = makeHostDouble({ queryUsage: () => ({ type: "command_result", ok: true, value: {} }) });
+    expect(await run(scoped((_h, w) => w.queryUsage(), emptyHost))).toBeNull();
+  });
 });
