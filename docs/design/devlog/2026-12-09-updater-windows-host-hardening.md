@@ -34,41 +34,76 @@ Baseline `origin/goat2` `e3ba18d2d3` (the issue audited 3f0af70281e; the cited c
   REG_SZ with %VAR% entries expanded; no zip ADS or reparse check; no lock retry on Move-Item and shim swaps.
 
 ## Decisions
+Revised after plan audit round 1 (codex gpt-6.1-terra xhigh: reject, P1 1-5, P2 6-12); each change names its finding.
+
 1. Task XML through the Task Scheduler COM API: one PowerShell query prints `absent` (HRESULT 0x80070002/3) or
    `xml:<base64 of UTF-16LE>`; base64 is ASCII in every code page. It replaces schtasks /Query /XML and task_exists.
+   Every comparison (`self.xml()? != *original`, created readback) compares two COM reads, so both sides come from
+   the same serializer; the full-definition comparison stays strict (audit P2-6). Any other failure refuses.
 2. `process_executable` and `process_exited` use Win32 (OpenProcess with PROCESS_QUERY_LIMITED_INFORMATION,
-   QueryFullProcessImageNameW, GetExitCodeProcess): no PowerShell, readable across elevation, no polling storm.
-3. A crate helper `lock_retry` retries only Windows 5/32/33 (never on Unix) on a bounded backoff (50 ms doubling to
-   1 s, about 10 s in all) with an injected sleeper, so tests use no real time. Used by the publish rename, the shim
-   swap, rename-aside (both renames and the restore; a failed restore is now reported), run_fresh_program, the
-   post-install health check and Stage::drop. The installer gets the same bounded retry around Move-Item and shim swaps.
-4. Breakaway: on os error 5 the fallback runs only when the job does not set JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE; a job
-   that kills on close, or a job query that fails, refuses with a clear error. `LiveUnmanaged::start` passes
-   `serve --wait` so the new server waits for the old one's store lock.
-5. Junction recovery: an empty plain folder at the stable link (no reparse attribute) counts as absent; `point`
-   reuses it and `remove` deletes it. A non-empty folder or another reparse point is still refused.
-6. Path casing without renaming existing tasks: the hash stays as it is. On Windows, dispatch/update first adopt the
-   data dir spelling recorded in an existing \GOAT 2\ task (its description `data-dir=<path>`, read as base64) when
-   it equals the given one ignoring case, so c:\x and C:\X find the same task and junction. host.json dataDir and task
-   Command/UserId comparisons ignore case on Windows only.
-7. System tools by full path on Windows: powershell.exe, schtasks.exe and curl resolve under GetSystemDirectoryW
-   (WindowsPowerShell\v1.0\powershell.exe, schtasks.exe, curl.exe); unchanged on Unix.
-8. SSH: FIND_HOST runs the goat2-host.exe the shim names (no cmd.exe parsing); the Windows activation starts detached
-   through Win32_Process.Create (outside the SSH session's job) with a run folder and exit code receipt, read by a
-   Windows activation_result_command, mirroring the POSIX receipt.
-9. Lifecycle: a failed fresh install deletes exactly the task it created and the junction it made; Uninstall removes the
-   owned junction; redirect_to_log opens the log before leaving the console.
-10. Installer: -LiteralPath wherever a user path is passed; the user Path is read raw from HKCU\Environment and written
-    back as REG_EXPAND_SZ (unexpanded); zip entries with ':' or the reparse attribute (0x400) are refused.
+   QueryFullProcessImageNameW, GetExitCodeProcess). Only ERROR_INVALID_PARAMETER (no such pid) or an exit code other
+   than STILL_ACTIVE means exited; access denied and every other failure stay errors (audit P2-7). The handle is an
+   OwnedHandle. The existing PID/owner/instance checks around these calls stay as they are.
+3. A crate helper `lock_retry` retries Windows 5/32/33 (never on Unix) on a bounded backoff (50 ms doubling to 1 s,
+   11.55 s in all) with an injected sleeper, so tests use no real time. The existing Linux ETXTBSY (26) retries stay
+   (audit P2-8). Used on raw io::Error values by the publish rename, the shim swap and rename-aside (both renames and the
+   restore; a failed restore is now reported with both errors); on error text by run_fresh_program and the post-install
+   health check. Stage::drop retries its removal and logs a leftover folder with tracing (it cannot return an error).
+   The installer gets the same bounded retry around the version Move-Item and all three shim swaps (pen included).
+4. Breakaway (audit P1-1, P1-2): `spawn_with_breakaway_fallback` keeps its behaviour. Instead the unmanaged update path
+   (update/run.rs, `UnmanagedHost::preflight`) checks before it stops anything that a server it starts will not die with
+   this process: not in a job, or a job that allows breakaway, or a job without JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+   A kill-on-close job without breakaway, or a job query that fails, refuses the update with nothing changed. The check
+   is a pure decision over (in job, limit flags) tested on every OS plus a Windows-only query. `serve --wait` is not
+   added: the stop already confirms the old pid exited (its store lock is free), and a waiting child would race the
+   rollback start.
+5. Junction (audit P2-9): a new junction is built at a sibling temporary name and renamed onto the link, so a crash
+   never leaves a plain folder at the link. A plain empty folder already at the link (left by the old create-then-set
+   order) holds nothing, so `read` answers None for it, `point` removes it and publishes the new junction, and
+   `remove` deletes it. A non-empty folder, a file or another reparse point is still refused.
+6. Path casing without renaming existing tasks (audit P1-3): the hash stays as it is. Every Windows entry that derives a
+   task name or stable link (`dispatch`, `update`, `status_for_update`) first adopts the data dir spelling recorded in
+   the description (`data-dir=<path>`, read as base64) of a `\GOAT 2\` task when it equals the given one ignoring case
+   but not exactly. Exactly one such spelling is adopted; two or more different spellings refuse; a folder that does not
+   exist adopts nothing; any other COM failure refuses. The description is a hint only: the adopted spelling then goes
+   through the unchanged full ownership check (command, URI, --service-unit, arguments), so a foreign task with a
+   matching description is still refused. host_process compares host.json dataDir and the /health dataDir with Windows
+   path equality (ASCII case and plain/verbatim form) on Windows and exact bytes elsewhere; PID, owner and token checks
+   are unchanged. The task Command (already in plain form) and Principal/LogonTrigger UserId compare ignoring case;
+   arguments and every other element stay exact.
+7. System tools by full path on Windows (audit P2-12): powershell.exe, schtasks.exe (task::ProcessRunner, so the
+   service and the transient-task code in windows_detached.rs) and curl (update/release.rs passes the resolved path to
+   systemd::ProcessRunner) resolve under GetSystemDirectoryW; no PATH fallback when the file is missing; Unix unchanged.
+8. SSH (audit P1-4): FIND_HOST runs the goat2-host.exe a marked shim names: the shim's first line must be the installer
+   marker and its command must match `"%~dp0..\versions\<version>\goat2-host.exe" %*` with a valid version, and the
+   exe must exist; else goat2-host.exe (an .exe only) on PATH; never the .cmd. The Windows activation keeps the POSIX
+   receipt contract: it makes `%LOCALAPPDATA%\goat2-host\activation\<run id>` (hex id, fails if it exists), writes an
+   activate.ps1 there whose values are PowerShell-quoted, starts it with Win32_Process.Create (System32 PowerShell,
+   `-File "<path>"`; a non-zero ReturnValue or no ProcessId fails at once), then waits up to 600 s for `code` (written as
+   code.tmp then renamed), prints `out` on stderr and exits with the code (124 when it still runs). The Windows
+   `activation_result_command` prints `ACTIVATION_CODE=<code|running|gone>` and removes the folder only after a code.
+   That WMI-started processes survive the SSH session is the design assumption; it is listed under NOT RUN until a
+   real Windows OpenSSH disconnect run proves it.
+9. Lifecycle (audit P2-10): `undo_install` for a failed fresh registration deletes the task only when it still equals the
+   created readback (after ensuring it is idle) and then goes on to restore the junction (the early return skipped it).
+   Uninstall checks the stable link is this install's before deleting anything, deletes the task, then removes the
+   link; an uninstall that finds no task still removes an owned leftover link, so a failed link removal is retried.
+   `redirect_to_log` opens the log and NUL before it leaves the console.
+10. Installer (audit P2-11): folders are created with [IO.Directory]::CreateDirectory and listed with -LiteralPath; the
+    user Path is read from HKCU\Environment with DoNotExpandEnvironmentNames, its value kind kept (REG_EXPAND_SZ when
+    new), and a settings change is broadcast; zip entries whose name holds ':' or whose attributes carry 0x400
+    (reparse point) are refused, in addition to the existing traversal and symlink checks.
 
 Scope: crates/goat2-host-service Windows service/update/SSH paths and scripts/install-goat2-server.ps1. Not touched:
 fleet_updater*, runtime_install* (#4746-#4751), apps/desktop NSIS (#4764), manifest signing (#4762), systemd/launchd
 (#4765).
 
 Verification: red-first unit tests for every pure piece (COM XML parse, retry schedule and codes, breakaway decision,
-junction leftover detection, case-insensitive data dir matching and adoption, system tool paths, SSH activation and
-FIND_HOST scripts, undo/uninstall sequences through the fake runner); cargo test -p goat2-host-service, fmt, clippy,
-cargo check --target x86_64-pc-windows-msvc, pnpm check:ratchets, check-discipline.
+junction leftover handling, Windows data dir equality and adoption, system tool paths, SSH activation and FIND_HOST
+scripts, undo/uninstall sequences through the fake runner); cargo test -p goat2-host-service, fmt, clippy,
+cargo check --target x86_64-pc-windows-msvc, pnpm check:ratchets, check-discipline. Real Windows runs (audit P1-5):
+the Windows-only unit tests and the COM/Win32/WMI behaviour need a Windows machine; whatever cannot be run there is
+listed under NOT RUN in this devlog and the PR.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
