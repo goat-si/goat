@@ -5,6 +5,7 @@ pub const LIMIT_PROCESS_MEMORY: u32 = 0x0000_0100;
 pub const LIMIT_DIE_ON_UNHANDLED_EXCEPTION: u32 = 0x0000_0400;
 pub const LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
 pub const LIMIT_SILENT_BREAKAWAY_OK: u32 = 0x0000_1000;
+pub const LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 pub const UILIMIT_ALL: u32 = 0x0000_00FF;
 
 /// Per-process memory ceiling, as the Linux address-space limit.
@@ -39,7 +40,8 @@ impl JobLimits {
             limit_flags: LIMIT_ACTIVE_PROCESS
                 | LIMIT_PROCESS_MEMORY
                 | LIMIT_PROCESS_TIME
-                | LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+                | LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+                | LIMIT_KILL_ON_JOB_CLOSE,
             active_process_limit: 1,
             per_process_user_time_100ns: MAX_PROCESS_TIME_100NS,
             process_memory_limit: MAX_PROCESS_MEMORY,
@@ -54,7 +56,7 @@ pub fn check_job_limits(limits: &JobLimits) -> Result<(), String> {
     if flags & (LIMIT_BREAKAWAY_OK | LIMIT_SILENT_BREAKAWAY_OK) != 0 {
         return Err("job allows breakaway".into());
     }
-    if flags & LIMIT_ACTIVE_PROCESS == 0 || limits.active_process_limit > 1 {
+    if flags & LIMIT_ACTIVE_PROCESS == 0 || limits.active_process_limit != 1 {
         return Err(format!(
             "active process limit must be 1, found {}",
             if flags & LIMIT_ACTIVE_PROCESS == 0 {
@@ -80,6 +82,10 @@ pub fn check_job_limits(limits: &JobLimits) -> Result<(), String> {
     }
     if flags & LIMIT_DIE_ON_UNHANDLED_EXCEPTION == 0 {
         return Err("job must end the process on an unhandled exception".into());
+    }
+    // Without it, closing the last job handle would leave the process running unconfined.
+    if flags & LIMIT_KILL_ON_JOB_CLOSE == 0 {
+        return Err("job must kill the process when the job is closed".into());
     }
     Ok(())
 }

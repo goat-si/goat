@@ -1,15 +1,19 @@
 # Screen cell process isolation
 
-The child invokes `isolation::apply()` once in its dedicated, single-threaded
-process after boot and before accepting untrusted code. If it returns an error, it terminates the
+The child invokes `isolation::apply()` once in its dedicated process after boot
+and before accepting untrusted code (on Unix the process is single-threaded at
+that point; on Windows the protocol's stdin and stdout threads already run and
+use only the standard handles). If it returns an error, it terminates the
 child immediately: restrictions are irreversible and may have been applied
 only partially. The parent must enforce a wall-clock deadline and kill the
 child on timeout. This helper does not replace QuickJS heap, stack, or per-cell
 limits. It must never run in the host process.
 
 The child must start with stdin, stdout and stderr connected only to trusted
-protocol pipes, without secrets in process memory or inherited mappings. Other
-file descriptors are closed and the environment is emptied. CPU time is 60 seconds cumulative over the child lifetime,
+protocol pipes, without secrets in process memory or inherited mappings, and
+the environment is emptied on every platform. The rest of this paragraph is
+Unix; the Windows bullet below lists its own limits. Other file descriptors are
+closed. CPU time is 60 seconds cumulative over the child lifetime,
 open descriptors are limited to three, process count to zero, and core dumps to
 zero; stricter inherited limits are retained. Process limits are per real user
 on Unix, not a dedicated per-child quota, and may not be enforced for a
@@ -55,7 +59,8 @@ validation with the actual long-lived child and workload.
      the child never nests a job, since Windows refuses nested jobs whose
      hierarchy has UI restrictions) allows no breakaway and limits the process
      to one active process, at most 512 MiB of committed memory and 60 seconds
-     of user CPU time, ends it on an unhandled exception, and sets all eight UI
+     of user CPU time, ends it on an unhandled exception and when the job is
+     closed, and sets all eight UI
      restrictions (desktop, display settings, exit windows, global atoms, user
      handles, clipboard read and write, system parameters).
   4. The child-process mitigation (no child processes, no secure-process

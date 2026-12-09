@@ -430,15 +430,15 @@ mod tests {
         let mut stricter = JobLimits::required();
         stricter.process_memory_limit = 64 * 1024 * 1024;
         stricter.per_process_user_time_100ns = 10_000_000;
-        // Extra flags (the host also sets KILL_ON_JOB_CLOSE, 0x2000) are fine.
-        stricter.limit_flags |= 0x2000;
+        // Extra flags (for example a job-wide memory limit, 0x200) are fine.
+        stricter.limit_flags |= 0x200;
         assert_eq!(policy::check_job_limits(&stricter), Ok(()));
     }
 
     #[test]
     fn windows_job_policy_refuses_each_missing_or_looser_limit() {
         let base = JobLimits::required();
-        let cases: [(&str, JobLimits); 11] = [
+        let cases: [(&str, JobLimits); 13] = [
             (
                 "breakaway",
                 JobLimits {
@@ -513,6 +513,20 @@ mod tests {
                 "unhandled exception",
                 JobLimits {
                     limit_flags: base.limit_flags & !policy::LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+                    ..base
+                },
+            ),
+            (
+                "kill the process",
+                JobLimits {
+                    limit_flags: base.limit_flags & !policy::LIMIT_KILL_ON_JOB_CLOSE,
+                    ..base
+                },
+            ),
+            (
+                "active process",
+                JobLimits {
+                    active_process_limit: 0,
                     ..base
                 },
             ),

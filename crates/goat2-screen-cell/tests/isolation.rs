@@ -115,6 +115,14 @@ fn windows_isolation_probe_child() {
 
     // A job without the host's limits is refused.
     assert!(win::verify_job().is_err());
+    // Spawning still works here, so the refusal below comes from the job.
+    assert!(
+        Command::new(&cmd)
+            .args(["/C", "exit 0"])
+            .status()
+            .unwrap()
+            .success()
+    );
     // Under the host's extended limits the policy accepts the job and a second process is refused.
     win::confine_to_new_job().unwrap();
     let limits = win::job_limits().unwrap();
