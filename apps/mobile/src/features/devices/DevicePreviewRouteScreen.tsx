@@ -256,7 +256,7 @@ export function DevicePreviewScreen({
             id: "shutdown",
             title: shuttingDown ? gt("Shutting down…") : gt("Shut down device"),
             icon: "power",
-            disabled: !preview || shuttingDown,
+            disabled: !preview || shuttingDown || liveAccess.viewOnly,
             onPress: () => void shutDownDevice(),
           },
         ]

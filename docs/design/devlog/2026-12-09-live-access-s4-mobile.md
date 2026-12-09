@@ -42,8 +42,10 @@ later as its own C4 host slice; never a phone path that raises access.
   while in control) and says it is view only. `liveViewStatus.ts` classifies and describes the three refusal reasons,
   so another machine's refusals read honestly too.
 - Device preview (`DevicePreviewRouteScreen.tsx`): off never opens the device stream; view wraps it in
-  `pointerEvents="none"`, disables Home/Back/App switcher/Rotate and shows a view-only line. The host's fence still
-  refuses any input that gets through.
+  `pointerEvents="none"`, disables Home/Back/App switcher/Rotate/Shut down and shows a view-only line. This gate is
+  client-side only: the host fences devices for a peer's `phoneFrame` / `phoneInput`
+  (`crates/goat2-host-core/src/ws/remote_settings.rs:749`), not the device-hub path a phone uses, which a GOAT 2
+  host does not mount on the phone router (`crates/goat2-host-ws/src/ws/phone.rs:525`).
 - 14 new strings in all 9 catalogs.
 
 ## Verification
