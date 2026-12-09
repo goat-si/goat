@@ -261,6 +261,66 @@ describe("GOAT 2 terminal methods", () => {
     expect(state.grid).toMatchObject({ cols: 60, rows: 20 });
   });
 
+  async function rendererWrites(live: boolean, frames: ReadonlyArray<Record<string, unknown>>, take: number) {
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "terminal_list") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              terminals: [{ terminalId: "host-t1", threadId: "thread-1", cwd: "/repo", argv: ["/bin/sh"], title: "sh", cols: 80, rows: 24, live }],
+            },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+      subscriptions: { subscribe_terminal: frames as never },
+    });
+    const events = await run(
+      scoped(
+        (_h, wire) =>
+          attachGoat2Terminal(wire, { threadId: "thread-1", terminalId: "host-t1", cols: 80, rows: 24 }).pipe(
+            Stream.take(take),
+            Stream.runCollect,
+          ),
+        host,
+      ),
+    );
+    let state = EMPTY_TERMINAL_BUFFER_STATE;
+    let cursor = INITIAL_TERMINAL_OUTPUT_CURSOR;
+    const writes: Array<[string, string]> = [];
+    for (const event of events) {
+      state = applyTerminalAttachStreamEvent(state, event);
+      const update = readTerminalOutputUpdate(state.output, cursor);
+      if (update.type === "none") continue;
+      cursor = update.cursor;
+      if (update.data.length > 0) writes.push([update.type, update.data]);
+    }
+    return { writes, state, events };
+  }
+
+  it("keeps a clear (an empty reset) an in-place erase that starts no new attachment", async () => {
+    const { writes, state } = await rendererWrites(true, [
+      { type: "terminal_output", terminalId: "host-t1", cursor: { epoch: 1, position: 3 }, data: "$ x", reset: true },
+      { type: "terminal_output", terminalId: "host-t1", cursor: { epoch: 1, position: 3 }, data: "", reset: true },
+    ], 3);
+    // The erase keeps the modes the running program negotiated, and no new generation resizes it.
+    expect(writes).toEqual([["reset", "$ x"], ["append", "\u001b[H\u001b[2J\u001b[3J"]]);
+    expect(state.lifecycleVersion).toBe(1);
+  });
+
+  it("replays an ended terminal's trimmed history without reporting it running", async () => {
+    const { writes, state, events } = await rendererWrites(false, [
+      { type: "terminal_output", terminalId: "host-t1", cursor: { epoch: 1, position: 4000 }, data: "last lines", reset: false, gap: true },
+      { type: "terminal_exited", terminalId: "host-t1", reason: "exited", exitCode: 0 },
+    ], 3);
+    expect(writes).toEqual([["reset", "last lines"]]);
+    // A snapshot that says running would make the session driver treat the exit after it as a shell that just ended.
+    expect(events.filter((event) => event.type === "snapshot").map((event) => event.snapshot.status)).toEqual(["exited", "exited"]);
+    expect(state.status).toBe("exited");
+  });
+
   it("maps cwd_not_found and missing observed terminal to typed TerminalError", async () => {
     const methods = registerGoat2TerminalMethods();
     expect(Object.keys(methods)).toEqual(

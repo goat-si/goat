@@ -323,6 +323,8 @@ function subscribeTerminalStream(
 ): Stream.Stream<TerminalAttachStreamEvent, TerminalError> {
   // A replay keeps the shared grid the host last reported; the attach-time grid may be stale.
   let grid = { cols: input.snapshot.cols, rows: input.snapshot.rows };
+  // A replay never revives a terminal: output does not turn an exited session running either.
+  let status = input.snapshot.status;
   const liveStream = wire
     .subscribe({
       type: "subscribe_terminal",
@@ -336,17 +338,27 @@ function subscribeTerminalStream(
     .pipe(
       Stream.flatMap((frame) => {
         if (frame.type === "terminal_output") {
-          // reset replays the terminal from the start of a new attach, and gap follows bytes this
-          // reader lost: either way a renderer must start over from this data, as the web drawer does
-          // (seam/state/terminal.ts). A later snapshot makes the output state report a reset, so
-          // native views reset their emulator instead of appending a replay onto stale screen modes.
-          if (frame.reset || frame.gap === true) {
+          // An empty reset is a clear (the host's terminal_clear): erase in place, keeping the modes
+          // the program negotiated and sending it no resize, as v1 publishes `cleared`.
+          if (frame.reset && frame.data.length === 0) {
+            return Stream.succeed<TerminalAttachStreamEvent>({
+              type: "cleared",
+              threadId: input.threadId,
+              terminalId: input.clientTerminalId,
+              sequence: frame.cursor.position,
+            });
+          }
+          // A reset with data replays the terminal from the start of a new attach, and gap follows
+          // bytes this reader lost: either way a renderer must start over from this data, as the web
+          // drawer does (seam/state/terminal.ts). A later snapshot makes the output state report a
+          // reset, so native views reset their emulator instead of appending a replay onto stale modes.
+          if (frame.reset || (frame.gap === true && frame.data.length > 0)) {
             return Stream.succeed<TerminalAttachStreamEvent>({
               type: "snapshot",
               snapshot: {
                 ...input.snapshot,
                 ...grid,
-                status: "running",
+                status,
                 history: frame.data,
                 updatedAt: new Date().toISOString(),
               },
@@ -362,6 +374,7 @@ function subscribeTerminalStream(
           });
         }
         if (frame.type === "terminal_exited") {
+          status = "exited";
           return Stream.succeed<TerminalAttachStreamEvent>({
             type: "exited",
             threadId: input.threadId,

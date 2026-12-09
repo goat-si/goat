@@ -7,6 +7,8 @@ import android.text.SpanWatcher
 import android.text.Spanned
 import android.text.TextWatcher
 import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 
@@ -120,6 +122,39 @@ internal class TerminalTextInputWatcher(
         field.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
       inputMethodManager?.restartInput(field)
     }
+  }
+
+  /**
+   * Committed text leaves the field once the keyboard is done with it, so a soft Backspace may ask to
+   * delete text the field no longer holds; that part is sent as DEL. Text still in the field is
+   * deleted normally and reaches the PTY through the mirror.
+   */
+  fun wrap(connection: InputConnection): InputConnection =
+    object : InputConnectionWrapper(connection, true) {
+      override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+        val missing = beforeLength - textBeforeCursor().length
+        val handled = super.deleteSurroundingText(beforeLength, afterLength)
+        sendMissingDeletes(missing)
+        return handled
+      }
+
+      override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+        val before = textBeforeCursor()
+        val missing = beforeLength - before.codePointCount(0, before.length)
+        val handled = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+        sendMissingDeletes(missing)
+        return handled
+      }
+    }
+
+  private fun textBeforeCursor(): String {
+    val text = field.text ?: return ""
+    val cursor = field.selectionStart.coerceIn(0, text.length)
+    return text.substring(0, cursor)
+  }
+
+  private fun sendMissingDeletes(missing: Int) {
+    if (missing > 0 && !isReadOnly()) emit(TerminalTextInputMirror.DELETE.repeat(missing))
   }
 
   private fun isComposing(text: CharSequence): Boolean {

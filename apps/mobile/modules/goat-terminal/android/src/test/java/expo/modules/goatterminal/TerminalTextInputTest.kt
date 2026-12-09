@@ -22,12 +22,19 @@ class TerminalTextInputTest {
   private class Harness(readOnly: Boolean = false) {
     val sent = mutableListOf<String>()
     val field: EditText
-    val watcher: TerminalTextInputWatcher
+    lateinit var watcher: TerminalTextInputWatcher
     val connection: InputConnection
 
     init {
       val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-      field = EditText(activity).apply {
+      // GoatTerminalView's field wraps its input connection the same way.
+      field = object : EditText(activity) {
+        override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
+          super.onCreateInputConnection(outAttrs)?.let { connection ->
+            // The window can ask for a connection before the watcher below exists.
+            if (this@Harness::watcher.isInitialized) watcher.wrap(connection) else connection
+          }
+      }.apply {
         setSingleLine(true)
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
       }
@@ -114,6 +121,27 @@ class TerminalTextInputTest {
     harness.connection.commitText("a", 1)
     harness.idle()
     assertEquals("ㅎ" + "a", harness.bytes)
+  }
+
+  @Test
+  fun softBackspaceAfterTheFieldWasClearedStillReachesThePty() {
+    val harness = Harness()
+    harness.connection.commitText("a", 1)
+    harness.idle()
+    assertEquals("", harness.field.text.toString())
+    // Gboard deletes through the connection; the committed "a" is no longer in the field.
+    harness.connection.deleteSurroundingText(1, 0)
+    harness.connection.deleteSurroundingTextInCodePoints(1, 0)
+    assertEquals("a" + del + del, harness.bytes)
+  }
+
+  @Test
+  fun softBackspaceOnTextStillInTheFieldIsSentOnce() {
+    val harness = Harness()
+    harness.connection.commitText("ab", 1)
+    harness.connection.deleteSurroundingText(1, 0)
+    harness.idle()
+    assertEquals("ab" + del, harness.bytes)
   }
 
   @Test
