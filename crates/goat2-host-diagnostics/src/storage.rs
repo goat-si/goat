@@ -1386,11 +1386,11 @@ fn persist_tickets_atomic(
     Ok(())
 }
 
-/// Identity of one regular file. Unix: device, inode, length, modification and change times;
-/// rewriting, touching or replacing the file changes it (user space cannot set the change time
-/// back, and a replacement is a new inode). Elsewhere stable std has no inode or change time, so the
-/// length, both timestamps and a SHA-256 of the contents stand in.
+/// Identity of one regular file: device, inode, length, modification and change times, and a
+/// SHA-256 of its contents. Rewriting, touching or replacing the file changes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// discipline-allow: suppression-reason off Unix no identity is ever built (nothing is removable there)
+#[cfg_attr(not(unix), allow(dead_code))]
 struct FileIdentity {
     dev: u64,
     ino: u64,
@@ -1400,79 +1400,91 @@ struct FileIdentity {
     content: [u8; 32],
 }
 
-/// Largest rotated log whose contents are hashed for its identity off Unix; a larger one is
-/// reported for a person instead of offered for deletion.
-#[cfg(not(unix))]
+/// Largest rotated log whose contents are hashed for its identity; a larger one is reported for a
+/// person instead of offered for deletion.
+#[cfg(unix)]
 const MAX_HASHED_LOG_BYTES: u64 = 64 * 1024 * 1024;
 
+/// SHA-256 of exactly `len` bytes read from `reader`; None on a read error or another length.
+#[cfg(unix)]
+fn content_hash(mut reader: impl std::io::Read, len: u64) -> Option<[u8; 32]> {
+    if len > MAX_HASHED_LOG_BYTES {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        hasher.update(&buf[..n]);
+    }
+    (total == len).then(|| hasher.finalize().into())
+}
+
 impl FileIdentity {
-    /// The identity of the regular file at `path` described by `meta`; None when it cannot be
-    /// established (then the file is never offered for deletion).
+    /// The identity of the regular file at `path`; None when it cannot be established, and always
+    /// None off Unix, where GOAT cannot yet delete a file without following a path it checked
+    /// earlier (then the file is reported for a person, never offered for deletion).
     #[cfg(unix)]
-    fn read(_path: &Path, meta: &fs::Metadata) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        Some(Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            len: meta.len(),
-            modified: (meta.mtime(), meta.mtime_nsec()),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-            content: [0; 32],
-        })
+    fn read(path: &Path, meta: &fs::Metadata) -> Option<Self> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(file.as_raw_fd(), &mut st) } != 0
+            || st.st_mode & libc::S_IFMT != libc::S_IFREG
+        {
+            return None;
+        }
+        let before = Self::of_stat(&st, [0; 32]);
+        let scanned = Self::of_stat(&Self::stat_of(meta), [0; 32]);
+        if before != scanned {
+            return None;
+        }
+        let content = content_hash(&file, before.len)?;
+        Some(Self { content, ..before })
     }
 
     #[cfg(not(unix))]
-    fn read(path: &Path, meta: &fs::Metadata) -> Option<Self> {
-        fn split(time: std::io::Result<std::time::SystemTime>) -> Option<(i64, i64)> {
-            let d = time.ok()?.duration_since(UNIX_EPOCH).ok()?;
-            Some((
-                i64::try_from(d.as_secs()).ok()?,
-                i64::from(d.subsec_nanos()),
-            ))
-        }
-        if !meta.is_file() || meta.len() > MAX_HASHED_LOG_BYTES {
-            return None;
-        }
-        let modified = split(meta.modified())?;
-        let changed = split(meta.created())?;
-        let mut file = File::open(path).ok()?;
-        let mut hasher = Sha256::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut read_total = 0u64;
-        loop {
-            let n = file.read(&mut buf).ok()?;
-            if n == 0 {
-                break;
-            }
-            read_total += n as u64;
-            hasher.update(&buf[..n]);
-        }
-        if read_total != meta.len() {
-            return None;
-        }
-        Some(Self {
-            dev: 0,
-            ino: 0,
-            len: meta.len(),
-            modified,
-            changed,
-            content: hasher.finalize().into(),
-        })
+    fn read(_path: &Path, _meta: &fs::Metadata) -> Option<Self> {
+        None
+    }
+
+    /// The fields of `meta` that `of_stat` reads, as a `libc::stat`.
+    #[cfg(unix)]
+    fn stat_of(meta: &fs::Metadata) -> libc::stat {
+        use std::os::unix::fs::MetadataExt;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        st.st_dev = meta.dev() as _;
+        st.st_ino = meta.ino() as _;
+        st.st_size = meta.size() as _;
+        st.st_mtime = meta.mtime() as _;
+        st.st_mtime_nsec = meta.mtime_nsec() as _;
+        st.st_ctime = meta.ctime() as _;
+        st.st_ctime_nsec = meta.ctime_nsec() as _;
+        st
     }
 
     #[cfg(unix)]
-    // `libc::stat` field types differ by platform (dev_t is i32 on macOS, nsec fields are c_long);
-    // the casts match what `std::os::unix::fs::MetadataExt` returns on each.
+    // `libc::stat` field types differ by platform (dev_t is i32 on macOS, nsec fields are c_long).
     // discipline-allow: suppression-reason the casts are needed where libc::stat field types differ
     #[allow(clippy::unnecessary_cast)]
-    fn of_stat(st: &libc::stat) -> Self {
+    fn of_stat(st: &libc::stat, content: [u8; 32]) -> Self {
         Self {
             dev: st.st_dev as u64,
             ino: st.st_ino as u64,
             len: st.st_size as u64,
             modified: (st.st_mtime as i64, st.st_mtime_nsec as i64),
             changed: (st.st_ctime as i64, st.st_ctime_nsec as i64),
-            content: [0; 32],
+            content,
         }
     }
 }
@@ -1498,6 +1510,8 @@ fn rotated_log_token(rel_path: &str, identity: &FileIdentity) -> String {
 }
 
 /// Why one approved rotated log was not deleted.
+// discipline-allow: suppression-reason off Unix the removal only ever refuses as unsafe
+#[cfg_attr(not(unix), allow(dead_code))]
 enum RemoveRefusal {
     /// It is a different file, or the same file with other contents, than the person approved.
     Changed,
@@ -1507,6 +1521,7 @@ enum RemoveRefusal {
 
 /// The file name of a rotated log item id (`rotated_logs:logs/<name>`): one plain name directly
 /// inside `logs/`, never a path.
+#[cfg(unix)]
 fn rotated_log_name(id: &str) -> Option<&str> {
     let name = id.strip_prefix("rotated_logs:logs/")?;
     let plain = !name.is_empty()
@@ -1517,23 +1532,14 @@ fn rotated_log_name(id: &str) -> Option<&str> {
     plain.then_some(name)
 }
 
-/// A private name inside `logs/` an approved file is moved to before it is checked and deleted.
-fn quarantine_name() -> String {
-    format!(".storage-clean-{}", Uuid::new_v4().simple())
-}
-
-/// Where a moved file goes back when the original name was taken again meanwhile.
-fn kept_name(name: &str) -> String {
-    format!("{name}.storage-kept-{}", Uuid::new_v4().simple())
-}
-
-/// Deletes one approved rotated log, Unix. `logs/` is opened without following links below the
-/// canonical data dir; through that handle the entry is read with `fstatat(AT_SYMLINK_NOFOLLOW)`
-/// and must give the approved token, then it is moved (one atomic rename) to a private name and
-/// unlinked there only when the moved entry is that same inode, unchanged (a rename changes only
-/// its change time). Whatever the rename caught otherwise goes back under its name
-/// (never over a file that took the name meanwhile), so a swapped folder, a link, a rotation or a
-/// replaced file is never deleted.
+/// Deletes one approved rotated log. `logs/` is opened without following links below the
+/// canonical data dir, and every step goes through that handle: the entry is read with
+/// `fstatat(AT_SYMLINK_NOFOLLOW)` and must match the approved device, inode, length and times; it
+/// is moved with one `renameat` to a private `.storage-clean-<uuid>` name; the moved entry is opened
+/// without following links and must be that same inode with the approved length, modification
+/// time and contents (a rename changes only the change time); only then is it unlinked. Whatever
+/// the rename caught otherwise is put back by `linkat`, which never replaces a file, or kept under a
+/// fresh unique name beside it: nothing but the approved file is ever deleted.
 #[cfg(unix)]
 fn remove_rotated_log(
     canonical_root: &Path,
@@ -1542,35 +1548,34 @@ fn remove_rotated_log(
 ) -> Result<u64, RemoveRefusal> {
     use std::ffi::{CStr, CString};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::fs::OpenOptionsExt;
 
     fn c_name(name: &str) -> Result<CString, RemoveRefusal> {
         CString::new(name)
             .map_err(|_| RemoveRefusal::Unsafe("Refusing to delete an invalid name.".to_owned()))
     }
-    fn exists(dir: i32, name: &CStr) -> bool {
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) == 0 }
-    }
-    /// Puts a moved entry back: a hard link (never replaces), else a rename when the name is
-    /// still free, else a kept name beside it. Nothing is deleted on this path.
-    fn restore(dir: i32, moved: &CStr, name: &str) {
-        let Ok(original) = CString::new(name) else {
-            return;
+    fn open_at(dir: i32, name: &CStr, flags: i32) -> Option<OwnedFd> {
+        let fd = unsafe {
+            libc::openat(
+                dir,
+                name.as_ptr(),
+                flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
         };
-        if unsafe { libc::linkat(dir, moved.as_ptr(), dir, original.as_ptr(), 0) } == 0 {
+        (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+    /// Puts a moved entry back without ever replacing a file: a hard link under its name, else a
+    /// fresh unique name beside it.
+    fn restore(dir: i32, moved: &CStr, name: &str) {
+        if let Ok(original) = CString::new(name)
+            && unsafe { libc::linkat(dir, moved.as_ptr(), dir, original.as_ptr(), 0) } == 0
+        {
             unsafe { libc::unlinkat(dir, moved.as_ptr(), 0) };
             return;
         }
-        let target = if exists(dir, &original) {
-            match CString::new(kept_name(name)) {
-                Ok(kept) => kept,
-                Err(_) => return,
-            }
-        } else {
-            original
-        };
-        unsafe { libc::renameat(dir, moved.as_ptr(), dir, target.as_ptr()) };
+        let kept = format!("{name}.storage-kept-{}", Uuid::new_v4().simple());
+        if let Ok(kept) = CString::new(kept) {
+            unsafe { libc::renameat(dir, moved.as_ptr(), dir, kept.as_ptr()) };
+        }
     }
 
     let Some(name) = rotated_log_name(id) else {
@@ -1578,28 +1583,25 @@ fn remove_rotated_log(
             "Refusing to delete an entry that is not a rotated log.".to_owned(),
         ));
     };
-    let root = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(canonical_root)
-        .map_err(|e| RemoveRefusal::Io(format!("could not open host data directory: {e}")))?;
-    let logs_fd = unsafe {
-        libc::openat(
-            root.as_raw_fd(),
-            c"logs".as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
+    let root = c_name(&canonical_root.to_string_lossy())?;
+    let Some(root) = open_at(libc::AT_FDCWD, &root, libc::O_RDONLY | libc::O_DIRECTORY) else {
+        return Err(RemoveRefusal::Io(format!(
+            "could not open host data directory: {}",
+            std::io::Error::last_os_error()
+        )));
     };
-    if logs_fd < 0 {
+    let Some(logs) = open_at(
+        root.as_raw_fd(),
+        c"logs",
+        libc::O_RDONLY | libc::O_DIRECTORY,
+    ) else {
         return Err(RemoveRefusal::Unsafe(format!(
             "Refusing to delete: logs is not a plain folder ({}).",
             std::io::Error::last_os_error()
         )));
-    }
-    let logs = unsafe { OwnedFd::from_raw_fd(logs_fd) };
+    };
     let dir = logs.as_raw_fd();
     let name_c = c_name(name)?;
-    // The approved file, checked in full where it is (a rename changes the change time).
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatat(dir, name_c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
         return Err(RemoveRefusal::Changed);
@@ -1609,14 +1611,8 @@ fn remove_rotated_log(
             "Refusing to delete an entry that is not a regular file.".to_owned(),
         ));
     }
-    let approved = FileIdentity::of_stat(&st);
-    if !token_eq(
-        &rotated_log_token(&format!("logs/{name}"), &approved),
-        approved_token,
-    ) {
-        return Err(RemoveRefusal::Changed);
-    }
-    let moved = c_name(&quarantine_name())?;
+    let at_name = FileIdentity::of_stat(&st, [0; 32]);
+    let moved = c_name(&format!(".storage-clean-{}", Uuid::new_v4().simple()))?;
     if unsafe { libc::renameat(dir, name_c.as_ptr(), dir, moved.as_ptr()) } != 0 {
         let err = std::io::Error::last_os_error();
         return Err(if err.kind() == std::io::ErrorKind::NotFound {
@@ -1625,98 +1621,51 @@ fn remove_rotated_log(
             RemoveRefusal::Io(format!("could not move file aside: {err}"))
         });
     }
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatat(dir, moved.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+    // The moved file, read through its own handle: same inode, length and modification time as
+    // checked at its name, and contents that give the approved token with the times seen there.
+    let verified = open_at(dir, &moved, libc::O_RDONLY | libc::O_NONBLOCK).and_then(|file| {
+        let mut caught: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(file.as_raw_fd(), &mut caught) } != 0
+            || caught.st_mode & libc::S_IFMT != libc::S_IFREG
+        {
+            return None;
+        }
+        let caught = FileIdentity::of_stat(&caught, [0; 32]);
+        if (caught.dev, caught.ino, caught.len, caught.modified)
+            != (at_name.dev, at_name.ino, at_name.len, at_name.modified)
+        {
+            return None;
+        }
+        let content = content_hash(File::from(file), at_name.len)?;
+        let identity = FileIdentity { content, ..at_name };
+        token_eq(
+            &rotated_log_token(&format!("logs/{name}"), &identity),
+            approved_token,
+        )
+        .then_some(identity.len)
+    });
+    let Some(len) = verified else {
         restore(dir, &moved, name);
         return Err(RemoveRefusal::Changed);
-    }
-    if st.st_mode & libc::S_IFMT != libc::S_IFREG {
-        restore(dir, &moved, name);
-        return Err(RemoveRefusal::Unsafe(
-            "Refusing to delete an entry that is not a regular file.".to_owned(),
-        ));
-    }
-    // What the rename caught must be that same inode, unchanged (all but the change time).
-    let caught = FileIdentity::of_stat(&st);
-    if (caught.dev, caught.ino, caught.len, caught.modified)
-        != (approved.dev, approved.ino, approved.len, approved.modified)
-    {
-        restore(dir, &moved, name);
-        return Err(RemoveRefusal::Changed);
-    }
+    };
     if unsafe { libc::unlinkat(dir, moved.as_ptr(), 0) } != 0 {
         let err = std::io::Error::last_os_error();
         restore(dir, &moved, name);
         return Err(RemoveRefusal::Io(format!("could not remove file: {err}")));
     }
-    Ok(approved.len)
+    Ok(len)
 }
 
-/// Other platforms: the same move-aside, check and delete by path. The check of the moved file
-/// includes its contents, so at worst an identical copy of the approved file is deleted.
+/// Off Unix nothing is ever removable (see [FileIdentity::read]); this only refuses.
 #[cfg(not(unix))]
 fn remove_rotated_log(
-    canonical_root: &Path,
-    id: &str,
-    approved_token: &str,
+    _canonical_root: &Path,
+    _id: &str,
+    _approved_token: &str,
 ) -> Result<u64, RemoveRefusal> {
-    fn restore(logs: &Path, moved: &Path, name: &str) {
-        let original = logs.join(name);
-        if fs::hard_link(moved, &original).is_ok() {
-            let _ = fs::remove_file(moved);
-        } else if fs::symlink_metadata(&original).is_err() {
-            let _ = fs::rename(moved, &original);
-        } else {
-            let _ = fs::rename(moved, logs.join(kept_name(name)));
-        }
-    }
-
-    let Some(name) = rotated_log_name(id) else {
-        return Err(RemoveRefusal::Unsafe(
-            "Refusing to delete an entry that is not a rotated log.".to_owned(),
-        ));
-    };
-    let logs = canonical_root.join("logs");
-    let logs_meta = fs::symlink_metadata(&logs)
-        .map_err(|e| RemoveRefusal::Io(format!("could not inspect logs folder: {e}")))?;
-    if !logs_meta.is_dir() || logs_meta.file_type().is_symlink() {
-        return Err(RemoveRefusal::Unsafe(
-            "Refusing to delete: logs is not a plain folder.".to_owned(),
-        ));
-    }
-    let moved = logs.join(quarantine_name());
-    if let Err(err) = fs::rename(logs.join(name), &moved) {
-        return Err(if err.kind() == std::io::ErrorKind::NotFound {
-            RemoveRefusal::Changed
-        } else {
-            RemoveRefusal::Io(format!("could not move file aside: {err}"))
-        });
-    }
-    let Ok(meta) = fs::symlink_metadata(&moved) else {
-        restore(&logs, &moved, name);
-        return Err(RemoveRefusal::Changed);
-    };
-    if !meta.is_file() || meta.file_type().is_symlink() {
-        restore(&logs, &moved, name);
-        return Err(RemoveRefusal::Unsafe(
-            "Refusing to delete an entry that is not a regular file.".to_owned(),
-        ));
-    }
-    let matches = FileIdentity::read(&moved, &meta).is_some_and(|identity| {
-        token_eq(
-            &rotated_log_token(&format!("logs/{name}"), &identity),
-            approved_token,
-        )
-    });
-    if !matches {
-        restore(&logs, &moved, name);
-        return Err(RemoveRefusal::Changed);
-    }
-    if let Err(err) = fs::remove_file(&moved) {
-        restore(&logs, &moved, name);
-        return Err(RemoveRefusal::Io(format!("could not remove file: {err}")));
-    }
-    Ok(meta.len())
+    Err(RemoveRefusal::Unsafe(
+        "GOAT cannot delete storage safely on this platform; delete the file yourself.".to_owned(),
+    ))
 }
 
 #[cfg(test)]
@@ -1730,6 +1679,8 @@ mod unit_tests {
         fs::write(dir.join("logs/host.jsonl.1"), "rotated-data\n").unwrap();
     }
 
+    // Rotated logs are removable on Unix only (FileIdentity::read).
+    #[cfg(unix)]
     #[test]
     fn pending_tickets_stay_bounded_within_ttl_by_evicting_oldest() {
         let dir = tempfile::tempdir().unwrap();

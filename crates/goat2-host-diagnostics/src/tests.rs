@@ -787,6 +787,8 @@ fn stray_monitor_stops_real_child_process_safely() {
 // storage tests
 // ---------------------------------------------------------------------------
 
+// Rotated logs are removable on Unix only (FileIdentity::read).
+#[cfg(unix)]
 #[test]
 fn storage_scan_categorizes_and_only_marks_rotated_logs_removable() {
     let dir = tempfile::tempdir().unwrap();
@@ -836,6 +838,8 @@ fn storage_scan_categorizes_and_only_marks_rotated_logs_removable() {
     );
 }
 
+// Rotated logs are removable on Unix only (FileIdentity::read).
+#[cfg(unix)]
 #[test]
 fn storage_consent_lifecycle_preview_approve_execute_replay_tamper_and_expiry() {
     let dir = tempfile::tempdir().unwrap();
@@ -1032,6 +1036,8 @@ fn storage_consent_lifecycle_preview_approve_execute_replay_tamper_and_expiry() 
     assert!(dir.path().join("logs/stalls.ndjson.old").exists());
 }
 
+// Rotated logs are removable on Unix only (FileIdentity::read).
+#[cfg(unix)]
 #[test]
 fn storage_guard_skips_item_modified_between_approval_and_execution() {
     let dir = tempfile::tempdir().unwrap();
@@ -1083,6 +1089,8 @@ fn storage_guard_skips_item_modified_between_approval_and_execution() {
 // GOAT 1 offered a temp folder only after it proved nothing used it (thread bindings, other
 // servers, process working directories; storageScan.ts @916b5ccc1b2). GOAT 2 cannot prove that,
 // so a temp folder is reported for a person to check and never deleted by the cleanup.
+// Rotated logs are removable on Unix only (FileIdentity::read).
+#[cfg(unix)]
 #[test]
 fn storage_scan_never_offers_temp_folders_for_deletion() {
     let dir = tempfile::tempdir().unwrap();
@@ -1194,6 +1202,75 @@ fn storage_guard_skips_rotated_log_replaced_with_same_size_and_mtime() {
     assert!(aside.is_empty(), "{aside:?}");
 }
 
+/// Off Unix GOAT cannot delete a file without following a path it checked earlier, so nothing is
+/// removable there and a cleanup request is refused.
+#[cfg(not(unix))]
+#[test]
+fn storage_scan_offers_nothing_for_deletion_off_unix() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_data_dir(dir.path());
+    let guard = StorageConsentGuard::new(dir.path().to_path_buf(), "env-off-unix".to_owned());
+    let report = guard.scan();
+    assert!(
+        report
+            .items
+            .iter()
+            .all(|i| i.state != StorageItemState::Removable)
+    );
+    let rotated = report
+        .items
+        .iter()
+        .find(|i| i.id == "rotated_logs:logs/host.jsonl.1")
+        .unwrap();
+    assert_eq!(rotated.state, StorageItemState::NeedsAttention);
+}
+
+/// The approved file rewritten in place (same inode, same length, modification time put back) is
+/// not the contents the person approved: skipped and kept.
+#[cfg(unix)]
+#[test]
+fn storage_guard_skips_rotated_log_rewritten_in_place_with_restored_mtime() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let dir = tempfile::tempdir().unwrap();
+    seed_data_dir(dir.path());
+    let rotated_path = dir.path().join("logs/host.jsonl.1");
+    let original_mtime = fs::metadata(&rotated_path).unwrap().modified().unwrap();
+    let guard = StorageConsentGuard::new(dir.path().to_path_buf(), "env-inplace".to_owned());
+    let rotated = guard
+        .scan()
+        .items
+        .into_iter()
+        .find(|i| i.id == "rotated_logs:logs/host.jsonl.1")
+        .unwrap();
+    let sel = vec![StorageCleanSelection {
+        id: rotated.id.clone(),
+        token: rotated.token.clone(),
+    }];
+    let ticket = match guard.request_or_execute(false, Some(sel.clone()), None, "agent", None) {
+        StorageCompactionOutcome::NeedsConsent { ticket } => ticket,
+        other => panic!("expected NeedsConsent, got {other:?}"),
+    };
+    guard.approve_ticket(&ticket.approval_id).unwrap();
+
+    let mut file = fs::File::options().write(true).open(&rotated_path).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(b"REWRITTEN-LOG\n").unwrap();
+    file.set_modified(original_mtime).unwrap();
+    drop(file);
+
+    match guard.request_or_execute(false, Some(sel), Some(&ticket.approval_id), "agent", None) {
+        StorageCompactionOutcome::Executed { results, .. } => {
+            assert_eq!(results[0].outcome, "skipped_changed", "{results:?}");
+        }
+        other => panic!("expected Executed with skipped_changed, got {other:?}"),
+    }
+    assert_eq!(
+        fs::read_to_string(&rotated_path).unwrap(),
+        "REWRITTEN-LOG\n"
+    );
+}
+
 /// A logs folder replaced by a link after approval never leads the deletion outside it.
 #[cfg(unix)]
 #[test]
@@ -1286,6 +1363,8 @@ fn storage_guard_blocks_symlink_escape_on_scan_and_delete() {
     );
 }
 
+// Rotated logs are removable on Unix only (FileIdentity::read).
+#[cfg(unix)]
 #[test]
 fn consent_tickets_persist_across_restart_preserving_approval_revocation_and_expiry() {
     let dir = tempfile::tempdir().unwrap();
@@ -1442,6 +1521,8 @@ fn consent_tickets_persist_across_restart_preserving_approval_revocation_and_exp
     assert!(dir.path().join("logs/host.jsonl.2").exists());
 }
 
+// Rotated logs are removable on Unix only (FileIdentity::read).
+#[cfg(unix)]
 #[test]
 fn storage_consent_tickets_fail_closed_and_rollback_when_persistence_fails() {
     let dir = tempfile::tempdir().unwrap();

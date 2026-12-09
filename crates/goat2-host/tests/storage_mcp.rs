@@ -4,6 +4,10 @@
 //! indexes, keys, worktrees and temp folders are never deleted. Also the storage consent ticket's
 //! survival across host restarts (moved here from goat2-host-core's diagnostics tests).
 
+// Deleting needs Unix (goat2_host_diagnostics::storage FileIdentity::read); off Unix nothing is
+// removable and these flows have nothing to delete.
+#![cfg(unix)]
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
