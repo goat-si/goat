@@ -14,9 +14,7 @@ use crate::ssh_connect::HostFleetJoin;
 /// What replaces a host key fingerprint should one ever appear in text an agent receives.
 const HIDDEN_FINGERPRINT: &str = "[host key fingerprint hidden]";
 
-fn invalid_params(message: impl Into<String>) -> SurfaceResult {
-    SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false)
-}
+use goat2_host_ports::mcp::control_extended::invalid_params;
 
 /// The bounds `ssh_connect` puts on a frame string (1..=max characters, no control character).
 fn bounded(value: &str, what: &str, max: usize) -> Result<(), String> {

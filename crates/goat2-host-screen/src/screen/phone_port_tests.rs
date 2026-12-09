@@ -1329,6 +1329,7 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
         binding: Some(PhoneBinding {
             device_id: "ios-img-1".into(),
             control_epoch: None,
+            host: None,
         }),
         target_ref: None,
         limits: AppLimits {
@@ -1417,6 +1418,7 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
     tap_ctx.binding = Some(PhoneBinding {
         device_id: "ios-img-1".into(),
         control_epoch: Some(1),
+        host: None,
     });
     let tap_err = engine
         .call(tap_ctx, PhoneMethod::PhoneTap, json!({ "ref": "@e1" }))
@@ -1739,6 +1741,7 @@ async fn sim14_supervisor_resume_phone_and_device_unblock_targets() {
             make_ctx(Some(PhoneBinding {
                 device_id: "sim-a".to_owned(),
                 control_epoch: None,
+                host: None,
             })),
             PhoneMethod::PhoneObserve,
             json!({}),
@@ -1752,6 +1755,7 @@ async fn sim14_supervisor_resume_phone_and_device_unblock_targets() {
             make_ctx(Some(PhoneBinding {
                 device_id: "sim-a".to_owned(),
                 control_epoch: None,
+                host: None,
             })),
             PhoneMethod::PhoneClaimControl,
             json!({}),
@@ -1765,6 +1769,7 @@ async fn sim14_supervisor_resume_phone_and_device_unblock_targets() {
             make_ctx(Some(PhoneBinding {
                 device_id: "usb-b".to_owned(),
                 control_epoch: None,
+                host: None,
             })),
             PhoneMethod::PhoneClaimControl,
             json!({}),
@@ -1788,6 +1793,7 @@ async fn sim14_supervisor_resume_phone_and_device_unblock_targets() {
             make_ctx(Some(PhoneBinding {
                 device_id: "usb-b".to_owned(),
                 control_epoch: None,
+                host: None,
             })),
             PhoneMethod::PhoneClaimControl,
             json!({}),
@@ -2016,6 +2022,7 @@ async fn and01_avd_alias_bind_and_phy02_readonly_describe_locks() {
             make_ctx(Some(PhoneBinding {
                 device_id: "00008130-READONLY".to_owned(),
                 control_epoch: None,
+                host: None,
             })),
             PhoneMethod::PhoneDescribe,
             json!({}),
@@ -2120,6 +2127,7 @@ async fn h3_09_observe_clears_taint_before_image_too_large_error() {
                 binding: Some(PhoneBinding {
                     device_id: "emulator-5554".to_owned(),
                     control_epoch: None,
+                    host: None,
                 }),
                 target_ref: None,
                 limits,
@@ -2255,6 +2263,7 @@ async fn and14_dense_observe_elements_fit_the_cell_return_limit() {
         binding: Some(PhoneBinding {
             device_id: "emulator-5554".to_owned(),
             control_epoch: None,
+            host: None,
         }),
         target_ref: Some(json!({
             "kind": "phone", "environmentId": "t-and14", "runId": "run-and14",
@@ -2675,6 +2684,7 @@ async fn open_app_launch_rejected_surfaces_static_refusal_without_leaking_or_tai
         binding: Some(PhoneBinding {
             device_id: "sim-launch-rej".to_owned(),
             control_epoch: Some(4),
+            host: None,
         }),
         target_ref: None,
         limits: AppLimits::default(),

@@ -1127,6 +1127,7 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
                         host_name: None,
                         kind: None,
                         side_chat: None,
+                        context: None,
                     }],
                     total: 1,
                     truncated: false,
@@ -1135,6 +1136,7 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
                     progress: None,
                     peer_warnings: Vec::new(),
                     unavailable_hosts: Vec::new(),
+                    local_only: false,
                 },
             })
         }

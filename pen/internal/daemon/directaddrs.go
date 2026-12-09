@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"slices"
 
 	"github.com/goat-si/goat/apps/pen/internal/directaddrs"
@@ -77,11 +78,12 @@ func (d *Daemon) serveAddrs(sec *session.Secure, a addrsAdmission) {
 	sec.Close(wire.CodeNormal)
 }
 
-// directCandidates is what a paired phone may dial this node on: the addrs record's addresses (advertisedEndpoints)
-// and this machine's private-network addresses as the mDNS advertisement picks them, without link-local ones (a
-// candidate carries no zone), each only when a backend listener serves it and with that listener's port; canonical,
-// sorted, at most directaddrs.MaxAddrs. None when no listener runs; tailnet listeners give their Tailscale addresses
-// only.
+// directCandidates is what a paired phone may dial this node on: the addrs record's addresses (advertisedEndpoints,
+// sorted), then this machine's LAN addresses (lanAddrs: private IPv4 on Wi-Fi and Ethernet, never a virtual adapter,
+// a tunnel, link-local or an interface without a link; the default route's first) that a backend listener serves and
+// that passed the self-probe, each with that listener's port; canonical, at most directaddrs.MaxAddrs. None when no
+// listener runs; tailnet listeners give their Tailscale addresses only. The order matters: a pairing QR takes the
+// first LAN addresses (contract "Pairing QR").
 func (d *Daemon) directCandidates() []string {
 	listeners := d.reachable()
 	if len(listeners) == 0 {
@@ -98,16 +100,11 @@ func (d *Daemon) directCandidates() []string {
 	for _, s := range d.advertisedEndpoints() {
 		add(s)
 	}
-	for _, a := range d.interfaceAddrs() {
-		ip := a.Addr.WithZone("").Unmap()
-		if !mdnsPrivateAddr(ip) || ip.IsLinkLocalUnicast() {
-			continue
-		}
-		if ap, ok := serving(listeners, ip); ok {
-			add(ap.String())
-		}
-	}
 	slices.Sort(out)
+	lan, _ := d.verifiedLAN(context.Background(), listeners, d.interfaceAddrs(), maxLANProbes)
+	for _, ap := range lan {
+		add(ap.String())
+	}
 	if len(out) > directaddrs.MaxAddrs {
 		out = out[:directaddrs.MaxAddrs]
 	}

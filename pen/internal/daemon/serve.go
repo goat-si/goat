@@ -443,7 +443,7 @@ func (d *Daemon) reconcileServedLocked(ctx context.Context, port string) bool {
 			d.opt.Logf("direct: %v", err)
 			d.closeDirectLocked()
 			d.direct.mu.Lock()
-			d.direct.failed = err.Error()
+			d.direct.failLocked(err.Error(), "")
 			d.direct.serveChecked = d.now()
 			d.direct.mu.Unlock()
 			return true
@@ -458,9 +458,9 @@ func (d *Daemon) reconcileServedLocked(ctx context.Context, port string) bool {
 	d.direct.mu.Lock()
 	d.direct.front = want
 	if len(want) == 0 {
-		d.direct.failed = errNoTailnet
+		d.direct.failLocked(errNoTailnet, DirectErrNoTailnet)
 	} else {
-		d.direct.failed = ""
+		d.direct.failLocked("", "")
 	}
 	d.direct.mu.Unlock()
 	return changed || !equalAddrs(before, want)

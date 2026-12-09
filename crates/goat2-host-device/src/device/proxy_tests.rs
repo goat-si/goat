@@ -1377,6 +1377,7 @@ async fn idle_hub_protected_by_active_stream_and_reclaimed_without_shutting_down
         super::DeviceIdleConfig {
             agent_idle_timeout: Duration::from_millis(80),
             hub_idle_timeout: Duration::from_millis(120),
+            emulator_idle_timeout: None,
         },
     );
     enable_device_support(&svc, false).await;
@@ -1542,6 +1543,7 @@ async fn idle_hub_stop_serializes_concurrent_open_without_killing_active_hub() {
         super::DeviceIdleConfig {
             agent_idle_timeout: Duration::from_secs(60),
             hub_idle_timeout: Duration::from_millis(20),
+            emulator_idle_timeout: None,
         },
     );
     enable_device_support(&svc, false).await;

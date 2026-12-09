@@ -62,6 +62,28 @@ pub struct TailnetPeer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub os: Option<TailnetOs>,
+    /// Its Tailscale MagicDNS name (lowercased, without trailing dot), when Tailscale reports one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_dns_name"
+    )]
+    #[ts(optional)]
+    #[schemars(
+        length(min = 1, max = 253),
+        regex(pattern = r"^[^\x00-\x20\x7f-\x9f\u2028\u2029]+$")
+    )]
+    pub dns_name: Option<String>,
+    /// Authoritative device id of the already-connected fleet member this peer corresponds to, when
+    /// matched 1:1 on the host (absent for unlinked peers or older hosts).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_node_id"
+    )]
+    #[ts(optional)]
+    #[schemars(length(min = 1, max = 256))]
+    pub fleet_node_id: Option<String>,
 }
 
 /// Result of `tailnet_peers_list`.
@@ -90,4 +112,27 @@ fn tailnet_peers<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<TailnetPeer>, D:
         return Err(serde::de::Error::custom("too many tailnet peers"));
     }
     Ok(peers)
+}
+
+fn optional_dns_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let Some(raw) = Option::<String>::deserialize(d)? else {
+        return Ok(None);
+    };
+    let s = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if !s.is_empty() && s.len() <= 253 && !s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        Ok(Some(s))
+    } else {
+        Err(serde::de::Error::custom("invalid tailnet dnsName"))
+    }
+}
+
+fn optional_node_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let Some(raw) = Option::<String>::deserialize(d)? else {
+        return Ok(None);
+    };
+    if !raw.is_empty() && raw.len() <= 256 && !raw.chars().any(|c| c.is_control()) {
+        Ok(Some(raw))
+    } else {
+        Err(serde::de::Error::custom("invalid fleetNodeId"))
+    }
 }

@@ -363,7 +363,7 @@ code-derived spec of these v1 files: `components/Sidebar.tsx` (Activity view: Pr
 ("Worked for {duration}", "You stopped after {duration}"), `chat/ChatComposer.tsx` + `ComposerSurface.tsx`
 (composer card, + / Full access / model / effort / stop), `chat/QueuedRunsControl.tsx` + `ComposerBanner.tsx`
 (Queued header, rows with grip / Edit / Steer / Delete), Solar Linear icons, `-apple-system` font.
-`scripts/paper-parts.py` turns those boards into `apps/web/src/paper/parts.tsx`; `apps/web/src/threads/ThreadMode.tsx`
+`scripts/paper-parts.py` turns those boards into one parts text, written as `apps/web/src/paper/parts/<board>.tsx` and re-exported from `apps/web/src/paper/parts.tsx`; `apps/web/src/threads/ThreadMode.tsx`
 maps GOAT 2 data (cards, log lines, queue, commands) onto them. Since the owner decision of 2026-11-29 (docs/DECISIONS.md:
 the thread view renders from v1 components) the timeline is v1 code, not Paper parts: `ThreadMode.tsx` mounts the lifted
 v1 `MessagesTimeline` (LegendList virtualized list, message rows, `ChatMarkdown` with tables, code blocks, math and

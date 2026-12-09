@@ -50,6 +50,8 @@ import type { LanConnectionsStatus } from "./LanConnectionsStatus.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
 import type { LiveViewInputAck } from "./LiveViewInputAck.ts";
 import type { MachineIdentity } from "./MachineIdentity.ts";
+import type { MachineInvite } from "./MachineInvite.ts";
+import type { MachineJoinResult } from "./MachineJoinResult.ts";
 import type { MachineNewThreadOptions } from "./MachineNewThreadOptions.ts";
 import type { ManagedSecretEntry } from "./ManagedSecretEntry.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
@@ -508,6 +510,14 @@ codeJoinResult?: CodeJoinResult,
  * Result of `code_join_answer`.
  */
 codeJoinAnswer?: CodeJoinAnswer,
+/**
+ * Result of `machine_invite_create`.
+ */
+machineInvite?: MachineInvite,
+/**
+ * Result of `machine_join_invite`.
+ */
+machineJoin?: MachineJoinResult,
 /**
  * Result of `tailnet_peers_list`.
  */

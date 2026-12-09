@@ -62,6 +62,19 @@ pub const MESH_CAP_REMOTE_QUEUE: &str = "remote_dispatch.queue/1";
 /// Peer serves `PeerRpcBody::ProjectRead`: `project.list` and `project.read` with `host` for a full
 /// peer, redacted with this machine's secrets before the answer leaves.
 pub const MESH_CAP_REMOTE_PROJECTS: &str = "remote_dispatch.projects/1";
+/// Peer serves `PeerRpcBody::SurfaceRead` for `thread.diff` and `thread.turn_diff` with `host`
+/// ([crate::remote_surface]): the thread's launcher, or a full peer for any thread.
+pub const MESH_CAP_REMOTE_DIFF: &str = "remote_dispatch.diff/1";
+/// Peer serves `PeerRpcBody::SurfaceRead` for `workspace.list`, `workspace.read`,
+/// `workspace.search` and `worktree.status` with `host` ([crate::remote_surface]).
+pub const MESH_CAP_REMOTE_WORKSPACES: &str = "remote_dispatch.workspaces/1";
+/// Peer serves `PeerRpcBody::SurfaceRead` for `pull_request.read`, `.checks`, `.activity` and
+/// `.list` (named by `machine` there) of one of its threads ([crate::remote_surface]).
+pub const MESH_CAP_REMOTE_PULL_REQUESTS: &str = "remote_dispatch.pull_requests/1";
+/// Peer serves `PeerRpcBody::SurfaceRead` and `SurfaceWrite` for its scheduled tasks
+/// (`schedule.*`, `scheduler.status`) to a full peer, writes under the caller's runtime mode
+/// ([crate::remote_surface]).
+pub const MESH_CAP_REMOTE_SCHEDULES: &str = "remote_dispatch.schedules/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 /// Peer preserves interaction mode on person-origin remote starts.
 pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
@@ -343,6 +356,10 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_STOP_ANY,
     MESH_CAP_REMOTE_QUEUE,
     MESH_CAP_REMOTE_PROJECTS,
+    MESH_CAP_REMOTE_DIFF,
+    MESH_CAP_REMOTE_WORKSPACES,
+    MESH_CAP_REMOTE_PULL_REQUESTS,
+    MESH_CAP_REMOTE_SCHEDULES,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,
@@ -720,6 +737,13 @@ pub struct PeerHostStatus {
         deserialize_with = "lenient_live_heads_poke"
     )]
     pub live_heads: Option<goat2_mesh::live_heads::LiveHeadPoke>,
+    /// This machine's Tailscale IPv4 (`100.x.y.z`), when Tailscale is running locally. Used by peers
+    /// to recognize already-connected fleet members in `tailnet_peers_list` even in `DirectMode::Off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_ipv4: Option<String>,
+    /// This machine's Tailscale MagicDNS name (lowercased, no trailing dot), when running locally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_dns_name: Option<String>,
 }
 
 fn lenient_live_heads_poke<'de, D: serde::Deserializer<'de>>(

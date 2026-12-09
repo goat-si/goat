@@ -214,8 +214,10 @@ pub fn software_gpu_flag_for_emulator_version(version: Option<(u32, u32, u32)>) 
 pub const MAX_EMULATOR_CORES: usize = 4;
 
 /// Builds `EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS`: the operator's own arguments first, then a GPU
-/// default, camera overrides, a `-cores` cap (`MAX_EMULATOR_CORES`, never above `host_cores`) and
-/// `-no-snapshot-save`. A `-gpu` or `-cores` the operator already set is kept as written.
+/// default, camera overrides, `-no-audio` (QEMU's audio backend polls a host thread even while the
+/// guest is silent), a `-cores` cap (`MAX_EMULATOR_CORES`, never above `host_cores`) and
+/// `-no-snapshot-save`. A `-gpu`, `-audio`/`-no-audio` or `-cores` the operator already set is
+/// kept as written.
 pub fn build_emulator_extra_args(
     existing: Option<&str>,
     is_macos_or_windows: bool,
@@ -260,6 +262,12 @@ pub fn build_emulator_extra_args(
             tokens.push(flag.to_owned());
             tokens.extend(parts.map(str::to_owned));
         }
+    }
+    if !tokens
+        .iter()
+        .any(|v| matches!(unquoted(v).as_str(), "-audio" | "-no-audio"))
+    {
+        tokens.push("-no-audio".into());
     }
     if !cores_set {
         let cores = host_cores
@@ -344,7 +352,7 @@ mod tests {
                 &[],
                 Some(16)
             ),
-            "-verbose -name 'hello world' -cores 4 -no-snapshot-save"
+            "-verbose -name 'hello world' -no-audio -cores 4 -no-snapshot-save"
         );
         assert_eq!(
             parse_emulator_version("INFO | Android emulator version 36.4.9.0"),
@@ -367,7 +375,7 @@ mod tests {
                 &[],
                 Some(16)
             ),
-            "-verbose -gpu host -cores 4 -no-snapshot-save"
+            "-verbose -gpu host -no-audio -cores 4 -no-snapshot-save"
         );
     }
     /// QEMU runs one host thread per guest core; an AVD with `hw.cpu.ncore=8` measured 803% CPU.
@@ -375,26 +383,56 @@ mod tests {
     fn emulator_args_cap_cores_at_four_and_at_host_cores_unless_operator_set_them() {
         let args =
             |existing, cores| build_emulator_extra_args(existing, true, false, None, &[], cores);
-        assert_eq!(args(None, Some(16)), "-gpu host -cores 4 -no-snapshot-save");
-        assert_eq!(args(None, Some(2)), "-gpu host -cores 2 -no-snapshot-save");
-        assert_eq!(args(None, Some(0)), "-gpu host -cores 1 -no-snapshot-save");
-        assert_eq!(args(None, None), "-gpu host -cores 4 -no-snapshot-save");
+        assert_eq!(
+            args(None, Some(16)),
+            "-gpu host -no-audio -cores 4 -no-snapshot-save"
+        );
+        assert_eq!(
+            args(None, Some(2)),
+            "-gpu host -no-audio -cores 2 -no-snapshot-save"
+        );
+        assert_eq!(
+            args(None, Some(0)),
+            "-gpu host -no-audio -cores 1 -no-snapshot-save"
+        );
+        assert_eq!(
+            args(None, None),
+            "-gpu host -no-audio -cores 4 -no-snapshot-save"
+        );
         // The operator's own value wins, even above the cap and however it is quoted.
         assert_eq!(
             args(Some("-cores 8 -gpu swangle"), Some(16)),
-            "-cores 8 -gpu swangle -no-snapshot-save"
+            "-cores 8 -gpu swangle -no-audio -no-snapshot-save"
         );
         assert_eq!(
             args(Some("\"-cores\" 6"), Some(16)),
-            "\"-cores\" 6 -gpu host -no-snapshot-save"
+            "\"-cores\" 6 -gpu host -no-audio -no-snapshot-save"
         );
         assert_eq!(
             args(Some("'-cores' 6"), Some(16)),
-            "'-cores' 6 -gpu host -no-snapshot-save"
+            "'-cores' 6 -gpu host -no-audio -no-snapshot-save"
         );
         assert_eq!(
             args(Some("\\-cores 6"), Some(16)),
-            "\\-cores 6 -gpu host -no-snapshot-save"
+            "\\-cores 6 -gpu host -no-audio -no-snapshot-save"
+        );
+    }
+    /// QEMU's audio backend keeps a host thread polling even while the guest is silent.
+    #[test]
+    fn emulator_args_disable_audio_unless_operator_chose_an_audio_backend() {
+        let args = |existing| build_emulator_extra_args(existing, false, false, None, &[], Some(4));
+        assert_eq!(args(None), "-no-audio -cores 4 -no-snapshot-save");
+        assert_eq!(
+            args(Some("-no-audio")),
+            "-no-audio -cores 4 -no-snapshot-save"
+        );
+        assert_eq!(
+            args(Some("-audio pa")),
+            "-audio pa -cores 4 -no-snapshot-save"
+        );
+        assert_eq!(
+            args(Some("'-audio' none")),
+            "'-audio' none -cores 4 -no-snapshot-save"
         );
     }
     #[test]
@@ -439,7 +477,7 @@ mod tests {
                 &["-camera-front emulated", "-camera-back emulated"],
                 Some(4)
             ),
-            "-gpu guest -camera-front webcam0 -camera-back emulated -cores 4 -no-snapshot-save"
+            "-gpu guest -camera-front webcam0 -camera-back emulated -no-audio -cores 4 -no-snapshot-save"
         );
     }
 }

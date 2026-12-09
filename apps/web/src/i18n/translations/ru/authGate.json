@@ -1,4 +1,5 @@
 {
+  "authGate.browserOpenFailed": "GOAT 2 не удалось открыть браузер. Скопируйте ссылку для входа и откройте её в браузере.",
   "authGate.checkLocalHost": "Сведения о хосте",
   "authGate.codeExpired": "Срок действия кода истёк",
   "authGate.codeExpiredHint": "Срок действия кода истёк до завершения входа. Создайте новый код.",

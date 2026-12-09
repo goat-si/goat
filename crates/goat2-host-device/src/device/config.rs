@@ -82,6 +82,11 @@ pub(super) struct PersistedDeviceConfig {
     /// restart, replug and rediscovery until the person enables control again.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) physical_control_revoked: BTreeSet<String>,
+    /// Agents on other machines may use this machine's physical phones (`screen.phone({ host })`,
+    /// S6). Off by default and after an unreadable file: remote agents get simulators and emulators
+    /// only. Set only by this machine's own UI ([super::DeviceService::set_remote_agent_physical_devices]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) remote_agent_physical_devices: bool,
 }
 
 impl Default for PersistedDeviceConfig {
@@ -94,6 +99,7 @@ impl Default for PersistedDeviceConfig {
             project_agent_access: BTreeMap::new(),
             usb_control_default: true,
             physical_control_revoked: BTreeSet::new(),
+            remote_agent_physical_devices: false,
         }
     }
 }

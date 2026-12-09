@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { checkBlockedEvaluateExpression, isSensitiveField } from "@goat2/secret-redaction";
+import { checkBlockedEvaluateExpression } from "@goat2/secret-redaction";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import {
   deadlineClock,
@@ -24,7 +24,7 @@ import {
 } from "./AutomationPort.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
 import { DEFAULT_OBSERVATION_LIMITS, maskAndCapSlots, type Slot } from "./Observation.ts";
-import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
+import { createSecretRefresher } from "./AutomationSecretRefresh.ts";
 import type { AutomationTabSource } from "./AutomationPorts.ts";
 import type { AutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { createDocIdentityReader, createSecretFillActions, liveOriginOf, type SecretFence } from "./AutomationSecretFence.ts";
@@ -206,7 +206,7 @@ function materializeNode(node: BoundedNode): unknown {
   return out;
 }
 
-function maskAndAdmitJsonValue(
+export function maskAndAdmitJsonValue(
   sessions: ReturnType<typeof createDeliverySessions>,
   threadKey: string,
   value: unknown,
@@ -244,27 +244,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
   scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
   scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
 } {
-  const refreshSecrets = async (ref: AgentTabRef): Promise<AutomationRefusal | null> => {
-    const sources = await ctx.tabs.observeSources(ref.tabId);
-    if (sources === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
-    if (sources === "unavailable") return refusal("unavailable", "The page secrets could not be read for masking; try again.");
-    if (sources === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
-    const stillLive = ctx.live(ref);
-    if ("kind" in stillLive) return stillLive;
-    const { sensitiveValues } = buildObservationDraft({
-      ref,
-      surfaceGeneration: stillLive.tab.surfaceGeneration,
-      title: sources.title,
-      snapshot: sources.snapshot,
-      ax: sources.ax,
-      frameTree: sources.frameTree,
-      isSensitiveField,
-    });
-    if (!ctx.sessions.remember(ctx.threadKey, sensitiveValues, sources.cookies)) {
-      return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
-    }
-    return null;
-  };
+  const refreshSecrets = createSecretRefresher(ctx);
 
   const readDoc = createDocIdentityReader(ctx.tabs);
   const historyWired = typeof ctx.tabs.mainFrameHistoryEntryId === "function";

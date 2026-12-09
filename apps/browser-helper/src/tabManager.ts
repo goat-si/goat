@@ -19,6 +19,7 @@ import {
   type PageLike,
 } from "./pageAdapter.ts";
 import { runPageNavWithAbort } from "./abortUtils.ts";
+import { fenceReply } from "./deliverySession.ts";
 import { isHumanTakeoverActive } from "./liveControl.ts";
 import { ThreadReceiptLedger } from "./receiptLedger.ts";
 import { TabGuardStore } from "./tabGuards.ts";
@@ -29,7 +30,7 @@ import {
   wireManagedTabPageEvents,
   type ManagedTabRecord as ManagedTab,
 } from "./tabHandle.ts";
-import { handleAdoptPopup, handleListPopups, resolveOpenerTabId } from "./tabPopups.ts";
+import { managedPopupTabId, popupRootTabId, resolveOpenerTabId } from "./tabPopups.ts";
 import {
   EFFECTING_OPS,
   KNOWN_OPS,
@@ -158,6 +159,7 @@ export class TabManager {
   private pendingOpensTotal = 0;
   private readonly pendingOpensByThread = new Map<string, number>();
   private nextTabSeq = 1;
+  private readonly popupSeqByOpener = new Map<string, number>();
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
   constructor(options?: TabManagerOptions) {
@@ -521,12 +523,24 @@ export class TabManager {
     signal: AbortSignal,
     requestUploadRoots?: ReadonlyArray<string>,
   ): Promise<TabRequestResult> {
+    const result = await this.dispatchOperationUnfenced(op, requestId, threadKey, request, deadline, signal, requestUploadRoots);
+    // Every reply passes the thread's delivery fence before it is recorded or sent (deliverySession.ts).
+    const outcome = fenceReply(op, EFFECTING_OPS.has(op), result.outcome, (texts) => this.guards.admitDelivery(threadKey, texts));
+    return { ...result, outcome };
+  }
+  private async dispatchOperationUnfenced(
+    op: string,
+    requestId: string,
+    threadKey: string,
+    request: Readonly<Record<string, unknown>>,
+    deadline: number,
+    signal: AbortSignal,
+    requestUploadRoots?: ReadonlyArray<string>,
+  ): Promise<TabRequestResult> {
     if (signal.aborted) return { outcome: refused("expired") };
     if (op === "open") return this.handleOpen(requestId, threadKey, request, deadline, signal);
     if (op === "list_tabs") return { outcome: await this.handleListTabs(threadKey) };
     if (op === "select_tab") return { outcome: await this.handleSelectTab(threadKey, request) };
-    if (op === "list_popups") return { outcome: await handleListPopups(this.popupOpsDeps(), threadKey, request) };
-    if (op === "adopt_popup") return { outcome: await handleAdoptPopup(this.popupOpsDeps(), threadKey, request) };
     const rawRef = request["tabRef"];
     if (!isAgentTabRef(rawRef)) {
       return { outcome: refused("params_not_allowed") };
@@ -921,14 +935,6 @@ export class TabManager {
   private buildSummary(tab: ManagedTab): Promise<AgentTabSummary> {
     return buildManagedTabSummary(tab, this.guards);
   }
-  private popupOpsDeps() {
-    return {
-      tabs: this.tabs,
-      wallNow: this.wallNow,
-      buildSummary: (tab: ManagedTab) => this.buildSummary(tab),
-      secretsForThread: (threadKey: string) => this.guards.secretsForThread(threadKey),
-    };
-  }
   private async handleListTabs(threadKey: string): Promise<ScreenTabOutcome> {
     const summaries: AgentTabSummary[] = [];
     for (const tab of this.tabs.values()) {
@@ -957,8 +963,7 @@ export class TabManager {
       return;
     }
     const openerTabId = resolveOpenerTabId(this.tabs.values(), threadKey, openerPage);
-    const tabId = `tab-${this.epoch.slice(0, 8)}-${this.nextTabSeq}`;
-    this.nextTabSeq += 1;
+    const tabId = openerTabId !== undefined ? managedPopupTabId(openerTabId, this.popupSeqByOpener) : `tab-${this.epoch.slice(0, 8)}-${this.nextTabSeq++}`;
     const initialUrl = page.url() || "about:blank";
     const tab: ManagedTab = {
       tabId, threadKey, generation: 1, page, surfaceGeneration: 1, navPhase: "loaded",
@@ -966,7 +971,7 @@ export class TabManager {
       navigatingByHelper: false, kept: false, keptAt: 0, keptReason: undefined,
       pendingDialog: null, logs: [], nextLogSeq: 1, droppedLogs: 0,
       lastUsedAt: this.wallNow(), closed: false, isPopup: true, adopted: false,
-      ...(openerTabId !== undefined ? { openerTabId } : {}), opChain: Promise.resolve(),
+      ...(openerTabId !== undefined ? { openerTabId: popupRootTabId(openerTabId) } : {}), opChain: Promise.resolve(),
     };
     this.wirePageEvents(tab);
     this.tabs.set(tabId, tab);

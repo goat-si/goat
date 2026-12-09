@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Answer to [McpOAuthLoginRequest]: open `authorization_url` in the person's browser.",
+  "properties": {
+    "authorizationUrl": {
+      "type": "string"
+    },
+    "expiresAtMs": {
+      "description": "The sign-in must finish before this time (Unix ms).",
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": "integer"
+    },
+    "server": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "server",
+    "authorizationUrl",
+    "expiresAtMs"
+  ],
+  "title": "McpOAuthLoginResponse",
+  "type": "object"
+}

@@ -37,7 +37,8 @@ export function commandOutputSource(state: HostState, threadId: string, key: str
     runId = first?.type === "item.completed" ? first.runId : (!inherited ? view?.running[itemId]?.runId ?? null : null);
   }
   for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!;
+    const line = lines[i];
+    if (line === undefined) continue;
     if (line.type !== "item.completed" || line.item.id !== itemId || (runId !== null && line.runId !== runId)) continue;
     const output = (line.item as { output?: unknown }).output;
     if (typeof output === "string") return { kind: "text", text: output, running: false };

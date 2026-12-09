@@ -2907,6 +2907,14 @@
           "$ref": "#/$defs/LiveViewInputAck",
           "description": "Result of `live_view_input` (carries `editable` for `probe` events)."
         },
+        "machineInvite": {
+          "$ref": "#/$defs/MachineInvite",
+          "description": "Result of `machine_invite_create`."
+        },
+        "machineJoin": {
+          "$ref": "#/$defs/MachineJoinResult",
+          "description": "Result of `machine_join_invite`."
+        },
         "machineNewThreadOptions": {
           "$ref": "#/$defs/MachineNewThreadOptions"
         },
@@ -10957,6 +10965,74 @@
       ],
       "type": "object"
     },
+    "MachineInvite": {
+      "additionalProperties": false,
+      "description": "A single-use Pen 2 machine invite minted by this host for another computer to join this fleet.",
+      "properties": {
+        "command": {
+          "description": "Shell one-liner for macOS / Linux to install (if needed) and join with this token.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "description": "When the invite expires (RFC 3339).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "relay": {
+          "description": "Relay URL embedded in the invite token.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        },
+        "token": {
+          "description": "Single-use Pen 2 join token (`goat2pen1_...` or `goat2devpen1_...`).",
+          "maxLength": 512,
+          "minLength": 8,
+          "pattern": "^[\\x21-\\x7e]{8,512}$",
+          "type": "string"
+        },
+        "windowsCommand": {
+          "description": "PowerShell one-liner for Windows to install (if needed) and join with this token.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "token",
+        "relay",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "MachineJoinResult": {
+      "additionalProperties": false,
+      "description": "Result of `machine_join_invite` after this standalone machine joins another machine's fleet.",
+      "properties": {
+        "machines": {
+          "description": "Total machines in the fleet after joining (this machine included), when known.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "MachineLinkPhase": {
       "anyOf": [
         {
@@ -16080,6 +16156,21 @@
       ],
       "type": "object"
     },
+    "ProviderUsageRoute": {
+      "description": "[ProviderWireUsage::route].",
+      "oneOf": [
+        {
+          "const": "native",
+          "description": "The provider's own login on this machine.",
+          "type": "string"
+        },
+        {
+          "const": "custom",
+          "description": "A custom endpoint (`auth.endpoint`): the limits are its upstream account's.",
+          "type": "string"
+        }
+      ]
+    },
     "ProviderUsageStatus": {
       "anyOf": [
         {
@@ -16261,6 +16352,17 @@
         },
         "providerInstanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderUsageRoute"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the instance reached its provider when these limits were read (Track C-2): its own\nlogin, or a custom endpoint whose limits belong to an upstream account the host cannot name\n(Codex through OpenCodex). With the window resets, a UI may say two custom-route readings\nwithout an account key are likely one account; it never merges them on this alone. Names no\nendpoint, plan or account. Absent from older hosts; a value this build cannot read reads as\nabsent."
         },
         "status": {
           "$ref": "#/$defs/ProviderUsageStatus",
@@ -20138,6 +20240,13 @@
       },
       "type": "object"
     },
+    "ScreenTabDownloadWaitMs": {
+      "description": "waitFor download timeout in milliseconds (0..=120000).",
+      "format": "uint32",
+      "maximum": 120000,
+      "minimum": 0,
+      "type": "integer"
+    },
     "ScreenTabElementRef": {
       "additionalProperties": false,
       "description": "An observed DOM element reference inside a tab.",
@@ -20193,6 +20302,45 @@
         "reset"
       ],
       "type": "object"
+    },
+    "ScreenTabFunctionWaitMs": {
+      "description": "waitForFunction timeout in milliseconds (0..=30000).",
+      "format": "uint32",
+      "maximum": 30000,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ScreenTabHarLimit": {
+      "description": "Entries an exported HAR carries (1..=200).",
+      "format": "uint16",
+      "maximum": 200,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "ScreenTabHarQuery": {
+      "additionalProperties": false,
+      "description": "Filters for tab.exportHar(): a substring of the (redacted) url and the newest entries kept.",
+      "properties": {
+        "limit": {
+          "$ref": "#/$defs/ScreenTabHarLimit"
+        },
+        "url": {
+          "$ref": "#/$defs/ScreenRelayShortText"
+        }
+      },
+      "type": "object"
+    },
+    "ScreenTabHeaderName": {
+      "description": "An HTTP header name (an RFC 9110 token of 1..=64 characters).",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[!#$%&'*+.^_\\x60|~0-9A-Za-z-]{1,64}$",
+      "type": "string"
+    },
+    "ScreenTabHeaderValue": {
+      "description": "An HTTP header value: at most 1024 characters, no control characters (so no CR or LF).",
+      "maxLength": 1024,
+      "type": "string"
     },
     "ScreenTabHistoryDirection": {
       "description": "Back or forward in a tab's history.",
@@ -20307,6 +20455,53 @@
       },
       "type": "object"
     },
+    "ScreenTabPageRanges": {
+      "description": "PDF page ranges such as \"1-3, 5\": digits, '-', ',' and spaces, at most 64 characters.",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[0-9, -]{1,64}$",
+      "type": "string"
+    },
+    "ScreenTabPaper": {
+      "description": "Paper size of a printed PDF.",
+      "enum": [
+        "letter",
+        "legal",
+        "a4",
+        "a3",
+        "tabloid"
+      ],
+      "type": "string"
+    },
+    "ScreenTabPdfOptions": {
+      "additionalProperties": false,
+      "description": "Options of tab.pdf(); all optional. Header, footer, tagged PDF and outline are always off.",
+      "properties": {
+        "landscape": {
+          "type": "boolean"
+        },
+        "pageRanges": {
+          "$ref": "#/$defs/ScreenTabPageRanges"
+        },
+        "paper": {
+          "$ref": "#/$defs/ScreenTabPaper"
+        },
+        "printBackground": {
+          "type": "boolean"
+        },
+        "scale": {
+          "$ref": "#/$defs/ScreenTabPdfScale"
+        }
+      },
+      "type": "object"
+    },
+    "ScreenTabPdfScale": {
+      "description": "A PDF scale in 0.1..=2 (CDP Page.printToPDF scale).",
+      "format": "double",
+      "maximum": 2.0,
+      "minimum": 0.1,
+      "type": "number"
+    },
     "ScreenTabPoint": {
       "additionalProperties": false,
       "description": "Viewport point coordinates inside a tab.",
@@ -20325,6 +20520,37 @@
         "y"
       ],
       "type": "object"
+    },
+    "ScreenTabPollingMs": {
+      "description": "waitForFunction polling interval in milliseconds (50..=2000).",
+      "format": "uint32",
+      "maximum": 2000,
+      "minimum": 50,
+      "type": "integer"
+    },
+    "ScreenTabProfile": {
+      "additionalProperties": false,
+      "description": "Which profile a new agent tab opens in. incognito: true (alone) is the in-memory profile; a\nprofileId names a persistent one. At least one is required, and both together are refused.",
+      "properties": {
+        "incognito": {
+          "type": "boolean"
+        },
+        "profileId": {
+          "$ref": "#/$defs/ScreenTabProfileId"
+        }
+      },
+      "required": [
+        "profileId",
+        "incognito"
+      ],
+      "type": "object"
+    },
+    "ScreenTabProfileId": {
+      "description": "A browser profile id for open_with_profile: 1..=64 of A-Z, a-z, 0-9, _ and -.",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
     },
     "ScreenTabReadFormat": {
       "description": "Output format for read_page and fetch operations.",
@@ -21459,6 +21685,170 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "description": "Open an agent tab in a named or in-memory browser profile. A separate op so an older\ndesktop answers unsupported_op instead of opening the page in the default profile.",
+          "properties": {
+            "op": {
+              "const": "open_with_profile",
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/ScreenTabProfile"
+            },
+            "url": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            }
+          },
+          "required": [
+            "op",
+            "url",
+            "profile"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Poll a read-only expression (V8 refuses side effects) until it is truthy.",
+          "properties": {
+            "expression": {
+              "$ref": "#/$defs/ScreenRelayText"
+            },
+            "op": {
+              "const": "wait_for_function",
+              "type": "string"
+            },
+            "pollingMs": {
+              "$ref": "#/$defs/ScreenTabPollingMs"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "timeoutMs": {
+              "$ref": "#/$defs/ScreenTabFunctionWaitMs"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "expression"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Wait for a download the tab started (each download answers one wait).",
+          "properties": {
+            "filename": {
+              "$ref": "#/$defs/ScreenRelayShortText"
+            },
+            "op": {
+              "const": "wait_for_download",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "timeoutMs": {
+              "$ref": "#/$defs/ScreenTabDownloadWaitMs"
+            },
+            "urlIncludes": {
+              "$ref": "#/$defs/ScreenRelayShortText"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Print the tab to a bounded PDF (fenced like a screenshot; refused on a page secret).",
+          "properties": {
+            "op": {
+              "const": "pdf",
+              "type": "string"
+            },
+            "pdf": {
+              "$ref": "#/$defs/ScreenTabPdfOptions"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "pdf"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The tab's recorded HTTP requests as HAR 1.2, built from the redacted network record.",
+          "properties": {
+            "op": {
+              "const": "export_har",
+              "type": "string"
+            },
+            "query": {
+              "$ref": "#/$defs/ScreenTabHarQuery"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "query"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Intercept matching requests on the tab's own debugger session (fail-open; cleared when\nthe cell ends or the agent's hold ends).",
+          "properties": {
+            "op": {
+              "const": "route",
+              "type": "string"
+            },
+            "route": {
+              "$ref": "#/$defs/ScreenTabRouteSpec"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "route"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Remove one route (by pattern) or every route of the tab, letting held requests go on.",
+          "properties": {
+            "op": {
+              "const": "unroute",
+              "type": "string"
+            },
+            "pattern": {
+              "$ref": "#/$defs/ScreenTabRoutePattern"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/ScreenTabRequestUnknown",
           "description": "An op from a newer host, preserved unchanged. The desktop answers refused\nunsupported_op without doing anything."
         }
@@ -21514,7 +21904,14 @@
               "emulate",
               "network",
               "ws_frames",
-              "analyze"
+              "analyze",
+              "open_with_profile",
+              "wait_for_function",
+              "wait_for_download",
+              "pdf",
+              "export_har",
+              "route",
+              "unroute"
             ]
           },
           "type": "string"
@@ -21544,6 +21941,190 @@
         "other"
       ],
       "type": "string"
+    },
+    "ScreenTabRouteAction": {
+      "description": "What a route does with a matching request. The url is never rewritten, so every continued\nrequest still passes the desktop's egress checks.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Fail the request with a network error (default failed).",
+          "properties": {
+            "errorReason": {
+              "$ref": "#/$defs/ScreenTabRouteErrorReason"
+            },
+            "kind": {
+              "const": "abort",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answer with a mock response; the request never reaches the network.",
+          "properties": {
+            "body": {
+              "$ref": "#/$defs/ScreenRelayText"
+            },
+            "contentType": {
+              "$ref": "#/$defs/ScreenRelayShortText"
+            },
+            "headers": {
+              "items": {
+                "$ref": "#/$defs/ScreenTabRouteHeader"
+              },
+              "maxItems": 16,
+              "type": "array"
+            },
+            "kind": {
+              "const": "fulfill",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/ScreenTabRouteStatus"
+            }
+          },
+          "required": [
+            "kind",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Let the request go on, optionally with headers set or removed.",
+          "properties": {
+            "kind": {
+              "const": "continue",
+              "type": "string"
+            },
+            "removeHeaders": {
+              "items": {
+                "$ref": "#/$defs/ScreenTabHeaderName"
+              },
+              "maxItems": 16,
+              "type": "array"
+            },
+            "setHeaders": {
+              "items": {
+                "$ref": "#/$defs/ScreenTabRouteHeader"
+              },
+              "maxItems": 16,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Hold the request for ms, then let it go on unchanged.",
+          "properties": {
+            "kind": {
+              "const": "delay",
+              "type": "string"
+            },
+            "ms": {
+              "$ref": "#/$defs/ScreenTabRouteDelayMs"
+            }
+          },
+          "required": [
+            "kind",
+            "ms"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ScreenTabRouteDelayMs": {
+      "description": "How long a delay route holds a request in milliseconds (0..=10000).",
+      "format": "uint32",
+      "maximum": 10000,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ScreenTabRouteErrorReason": {
+      "description": "The network error an aborted route answers with (CDP Network.ErrorReason).",
+      "enum": [
+        "failed",
+        "aborted",
+        "timed_out",
+        "access_denied",
+        "connection_closed",
+        "connection_reset",
+        "connection_refused",
+        "connection_aborted",
+        "connection_failed",
+        "name_not_resolved",
+        "internet_disconnected",
+        "address_unreachable",
+        "blocked_by_client",
+        "blocked_by_response"
+      ],
+      "type": "string"
+    },
+    "ScreenTabRouteHeader": {
+      "additionalProperties": false,
+      "description": "One header a route sets on a request or puts in a fulfilled response. Credential, cookie\nand transport headers are refused ([screen_tab_route_header_allowed]).",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ScreenTabHeaderName"
+        },
+        "value": {
+          "$ref": "#/$defs/ScreenTabHeaderValue"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ScreenTabRoutePattern": {
+      "description": "A route url glob (* spans anything, ? one character): 1..=512 characters, no control characters.",
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "ScreenTabRouteSpec": {
+      "additionalProperties": false,
+      "description": "One route: a url glob, what to do with a match, and optionally how many matches it handles.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ScreenTabRouteAction"
+        },
+        "pattern": {
+          "$ref": "#/$defs/ScreenTabRoutePattern"
+        },
+        "times": {
+          "$ref": "#/$defs/ScreenTabRouteTimes"
+        }
+      },
+      "required": [
+        "pattern",
+        "action",
+        "times"
+      ],
+      "type": "object"
+    },
+    "ScreenTabRouteStatus": {
+      "description": "Status of a fulfilled route response (200..=599).",
+      "format": "uint16",
+      "maximum": 599,
+      "minimum": 200,
+      "type": "integer"
+    },
+    "ScreenTabRouteTimes": {
+      "description": "How many matching requests a route handles before it removes itself (1..=1000).",
+      "format": "uint16",
+      "maximum": 1000,
+      "minimum": 1,
+      "type": "integer"
     },
     "ScreenTabScaleFactor": {
       "description": "A finite device scale factor in 0.5..=4 (so equality is total).",
@@ -23991,6 +24572,25 @@
           "pattern": "^[0-9A-Fa-f:.]+$",
           "type": "string"
         },
+        "dnsName": {
+          "description": "Its Tailscale MagicDNS name (lowercased, without trailing dot), when Tailscale reports one.",
+          "maxLength": 253,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x20\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fleetNodeId": {
+          "description": "Authoritative device id of the already-connected fleet member this peer corresponds to, when\nmatched 1:1 on the host (absent for unlinked peers or older hosts).",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "goat": {
           "description": "GOAT 2 answers there: its Pen node's direct listener on this channel's port says it is one.",
           "type": "boolean"
@@ -25293,11 +25893,42 @@
         }
       ]
     },
+    "ThreadSearchContextLine": {
+      "description": "A message next to a hit in its thread.",
+      "properties": {
+        "createdAt": {
+          "description": "When the message was written (RFC 3339).",
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/ThreadSearchRole"
+        },
+        "text": {
+          "description": "The start of the message on one line, at most 160 characters.",
+          "maxLength": 160,
+          "type": "string"
+        }
+      },
+      "required": [
+        "messageId",
+        "role",
+        "createdAt",
+        "text"
+      ],
+      "type": "object"
+    },
     "ThreadSearchHit": {
       "description": "One matching thread: its best hit (newest matching message, else its title).",
       "properties": {
         "archived": {
           "type": "boolean"
+        },
+        "context": {
+          "$ref": "#/$defs/ThreadSearchHitContext",
+          "description": "The messages around a message hit, when the search asked for `contextMessages`."
         },
         "host": {
           "description": "Remote machine/host identity when the hit came from a federated peer; absent for local hits.",
@@ -25365,6 +25996,30 @@
       ],
       "type": "object"
     },
+    "ThreadSearchHitContext": {
+      "description": "The messages before and after a hit, oldest first on each side.",
+      "properties": {
+        "after": {
+          "items": {
+            "$ref": "#/$defs/ThreadSearchContextLine"
+          },
+          "maxItems": 3,
+          "type": "array"
+        },
+        "before": {
+          "items": {
+            "$ref": "#/$defs/ThreadSearchContextLine"
+          },
+          "maxItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "before",
+        "after"
+      ],
+      "type": "object"
+    },
     "ThreadSearchProgress": {
       "description": "How far the index's background fill has come (threads read of all threads).",
       "properties": {
@@ -25408,8 +26063,12 @@
             }
           ]
         },
+        "localOnly": {
+          "description": "Present and `true` when connected machines were not asked: a `thread` / `subtree` scope,\na time or role filter, `hitsPerThread` or `contextMessages` reads this machine's index only.",
+          "type": "boolean"
+        },
         "matches": {
-          "description": "Newest first (the thread's last update), one per thread, this page only.",
+          "description": "This page only. Without `hitsPerThread`: one per thread, newest thread first (its last\nupdate). With it: up to that many per thread, newest message first.",
           "items": {
             "$ref": "#/$defs/ThreadSearchHit"
           },
@@ -25427,7 +26086,7 @@
           ]
         },
         "total": {
-          "description": "Matching threads across all pages.",
+          "description": "Matches across all pages: threads without `hitsPerThread`, hits with it.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -25455,6 +26114,14 @@
         "indexComplete"
       ],
       "type": "object"
+    },
+    "ThreadSearchRole": {
+      "description": "Who wrote a searched message. Tool output is never indexed.",
+      "enum": [
+        "user",
+        "assistant"
+      ],
+      "type": "string"
     },
     "ThreadSearchSource": {
       "anyOf": [
@@ -29624,6 +30291,10 @@
         },
         "machineIdentity": {
           "description": "True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).\nOmitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "machineInvite": {
+          "description": "True when this host answers `machine_invite_create` and `machine_join_invite` (Pen 2 desktop-to-desktop\ninvite token pairing). Omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
         "phones": {

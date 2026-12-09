@@ -7,7 +7,6 @@ import {
   goatBotWaitingInChatText,
   goatBotTaskOwnThread,
   groupBotWork,
-  workRowCollapsed,
   type GoatBotAccent,
   type GoatBotTaskCard,
   type GoatBotWaitingTurn,
@@ -44,7 +43,12 @@ import type { MobileNoteWording, MobileNoteWordings } from "./mobileNoteWordings
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { useMobileHomeTaskReads } from "./useMobileAcknowledgeTaskRead";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { type MobileBotHomeItem, mobileBotTaskListItems, carded } from "./MobileBotTaskList";
+import {
+  type MobileBotHomeItem,
+  isMobileWorkRowCollapsed,
+  mobileBotTaskListItems,
+  carded,
+} from "./MobileBotTaskList";
 import { message, MobileBotWorkIdentity, MobileBotWorkTabs } from "./mobileBotHomeItems";
 import { MobileBotPeek } from "./MobileBotPeek";
 import { mobileBotWorkDetails } from "./mobileBotWorkDetails";
@@ -179,7 +183,7 @@ export function MobileBotWork(props: {
   const threadScope = JSON.stringify([environmentId, member?.threadId ?? home.botRef?.threadId]);
   const workScope = goatBotWorkListScope(environmentId, member?.botId ?? null);
   const offline = selected?.connected !== true;
-  const listData = useKeptWork(threads.data, workScope, offline, props.chatWork);
+  const listData = useKeptWork(threads.data, workScope, offline, props.chatWork, threads.isPending);
   const rows = listData?.rows ?? [];
   const [ownOpen, setOwnOpen] = useState(false);
   const open = props.open ?? ownOpen;
@@ -223,7 +227,7 @@ export function MobileBotWork(props: {
       ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} })
       : null,
   );
-  const childData = useKeptWork(children.data, workScope, offline);
+  const childData = useKeptWork(children.data, workScope, offline, undefined, children.isPending);
   const work = environmentId
     ? groupBotWork(homeRows, childData?.groups ?? [], environmentId, homeRemote)
     : { inProgress: [], done: [] };
@@ -372,7 +376,13 @@ export function MobileBotWork(props: {
       ? channelEnvironment.listChildWork({ environmentId, input: { taskIds: [...expanded] } })
       : null,
   );
-  const expandedData = useKeptWork(expandedChildren.data, workScope, offline);
+  const expandedData = useKeptWork(
+    expandedChildren.data,
+    workScope,
+    offline,
+    undefined,
+    expandedChildren.isPending,
+  );
   const detailWork =
     environmentId && expanded.length > 0
       ? groupBotWork(homeRows, expandedData?.groups ?? [], environmentId, homeRemote)
@@ -434,7 +444,7 @@ export function MobileBotWork(props: {
       peekTaskId !== null &&
       !showAllFinished &&
       environmentId &&
-      workRowCollapsed(homeRows, environmentId, homeRemote, peekTaskId, chips)
+      isMobileWorkRowCollapsed(homeRows, environmentId, homeRemote, peekTaskId, chips)
     ) {
       setShowAllFinished(true);
       setReturnKey(JSON.stringify(["task", peekTaskId]));

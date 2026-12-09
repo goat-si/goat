@@ -1,7 +1,7 @@
 // Settings › Machines › "Devices that can connect": Pair a device shows a QR code with expiry countdown,
 // a phone that scanned it waits with its six-digit code until accepted or declined here, and paired phones are
 // listed with Remove and Revoke all others. The QR text carries the invite secret and stays in local state only.
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { directModeOf } from "@goat2/client";
 import { confirmDialog, V1QRCodeSvg } from "@v1/surfaces";
@@ -28,11 +28,55 @@ const t = (size: number, line: number, color: string, weight?: number): CSSPrope
 const BUTTON: CSSProperties = { all: "unset", alignItems: "center", borderRadius: 8, boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, gap: 6, height: 30, paddingInline: 12 };
 const FRAMED: CSSProperties = { ...BUTTON, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" };
 
+const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], unavailable: null };
+
+interface PhonesClient {
+  watchPhones(cb: (feed: PhonesFeed) => void): () => void;
+}
+
+interface PhonesStore {
+  readonly subscribe: (notify: () => void) => () => void;
+  readonly getSnapshot: () => PhonesFeed | null;
+}
+
+const phoneStores = new WeakMap<PhonesClient, PhonesStore>();
+
+function phonesStore(client: PhonesClient): PhonesStore {
+  const existing = phoneStores.get(client);
+  if (existing) return existing;
+  let snapshot: PhonesFeed | null = null;
+  const listeners = new Set<() => void>();
+  let stop: (() => void) | null = null;
+  const store: PhonesStore = {
+    subscribe(notify) {
+      listeners.add(notify);
+      if (stop === null) {
+        stop = client.watchPhones((feed) => {
+          snapshot = feed;
+          for (const listener of [...listeners]) listener();
+        });
+      }
+      return () => {
+        listeners.delete(notify);
+        if (listeners.size > 0 || stop === null) return;
+        stop();
+        stop = null;
+        snapshot = null;
+      };
+    },
+    getSnapshot() {
+      return snapshot;
+    },
+  };
+  phoneStores.set(client, store);
+  return store;
+}
+
 export function usePhonesFeed(): PhonesFeed {
   const client = useClient();
-  const [feed, setFeed] = useState<PhonesFeed | null>(null);
-  useEffect(() => client.watchPhones(setFeed), [client]);
-  return feed ?? { known: false, capacity: null, phones: null, pairings: [], ended: [], unavailable: null };
+  const store = phonesStore(client);
+  const feed = useSyncExternalStore(store.subscribe, store.getSnapshot, () => null);
+  return feed ?? EMPTY_PHONES;
 }
 
 /** "in 9:41" until the invite's expiry; null once it passed. */

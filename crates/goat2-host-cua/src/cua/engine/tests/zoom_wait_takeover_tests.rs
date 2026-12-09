@@ -592,10 +592,11 @@ async fn desktop_live_view_takeover_blocks_agents_dispatches_window_input_and_yi
         .expect_err("cross-thread camelCase bundleId LaunchApp must be blocked");
     assert_eq!(cross_launch_camel.code(), "user_in_control");
 
-    // Rule 4: local desktop human input pauses CUA and immediately revokes phone takeover.
+    // Rule 4: local desktop human input yields the driven window and revokes phone takeover.
     let now = now_ms() + 1_000;
     assert!(record_monitored_human_input(
         &engine.pause,
+        &engine.window_yield,
         &engine.cursor_phases,
         &engine.active_cursor_targets,
         &engine.active_until,
@@ -606,7 +607,7 @@ async fn desktop_live_view_takeover_blocks_agents_dispatches_window_input_and_yi
             kind: super::super::input_log::InputKind::Pointer,
         },
     ));
-    assert!(engine.pause().is_paused());
+    assert!(!engine.pause().is_paused());
     assert!(!engine.live_control_state.has_any_lease());
     {
         let notices = revoked.lock().unwrap();

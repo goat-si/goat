@@ -1,0 +1,5 @@
+//! The host-free half of goat2-host-core `push/`: the push signer and its stored credentials (pure,
+//! moved for host-core-src-lines; goat2-host-core re-exports both at `push::{sign, credentials}`).
+
+pub mod credentials;
+pub mod sign;

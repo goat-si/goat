@@ -41,6 +41,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { useReduceMotionEnabled } from "../../lib/appState";
+import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
 
 const LazyGoatBotMediaPreviewModal = lazy(() =>
@@ -48,6 +49,7 @@ const LazyGoatBotMediaPreviewModal = lazy(() =>
     default: module.GoatBotMediaPreviewModal,
   })),
 );
+import { GoatBotConnectionSweep } from "./GoatBotConnectionSweep";
 import { MobileBotChatSwitcher, useMobileBotChatTabs, type MobileBotChatTabRun } from "./MobileBotChatSwitcher";
 import { MobileBotTagBar } from "./MobileBotTagBar";
 import { GoatBotComposerPane, type GoatBotComposerPaneHandle } from "./GoatBotComposerPane";
@@ -127,6 +129,8 @@ type TaskRow = Extract<GoatBotRow, { kind: "task" }>;
 type ListMetrics = Parameters<typeof goatBotFooterInView>[0];
 // How far a touch on the chat may move and still count as a tap, as in a coding thread's feed.
 const GOAT_BOT_TAP_SLOP = 8;
+// Short hysteresis delay so instant warm reconnects do not blink the horizontal sweep bar.
+const GOAT_BOT_CONNECTING_SWEEP_DELAY_MS = 250;
 
 export function GoatBotScreen(props: GoatBotScreenProps) {
   const member = props.member ?? null;
@@ -214,7 +218,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // scroll-edge effect covers the rows. Anything pinned above the list starts below that header.
   // An opaque header already sits above the content.
   const headerHeight = useContext(HeaderHeightContext) ?? insets.top + IOS_NAV_BAR_HEIGHT;
-  const hasBanner = session.availability !== "ready" && !modelPolicy.replacesBanner;
+  // Transient connecting uses the zero-shift horizontal sweep below the cached chat instead of a flow banner.
+  const isConnecting = session.availability === "connecting" && session.refusedBy === null;
+  const hasBanner =
+    session.availability !== "ready" && !isConnecting && !modelPolicy.replacesBanner;
   const homeError = homeSettings.error;
   const topInset = Platform.OS === "ios" && NATIVE_LIQUID_GLASS_SUPPORTED ? headerHeight : 0;
   // LegendList can't see UIKit's adjusted inset, so leave its top padding at zero.
@@ -354,6 +361,19 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       hidesTaskCards ? goatBotChatRows(session.rows, (row) => row.kind === "task") : session.rows,
     [hidesTaskCards, session.rows],
   );
+  const sweepStatusKey = `${session.historyEnvironmentId ?? ""}:${session.threadId ?? ""}:${taskId ?? ""}`;
+  const wantsConnectingSweep =
+    visibleRows.length > 0 &&
+    !hasBanner &&
+    !modelPolicy.replacesBanner &&
+    (isConnecting || session.historySyncing);
+  const delayedSweepLabel = useDelayedStatus(
+    sweepStatusKey,
+    wantsConnectingSweep ? copy.connecting : null,
+    GOAT_BOT_CONNECTING_SWEEP_DELAY_MS,
+  );
+  const activeSweepLabel =
+    visibleRows.length > 0 && !hasBanner && !modelPolicy.replacesBanner ? delayedSweepLabel : null;
   // The "New" line and its pill belong to a bot's chat, whose visits the route records.
   const unread = useGoatBotUnread(visibleRows, taskId !== undefined ? null : props.readSnapshot);
   // Bot messages that came in below while the person read further up: the list holds still for
@@ -660,7 +680,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       replies={fileReplies}
       opener={opener}
     >
-      <KeyboardAvoidingView className="flex-1 bg-screen" automaticOffset behavior="height">
+      <KeyboardAvoidingView className="flex-1 bg-screen" automaticOffset behavior="padding">
         {Platform.OS === "ios" ? (
           <GoatBotHeaderFace
             activity={session.activity ?? null}
@@ -907,6 +927,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             >
               <GoatBotNewBelowPill count={newBelow.count} onPress={scrollToNewest} />
             </View>
+          ) : null}
+          {activeSweepLabel !== null ? (
+            <GoatBotConnectionSweep
+              label={activeSweepLabel}
+              inView={props.visible && props.foreground !== false && !opener.covered}
+            />
           ) : null}
         </View>
         <GoatBotComposerPane

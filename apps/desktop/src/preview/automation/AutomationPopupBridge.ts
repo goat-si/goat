@@ -1,6 +1,6 @@
 // Bridges TabLife's ManagedPopupRegistry into AutomationPorts & ScreenRelay (B-P1-2).
 // Keeps OAuth/login popups strictly thread-isolated, secret-redacted via DeliverySession,
-// discoverable via listTabs()/listPopups(), and adoptable via selectTab()/adoptPopup().
+// discoverable as `<openerTabId>:popup:<n>` tabs in listTabs(), and adopted on selectTab().
 import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
@@ -114,7 +114,7 @@ function popupLiveUrlAndTitle(popup: ManagedPopupTabRecord): { readonly url: str
   return { url: scrubPopupUrl(url), title };
 }
 
-function threadOwnedPopups(ctx: PopupBridgeContext, openerFilter?: string): ReadonlyArray<ManagedPopupTabRecord> {
+function threadOwnedPopups(ctx: PopupBridgeContext): ReadonlyArray<ManagedPopupTabRecord> {
   if (!ctx.listPopups) return [];
   const ownedOpeners = new Set<string>();
   for (const [runtimeTabId, tab] of ctx.agentTabs) {
@@ -124,8 +124,7 @@ function threadOwnedPopups(ctx: PopupBridgeContext, openerFilter?: string): Read
     }
   }
   if (ownedOpeners.size === 0) return [];
-  const all = openerFilter !== undefined ? ctx.listPopups(openerFilter) : ctx.listPopups();
-  return all.filter(
+  return ctx.listPopups().filter(
     (popup) =>
       popup.openerTabId !== undefined &&
       ownedOpeners.has(popup.openerTabId) &&
@@ -193,7 +192,7 @@ export function syntheticPopupTabState(popup: ManagedPopupTabRecord): DesktopPre
 export function createAutomationPopupActions(
   ctx: PopupBridgeContext,
   base: Pick<AutomationPort, "listTabs" | "selectTab">,
-): Pick<AutomationPort, "listTabs" | "selectTab" | "listPopups" | "adoptPopup"> {
+): Pick<AutomationPort, "listTabs" | "selectTab"> {
   const ensureAdoptedAgentTab = (popup: ManagedPopupTabRecord): PopupBridgeTabRecord => {
     ctx.adoptPopup?.(popup.tabId);
     const { url } = popupLiveUrlAndTitle(popup);
@@ -350,37 +349,6 @@ export function createAutomationPopupActions(
       return baseRes;
     },
 
-    async listPopups(openerTabId) {
-      if (ctx.isDisposed()) return refusal("disconnected", "This automation port was disposed.");
-      const popups = threadOwnedPopups(ctx, openerTabId);
-      const summaries = toPopupSummaries(popups);
-      if ("kind" in summaries) return summaries;
-      return { popups: summaries };
-    },
-
-    async adoptPopup(popupTabId) {
-      if (ctx.isDisposed()) return refusal("disconnected", "This automation port was disposed.");
-      if (typeof popupTabId !== "string" || popupTabId.length === 0) {
-        return refusal("params_not_allowed", "adopt_popup requires a non-empty popupTabId.");
-      }
-      const owned = threadOwnedPopups(ctx);
-      const popup = owned.find((candidate) => candidate.tabId === popupTabId);
-      if (!popup) {
-        return refusal("tab_closed", `Popup ${popupTabId} is not an open popup owned by this thread.`);
-      }
-      const live = popupLiveUrlAndTitle(popup);
-      const masked = maskStrings(ctx.sessions, ctx.threadKey, [live.url, live.title]);
-      if ("kind" in masked) return masked;
-      const adopted = ensureAdoptedAgentTab(popup);
-      return {
-        tabRef: ctx.refOf(popup.tabId, adopted),
-        owner: ctx.threadKey,
-        ...(popup.openerTabId !== undefined ? { openerTabId: popup.openerTabId } : {}),
-        url: masked[0] ?? "",
-        title: masked[1] ?? "",
-        adopted: true,
-      };
-    },
   };
 }
 

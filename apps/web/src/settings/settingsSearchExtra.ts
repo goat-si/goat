@@ -4,6 +4,7 @@ import {
   SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
   SETTINGS_BOTS_CHANNELS_PATH,
+  SETTINGS_COMPUTER_USE_PATH,
   SETTINGS_FLEET_PATH,
   SETTINGS_GENERAL_PATH,
   SETTINGS_MACHINES_PATH,
@@ -318,5 +319,15 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     pageLabelKey: "settings.section.securitySystem",
     targetId: "open-source-licenses",
     keywords: ["about", "licenses", "open source", "notices", "credits", "dependencies"],
+  }),
+  defineExtraEntry({
+    id: "remote-live-access",
+    titleKey: "settings.computerUse.liveAccess.title",
+    descriptionKey: "settings.computerUse.liveAccess.legend",
+    sectionKey: "settings.section.computerUse",
+    path: SETTINGS_COMPUTER_USE_PATH,
+    pageLabelKey: "settings.section.computerUse",
+    targetId: "remote-live-access",
+    keywords: ["remote", "live view", "live access", "take over", "control", "watch", "phone", "devices", "desktop", "browser", "mesh"],
   }),
 ];

@@ -1,7 +1,10 @@
 use super::{
     config::PushRelayConfig,
     credentials::{self, CredError, PushCredentials},
-    sign::{PushKind, build_notify, random_event_id},
+    sign::{
+        NotifyOptions, NotifyRouting, PushKind, PushSigner, build_notify_with_routing, node_id,
+        random_event_id,
+    },
 };
 use crate::core::{
     Host, Inner,
@@ -17,12 +20,18 @@ use std::{
 };
 use tokio::sync::Notify;
 
+const MAX_BADGE_HINT: u32 = 1_000_000;
+
 pub struct DoorbellEvent {
     pub kind: PushKind,
     pub thread_id: ThreadId,
+    pub bot_id: Option<String>,
 }
 pub trait OutputGate: Send + Sync {
     fn allowed<'a>(&'a self, thread: &'a ThreadId) -> BoxFuture<'a, bool>;
+    fn badge_hint(&self, _kind: PushKind) -> Option<u32> {
+        None
+    }
 }
 pub struct HostOutputGate(pub Weak<Inner>);
 impl OutputGate for HostOutputGate {
@@ -35,6 +44,41 @@ impl OutputGate for HostOutputGate {
                 None => false,
             }
         })
+    }
+
+    fn badge_hint(&self, kind: PushKind) -> Option<u32> {
+        let inner = self.0.upgrade()?;
+        let newest = inner.store.cards_after(None).cursor.card_seq;
+        let route_gen = *inner.bot.state().inbox_gen.borrow();
+        let feed = inner.bot.inbox_feed();
+        let from_feed = feed
+            .settled(newest, route_gen)
+            .then(|| {
+                feed.watch().and_then(|rx| match &*rx.borrow() {
+                    Ok(list) => Some(
+                        u32::try_from(list.items.iter().filter(|item| item.counted).count())
+                            .unwrap_or(MAX_BADGE_HINT),
+                    ),
+                    Err(_) => None,
+                })
+            })
+            .flatten();
+        let raw = from_feed.unwrap_or_else(|| {
+            inner
+                .store
+                .cards()
+                .into_iter()
+                .filter(|card| card.machine.is_none())
+                .fold(0u32, |acc, card| {
+                    acc.saturating_add(card.open_asks)
+                        .saturating_add(card.open_resends.unwrap_or(0))
+                })
+        });
+        let count = match kind {
+            PushKind::NeedsYou => raw.max(1),
+            PushKind::BotReply => raw,
+        };
+        Some(count.min(MAX_BADGE_HINT))
     }
 }
 pub trait CredentialSource: Send + Sync {
@@ -241,6 +285,12 @@ async fn worker(
             }
         };
         let event_id = random_event_id();
+        let routing = NotifyRouting {
+            thread_id: Some(ev.thread_id.as_str().to_owned()),
+            bot_id: ev.bot_id.clone(),
+            environment_id: Some(node_id(&credentials.signer.public_key())),
+        };
+        let badge = gate.badge_hint(ev.kind);
         let mut success = false;
         for attempt in 1..=3 {
             let now = SystemTime::now()
@@ -248,14 +298,17 @@ async fn worker(
                 .unwrap_or_default()
                 .as_millis()
                 .min(i64::MAX as u128) as i64;
-            let body = build_notify(
+            let body = build_notify_with_routing(
                 &credentials.signer,
                 &credentials.account_id,
                 ev.kind,
-                None,
-                None,
-                now,
                 &event_id,
+                NotifyOptions {
+                    ttl_sec: None,
+                    badge_hint: badge,
+                    ts_ms: now,
+                },
+                &routing,
             );
             let result = client
                 .post(format!("{}/v1/push/notify", cfg.base_url))
@@ -296,7 +349,7 @@ mod tests {
     use super::*;
     use crate::{
         core::presence::FixedProbe,
-        push::sign::{SeedSigner, notify_message},
+        push::sign::{SeedSigner, notify_message, notify_message_v2},
     };
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use tokio::{
@@ -322,10 +375,30 @@ mod tests {
             })
         }
     }
-    struct Gate(bool);
+    struct Gate {
+        allowed: bool,
+        badge: Option<u32>,
+    }
+    impl Gate {
+        fn allow(allowed: bool) -> Self {
+            Self {
+                allowed,
+                badge: None,
+            }
+        }
+        fn with_badge(badge: u32) -> Self {
+            Self {
+                allowed: true,
+                badge: Some(badge),
+            }
+        }
+    }
     impl OutputGate for Gate {
         fn allowed<'a>(&'a self, _: &'a ThreadId) -> BoxFuture<'a, bool> {
-            Box::pin(async move { self.0 })
+            Box::pin(async move { self.allowed })
+        }
+        fn badge_hint(&self, _: PushKind) -> Option<u32> {
+            self.badge
         }
     }
     struct BlockingGate {
@@ -347,7 +420,8 @@ mod tests {
     fn event(kind: PushKind) -> DoorbellEvent {
         DoorbellEvent {
             kind,
-            thread_id: ThreadId::new("SECRET-CHAT-TEXT-bot-name"),
+            thread_id: ThreadId::new("thr_opaque_1"),
+            bot_id: Some("main".into()),
         }
     }
     fn setup(url: String, gate: Arc<dyn OutputGate>, idle: Option<Duration>) -> Doorbell {
@@ -453,28 +527,57 @@ mod tests {
     }
     fn verify(body: &serde_json::Value) {
         let s = |key: &str| body[key].as_str().unwrap();
+        let opt = |key: &str| body.get(key).and_then(|v| v.as_str());
+        let badge = body
+            .get("badgeHint")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok());
         let key = URL_SAFE_NO_PAD.decode(s("pubKey")).unwrap();
         let sig = URL_SAFE_NO_PAD.decode(s("signature")).unwrap();
-        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
-            .verify(
-                &notify_message(
-                    s("accountId"),
-                    s("eventId"),
-                    s("kind"),
-                    &[],
-                    None,
-                    None,
-                    body["tsMs"].as_i64().unwrap(),
-                ),
-                &sig,
+        let thread_id = opt("threadId");
+        let bot_id = opt("botId");
+        let environment_id = opt("environmentId");
+        let msg = if thread_id.is_some() || bot_id.is_some() || environment_id.is_some() {
+            notify_message_v2(
+                s("accountId"),
+                s("eventId"),
+                s("kind"),
+                &[],
+                NotifyOptions {
+                    ttl_sec: None,
+                    badge_hint: badge,
+                    ts_ms: body["tsMs"].as_i64().unwrap(),
+                },
+                &NotifyRouting {
+                    thread_id: thread_id.map(str::to_owned),
+                    bot_id: bot_id.map(str::to_owned),
+                    environment_id: environment_id.map(str::to_owned),
+                },
             )
+        } else {
+            notify_message(
+                s("accountId"),
+                s("eventId"),
+                s("kind"),
+                &[],
+                None,
+                badge,
+                body["tsMs"].as_i64().unwrap(),
+            )
+        };
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+            .verify(&msg, &sig)
             .unwrap();
     }
     #[tokio::test]
-    async fn zero_knowledge_body() {
+    async fn zero_knowledge_body_with_opaque_routing_and_badge() {
         let (url, mut rx, task) = relay(vec![response("202 Accepted", "")]).await;
-        let d = setup(url, Arc::new(Gate(true)), None);
-        d.ring(event(PushKind::BotReply));
+        let d = setup(url, Arc::new(Gate::with_badge(4)), None);
+        d.ring(DoorbellEvent {
+            kind: PushKind::BotReply,
+            thread_id: ThreadId::new("thr_opaque_1"),
+            bot_id: Some("main".into()),
+        });
         let (headers, body) = receive(&mut rx).await;
         assert!(headers.starts_with("POST /v1/push/notify HTTP/1.1\r\n"));
         assert!(
@@ -493,16 +596,37 @@ mod tests {
             keys,
             [
                 "accountId",
+                "badgeHint",
+                "botId",
+                "environmentId",
                 "eventId",
                 "kind",
                 "pubKey",
                 "signature",
+                "threadId",
                 "tsMs"
             ]
         );
-        assert!(!body.to_string().contains("SECRET-CHAT-TEXT"));
-        assert!(!body.to_string().contains("bot-name"));
+        let expected_env = node_id(&SeedSigner::new(&[7; 32]).public_key());
+        assert_eq!(body["threadId"], "thr_opaque_1");
+        assert_eq!(body["botId"], "main");
+        assert_eq!(body["environmentId"], expected_env);
+        assert_eq!(body["badgeHint"], 4);
         verify(&body);
+
+        // Non-opaque values (e.g. text containing spaces) are dropped fail-closed.
+        d.ring(DoorbellEvent {
+            kind: PushKind::NeedsYou,
+            thread_id: ThreadId::new("SECRET CHAT TEXT"),
+            bot_id: Some("Bot Display Name".into()),
+        });
+        let (_, sanitized) = receive(&mut rx).await;
+        assert!(!sanitized.to_string().contains("SECRET CHAT TEXT"));
+        assert!(!sanitized.to_string().contains("Bot Display Name"));
+        assert!(sanitized.get("threadId").is_none());
+        assert!(sanitized.get("botId").is_none());
+        assert_eq!(sanitized["environmentId"], expected_env);
+        verify(&sanitized);
         task.abort();
     }
     #[tokio::test]
@@ -510,7 +634,7 @@ mod tests {
         let (url, mut rx, task) = relay(vec![response("202 Accepted", "")]).await;
         let d = setup(
             url.clone(),
-            Arc::new(Gate(true)),
+            Arc::new(Gate::allow(true)),
             Some(Duration::from_secs(10)),
         );
         d.ring(event(PushKind::BotReply));
@@ -518,12 +642,12 @@ mod tests {
         assert!(rx.try_recv().is_err());
         let d = setup(
             url.clone(),
-            Arc::new(Gate(true)),
+            Arc::new(Gate::allow(true)),
             Some(Duration::from_secs(120)),
         );
         d.ring(event(PushKind::BotReply));
         receive(&mut rx).await;
-        let d = setup(url, Arc::new(Gate(true)), Some(Duration::ZERO));
+        let d = setup(url, Arc::new(Gate::allow(true)), Some(Duration::ZERO));
         d.ring(event(PushKind::NeedsYou));
         receive(&mut rx).await;
         task.abort();
@@ -531,7 +655,7 @@ mod tests {
     #[tokio::test]
     async fn gate_fenced() {
         let (url, mut rx, task) = relay(vec![response("202 Accepted", "")]).await;
-        let d = setup(url, Arc::new(Gate(false)), None);
+        let d = setup(url, Arc::new(Gate::allow(false)), None);
         d.ring(event(PushKind::NeedsYou));
         wait_for(&d, |s| s.skipped_gate == 1).await;
         assert!(rx.try_recv().is_err());
@@ -545,7 +669,7 @@ mod tests {
             &format!("Location: {second}/steal\r\n"),
         )])
         .await;
-        let d = setup(url, Arc::new(Gate(true)), None);
+        let d = setup(url, Arc::new(Gate::allow(true)), None);
         d.ring(event(PushKind::NeedsYou));
         receive(&mut rx).await;
         wait_for(&d, |s| s.failed == 1).await;
@@ -556,7 +680,7 @@ mod tests {
     #[tokio::test]
     async fn slow_relay_never_blocks_ring() {
         let (url, mut rx, task) = relay(vec!["hang".into()]).await;
-        let d = setup(url, Arc::new(Gate(true)), None);
+        let d = setup(url, Arc::new(Gate::allow(true)), None);
         let start = std::time::Instant::now();
         for _ in 0..300 {
             d.ring(event(PushKind::BotReply));
@@ -603,7 +727,7 @@ mod tests {
     #[tokio::test]
     async fn needs_you_precedes_queued_bot_replies() {
         let (url, mut rx, task) = relay(vec![response("202 Accepted", "")]).await;
-        let d = setup(url, Arc::new(Gate(true)), None);
+        let d = setup(url, Arc::new(Gate::allow(true)), None);
         for _ in 0..5 {
             d.ring(event(PushKind::BotReply));
         }
@@ -619,7 +743,7 @@ mod tests {
             response("202 Accepted", ""),
         ])
         .await;
-        let d = setup(url, Arc::new(Gate(true)), None);
+        let d = setup(url, Arc::new(Gate::allow(true)), None);
         d.ring(event(PushKind::NeedsYou));
         let (_, a) = receive(&mut rx).await;
         let (_, b) = receive(&mut rx).await;

@@ -4,7 +4,7 @@
 // memoizes its body on these props: the event callbacks it only calls go down as stable trampolines to the latest ones,
 // the small inline objects compare by fields, and the subagent list goes through the conversation-link context (read by
 // link and lifecycle rows only), so neither a keystroke nor an agents publish repaints every row.
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { extractConversationSubagents } from "./conversationLinks.ts";
 import type { TimelineConversationLinkContextValue } from "./threadContext.ts";
@@ -58,14 +58,8 @@ export function useStableTimelineProps(props: V1ThreadTimelineProps): { body: V1
   if (props.history) body.history = { ...props.history, onLoadOlder: trampoline("history.onLoadOlder", (current) => current.history?.onLoadOlder) };
   const openThread = body.onOpenThread as V1ThreadTimelineProps["onOpenThread"];
   const openAgentsPanel = typeof onOpenAgentsPanel === "function" ? trampoline("onOpenAgentsPanel", (current) => current.onOpenAgentsPanel) as NonNullable<V1ThreadTimelineProps["onOpenAgentsPanel"]> : undefined;
-  const subagents = useMemo(
-    () => extractConversationSubagents(props.lines, props.running, conversationSubagents),
-    [props.lines, props.running, conversationSubagents],
-  );
-  const conversationLinkContext = useMemo<TimelineConversationLinkContextValue>(
-    () => ({ subagents, onOpenThread: openThread, ...(openAgentsPanel ? { onOpenAgentsPanel: openAgentsPanel } : {}) }),
-    [subagents, openThread, openAgentsPanel],
-  );
+  const subagents = extractConversationSubagents(props.lines, props.running, conversationSubagents);
+  const conversationLinkContext = ({ subagents, onOpenThread: openThread, ...(openAgentsPanel ? { onOpenAgentsPanel: openAgentsPanel } : {}) });
   return { body: body as unknown as V1ThreadTimelineBodyProps, conversationLinkContext };
 }
 

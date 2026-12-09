@@ -243,6 +243,10 @@ export function buildLinuxDesktopEntry(params: {
   readonly channel: ReleaseChannel;
 }): string {
   const wrapperName = linuxDesktopWrapperName(params.channel);
+  // Match desktopChannel.ts `runtimeAppName` (passed to `app.setName`) and `scheme` so GNOME/KDE
+  // associate notifications, windows, and xdg-open deep links with this desktop entry.
+  const runtimeAppName = params.channel === "nightly" ? "GOAT 2 Nightly" : "GOAT 2";
+  const scheme = params.channel === "nightly" ? "goat2-nightly" : "goat2";
   return [
     `# Extract the tarball and add its directory to PATH, or replace Exec=/TryExec= with the full path to ${wrapperName}.`,
     "[Desktop Entry]",
@@ -254,7 +258,9 @@ export function buildLinuxDesktopEntry(params: {
     "Icon=icon",
     "Terminal=false",
     "Categories=Development;Utility;",
-    `StartupWMClass=${params.appName}`,
+    `MimeType=x-scheme-handler/${scheme};`,
+    `StartupWMClass=${runtimeAppName}`,
+    "X-GNOME-UsesNotifications=true",
     `X-GOAT2-Binary=${params.exeName}`,
     `X-GOAT2-Channel=${params.channel}`,
     "",

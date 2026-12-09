@@ -1,0 +1,469 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname } from "node:path";
+import { app, BrowserWindow, dialog, nativeImage } from "electron";
+import { DesktopPowerGuard, isPowerSaveBlockMode, validatePowerSaveKey } from "./app/DesktopPowerGuard.ts";
+import {
+  classifyIncomingDeepLink,
+  validateOpenFilePath,
+  type DesktopThreadDeepLink,
+} from "./app/deepLinks.ts";
+import { setDesktopUiStrings } from "./i18n/desktopText.ts";
+import { IPC_CHANNELS } from "./ipcChannels.ts";
+import {
+  PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL,
+  PREVIEW_PERMISSION_DOCK_READY_CHANNEL,
+  PREVIEW_PERMISSION_LIST_CHANNEL,
+  PREVIEW_PERMISSION_RESPOND_CHANNEL,
+  PREVIEW_PROMPT_READY_CHANNEL,
+} from "./preview/channels.ts";
+import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
+import { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } from "./shell/fileDrag.ts";
+import type { HostState } from "./hostSupervisor.ts";
+
+type Subsystems = typeof import("./mainSubsystems.ts");
+
+export interface MainIpcBindings {
+  readonly trustedInvoke: (event: { readonly sender: Electron.WebContents; readonly senderFrame: Electron.WebFrameMain | null }) => boolean;
+  readonly log: (line: string) => void;
+  readonly refreshApplicationMenu: () => void | undefined;
+  readonly syncTrayComputerUseFromSafety: () => void;
+  readonly desktopTray: () => { refresh(): void } | undefined;
+  readonly updateTitles: (state: HostState) => void;
+  readonly supervisor: () => { readonly state: HostState };
+  readonly permissionDock: () => ReturnType<Subsystems["createBrowserPermissionDockBridge"]>;
+  readonly promptBridge: () => ReturnType<Subsystems["createBrowserPromptBridge"]>;
+  readonly localPreviewProtocol: () => ReturnType<Subsystems["createLocalPreviewProtocol"]>;
+  readonly externalLauncher: () => ReturnType<Subsystems["createExternalLauncher"]>;
+  readonly lazy: () => Subsystems;
+  readonly powerGuard: () => DesktopPowerGuard;
+  readonly openExternalIfSafe: (url: unknown) => Promise<boolean>;
+  readonly liveAppWindows: () => Electron.BrowserWindow[];
+  readonly isAppUrl: (url: string | undefined) => boolean;
+  readonly mainWindow: () => Electron.BrowserWindow | undefined;
+  readonly createWindow: () => Electron.BrowserWindow;
+  readonly windowLoader: () => { setPendingUrl(url: string): void; isLoaded(win: Electron.BrowserWindow): boolean };
+  readonly reveal: (win: Electron.BrowserWindow) => void;
+  readonly subsystemsInstalled: () => boolean;
+  readonly applicationUrl: string;
+}
+
+export function createMainIpcHandlers(b: MainIpcBindings) {
+  const onUiStrings = (event: Electron.IpcMainEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event) || !setDesktopUiStrings(payload)) return;
+    b.refreshApplicationMenu();
+    b.syncTrayComputerUseFromSafety();
+    b.desktopTray()?.refresh();
+    b.updateTitles(b.supervisor().state);
+  };
+
+  const permissionDockReadyContents = new Set<Electron.WebContents>();
+  const livePermissionDockContents = (): Electron.WebContents[] => {
+    const live: Electron.WebContents[] = [];
+    for (const contents of permissionDockReadyContents) {
+      if (contents.isDestroyed()) {
+        permissionDockReadyContents.delete(contents);
+        continue;
+      }
+      if (b.isAppUrl(contents.getURL())) live.push(contents);
+    }
+    return live;
+  };
+  const promptReadyContents = new Set<Electron.WebContents>();
+  const livePromptContents = (): Electron.WebContents[] => {
+    const live: Electron.WebContents[] = [];
+    for (const contents of promptReadyContents) {
+      if (contents.isDestroyed()) {
+        promptReadyContents.delete(contents);
+        continue;
+      }
+      if (b.isAppUrl(contents.getURL())) live.push(contents);
+    }
+    return live;
+  };
+  const onPermissionDockReady = (event: Electron.IpcMainEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event)) return;
+    const active =
+      typeof payload === "object" &&
+      payload !== null &&
+      !Array.isArray(payload) &&
+      (payload as Record<string, unknown>)["active"] === true;
+    trackRendererLifecycle(event.sender);
+    if (active) {
+      permissionDockReadyContents.add(event.sender);
+    } else if (permissionDockReadyContents.delete(event.sender) && livePermissionDockContents().length === 0) {
+      b.permissionDock().cancelPending();
+    }
+  };
+  const onPromptReady = (event: Electron.IpcMainEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event)) return;
+    const active =
+      typeof payload === "object" &&
+      payload !== null &&
+      !Array.isArray(payload) &&
+      (payload as Record<string, unknown>)["active"] === true;
+    trackRendererLifecycle(event.sender);
+    if (active) {
+      promptReadyContents.add(event.sender);
+    } else if (promptReadyContents.delete(event.sender) && livePromptContents().length === 0) {
+      b.promptBridge().cancelPending("no-listener");
+    }
+  };
+  const VALID_PERMISSION_RESPONSE_DECISIONS: ReadonlySet<string> = new Set([
+    "allow-once",
+    "allow-origin",
+    "block",
+    "dismiss",
+  ]);
+  const createLocalFileUrl = async (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+      throw new Error("Invalid local file preview payload.");
+    }
+    const record = payload as Record<string, unknown>;
+    const filePath = record["filePath"];
+    if (typeof filePath !== "string" || filePath.trim().length === 0) {
+      throw new Error("Invalid filePath.");
+    }
+    const workspaceRoot = record["workspaceRoot"];
+    if (workspaceRoot !== undefined && workspaceRoot !== null && typeof workspaceRoot !== "string") {
+      throw new Error("Invalid workspaceRoot.");
+    }
+    const { url } = await b.localPreviewProtocol().registerFile({
+      filePath,
+      ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+    });
+    return { url };
+  };
+  const respondPermission = (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+      throw new Error("Invalid permission response payload.");
+    }
+    const record = payload as Record<string, unknown>;
+    const requestId = record["requestId"];
+    const decision = record["decision"];
+    if (typeof requestId !== "string" || requestId.trim().length === 0) {
+      throw new Error("Invalid requestId.");
+    }
+    if (typeof decision !== "string" || !VALID_PERMISSION_RESPONSE_DECISIONS.has(decision)) {
+      throw new Error("Invalid permission decision.");
+    }
+    return b.permissionDock().respond(requestId, decision as BrowserPermissionResponseDecision);
+  };
+  const listPermissions = (event: Electron.IpcMainInvokeEvent) => {
+    if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+    return b.permissionDock().listPending();
+  };
+  // A notification click brings the window forward (v1 desktopBridge.revealWindow, ipc/methods/window.ts:399-414 @
+  // 916b5ccc1b2: only the asking window).
+  const revealWindowIpc = (event: Electron.IpcMainInvokeEvent) => {
+    if (!b.trustedInvoke(event)) return;
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && !win.isDestroyed()) b.reveal(win);
+  };
+  // The dock / taskbar badge (v1 ipc/methods/notificationBadge.ts:10-47: same payload checks, a PNG overlay on Windows,
+  // the badge count elsewhere). GOAT 2 shows the inbox count (PRD part6/health.md 알림 "배지 숫자 = 인박스 숫자"), so it is
+  // not cleared while a window has focus as v1's unseen-notification count was.
+  const BADGE_IMAGE = /^data:image\/png;base64,[a-z0-9+/]+={0,2}$/i;
+  const setNotificationBadge = (event: Electron.IpcMainInvokeEvent, badge: unknown) => {
+    if (!b.trustedInvoke(event)) return;
+    const { count, image } = (typeof badge === "object" && badge !== null ? badge : {}) as { count?: unknown; image?: unknown };
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 0 || count > 2_147_483_647) return;
+    const png = typeof image === "string" && image.length <= 16_384 && BADGE_IMAGE.test(image) ? image : null;
+    try {
+      if (process.platform === "win32") {
+        const overlay = count > 0 && png ? nativeImage.createFromDataURL(png) : null;
+        for (const win of b.liveAppWindows()) {
+          win.setOverlayIcon(overlay?.isEmpty() ? null : overlay, count > 0 ? `${count} waiting on you` : "");
+        }
+      } else {
+        app.setBadgeCount(count);
+      }
+    } catch (error) {
+      b.log(`notification badge not set: ${String(error)}`);
+    }
+  };
+
+  // External editor / Finder launcher, folder picker, file drag, powerSaveBlocker, and deep-link/open-file bridges.
+  const MAX_QUEUED_EVENTS = 32;
+  const pendingDeepLinks: DesktopThreadDeepLink[] = [];
+  const pendingOpenFiles: string[] = [];
+  const deepLinkReadyContents = new WeakSet<Electron.WebContents>();
+  const openFileReadyContents = new WeakSet<Electron.WebContents>();
+  const trackedLifecycleContents = new WeakSet<Electron.WebContents>();
+
+  function trackRendererLifecycle(contents: Electron.WebContents): void {
+    if (trackedLifecycleContents.has(contents)) return;
+    trackedLifecycleContents.add(contents);
+    const ownerId = contents.id;
+    const reset = () => {
+      deepLinkReadyContents.delete(contents);
+      openFileReadyContents.delete(contents);
+      if (permissionDockReadyContents.delete(contents) && livePermissionDockContents().length === 0) {
+        b.permissionDock().cancelPending();
+      }
+      if (promptReadyContents.delete(contents) && livePromptContents().length === 0) {
+        b.promptBridge().cancelPending("no-listener");
+      }
+      b.powerGuard().releaseOwner(ownerId);
+    };
+    contents.on("did-navigate", reset);
+    contents.on("render-process-gone", reset);
+    contents.once("destroyed", reset);
+  }
+
+  function flushPendingDeepLinks(contents: Electron.WebContents): void {
+    if (contents.isDestroyed() || !b.isAppUrl(contents.getURL()) || !deepLinkReadyContents.has(contents)) return;
+    for (const link of pendingDeepLinks.splice(0)) {
+      contents.send(IPC_CHANNELS.DEEP_LINK, link);
+    }
+  }
+
+  function flushPendingOpenFiles(contents: Electron.WebContents): void {
+    if (contents.isDestroyed() || !b.isAppUrl(contents.getURL()) || !openFileReadyContents.has(contents)) return;
+    for (const filePath of pendingOpenFiles.splice(0)) {
+      contents.send(IPC_CHANNELS.OPEN_FILE, filePath);
+    }
+  }
+
+  const onDeepLinkReady = (event: Electron.IpcMainEvent) => {
+    if (!b.trustedInvoke(event)) return;
+    trackRendererLifecycle(event.sender);
+    deepLinkReadyContents.add(event.sender);
+    flushPendingDeepLinks(event.sender);
+  };
+
+  const onOpenFileReady = (event: Electron.IpcMainEvent) => {
+    if (!b.trustedInvoke(event)) return;
+    trackRendererLifecycle(event.sender);
+    openFileReadyContents.add(event.sender);
+    flushPendingOpenFiles(event.sender);
+  };
+
+  const getAvailableEditors = async (event: Electron.IpcMainInvokeEvent) => {
+    if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+    return b.externalLauncher().getAvailableEditors();
+  };
+
+  const openExternalIpc = async (event: Electron.IpcMainInvokeEvent, url: unknown): Promise<boolean> => {
+    if (!b.trustedInvoke(event)) return false;
+    return b.openExternalIfSafe(url);
+  };
+
+  const openInEditor = async (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+      throw new Error("Invalid open-in-editor payload.");
+    }
+    const record = payload as Record<string, unknown>;
+    const rawPath = typeof record["path"] === "string" ? record["path"] : record["cwd"];
+    if (typeof rawPath !== "string") throw new Error("Missing target path.");
+    const editor = record["editor"];
+    if (!b.lazy().isEditorId(editor)) throw new Error(`Unknown editor: ${String(editor)}`);
+    const line = record["line"];
+    if (line !== undefined && (typeof line !== "number" || !Number.isInteger(line) || line < 1)) {
+      throw new Error("Invalid line number.");
+    }
+    const col = record["col"];
+    if (col !== undefined && (typeof col !== "number" || !Number.isInteger(col) || col < 1)) {
+      throw new Error("Invalid column number.");
+    }
+    const projectRoot = record["projectRoot"];
+    if (projectRoot !== undefined && typeof projectRoot !== "string") {
+      throw new Error("Invalid projectRoot.");
+    }
+    const reveal = record["reveal"];
+    if (reveal !== undefined && typeof reveal !== "boolean") {
+      throw new Error("Invalid reveal flag.");
+    }
+    await b.externalLauncher().openInEditor({
+      path: rawPath,
+      editor,
+      ...(line !== undefined ? { line } : {}),
+      ...(col !== undefined ? { col } : {}),
+      ...(projectRoot !== undefined ? { projectRoot } : {}),
+      ...(reveal !== undefined ? { reveal } : {}),
+    });
+  };
+
+  const revealInFinderIpc = async (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+    const rawPath =
+      typeof payload === "string"
+        ? payload
+        : typeof payload === "object" && payload !== null && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)["path"]
+          : undefined;
+    if (typeof rawPath !== "string") throw new Error("Missing target path.");
+    await b.externalLauncher().revealInFinder(rawPath);
+  };
+
+  let pickFolderInFlight = false;
+  const pickFolder = async (event: Electron.IpcMainInvokeEvent, options: unknown) => {
+    if (!b.trustedInvoke(event) || pickFolderInFlight) return null;
+    pickFolderInFlight = true;
+    try {
+      let defaultPath: string | undefined;
+      if (typeof options === "object" && options !== null && !Array.isArray(options)) {
+        const initial = (options as Record<string, unknown>)["initialPath"];
+        if (typeof initial === "string" && initial.trim().length > 0) {
+          try {
+            const expanded = b.lazy().validateAbsoluteLocalPath(
+              b.lazy().expandHomePath(b.lazy().validateTargetPath(initial), homedir()),
+              process.platform,
+            );
+            if (existsSync(expanded)) defaultPath = expanded;
+            else if (existsSync(dirname(expanded))) defaultPath = dirname(expanded);
+          } catch {
+            defaultPath = undefined;
+          }
+        }
+      }
+      const owner = BrowserWindow.fromWebContents(event.sender) ?? b.mainWindow();
+      const dialogOptions: Electron.OpenDialogOptions = {
+        properties: ["openDirectory", "createDirectory"],
+        ...(defaultPath !== undefined ? { defaultPath } : {}),
+      };
+      const result = await (owner && !owner.isDestroyed()
+        ? dialog.showOpenDialog(owner, dialogOptions)
+        : dialog.showOpenDialog(dialogOptions));
+      return result.canceled ? null : (result.filePaths[0] ?? null);
+    } finally {
+      pickFolderInFlight = false;
+    }
+  };
+
+  const startFileDrag = async (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event)) return false;
+    const sender = event.sender;
+    const frame = sender.mainFrame;
+    const rawPath =
+      typeof payload === "string"
+        ? payload
+        : typeof payload === "object" && payload !== null && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)["path"]
+          : undefined;
+    return executeFileDrag(rawPath, {
+      platform: process.platform,
+      getFileIcon: (filePath) => app.getFileIcon(filePath, { size: "normal" }),
+      fallbackIcon: () => nativeImage.createFromDataURL(FALLBACK_DRAG_ICON_DATA_URL),
+      isSenderStillValid: () => {
+        try {
+          return !sender.isDestroyed() && sender.mainFrame === frame && b.trustedInvoke(event);
+        } catch {
+          return false;
+        }
+      },
+      startDrag: (item) => sender.startDrag(item),
+    });
+  };
+
+  const setPowerSaveBlock = (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event)) return;
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return;
+    const record = payload as Record<string, unknown>;
+    const key = validatePowerSaveKey(record["key"]);
+    if (key === null) return;
+    const mode = record["mode"];
+    if (mode !== null && !isPowerSaveBlockMode(mode)) return;
+    trackRendererLifecycle(event.sender);
+    b.powerGuard().set(key, mode, event.sender.id);
+  };
+
+  function deliverThreadDeepLink(link: DesktopThreadDeepLink): void {
+    const existingWin = b.mainWindow();
+    const win = existingWin ?? (b.subsystemsInstalled() ? b.createWindow() : undefined);
+    // Only reveal an already-created window that has painted; a fresh cold-start window reveals on ready-to-show.
+    if (existingWin !== undefined && !existingWin.isDestroyed() && (existingWin.isVisible() || existingWin.isMinimized())) {
+      b.reveal(existingWin);
+    }
+    if (win !== undefined && !win.isDestroyed() && b.isAppUrl(win.webContents.getURL()) && deepLinkReadyContents.has(win.webContents)) {
+      win.webContents.send(IPC_CHANNELS.DEEP_LINK, link);
+      return;
+    }
+    if (pendingDeepLinks.length >= MAX_QUEUED_EVENTS) pendingDeepLinks.shift();
+    pendingDeepLinks.push(link);
+  }
+
+  function deliverOpenFile(rawPath: string): boolean {
+    const validPath = validateOpenFilePath(rawPath, process.platform);
+    if (validPath === null) return false;
+    const existingWin = b.mainWindow();
+    const win = existingWin ?? (b.subsystemsInstalled() ? b.createWindow() : undefined);
+    if (existingWin !== undefined && !existingWin.isDestroyed() && (existingWin.isVisible() || existingWin.isMinimized())) {
+      b.reveal(existingWin);
+    }
+    if (win !== undefined && !win.isDestroyed() && b.isAppUrl(win.webContents.getURL()) && openFileReadyContents.has(win.webContents)) {
+      win.webContents.send(IPC_CHANNELS.OPEN_FILE, validPath);
+      return true;
+    }
+    if (pendingOpenFiles.length >= MAX_QUEUED_EVENTS) pendingOpenFiles.shift();
+    pendingOpenFiles.push(validPath);
+    return true;
+  }
+
+  /** v1 DesktopClerk resumeProviderAuth pattern: a link to the app's own origin opens in the main window. */
+  function openAppLink(url: string | undefined): boolean {
+    if (url === undefined || !b.isAppUrl(url)) return false;
+    const win = b.mainWindow();
+    if (win === undefined || !b.windowLoader().isLoaded(win)) {
+      b.windowLoader().setPendingUrl(url);
+      if (win === undefined && b.subsystemsInstalled()) b.createWindow();
+      return true;
+    }
+    void win.loadURL(url).catch(() => undefined);
+    b.reveal(win);
+    return true;
+  }
+
+  function openIncomingUrl(url: string | undefined): boolean {
+    const classified = classifyIncomingDeepLink(url, b.applicationUrl);
+    if (classified === null) return false;
+    if (classified.kind === "thread") {
+      deliverThreadDeepLink(classified);
+      return true;
+    }
+    return openAppLink(classified.url);
+  }
+
+  /**
+   * Builds the lazily loaded subsystems in the order main.ts built them at load before SB-02. Runs once, in whenReady,
+   * before the tray, the menu and the first window: the updater, snapshot, passkey and browser installers register their
+   * IPC handlers here, so they exist before any renderer can call them.
+   */
+
+  return {
+    onUiStrings,
+    onPermissionDockReady,
+    onPromptReady,
+    createLocalFileUrl,
+    respondPermission,
+    listPermissions,
+    revealWindowIpc,
+    setNotificationBadge,
+    onDeepLinkReady,
+    onOpenFileReady,
+    getAvailableEditors,
+    openExternalIpc,
+    openInEditor,
+    revealInFinderIpc,
+    pickFolder,
+    startFileDrag,
+    setPowerSaveBlock,
+    livePermissionDockContents,
+    livePromptContents,
+    deliverThreadDeepLink,
+    deliverOpenFile,
+    openIncomingUrl,
+    openAppLink,
+    queueOpenFileBeforeReady(rawPath: string) {
+      const validPath = validateOpenFilePath(rawPath, process.platform);
+      if (validPath === null) return false;
+      if (pendingOpenFiles.length >= MAX_QUEUED_EVENTS) pendingOpenFiles.shift();
+      pendingOpenFiles.push(validPath);
+      return true;
+    },
+    maxQueuedEvents: MAX_QUEUED_EVENTS,
+  };
+}
