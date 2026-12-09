@@ -70,6 +70,7 @@ impl Release {
             interrupt_running: false,
             not_after_ms: None,
             go_file: None,
+            fence_file: None,
             target_policy: Default::default(),
         }
     }

@@ -702,8 +702,29 @@ pub(super) fn stage_and_publish_as(
     if downloaded.as_ref().is_some_and(|dl| dl.version != version) {
         return Err("staged host version differs from downloaded release".into());
     }
+    if options.archive.is_some() && options.version != "latest" && options.version != version {
+        return Err(format!(
+            "the archive holds {version}, not {} as asked",
+            options.version
+        ));
+    }
     // The signed binary's own version is what gets installed: `--archive` included.
     release_source::check_update_target(&version, build.current, options.target_policy)?;
     let target = publish_version(&stage, &versions, &version)?;
+    // A staged release keeps its verified archive and signed checksums, so its activation verifies
+    // them again offline instead of downloading the release a second time (#4768).
+    if options.stage_only
+        && let Some(release) = &downloaded
+        && let Err(e) = activation::keep_release(
+            &options.prefix,
+            &version,
+            &release.archive,
+            &release.sums_path,
+            &release.sig_path,
+            release.mldsa_sig_path.as_deref(),
+        )
+    {
+        tracing::warn!(error = %e, "update: could not keep the staged release; its activation downloads it again");
+    }
     Ok(StagedRelease { version, target })
 }
