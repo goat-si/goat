@@ -187,20 +187,15 @@ fn no_key_when_the_login_is_unknown_or_routed_elsewhere() {
 }
 
 /// Track C-2: the route follows the probe's endpoint whatever the sign-in state (OpenCodex reports
-/// "unknown"), and only a plan-shaped label goes out: never an email or a blank one.
+/// "unknown"); a blank endpoint is no endpoint.
 #[test]
-fn route_and_plan_come_from_the_probe_and_never_carry_an_email() {
+fn the_route_follows_the_probe_endpoint() {
     let cases = [
-        (json!({"status": "unknown", "endpoint": "http://127.0.0.1:10100"}), ProviderUsageRoute::Custom, None),
-        (json!({"status": "authenticated", "label": " ChatGPT Pro "}), ProviderUsageRoute::Native, Some("ChatGPT Pro")),
-        (json!({"status": "authenticated", "endpoint": "  ", "label": "dev@example.com"}), ProviderUsageRoute::Native, None),
-        (json!({"status": "authenticated", "label": "   "}), ProviderUsageRoute::Native, None),
+        (json!({"status": "unknown", "endpoint": "http://127.0.0.1:10100"}), ProviderUsageRoute::Custom),
+        (json!({"status": "authenticated", "label": "Acme"}), ProviderUsageRoute::Native),
+        (json!({"status": "authenticated", "endpoint": "  "}), ProviderUsageRoute::Native),
     ];
-    for (auth, route, plan) in cases {
-        assert_eq!(
-            route_and_plan(&probe(auth.clone())),
-            (route, plan.map(str::to_owned)),
-            "{auth}"
-        );
+    for (auth, expected) in cases {
+        assert_eq!(route(&probe(auth.clone())), expected, "{auth}");
     }
 }

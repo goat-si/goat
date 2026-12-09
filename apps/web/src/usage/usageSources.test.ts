@@ -150,14 +150,14 @@ describe("buildUsageSources with the fleet usage feed", () => {
 // Track C-2: the Usage page reads remote machines from the host's one subscribe_fleet_usage stream, never from a
 // provider stream per machine. A remote machine's status follows that feed and its own state.
 describe("buildUsageSources from the host's fleet usage feed alone", () => {
-  /** An OpenCodex reading as the host reports it: no account key, the custom route and the plan the provider names. */
+  /** A reading as the host reports it: no account key, and the route the instance used. */
   const routed = (nodeId: string, route: "custom" | "native" | undefined): FleetMachineUsage => {
     const r = reading(nodeId, "online", 30, "2026-12-09T00:09:00.000Z");
     const p = r.providers[0]!;
     const usage = {
       providerInstanceId: "codex",
       checkedAt: p.usage.checkedAt,
-      ...(route !== undefined ? { route, plan: "ChatGPT Pro" } : {}),
+      ...(route !== undefined ? { route } : {}),
       windows: [{ id: "5h", kind: "session" as const, label: "5h window", usedPercent: 30, resetsAt: "2026-12-09T05:00:07.000Z" }],
     };
     return { ...r, providers: [{ ...p, usage }] };
@@ -198,8 +198,8 @@ describe("buildUsageSources from the host's fleet usage feed alone", () => {
     expect(refused[2]).toMatchObject({ feedStatus: "offline" });
   });
 
-  it("two readings on the custom route with the same plan and rolling resets are likely one account; without a route they are not", () => {
-    const view = (route: "custom" | undefined) => {
+  it("two custom-route readings with the same rolling resets are likely one account; native or route-less ones are not", () => {
+    const view = (route: "custom" | "native" | undefined) => {
       const fleetUsage = fold([{ type: "fleet_usage", subId: "u", seq: 1, machines: [routed("mac-b", route), routed("mac-c", route)] }]);
       const { sources } = buildUsageSources({
         local,
@@ -215,7 +215,18 @@ describe("buildUsageSources from the host's fleet usage feed alone", () => {
     expect(inferred).toHaveLength(1);
     expect(inferred[0]?.attribution).toBe("inferred");
     expect(inferred[0]?.machines.map((m) => m.nodeId)).toEqual(["mac-b", "mac-c"]);
-    // An older host sends no route: its readings stay apart.
+    // A native reading names no plan, so it is no evidence; an older host sends no route: both stay apart.
+    expect(view("native").map((a) => a.attribution)).toEqual(["unattributed", "unattributed"]);
     expect(view(undefined).map((a) => a.attribution)).toEqual(["unattributed", "unattributed"]);
+  });
+
+  it("a selected remote machine shows its readings only: no provider without a reading, none shown as not set up", () => {
+    const fleetUsage = fold([{ type: "fleet_usage", subId: "u", seq: 1, machines: [reading("mac-b", "online", 40, "2026-12-09T00:09:00.000Z")] }]);
+    const { sources } = buildUsageSources({ local, localNodeKnown: true, fleetMachines: [fleetMachine("mac-b", "online")], fleetUsage, ...LIVE });
+    const remote = sources[1]!;
+    expect(remote.entries?.map((e) => e.instanceId)).toEqual(["codex"]);
+    const view = buildFleetAccountQuotaView({ sources: [remote], now: NOW });
+    expect(view.quiet).toEqual([]);
+    expect(view.sidebarProviders.map((p) => p.kind)).toEqual(["codex"]);
   });
 });

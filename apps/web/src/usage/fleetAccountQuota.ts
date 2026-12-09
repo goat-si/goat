@@ -277,15 +277,15 @@ function likelySameAccountSignature(bucket: AccountBucket): string | null {
   const { winner } = bucket;
   const { attribution } = winner.identity;
   if (attribution !== "unattributed" && attribution !== "local") return null;
-  // A fleet usage reading carries the route and plan the host read from the probe (Track C-2); one from an older host
-  // names no route, so it is never evidence that two readings share an account.
+  // A fleet usage reading carries only the route the host read from the probe (Track C-2), no plan. A custom-route
+  // reading compares as plan-less, as an OpenCodex login names none; a native one, or one from an older host (no
+  // route), is never evidence that two readings share an account.
   let route: string;
   let plan: string;
   if (winner.source.entriesFrom === "fleetUsage") {
-    const usage = winner.entry.usage;
-    if (usage?.route === undefined) return null;
-    route = usage.route;
-    plan = usage.plan?.toLowerCase() ?? "";
+    if (winner.entry.usage?.route !== "custom") return null;
+    route = "custom";
+    plan = "";
   } else {
     const auth = winner.entry.probe.auth;
     route = trimmedNonEmpty(auth.endpoint) !== null ? "custom" : "native";

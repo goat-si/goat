@@ -323,7 +323,7 @@ async fn the_fleet_usage_feed_lists_this_machine_once_a_provider_reports_limits(
     );
     assert!(provider["usage"].get("accountKey").is_none(), "{delta}");
     // Track C-2: the reading says how the instance reached its provider (the fake provider has no
-    // custom endpoint) and, with no plan named by the provider, sends none.
+    // custom endpoint), and nothing more about the login.
     assert_eq!(provider["usage"]["route"], "native", "{delta}");
     assert!(provider["usage"].get("plan").is_none(), "{delta}");
     assert!(!delta.to_string().contains("acct-private"), "{delta}");

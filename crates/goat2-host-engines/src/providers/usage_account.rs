@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use goat2_contracts::{ProviderProbeResult, ServerProviderAuthStatus, UsageAccountIdentity};
-use goat2_contracts::{ProviderUsageRoute, is_usage_plan};
+use goat2_contracts::ProviderUsageRoute;
 
 /// Drivers whose limits carry the provider's account id (Codex `account/rateLimits/read`, its
 /// ChatGPT account): their account is known only with it, so a reading without one is never keyed
@@ -30,18 +30,15 @@ fn non_blank(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
 }
 
-/// How the instance reaches its provider and the plan the provider names, for
-/// `ProviderWireUsage.route` / `plan` (Track C-2): custom when the probe names an endpoint, else
-/// native; the plan is the probe's auth label, trimmed, sent only when it has the plan shape
-/// ([is_usage_plan]: never an email).
-pub(super) fn route_and_plan(probe: &ProviderProbeResult) -> (ProviderUsageRoute, Option<String>) {
-    let route = if non_blank(probe.auth.endpoint.as_deref()).is_some() {
+/// How the instance reaches its provider, for `ProviderWireUsage.route` (Track C-2): custom when
+/// the probe names an endpoint, else native. Only the kind goes out, never the endpoint, the auth
+/// label (an organization or key name for some drivers) or anything else that names the account.
+pub(super) fn route(probe: &ProviderProbeResult) -> ProviderUsageRoute {
+    if non_blank(probe.auth.endpoint.as_deref()).is_some() {
         ProviderUsageRoute::Custom
     } else {
         ProviderUsageRoute::Native
-    };
-    let plan = non_blank(probe.auth.label.as_deref()).filter(|plan| is_usage_plan(plan));
-    (route, plan.map(str::to_owned))
+    }
 }
 
 /// Record the workspace scope of a probe that was just applied: the first probe naming an email

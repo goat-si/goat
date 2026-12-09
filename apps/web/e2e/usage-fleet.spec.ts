@@ -91,16 +91,15 @@ async function openFleetUsage(page: Page, theme: "light" | "dark") {
   const local = [codexEntry({ checkedAt: at, sessionUsed: 34, weeklyUsed: 33, sessionReset: aSession, weeklyReset: aWeekly }), ...missing(at)];
 
   // Track C-2: remote machines come only from the host's subscribe_fleet_usage feed, as goat2-host serves it: each
-  // reading with its route (an OpenCodex endpoint is "custom") and the plan the provider names.
+  // reading with the route its instance used (an OpenCodex endpoint is "custom").
   const fleetUsage = Object.entries(machines).map(([nodeId, entries]) => ({
     machine: { nodeId, name: nodeId },
     state: "online",
     lastSeenAt: iso(-5_000),
     providers: entries.flatMap((entry) => {
       if (!("usage" in entry)) return [];
-      const auth = entry.probe.auth as { endpoint?: string; label?: string };
-      const route = auth.endpoint !== undefined ? "custom" : "native";
-      return [{ instanceId: entry.instanceId, driver: entry.driver, usage: { ...entry.usage, route, ...(auth.label ? { plan: auth.label } : {}) } }];
+      const route = (entry.probe.auth as { endpoint?: string }).endpoint !== undefined ? "custom" : "native";
+      return [{ instanceId: entry.instanceId, driver: entry.driver, usage: { ...entry.usage, route } }];
     }),
   }));
   await page.evaluate(({ fleetUsage, local }) => {

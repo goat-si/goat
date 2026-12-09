@@ -39,14 +39,9 @@ accountLabel?: string,
 /**
  * How the instance reached its provider when these limits were read (Track C-2): its own
  * login, or a custom endpoint whose limits belong to an upstream account the host cannot name
- * (Codex through OpenCodex). With [Self::plan] and the window resets, a UI may say two
- * readings without an account key are likely one account; it never merges them on this alone.
- * Absent from older hosts; a value this build cannot read reads as absent.
+ * (Codex through OpenCodex). With the window resets, a UI may say two custom-route readings
+ * without an account key are likely one account; it never merges them on this alone. Names no
+ * endpoint, plan or account. Absent from older hosts; a value this build cannot read reads as
+ * absent.
  */
-route?: ProviderUsageRoute,
-/**
- * The plan the provider names for this login (`ChatGPT Pro`), as Settings > Providers shows
- * it ([is_usage_plan]: never an email). Absent when the provider names none, from older hosts,
- * or when the value is not of that shape.
- */
-plan?: string, };
+route?: ProviderUsageRoute, };

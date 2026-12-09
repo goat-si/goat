@@ -346,7 +346,6 @@ pub(super) fn wire_usage_in(
         wire.account_key = Some(id.key);
         wire.account_label = Some(id.label);
     }
-    let (route, plan) = usage_account::route_and_plan(probe);
-    (wire.route, wire.plan) = (Some(route), plan);
+    wire.route = Some(usage_account::route(probe));
     Some(wire)
 }
