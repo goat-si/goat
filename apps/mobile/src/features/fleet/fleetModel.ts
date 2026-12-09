@@ -465,13 +465,16 @@ export function buildFleetMachineSummaries(
   }
   return [...environments, ...remoteEnvironments.values()].map((env) => {
     const id = String(env.environmentId);
-    const status =
-      offlineSet?.has(id) || offlineSet?.has(machineTransportId(env.environmentId))
+    // Switched Off on its hub (#4778) wins over a transport marked offline, and nothing loaded here counts for it.
+    const switchedOff = env.connectionState === "switched_off";
+    const status: FleetMachineStatus = switchedOff
+      ? "switched_off"
+      : offlineSet?.has(id) || offlineSet?.has(machineTransportId(env.environmentId))
         ? "offline"
         : mapConnectionStateToFleetStatus(env.connectionState, env.isEnabled ?? true);
     const { counts, source } = resolveAuthoritativeMachineCounts(
       env.hostCounts ? { counts: { running: env.hostCounts.running, attention: env.hostCounts.waiting } } : undefined,
-      { running: runningByEnv.get(id) ?? 0, attention: waitingByEnv.get(id) ?? 0 },
+      switchedOff ? { running: 0, attention: 0 } : { running: runningByEnv.get(id) ?? 0, attention: waitingByEnv.get(id) ?? 0 },
     );
     return {
       environmentId: env.environmentId,

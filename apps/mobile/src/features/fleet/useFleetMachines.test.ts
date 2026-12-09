@@ -365,6 +365,15 @@ describe("Plane ① authoritative host counts", () => {
     expect(merged[0]).toMatchObject({ status: "switched_off", runningCount: 0, waitingCount: 0 });
   });
 
+  it("counts nothing loaded on the phone for a machine switched Off on its hub, and keeps it switched off (#4778)", () => {
+    const id = EnvironmentId.make("p1-switched-off-loaded");
+    const [laptop] = buildFleetMachineSummaries([{ environmentId: id, label: "Laptop", connectionState: "switched_off" }], {
+      inboxRefs: [{ environmentId: id, threadId: "t-ask" }],
+      offlineEnvironmentIds: new Set([String(id)]),
+    });
+    expect(laptop).toMatchObject({ status: "switched_off", runningCount: 0, waitingCount: 0 });
+  });
+
   it("never regresses to an out-of-order lower counterSeq and adopts a new storeEpoch", () => {
     const environmentId = EnvironmentId.make("p1-seq");
     const hostCounts = (work: { running: number; attention: number; storeEpoch: string; counterSeq: number }) => {

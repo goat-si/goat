@@ -79,4 +79,19 @@ for that. Follow-up (Rust + contracts lane): add `enabled` (and `hidden`) to `Fl
 - NOT RUN: GOAT Dev iPhone simulator boot and screenshot (owner directive 2026-12-09 for this lane: no Xcode builds on the
   macmini; PR labelled `ui-screenshot-waived` on the owner's instruction). NOT RUN: cargo (pure TS, no Rust touched).
 
+## C-Gate review (Grok xai/grok-4.7 xhigh, round 1): no P0/P1
+
+The reviewer reran the client (76 files / 604), mobile fleet + goat-bot (132 / 1191) and About + catalogs (2 / 17) tests,
+and confirmed each new test fails on the old predicates. Folded:
+
+- P2: dropping host counts let `buildFleetMachineSummaries` fall back to loaded inbox and thread counts, so a
+  switched-off machine with a local needs-you ref still sorted as Needs you. Its loaded counts are now 0 (red test).
+- P3: a transport in `offlineEnvironmentIds` no longer turns a switched-off machine into "Offline".
+
+Left (P3): a fleet member of a hub that is not connected reads "Checking…" before "Switched off" (the hub's list proves
+nothing until it reconnects, the existing rule). GOAT 1's "Off" short label stays the web's "Switched off" wording here.
+
+After the folds: mobile fleet, goat-bot, About and i18n 137 files / 1219 passed; `tsc --noEmit` clean.
+
+
 
