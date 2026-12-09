@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
   applyVerifiedUpdateInPlace,
@@ -13,7 +13,6 @@ import {
 } from "./applyVerifiedUpdate.ts";
 import { FAKE_WINDOWS_HELPER_PID, makeFakeInPlaceDeps, type FakeInPlaceOptions } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
-import { recoverSwapJournals } from "./updateLeftovers.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -156,6 +155,17 @@ describe("applyVerifiedUpdateInPlace: macOS", () => {
     assert.deepEqual(await siblings(readOnly.appsDir), []);
   });
 
+  it("refuses, before quit, a folder update on a system with no atomic exchange", async () => {
+    const f = await macFixture();
+    const deps = makeFakeInPlaceDeps();
+    await assert.rejects(
+      applyVerifiedUpdateInPlace(f.request, { ...deps, canExchange: async () => false }),
+      (error: Error & { textId?: string }) => error.textId === "updateDiagnostic77" && /atomically/.test(error.message),
+    );
+    assert.equal(deps.spawns.length, 0, "nothing quits");
+    assert.deepEqual((await readdir(f.appsDir)).filter((name) => name.includes(".goat2-update-")), []);
+  });
+
   it("reports a read-only volume when handing off fails with EROFS", async () => {
     const f = await macFixture();
     const deps = makeFakeInPlaceDeps();
@@ -185,8 +195,7 @@ describe("applyVerifiedUpdateInPlace: macOS", () => {
     assert.equal(spawned.file, "/bin/sh");
     assert.equal(spawned.args[0], "-c");
     assert.equal(spawned.args[1], SWAP_HELPER_SCRIPT, "the script is a constant; no path is interpolated into it");
-    const [, , argv0, pid, target, staged, newTmp, backup, staging, log, kind, relaunch, wait, keep, activation, cancel, journal] =
-      spawned.args;
+    const [, , argv0, pid, target, staged, newTmp, backup, staging, log, kind, relaunch, wait, keep, activation, cancel] = spawned.args;
     assert.equal(argv0, "goat2-update-helper");
     assert.equal(pid, "4242");
     assert.equal(target, f.target);
@@ -197,7 +206,6 @@ describe("applyVerifiedUpdateInPlace: macOS", () => {
     assert.ok(backup!.startsWith(join(f.appsDir, "." + APP_NAME + ".goat2-update-old-")));
     assert.ok(staging!.startsWith(f.updatesDir));
     assert.equal(cancel, join(staging!, "cancel"));
-    assert.ok(journal!.startsWith(join(f.updatesDir, "swap-journal-")));
     assert.ok(deps.calls.some((c) => c.file === "xattr" && c.args.join(" ") === "-dr com.apple.quarantine " + newTmp), "quarantine goes before quit");
     assert.equal(log, join(f.updatesDir, "install-helper.log"));
     assert.equal(kind, "open");
@@ -664,12 +672,9 @@ describe("swap helper script (real /bin/sh)", () => {
     return { root, parent, target, staging, staged, log, ...paths };
   }
 
-  it("rolls back to the previous app and relaunches it when the final rename fails", async () => {
+  it("without an atomic exchange a folder app stays as it is and relaunches (never two renames)", async () => {
     const f = await helperFixture();
-    const realMv = execFileSync("/bin/sh", ["-c", "command -v mv"], { encoding: "utf8" }).trim();
-    const stub = await stubBin(f.root, {
-      mv: '#!/bin/sh\ncase "$2" in *goat2-update-new-*) exit 1 ;; esac\nexec ' + realMv + ' "$@"\n',
-    });
+    const stub = await stubBin(f.root);
     const exited = spawn("true");
     await new Promise((r) => exited.once("exit", r));
     const code = await runHelper(
@@ -678,25 +683,29 @@ describe("swap helper script (real /bin/sh)", () => {
     );
     assert.equal(code, 1);
     assert.equal(await readFile(join(f.target, "v"), "utf8"), "old");
-    assert.deepEqual(await readdir(f.parent), [APP_NAME]);
+    assert.deepEqual(await readdir(f.parent), [APP_NAME], "neither the update nor a backup is left beside it");
     assert.equal(await exists(f.staging), false);
     assert.deepEqual((await readFile(stub.openLog, "utf8")).split("\n").filter(Boolean), ["-n", f.target]);
-    assert.match(await readFile(f.log, "utf8"), /swap failed; restoring the previous app[\s\S]*previous app restored/);
+    assert.match(await readFile(f.log, "utf8"), /no atomic exchange for this app folder; installed app left unchanged/);
   });
 
-  it("keeps the previous app when a folder appears at the target path and the update nests inside it", async () => {
-    const f = await helperFixture();
-    const realMv = execFileSync("/bin/sh", ["-c", "command -v mv"], { encoding: "utf8" }).trim();
-    const stub = await stubBin(f.root, {
-      mv: '#!/bin/sh\ncase "$2" in *goat2-update-new-*) mkdir -p "$3" ;; esac\nexec ' + realMv + ' "$@"\n',
-    });
+  it("without an atomic exchange a single-file app (AppImage) is replaced by one rename", async () => {
+    const root = await tempRoot();
+    const target = join(root, "GOAT.AppImage");
+    const newTmp = join(root, ".GOAT.AppImage.goat2-update-new-t");
+    await writeFile(target, "old");
+    await writeFile(newTmp, "new");
+    const stub = await stubBin(root);
+    const staging = join(root, "staging-x");
+    await mkdir(staging);
     const code = await runHelper(
-      ["999999", f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete"],
+      ["999999", target, newTmp, newTmp, join(root, ".GOAT.AppImage.goat2-update-old-t"), staging, join(root, "log"), "exec", "/bin/true", "1", "delete"],
       { PATH: stub.dir + ":/usr/bin:/bin", GOAT2_UPDATE_HELPER_NO_EXCHANGE: "1" },
     );
-    assert.equal(code, 1);
-    assert.equal(await readFile(join(f.backup, "v"), "utf8"), "old", "the backup is not deleted");
-    assert.match(await readFile(f.log, "utf8"), /landed inside an unexpected folder/);
+    assert.equal(code, 0);
+    assert.equal(await readFile(target, "utf8"), "new");
+    assert.deepEqual(await readdir(root), ["GOAT.AppImage", "log", "stub bin"].sort());
+    assert.match(await readFile(join(root, "log"), "utf8"), /update renamed into place/);
   });
 
   it("keeps a backup that may hold user files after a successful swap", async () => {
@@ -745,13 +754,12 @@ describe("swap helper script (real /bin/sh)", () => {
     await rename(f.staged, f.newTmp);
     const stub = await stubBin(f.root);
     const code = await runHelper(
-      ["999999", f.target, f.newTmp, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete", "foreground", join(f.staging, "cancel"), join(f.root, "journal")],
+      ["999999", f.target, f.newTmp, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete", "foreground", join(f.staging, "cancel")],
       { PATH: stub.dir + ":/usr/bin:/bin" },
     );
     assert.equal(code, 0);
     assert.equal(await readFile(join(f.target, "v"), "utf8"), "new");
     assert.deepEqual(await readdir(f.parent), [APP_NAME]);
-    assert.equal(await exists(join(f.root, "journal")), false);
     const exchanged = /update swapped in atomically/.test(await readFile(f.log, "utf8"));
     // Linux runs it through mv --exchange or python3's renameat2; the check names which one this machine lacked.
     const available = execFileSync("/bin/sh", ["-c", "mv --help 2>/dev/null | grep -q -e --exchange || command -v python3 >/dev/null && echo yes || echo no"], { encoding: "utf8" }).trim();
@@ -765,7 +773,7 @@ describe("swap helper script (real /bin/sh)", () => {
     const app = await dummyApp();
     const cancel = join(f.staging, "cancel");
     const done = runHelper(
-      [String(app.pid), f.target, f.newTmp, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "0", "delete", "foreground", cancel, join(f.root, "journal")],
+      [String(app.pid), f.target, f.newTmp, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "0", "delete", "foreground", cancel],
       { PATH: stub.dir + ":/usr/bin:/bin" },
     );
     await waitFor(async () => (await readFile(f.log, "utf8").catch(() => "")).includes("waiting for pid"), "helper start");
@@ -793,38 +801,5 @@ describe("swap helper script (real /bin/sh)", () => {
     assert.equal(await readFile(join(f.target, "v"), "utf8"), "old");
     assert.deepEqual(await readdir(f.parent), [APP_NAME]);
     assert.match(await readFile(f.log, "utf8"), /did not exit within 1 s/);
-  });
-
-  it("two-rename fallback killed between its renames: the next start puts the previous app back from the journal", async () => {
-    const f = await helperFixture();
-    await rename(f.staged, f.newTmp);
-    const updatesDir = dirname(f.staging);
-    const journal = join(updatesDir, "swap-journal-t");
-    const realMv = execFileSync("/bin/sh", ["-c", "command -v mv"], { encoding: "utf8" }).trim();
-    // The second rename (new app into place) is where a logout or shutdown kills the helper.
-    const stub = await stubBin(f.root, {
-      mv: '#!/bin/sh\ncase "$2" in *goat2-update-new-*) kill -9 $PPID; exit 1 ;; esac\nexec ' + realMv + ' "$@"\n',
-    });
-    await runHelper(
-      ["999999", f.target, f.newTmp, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete", "foreground", join(f.staging, "cancel"), journal],
-      { PATH: stub.dir + ":/usr/bin:/bin", GOAT2_UPDATE_HELPER_NO_EXCHANGE: "1" },
-    );
-    assert.equal(await exists(f.target), false, "the kill landed between the two renames");
-    assert.equal(await exists(journal), true);
-    assert.deepEqual(await recoverSwapJournals(updatesDir), ["swap-journal-t"]);
-    assert.equal(await readFile(join(f.target, "v"), "utf8"), "old");
-    assert.equal(await exists(journal), false);
-  });
-
-  it("a journal whose paths are not this app's update siblings moves nothing", async () => {
-    const f = await helperFixture();
-    const updatesDir = dirname(f.staging);
-    const elsewhere = join(f.root, "elsewhere");
-    await mkdir(elsewhere);
-    await rm(f.target, { recursive: true });
-    await writeFile(join(updatesDir, "swap-journal-x"), [f.target, elsewhere, f.newTmp].join("\n") + "\n");
-    await recoverSwapJournals(updatesDir);
-    assert.equal(await exists(f.target), false);
-    assert.equal(await exists(elsewhere), true);
   });
 });

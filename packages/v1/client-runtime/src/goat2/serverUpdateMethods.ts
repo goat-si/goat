@@ -30,7 +30,8 @@ const UNSUPPORTED_REASONS = new Set(["not_authorized", "bad_frame", "unknown_fra
  * (#4771): the phone never reads public release pages for this and never asks one host about another machine.
  */
 export function checkGoat2ServerUpdate(wire: Pick<Wire, "command">): Effect.Effect<Goat2ServerUpdateCheck, unknown> {
-  const body = { type: "fleet_update_check", hosts: ["local"] } as unknown as CommandBody;
+  // Server and app versions only: the phone shows no runtime rows, so the host probes none.
+  const body = { type: "fleet_update_check", hosts: ["local"], includeRuntimes: false } as unknown as CommandBody;
   return wire.command(body).pipe(
     Effect.map((value) => {
       const result = (value as { readonly fleetUpdateCheck?: { readonly appAndServers?: readonly FleetServerEntry[] } } | undefined)

@@ -1,5 +1,5 @@
 import { execFile as nodeExecFile } from "node:child_process";
-import { lstat, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { InPlaceUpdateDeps } from "./applyVerifiedUpdate.ts";
 
@@ -14,8 +14,6 @@ import type { InPlaceUpdateDeps } from "./applyVerifiedUpdate.ts";
 
 export const STAGING_PREFIX = "staging-";
 export const HELPER_PID_FILENAME = "helper.pid";
-/** The swap helper's journal for its two-rename fallback: lines target, backup, new (applyVerifiedUpdate.ts). */
-export const SWAP_JOURNAL_PREFIX = "swap-journal-";
 /** A staging folder this old, with no live helper, belongs to an attempt that ended (install-time sweep). */
 export const STALE_STAGING_MS = 60 * 60 * 1000;
 
@@ -341,57 +339,8 @@ export interface LeftoverSweepReport {
   readonly stuck: readonly string[];
   /** Staging folders removed. */
   readonly removedStaging: readonly string[];
-  /** Swap journals settled: the previous app put back, or the finished swap's leftovers removed. */
-  readonly recoveredSwaps: readonly string[];
 }
 
-/**
- * Settles swaps a helper could not finish (killed between its two fallback renames, a logout or a shutdown): an
- * installed app that is missing comes back from the journal's backup (or, failing that, the new app); one that is
- * there keeps itself and loses the swap's hidden leftovers. A journal whose paths are not this updater's siblings of
- * one app is dropped untouched. Nothing runs while any helper may still be swapping.
- */
-export async function recoverSwapJournals(updatesDir: string): Promise<string[]> {
-  const names = await readdir(updatesDir).catch(() => [] as string[]);
-  if (!names.some((name) => name.startsWith(SWAP_JOURNAL_PREFIX))) return [];
-  for (const name of names) {
-    if (!name.startsWith(STAGING_PREFIX)) continue;
-    const dir = join(updatesDir, name);
-    if ((await stagingClaimed(dir)) || (await helperStillWaiting(dir))) return [];
-  }
-  const present = (path: string) => lstat(path).then(() => true, () => false);
-  const recovered: string[] = [];
-  for (const name of names) {
-    if (!name.startsWith(SWAP_JOURNAL_PREFIX)) continue;
-    const journal = join(updatesDir, name);
-    try {
-      const lines = (await readFile(journal, "utf8")).split("\n").filter((line) => line.length > 0);
-      const [target, backup, fresh] = lines;
-      if (lines.length === 3 && target !== undefined && backup !== undefined && fresh !== undefined) {
-        const parent = dirname(target);
-        const app = basename(target);
-        const hidden = "." + app + ".goat2-update-";
-        const ownBackup = basename(backup).startsWith(hidden + "old-");
-        const siblings = dirname(backup) === parent && dirname(fresh) === parent &&
-          basename(fresh).startsWith(hidden + "new-") && (ownBackup || basename(backup).startsWith(app + ".previous-"));
-        if (siblings) {
-          if (!(await present(target))) {
-            if (await present(backup)) await rename(backup, target);
-            else if (await present(fresh)) await rename(fresh, target);
-          } else {
-            await rm(fresh, { recursive: true, force: true });
-            if (ownBackup) await rm(backup, { recursive: true, force: true });
-          }
-        }
-      }
-      await rm(journal, { force: true });
-      recovered.push(name);
-    } catch {
-      // Left for the next start.
-    }
-  }
-  return recovered;
-}
 
 /**
  * Startup cleanup. macOS: detaches every image whose file is in the update cache (builds before the in-place updater
@@ -421,9 +370,8 @@ export async function sweepUpdateLeftovers(input: {
       }
     }
   }
-  const recoveredSwaps = await recoverSwapJournals(input.updatesDir);
   const removedStaging = await sweepStaleStaging(input.updatesDir, input.deps, { platform: input.platform, minAgeMs: 0 });
-  return { ejected, stuck, removedStaging, recoveredSwaps };
+  return { ejected, stuck, removedStaging };
 }
 
 /** Production dependency: argv-only execFile with a short deadline (hdiutil info and detach). */

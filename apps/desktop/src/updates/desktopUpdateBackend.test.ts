@@ -338,8 +338,7 @@ describe("createDesktopUpdaterBackend", () => {
         state: DesktopUpdateState;
       };
       assert.equal(install.completed, true);
-      // The .dmg is never handed to Finder: it is mounted privately, the app is staged and a detached helper
-      // swaps /Applications/<app> after this process exits and relaunches it.
+      // The .dmg is never handed to Finder: mounted privately and staged; a detached helper swaps the app after quit.
       assert.deepEqual(openedFiles, []);
       const dmg = join(userDataDir, "updates", "cache", "goat2-1.2.0-arm64.dmg");
       assert.ok(inPlace.calls.some((c) => c.file === "hdiutil" && c.args[0] === "attach" && c.args.at(-1) === dmg));
@@ -348,14 +347,8 @@ describe("createDesktopUpdaterBackend", () => {
       assert.deepEqual(inPlace.spawns[0]!.args.slice(0, 5), ["-c", SWAP_HELPER_SCRIPT, "goat2-update-helper", "4242", appDir]);
       assert.equal(backend.isQuittingForUpdate(), true);
       assert.equal(quitCalls, 1);
-      // The quit is cancelled after all: the waiting helper is told to leave the app alone, and the update can be
-      // handed off again instead of being locked out behind a helper that will never swap.
-      const cancelMarker = inPlace.spawns[0]!.args[15]!;
-      await backend.cancelHandOff();
-      assert.equal(backend.isQuittingForUpdate(), false);
-      assert.equal((await lstat(cancelMarker)).isFile(), true);
-      assert.equal(await backend.adapter.quitAndInstall(), undefined);
-      assert.equal(inPlace.spawns.length, 2, "a new hand-off after the cancelled one");
+      await backend.cancelHandOff(); // a cancelled quit: the helper is told to give up, a new hand-off can start
+      assert.deepEqual([(await lstat(inPlace.spawns[0]!.args[15]!)).isFile(), backend.isQuittingForUpdate(), await backend.adapter.quitAndInstall(), inPlace.spawns.length], [true, false, undefined, 2]);
       assert.ok(broadcastStatuses.includes("checking"));
       assert.ok(broadcastStatuses.includes("available"));
       assert.ok(broadcastStatuses.includes("downloading"));
@@ -431,8 +424,7 @@ describe("createDesktopUpdaterBackend", () => {
       const next = await backend.adapter.quitAndInstall({ automatic: true });
       assert.equal(next, undefined);
       assert.equal(inPlace.spawns.length, 1);
-      // $12 relaunch activation (applyVerifiedUpdate.ts SWAP_HELPER_SCRIPT), before the cancel marker and journal.
-      assert.equal(inPlace.spawns[0]!.args[14], "background");
+      assert.equal(inPlace.spawns[0]!.args[14], "background"); // SWAP_HELPER_SCRIPT $12 activation
       assert.equal(quitCalls, 1);
     } finally {
       backend.dispose();

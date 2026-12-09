@@ -72,8 +72,10 @@ machine; those are recorded as NOT RUN with the reason.
 - The phone cannot reach `fleet_update_check` today (LocalUiOnly): a read path pinned to `hosts: ["local"]` under
   `orchestration:read` was added, with the runtime method `goat2.serverUpdateCheck`.
 - The atomic exchange needs a primitive a POSIX sh script can call: `renameatx_np` through `/usr/bin/perl` syscall
-  488 on macOS, `mv -T --exchange` or python3 `renameat2` on Linux; without one, two renames with a journal that the
-  next start settles (the only remaining kill window is between two rename(2) calls).
+  488 on macOS, `mv -T --exchange` or python3 `renameat2` on Linux. A journaled two-rename fallback was built first
+  and dropped after C-Gate round 1 (P1): a kill between the renames leaves no app to start, so nothing reads the
+  journal. A folder app is now swapped only by an exchange (refused before quit when none exists); an AppImage file
+  is replaced by one rename(2).
 - Distinct handshake refusals reach the UI: `server_too_old` and `server_too_new` through the v1 client runtime.
 - `ProcessTree` follows every stop path; the cua-driver keeps its one `WinChildLifecycle` job (resume only after it).
 
@@ -95,8 +97,8 @@ Slice A (helpers): `1a7e4525e3`, `e8ba66cef5`, `372f196060`, rustfmt.
 Slice B (desktop update install): `c56c7eee63`, `0153efd0e8`, `97b305fa50`, `a3fc3a91c2`, `2af3fa5fd5`.
 - The verified update moves beside the installed app before quit (EXDEV copy after a free-space check; ENOSPC,
   EROFS and EACCES become diagnostics before anything quits; quarantine stripped first on macOS).
-- The swap is an atomic exchange where the OS has one, else a journaled two-rename fallback; startup settles any
-  journal (`recoverSwapJournals`) and only for paths that are this app's update siblings.
+- The swap is an atomic exchange; a folder app on a system without one is refused before quit
+  (`exchangeAvailable`), an exchange failing at run time leaves the app unchanged, and an AppImage is renamed over.
 - The helper waits at most 900 s and gives up on a cancel marker that `cancelHandOff()` writes when a quit is
   cancelled or the host does not detach (main.ts); `handedOff` resets so a newer update can stage.
 - EROFS reports a read-only volume; Linux tarballs are listed and validated before extraction; desktop, host stage
@@ -118,7 +120,7 @@ Slice C (skew, passkeys, mobile): `7f390e61d0`, `8ff6c0323d`, `ecc9fd7df4`, `6ea
   engine (`shutdown_stops_the_computer_use_engine`, left 0 right 1); the old swap helper ignored a cancel marker
   with WAIT=0 (still waiting after 6 s); child slices recorded their own red runs (tar, read-only, handshake, banner,
   passkeys, phone policy).
-- `node --test apps/desktop/src/updates/*.test.ts`: 216 passed; desktop `tsc` clean.
+- `node --test apps/desktop/src/updates/*.test.ts`: 215 passed; desktop `tsc` clean.
 - client-runtime `vp test` session, phonePolicy, serverUpdateMethods: 29 passed; mobile settings: 460 passed;
   mobile `tsc` clean; `cargo test -p goat2-host-ws` phone fleet check passed.
 - `cargo check --target x86_64-pc-windows-msvc -p goat2-engine-api`: passed.
@@ -127,3 +129,13 @@ NOT RUN: Windows runtime (job objects, suspended spawn, stale hub reaping) and a
 crates (`ring` needs Windows C headers here); macOS runtime of the swap (perl `renameatx_np`), the Swift helper
 build and its parent watch; the iOS simulator (mobile production code changed: the coordinator captures the Hermes
 screenshot on macOS); packaged-app end to end.
+
+## C-Gate round 1 (Grok xhigh) and follow-ups
+
+- P1 fixed: the two-rename fallback could leave the app absent with no way back; it is gone (see above).
+- P2 fixed: the phone's update check asks for no runtime probes (`includeRuntimes: false`).
+- P2 answered: quarantine is already stripped before quit (`stageBesideTarget`); journal path validation is moot.
+- P2 follow-ups (fix forward, outside this slice): `HelperServiceManager::shutdown_all` waits on a client lock an
+  in-flight RPC holds (bounded by the host's 8 s engine budget), and an open after the drain is not refused; the device
+  hub and the iOS sidecar still signal only their leader on Unix (Windows jobs cover their trees); a Pen peer whose
+  alias is literally `local` would be probed by the fleet check (fleet updater code, outside this slice's scope).

@@ -5,7 +5,7 @@ import { access, chmod, copyFile, cp, lstat, mkdir, readdir, readlink, realpath,
 import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
-import { claimStagingDir, HELPER_PID_FILENAME, STAGING_PREFIX, SWAP_JOURNAL_PREFIX, sweepStaleStaging, sweepSwapSiblings } from "./updateLeftovers.ts";
+import { claimStagingDir, HELPER_PID_FILENAME, STAGING_PREFIX, sweepStaleStaging, sweepSwapSiblings } from "./updateLeftovers.ts";
 import { resolveWindowsPowerShell, startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
 
 /**
@@ -33,6 +33,8 @@ export interface InPlaceUpdateDeps {
   /** Test seams for staging the update beside the installed app (default: node:fs). */
   readonly rename?: (from: string, to: string) => Promise<void>;
   readonly freeBytes?: (dir: string) => Promise<number>;
+  /** Test seam: whether the swap helper can exchange two folders atomically here (default: exchangeAvailable). */
+  readonly canExchange?: () => Promise<boolean>;
 }
 
 export interface InPlaceUpdateRequest {
@@ -110,7 +112,7 @@ async function validateLinuxArchive(deps: InPlaceUpdateDeps, archive: string): P
 export const SWAP_HELPER_MAX_WAIT_S = 900;
 
 /**
- * POSIX sh helper. It is a constant: every path reaches it as a positional parameter ($1..$14), so names such as
+ * POSIX sh helper. It is a constant: every path reaches it as a positional parameter ($1..$13), so names such as
  * "GOAT 2 (Nightly).app" or paths with shell metacharacters are never parsed as code.
  *   $1 pid  $2 target  $3 staged: the new app, normally already moved beside the target (then equal to $4)
  *   $4 new temp (beside target)  $5 backup (beside target)  $6 staging dir to remove
@@ -118,19 +120,19 @@ export const SWAP_HELPER_MAX_WAIT_S = 900;
  *   $11 backup policy: delete, or keep when the old app holds files the new release does not (renamed visibly)
  *   $12 relaunch activation (open only): foreground, or background (open -g, with BACKGROUND_RELAUNCH_FLAG)
  *   $13 cancel marker: the app writes it when it keeps running after all (the quit was cancelled)
- *   $14 journal file for the two-rename fallback (read by the startup sweep, updateLeftovers.ts)
  *
  * The swap is one atomic exchange of the new app and the installed one where the OS has it, so no kill at any point
  * (a logout, a shutdown) can leave the target path empty:
  *   macOS: renameatx_np(AT_FDCWD, new, AT_FDCWD, target, RENAME_SWAP) through /usr/bin/perl's syscall: syscall 488
  *     is renameatx_np (xnu bsd/kern/syscalls.master), AT_FDCWD is -2 (sys/fcntl.h), RENAME_SWAP is 0x2 (sys/stdio.h).
  *   Linux: mv -T --exchange (coreutils 9.5+), else renameat2(AT_FDCWD=-100, ..., RENAME_EXCHANGE=2) through python3.
- * Without one (or when it fails) the helper falls back to two renames with a journal: only that fallback has a kill
- * window, between two rename(2) calls, and the journal lets the next start put the previous app back.
+ * A single file (an AppImage) needs none: one rename(2) replaces it. A folder without an exchange is never swapped
+ * with two renames, since a kill between them leaves no app to start: the app refuses such an update before quit
+ * (exchangeAvailable), and an exchange that fails at run time leaves the installed app as it is.
  */
 export const SWAP_HELPER_SCRIPT = [
   "set -u",
-  'PID=$1; TARGET=$2; STAGED=$3; NEWTMP=$4; BACKUP=$5; STAGING=$6; LOG=$7; KIND=$8; RELAUNCH=$9; WAIT=${10}; KEEP=${11}; ACTIVATION=${12:-foreground}; CANCEL=${13:-}; JOURNAL=${14:-}',
+  'PID=$1; TARGET=$2; STAGED=$3; NEWTMP=$4; BACKUP=$5; STAGING=$6; LOG=$7; KIND=$8; RELAUNCH=$9; WAIT=${10}; KEEP=${11}; ACTIVATION=${12:-foreground}; CANCEL=${13:-}',
   "log() { printf '%s goat2-update-helper: %s\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \"$1\" >>\"$LOG\" 2>/dev/null || true; }",
   'cleanup() { rm -rf -- "$STAGING" 2>/dev/null || true; }',
   // The new app beside the target is the helper's own once staged there; it goes with an update that does not happen.
@@ -184,20 +186,13 @@ export const SWAP_HELPER_SCRIPT = [
   '    if mv -- "$NEWTMP" "$BACKUP"; then log "previous app kept at $BACKUP: it held files that are not part of the new release";',
   '    else log "previous app kept at $NEWTMP"; fi',
   '  else rm -rf -- "$NEWTMP" 2>/dev/null || log "could not remove the previous app"; fi',
+  // A single file (an AppImage) is replaced by one rename(2), atomic on its own; -T never moves it into a folder.
+  'elif [ -f "$TARGET" ] && [ ! -L "$TARGET" ] && [ -f "$NEWTMP" ] && mv -T -f -- "$NEWTMP" "$TARGET" 2>>"$LOG"; then',
+  '  log "update renamed into place"',
+  // A folder without an exchange would need two renames, and a kill between them (a logout, a shutdown) leaves no
+  // app to start and so nothing that could put it back: the app stays as it is (the app checks this before quit).
   "else",
-  '  log "no atomic exchange here; swapping with two renames"',
-  "  if [ -n \"$JOURNAL\" ] && ! printf '%s\\n%s\\n%s\\n' \"$TARGET\" \"$BACKUP\" \"$NEWTMP\" >\"$JOURNAL\"; then log \"could not write the swap journal\"; discard; relaunch; exit 1; fi",
-  '  if ! mv -- "$TARGET" "$BACKUP"; then log "could not move the installed app aside"; rm -f -- "$JOURNAL"; discard; relaunch; exit 1; fi',
-  '  if ! mv -- "$NEWTMP" "$TARGET"; then',
-  '    log "swap failed; restoring the previous app"',
-  '    if mv -- "$BACKUP" "$TARGET"; then log "previous app restored"; rm -f -- "$JOURNAL"; else log "restore failed; previous app kept at $BACKUP"; fi',
-  "    discard; relaunch; exit 1",
-  "  fi",
-  // A folder created at the target path between the renames would make mv nest the update inside it.
-  '  if [ -e "$TARGET/${NEWTMP##*/}" ] || [ -L "$TARGET/${NEWTMP##*/}" ]; then log "the update landed inside an unexpected folder; previous app kept at $BACKUP"; rm -f -- "$JOURNAL"; cleanup; exit 1; fi',
-  '  rm -f -- "$JOURNAL"',
-  '  if [ "$KEEP" = keep ]; then log "previous app kept at $BACKUP: it held files that are not part of the new release";',
-  '  else rm -rf -- "$BACKUP" 2>/dev/null || log "could not remove the previous app backup"; fi',
+  '  log "no atomic exchange for this app folder; installed app left unchanged"; discard; relaunch; exit 1',
   "fi",
   'if command -v xattr >/dev/null 2>&1; then xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true; fi',
   "cleanup",
@@ -375,7 +370,8 @@ async function stageBesideTarget(
       const free = await (deps.freeBytes ?? freeBytesOn)(dirname(newTmp));
       // A tenth more, at least 64 MiB, for metadata and whatever else is writing to that volume meanwhile.
       if (free < needed + Math.max(needed / 10, 64 * 1024 * 1024)) {
-        throw Object.assign(new Error("not enough free space"), { code: "ENOSPC" });
+        // Mapped to the person's diagnostic by stagingError below.
+        throw Object.assign(new Error(), { code: "ENOSPC" });
       }
       await cp(staged, newTmp, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, errorOnExist: true, force: false });
       await rm(staged, { recursive: true, force: true });
@@ -390,6 +386,24 @@ async function stageBesideTarget(
 async function freeBytesOn(dir: string): Promise<number> {
   const info = await statfs(dir);
   return Number(info.bavail) * Number(info.bsize);
+}
+
+/**
+ * Whether SWAP_HELPER_SCRIPT's exchange() has a primitive here: /usr/bin/perl on macOS (renameatx_np), python3 on
+ * the helper's PATH (renameat2) or an mv with --exchange on Linux.
+ */
+export async function exchangeAvailable(
+  platform: NodeJS.Platform,
+  env: Readonly<Record<string, string | undefined>>,
+  deps: Pick<InPlaceUpdateDeps, "execFile">,
+): Promise<boolean> {
+  const executable = (path: string) => access(path, constants.X_OK).then(() => true, () => false);
+  if (platform === "darwin") return executable("/usr/bin/perl");
+  for (const dir of (env["PATH"] ?? "/usr/bin:/bin").split(":")) {
+    if (dir.length > 0 && isAbsolute(dir) && (await executable(join(dir, "python3")))) return true;
+  }
+  const help = await deps.execFile("mv", ["--help"]).catch(() => null);
+  return help !== null && help.stdout.includes("--exchange");
 }
 
 async function readBundleId(deps: InPlaceUpdateDeps, appPath: string): Promise<string> {
@@ -683,7 +697,12 @@ async function applyVerifiedUpdateInPlaceInner(
       }
     }
 
-    const { tag, newTmp, backup } = swapSidePaths(targetPath, keepBackup);
+    // A folder is only ever swapped by an atomic exchange (SWAP_HELPER_SCRIPT): without one, refuse while the app
+    // still runs, so the person is told and the installed app is never at risk.
+    if (method !== "linux-appimage" && !(await (deps.canExchange ?? (() => exchangeAvailable(request.platform, request.env, deps)))())) {
+      fail("this system cannot replace the app folder atomically (macOS needs /usr/bin/perl, Linux python3 or coreutils 9.5); install the update by hand");
+    }
+    const { newTmp, backup } = swapSidePaths(targetPath, keepBackup);
     await stageBesideTarget(staged, newTmp, targetPath, request.platform, deps);
     besideTarget = newTmp;
     if (request.beforeHandoff !== undefined && !(await request.beforeHandoff())) {
@@ -712,7 +731,6 @@ async function applyVerifiedUpdateInPlaceInner(
       keepBackup ? "keep" : "delete",
       request.relaunchInBackground === true ? "background" : "foreground",
       cancelPath,
-      join(request.updatesDir, SWAP_JOURNAL_PREFIX + tag),
     ];
     let helperPid: number | undefined;
     try {

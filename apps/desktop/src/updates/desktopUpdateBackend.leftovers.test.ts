@@ -196,7 +196,7 @@ describe("startup sweep of update leftovers", () => {
     });
     try {
       const report = await sweepUpdateLeftovers({ platform: "darwin", updatesDir, cacheDir: join(updatesDir, "cache"), deps: inPlace });
-      assert.deepEqual(report, { ejected: [], stuck: [], removedStaging: [], recoveredSwaps: [] });
+      assert.deepEqual(report, { ejected: [], stuck: [], removedStaging: [] });
       assert.equal(inPlace.attached.length, 1);
       assert.equal(await exists(staging), true);
     } finally {

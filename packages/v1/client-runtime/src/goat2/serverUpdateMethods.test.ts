@@ -35,7 +35,7 @@ describe("checkGoat2ServerUpdate", () => {
     expect(await Effect.runPromise(checkGoat2ServerUpdate(wire))).toEqual({
       supported: true, currentVersion: "1.0.0", availableVersion: "1.1.0",
     });
-    expect(sent).toEqual([{ type: "fleet_update_check", hosts: ["local"] }]);
+    expect(sent).toEqual([{ type: "fleet_update_check", hosts: ["local"], includeRuntimes: false }]);
   });
 
   it("an up-to-date host offers nothing", async () => {
