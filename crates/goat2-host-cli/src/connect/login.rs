@@ -70,7 +70,10 @@ pub(super) async fn execute_login(
     wait: bool,
     transport: &dyn PenControlTransport,
 ) -> CliOutcome {
-    let env_url = std::env::var("GOAT2_LOGIN_URL").ok();
+    let env_url = std::env::var("GOAT2_PEN_LOGIN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("GOAT2_LOGIN_URL").ok());
     let login_url = match resolve_login_url(login_url_override, env_url.as_deref()) {
         Ok(url) => url,
         Err(outcome) => return outcome,
@@ -120,7 +123,6 @@ pub(super) async fn execute_login(
     let step1_fallback = if device_code.is_some() {
         AccountState {
             mesh_id: local_account.mesh_id.clone(),
-            entitlement: local_account.entitlement.clone(),
             ..AccountState::anonymous()
         }
     } else {
@@ -142,9 +144,9 @@ pub(super) async fn execute_login(
     let step1_expires_at = step1_val.get("expiresAt").and_then(parse_rfc3339_or_millis);
 
     if !wait
-        || step1_account.status == AccountAuthStatus::SignedIn
         || native_required
         || device_code.is_none()
+        || (step1_account.status == AccountAuthStatus::SignedIn && device_code.is_none())
     {
         if step1_account.status == AccountAuthStatus::SignedIn && step1_account.account_id.is_some()
         {

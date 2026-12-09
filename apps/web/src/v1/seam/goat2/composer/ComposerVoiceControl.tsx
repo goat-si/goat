@@ -1,6 +1,9 @@
 import { localizeHostError } from "../../../../i18n/hostErrors";
 import { useEffect, useRef, useState } from "react";
 import { useWebT } from "../../../../i18n/index.ts";
+import { raise } from "../../../../lib/raise.ts";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
+import { runThenCleanup } from "../../../../lib/runThenCleanup.ts";
 import { ComposerVoiceButton, transcribeSpeechAudio } from "../../components/chat/ComposerVoiceButton.tsx";
 import { encodeMonoPcm16Wav, uint8ArrayToBase64 } from "../../../../../../../packages/v1/contracts/src/voiceWav.ts";
 import { hostAuthToken, hostHttpBase } from "../../../../host/hostHttpBase.ts";
@@ -76,14 +79,16 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
   const scope = useRef(scopeKey);
   const effectScope = useRef(scopeKey);
   const transcript = useRef(onTranscript);
-  transcript.current = onTranscript;
   const disabledNow = useRef(disabled);
-  disabledNow.current = disabled;
-  // Invalidate results synchronously on a scope change, before effects run.
-  if (scope.current !== scopeKey) {
-    scope.current = scopeKey;
-    generation.current++;
-  }
+  useRenderPhase(() => {
+    transcript.current = onTranscript;
+    disabledNow.current = disabled;
+    // Invalidate results synchronously on a scope change, before effects run.
+    if (scope.current !== scopeKey) {
+      scope.current = scopeKey;
+      generation.current++;
+    }
+  });
 
   const release = () => {
     capture.current?.cancel();
@@ -129,47 +134,6 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
     document.addEventListener("keydown", handleKey, true);
     return () => document.removeEventListener("keydown", handleKey, true);
   }, [disabled, phase]);
-  // ratchet-allow react-effect-hooks -- Subscribe to the push-to-talk shortcut while Settings › Voice turns it on.
-  useEffect(() => {
-    // A held shortcut is always released by its key-up or by leaving the window, even when push-to-talk was turned
-    // off (in another window) or the composer was disabled while it was held.
-    const handleRelease = () => {
-      if (!pushToTalkHeld.current) return;
-      pushToTalkHeld.current = false;
-      if (capture.current) void confirm();
-      else if (phase === "starting") cancel();
-    };
-    const handleUp = (event: KeyboardEvent) => {
-      if (event.code === "Space" || event.key === "Alt") handleRelease();
-    };
-    document.addEventListener("keyup", handleUp, true);
-    window.addEventListener("blur", handleRelease);
-    const stopRelease = () => {
-      document.removeEventListener("keyup", handleUp, true);
-      window.removeEventListener("blur", handleRelease);
-    };
-    if (!pushToTalkEnabled || disabled) return stopRelease;
-    const inThisComposer = (target: EventTarget | null) => {
-      const composer = rootRef.current?.closest(PUSH_TO_TALK_SCOPE);
-      return composer != null && target instanceof Node && composer.contains(target);
-    };
-    // The microphone button knows whether the host can transcribe; the shortcut starts only what a click could.
-    const microphoneReady = () =>
-      rootRef.current?.querySelector("[data-composer-voice-button]")?.getAttribute("data-voice-state") === "ready";
-    const handleDown = (event: KeyboardEvent) => {
-      if (!isPushToTalkKey(event) || event.isComposing || !inThisComposer(event.target)) return;
-      // The shortcut belongs to dictation here, so it never types a space into the prompt.
-      event.preventDefault();
-      if (event.repeat || phase !== "idle" || !microphoneReady()) return;
-      pushToTalkHeld.current = true;
-      void start();
-    };
-    document.addEventListener("keydown", handleDown, true);
-    return () => {
-      document.removeEventListener("keydown", handleDown, true);
-      stopRelease();
-    };
-  }, [pushToTalkEnabled, disabled, phase]);
 
   const transcribeRecording = async (chunks: readonly Float32Array[], sampleRate: number, current: number): Promise<string | null> => {
     const wav = encodeMonoPcm16Wav(chunks, sampleRate);
@@ -177,7 +141,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
     transcribeAbortRef.current?.abort();
     const controller = new AbortController();
     transcribeAbortRef.current = controller;
-    try {
+    return runThenCleanup(async () => {
       const result = await transcribeSpeechAudio({
         // This JSON helper sends raw mono PCM16; the host's separate WAV form also exists.
         audioBase64: uint8ArrayToBase64(wav.bytes.subarray(44)),
@@ -186,13 +150,13 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
         signal: controller.signal,
       });
       if (generation.current !== current) return null;
-      if (!result.ok) throw new Error(result.message);
+      if (!result.ok) raise(new Error(result.message));
       return result.text;
-    } finally {
+    }, () => {
       if (transcribeAbortRef.current === controller) {
         transcribeAbortRef.current = null;
       }
-    }
+    });
   };
 
   const confirm = async () => {
@@ -206,7 +170,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       const chunks = await active.stop();
       if (generation.current !== current) return;
       if (!auto) {
-        if (!chunks.length) throw new Error(t("voice.noAudio"));
+        if (!chunks.length) raise(new Error(t("voice.noAudio")));
         held.current = { chunks, sampleRate: active.sampleRate };
         setPhase("recorded");
         return;
@@ -227,12 +191,12 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
         if (stream.current === live) stream.current = null;
       }
       if (text === null) {
-        if (!chunks.length) throw new Error(t("voice.noAudio"));
+        if (!chunks.length) raise(new Error(t("voice.noAudio")));
         text = await transcribeRecording(chunks, active.sampleRate, current);
         if (text === null) return;
       }
       if (disabledNow.current) return;
-      if (!text.trim()) throw new Error(t("voice.noSpeech"));
+      if (!text.trim()) raise(new Error(t("voice.noSpeech")));
       transcript.current(text);
       setPhase("idle");
       setPreview("");
@@ -256,7 +220,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
     try {
       const text = await transcribeRecording(recording.chunks, recording.sampleRate, current);
       if (text === null || disabledNow.current) return;
-      if (!text.trim()) throw new Error(t("voice.noSpeech"));
+      if (!text.trim()) raise(new Error(t("voice.noSpeech")));
       transcript.current(text);
       setPhase("idle");
     } catch (cause) {
@@ -278,7 +242,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
     setDurationMs(0);
     setPhase("starting");
     try {
-      if (!voiceCaptureSupported()) throw new Error(t("voice.unavailable"));
+      if (!voiceCaptureSupported()) raise(new Error(t("voice.unavailable")));
       const base = hostHttpBase();
       // With automatic transcription off, no audio leaves the device until the person asks for the transcript.
       const live = base && prefs.transcribeAfterStop
@@ -344,7 +308,52 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
     }
   };
 
-  const local = transcribesOnThisDevice(hostHttpBase());
+  // Declared after confirm and start, which it calls (React Compiler refuses a use before the declaration); it is
+  // still the last effect, so effects run in the same order.
+  // ratchet-allow react-effect-hooks -- Subscribe to the push-to-talk shortcut while Settings › Voice turns it on.
+  useEffect(() => {
+    // A held shortcut is always released by its key-up or by leaving the window, even when push-to-talk was turned
+    // off (in another window) or the composer was disabled while it was held.
+    const handleRelease = () => {
+      if (!pushToTalkHeld.current) return;
+      pushToTalkHeld.current = false;
+      if (capture.current) void confirm();
+      else if (phase === "starting") cancel();
+    };
+    const handleUp = (event: KeyboardEvent) => {
+      if (event.code === "Space" || event.key === "Alt") handleRelease();
+    };
+    document.addEventListener("keyup", handleUp, true);
+    window.addEventListener("blur", handleRelease);
+    const stopRelease = () => {
+      document.removeEventListener("keyup", handleUp, true);
+      window.removeEventListener("blur", handleRelease);
+    };
+    if (!pushToTalkEnabled || disabled) return stopRelease;
+    const inThisComposer = (target: EventTarget | null) => {
+      const composer = rootRef.current?.closest(PUSH_TO_TALK_SCOPE);
+      return composer != null && target instanceof Node && composer.contains(target);
+    };
+    // The microphone button knows whether the host can transcribe; the shortcut starts only what a click could.
+    const microphoneReady = () =>
+      rootRef.current?.querySelector("[data-composer-voice-button]")?.getAttribute("data-voice-state") === "ready";
+    const handleDown = (event: KeyboardEvent) => {
+      if (!isPushToTalkKey(event) || event.isComposing || !inThisComposer(event.target)) return;
+      // The shortcut belongs to dictation here, so it never types a space into the prompt.
+      event.preventDefault();
+      if (event.repeat || phase !== "idle" || !microphoneReady()) return;
+      pushToTalkHeld.current = true;
+      void start();
+    };
+    document.addEventListener("keydown", handleDown, true);
+    return () => {
+      document.removeEventListener("keydown", handleDown, true);
+      stopRelease();
+    };
+  }, [pushToTalkEnabled, disabled, phase]);
+
+  // The host address lives outside React: read it on every render, as before this component compiled.
+  const local = useRenderPhase(() => transcribesOnThisDevice(hostHttpBase()));
   const status = phase === "starting"
     ? t("voice.preparing")
     : phase === "listening"

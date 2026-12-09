@@ -1,0 +1,181 @@
+// HostClient layer 3: thread views and history pages, VCS reads, terminal opens, remote capability getters, agent cursors and browser tab owners.
+// The thread operations themselves live in @goat2/client threadCommands; this layer hands them its state and socket.
+import { acquireThreadWatch, attachmentUploadUrlAnswer, attachmentUploadUrlCommand, clearAllAgentCursors, clearBrowserOwners, clearThreadAgentCursors, closeThreadView, notifyThreadAgentCursor, planReadOlder, releaseThreadWatch, requestHistoryPage, requestVcs, subscribeAgentCursor, subscribeAgentCursorReset, subscribeBrowserOwners, subscribeThreadAgentCursor, threadAgentCursor, threadAgentCursors, uploadHttpBase, vcsAnswerValue, vcsRequestFrame, withThreadTarget, type AgentCursorRegistry, type BrowserOwnerRegistry, type ThreadTarget, type VcsAnswerValue, type VcsRequestInput, type VcsRequestType } from "../threadCommands.ts";
+import { dropToolOutput, emptyThread } from "../hostStore.ts";
+import type { CommandBody } from "../wire.ts";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, DiffFileContents, DiffList, DiffPatch, MachineRef, ThreadId } from "@goat2/contracts-rs";
+import { selectPrimaryDesktopAgentCursor } from "../agentCursor.ts";
+import { type AttachmentUploadUrlAnswer, type BrowserOwnerEvent } from "../threadCommands.ts";
+import { type AgentCursorFrameEvent, newId, CLOSED_THREADS_KEPT } from "../clientSharedTypes.ts";
+import { HostClientCommands } from "./commands.ts";
+
+export abstract class HostClientThreads extends HostClientCommands {
+  /** Where attachment bytes are POSTed: the host page's origin, or the demo host's own (C5-36). */
+  get uploadHttpBase(): string | null { return uploadHttpBase(this.platform.hostHttpBase(), this.transport.uploadHttpBase); }
+
+  async createAttachmentUploadUrl(input: { threadId?: string; attachment: AttachmentUploadRequest; clientRequestId?: string }): Promise<AttachmentUploadUrlAnswer> {
+    const { clientRequestId, ...body } = input;
+    return attachmentUploadUrlAnswer(await this.command(attachmentUploadUrlCommand(body), clientRequestId));
+  }
+
+  /** Subscribe to a thread while at least one view shows it. */
+  watchThread(threadId: string): () => void {
+    const first = acquireThreadWatch(this.watched, threadId);
+    this.closedThreads = this.closedThreads.filter((id) => id !== threadId);
+    if (first) {
+      const subId = `thread-${++this.subCounter}`;
+      const prev = this.snapshot.state.threads[threadId];
+      let view = prev ? { ...prev, subId, caughtUp: false, subscriptionError: null, subscriptionErrorCode: null } : emptyThread(threadId, subId);
+      if (this.snapshot.connection === "open") view = this.subscribeThreadView(view);
+      this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: view } });
+    }
+    return () => {
+      if (!releaseThreadWatch(this.watched, threadId)) return;
+      this.clearBrowserOwners(threadId);
+      this.clearThreadAgentCursorsInternal(threadId);
+      const t = this.snapshot.state.threads[threadId];
+      if (t?.subId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: t.subId });
+      if (!t) return;
+      // Closed threads keep their lines (reopening is instant) for the CLOSED_THREADS_KEPT most recently closed only.
+      const { closed, evicted } = closeThreadView(this.closedThreads, threadId, CLOSED_THREADS_KEPT, (id) => this.watched.has(id));
+      this.closedThreads = closed;
+      const threads = { ...this.snapshot.state.threads, [threadId]: { ...t, subId: null } };
+      // A closed thread receives no more output; reopening resubscribes and the host resends live text from offset 0.
+      let state = dropToolOutput(this.snapshot.state, threadId);
+      for (const id of evicted) { delete threads[id]; state = dropToolOutput(state, id); }
+      this.setState({ ...state, threads });
+    };
+  }
+
+  retryThreadView(threadId: string): void {
+    const view = this.snapshot.state.threads[threadId];
+    if (!view?.subId || this.snapshot.connection !== "open") return;
+    this.clearBrowserOwners(threadId);
+    this.send({ type: "unsubscribe", subId: view.subId });
+    const fresh = { ...emptyThread(threadId, `thread-${++this.subCounter}`), resetCount: view.resetCount + 1 };
+    const next = this.subscribeThreadView(fresh);
+    this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: next } });
+  }
+
+  /** A detached history page, isolated from transcript scroll-back. */
+  readAgentHistoryPage(threadId: string, before: number, limit = 256) {
+    return requestHistoryPage({
+      connected: this.snapshot.connection === "open", pending: this.agentPages, send: (frame) => this.send(frame),
+      timers: this.timers, cancelGraceMs: this.commandTimeoutMs, newId, machineOf: (key) => this.snapshot.state.cards[key]?.machine,
+    }, threadId, before, limit);
+  }
+
+  /** Scroll-back: one page of older lines. */
+  readOlder(threadId: string, limit = 50) {
+    const t = this.snapshot.state.threads[threadId];
+    if (!t || this.snapshot.connection !== "open") return;
+    const plan = planReadOlder({ thread: t, threadId, machine: this.snapshot.state.cards[threadId]?.machine, reqId: newId(), limit });
+    if (!plan) return;
+    const next = plan.kind === "unavailable"
+      ? { ...t, pageReqId: null, pageError: plan.error }
+      : { ...t, pageReqId: plan.frame.reqId, pageCursor: plan.cursor, pageError: null, ...(t.inherited ? { inheritedStatus: "loading" as const } : {}) };
+    this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: next } });
+    if (plan.kind === "send") this.send(plan.frame);
+  }
+
+  /** Commits authored in a thread or one of its turns. */
+  vcsCommits(input: VcsRequestInput<"vcs_commits">): Promise<VcsAnswerValue<"vcs_commits">> { return this.vcsRead("vcs_commits", input); }
+
+  /** A thread's Changes tab list for one scope, without patches (lane P3-D, `vcs_diff`). */
+  vcsDiff(input: VcsRequestInput<"vcs_diff">): Promise<DiffList> { return this.vcsRead("vcs_diff", input); }
+
+  /** The patch of some files between two commits a `vcs_diff` answer named (lane P3-D, `vcs_patch`). */
+  vcsPatch(input: VcsRequestInput<"vcs_patch">): Promise<DiffPatch> { return this.vcsRead("vcs_patch", input); }
+
+  /** Full old/new text blobs of one file between two commits a `vcs_diff` answer named (`vcs_diff_file_contents`). */
+  vcsDiffFileContents(input: VcsRequestInput<"vcs_diff_file_contents">): Promise<DiffFileContents> { return this.vcsRead("vcs_diff_file_contents", input); }
+
+  private async vcsRead<T extends VcsRequestType>(type: T, input: VcsRequestInput<T>): Promise<VcsAnswerValue<T>> {
+    const scope = input as { readonly threadId: string; readonly machine?: MachineRef };
+    const frame = vcsRequestFrame(type, input, this.resolveThreadTarget(scope.threadId, scope.machine), newId());
+    const answer = await requestVcs({
+      connected: this.snapshot.connection === "open", remotePanels: this.hostFlags.remotePanels,
+      remotePanelsOutdatedMessage: (machine) => this.remotePanelsOutdatedError(machine).message,
+      pending: this.vcsPending, send: (f) => this.send(f), timers: this.timers, timeoutMs: this.vcsTimeoutMs,
+    }, frame);
+    return vcsAnswerValue(type, answer);
+  }
+
+  async terminalOpen(input: Omit<CommandBody<"terminal_open">, "type">) {
+    const target = this.resolveThreadTarget(input.threadId, input.machine);
+    return this.recordOpenedTerminal(await this.command(withThreadTarget({ type: "terminal_open" as const, ...input }, target)), target);
+  }
+
+  /** P3-T TUI hand-off: the thread's native session in its own CLI (`codex resume` / `claude --resume`), as a GOAT
+   * terminal of the thread. The host refuses while a run or queued work is active, without a native session, for other
+   * engines and while that session's TUI is already open; while the TUI is open it refuses the thread's sends. */
+  async terminalOpenTui(input: Omit<CommandBody<"terminal_open_tui">, "type">) {
+    const target = this.resolveThreadTarget(input.threadId, input.machine);
+    return this.recordOpenedTerminal(await this.command(withThreadTarget({ type: "terminal_open_tui" as const, ...input }, target)), target);
+  }
+
+  private recordOpenedTerminal<R extends { readonly ok: boolean; readonly value?: { readonly terminal?: { readonly terminalId: string } | null } | null }>(result: R, target: ThreadTarget): R {
+    if (result.ok && result.value?.terminal) this.recordTerminalScope(result.value.terminal.terminalId, target);
+    return result;
+  }
+
+  // Host capabilities read from host_status (fields documented in state.ts); null while no status has arrived.
+  /** host_status remoteMarkRead: false on an older host that would mark a same-id local thread instead. */
+  remoteMarkRead(): boolean | null { return this.hostFlags.remoteMarkReadSupported; }
+  /** host_status remoteThreadCommands: change_thread, queue edits, rename, settle/snooze/pin (REMOTE_THREAD_OPS). */
+  remoteThreadCommands(): boolean | null { return this.hostFlags.remoteThreadCommandsSupported; }
+  /** host_status remoteSkills: a remote thread's skills are read from its machine. */
+  remoteSkills(): boolean | null { return this.hostFlags.remoteSkillsSupported; }
+  /** host_status remoteSideChatFork (GOAT 1: SideChatSurface.tsx:92-105, useForkThread.ts:80-82 @ 916b5ccc1b2). */
+  remoteSideChatFork(): boolean | null { return this.hostFlags.remoteSideChatForkSupported; }
+  /** host_status remoteMoreThreadCommands: pinned reorder and held-turn stop. */
+  remoteMoreThreadCommands(): boolean | null { return this.hostFlags.remoteMoreThreadCommandsSupported; }
+  /** host_status remoteWorktreeScripts: Approve & Run of a setup script or Git hook. */
+  remoteWorktreeScripts(): boolean | null { return this.hostFlags.remoteWorktreeScriptsSupported; }
+  /** host_status remoteDeleteArchive: delete_thread / archive_thread. */
+  remoteDeleteArchive(): boolean | null { return this.hostFlags.remoteDeleteArchiveSupported; }
+  /** host_status checkpointRevertMarkers: vcs_diff marks checkpoint-reverted turns. */
+  checkpointRevertMarkers(): boolean | null { return this.hostFlags.checkpointRevertMarkersSupported; }
+  /** host_status decisionFreeText: the dock and the inbox offer "write your own answer" beside the options. */
+  decisionFreeText(): boolean | null { return this.hostFlags.decisionFreeTextSupported; }
+  /** host_status.softDeleteReceipts: false when delete is permanent, true for the 7-day Recently deleted list. */
+  softDeleteReceipts(): boolean | null { return this.hostFlags.softDeleteReceipts; }
+  /** host_status.botChatTabs (#4246): whether this host runs bot chat tabs; false before a status. */
+  botChatTabs(): boolean { return this.hostFlags.botChatTabs; }
+
+  private get cursorRegistry(): AgentCursorRegistry<AgentCursorFrameEvent> {
+    return {
+      watchers: this.agentCursorWatchers, resetWatchers: this.agentCursorResetWatchers, last: this.lastAgentCursors,
+      byThread: this.threadAgentCursors, threadWatchers: this.threadAgentCursorWatchers,
+    };
+  }
+
+  private get browserOwnerRegistry(): BrowserOwnerRegistry {
+    return { watchers: this.browserOwnerWatchers, owners: this.browserOwners, ready: this.browserOwnersReady };
+  }
+
+  /** Subscribes to live agent_cursor frames without causing HostSnapshot re-renders. */
+  subscribeAgentCursor(listener: (event: AgentCursorFrameEvent) => void, onReset?: () => void): () => void { return subscribeAgentCursor(this.cursorRegistry, listener, onReset); }
+  subscribeBrowserOwners(listener: (event: BrowserOwnerEvent) => void): () => void { return subscribeBrowserOwners(this.browserOwnerRegistry, listener, (threadId) => this.snapshot.state.threads[threadId]?.subId); }
+  protected clearBrowserOwners(threadId: string | null): void { clearBrowserOwners(this.browserOwnerRegistry, threadId); }
+  /** Subscribes to cursor reset events (threadId on thread reset/unwatch, null on disconnect/close). */
+  subscribeAgentCursorReset(listener: (threadId: ThreadId | null) => void): () => void { return subscribeAgentCursorReset(this.cursorRegistry, listener); }
+  /** All active per-target cursor snapshots for a watched thread (oldest -> most recently updated). */
+  getThreadAgentCursors(threadId: string): readonly AgentCursorSnapshot[] { return threadAgentCursors(this.cursorRegistry, threadId); }
+
+  /** Highest-priority active desktop Computer Use cursor for a watched thread, ignoring browser tab cursors. */
+  getThreadDesktopAgentCursor(threadId: string): AgentCursorSnapshot | null {
+    const byTarget = this.threadAgentCursors.get(threadId);
+    return byTarget && byTarget.size > 0 ? selectPrimaryDesktopAgentCursor(byTarget.values()) : null;
+  }
+
+  /** Latest active cursor snapshot for a watched thread (outside HostSnapshot). */
+  getThreadAgentCursor(threadId: string, targetId?: string): AgentCursorSnapshot | null { return threadAgentCursor(this.cursorRegistry, threadId, targetId, selectPrimaryDesktopAgentCursor); }
+  /** Subscribes to cursor updates for a single thread without waking other threads or HostSnapshot subscribers. */
+  subscribeThreadAgentCursor(threadId: string, listener: () => void): () => void { return subscribeThreadAgentCursor(this.cursorRegistry, threadId, listener); }
+  /** Clears active cursor state for one thread and notifies dedicated cursor subscribers. */
+  clearThreadAgentCursor(threadId: string): void { this.clearThreadAgentCursorsInternal(threadId); }
+  protected notifyThreadAgentCursor(threadId: string): void { notifyThreadAgentCursor(this.cursorRegistry, threadId); }
+  protected clearThreadAgentCursorsInternal(threadId: string): void { clearThreadAgentCursors(this.cursorRegistry, threadId); }
+  protected clearAllAgentCursorsInternal(): void { clearAllAgentCursors(this.cursorRegistry); }
+}

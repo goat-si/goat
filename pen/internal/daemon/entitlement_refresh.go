@@ -116,7 +116,7 @@ func (d *Daemon) entitlementRefreshLead() time.Duration {
 }
 
 func (d *Daemon) entitlementRefreshTarget() (accountID, loginURL, currentTok string, ready bool) {
-	if d.isAccountDeleting() || d.deletionHolds() {
+	if d.isAccountDeleting() || d.deletionHolds() || d.isSignedOutMarker() {
 		return "", "", "", false
 	}
 	v := d.view()
@@ -196,12 +196,12 @@ func (d *Daemon) matchesBoundOrLocalAccountLocked(accountID string) bool {
 // pipe/forward subprocesses see consistent state.
 func (d *Daemon) applyRefreshedEntitlement(accountID, loginURL, token string) bool {
 	token = strings.TrimSpace(token)
-	if token == "" || d.isAccountDeleting() {
+	if token == "" || d.isAccountDeleting() || d.isSignedOutMarker() {
 		return false
 	}
 	d.acctSave.Lock()
 	d.mu.Lock()
-	if !d.matchesBoundOrLocalAccountLocked(accountID) {
+	if d.isSignedOutMarker() || !d.matchesBoundOrLocalAccountLocked(accountID) {
 		d.mu.Unlock()
 		d.acctSave.Unlock()
 		return false
@@ -221,7 +221,7 @@ func (d *Daemon) applyRefreshedEntitlement(accountID, loginURL, token string) bo
 		d.opt.Logf("%s: %v", entitlementTokenFile, err)
 	}
 	d.mu.Lock()
-	if !d.matchesBoundOrLocalAccountLocked(accountID) {
+	if d.isSignedOutMarker() || !d.matchesBoundOrLocalAccountLocked(accountID) {
 		d.mu.Unlock()
 		d.acctSave.Unlock()
 		return false

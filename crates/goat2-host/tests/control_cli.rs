@@ -221,9 +221,9 @@ async fn cli_controls_running_host_without_leaking_credentials() {
     assert_eq!(body["status"], "ok", "{body}");
     // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1)
     // + githubAccountChoices (#4224) + providerOrder (#4257) + mcpLazyStartServers (#4455)
-    // + enableAgentBrowserAccess (#4625, person only) + directMode (TS-1, person only) = 44 keys including
-    // pullRequestWatchPolicy.
-    assert_eq!(body["keys"].as_array().map(Vec::len), Some(44), "{body}");
+    // + enableAgentBrowserAccess (#4625, person only) + directMode (TS-1, person only)
+    // + remoteLiveAccess (2026-12-09, person only) = 45 keys including pullRequestWatchPolicy.
+    assert_eq!(body["keys"].as_array().map(Vec::len), Some(45), "{body}");
     assert!(
         body["keys"].as_array().is_some_and(|keys| keys
             .iter()

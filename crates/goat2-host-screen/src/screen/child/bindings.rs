@@ -43,6 +43,8 @@ pub(in crate::screen) struct Bindings {
     pub(super) tab_ids: std::collections::HashMap<String, String>,
     /// Cursor targets touched in the active turn for cell settlement and run cancellation cleanup.
     pub(in crate::screen) cursor_targets: Vec<crate::cursor::ScreenTargetRef>,
+    /// Tabs the current cell emulated (latest ref per tab); reset when the cell ends.
+    pub(in crate::screen) emulated_tabs: Vec<goat2_contracts::screen_relay::ScreenTabRef>,
 }
 
 /// A host-minted phone targetRef. Kept separate from app and tab bindings so all three surfaces

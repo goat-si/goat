@@ -1,6 +1,7 @@
 // GOAT 2 seam (PERF-P0-05, lane goat2_perf_renderer): one thread sidebar row, v1's SortableThreadRow inside the GOAT 2
 // hover preview, as ThreadSidebarList draws it.
-import { memo, useRef, type ComponentProps, type ReactNode } from "react";
+import { memo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { SortableThreadRow } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.tsx";
@@ -34,12 +35,11 @@ export function useClosedLaunchGroups(
   groups: { readonly toggle: (parentKey: string) => void; readonly showAll: (parentKey: string) => void },
   childState: (childKey: string) => string,
 ) {
-  const groupsRef = useRef(groups);
-  groupsRef.current = groups;
-  const actions = useRef({
+  const groupsRef = useLatestRef(groups);
+  const [actions] = useState(() => ({
     toggleGroup: (parentKey: string) => groupsRef.current.toggle(parentKey),
     showAllGroup: (parentKey: string) => groupsRef.current.showAll(parentKey),
-  }).current;
+  }));
   const closed = useRef(new Map<string, { readonly summary: string; readonly element: ReactNode }>());
   const launchGroupOf = (parentKey: string, childKeys: readonly string[], expanded: boolean, draw: () => ReactNode): ReactNode => {
     if (expanded) {

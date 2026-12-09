@@ -381,10 +381,24 @@ export declare function installForgePort(port: import("./forge/forgePort.ts").Fo
 /** GOAT 1's work-row pull request chips for a bot home task row (lane goat2_pr_presentation_parity S3). */
 export declare const V1BotTaskPullRequestChips: ComponentType<{
   readonly pullRequests: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }> | null | undefined;
+  readonly compactSingleLine?: boolean | undefined;
 }>;
 export declare function botTaskPullRequestsSpokenLabel(
   pullRequests: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }> | null | undefined,
 ): string | null;
+export interface PresentedWorkerToolCall {
+  readonly label: string;
+  readonly kind: "read" | "edit" | "run";
+}
+export declare function presentWorkerMcpToolCall(input: {
+  readonly toolName: string | null | undefined;
+  readonly input?: unknown;
+  readonly active: boolean;
+}): PresentedWorkerToolCall | null;
+export declare function presentWorkerCommand(
+  command: string,
+  options: { readonly active: boolean; readonly failed?: boolean | undefined },
+): PresentedWorkerToolCall;
 
 // Computer Use thread status strip, status pills, Esc emergency stop notice/hook, and concise timeline receipts.
 export type CuaLocale = import("../../../i18n/index.ts").WebLocale;

@@ -80,7 +80,7 @@ function switches(host: HTMLElement) {
 }
 
 describe("BotOverviewRoutines", () => {
-  it("lists five routines with a schedule switch and last-run text, and Show more reveals the rest", async () => {
+  it("lists two routines with a schedule switch and last-run text, and Show more reveals the rest", async () => {
     setWebLocaleForTest("en");
     const routines = [
       routine("r1", { lastRunStatus: "succeeded", lastRunAt: "2026-12-04T09:30:00Z" }),
@@ -94,26 +94,27 @@ describe("BotOverviewRoutines", () => {
     const store = fakeStore(() => Promise.resolve({ ok: true, routines }));
     const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
     await flush();
-    expect(BOT_ROUTINES_ROW_LIMIT).toBe(5);
-    expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(5);
+    expect(BOT_ROUTINES_ROW_LIMIT).toBe(2);
+    expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(2);
     expect(host.querySelector("[data-routines-count]")?.textContent).toBe("7");
     const sw = switches(host);
-    expect(sw.map((s) => s.getAttribute("aria-checked"))).toEqual(["true", "true", "false", "true", "true"]);
+    expect(sw.map((s) => s.getAttribute("aria-checked"))).toEqual(["true", "true"]);
     expect(sw[0]?.getAttribute("aria-label")).toBe("Run Routine r1 on schedule");
     const status = (id: string) => host.querySelector(`[data-routine-row="${id}"] [data-routine-status]`)?.textContent ?? "";
     expect(status("r1")).toContain("Last run succeeded");
     expect(status("r2")).toContain("Last run failed");
-    expect(status("r3")).toContain("Paused");
-    expect(status("r4")).toContain("Not run yet");
     expect(status("r1")).toContain("Every hour");
     expect(host.querySelector('[data-routine-row="r1"] [data-routine-glyph]')?.getAttribute("data-routine-glyph")).toBe("succeeded");
     expect(host.querySelector('[data-routine-row="r2"] [data-routine-glyph]')?.getAttribute("data-routine-glyph")).toBe("failed");
 
     const more = host.querySelector<HTMLButtonElement>("button[data-routines-more]");
-    expect(more?.textContent).toBe("Show 2 more");
+    expect(more?.textContent).toBe("Show 5 more");
     expect(more?.getAttribute("aria-expanded")).toBe("false");
     act(() => more?.click());
     expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(7);
+    expect(switches(host).map((s) => s.getAttribute("aria-checked"))).toEqual(["true", "true", "false", "true", "true", "true", "true"]);
+    expect(status("r3")).toContain("Paused");
+    expect(status("r4")).toContain("Not run yet");
     expect(more?.textContent).toBe("Show less");
     expect(more?.getAttribute("aria-expanded")).toBe("true");
   });

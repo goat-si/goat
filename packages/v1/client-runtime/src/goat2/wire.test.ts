@@ -8,6 +8,22 @@ const scoped = <A, E>(f: (host: ReturnType<typeof makeHostDouble>, wire: Effect.
 const body = { type: "rename_thread", threadId: "t", title: "A" } as const;
 
 describe("phone wire", () => {
+  it("never processes a frame the losing socket delivers after its session closed (W4-2 resume race)", async () => {
+    // A Pen socket keeps dispatching queued native frames until its native close event lands, so
+    // a race loser can still emit after the supervisor released its lease and published the winner.
+    const host = makeHostDouble();
+    let loser: Effect.Success<ReturnType<typeof makeGoat2Wire>> | undefined;
+    await run(Effect.scoped(Effect.gen(function*() {
+      loser = yield* makeGoat2Wire(host.socket);
+      yield* loser.hello;
+    })));
+    const frames = loser!.inboundFrames;
+    const sent = host.sent.length;
+    host.raw(JSON.stringify({ type: "ping", at: "late" }));
+    host.raw(JSON.stringify({ type: "thread_event", subId: "s-late", threadId: "t", seq: 1 }));
+    expect(loser!.inboundFrames).toBe(frames);
+    expect(host.sent.length).toBe(sent);
+  });
   it("closes an open but silent host", async () => {
     const host = makeHostDouble();
     const result = await run(Effect.scoped(Effect.gen(function*() {

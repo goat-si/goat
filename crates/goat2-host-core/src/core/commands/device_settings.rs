@@ -15,12 +15,23 @@ use crate::device::{DeviceConfigureInput, DeviceError};
 fn relay_error(err: DeviceError) -> CommandError {
     let reason = if err.code == "invalid_input" {
         Reason::InvalidRequest
+    } else if err.reason.starts_with("live_access_") {
+        Reason::NotAllowed
     } else {
         Reason::NotAvailable
     };
     let mut error = command_error(reason, err.message);
     error.reason = err.reason;
     error.retryable = err.retryable;
+    error
+}
+
+/// The refusal of a remote live request this machine's live access does not (or no longer) allow.
+pub(crate) fn live_access_error(
+    denied: goat2_host_kit::live_access::LiveAccessDenied,
+) -> CommandError {
+    let mut error = command_error(Reason::NotAllowed, denied.message());
+    error.reason = denied.reason().to_owned();
     error
 }
 
@@ -83,18 +94,30 @@ pub(crate) async fn run(
             .settings_physical_ios_control_mode(udid, *allow_control)
             .await
             .map_err(unavailable),
+        // A peer's picture or input runs with the remote live access ticket its arm admitted
+        // (crate::ws::remote_settings): a picture taken while devices were lowered is dropped, and
+        // the input is checked again right before it reaches the device.
         DeviceSettingsRequest::PhoneFrame { host_id, device_id } => {
+            let ticket = goat2_host_kit::live_access::scoped_ticket();
             let frame = Box::pin(devices.relay_phone_frame(host_id.as_deref(), device_id))
                 .await
                 .map_err(relay_error)?;
+            if let Some(Err(denied)) = ticket.as_ref().map(|t| t.check()) {
+                return Err(live_access_error(denied));
+            }
             serde_json::to_value(frame).map_err(|e| internal(e.to_string()))
         }
         DeviceSettingsRequest::PhoneInput {
             host_id,
             device_id,
             input,
-        } => Box::pin(devices.relay_phone_input(host_id.as_deref(), device_id, input))
-            .await
-            .map_err(relay_error),
+        } => Box::pin(devices.relay_phone_input_fenced(
+            host_id.as_deref(),
+            device_id,
+            input,
+            goat2_host_kit::live_access::scoped_ticket(),
+        ))
+        .await
+        .map_err(relay_error),
     }
 }

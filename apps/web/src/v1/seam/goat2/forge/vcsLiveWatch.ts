@@ -56,6 +56,23 @@ export function resolveScopeMachineNodeId(
   return { scopeObj };
 }
 
+const NO_HOST_SUBSCRIBE = () => () => {};
+
+/** The machine a thread's workspace is on, from the host snapshot: subscribed, so it follows the thread's card. */
+export function useScopeMachine(client: HostClient | null, threadId: string | null) {
+  const scopeMachine = useSyncExternalStore(
+    client?.subscribe ?? NO_HOST_SUBSCRIBE,
+    () => client && threadId ? findThreadCard(client.getSnapshot().state.cards, threadId)?.machine : undefined,
+    () => undefined,
+  );
+  const remoteNodeId = useSyncExternalStore(
+    client?.subscribe ?? NO_HOST_SUBSCRIBE,
+    () => resolveScopeMachineNodeId(client, threadId).machineNodeId,
+    () => undefined,
+  );
+  return { scopeMachine, remoteNodeId };
+}
+
 /** Current monotonic workspace mutation revision for `cwd` (0 before any save, git action, or workspace_changed). */
 export function getWorkspaceMutationRevision(
   cwd: string | null | undefined,

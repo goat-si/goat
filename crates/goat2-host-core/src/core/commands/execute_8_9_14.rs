@@ -210,6 +210,7 @@ pub(super) async fn execute_9(
             memory_semantic_enabled,
             automatic_git_fetch_interval,
             provider_order,
+            remote_live_access,
             ..
         } => {
             if github_account_choices.is_some() && github_account_choice_patch.is_some() {
@@ -406,6 +407,11 @@ pub(super) async fn execute_9(
                     // Computer Use master toggle (default true; persisted in settings.json).
                     if let Some(on) = computer_use_enabled {
                         s.computer_use_enabled = on;
+                    }
+                    // Remote live access (person-only, opt-out): the settings store moves the live
+                    // access fence before it publishes, so a lowering revokes remote live work at once.
+                    if let Some(patch) = remote_live_access {
+                        s.remote_live_access = s.remote_live_access.apply(&patch);
                     }
                     // Strict computer-use input guards toggle (`DF-411`, default true).
                     if let Some(on) = cua_strict_input_guards {

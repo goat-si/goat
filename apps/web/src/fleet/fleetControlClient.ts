@@ -2,8 +2,7 @@
 // Gracefully no-ops in fake-host / demo / unit-test environments where `hostHttpBase()` returns null.
 import { useEffect, useState } from "react";
 import type { FleetMachine, FleetSnapshot, MachineDecommissionOptions, MachineDecommissionRecord } from "@goat2/contracts-rs";
-import { desktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
-import { hostHttpBase } from "../host/hostHttpBase.ts";
+import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import {
   parseHostControlPlaneHealth,
   type HostControlPlaneMetadata,
@@ -66,9 +65,7 @@ export function resolveHostHttpConfig(
 ): FleetHostHttpConfig | null {
   const baseUrl = hostHttpBase(loc);
   if (baseUrl === null) return null;
-  const injectedToken = desktopHostEndpoint()?.token;
-  const queryToken = loc ? new URLSearchParams(loc.search).get("token") : null;
-  const token = (injectedToken ?? queryToken ?? "").trim();
+  const token = (hostAuthToken(loc) ?? "").trim();
   return { baseUrl, token };
 }
 

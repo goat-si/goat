@@ -313,6 +313,19 @@ pub fn is_mcp_edit_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::UpsertMcpServer { .. })
 }
 
+/// A change of the owner's remote live access needs a peer advertising
+/// [goat2_contracts::LIVE_ACCESS_CAPABILITY]: an older one ignores the field and would answer ok
+/// without changing or enforcing anything.
+pub fn is_live_access_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::UpdateSettings {
+            remote_live_access: Some(_),
+            ..
+        }
+    )
+}
+
 /// Watch-policy writes require an explicit peer capability; older peers ignore the field.
 pub fn is_watch_policy_frame(frame: &ClientFrame) -> bool {
     matches!(

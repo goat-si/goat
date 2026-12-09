@@ -537,6 +537,11 @@ func (d *Daemon) tailnetStep(ctx context.Context, w *tailnetWatch) {
 	if settle <= 0 {
 		settle = defaultDirectSettle
 	}
+	// Withdraw dead Tailscale addresses quickly when the interface disappears (e.g. Tailscale
+	// disconnected), while keeping the full settle window for interface additions/flaps.
+	if len(want) == 0 && len(d.tailnetBound()) > 0 && settle > 2*time.Second {
+		settle = 2 * time.Second
+	}
 	if now.Sub(w.since) < settle {
 		return
 	}
@@ -650,7 +655,7 @@ func (d *Daemon) setDirect(mode string) (DirectSetResult, error) {
 		// After setMode: the watcher's first step reads the mode in force.
 		d.startLANWatchLocked(ctx)
 	}
-	if before == 0 && len(d.backendListeners()) > 0 {
+	if len(d.backendListeners()) > 0 && (before == 0 || prev != mode) {
 		d.forgetRelayWinners()
 	}
 	// Withdraw or republish the signed addresses now, not on the periodic pass (one pending check at a time), and

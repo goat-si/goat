@@ -8,6 +8,7 @@ import { answerFor, botBubbleHasLiveVisual, isLongBotBubble, tableToTsv, type Bo
 import { scrolledToBottom } from "./botChatUnread.ts";
 import { useCopyFeedback, writeClipboardText, type CopyState } from "./useCopyFeedback.ts";
 import { useThreadFindQueryForId } from "@v1/surfaces";
+import { HintTooltip } from "@v1/hint-tooltip";
 import {
   ArrowDownGlyph,
   BotActionChip,
@@ -84,6 +85,10 @@ function clearRow(row: Element) {
     md.removeAttribute("data-bot-folded");
   }
   for (const md of row.querySelectorAll("[data-bot-visual]")) md.removeAttribute("data-bot-visual");
+  for (const meta of row.querySelectorAll("[data-bot-v1-meta]")) {
+    meta.removeAttribute("data-bot-v1-meta");
+    meta.removeAttribute("data-bot-has-badge");
+  }
 }
 
 interface FoldOverride {
@@ -268,21 +273,26 @@ function placeSlots(
       fold?.remove();
     }
 
-    // v1 puts the meta row under the answer, or in its own assistant-meta row when work rows followed the answer.
+    // Mark v1's bottom meta container so CSS hides duplicate Copy/time below the bubble (preserving any
+    // AssistantStatusBadge such as Interrupted), and always place the unified right-side hover action slot
+    // inside `body` beside the bubble so consecutive bubbles keep zero vertical bloat.
     const metaCopy = body.querySelector<HTMLElement>(V1_META_COPY) ?? metaRowCopy(root, answer);
-    const standalone = childSlot(body, "actions");
-    const meta = metaCopy?.parentElement;
-    if (metaCopy && meta) {
-      standalone?.remove();
-      const slot = childSlot(meta, "meta-actions") ?? makeSlot("meta-actions", "span");
-      if (metaCopy.nextElementSibling !== slot) metaCopy.after(slot);
-      push("meta-actions", slot, answer.key);
-    } else {
-      body.querySelector('[data-bot-slot="meta-actions"]')?.remove();
-      const slot = standalone ?? makeSlot("actions");
-      if (body.lastElementChild !== slot) body.append(slot);
-      push("actions", slot, answer.key);
+    const v1Meta = metaCopy?.parentElement ?? null;
+    if (v1Meta) {
+      v1Meta.setAttribute("data-bot-v1-meta", "");
+      const hasStatusBadge = v1Meta.querySelector("span.font-mono") !== null;
+      if (hasStatusBadge) v1Meta.setAttribute("data-bot-has-badge", "true");
+      else v1Meta.removeAttribute("data-bot-has-badge");
+      const metaRow = v1Meta.closest<HTMLElement>('[data-timeline-row-kind="assistant-meta"]');
+      if (metaRow) {
+        if (hasStatusBadge) metaRow.removeAttribute("data-bot-v1-meta-row");
+        else metaRow.setAttribute("data-bot-v1-meta-row", "hidden");
+      }
     }
+    body.querySelector('[data-bot-slot="meta-actions"]')?.remove();
+    const slot = childSlot(body, "actions") ?? makeSlot("actions");
+    if (body.lastElementChild !== slot) body.append(slot);
+    push("actions", slot, answer.key);
     placeTableSlots(row, answer.key, out);
   }
 
@@ -445,6 +455,11 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
         folded.removeAttribute("data-bot-folded");
       }
       for (const visual of root.querySelectorAll("[data-bot-visual]")) visual.removeAttribute("data-bot-visual");
+      for (const meta of root.querySelectorAll("[data-bot-v1-meta]")) {
+        meta.removeAttribute("data-bot-v1-meta");
+        meta.removeAttribute("data-bot-has-badge");
+      }
+      for (const metaRow of root.querySelectorAll("[data-bot-v1-meta-row]")) metaRow.removeAttribute("data-bot-v1-meta-row");
       for (const meta of root.querySelectorAll("[data-bot-read-meta]")) meta.removeAttribute("data-bot-read-meta");
       for (const time of root.querySelectorAll("[data-bot-read-time]")) time.removeAttribute("data-bot-read-time");
     };
@@ -527,7 +542,14 @@ function SlotContent({
       </BotActionChip>
     );
   }
-  return <MessageActions answer={answer} withCopy={slot.kind === "actions"} copy={copy} onReply={() => polish.startReply(answer)} />;
+  return <MessageActions answer={answer} copy={copy} onReply={() => polish.startReply(answer)} />;
+}
+
+function formatBubbleTime(at: string, locale: string): string | null {
+  if (!at) return null;
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
 }
 
 /** "Read · 3:12 AM" / "읽음 · 오전 3:12", as the mobile Bot chat shows it; just "Read" when the send time is unknown. */
@@ -552,29 +574,47 @@ function CopyTableButton({ table, copy }: { readonly table: HTMLTableElement; re
   );
 }
 
-function MessageActions({ answer, withCopy, copy, onReply }: {
+function MessageActions({ answer, copy, onReply }: {
   readonly answer: BotAnswer;
-  readonly withCopy: boolean;
   readonly copy: BotHomeCopy;
   readonly onReply: () => void;
 }) {
   const feedback = useCopyFeedback();
+  const locale = useWebLocale();
+  const timeText = formatBubbleTime(answer.at, locale);
+  const copyTooltip = copyLabel(copy, feedback.state, copy.copy);
+  const copyAria = copyLabel(copy, feedback.state, copy.copyMessageLabel);
   return (
-    <>
-      {withCopy ? (
+    <div className="bot-bubble-actions">
+      <HintTooltip label={copyTooltip}>
         <BotActionChip
+          variant="icon"
+          className="bot-bubble-action-btn"
           data-bot-copy=""
-          aria-label={feedback.state === "idle" ? copy.copyMessageLabel : undefined}
+          data-copy-active={feedback.state !== "idle" ? "true" : undefined}
+          aria-label={copyAria}
           icon={feedback.state === "copied" ? <CheckGlyph /> : <CopyGlyph />}
           onClick={() => feedback.run(() => writeClipboardText(answer.text))}
         >
-          <span aria-live="polite">{copyLabel(copy, feedback.state, copy.copy)}</span>
+          <span className="bot-chip-sep" aria-live="polite">{feedback.state === "idle" ? "" : copyTooltip}</span>
         </BotActionChip>
+      </HintTooltip>
+      <HintTooltip label={copy.reply}>
+        <BotActionChip
+          variant="icon"
+          className="bot-bubble-action-btn"
+          data-bot-reply=""
+          aria-label={copy.replyLabel}
+          icon={<ReplyGlyph />}
+          onClick={onReply}
+        />
+      </HintTooltip>
+      {timeText ? (
+        <span className="bot-bubble-time" data-bot-time="">
+          {timeText}
+        </span>
       ) : null}
-      <BotActionChip data-bot-reply="" aria-label={copy.replyLabel} icon={<ReplyGlyph />} onClick={onReply}>
-        <span>{copy.reply}</span>
-      </BotActionChip>
-    </>
+    </div>
   );
 }
 

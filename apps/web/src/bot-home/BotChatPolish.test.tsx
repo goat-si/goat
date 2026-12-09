@@ -186,7 +186,7 @@ describe("BotChat message actions and reply quote (RM-05)", () => {
     expect(sentTexts(transport)).toEqual(["Thanks"]);
   });
 
-  it("Copy on a bot message copies its Markdown; a run's last answer keeps v1's Copy and gains Reply beside it", async () => {
+  it("Copy and Reply mount as right-side hover icon actions on every bot bubble and hide v1's bottom meta row", async () => {
     const { transport, host } = await openBotChat();
     act(() => {
       // A running turn: v1 shows its earlier answers without a meta row.
@@ -194,14 +194,17 @@ describe("BotChat message actions and reply quote (RM-05)", () => {
       emitAssistant(transport, THREAD, 2, "msg-1", "Use `pnpm test` first.", "r-1");
     });
     await flush();
-    const copy = row(host, "msg-1").querySelector<HTMLButtonElement>("button[data-bot-copy]");
-    expect(copy?.textContent).toBe("Copy");
-    expect(row(host, "msg-1").querySelectorAll("button[data-bot-reply]").length).toBe(1);
+    const copy = row(host, "msg-1").querySelector<HTMLButtonElement>('[data-bot-slot="actions"] button[data-bot-copy]');
+    expect(copy?.getAttribute("aria-label")).toBe("Copy this message");
+    expect(copy?.getAttribute("title")).toBeNull();
+    expect(row(host, "msg-1").querySelectorAll('[data-bot-slot="actions"] button[data-bot-reply]').length).toBe(1);
+    expect(row(host, "msg-1").querySelector('[data-bot-slot="actions"] [data-bot-time]')?.textContent?.trim().length).toBeGreaterThan(0);
     await act(async () => {
       copy?.click();
       await Promise.resolve();
     });
     expect(writeText).toHaveBeenCalledWith("Use `pnpm test` first.");
+    expect(copy?.getAttribute("aria-label")).toBe("Copied");
     expect(copy?.textContent).toBe("Copied");
 
     act(() => {
@@ -211,10 +214,12 @@ describe("BotChat message actions and reply quote (RM-05)", () => {
     });
     await flush();
     const last = row(host, "msg-2");
-    const v1Copy = last.querySelector('button[aria-label="Copy message"]');
+    const v1Copy = last.querySelector('button[aria-label="Copy message"]:not([data-bot-copy])');
     expect(v1Copy).not.toBeNull();
-    expect(last.querySelector("button[data-bot-copy]")).toBeNull();
-    expect(v1Copy?.nextElementSibling?.querySelector("button[data-bot-reply]")).not.toBeNull();
+    // v1's bottom meta container is tagged for hiding; unified right-side actions carry both Copy and Reply.
+    expect(v1Copy?.parentElement?.hasAttribute("data-bot-v1-meta")).toBe(true);
+    expect(last.querySelector('[data-bot-slot="actions"] button[data-bot-copy]')).not.toBeNull();
+    expect(last.querySelector('[data-bot-slot="actions"] button[data-bot-reply]')).not.toBeNull();
   });
 });
 
@@ -229,12 +234,12 @@ describe("BotChat unread jump pill (RM-11)", () => {
     expect(pill?.textContent).toContain("2 new messages");
     expect(row(host, "msg-2").querySelector("[data-bot-unread-divider]")).not.toBeNull();
     expect(row(host, "msg-3").querySelector("[data-bot-unread-divider]")).toBeNull();
-    // The divider sits above the answer; the answer keeps its own actions (Reply stays in v1's meta row).
+    // The divider sits above the answer; the answer keeps its own right-side hover actions slot.
     await flush();
     const marked = row(host, "msg-2");
     expect(marked.querySelector('[data-bot-slot="divider"] button')).toBeNull();
-    expect(marked.querySelectorAll("button[data-bot-reply]").length).toBe(1);
-    expect(marked.querySelector('button[aria-label="Copy message"]')?.nextElementSibling?.querySelector("button[data-bot-reply]")).not.toBeNull();
+    expect(marked.querySelectorAll('[data-bot-slot="actions"] button[data-bot-reply]').length).toBe(1);
+    expect(marked.querySelector('[data-bot-slot="actions"] button[data-bot-copy]')).not.toBeNull();
 
     act(() => pill?.querySelector<HTMLButtonElement>("button[data-bot-unread-jump]")?.click());
     expect(scrollIntoView).toHaveBeenCalledTimes(1);

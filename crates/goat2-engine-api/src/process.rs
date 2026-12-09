@@ -32,6 +32,9 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     "GOAT2_BROWSER_HELPER_RUN_AS_NODE",
     "GOAT2_CUA_HELPER",
     "GOAT2_CUA_DRIVER",
+    // SB-04: this host's reclaim times; a host an agent starts keeps its own defaults.
+    "GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS",
+    "GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS",
 ];
 
 /// Returns `true` when `name` matches one of [HOST_RUNTIME_ENV_KEYS] (ASCII case-insensitive).

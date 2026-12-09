@@ -21,6 +21,7 @@ import * as Equal from "effect/Equal";
 import * as Struct from "effect/Struct";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { use, useRef, useSyncExternalStore } from "react";
+import { useRenderPhase } from "../../../lib/renderPhase.ts";
 
 import { isAtomCommandInterrupted, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { toastManager } from "../../components/ui/toast";
@@ -128,8 +129,10 @@ export function useClientSettings<T = ClientSettings>(selector?: (settings: Clie
   const snapshot = useSyncExternalStore(subscribeClientSettings, getClientSettingsSnapshot, getClientSettingsSnapshot);
   const next = select(snapshot);
   const previous = useRef<{ readonly value: T } | null>(null);
-  if (previous.current === null || !Equal.equals(previous.current.value, next)) previous.current = { value: next };
-  return previous.current.value;
+  return useRenderPhase(() => {
+    if (previous.current === null || !Equal.equals(previous.current.value, next)) previous.current = { value: next };
+    return previous.current.value;
+  });
 }
 
 export function mergeEnvironmentSettings(serverSettings: ServerSettings, client: ClientSettings): UnifiedSettings {

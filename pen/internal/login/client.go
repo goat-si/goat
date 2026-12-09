@@ -143,6 +143,8 @@ var (
 	ErrExhaustedEarlyAccessCode = errors.New("this early-access invite code has already reached its usage limit")
 	ErrRevokedEarlyAccessCode   = errors.New("this early-access invite code has been revoked")
 	ErrAlreadyRedeemedEarly     = errors.New("this account has already redeemed early access")
+	ErrRateLimited              = errors.New("too many requests; try again shortly")
+	ErrSignInRequired           = errors.New("sign in to redeem an early-access invite code")
 )
 
 // ConflictError is a structured HTTP 409 Conflict from the login service. It wraps its matching
@@ -807,13 +809,25 @@ func (c *Client) RedeemEarlyAccessCode(ctx context.Context, id *ident.Identity, 
 		return out, nil
 	case http.StatusBadRequest, http.StatusNotFound:
 		return EarlyAccessStatus{}, ErrInvalidEarlyAccessCode
+	case http.StatusUnauthorized:
+		return EarlyAccessStatus{}, ErrSignInRequired
+	case http.StatusTooManyRequests:
+		return EarlyAccessStatus{}, ErrRateLimited
 	case http.StatusGone:
 		var raw struct {
 			Error string `json:"error"`
+			Code  string `json:"code"`
 		}
 		_ = json.Unmarshal(body, &raw)
-		if raw.Error == "code_revoked" {
+		code := raw.Error
+		if code == "" {
+			code = raw.Code
+		}
+		switch code {
+		case "code_revoked":
 			return EarlyAccessStatus{}, ErrRevokedEarlyAccessCode
+		case "code_exhausted":
+			return EarlyAccessStatus{}, ErrExhaustedEarlyAccessCode
 		}
 		return EarlyAccessStatus{}, ErrExpiredEarlyAccessCode
 	case http.StatusConflict:

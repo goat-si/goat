@@ -106,3 +106,24 @@ it("ignores a late start acknowledgement after dismissal", async () => {
   expect(container.querySelector('[data-onboarding-step="j0"]')).toBeNull();
   expect(home).not.toHaveBeenCalled(); expect(close).toHaveBeenCalledOnce();
 });
+
+it("resumes at machines when onboardingStartedAt is persisted and identity is already confirmed", async () => {
+  const { readWelcomeOpen } = await import("./identityEditorStore.ts");
+  bridge.read.mockResolvedValue({ ok: true, value: { onboardingStartedAt: "2026-12-09T00:00:00Z" } });
+  container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <WelcomePopup
+        client={{} as HostClient}
+        identity={{ ...identity, needsConfirmation: false }}
+        save={save}
+        replay={false}
+        onClose={close}
+        onHome={home}
+      />,
+    );
+    await Promise.resolve();
+  });
+  expect(readWelcomeOpen()).toBe(true);
+  expect([...container.querySelectorAll("button")].some((b) => b.textContent === "Machines next")).toBe(true);
+});

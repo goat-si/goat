@@ -15,7 +15,10 @@
 // - sending while an approval is open declines it, then the typed text goes to the agent (v1's decline + redirect);
 // - answers go back once (guarded) with resolve_request; a dismiss sends cancel; a request whose item is not loaded
 //   is never answered (requests.ts unloaded).
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { raise } from "../../../../lib/raise.ts";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import "./dock.css";
 import { decodeMsg } from "gt-react";
 import {
@@ -31,12 +34,11 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@goat/client-runtime/state/user-input-draft";
 import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-requests";
-import { readComputerUsePermissions } from "../../../../host/computerUsePermissions.ts";
-import { isHelperUnreachable } from "../../../../host/computerUseViewModel.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { useWebT, webT } from "../../../../i18n/index.ts";
 import { dockPlaceholder } from "./dockPlaceholder.ts";
+import { checkPermissionsAgain, sendSecretAnswer } from "./requestDockRequests.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
 import { composerPlaceholder } from "../../../composerPlaceholder.ts";
@@ -158,6 +160,9 @@ export interface V1RequestDock {
 
 type Drafts = DockDrafts;
 
+
+const NO_HOST_SUBSCRIBE = () => () => {};
+
 export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const { threadId, resolve, draft, setDraft } = input;
   const keepKey = input.draftScope ?? threadId;
@@ -171,19 +176,24 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const queue = buildUnifiedDockQueue(dock);
   const [drafts, setDrafts] = useState<Drafts>(() => kept?.drafts ?? {});
   const draftsRef = useRef<Drafts>(drafts);
-  draftsRef.current = drafts;
   const [indexes, setIndexes] = useState<Record<string, number>>(() => kept?.indexes ?? {});
   const shownMode = useRef<string | null>(kept?.shownMode ?? null);
   const message = useRef<string | null>(kept?.message ?? null);
   // The same mounted chat now shows another thread (a bot's new session): that thread's own kept answers, never the
   // previous one's written under its key (review P2 on 6899cd256). Who owns the composer text (shownMode, the message
   // set aside) stays: the composer is the chat's, and leaving the old question still brings the message back.
-  if (loadedKey.current !== keepKey) {
+  // The draft and loaded-key refs are written during render on purpose, as before this hook compiled.
+  const keySwitch = useRenderPhase(() => {
+    draftsRef.current = drafts;
+    if (loadedKey.current === keepKey) return null;
     loadedKey.current = keepKey;
     const next = keepKey === null ? undefined : keptDocks.get(keepKey);
     draftsRef.current = next?.drafts ?? {};
-    setDrafts(draftsRef.current);
-    setIndexes(next?.indexes ?? {});
+    return { drafts: draftsRef.current, indexes: next?.indexes ?? {} };
+  });
+  if (keySwitch !== null) {
+    setDrafts(keySwitch.drafts);
+    setIndexes(keySwitch.indexes);
   }
   const [selection, setSelection] = useState<{
     readonly threadId: string | null;
@@ -235,16 +245,20 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
 
   const scopedSelection =
     selection.threadId === threadId ? selection : { threadId, requestId: null };
-  const activeIndex = (() => {
-    if (queue.length === 0) return -1;
-    if (scopedSelection.requestId !== null) {
-      const found = queue.findIndex((entry) => entry.requestId === scopedSelection.requestId);
-      if (found !== -1) return found;
-      return Math.min(activeIndexRef.current, queue.length - 1);
-    }
-    return 0;
-  })();
-  activeIndexRef.current = activeIndex >= 0 ? activeIndex : 0;
+  // The last active index is read and written during render, as before this hook compiled.
+  const activeIndex = useRenderPhase(() => {
+    const index = (() => {
+      if (queue.length === 0) return -1;
+      if (scopedSelection.requestId !== null) {
+        const found = queue.findIndex((entry) => entry.requestId === scopedSelection.requestId);
+        if (found !== -1) return found;
+        return Math.min(activeIndexRef.current, queue.length - 1);
+      }
+      return 0;
+    })();
+    activeIndexRef.current = index >= 0 ? index : 0;
+    return index;
+  });
   const activeEntry = activeIndex >= 0 ? (queue[activeIndex] ?? null) : null;
 
   const permissionRequest = activeEntry?.kind === "permission" ? activeEntry.item : null;
@@ -272,8 +286,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const progress = userInput ? derivePendingUserInputProgress(userInput.questions, answers, currentQuestionIndex) : null;
   const activeQuestion = progress?.activeQuestion ?? null;
   const activeRequestId = permissionRequest?.requestId ?? resumeRequest?.requestId ?? approval?.requestId ?? requestKey;
-  const activeRequestIdRef = useRef<string | null>(activeRequestId);
-  activeRequestIdRef.current = activeRequestId;
+  const activeRequestIdRef = useLatestRef<string | null>(activeRequestId);
 
   // Who owns the composer text: the person's message (null), the active question's answer (its key), or something else
   // for now (suspended, sign-in confirmation, masked secret form, or handoff drawer). Entering a question keeps the
@@ -287,14 +300,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         : requestKey && activeQuestion
           ? `${keepKey ?? ""}|${requestKey}:${activeQuestion.id}` // another thread's question is another owner
           : null;
-  // ratchet-allow react-effect-hooks -- swaps composer draft buffer when entering/leaving an active pending question
-  useEffect(() => {
-    swapComposerText();
-    // After every commit: what this dock holds now is what a remount finds (#3474).
-    if (keepKey !== null) {
-      keptDocks.set(keepKey, { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current });
-    }
-  });
+  // Declared before the effect that calls it (React Compiler refuses a use before the declaration).
   function swapComposerText() {
     const prev = shownMode.current;
     if (prev === mode) return;
@@ -308,6 +314,14 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     if (message.current === null) message.current = prev === null ? draft : "";
     setDraft(activeQuestion ? (answers[activeQuestion.id]?.customAnswer ?? "") : "");
   }
+  // ratchet-allow react-effect-hooks -- swaps composer draft buffer when entering/leaving an active pending question
+  useEffect(() => {
+    swapComposerText();
+    // After every commit: what this dock holds now is what a remount finds (#3474).
+    if (keepKey !== null) {
+      keptDocks.set(keepKey, { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current });
+    }
+  });
   // ratchet-allow react-effect-hooks -- clears request-scoped submission error when the active request changes
   useEffect(() => {
     checkSeqRef.current += 1;
@@ -445,42 +459,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     checkSeqRef.current = seq;
     setError(null);
     setCheckingPermissions(true);
-    try {
-      if (input.onCheckComputerUsePermissions) {
-        await input.onCheckComputerUsePermissions();
-        return;
-      }
-      if (hostClient !== null && typeof hostClient.command === "function") {
-        const perms = await readComputerUsePermissions(true, (body) => hostClient.command(body));
-        if (checkSeqRef.current !== seq || activeRequestIdRef.current !== requestId) return;
-        if (perms === null) {
-          setError(webT("cua.checkPermissions.failed", undefined, input.locale));
-          return;
-        }
-        if (isHelperUnreachable(perms)) {
-          setError(webT("cua.checkPermissions.helperUnreachable", undefined, input.locale));
-          return;
-        }
-        if (perms.state === "ready") {
-          await send({ requestId, outcome: "accept" });
-          return;
-        }
-        setError(webT("cua.checkPermissions.stillNeeded", undefined, input.locale));
-        return;
-      }
-      await send({ requestId, outcome: "accept" });
-    } catch (err: unknown) {
-      if (checkSeqRef.current !== seq || activeRequestIdRef.current !== requestId) return;
-      setError(
-        err instanceof Error
-          ? err.message
-          : webT("cua.checkPermissions.failed", undefined, input.locale),
-      );
-    } finally {
-      if (checkSeqRef.current === seq) {
-        setCheckingPermissions(false);
-      }
-    }
+    await checkPermissionsAgain(requestId, seq, { input, hostClient, checkSeqRef, activeRequestIdRef, send, setError, setCheckingPermissions });
   };
 
   const disabled = input.disabled === true;
@@ -492,11 +471,15 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     await send({ requestId: userInput.requestId, outcome: "accept" });
   };
 
-  const resolvedMachine =
-    input.machine ??
-    (threadId && hostClient && typeof hostClient.getSnapshot === "function"
+  // The thread's machine comes from the host snapshot: subscribe to it.
+  const snapshotMachine = useSyncExternalStore(
+    hostClient && typeof hostClient.subscribe === "function" ? hostClient.subscribe : NO_HOST_SUBSCRIBE,
+    () => threadId && hostClient && typeof hostClient.getSnapshot === "function"
       ? hostClient.getSnapshot().state.cards[threadId]?.machine
-      : undefined);
+      : undefined,
+    () => undefined,
+  );
+  const resolvedMachine = input.machine ?? snapshotMachine;
   const machinePatch = resolvedMachine ? { machine: resolvedMachine } : {};
 
   const submitSecretAnswer = async (answer: SecretRequestAnswer) => {
@@ -513,33 +496,28 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     inFlight.current.add(targetRequestId);
     setResponding((r) => [...r, targetRequestId]);
     setError(null);
-    let accepted = false;
-    try {
-      const result =
+    await sendSecretAnswer(
+      () =>
         typeof hostClient.answerSecretRequest === "function"
-          ? await hostClient.answerSecretRequest({
+          ? hostClient.answerSecretRequest({
               threadId,
               requestId: targetRequestId,
               answer,
               ...machinePatch,
             })
-          : await hostClient.command({
+          : hostClient.command({
               type: "answer_secret_request",
               threadId,
               requestId: targetRequestId,
               answer,
               ...machinePatch,
-            });
-      if (!result.ok) {
-        throw new Error(result.error?.message || failureMessage);
-      }
-      accepted = true;
-    } finally {
-      if (!accepted) {
+            }),
+      failureMessage,
+      () => {
         inFlight.current.delete(targetRequestId);
         setResponding((r) => r.filter((id) => id !== targetRequestId));
-      }
-    }
+      },
+    );
   };
 
   const declineSecretRequest = async () => {
@@ -564,7 +542,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
       if (!result.ok) {
         const msg = result.error?.message?.trim() || fallback;
         setError(msg);
-        throw new Error(msg);
+        raise(new Error(msg));
       }
     } catch (err: unknown) {
       const msg = err instanceof Error && err.message.trim() ? err.message : fallback;

@@ -5,8 +5,9 @@
 // P3-F: a Files tab's viewer mints its images, PDFs and large-file pages here, with the tab's folder.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { useRenderPhase } from "../../../lib/renderPhase.ts";
 import { threadKey, threadKeyParts } from "../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { filesThreadFolder } from "../goat2/files/hostFiles.ts";
@@ -45,6 +46,11 @@ const inFlightMints = new Map<string, Promise<MintedAssetUrl | null>>();
 const cacheListeners = new Set<() => void>();
 let cacheVersion = 0;
 let cacheEpoch = 0;
+// Hooks snapshot the epoch through this call: React Compiler treats a module `let` read in a compiled closure as one
+// value, so `const epoch = cacheEpoch` followed by `epoch !== cacheEpoch` would compile to an always-false check.
+function currentCacheEpoch(): number {
+  return cacheEpoch;
+}
 const noSubscribe = () => () => {};
 
 function emitCacheChange(): void {
@@ -194,25 +200,27 @@ export function useAssetUrlState(
     () => (key !== null ? (assetUrlCache.get(key) ?? null) : null),
   );
 
+  // Freshness reads the clock: decide it on every render, as before this hook compiled.
+  const entryFresh = useRenderPhase(() => entry?.kind === "ok" && isFresh(entry.value));
   const needsMint =
     key !== null &&
     client !== null &&
     resource !== null &&
     open &&
-    (entry === null || (entry.kind === "ok" && !isFresh(entry.value)));
+    (entry === null || (entry.kind === "ok" && !entryFresh));
 
   useEffect(() => {
     if (!needsMint || key === null || client === null || resource === null) {
       return;
     }
-    const epoch = cacheEpoch;
+    const epoch = currentCacheEpoch();
     let pending = inFlightMints.get(key);
     if (!pending) {
       pending = mintAssetResourceUrl(client, resource, { threadId, cwd, revision: revision ?? null })
         .catch(() => null)
         .then((minted) => {
           inFlightMints.delete(key);
-          if (epoch !== cacheEpoch) return null;
+          if (epoch !== currentCacheEpoch()) return null;
           if (minted !== null) {
             writeCached(key, minted, epoch);
           } else {
@@ -222,11 +230,11 @@ export function useAssetUrlState(
         });
       inFlightMints.set(key, pending);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- resource is serialized into key and deduplicated via inFlightMints
+    // Deps on purpose: resource is serialized into key and deduplicated via inFlightMints.
   }, [needsMint, key, client, threadId, cwd]);
 
   if (key === null || client === null) return UNAVAILABLE;
-  if (entry?.kind === "ok" && isFresh(entry.value)) {
+  if (entry?.kind === "ok" && entryFresh) {
     return {
       _tag: "Success",
       url: entry.value.url,
@@ -289,14 +297,14 @@ export function useAssetUrls(
     if (missing.length === 0) return;
 
     let cancelled = false;
-    const epoch = cacheEpoch;
+    const epoch = currentCacheEpoch();
     void Promise.all(
       missing.map(async ({ key, resource }) => {
         const minted = await mintAssetResourceUrl(client, resource, {
           threadId: resolveResourceThreadId(resource, timelineThreadId, environmentId),
           cwd: resolveResourceCwd(resource, null, timelineCwd),
         }).catch(() => null);
-        if (cancelled || epoch !== cacheEpoch) return;
+        if (cancelled || epoch !== currentCacheEpoch()) return;
         if (minted !== null) {
           writeCached(key, minted, epoch);
         } else {
@@ -308,14 +316,18 @@ export function useAssetUrls(
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by serialized resource signature + version
+    // Deps on purpose: keyed by the serialized resource signature and the cache version.
   }, [signature, client, open, timelineThreadId, timelineCwd, version]);
 
-  return useMemo(
-    () => keys.map((key) => (key ? (readFreshCached(key)?.url ?? null) : null)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- recomputes whenever cache version changes
-    [keys, version],
-  );
+  // Recomputed when the keys or the cache version change (the cache and the clock live outside React).
+  const urlsRef = useRef<{ readonly keys: typeof keys; readonly version: number; readonly urls: ReadonlyArray<string | null> } | null>(null);
+  return useRenderPhase(() => {
+    const cached = urlsRef.current;
+    if (cached !== null && cached.keys === keys && cached.version === version) return cached.urls;
+    const urls = keys.map((key) => (key ? (readFreshCached(key)?.url ?? null) : null));
+    urlsRef.current = { keys, version, urls };
+    return urls;
+  });
 }
 
 /** Mints a fresh URL for a thread attachment or workspace/media file (bypasses cache and notifies subscribers). */
@@ -338,9 +350,9 @@ export function useAssetUrlRefresh(
     const threadId = resolveResourceThreadId(resource, timelineThreadId, environmentId);
     const cwd = resolveResourceCwd(resource, workspaceRootOverride, timelineCwd);
     const key = resourceCacheKey(environmentId, resource, threadId, cwd, revision);
-    const epoch = cacheEpoch;
+    const epoch = currentCacheEpoch();
     const minted = await mintAssetResourceUrl(client, resource, { threadId, cwd, forceRefresh: true, revision: revision ?? null }).catch(() => null);
-    if (epoch !== cacheEpoch || client.getSnapshot().connection !== "open") {
+    if (epoch !== currentCacheEpoch() || client.getSnapshot().connection !== "open") {
       return null;
     }
     if (minted !== null) {

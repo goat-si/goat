@@ -3,6 +3,7 @@
 // (apps/web/src/v1/seam/goat2/composer/composerContextRecords.ts) and the phone's send path
 // (packages/v1/client-runtime/src/goat2/commandMethod.ts), so a record the host gets has the same limits from
 // either client.
+import type { ComposerContextRecord } from "@goat2/contracts-rs";
 
 /** Most context records one message carries. */
 export const MAX_COMPOSER_CONTEXT_RECORDS = 32;
@@ -53,4 +54,11 @@ export function sanitizeContextField(raw: unknown): string | undefined {
   const cleaned = stripControlChars(raw).trim();
   if (cleaned.length === 0 || Array.from(cleaned).length > MAX_CONTEXT_FIELD_CHARS) return undefined;
   return cleaned;
+}
+
+/** True when `records` include at least one remote `@thread` mention (`machine` present): an older host without
+ * host_status.remoteThreadContext would strip its machine. */
+export function hasRemoteThreadContextRecord(records: ReadonlyArray<ComposerContextRecord> | null | undefined): boolean {
+  if (!records || records.length === 0) return false;
+  return records.some((record) => record.kind === "thread" && Boolean(record.machine));
 }
