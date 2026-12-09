@@ -27,15 +27,94 @@ pub use goat2_host_ports::mcp::device_dispatch::*;
 // The router half (`prevalidate`, `dispatch`) lives in goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
 // goat2-host re-exports it beside this half at `goat2_host::mcp::device_dispatch` (PART_HOT Wave 2 W2-core).
 
-pub(crate) fn resolve_caller_project(host: &Host, caller: &Caller) -> Option<String> {
-    let card = host.store().card(&caller.thread_id)?;
-    if card.archived_at.is_some() {
-        return None;
+/// What the calling thread's project means for agent device access (plan 2026-12-09 S13). Only an active
+/// thread in a registered project or an active thread with no project may be allowed; every other outcome
+/// is refused with its own reason, never the "turn agent device access on" text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CallerProject {
+    /// Active thread in a project this machine has: that project's override, else the host setting.
+    Project(String),
+    /// Active thread with no project: the host setting (as `screen.phone()` reads it).
+    Projectless,
+    Archived,
+    /// No card for the calling thread on this machine.
+    UnknownCaller,
+    /// The card names a project this machine does not have (removed, or another machine's project).
+    MissingProject,
+    /// This machine's project list could not be read.
+    LookupFailed,
+}
+
+impl CallerProject {
+    /// `card` is `(archived, project id)`; `project_known` answers whether this machine has a project.
+    pub(crate) fn classify(
+        card: Option<(bool, Option<&str>)>,
+        project_known: impl FnOnce(&str) -> Result<bool, ()>,
+    ) -> Self {
+        match card {
+            None => Self::UnknownCaller,
+            Some((true, _)) => Self::Archived,
+            Some((false, None)) => Self::Projectless,
+            Some((false, Some(id))) => match project_known(id) {
+                Ok(true) => Self::Project(id.to_owned()),
+                Ok(false) => Self::MissingProject,
+                Err(()) => Self::LookupFailed,
+            },
+        }
     }
-    let project_id = card.project_id.as_ref()?;
-    let projects = host.inner.forge.projects().as_ref().ok()?;
-    projects.get(project_id, false)?;
-    Some(project_id.as_str().to_owned())
+
+    /// The project whose device access applies (`None`: the host setting), or the refusal.
+    pub(crate) fn access_scope(self) -> Result<Option<String>, (&'static str, &'static str, bool)> {
+        match self {
+            Self::Project(id) => Ok(Some(id)),
+            Self::Projectless => Ok(None),
+            Self::Archived => Err((
+                "thread_archived",
+                "This thread is archived, so it cannot use devices. Continue in an active thread.",
+                false,
+            )),
+            Self::UnknownCaller => Err((
+                "caller_unknown",
+                "This thread is not on this machine, so it cannot use devices here.",
+                false,
+            )),
+            Self::MissingProject => Err((
+                "project_missing",
+                "This thread's project is not on this machine (removed, or it belongs to another machine), so its device access cannot be checked. Use a thread of a project on this machine.",
+                false,
+            )),
+            Self::LookupFailed => Err((
+                "project_lookup_failed",
+                "This machine's projects could not be read, so device access cannot be checked. Try again shortly.",
+                true,
+            )),
+        }
+    }
+}
+
+pub(crate) fn resolve_caller_project(host: &Host, caller: &Caller) -> CallerProject {
+    let card = host.store().card(&caller.thread_id);
+    let card_view = card.as_ref().map(|c| {
+        (
+            c.archived_at.is_some(),
+            c.project_id.as_ref().map(|p| p.as_str()),
+        )
+    });
+    CallerProject::classify(card_view, |id| {
+        let projects = host.inner.forge.projects().as_ref().map_err(|_| ())?;
+        Ok(projects
+            .get(&goat2_contracts::ProjectId::new(id), false)
+            .is_some())
+    })
+}
+
+/// The project whose device access applies to `caller`, or the refusal for a caller that cannot be resolved.
+fn caller_access_scope(host: &Host, caller: &Caller) -> Result<Option<String>, SurfaceResult> {
+    resolve_caller_project(host, caller)
+        .access_scope()
+        .map_err(|(reason, message, retryable)| {
+            SurfaceResult::err(ErrorCode::PermissionDenied, reason, message, retryable)
+        })
 }
 
 pub(crate) async fn handle_host(
@@ -58,12 +137,10 @@ pub(crate) async fn authorize_device_access(
     if phone_use_skill_disabled(host) {
         return Err(phone_use_disabled_error());
     }
-    let Some(project_id) = resolve_caller_project(host, caller) else {
-        return Err(device_access_disabled_error());
-    };
+    let project_id = caller_access_scope(host, caller)?;
     if host
         .devices()
-        .agent_access_allowed_for(Some(&project_id))
+        .agent_access_allowed_for(project_id.as_deref())
         .await
     {
         Ok(())
@@ -103,10 +180,13 @@ fn phone_use_disabled_error() -> SurfaceResult {
 }
 
 /// The refusal for an agent device call right now, if any: the phone-use skill toggle first,
-/// then agent device access.
+/// then a caller whose project cannot be resolved, then agent device access.
 async fn access_refusal<B: DeviceBackend + ?Sized>(backend: &B) -> Option<SurfaceResult> {
     if backend.phone_use_disabled() {
         return Some(phone_use_disabled_error());
+    }
+    if let Some(refusal) = backend.caller_refusal() {
+        return Some(refusal);
     }
     if !backend.agent_access_allowed().await {
         return Some(device_access_disabled_error());
@@ -137,6 +217,10 @@ fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>>
 #[async_trait]
 trait DeviceBackend: Send + Sync {
     async fn agent_access_allowed(&self) -> bool;
+    /// The calling thread cannot be resolved to a project or to none (archived, unknown, missing project).
+    fn caller_refusal(&self) -> Option<SurfaceResult> {
+        None
+    }
     /// The phone-use built-in skill is turned off in Settings (read live on every check).
     fn phone_use_disabled(&self) -> bool {
         false
@@ -173,13 +257,16 @@ struct HostDeviceBackend<'a> {
 #[async_trait]
 impl DeviceBackend for HostDeviceBackend<'_> {
     async fn agent_access_allowed(&self) -> bool {
-        let Some(project_id) = resolve_caller_project(self.host, self.caller) else {
+        let Ok(project_id) = caller_access_scope(self.host, self.caller) else {
             return false;
         };
         self.host
             .devices()
-            .agent_access_allowed_for(Some(&project_id))
+            .agent_access_allowed_for(project_id.as_deref())
             .await
+    }
+    fn caller_refusal(&self) -> Option<SurfaceResult> {
+        caller_access_scope(self.host, self.caller).err()
     }
     fn phone_use_disabled(&self) -> bool {
         phone_use_skill_disabled(self.host)
@@ -216,15 +303,18 @@ impl DeviceBackend for HostDeviceBackend<'_> {
         device_id: &str,
         platform: DevicePlatform,
     ) -> Result<AgentDeviceTargetInfo, DeviceError> {
-        let Some(project_id) = resolve_caller_project(self.host, self.caller) else {
-            return Err(DeviceError::permission_denied(
-                "device_access_disabled",
-                AGENT_DEVICE_ACCESS_OFF,
-            ));
-        };
+        let project_id = resolve_caller_project(self.host, self.caller)
+            .access_scope()
+            .map_err(|(reason, message, _)| DeviceError::permission_denied(reason, message))?;
         self.host
             .devices()
-            .agent_target(thread_id, host_id, device_id, platform, Some(&project_id))
+            .agent_target(
+                thread_id,
+                host_id,
+                device_id,
+                platform,
+                project_id.as_deref(),
+            )
             .await
     }
 }
