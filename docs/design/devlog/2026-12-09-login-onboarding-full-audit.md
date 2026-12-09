@@ -34,13 +34,16 @@ open a page, the fallback opens a second `/v1/oauth/<provider>/start`. That star
 `__Host-goat_oauth_state` cookie (`goat-cloud oauth.ts:299-301,1317-1339`), so the first tab fails at the Google callback.
 The live Windows repro should check this failure mode.
 Fix: `openInDesktopBrowser` awaits the bridge, with no `window.open` retry. The gate shows
-`authGate.browserOpenFailed` with a "Copy sign-in link" button, and main logs `open-external failed: <origin>: <error with
-URLs replaced>`.
+`authGate.browserOpenFailed` with a "Copy sign-in link" button, and main logs `open-external failed: <origin>: <error kind>`
+(the error code or name only; the OS message can echo the URL or its query and is never logged).
 
 **P2-1, fixed. A transient auth failure at the callback consumed the single-use state.** `get_oauth_callback` took the
-state before redeeming. On 429 or an unreachable service (the handoff is still unused there), reloading the tab said
-"already used or expired". Fix: `PendingHandoffStore::restore` puts the entry back unless it expired or a sign-out cleared
-the store since the take (`generation`). The page asks for a reload.
+state before redeeming. When the service answered 429 or could not be reached, reloading the tab said "already used or
+expired". Often the handoff had not been used yet. Fix: `PendingHandoffStore::restore` puts the entry back unless it
+expired or a sign-out cleared the store since the take (`generation`). The page asks for a reload. A retry is not
+guaranteed to succeed: a 5xx or a lost answer can follow a redemption that landed. The service's atomic `consumed_at`
+claim (`goat-cloud oauth.ts:1853-1864`) then answers 409 and never redeems twice, and Pen's poll still collects the
+approved device code.
 
 **P2-2, fixed. Callback outcomes were never logged.** Each callback failure and a background Pen completion that did not
 answer now log a `warn` line with a category only (no state, code or URL).

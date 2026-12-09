@@ -585,7 +585,7 @@ const isAppUrl = (url: string | undefined) =>
 
 // v1 ElectronShell.parseSafeExternalUrl: only web links leave the app into the OS default browser.
 function openExternalIfSafe(url: unknown): Promise<boolean> {
-  // A refused launch is logged (origin only): sign-in in the OS browser otherwise fails with no trace.
+  // A refused launch is logged (origin and error kind only): sign-in in the OS browser otherwise fails with no trace.
   return openExternalUrlSafe(url, (safeUrl) => shell.openExternal(safeUrl), (reason) => log(`open-external failed: ${reason}`));
 }
 

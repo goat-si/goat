@@ -18,15 +18,20 @@ export function parseSafeExternalUrl(raw: unknown): string | null {
   }
 }
 
-/** Why a launch failed, safe for the app log: the URL's origin and the OS error with any URL in it replaced. */
+/**
+ * Why a launch failed, safe for the app log: the URL's origin and the error's kind. The OS message is never logged: it can
+ * echo the URL or pieces of its query (sign-in state, codes) in any form.
+ */
 function describeFailure(safeUrl: string, error: unknown): string {
   const origin = new URL(safeUrl).origin;
-  const raw = error instanceof Error ? error.message : String(error);
-  const message = raw
-    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+?([.,;:)]*)(?=\s|$)/gi, "<url>$1")
-    .replace(/\s+/g, " ")
-    .slice(0, 300);
-  return `${origin}: ${message}`;
+  const code = (error as { code?: unknown } | null)?.code;
+  const kind =
+    typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)
+      ? code
+      : error instanceof Error && /^[A-Za-z]{1,64}$/.test(error.name)
+        ? error.name
+        : "non-error rejection";
+  return `${origin}: ${kind}`;
 }
 
 export async function openExternalUrlSafe(

@@ -544,8 +544,9 @@ pub(super) async fn get_oauth_callback(
                 false,
             )
         }
-        // The auth service did not consume the handoff (busy or unreachable): keep the state so reloading this tab
-        // retries; the code stays single-use at the service either way.
+        // The auth service did not confirm the redemption (busy, unreachable, or it answered 5xx or lost the answer):
+        // keep the state so reloading this tab retries. The service claims the handoff atomically, so a retry after a
+        // redemption that did land gets 409 (a rejection page) while Pen's poll still picks up the approved device code.
         Err(HandoffRedeemError::RateLimited(_) | HandoffRedeemError::Upstream(_)) => {
             tracing::warn!(
                 "oauth callback: the auth service was busy or unreachable; reloading retries"
