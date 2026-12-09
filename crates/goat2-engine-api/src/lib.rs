@@ -27,6 +27,8 @@ pub mod verbatim;
 pub mod windows_installs;
 #[cfg(windows)]
 pub mod windows_job;
+#[cfg(windows)]
+pub mod windows_process;
 
 pub use goat2_contracts::{RESERVED_MCP_SERVER_NAME, is_reserved_mcp_server_name};
 pub use process::{DEFAULT_STDERR_TAIL_BYTES, GroupGuard, StderrTail, append_char_tail};

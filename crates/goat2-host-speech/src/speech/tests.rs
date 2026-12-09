@@ -3547,7 +3547,8 @@ for line in sys.stdin:
     assert!(result.is_err(), "a killed engine cannot answer: {result:?}");
     let gone = |pid: i32| {
         // SAFETY: a liveness probe, no signal is sent.
-        unsafe { libc::kill(pid, 0) != 0 }
+        let missing = unsafe { libc::kill(pid, 0) != 0 };
+        missing
             || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
                 stat.rsplit(')')
                     .next()
