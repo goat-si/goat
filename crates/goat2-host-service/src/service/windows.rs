@@ -520,23 +520,38 @@ impl Context<'_> {
                             .into(),
                     );
                 }
-                let Some(xml) = original else {
-                    return Ok(());
-                };
-                let temp = TempXml::create(self.dir, &super::task_xml_utf16(xml))?;
-                self.checked_output(
-                    "schtasks.exe",
-                    &[
-                        "/Create",
-                        "/TN",
-                        &self.name,
-                        "/XML",
-                        temp.path.to_str().ok_or("non-UTF-8 XML path")?,
-                        "/F",
-                    ],
-                )?;
-                if self.xml()? != *original {
-                    return Err("restored task definition differs from the original".into());
+                match original {
+                    // A first install: delete exactly the task it registered (checked just
+                    // above), once no instance of it runs, then go on to the junction (#4763).
+                    None => {
+                        if self.pid()?.is_some() {
+                            return Err(
+                                "the task this install registered is running; refusing to delete it"
+                                    .into(),
+                            );
+                        }
+                        self.checked_output("schtasks.exe", &["/Delete", "/TN", &self.name, "/F"])?;
+                        if self.xml()?.is_some() {
+                            return Err("the task this install registered is still there".into());
+                        }
+                    }
+                    Some(xml) => {
+                        let temp = TempXml::create(self.dir, &super::task_xml_utf16(xml))?;
+                        self.checked_output(
+                            "schtasks.exe",
+                            &[
+                                "/Create",
+                                "/TN",
+                                &self.name,
+                                "/XML",
+                                temp.path.to_str().ok_or("non-UTF-8 XML path")?,
+                                "/F",
+                            ],
+                        )?;
+                        if self.xml()? != *original {
+                            return Err("restored task definition differs from the original".into());
+                        }
+                    }
                 }
             }
             if let (Some(stable), Some(now)) = (&self.stable, pointed_to) {
@@ -598,12 +613,21 @@ impl Context<'_> {
                 self.verify_running(old)
             }
             ServiceCommand::Uninstall => {
-                if !self.verify_owned()? {
-                    return Ok(json!({"installed":false,"running":false}));
+                // The stable path goes with the task (#4763). It is checked to be this install's
+                // before anything changes, and removed even when no task is left, so an uninstall
+                // whose junction removal failed is finished by the next one.
+                let link = match &self.stable {
+                    Some(stable) => self.owned_link(stable)?.map(|_| stable.link.clone()),
+                    None => None,
+                };
+                if self.verify_owned()? {
+                    self.stop()?;
+                    self.ensure_idle()?;
+                    self.checked_output("schtasks.exe", &["/Delete", "/TN", &self.name, "/F"])?;
                 }
-                self.stop()?;
-                self.ensure_idle()?;
-                self.checked_output("schtasks.exe", &["/Delete", "/TN", &self.name, "/F"])?;
+                if let Some(link) = link {
+                    self.runner.remove_junction(&link)?;
+                }
                 Ok(json!({"installed":false,"running":false}))
             }
         }
@@ -1252,6 +1276,8 @@ mod tests {
         state_reply: Option<(Option<i32>, String)>,
         /// The task definition query fails for a task that exists (access denied).
         query_denied: bool,
+        /// Scripted answers for the next task definition queries: true fails that query once.
+        xml_query_failures: VecDeque<bool>,
         /// The console's OEM code page is CP949 (a Korean Windows whose console is not UTF-8):
         /// every non-ASCII character a scheduler query prints arrives as CP949 bytes (#4763).
         oem_console: bool,
@@ -1316,7 +1342,7 @@ mod tests {
             };
             state.calls.push(call.to_owned());
             if verb == "xml" {
-                if state.query_denied {
+                if state.query_denied || state.xml_query_failures.pop_front().unwrap_or(false) {
                     return Ok(task::CommandOutput {
                         code: Some(1),
                         stdout: Vec::new(),
@@ -2482,6 +2508,63 @@ mod tests {
         fake.0.borrow().calls.iter().filter(|c| *c == call).count()
     }
     const S: &str = "S-1-5-21-123";
+
+    /// #4763: a first install that registered its task and pointed the stable path, then failed,
+    /// returned early from its undo and left both behind ("the previous service was left as it
+    /// was"). It now deletes exactly the task it registered and removes the junction it made.
+    #[test]
+    fn a_failed_first_install_removes_its_task_and_junction() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = versions(tmp.path());
+        // Queries: original, before /Create, the created readback, then the check that fails.
+        fake.0
+            .borrow_mut()
+            .xml_query_failures
+            .extend([false, false, false, true]);
+        let err = managed_context(&fake, tmp.path(), &prefix, "old")
+            .execute(install())
+            .unwrap_err();
+        assert!(err.contains("cannot inspect scheduled task"), "{err}");
+        let state = fake.0.borrow();
+        assert_eq!(state.xml, None, "{err}");
+        assert_eq!(state.links.get(&stable_of(&prefix, tmp.path()).link), None);
+        assert!(
+            state.calls.iter().filter(|c| *c == "/Delete").count() == 1,
+            "{:?}",
+            state.calls
+        );
+    }
+
+    /// #4763: uninstall left `<prefix>\current\<unit>` behind; it removes the install's junction, and an
+    /// uninstall that finds no task still removes a junction a failed earlier uninstall left.
+    #[test]
+    fn uninstall_removes_the_stable_path_junction() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        let link = stable_of(&prefix, tmp.path()).link;
+        assert!(fake.0.borrow().links.contains_key(&link));
+        let ctx = managed_context(&fake, tmp.path(), &prefix, "old");
+        let report = ctx.execute(ServiceCommand::Uninstall).unwrap();
+        assert_eq!(report["installed"], false);
+        assert!(!fake.0.borrow().links.contains_key(&link));
+
+        fake.0
+            .borrow_mut()
+            .links
+            .insert(link.clone(), version_dir(&prefix, "old"));
+        ctx.execute(ServiceCommand::Uninstall).unwrap();
+        assert!(!fake.0.borrow().links.contains_key(&link));
+
+        // A junction that points outside this install is never removed.
+        fake.0
+            .borrow_mut()
+            .links
+            .insert(link.clone(), tmp.path().join("elsewhere"));
+        assert!(ctx.execute(ServiceCommand::Uninstall).is_err());
+        assert!(fake.0.borrow().links.contains_key(&link));
+    }
 
     /// #4263: the task one build of an install registered was "foreign or changed" to every other
     /// build, so goat2-host service status from the next release refused it. Every build of the
