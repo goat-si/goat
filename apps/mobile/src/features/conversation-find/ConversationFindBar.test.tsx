@@ -36,20 +36,6 @@ vi.mock("react-native", async () => {
 const focused = vi.hoisted(() => ({ count: 0 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../lib/backHandler", () => ({ useHardwareBack: () => {} }));
-vi.mock("../../state/queries", async () => {
-  const React = await import("react");
-  return {
-    useDebouncedValue: <A,>(value: A, delay: number) => {
-      const [debounced, setDebounced] = React.useState(value);
-      React.useEffect(() => {
-        const timer = setTimeout(() => setDebounced(value), delay);
-        return () => clearTimeout(timer);
-      }, [value, delay]);
-      return debounced;
-    },
-  };
-});
-
 import { ConversationFindBar, FIND_SETTLE_MS } from "./ConversationFindBar";
 import type { FindEntry, FindMatch } from "./conversationFindMatches";
 import {
