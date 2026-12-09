@@ -51,6 +51,27 @@ fn next_tick_backoff(current: Option<Duration>) -> Duration {
 /// A deleted task's firings that may still wait in a thread's queue: (thread, firing ids).
 pub(crate) type ScheduleWakes = Vec<(ThreadId, Vec<String>)>;
 
+#[cfg(test)]
+impl ScheduledTaskService {
+    /// The ticker's dispatch of a task it claimed earlier (`claimed` is that claim's record):
+    /// the dispatch guard is taken only now, after the claim.
+    pub(crate) async fn dispatch_claimed_for_test(
+        &self,
+        host: &Host,
+        claimed: TaskRecord,
+    ) -> Result<RunNowOutcome, ScheduleError> {
+        let guard = DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, &claimed.id)
+            .expect("no other dispatch of this task");
+        self.dispatch_task_with_guard(host, claimed, self.now_ms(), None, guard, true)
+            .await
+    }
+
+    pub(crate) fn task_record_for_test(&self, id: &str) -> TaskRecord {
+        let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        store.get_task(id).unwrap().unwrap()
+    }
+}
+
 fn add_wake(wakes: &mut ScheduleWakes, thread: ThreadId, firing: &str) {
     match wakes.iter_mut().find(|(t, _)| *t == thread) {
         Some((_, ids)) if ids.iter().any(|id| id == firing) => {}
@@ -1515,6 +1536,17 @@ nothing_to_do: None,
     ) -> Result<RunNowOutcome, ScheduleError> {
         if host.is_shutting_down() {
             return Err(ScheduleError::Internal("host is shutting down".to_owned()));
+        }
+        // A task deleted after it was claimed never fires: checked under this task's guard, which
+        // [Self::purge_wakes] waits for, so a firing either stops here or is purged after the send.
+        if (self.store.lock().unwrap_or_else(|p| p.into_inner()))
+            .get_task(&task.id)?
+            .is_none()
+        {
+            return Err(ScheduleError::NotFound(format!(
+                "scheduled task '{}' was deleted",
+                task.id
+            )));
         }
 
         let firing_id = webhook_id
