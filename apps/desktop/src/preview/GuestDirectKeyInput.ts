@@ -258,3 +258,53 @@ export async function scrollAtPointViaCdp(
   })) as { readonly result?: { readonly value?: unknown } } | null;
   return reply?.result?.value === true;
 }
+
+const SCROLL_PROBE_WORLD_NAME = "goat2-scroll-probe";
+const SCROLL_PROBE_TIMEOUT_MS = 200;
+
+/**
+ * Scroll offsets of the nearest scrollable container under `(x, y)` (the one `scrollAtPointViaCdp` would scroll),
+ * or `{ left: 0, top: 0 }` when only the window scrolls there. Lets a wheel scroll be judged by what actually moved,
+ * including inner containers such as virtualized tables. Only two finite numbers come back.
+ */
+export async function scrollOffsetsAtPointViaCdp(
+  sendCdp: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+  input: { readonly x: number; readonly y: number },
+): Promise<{ readonly left: number; readonly top: number } | null> {
+  const x = Math.round(input.x);
+  const y = Math.round(input.y);
+  // An isolated world shares the DOM but none of the page's JavaScript, so getters or methods the page redefined
+  // never run here; the evaluate timeout bounds a page that blocks its main thread.
+  const tree = (await sendCdp("Page.getFrameTree", {})) as { readonly frameTree?: { readonly frame?: { readonly id?: unknown } } } | null;
+  const frameId = tree?.frameTree?.frame?.id;
+  if (typeof frameId !== "string" || frameId.length === 0) return null;
+  const world = (await sendCdp("Page.createIsolatedWorld", { frameId, worldName: SCROLL_PROBE_WORLD_NAME })) as {
+    readonly executionContextId?: unknown;
+  } | null;
+  if (typeof world?.executionContextId !== "number") return null;
+  const expression = `(() => {
+    const scrollable = (el) => {
+      if (!el || el === document.documentElement || el === document.body) return false;
+      const st = getComputedStyle(el);
+      const ok = (v) => v === "auto" || v === "scroll" || v === "overlay";
+      return (ok(st.overflowY) && el.scrollHeight > el.clientHeight + 1) || (ok(st.overflowX) && el.scrollWidth > el.clientWidth + 1);
+    };
+    let el = typeof document.elementFromPoint === "function" ? document.elementFromPoint(${x}, ${y}) : null;
+    while (el && !scrollable(el)) el = el.parentElement;
+    return el ? [Number(el.scrollLeft), Number(el.scrollTop)] : [0, 0];
+  })()`;
+  const reply = (await sendCdp("Runtime.evaluate", {
+    contextId: world.executionContextId,
+    expression,
+    returnByValue: true,
+    awaitPromise: false,
+    silent: true,
+    timeout: SCROLL_PROBE_TIMEOUT_MS,
+  })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } } | null;
+  if (reply?.exceptionDetails) return null;
+  const value = reply?.result?.value;
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  const [left, top] = value as [unknown, unknown];
+  if (typeof left !== "number" || typeof top !== "number" || !Number.isFinite(left) || !Number.isFinite(top)) return null;
+  return { left, top };
+}

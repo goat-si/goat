@@ -93,6 +93,8 @@ impl CuaAppEngine {
                 bound_windows_cache: HashMap::new(),
                 last_apps_list: None,
                 preflighted_browser_groups: HashSet::new(),
+                clipboard_intent: None,
+                clipboard_copy_before: None,
                 observations: HashMap::new(),
                 epoch: 0,
             })),
@@ -130,6 +132,7 @@ impl CuaAppEngine {
             session_locked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             escape_tap_available: Arc::new(std::sync::atomic::AtomicBool::new(initial_escape_tap)),
             helper_escape_tap: Arc::new(helper_escape_tap),
+            pasteboard: Arc::new(crate::cua::desktop::clipboard_owner::SystemPasteboard),
             activity_tx: tokio::sync::watch::channel(CuaActivityState {
                 active: false,
                 emergency_stopped: false,

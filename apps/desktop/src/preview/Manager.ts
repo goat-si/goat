@@ -7,7 +7,7 @@
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
 import type { JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { createControlSessions } from "./ControlSession.ts";
-import { dispatchGuestDirectInput, scrollAtPointViaCdp } from "./GuestDirectKeyInput.ts";
+import { dispatchGuestDirectInput, scrollAtPointViaCdp, scrollOffsetsAtPointViaCdp } from "./GuestDirectKeyInput.ts";
 import { createGuestInput } from "./Input.ts";
 import { createAutomationDomHelpers } from "./automation/AutomationDomHelpers.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
@@ -321,6 +321,19 @@ export const createPreviewManager = (
             scrollInput,
           );
           return "ok";
+        } catch {
+          return found.wc.isDestroyed() ? null : "unavailable";
+        }
+      },
+      scrollOffsetsAt: async (tabId, point) => {
+        const found = await sessionFor(tabId);
+        if (found === null || typeof found === "string") return found;
+        try {
+          const offsets = await scrollOffsetsAtPointViaCdp(
+            (cdpMethod, cdpParams) => found.session.debugger.sendCommand(cdpMethod, cdpParams),
+            point,
+          );
+          return offsets ?? "unavailable";
         } catch {
           return found.wc.isDestroyed() ? null : "unavailable";
         }

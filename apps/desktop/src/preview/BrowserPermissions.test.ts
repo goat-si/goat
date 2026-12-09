@@ -78,6 +78,23 @@ describe("browser permissions", () => {
     }
   });
 
+  // Electron's permission details name only the requesting page, never the address it wants to reach, so a
+  // loopback page cannot be granted local network access without also opening the private LAN. Loopback
+  // subresources of an agent tab are decided by the egress guard instead.
+  it("keeps local network access denied even for loopback pages, since no destination can be checked", async () => {
+    const { request, check } = install();
+    for (const permission of ["local-network-access", "local-network"]) {
+      for (const origin of ["http://127.0.0.1:5173", "http://localhost:5173", "http://[::1]:5173", "https://example.com"]) {
+        assert.equal(await request(permission, { requestingUrl: `${origin}/`, isMainFrame: false }), false, `${permission} from ${origin}`);
+        assert.equal(
+          check(null, permission, origin, { requestingUrl: `${origin}/`, embeddingOrigin: "http://127.0.0.1:5173", isMainFrame: false }),
+          false,
+          `${permission} check from ${origin}`,
+        );
+      }
+    }
+  });
+
   it("denies every ask until the needs-you dock exists, and remembers none of them", async () => {
     const { request, check } = install();
     assert.equal(await request("geolocation", { requestingUrl: "https://maps.test/x" }), false);

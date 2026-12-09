@@ -328,6 +328,8 @@ impl CuaAppEngine {
             } = inner;
             let observations = obs_map.entry(ctx.thread.clone()).or_default();
             let tracker = cell_trackers.entry(tracker_key.clone()).or_default();
+            // A fresh counter read decides whether this cell still owns the clipboard.
+            tracker.clipboard.observe(self.pasteboard.change_count());
             // Resolves the driver token behind an element ref of the bound window's latest
             // observation; a ref of another target or surface generation resolves to nothing.
             let resolve = |el: &Map<String, Value>, b: &BoundWindow| {
@@ -471,6 +473,29 @@ impl CuaAppEngine {
         } else {
             None
         };
+        let copies_clipboard = prepared.admission.copies_clipboard;
+        inner.clipboard_copy_before = None;
+        inner.clipboard_intent = if prepared.admission.pastes_cell_clipboard {
+            let owned = inner
+                .cell_trackers
+                .get(&tracker_key)
+                .and_then(|t| t.clipboard.owned());
+            let Some(owned) = owned else {
+                return Err(app_error(
+                    &crate::cua::desktop::guards::clipboard_paste_refusal(),
+                ));
+            };
+            Some(crate::cua::desktop::clipboard_owner::ClipboardIntent::Paste { owned })
+        } else if copies_clipboard {
+            // A new copy replaces whatever the cell owned; ownership returns only once it settles.
+            inner
+                .cell_tracker_mut(&ctx.thread, &ctx.cell_id)
+                .clipboard
+                .revoke();
+            Some(crate::cua::desktop::clipboard_owner::ClipboardIntent::Copy)
+        } else {
+            None
+        };
         let reply = match self
             .send_input(
                 inner,
@@ -486,6 +511,19 @@ impl CuaAppEngine {
             InputDispatch::Envelope(envelope) => envelope,
             InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
         };
+        if copies_clipboard {
+            let before = inner.clipboard_copy_before.take().flatten();
+            let sent = driver_error(&reply, Some(tool), None).is_none();
+            let after = if sent {
+                crate::cua::desktop::clipboard_owner::settle_copy(&*self.pasteboard, before).await
+            } else {
+                None
+            };
+            inner
+                .cell_tracker_mut(&ctx.thread, &ctx.cell_id)
+                .clipboard
+                .finish_copy(before, after);
+        }
         let replied = driver_value(&reply);
         let focused = replied.is_some_and(focus_landed);
         if clear_clicked

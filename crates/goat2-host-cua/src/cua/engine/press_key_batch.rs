@@ -213,7 +213,7 @@ impl CuaAppEngine {
                 args_map.remove("targetRef");
                 let (normalized, _forwarding_opts) =
                     normalize_input_forwarding("press_key", &args_map).ok()?;
-                prepare_desktop_input(
+                let prepared = prepare_desktop_input(
                     "press_key",
                     &normalized,
                     &mut scratch,
@@ -222,6 +222,11 @@ impl CuaAppEngine {
                     driver_versions_for_input(&driver_ver_hint),
                 )
                 .ok()?;
+                // A copy settles the cell's clipboard ownership one call at a time; run it alone. (A paste
+                // is refused here: this scratch check has no cell clipboard, so it also falls back.)
+                if prepared.admission.copies_clipboard {
+                    return None;
+                }
             }
         }
 

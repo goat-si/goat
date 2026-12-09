@@ -179,9 +179,25 @@ export function buildSyntheticHtml5DragExpression(
     text: fallbackText.slice(0, MAX_SYNTHETIC_DRAG_TEXT_CHARS),
   });
   return `(function(cfg){
-    var elFrom = document.elementFromPoint(cfg.fx, cfg.fy);
-    var src = (elFrom && typeof elFrom.closest === "function" ? elFrom.closest('[draggable="true"]') : null) || elFrom;
-    var dst = document.elementFromPoint(cfg.tx, cfg.ty);
+    var deep = function(x, y){
+      var el = document.elementFromPoint(x, y);
+      for (var d = 0; el && el.shadowRoot && d < 32; d++) {
+        var inner = el.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === el) break;
+        el = inner;
+      }
+      return el;
+    };
+    var draggableFrom = function(n){
+      for (var s = 0; n && s < 512; s++) {
+        if (n.nodeType === 1 && typeof n.getAttribute === "function" && String(n.getAttribute("draggable") || "").toLowerCase() === "true") return n;
+        n = n.nodeType === 11 ? n.host : n.parentNode;
+      }
+      return null;
+    };
+    var elFrom = deep(cfg.fx, cfg.fy);
+    var src = draggableFrom(elFrom) || elFrom;
+    var dst = deep(cfg.tx, cfg.ty);
     if (!src || !dst) return { ok: false };
     var sel = 'input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]';
     var isSensitive = function(n){ return !!(n && ((n.matches && n.matches(sel)) || (n.querySelector && n.querySelector(sel)))); };

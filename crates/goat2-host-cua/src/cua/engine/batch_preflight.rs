@@ -199,6 +199,7 @@ impl CuaAppEngine {
                         last_clicked_table_cell: m.last_clicked_table_cell.as_ref(),
                         drag_endpoints: None,
                         strict: m.strict_input_guards,
+                        clipboard_owned_by_cell: false,
                     },
                 )),
                 Err((_, err)) => Err(Box::new(err.clone())),

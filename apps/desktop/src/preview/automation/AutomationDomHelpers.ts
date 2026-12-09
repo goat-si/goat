@@ -1,6 +1,7 @@
 // Internal CDP helpers for Manager.ts -> AutomationTabSource (Wave A-2): selector lookup, file upload,
 // select option, text selection, and bounded expression evaluation. Every call runs through Manager.sessionFor,
 // so DevTools refusal and live-guest checks apply identically to observe() and cdp().
+import { probeDraggableInIsolatedWorld } from "./DragProbe.ts";
 
 export type DebuggerSend = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
@@ -157,6 +158,8 @@ export interface DomElementProbe {
   readonly textHash?: string;
   readonly valueHash?: string;
 }
+
+export { DRAGGABLE_AT_POINT_SCRIPT } from "./DragProbe.ts";
 
 export function createAutomationDomHelpers(sessionFor: SessionLookup) {
   return {
@@ -710,23 +713,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
     ): Promise<{ readonly draggable: boolean; readonly text: string } | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId);
       if (found === null || typeof found === "string") return found;
-      const rx = Math.round(x);
-      const ry = Math.round(y);
       const boundedTimeout = Math.max(50, Math.min(1000, Math.floor(timeoutMs)));
-      const expression = `(function(){const e=document.elementFromPoint(${rx},${ry});const d=e&&typeof e.closest==="function"?e.closest('[draggable="true"]'):null;if(!d)return{draggable:false,text:""};const sel='input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]';const sensitive=!!((d.matches&&d.matches(sel))||(d.querySelector&&d.querySelector(sel)));return{draggable:true,text:sensitive?"":String(d.textContent||"").trim().slice(0,256)};})()`;
       try {
-        const response = (await found.send("Runtime.evaluate", {
-          expression,
-          returnByValue: true,
-          awaitPromise: false,
-          silent: true,
-          throwOnSideEffect: true,
-          timeout: boundedTimeout,
-        })) as { exceptionDetails?: unknown; result?: { value?: { draggable?: unknown; text?: unknown } } };
-        if (response.exceptionDetails) return "unavailable";
-        const val = response.result?.value;
-        if (!val || typeof val !== "object" || val.draggable !== true) return { draggable: false, text: "" };
-        return { draggable: true, text: typeof val.text === "string" ? val.text.slice(0, 256) : "" };
+        return await probeDraggableInIsolatedWorld((method, params) => found.send(method, params), x, y, boundedTimeout);
       } catch {
         return mapSessionError(found);
       }

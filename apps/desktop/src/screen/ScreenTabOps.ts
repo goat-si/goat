@@ -10,6 +10,7 @@ import type {
 } from "../preview/automation/AutomationPort.ts";
 import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
+import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
   serveFetchOp,
   serveFillCardOp,
@@ -99,13 +100,6 @@ const DEFAULT_DRAG_MIN_STEPS = 8;
 const DEFAULT_DRAG_MAX_STEPS = 24;
 const DEFAULT_DRAG_STEP_SPACING_PX = 12;
 const MAX_DRAG_POINTS = 64;
-
-interface ScrollFallbackPort {
-  scrollAtPoint?(
-    ref: AgentTabRef,
-    input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number },
-  ): Promise<{ readonly scrolled: boolean } | { readonly kind: "refused"; readonly reason: string }>;
-}
 
 function parsePointArray(raw: unknown): ReadonlyArray<{ readonly x: number; readonly y: number }> | null {
   if (!Array.isArray(raw) || raw.length < 2 || raw.length > MAX_DRAG_POINTS) return null;
@@ -638,6 +632,9 @@ export async function serveExtendedTabOp(input: {
           }
         }
         const wheelBudget = Math.min(SCROLL_WHEEL_TIMEOUT_MS, Math.max(50, deadline - now()));
+        const scrollFallbackPort = port as AutomationPort & ScrollFallbackPort;
+        const readOffsets = scrollOffsetsReader(lease, scrollFallbackPort, tabRef, point);
+        const offsetsBefore = deltaX !== 0 || deltaY !== 0 ? await readOffsets(SCROLL_OFFSETS_READ_MS) : { window: null, inner: null };
         const raced = await raceWithTimeout(
           sendEffectStep(
             lease,
@@ -648,9 +645,9 @@ export async function serveExtendedTabOp(input: {
           ),
           wheelBudget,
         );
-        const scrollFallbackPort = port as AutomationPort & ScrollFallbackPort;
         let outcome: ScreenTabOutcome;
         let usedFallback = false;
+        let wheelMoved = false;
         if (raced.timedOut) {
           if (typeof scrollFallbackPort.scrollAtPoint === "function") {
             const fb = await scrollFallbackPort.scrollAtPoint(tabRef, { x: point.x, y: point.y, deltaX, deltaY });
@@ -663,6 +660,10 @@ export async function serveExtendedTabOp(input: {
         } else {
           const wheel = raced.value;
           outcome = "kind" in wheel ? wheel : receiptToOutcome(wheel.receipt);
+          if (outcome.kind === "ok" && (deltaX !== 0 || deltaY !== 0)) {
+            const settleBudget = Math.min(SCROLL_SETTLE_MAX_MS, Math.max(0, deadline - now()));
+            wheelMoved = await waitForScrollToSettle(readOffsets, offsetsBefore, settleBudget);
+          }
         }
         if (outcome.kind !== "ok" || !before) return outcome;
         let after = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
@@ -671,7 +672,7 @@ export async function serveExtendedTabOp(input: {
           before.scrollX !== undefined && before.scrollY !== undefined &&
           after.scrollX !== undefined && after.scrollY !== undefined &&
           (after.scrollX !== before.scrollX || after.scrollY !== before.scrollY);
-        if (!usedFallback && !moved && (deltaX !== 0 || deltaY !== 0) && typeof scrollFallbackPort.scrollAtPoint === "function") {
+        if (!usedFallback && !wheelMoved && !moved && (deltaX !== 0 || deltaY !== 0) && typeof scrollFallbackPort.scrollAtPoint === "function") {
           const fb = await scrollFallbackPort.scrollAtPoint(tabRef, { x: point.x, y: point.y, deltaX, deltaY });
           if (!("kind" in fb)) after = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
         }
