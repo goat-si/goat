@@ -252,7 +252,7 @@ impl MemoryService {
             }
         });
 
-        // Periodic GC + incremental vacuum task.
+        // Periodic GC + incremental vacuum task; skips the work while the store is idle.
         let weak_gc = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval_at(
@@ -264,7 +264,7 @@ impl MemoryService {
                 let Some(svc) = weak_gc.upgrade() else {
                     return;
                 };
-                let _ = svc.compact().await;
+                let _ = svc.compact_if_needed().await;
             }
         });
 

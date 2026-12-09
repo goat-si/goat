@@ -429,6 +429,17 @@ impl MemoryService {
         Ok(res)
     }
 
+    /// Periodic maintenance: compacts only when the store changed since the last compaction (or
+    /// its idle sweep is due), so an idle store does no file reads and sends no status update.
+    pub async fn compact_if_needed(&self) -> Result<Option<MemoryCompactResult>, MemoryError> {
+        let now = now_unix_ms();
+        let res = self.run_blocking(move |s| s.compact_if_needed(now)).await?;
+        if res.is_some() {
+            self.mark_status_dirty();
+        }
+        Ok(res)
+    }
+
     pub async fn rebuild_index(&self) -> Result<MemoryRebuildIndexResult, MemoryError> {
         self.rebuild_fts_and_vectors().await.map(|(fts, _)| fts)
     }

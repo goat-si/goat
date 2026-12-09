@@ -260,3 +260,92 @@ fn path_only_forget_purges_old_content_without_bricking_path() {
         .unwrap();
     assert_eq!(fresh.path, "MEMORY.md");
 }
+
+#[test]
+fn forget_leaves_no_forgotten_bytes_anywhere_on_disk() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    let sensitive = "Zebrafinch passport number QX7741 鵺鵼鶃鷀 hidden";
+    store
+        .remember(RememberRequest {
+            scope: MemoryScope::User,
+            text: sensitive.to_owned(),
+            memory_id: Some("pp-1".to_owned()),
+            project_key: None,
+            thread_id: None,
+            source_id: Some("t-1:m-1".to_owned()),
+            actor: "agent".to_owned(),
+            provenance: None,
+        })
+        .unwrap();
+    store
+        .write_file(EditRequest {
+            path: "people/jun.md".to_owned(),
+            content: format!("# Jun\n- {sensitive}\n- likes tea\n"),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "tester".to_owned(),
+            source: None,
+        })
+        .unwrap();
+    let _ = store.search(SearchRequest {
+        query: "Zebrafinch".to_owned(),
+        scope: None,
+        project_key: None,
+        thread_id: None,
+        limit: None,
+        time_budget_ms: None,
+        byte_budget: None,
+    });
+    store
+        .forget(ForgetRequest {
+            memory_id: None,
+            sentence: Some(sensitive.to_owned()),
+            source_id: None,
+            path: None,
+            actor: "user".to_owned(),
+            caller_thread_id: None,
+        })
+        .unwrap();
+    // The outgoing Forget op still names the sentence (frozen v1 wire contract, removed from
+    // the journal once peers ACK it); it is the only copy allowed to remain.
+    let (ops, _) = store
+        .ops_since(&MemoryVersionVector::default(), 1000, 10 * 1024 * 1024)
+        .unwrap();
+    let pending_forget_copies = ops
+        .iter()
+        .filter(|op| op.kind == MemoryOpKind::Forget)
+        .count();
+    assert_eq!(pending_forget_copies, 1);
+    let mut leaks = Vec::new();
+    let mut stack = vec![dir.path().to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            let bytes = std::fs::read(&p).unwrap();
+            let count =
+                |needle: &[u8]| bytes.windows(needle.len()).filter(|w| *w == needle).count();
+            // The CJK trigram sorts after every ASCII trigram, so an FTS5 index segment stores
+            // it as a whole term: finding it means the trigram index still holds the row.
+            let hits = count(b"QX7741") + count("鵺鵼鶃".as_bytes());
+            let rel = p.strip_prefix(dir.path()).unwrap().display().to_string();
+            let allowed = if rel == ".sync/sync.sqlite" {
+                2 * pending_forget_copies
+            } else {
+                0
+            };
+            if hits != allowed {
+                leaks.push(format!("{rel}: {hits}"));
+            }
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "forgotten bytes still on disk in: {leaks:?}"
+    );
+}

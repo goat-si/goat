@@ -47,6 +47,8 @@ pub struct MemoryIndex {
     state: MemoryIndexState,
     last_error: Option<String>,
     writes_since_maintenance: u64,
+    /// Every upsert, removal and rebuild since open (compaction idle check).
+    total_writes: u64,
 }
 
 impl MemoryIndex {
@@ -68,6 +70,7 @@ impl MemoryIndex {
                     state: MemoryIndexState::Stale,
                     last_error: Some("index file missing; rebuild required".to_owned()),
                     writes_since_maintenance: 0,
+                    total_writes: 0,
                 });
             }
             let conn = open_and_init(&db_path)?;
@@ -79,6 +82,7 @@ impl MemoryIndex {
                 state: MemoryIndexState::Ready,
                 last_error: None,
                 writes_since_maintenance: 0,
+                total_writes: 0,
             });
         }
 
@@ -98,6 +102,7 @@ impl MemoryIndex {
                     state,
                     last_error,
                     writes_since_maintenance: 0,
+                    total_writes: 0,
                 })
             }
             Err(err) => Ok(Self {
@@ -107,6 +112,7 @@ impl MemoryIndex {
                 state: MemoryIndexState::Error,
                 last_error: Some(err.to_string()),
                 writes_since_maintenance: 0,
+                total_writes: 0,
             }),
         }
     }
@@ -232,7 +238,13 @@ impl MemoryIndex {
         }
     }
 
+    /// Number of writes since open.
+    pub fn total_writes(&self) -> u64 {
+        self.total_writes
+    }
+
     fn record_write(&mut self) {
+        self.total_writes = self.total_writes.wrapping_add(1);
         self.writes_since_maintenance = self.writes_since_maintenance.saturating_add(1);
         if self.writes_since_maintenance >= INDEX_MAINTENANCE_WRITE_INTERVAL {
             self.maintain(false);
@@ -292,6 +304,7 @@ impl MemoryIndex {
         self.state = MemoryIndexState::Ready;
         self.last_error = None;
         self.writes_since_maintenance = 0;
+        self.total_writes = self.total_writes.wrapping_add(1);
         self.maintain(true);
         Ok((docs.len() as u32, start.elapsed().as_millis() as u64))
     }
@@ -412,6 +425,14 @@ fn open_and_init(db_path: &Path) -> Result<Connection, MemoryError> {
             body,
             tokenize='trigram'
          );",
+    )?;
+    // Plain FTS5 deletes only append delete markers and keep the old trigram segments (enough
+    // to rebuild the text) until a merge; secure-delete removes the entries in place so a
+    // forgotten document leaves no terms behind. Persisted in the table config, so it is set
+    // on every open to upgrade indexes created before it.
+    conn.execute(
+        "INSERT INTO docs_fts (docs_fts, rank) VALUES ('secure-delete', 1)",
+        [],
     )?;
     Ok(conn)
 }

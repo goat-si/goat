@@ -643,6 +643,23 @@ impl SyncDb {
         Ok((count as u32, bytes.max(0) as u64))
     }
 
+    /// Whether any buffered inbox op is older than the inbox TTL at now_ms.
+    pub fn has_expired_inbox(&self, now_ms: u64) -> Result<bool, MemoryError> {
+        let cutoff = now_ms.saturating_sub(self.limits.inbox_ttl_secs.saturating_mul(1000));
+        let expired: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sync_inbox WHERE received_at_ms < ?1)",
+            params![cutoff as i64],
+            |r| r.get(0),
+        )?;
+        Ok(expired)
+    }
+
+    /// Rows inserted, updated or deleted through this (the database's only) connection since it
+    /// opened; unchanged means the journal, inbox, peers and vectors are unchanged.
+    pub fn total_changes(&self) -> u64 {
+        self.conn.total_changes()
+    }
+
     /// Records a peer's ACK version vector and IMMEDIATELY runs `gc_acked_ops` + incremental vacuum.
     pub fn record_peer_ack(
         &mut self,

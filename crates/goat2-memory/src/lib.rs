@@ -7,6 +7,7 @@
 
 pub mod budget;
 pub mod chunker;
+pub mod compaction;
 pub mod context;
 pub mod episodic;
 pub mod forget;
@@ -353,6 +354,7 @@ pub struct MemoryStore {
     vector_index: VectorIndex,
     sync_db: SyncDb,
     mutation_epoch: u64,
+    last_compaction: Option<compaction::CompactionMark>,
 }
 
 impl MemoryStore {
@@ -392,6 +394,7 @@ impl MemoryStore {
             vector_index,
             sync_db,
             mutation_epoch: 0,
+            last_compaction: None,
         })
     }
 

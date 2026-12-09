@@ -733,6 +733,12 @@ impl MemoryStore {
             }
         }
 
+        // 7. Old page images in the SQLite write-ahead logs still hold the forgotten text after
+        // the rows are deleted; fold them into the main files (whose freed pages
+        // secure_delete zeroes) and truncate the logs.
+        self.index.maintain(true);
+        self.sync_db.checkpoint_wal(true);
+
         let noop = file_outcome.removed_files.is_empty()
             && file_outcome.updated_files.is_empty()
             && file_outcome.scrubbed_history_entries == 0
