@@ -69,6 +69,11 @@ Line pins below are at 18ab19383a.
   full CI lane.
 
 ## Open Gaps
+- P2 (C-Gate round 2, fix forward): when the in-flight wait in `awaitHeldInputSettled` hits its 1000 ms bound,
+  nothing is fenced yet (the late press has not been noted), so its later release can let go of the next lease's
+  button. Next: on a timed-out flight wait, mark a per-tab generation that `releaseHeld` copies into its fence as stale.
+- P2 (C-Gate round 2, fix forward): `raceCdpSendWithDialog` returns when a dialog wins while the send is still going
+  (`AutomationLeaseHelpers.ts`), so the flight ends before the press lands. Next: tie the flight to the inner send.
 - P2 (A-Gate/C-Gate, fix forward): a takeover after the first `mouseMoved` of a click is reported unknown (true: an
   input landed), so the host does not pause the cursor as Takeover; the next call is refused `user_in_control` and
   pauses it.
