@@ -255,7 +255,7 @@ fn system_idle() -> Option<Duration> {
     if !exited {
         return None;
     }
-    let mut stdout = child.stdout.take()?;
+    let stdout = child.stdout.take()?;
     let mut buf = Vec::new();
     stdout.take(4096).read_to_end(&mut buf).ok()?;
     let text = std::str::from_utf8(&buf).ok()?;
