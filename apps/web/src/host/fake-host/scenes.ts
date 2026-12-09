@@ -52,9 +52,17 @@ export abstract class FakeHostScenes extends FakeHostState {
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
 
-  /** Tests: refuse every update_appearance like the host refuses CSS its sanitizer rejects (client_patch.rs); null accepts again. */
-  refuseAppearanceUpdates(message: string | null): void {
-    this.appearanceUpdateRefusal = message;
+  /**
+   * Tests: refuse update_appearance like the host refuses theme CSS its sanitizer rejects (client_patch.rs): every
+   * update, or only those carrying theme CSS that contains cssIncludes. Null accepts again.
+   */
+  refuseAppearanceUpdates(message: string | null, cssIncludes?: string): void {
+    this.appearanceUpdateRefusal = message === null ? null : { message, ...(cssIncludes !== undefined ? { cssIncludes } : {}) };
+  }
+
+  /** Tests: answer update_appearance only once gate settles, in the order received; null answers at once again. */
+  holdAppearanceUpdates(gate: Promise<void> | null): void {
+    this.appearanceUpdateGate = gate;
   }
   enableWorktreeInventoryScene(removalAvailable = true) { this.worktreeInventory = fakeWorktreeInventory(); this.worktreeRemovalAvailable = removalAvailable; }
   setProjectClones(clones: ProjectCloneSnapshot[]) {

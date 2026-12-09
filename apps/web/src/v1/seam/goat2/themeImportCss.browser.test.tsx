@@ -73,12 +73,16 @@ async function renderScreen(): Promise<HTMLElement> {
 }
 
 async function upload(container: HTMLElement, name: string, body: string): Promise<void> {
+  await uploadFiles(container, [{ name, body }]);
+}
+
+async function uploadFiles(container: HTMLElement, files: ReadonlyArray<{ name: string; body: string }>): Promise<void> {
   const toggle = container.querySelector<HTMLButtonElement>("[data-theme-import-toggle]")!;
   if (toggle.getAttribute("aria-expanded") !== "true") await act(async () => toggle.click());
   const input = container.querySelector<HTMLInputElement>("[data-theme-import-file]")!;
   Object.defineProperty(input, "files", {
     configurable: true,
-    value: [new File([body], name, { type: "application/json" })],
+    value: files.map((file) => new File([file.body], file.name, { type: "application/json" })),
   });
   await act(async () => {
     input.dispatchEvent(new Event("change", { bubbles: true }));
@@ -217,6 +221,53 @@ describe("Settings › Appearance › theme file CSS", () => {
       WAIT,
     );
     expect(getAppearancePaletteState().customThemes).toEqual([]);
+  });
+
+  it("keeps a change made while the host checks a theme's CSS: both themes end up saved and the newer one selected", async () => {
+    const fake = await connected();
+    let answer: () => void = () => {};
+    fake.holdAppearanceUpdates(new Promise<void>((resolve) => (answer = resolve)));
+    const container = await renderScreen();
+    await upload(container, "harbor-night.json", goat1File(SIDEBAR_CSS));
+    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-harbor-night"]));
+
+    const plain = JSON.stringify({ name: "Sand Dune", colors: { canvas: "#101010", text: "#f5f5f5" } });
+    await upload(container, "sand-dune.json", plain);
+    fake.holdAppearanceUpdates(null);
+    await act(async () => answer());
+
+    const both = ["custom-harbor-night", "custom-sand-dune"];
+    await vi.waitFor(() => expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toEqual(both), WAIT);
+    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(both));
+    expect(getAppearancePaletteState().activePaletteId).toBe("custom-sand-dune");
+    expect(fake.getAppearance().themeId).toBe("custom-sand-dune");
+  });
+
+  it("keeps the themes of a batch whose CSS the host accepts when it refuses another theme's CSS", async () => {
+    const target = sidebar();
+    const fake = await connected();
+    fake.refuseAppearanceUpdates("customThemes[1]: css: NEEDS_CONTRAST_LOW", "#fefefe");
+    const container = await renderScreen();
+    const glare = JSON.stringify({
+      version: 1,
+      name: "Glare",
+      appearance: "dark",
+      colors: { canvas: "#0d1321", text: "#f0f4f8" },
+      css: '[data-slot="sidebar"]{background-color:#ffffff;color:#fefefe}',
+    });
+    await uploadFiles(container, [
+      { name: "harbor-night.json", body: goat1File(SIDEBAR_CSS) },
+      { name: "glare.json", body: glare },
+    ]);
+
+    await vi.waitFor(
+      () => expect(importError(container)).toBe("Glare: The GOAT host did not accept this theme's CSS, so the theme was not imported."),
+      WAIT,
+    );
+    expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-harbor-night"]);
+    expect(getAppearancePaletteState().activePaletteId).toBe("custom-harbor-night");
+    await vi.waitFor(() => expect(getComputedStyle(target).color).toBe(PAINTED), WAIT);
+    await vi.waitFor(() => expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toEqual(["custom-harbor-night"]));
   });
 
   it("lets only the latest selection import: a slower earlier file read never replaces a newer import", async () => {

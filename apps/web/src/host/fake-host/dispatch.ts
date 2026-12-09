@@ -362,33 +362,9 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       return;
     }
     if (frame.type === "update_appearance") {
-      if (this.appearanceUpdateRefusal !== null) {
-        this.emit({ ...this.fail("invalid_request", this.appearanceUpdateRefusal), reqId: frame.reqId });
-        return;
-      }
-      const next: ClientAppearanceSettings = { ...this.appearance };
-      if (typeof frame.themeMode === "string") {
-        next.themeMode = frame.themeMode;
-      }
-      if ("themeId" in frame) {
-        if (typeof frame.themeId === "string" && frame.themeId.trim().length > 0) {
-          next.themeId = frame.themeId.trim();
-        } else {
-          delete next.themeId;
-        }
-      }
-      if (Array.isArray(frame.customThemes)) {
-        next.customThemes = frame.customThemes as EnvironmentThemeRecord[];
-      }
-      this.appearance = next;
-      this.emit({
-        type: "command_result",
-        reqId: frame.reqId,
-        ok: true,
-        value: { appearance: this.appearance } as unknown as CommandValue,
-      });
-      // Like the real host: every window, the sender included, gets the stored value.
-      this.emit({ type: "appearance_updated", appearance: next });
+      const gate = this.appearanceUpdateGate;
+      if (gate) void gate.then(() => this.updateAppearance(frame));
+      else this.updateAppearance(frame);
       return;
     }
     if (rawFrame["type"] === "fleet_update_check" && typeof rawFrame["reqId"] === "string") {
@@ -552,5 +528,38 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       return this.fail("not_allowed", "interaction mode is unavailable for remote starts");
     }
     return this.runForgeCommands(frame, now);
+  }
+
+  /** update_appearance as the host answers it; refused like the host refuses theme CSS its sanitizer rejects. */
+  private updateAppearance(frame: Extract<ClientFrame, { type: "update_appearance" }>): void {
+    const refusal = this.appearanceUpdateRefusal;
+    const match = refusal?.cssIncludes;
+    if (refusal && (match === undefined || (frame.customThemes ?? []).some((theme) => theme.css?.includes(match)))) {
+      this.emit({ ...this.fail("invalid_request", refusal.message), reqId: frame.reqId });
+      return;
+    }
+    const next: ClientAppearanceSettings = { ...this.appearance };
+    if (typeof frame.themeMode === "string") {
+      next.themeMode = frame.themeMode;
+    }
+    if ("themeId" in frame) {
+      if (typeof frame.themeId === "string" && frame.themeId.trim().length > 0) {
+        next.themeId = frame.themeId.trim();
+      } else {
+        delete next.themeId;
+      }
+    }
+    if (Array.isArray(frame.customThemes)) {
+      next.customThemes = frame.customThemes as EnvironmentThemeRecord[];
+    }
+    this.appearance = next;
+    this.emit({
+      type: "command_result",
+      reqId: frame.reqId,
+      ok: true,
+      value: { appearance: this.appearance } as unknown as CommandValue,
+    });
+    // Like the real host: every window, the sender included, gets the stored value.
+    this.emit({ type: "appearance_updated", appearance: next });
   }
 }
