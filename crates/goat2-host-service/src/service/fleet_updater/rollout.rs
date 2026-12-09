@@ -33,7 +33,14 @@ pub struct RolloutChild {
     /// What the last attempt said.
     #[serde(default)]
     pub detail: Option<String>,
+    /// Attempts that answered Failed (a timeout or an unknown answer from a member included).
+    #[serde(default)]
+    pub failures: u32,
 }
+
+/// Failed answers after which a Child is left to a person: a timeout or a member's unknown answer is
+/// tried again, a refusal that repeats is not retried for hours.
+pub const MAX_CHILD_FAILURES: u32 = 3;
 
 /// `<dataDir>/fleet-rollout.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +63,8 @@ pub enum RolloutStep {
     Pending,
     /// Every Child reached a final outcome; the journal is gone.
     Finished,
-    /// Dropped: too old, unreadable, or this Hub never came back on its new version.
+    /// Dropped: too old (this Hub never came back on its new version in time, or Children still
+    /// pending) or unreadable.
     Dropped(String),
 }
 
@@ -116,6 +124,7 @@ impl FleetUpdater {
                     id: id.clone(),
                     done: false,
                     detail: None,
+                    failures: 0,
                 }),
             }
         }
@@ -124,8 +133,8 @@ impl FleetUpdater {
         }
     }
 
-    /// One pass over the rollout journal: drops it when it is too old or this Hub did not come back on
-    /// its new version; else applies the Children still pending and records each final outcome.
+    /// One pass over the rollout journal: drops it when it is too old; waits while this Hub does not run
+    /// its new version yet; else applies the Children still pending and records each outcome.
     pub async fn resume_rollout(&self) -> RolloutStep {
         let Some(path) = self.rollout.get().cloned() else {
             return RolloutStep::Nothing;
@@ -170,15 +179,12 @@ impl FleetUpdater {
                 .find(|e| e.is_local && e.kind == FleetServerKind::HostServer)
                 .and_then(|e| e.current_version.clone())
         });
-        match local {
-            Some(v) if goat2_fleet::auto_update::version_at_least(&v, &rollout.hub_version) => {}
-            Some(v) => {
-                return drop_with(format!(
-                    "this Hub came back on {v}, not {}",
-                    rollout.hub_version
-                ));
-            }
-            None => return RolloutStep::Pending,
+        // Still older (this process was not replaced yet: the detached updater may still be running,
+        // or this host restarted before it switched) or unreadable: wait, until the journal expires.
+        if !local
+            .is_some_and(|v| goat2_fleet::auto_update::version_at_least(&v, &rollout.hub_version))
+        {
+            return RolloutStep::Pending;
         }
         let pending: Vec<String> = rollout
             .children
@@ -192,16 +198,15 @@ impl FleetUpdater {
                 let Some(child) = rollout.children.iter_mut().find(|c| c.id == item.id) else {
                     continue;
                 };
+                if item.status == FleetApplyItemStatus::Failed {
+                    child.failures = child.failures.saturating_add(1);
+                    tracing::warn!(child = %item.id, error = ?item.error, attempt = child.failures, "fleet: a Child server update after the Hub restart failed");
+                }
                 child.done = matches!(
                     item.status,
-                    FleetApplyItemStatus::Updated
-                        | FleetApplyItemStatus::AlreadyCurrent
-                        | FleetApplyItemStatus::Failed
-                );
+                    FleetApplyItemStatus::Updated | FleetApplyItemStatus::AlreadyCurrent
+                ) || child.failures >= MAX_CHILD_FAILURES;
                 child.detail = item.error.clone();
-                if item.status == FleetApplyItemStatus::Failed {
-                    tracing::warn!(child = %item.id, error = ?item.error, "fleet: a Child server update after the Hub restart failed");
-                }
             }
         }
         if rollout.children.iter().all(|c| c.done) {

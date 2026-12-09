@@ -2852,7 +2852,8 @@ async fn child_servers_skipped_for_a_hub_restart_are_applied_once_the_hub_is_bac
     assert!(!journal.exists());
     assert_eq!(restarted.resume_rollout().await, RolloutStep::Nothing);
 
-    // A Hub that came back on its old version: its Children are not updated and the journal goes.
+    // A Hub still on its old version (this process was not replaced yet): its Children wait and the
+    // journal stays (C-Gate R1 P1); only its expiry drops it.
     let again =
         FleetUpdater::new(Arc::new(MockFleetBackend::new(machines(OLD))) as Arc<dyn FleetBackend>);
     again.set_rollout_journal(journal.clone());
@@ -2861,10 +2862,53 @@ async fn child_servers_skipped_for_a_hub_restart_are_applied_once_the_hub_is_bac
     let stuck = Arc::new(MockFleetBackend::new(machines(OLD)));
     let restarted = FleetUpdater::new(Arc::clone(&stuck) as Arc<dyn FleetBackend>);
     restarted.set_rollout_journal(journal.clone());
+    assert_eq!(restarted.resume_rollout().await, RolloutStep::Pending);
+    assert!(stuck.trace().is_empty());
+    assert!(journal.exists());
+    let mut expired = rollout::load(&journal).unwrap().unwrap();
+    expired.created_ms = 1;
+    rollout::save(&journal, &expired).unwrap();
     assert!(matches!(
         restarted.resume_rollout().await,
         RolloutStep::Dropped(_)
     ));
     assert!(stuck.trace().is_empty());
+    assert!(!journal.exists());
+
+    // A Child whose apply failed (a timeout, a member's unknown answer) is tried again, and left to a
+    // person only after MAX_CHILD_FAILURES failed answers (C-Gate R1 P1).
+    let flaky = Arc::new(MockFleetBackend::new(machines(NEW)));
+    flaky.set_server_outcome("cc-01:server", Err("member answer unknown".to_owned()));
+    rollout::save(
+        &journal,
+        &Rollout {
+            created_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64,
+            hub_version: NEW.to_owned(),
+            forced: false,
+            children: vec![RolloutChild {
+                id: "cc-01:server".to_owned(),
+                done: false,
+                detail: None,
+                failures: 0,
+            }],
+        },
+    )
+    .unwrap();
+    let retrying = FleetUpdater::new(Arc::clone(&flaky) as Arc<dyn FleetBackend>);
+    retrying.set_rollout_journal(journal.clone());
+    for attempt in 1..rollout::MAX_CHILD_FAILURES {
+        assert_eq!(
+            retrying.resume_rollout().await,
+            RolloutStep::Pending,
+            "{attempt}"
+        );
+        let left = rollout::load(&journal).unwrap().unwrap();
+        assert_eq!(left.children[0].failures, attempt);
+        assert!(!left.children[0].done);
+    }
+    assert_eq!(retrying.resume_rollout().await, RolloutStep::Finished);
     assert!(!journal.exists());
 }

@@ -103,10 +103,43 @@ pub fn may_stop(now_ms: u64) -> bool {
     lease().is_some_and(|held| held.may_stop && held.until_ms > now_ms)
 }
 
-/// The fence file of the updater with `generation` under `data_dir`.
+/// The fence file of the updater with `generation` under `data_dir`: named by this process and the
+/// time too, so no later update (of this process or the next one, whose generations start at 1 again)
+/// ever reuses, or clears, the fence of an earlier one.
 #[must_use]
 pub fn fence_path(data_dir: &Path, generation: u64) -> PathBuf {
-    data_dir.join(format!("server-update-{generation}.fence"))
+    data_dir.join(format!(
+        "server-update-{}-{}-{generation}.fence",
+        std::process::id(),
+        unix_ms_now()
+    ))
+}
+
+/// How long a fence stays on disk at most: far past any updater's deadline and grace.
+pub const FENCE_KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// Removes fence files under `data_dir` older than [FENCE_KEEP] (every updater they could bind is long
+/// gone). A revoked fence is otherwise left in place ([watch]).
+pub fn sweep_fences(data_dir: &Path, now: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !(name.starts_with("server-update-") && name.ends_with(".fence")) {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age > FENCE_KEEP);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// What the fence says once the host tried to revoke it.
@@ -252,7 +285,10 @@ pub(crate) fn watch(
     }
     release(plan.generation);
     settle();
-    if let Some(fence) = &plan.fence {
+    // Only an updater seen to end leaves its fence to go: a revoked fence of one whose end was never
+    // seen stays, so a late start still finds it and restarts nothing ([sweep_fences] removes it
+    // long after).
+    if ended && let Some(fence) = &plan.fence {
         let _ = std::fs::remove_file(fence);
     }
     ended
@@ -315,13 +351,14 @@ pub(crate) fn innermost_service(cgroup: &str) -> Result<Option<(String, bool)>, 
     Ok(found)
 }
 
-/// [Containment] of this process (`own_pid`) from its cgroup text: refused unless it is in no service,
-/// or the main process of its innermost service is known and is not this process. `main_pid(unit,
-/// user)` reads that unit's `MainPID`; None when it cannot be read. A unit named `goat2*` is always
-/// this product's own service.
+/// [Containment] of this process from its cgroup text: refused unless it is in no service, or the main
+/// process of its innermost service is known and is neither this process nor its direct parent
+/// (`bound_pids`: a wrapper shell that ends when this host ends would stop the unit and kill the
+/// updater with it). `main_pid(unit, user)` reads that unit's `MainPID`; None when it cannot be read.
+/// A unit named `goat2*` is always this product's own service.
 pub(crate) fn containment(
     cgroup: Option<&str>,
-    own_pid: u32,
+    bound_pids: &[u32],
     main_pid: impl FnOnce(&str, bool) -> Option<u32>,
 ) -> Containment {
     let Some(text) = cgroup else {
@@ -331,7 +368,7 @@ pub(crate) fn containment(
         Ok(None) => Containment::Free,
         Ok(Some((unit, _))) if unit.starts_with("goat2") => Containment::Bound,
         Ok(Some((unit, user))) => match main_pid(&unit, user) {
-            Some(pid) if pid != 0 && pid != own_pid => Containment::Foreign,
+            Some(pid) if pid != 0 && !bound_pids.contains(&pid) => Containment::Foreign,
             _ => Containment::Bound,
         },
         Err(()) => Containment::Bound,

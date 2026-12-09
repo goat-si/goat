@@ -263,3 +263,44 @@ fn a_kept_release_is_found_with_its_signed_checksums_only() {
         "never without its signature"
     );
 }
+
+/// C-Gate R1 P1: right before the unmanaged restart stops the old server the journal turns to
+/// Complete, so a crash during the restart never puts the old launchers back under a new server.
+#[cfg(unix)]
+#[test]
+fn a_crash_during_the_unmanaged_restart_keeps_the_new_launchers() {
+    let p = prefix_with(&["v1", "v2"]);
+    link(&p, "goat2-host", "v1");
+    let mut switched = Activation::switch(
+        &p.prefix,
+        &p.bin,
+        &p.prefix.join("versions/v2"),
+        OnCrash::Restore,
+        || {
+            link(&p, "goat2-host", "v2");
+            Ok(())
+        },
+    )
+    .unwrap();
+    switched.now_complete_on_crash().unwrap();
+    std::mem::forget(switched);
+    let completed = std::cell::Cell::new(false);
+    recover(
+        &p.prefix,
+        now_ms(),
+        |_| true,
+        |_| {
+            completed.set(true);
+            Ok(())
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(completed.get(), "finished forward, not restored");
+    assert_eq!(
+        read_state(&launcher_file(&p.bin, "goat2-host")).unwrap(),
+        LauncherState::Link {
+            target: p.prefix.join("versions/v2/goat2-host")
+        }
+    );
+}

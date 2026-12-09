@@ -221,6 +221,14 @@ impl Activation {
         Ok(activation)
     }
 
+    /// From now on a crash leaves the launchers on the new version ([OnCrash::Complete]): called right
+    /// before the old server is stopped, since a server may then already run the new version.
+    pub fn now_complete_on_crash(&mut self) -> Result<(), String> {
+        self.journal.on_crash = OnCrash::Complete;
+        let bytes = serde_json::to_vec_pretty(&self.journal).map_err(|e| e.to_string())?;
+        write_atomic(&journal_path(&self.prefix), &bytes)
+    }
+
     /// The previous launchers, as recorded before the switch.
     #[must_use]
     pub fn previous(&self) -> &LauncherSnapshot {

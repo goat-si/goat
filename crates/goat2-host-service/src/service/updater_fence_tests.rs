@@ -97,10 +97,14 @@ fn an_unconfirmable_end_settles_at_the_deadline_once_the_fence_is_revoked() {
     assert_eq!(*settled_after.lock().unwrap(), Some(1));
     assert_eq!(*calls.lock().unwrap(), vec![1_000, plan.release_after_ms()]);
     assert!(!running(now), "the lease is released at the bound");
+    // C-Gate R1 P0: an updater whose end was never seen may still start late: its revoked fence stays,
+    // so its commit is refused.
+    let fence = plan.fence.as_ref().unwrap();
     assert!(
-        !plan.fence.as_ref().unwrap().exists(),
-        "the fence is cleaned up"
+        fence.exists(),
+        "a revoked fence stays when the end was not seen"
     );
+    assert!(commit(fence).is_err());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -168,6 +172,10 @@ fn a_confirmed_end_settles_and_releases_without_revoking() {
     assert!(watch(&plan, |_| true, || *settled.lock().unwrap() = true));
     assert!(*settled.lock().unwrap());
     assert!(!running(now));
+    assert!(
+        !plan.fence.as_ref().unwrap().exists(),
+        "a seen end removes its fence"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -192,7 +200,7 @@ fn polling_a_probe_that_never_answers_ends_at_its_bound() {
 
 #[test]
 fn only_a_host_that_is_its_units_main_process_is_bound_to_it() {
-    let own = 4242;
+    let own = &[4242, 4000];
     let sshd = "0::/system.slice/sshd.service\n";
     let docker = "0::/system.slice/docker.service\n";
     let goat = "0::/system.slice/goat2-host.service\n";
@@ -223,7 +231,13 @@ fn only_a_host_that_is_its_units_main_process_is_bound_to_it() {
     );
     // This host is the unit's main process: its restart stops the unit and kills the cgroup.
     assert_eq!(
-        containment(Some(keepalive), own, |_, _| Some(own)),
+        containment(Some(keepalive), own, |_, _| Some(4242)),
+        Containment::Bound
+    );
+    // A wrapper shell that is this host's direct parent (`sh -c 'goat2-host serve'`) ends when the host
+    // ends, which stops the unit and kills an updater left in it (C-Gate R1 P2).
+    assert_eq!(
+        containment(Some(keepalive), own, |_, _| Some(4000)),
         Containment::Bound
     );
     // The main process cannot be read, the unit is inactive, or the cgroup is unknown: refused.
@@ -330,4 +344,63 @@ fn a_task_whose_state_cannot_be_read_is_watched_only_until_its_bound() {
         Duration::from_millis(20),
     ));
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// C-Gate R1 P0: `systemctl show` answers `LoadState=not-found ActiveState=inactive` (exit 0) for a
+/// unit that does not exist. An unconfirmed start whose unit never appeared is not ended; a unit that
+/// was confirmed, or seen loaded, and then collected is.
+#[test]
+fn a_unit_systemd_does_not_know_is_ended_only_once_it_existed() {
+    use crate::service::auto_update::unit_reads_ended;
+    let mut seen = false;
+    assert!(!unit_reads_ended(
+        Some("inactive"),
+        Some("not-found"),
+        &mut seen
+    ));
+    assert!(!unit_reads_ended(
+        Some("activating"),
+        Some("loaded"),
+        &mut seen
+    ));
+    assert!(seen);
+    assert!(
+        unit_reads_ended(Some("inactive"), Some("not-found"), &mut seen),
+        "collected"
+    );
+    let mut confirmed = true;
+    assert!(unit_reads_ended(
+        Some("inactive"),
+        Some("not-found"),
+        &mut confirmed
+    ));
+    let mut fresh = false;
+    assert!(unit_reads_ended(Some("failed"), Some("loaded"), &mut fresh));
+    assert!(
+        !unit_reads_ended(None, None, &mut false),
+        "an unread state is no end"
+    );
+}
+
+/// C-Gate R1 P0: generations start at 1 in every process, so a fence named by its generation alone
+/// was reused, and cleared, by the next process's first update.
+#[test]
+fn fences_are_never_reused_and_old_ones_are_swept() {
+    let dir = scratch("names");
+    let a = fence_path(&dir, 1);
+    std::thread::sleep(Duration::from_millis(2));
+    let b = fence_path(&dir, 1);
+    assert_ne!(a, b);
+    assert_eq!(revoke(&a), FenceState::Revoked);
+    assert_eq!(revoke(&b), FenceState::Revoked);
+    std::fs::File::options()
+        .write(true)
+        .open(&a)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - FENCE_KEEP - Duration::from_secs(60))
+        .unwrap();
+    sweep_fences(&dir, std::time::SystemTime::now());
+    assert!(!a.exists(), "an old fence goes");
+    assert!(b.exists(), "a recent revoked fence stays");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

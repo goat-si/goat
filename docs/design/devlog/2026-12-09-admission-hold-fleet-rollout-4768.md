@@ -72,6 +72,14 @@ Plan audit (Terra xhigh, round 1) found five P1s; each was folded as follows (th
 - Owner directive relayed 2026-12-09 by the origin thread: new subagents (the C-Gate) use codex / xai/grok-4.7
   xhigh instead of Terra.
 
+- C-Gate round 1 (codex / xai/grok-4.7 xhigh) found one P0, three P1s and a P2; all fixed: a unit systemd does
+  not know (`LoadState=not-found`, exit 0) is no end unless it was confirmed or seen loaded; a revoked fence
+  stays on disk unless the updater was seen to end (old ones swept after 7 days); fence names carry pid and
+  time (generations restart per process); a rollout Child is retried until 3 failed answers, and a Hub still on
+  its old version keeps the rollout pending until it expires; the unmanaged restart turns its journal to
+  Complete right before the old server is stopped; a unit whose main process is this host's direct parent
+  (a wrapper shell) is Bound.
+
 ## Built (commits on this branch)
 - S1 `service/updater_fence.rs`, `service/auto_update.rs`: bounded hold (`hold_until_updater_ends` never parks
   forever), bounded child/unit/task watchers (`poll_until`), lease, fence, `user_bus_env` requires
@@ -93,7 +101,7 @@ Plan audit (Terra xhigh, round 1) found five P1s; each was folded as follows (th
 
 ## Verification Proofs
 On this branch (Linux, lane machine), after the last commit:
-- `cargo test -p goat2-fleet -p goat2-host-service -p goat2-host-core` -> 103 / 565 / 1467 passed, 0 failed
+- `cargo test -p goat2-fleet -p goat2-host-service -p goat2-host-core` -> 103 / 568 / 1467 passed, 0 failed
   (1 and 3 ignored, unchanged from base).
 - `cargo clippy -p goat2-fleet -p goat2-host-service -p goat2-host-core --all-targets -- -D warnings` -> clean.
 - `cargo fmt --all -- --check` -> 0. `pnpm check:ratchets` -> no regression (os-side-effect-apis 0/0 after

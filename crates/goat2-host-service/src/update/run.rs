@@ -124,7 +124,7 @@ fn activate(
         }
         // Until the server runs the new version, a crash or a failed restart brings the previous
         // launchers back (#4768).
-        let switched = switch(activation::OnCrash::Restore, previous)?;
+        let mut switched = switch(activation::OnCrash::Restore, previous)?;
         if restarts {
             if let Err(e) = commit_to_restart(options, now_unix_ms()) {
                 return Err(undo(switched, format!("{installed} {e}")));
@@ -149,6 +149,12 @@ fn activate(
                     .map(|record| record.port),
             };
             let previous_exe = std::env::current_exe().ok();
+            // The old server may be stopped and the new one started from here: a crash now must not
+            // put the old launchers back under a new server (the explicit roll back below still does
+            // when the restart fails).
+            if let Err(e) = switched.now_complete_on_crash() {
+                return Err(undo(switched, format!("{installed} {e}")));
+            }
             if let Err(e) = restart_unmanaged_with(
                 &live,
                 pid,
