@@ -5,7 +5,6 @@ import { EventEmitter } from "node:events";
 import { describe, it, mock } from "node:test";
 import {
   createBrowserPermissionDockBridge,
-  denyUntilDockAsks,
   installBrowserPermissions,
   type BrowserPermissionRequest,
   type BrowserPermissionSettledEvent,
@@ -15,6 +14,9 @@ import {
 
 type RequestHandler = (wc: unknown, permission: string, callback: (granted: boolean) => void, details?: unknown) => void;
 type CheckHandler = (wc: unknown, permission: string, origin?: string, details?: unknown) => boolean;
+
+/** A prompt nobody answers: denies without remembering. */
+const denyUntilDockAsks: PromptPermission = (_requester, _prompt, callback) => callback(undefined);
 
 interface FakeRequester extends EventEmitter {
   id: number;

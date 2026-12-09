@@ -148,8 +148,7 @@ function copyFdToPrivateStage(fd: number, originalPath: string): { readonly dir:
 function verifyComponentWalkAndOpenNoFollow(
   canonicalRoot: string,
   relativePath: string,
-  stageCopy: boolean,
-): { readonly canonical: string; readonly stagedDir?: string; readonly stagedPath?: string } | null {
+): { readonly canonical: string; readonly stagedDir: string; readonly stagedPath: string } | null {
   const segments = relativePath.split(NodePath.sep).filter((seg) => seg.length > 0 && seg !== ".");
   if (segments.length === 0) return null;
 
@@ -198,14 +197,11 @@ function verifyComponentWalkAndOpenNoFollow(
     if (realLstat.isSymbolicLink() || realLstat.dev !== fstat.dev || realLstat.ino !== fstat.ino) {
       return null;
     }
-    if (stageCopy) {
-      // Copy verified bytes directly from the open O_NOFOLLOW fd into a private 0700 directory so
-      // Chromium never re-opens a mutable workspace path after async target resolution.
-      staged = copyFdToPrivateStage(fd, real);
-      if (!staged) return null;
-      return { canonical: real, stagedDir: staged.dir, stagedPath: staged.path };
-    }
-    return { canonical: real };
+    // Copy verified bytes directly from the open O_NOFOLLOW fd into a private 0700 directory so
+    // Chromium never re-opens a mutable workspace path after async target resolution.
+    staged = copyFdToPrivateStage(fd, real);
+    if (!staged) return null;
+    return { canonical: real, stagedDir: staged.dir, stagedPath: staged.path };
   } catch {
     if (staged) {
       try {
@@ -225,10 +221,6 @@ function verifyComponentWalkAndOpenNoFollow(
     }
   }
 }
-
-export type UploadValidationResult =
-  | { readonly ok: true; readonly canonicalFiles: ReadonlyArray<string> }
-  | { readonly ok: false; readonly reason: "params_not_allowed" };
 
 export type UploadStagingResult =
   | {
@@ -283,60 +275,6 @@ export function cleanupAllUploadStaging(): void {
 }
 
 /**
- * Validates all upload file paths against the authorized roots with symlink-free component
- * walking and `O_NOFOLLOW` verification. Always fails closed when `allowedRoots` is empty.
- */
-export function validateUploadFiles(
-  files: unknown,
-  allowedRoots: ReadonlyArray<string> | undefined,
-): UploadValidationResult {
-  if (
-    !Array.isArray(files) ||
-    files.length === 0 ||
-    files.length > MAX_UPLOAD_FILES ||
-    !files.every(
-      (f): f is string =>
-        typeof f === "string" &&
-        f.length > 0 &&
-        f.length <= MAX_UPLOAD_PATH_CHARS &&
-        !CONTROL_CHARS_RE.test(f),
-    )
-  ) {
-    return { ok: false, reason: "params_not_allowed" };
-  }
-
-  if (!allowedRoots || allowedRoots.length === 0) {
-    return { ok: false, reason: "params_not_allowed" };
-  }
-  const roots = normalizeAllowedRoots(allowedRoots);
-  if (roots.length === 0) {
-    return { ok: false, reason: "params_not_allowed" };
-  }
-
-  const canonicalFiles: string[] = [];
-  for (const filePath of files) {
-    if (!NodePath.isAbsolute(filePath) || hasRawTraversalSegment(filePath)) {
-      return { ok: false, reason: "params_not_allowed" };
-    }
-    const normalizedInput = NodePath.resolve(filePath);
-    let verified: { readonly canonical: string } | null = null;
-    for (const root of roots) {
-      const rel =
-        relativeIfWithinPrefix(root.canonical, normalizedInput) ??
-        relativeIfWithinPrefix(root.rawResolved, normalizedInput);
-      if (rel === null) continue;
-      verified = verifyComponentWalkAndOpenNoFollow(root.canonical, rel, false);
-      if (verified !== null) break;
-    }
-    if (verified === null) {
-      return { ok: false, reason: "params_not_allowed" };
-    }
-    canonicalFiles.push(verified.canonical);
-  }
-  return { ok: true, canonicalFiles };
-}
-
-/**
  * Validates all upload file paths and copies their verified bytes directly from the open
  * `O_NOFOLLOW` descriptors into private `0700` helper-owned staging directories so Chromium
  * never re-opens a mutable workspace path.
@@ -387,16 +325,16 @@ export function stageUploadFiles(
       return { ok: false, reason: "params_not_allowed" };
     }
     const normalizedInput = NodePath.resolve(filePath);
-    let verified: { readonly canonical: string; readonly stagedDir?: string; readonly stagedPath?: string } | null = null;
+    let verified: { readonly canonical: string; readonly stagedDir: string; readonly stagedPath: string } | null = null;
     for (const root of roots) {
       const rel =
         relativeIfWithinPrefix(root.canonical, normalizedInput) ??
         relativeIfWithinPrefix(root.rawResolved, normalizedInput);
       if (rel === null) continue;
-      verified = verifyComponentWalkAndOpenNoFollow(root.canonical, rel, true);
+      verified = verifyComponentWalkAndOpenNoFollow(root.canonical, rel);
       if (verified !== null) break;
     }
-    if (verified === null || !verified.stagedDir || !verified.stagedPath) {
+    if (verified === null) {
       cleanup();
       return { ok: false, reason: "params_not_allowed" };
     }

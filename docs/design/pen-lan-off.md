@@ -165,7 +165,7 @@ off), so a Pen started outside the host never changes before the person can turn
   never sent `direct.set`, since nothing differs). host_status compares the LAN status with the rest, so a lease or
   listener change alone sends. The dialog sends lease calls one at a time, so an end never overtakes a pending take.
   Pen's relay window counts from when a relay stopped being usable. The code-join gate keeps its list while it rescans.
-- Web: Settings › Machines › On this computer › "Connections on this network" (`LanConnectionsRow`): the switch shows the
+- Web: Settings › Machines › On this computer › "Connections on this network" (`OnThisMachineSection`): the switch shows the
   setting and saves it with `update_settings`; notes for the relayless reason, an open Add a machine lease, a failed
   listener and Windows relay only. The Add a machine dialog takes a lease when it opens, renews it every minute and ends
   it when it closes. The code-join gate lists answering GOAT machines as before plus macOS/Linux computers under "Not

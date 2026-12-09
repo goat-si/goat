@@ -17,27 +17,32 @@ async function neutral(locator: Locator) {
 
 for (const theme of ["light", "dark"] as const) {
   for (const width of [768, 1440]) {
-    test(`R6 availability and route contrast ${theme} ${width}`, async ({ page }) => {
+    test(`R6 connections on this network contrast ${theme} ${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
       await page.goto("/?fake=1");
+      type Host = { serveLanConnections(opts?: { relayless?: boolean; setting?: boolean }): void };
+      await page.evaluate(() => (window as unknown as { __goat2FakeHost: Host }).__goat2FakeHost.serveLanConnections({ setting: false }));
       await page.getByRole("button", { name: /Computers,.*Open Machines settings/ }).click();
       const section = page.locator('[data-settings-page="machines"]');
-      const toggle = section.locator('[data-planned="machines-connect"]');
-      await expect(toggle).toHaveAttribute("aria-disabled", "true");
-      const label = section.getByText("Reachable from", { exact: true });
-      await expect(label).toBeVisible();
-      await label.scrollIntoViewIfNeeded();
+      // Under ~900 px Settings drills down (UX audit R4/R10): the machine list comes first, then the picked machine.
+      if (width < 900) await section.getByRole("button", { name: /This device/ }).click();
+      // The live switch replaced the Planned "Let other devices connect" row and its "Reachable from" chips.
+      const toggle = section.locator('[data-machine-control="lan-connections"]');
+      await expect(toggle).toBeEnabled();
+      await expect(toggle).toHaveAttribute("aria-checked", "false");
+      const title = section.getByText("Connections on this network", { exact: true });
+      const line = section.getByText(/^Machines and phones on this network connect to this one directly\./);
+      await title.scrollIntoViewIfNeeded();
       await page.screenshot({ path: `${shots}/${stage}-machines-${theme}-${width}.png` });
-      await expect(section.getByText("Not available yet", { exact: true })).toBeVisible();
-      const opacity = await label.evaluate((el) => {
-        let result = 1;
-        for (let node: Element | null = el; node; node = node.parentElement) result *= Number(getComputedStyle(node).opacity);
-        return result;
-      });
-      expect(opacity).toBe(1);
-      for (const text of [label, ...["Same network", "Private mesh", "Direct"].map((name) => section.getByText(name, { exact: true }))]) {
+      for (const text of [title, line]) {
         await expect(text).toBeVisible();
+        const opacity = await text.evaluate((el) => {
+          let result = 1;
+          for (let node: Element | null = el; node; node = node.parentElement) result *= Number(getComputedStyle(node).opacity);
+          return result;
+        });
+        expect(opacity).toBe(1);
         const ratio = await text.evaluate((el) => {
           const ctx = document.createElement("canvas").getContext("2d")!;
           const rgba = (value: string) => { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = value; ctx.fillRect(0, 0, 1, 1); return Array.from(ctx.getImageData(0, 0, 1, 1).data); };

@@ -87,8 +87,8 @@ function Waiting({ pairing, busy, onAnswer }: { readonly pairing: PhonePairing; 
   );
 }
 
-/** The live section; `planned` is the disabled section shown while the host serves no phones (`host_status.phones` absent). */
-export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
+/** The live section; `unavailable` is what shows while the host serves no phones (`host_status.phones` absent). */
+export function DevicesSection({ unavailable }: { readonly unavailable: ReactNode }) {
   const client = useClient();
   const locale = useWebLocale();
   const webT = useWebT();
@@ -139,7 +139,7 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   // oxlint-disable-next-line goat/react-effect-budget -- clears active QR invite when host stops serving phones
   useEffect(() => { if (feed.capacity === null) setInvite(null); }, [feed.capacity]);
 
-  if (feed.capacity === null) return <>{planned}</>;
+  if (feed.capacity === null) return <>{unavailable}</>;
   const phones = feed.phones ?? [];
   const max = feed.capacity.max;
   const run = async (key: string, send: () => Promise<CommandResult>) => {
