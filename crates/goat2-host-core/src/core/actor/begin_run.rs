@@ -254,22 +254,12 @@ impl Actor {
         // provider instance (v1 ContextHandoffDelivery / ProviderTurnDeliverySession). Deferred on
         // bare `/compact` so the slash command reaches the engine unchanged and the handoff waits
         // for the next regular turn.
-        let context_awareness =
-            crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
-                .context_awareness;
         let handoff_eligible = continuation.is_none()
             && portable.is_ok()
             && !native_compact
             && !crate::core::handoff::is_deferred_slash_command(&batch);
         let (handoff_completed, bot_handoff_ctx, fallback_handoff_prompt) = self
-            .prepare_turn_handoff(
-                handoff_eligible,
-                &card,
-                &run_id,
-                &input_ids,
-                context_awareness,
-                &mut inputs,
-            )
+            .prepare_turn_handoff(handoff_eligible, &card, &run_id, &input_ids, &mut inputs)
             .await;
         // P0-01.8: the memory policy this turn's memory (the bot brief's notes, the recalled
         // block) is gathered under; checked again right before the send.
@@ -307,7 +297,6 @@ impl Actor {
             pending.withhold_notes_in(first);
         }
         if brief.is_none()
-            && context_awareness
             && let Some(prompt_context) = &fallback_handoff_prompt
         {
             crate::core::handoff::prepend_handoff_context(prompt_context, &mut inputs);

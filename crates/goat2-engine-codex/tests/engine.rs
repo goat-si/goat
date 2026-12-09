@@ -8832,6 +8832,67 @@ async fn stopping_active_goal_turn_bounds_pause_to_500ms_then_sends_turn_interru
 }
 
 #[tokio::test]
+async fn direct_goal_resume_reports_a_turn_adopted_in_the_drain_even_when_the_goal_answers_paused()
+{
+    // E-RACE: turn/started for the goal's turn arrives before the thread/goal/set answer, which
+    // says "paused". The turn took the run's hold and was announced (TurnStarted), so the answer
+    // must name it: with resumed_turn_id None the host refuses the run it already bound while the
+    // turn keeps running unowned by any host run.
+    let recording = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(&recording, |e| method_of(e) == Some("thread/started"));
+    entries.push(expect(
+        json!({"id": 3, "method": "thread/goal/set", "params": {"threadId": thread, "origin": "user", "status": "active"}}),
+    ));
+    entries.push(emit(json!({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": "codex-adopted-1", "items": [], "status": "inProgress", "error": null}}})));
+    let mut paused_reply = emit(json!({"id": 3, "result": {"goal": {
+        "threadId": thread, "objective": "keep going", "status": "paused",
+        "tokenBudget": null, "tokensUsed": 10, "timeUsedSeconds": 5, "createdAt": 1, "updatedAt": 2
+    }}}));
+    if let Entry::EmitInbound { after_ms, .. } = &mut paused_reply {
+        *after_ms = Some(30);
+    }
+    entries.push(paused_reply);
+    entries.push(turn_completed(&thread, "codex-adopted-1", "completed"));
+
+    let mut h = start(
+        &synthetic("direct-goal-resume-adopted-paused", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    let run = goat2_contracts::RunId::new("run-goal-adopted-paused");
+    let outcome = h
+        .session
+        .goal_control(
+            goat2_contracts::GoalControlAction::Resume,
+            Some(run.clone()),
+        )
+        .await
+        .expect("direct goal resume settles");
+    let resumed = outcome
+        .resumed_turn_id
+        .expect("the adopted, announced turn is reported to the host");
+    let events = until(&mut h, |e| matches!(e, EngineEvent::TurnFinished { .. })).await;
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            EngineEvent::TurnStarted { run_id, turn } if run_id == &run && turn.id == resumed
+        )),
+        "{events:#?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            EngineEvent::TurnFinished { turn_id, .. } if turn_id == &resumed
+        )),
+        "{events:#?}"
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
 async fn direct_goal_control_resume_preserves_drained_non_active_goal_without_wedging_run() {
     // 1) Codex answers thread/goal/set {status:"active"} while a newer thread/goal/updated
     //    {status:"paused"} is already queued (and no turn/started ever arrives). The session must
