@@ -56,6 +56,15 @@ GOAT 1 (`916b5ccc1b2`, per the auditor): `DesktopApp.ts:366` configures updates 
 15 s sleep; `DesktopCliShim.install` writes a launcher file without running binaries; Windows protocol clients register
 in `DesktopClerk.ts:185-195` before ready. No post-paint deferral there; GOAT 2's shim sync is heavier (it runs
 `version`), which is why it moves.
+
+## C-Gate (Grok 4.7 xhigh, read-only, round 1 on `2b0f8b47c4`)
+READY-with-P2s, no P0/P1; the A-Gate fixes verified. Folded:
+
+- P2: the cap timer and a task already queued for the next macrotask were not tied to quit. `afterFirstPaint.cancel()`
+  runs at the top of `will-quit` (the quit goes ahead): held and queued work and the cap timer are dropped.
+- P3: an empty `?fake=` became a scene; it is "no scene" again, as before.
+
+Kept: the readback tests slice a fixed window of `main.ts` (P3, brittle by design like `mainBootNoReload.test.ts`).
 - Not touched (non-overlap): `apps/desktop/src/updates/`, `screen/`, `preview/`, `apps/web/src/host/demo*`.
 
 ## Active Branches/SHAs
@@ -69,12 +78,14 @@ On the branch (observed, this Mac):
 - Failing first (commit `3db793b6ea`, tests only, sources at base): `src/test/entryIsolation.test.ts` fails with
   `main.tsx -> scenes.ts`; `apps/desktop/src/mainPostPaint.test.ts` fails 4 of 4. (`app/afterFirstPaint.test.ts` fails
   only because the module did not exist yet; it is not counted as a fail-before proof.)
-- `pnpm --filter @goat2/web build`: entry chunk `index-*.js` 10,122,357 -> 10,119,713 bytes (-2,644 B); new chunk
-  `scenes-*.js` 2,838 bytes; `demoHost-*.js` unchanged at 276,582 bytes. The large SB-05 cut (11,291,357 -> 10,003,035)
-  is #4700's.
-- `node --test 'src/**/*.test.ts'` in apps/desktop: 1260 tests, 1259 pass, 0 fail, 1 skipped.
-- `pnpm --filter @goat2/web test`: 877 files, 6189 pass, 1 skipped, 1 failed: `timelineEmbeds.test.tsx` timed out at 5 s
-  under the full-suite load (untouched by this change); alone it passes 16/16, three runs in a row.
+- `pnpm --filter @goat2/web build` on the final head: entry chunk `index-*.js` 10,122,357 -> 10,119,727 bytes (-2,630 B);
+  new chunk `scenes-*.js` 2,838 bytes; `demoHost-*.js` unchanged at 276,582 bytes. The large SB-05 cut
+  (11,291,357 -> 10,003,035) is #4700's.
+- `node --test 'src/**/*.test.ts'` in apps/desktop on the final head: 1264 tests, 1263 pass, 0 fail, 1 skipped.
+- `pnpm --filter @goat2/web test`: on `00494c7308` 6189 pass, 1 skipped, 1 timeout (`timelineEmbeds.test.tsx`); on
+  `2b0f8b47c4`, run while a reviewer and Playwright loaded the Mac, 6183 pass, 1 skipped, 7 failed in 4 files none of
+  which this change reaches (`openVsxThemes`, `ShortcutsSettingsScreen`, `keybindingsHost`, `timelineEmbeds`: 4
+  timeouts, 3 timing assertions). Those 4 files alone: 55/55 pass.
 - `pnpm --filter @goat2/desktop typecheck`, `pnpm --filter @goat2/web typecheck`, `pnpm check:ratchets`: exit 0.
   `python3 scripts/v1-lift.py --check`: 0 problems. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
 - Playwright (dev server) `e2e/inspector.spec.ts e2e/liveoutput.spec.ts e2e/minimap.spec.ts` (`?fake=v1-inspector`,

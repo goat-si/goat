@@ -1975,6 +1975,8 @@ const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
 let previewClosedForQuit = false;
 let previewClosingForQuit = false;
 app.on("will-quit", (event) => {
+  // The quit goes ahead (before-quit let it through): startup work still waiting for the first paint never starts.
+  afterFirstPaint.cancel();
   if (!subsystemsInstalled) {
     // Quitting before whenReady installed the subsystems: no browser, updater or bridge exists to close.
     subsystemsAbandoned = true;

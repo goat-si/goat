@@ -103,5 +103,27 @@ describe("afterFirstPaint (SB-01)", () => {
     assert.deepEqual(ran, ["updater"]);
     assert.ok(h.logs.includes("boot: deferred cli shims failed: Error: EACCES"), h.logs.join("\n"));
   });
+
+  it("drops held and already scheduled work when the app quits", () => {
+    const h = harness();
+    const ran: string[] = [];
+    h.gate.arm();
+    h.gate.run("held", () => ran.push("held"));
+    h.gate.cancel();
+    assert.equal(h.timers.size, 0, "the cap timer is cleared");
+    h.gate.painted("ready-to-show");
+    h.gate.run("late", () => ran.push("late"));
+    h.drain();
+    assert.deepEqual(ran, []);
+
+    const scheduled = harness();
+    const ranAfterQuit: string[] = [];
+    scheduled.gate.arm();
+    scheduled.gate.run("cli shims", () => ranAfterQuit.push("scheduled"));
+    scheduled.gate.painted("ready-to-show");
+    scheduled.gate.cancel();
+    scheduled.drain();
+    assert.deepEqual(ranAfterQuit, [], "a task already queued for the next macrotask does not run after the quit");
+  });
 });
 

@@ -26,6 +26,8 @@ export interface AfterFirstPaint {
   painted(signal: string): void;
   /** Runs task once the first window painted (or the cap passed); on the next macrotask when that already happened. */
   run(name: string, task: () => void): void;
+  /** The app is quitting: drop held and scheduled work and the cap timer; later run() calls do nothing. */
+  cancel(): void;
   readonly isPainted: boolean;
 }
 
@@ -34,9 +36,11 @@ export function createAfterFirstPaint(options: AfterFirstPaintOptions): AfterFir
   let open = false;
   let armedAt: number | null = null;
   let capTimer: unknown = null;
+  let cancelled = false;
 
   const schedule = (name: string, task: () => void) => {
     options.defer(() => {
+      if (cancelled) return;
       try {
         task();
       } catch (error) {
@@ -53,7 +57,7 @@ export function createAfterFirstPaint(options: AfterFirstPaintOptions): AfterFir
 
   return {
     arm() {
-      if (open || armedAt !== null) return;
+      if (open || cancelled || armedAt !== null) return;
       armedAt = options.now();
       capTimer = options.setTimer(() => {
         capTimer = null;
@@ -63,7 +67,7 @@ export function createAfterFirstPaint(options: AfterFirstPaintOptions): AfterFir
       }, options.capMs);
     },
     painted(signal) {
-      if (open) return;
+      if (open || cancelled) return;
       options.log(
         armedAt === null
           ? `boot: first app window painted (${signal})`
@@ -72,8 +76,15 @@ export function createAfterFirstPaint(options: AfterFirstPaintOptions): AfterFir
       openGate();
     },
     run(name, task) {
+      if (cancelled) return;
       if (open) schedule(name, task);
       else held.push({ name, task });
+    },
+    cancel() {
+      cancelled = true;
+      held.length = 0;
+      if (capTimer !== null) options.clearTimer(capTimer);
+      capTimer = null;
     },
     get isPainted() {
       return open;

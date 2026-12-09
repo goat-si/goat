@@ -46,10 +46,11 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
   // prototype demo is a separate chunk (host/demoHost.ts) loaded first, and so is a ?fake= scene's UI state
   // (scenes.ts, SB-05): both load in parallel.
   const host = createHostFromLocation();
-  if (host && scene === null) mount(host, {});
+  // An empty ?fake= names no scene (as before SB-05), so it needs no scene chunk.
+  if (host && !scene) mount(host, {});
   else void Promise.all([
     host ?? import("./host/demoHost.ts").then(({ createDemoHost }) => createDemoHost(new URLSearchParams(location.search), scene)),
-    scene === null
+    !scene
       ? {}
       : import("./scenes.ts").then(
           ({ sceneUi }) => sceneUi(scene),

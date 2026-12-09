@@ -65,5 +65,10 @@ describe("desktop boot: post-paint work waits for the first window (SB-01)", () 
     assert.match(task, /const current = supervisor\.state/u);
     assert.match(task, /runningServiceHost: current\.mode === "attached" && current\.owner === "service"/u);
   });
+
+  it("drops startup work still waiting for the first paint once the quit goes ahead", () => {
+    const quit = body('app.on("will-quit", (event) => {', "\n});");
+    assert.match(quit.slice(0, 300), /afterFirstPaint\.cancel\(\);/u);
+  });
 });
 
