@@ -3,6 +3,8 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, ty
 import type { DirectMode, FleetMachine } from "@goat2/contracts-rs";
 import { directModeNotes } from "@goat2/client";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
+import type { FleetControlSyncResult, FleetFallbackNotice } from "../../fleet/fleetControlClient.ts";
+import { readHostDrainStates, type HostDrainState } from "../../fleet/fleetControlMeta.ts";
 import { useLanConnections } from "./lanConnectionsStore.ts";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
@@ -431,6 +433,143 @@ export function OnThisMachineSection() {
         ) : (
           <LanConnectionsSwitchRow client={client} lan={lan} />
         )}
+      </div>
+    </section>
+  );
+}
+
+type SchedulingAction = "cordon" | "uncordon" | "drain" | "finish";
+
+/** What each host drain state offers (crates/goat2-fleet admission DrainState): uncordon is also how a drain is
+ * cancelled and a drained machine resumed; finishing is for a draining machine only. */
+const SCHEDULING_ACTIONS = {
+  active: ["cordon", "drain"],
+  cordoned: ["uncordon", "drain"],
+  draining: ["finish", "uncordon"],
+  drained: ["uncordon"],
+} as const satisfies Record<HostDrainState, readonly SchedulingAction[]>;
+
+const SCHEDULING_STATE = {
+  active: { title: "settings.machines.scheduling.active", line: "settings.machines.scheduling.activeLine" },
+  cordoned: { title: "fleet.controls.cordonedTag", line: "settings.machines.scheduling.cordonedLine" },
+  draining: { title: "fleet.controls.drainingTag", line: "settings.machines.scheduling.drainingLine" },
+  drained: { title: "fleet.controls.drainedTag", line: "settings.machines.scheduling.drainedLine" },
+} as const satisfies Record<HostDrainState, { readonly title: string; readonly line: string }>;
+
+const FALLBACK_NOTICE = {
+  older: "fleet.visibility.older",
+  unreachable: "fleet.visibility.unreachable",
+  local_resume: "fleet.visibility.localResume",
+  local_kept: "fleet.visibility.localKept",
+} as const satisfies Record<FleetFallbackNotice, string>;
+
+/** Settings › Machines: whether new runs start on this machine (Track C-2), with the host's cordon and drain
+ * (machine.cordon / uncordon / drain / complete_drain, POST /api/fleet/*) as Fleet offers them. The state is the host's
+ * (GET /api/fleet/drain-state, read again after every change, so a drain with nothing running shows Drained); each
+ * action waits for the host and shows its reason when refused. Absent on a host without that control surface. */
+export function MachineSchedulingSection({
+  machine,
+  control,
+}: {
+  readonly machine: FleetMachine;
+  readonly control: FleetControlSyncResult;
+}) {
+  const webT = useWebT();
+  const [pending, setPending] = useState<SchedulingAction | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const { onCordonMachine, onDrainMachine, onCompleteDrain } = control;
+  if (onCordonMachine === undefined || onDrainMachine === undefined || onCompleteDrain === undefined) return null;
+  const nodeId = machine.status.machine.nodeId;
+  const label = machine.status.machine.name.trim() || nodeId;
+  const state: HostDrainState = readHostDrainStates(control.snapshot).get(nodeId) ?? "active";
+  const notice = control.fallbackNotices[nodeId];
+  const actionLabel = {
+    cordon: webT("fleet.controls.cordon"),
+    uncordon:
+      state === "draining"
+        ? webT("fleet.controls.cancelDrain")
+        : state === "drained"
+          ? webT("fleet.controls.resumeHost")
+          : webT("fleet.controls.uncordon"),
+    drain: webT("fleet.controls.drain"),
+    finish: webT("fleet.controls.finishDrain"),
+  } satisfies Record<SchedulingAction, string>;
+  const run = async (action: SchedulingAction) => {
+    setPending(action);
+    setError(null);
+    try {
+      if (action === "cordon" || action === "uncordon") await onCordonMachine(nodeId, action === "cordon");
+      else if (action === "drain") await onDrainMachine(nodeId, true);
+      else await onCompleteDrain(nodeId);
+    } catch (err: unknown) {
+      const reason = err instanceof Error ? err.message : String(err);
+      setError(webT(action === "finish" ? "fleet.controls.errorFinishDrain" : "fleet.controls.errorMutation", { label, reason }));
+    }
+    setPending(null);
+  };
+  const title = webT("settings.machines.scheduling.title");
+  return (
+    <section aria-label={title} data-machine-scheduling={state} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ alignItems: "center", display: "flex", height: 24 }}>
+        <div style={mText(13, 18, INK, 600)}>{title}</div>
+      </div>
+      <div
+        style={{
+          borderRadius: 12,
+          boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "clip",
+        }}
+      >
+        <Row
+          title={webT(SCHEDULING_STATE[state].title)}
+          line={webT(SCHEDULING_STATE[state].line)}
+          last
+          control={
+            <div style={{ display: "flex", flexShrink: 0, gap: 6 }}>
+              {SCHEDULING_ACTIONS[state].map((action) => (
+                <button
+                  key={action}
+                  type="button"
+                  data-machine-scheduling-action={action}
+                  disabled={pending !== null}
+                  onClick={() => void run(action)}
+                  style={{
+                    all: "unset",
+                    ...mText(12, 16, INK, 500),
+                    backgroundColor: "var(--goat2-surface)",
+                    borderRadius: 8,
+                    boxShadow: "var(--goat2-input-border) 0px 0px 0px 1px inset",
+                    cursor: pending !== null ? "default" : "pointer",
+                    opacity: pending !== null && pending !== action ? 0.6 : 1,
+                    paddingBlock: 6,
+                    paddingInline: 10,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {actionLabel[action]}
+                </button>
+              ))}
+            </div>
+          }
+          extra={
+            error === null && notice === undefined ? undefined : (
+              <div data-machine-scheduling-notes="" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                {notice === undefined ? null : (
+                  <div role="status" style={mText(12, 16, FAINT)}>
+                    {webT(FALLBACK_NOTICE[notice], { name: label })}
+                  </div>
+                )}
+                {error === null ? null : (
+                  <div role="alert" style={mText(12, 16, MUTED)}>
+                    {error}
+                  </div>
+                )}
+              </div>
+            )
+          }
+        />
       </div>
     </section>
   );
