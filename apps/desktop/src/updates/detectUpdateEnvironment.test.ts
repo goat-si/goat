@@ -13,6 +13,18 @@ function makeErrno(code: string): NodeJS.ErrnoException {
 }
 
 describe("detectUpdateEnvironment", () => {
+  it("detects a read-only volume when access reports writable but creation fails", () => {
+    const notice = detectDesktopUpdateInstallationNotice({
+      platform: "darwin",
+      isPackaged: true,
+      appBundlePath: "/Volumes/GOAT/GOAT 2.app",
+      probes: {
+        accessSync: () => undefined,
+        probeDirectoryWritable: () => { throw makeErrno("EROFS"); },
+      },
+    });
+    assert.match(notice ?? "", /read-only disk/i);
+  });
   it("extracts macOS .app bundle paths cleanly", () => {
     assert.equal(
       resolveMacAppBundlePath("/Applications/GOAT 2.app/Contents/MacOS/GOAT 2"),
@@ -55,7 +67,7 @@ describe("detectUpdateEnvironment", () => {
   it("classifies translocated, read-only-volume, needs-admin, writable, and non-darwin installations", () => {
     const okProbes = {
       accessSync: () => undefined,
-      statfsSync: () => ({ bsize: 4096, blocks: 1000 }),
+      probeDirectoryWritable: () => undefined,
     };
 
     // Writable /Applications bundle -> no notice
@@ -87,7 +99,7 @@ describe("detectUpdateEnvironment", () => {
         accessSync: () => {
           throw makeErrno("EROFS");
         },
-        statfsSync: () => ({ bsize: 4096 }),
+        probeDirectoryWritable: () => undefined,
       },
     });
     assert.match(readOnly ?? "", /read-only disk/i);
@@ -101,7 +113,7 @@ describe("detectUpdateEnvironment", () => {
         accessSync: (target) => {
           if (target === "/Applications") throw makeErrno("EACCES");
         },
-        statfsSync: () => ({ bsize: 4096 }),
+        probeDirectoryWritable: () => undefined,
       },
     });
     assert.match(needsAdmin ?? "", /administrator/i);
@@ -191,7 +203,7 @@ describe("detectUpdateEnvironment", () => {
       execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
       probes: {
         accessSync: () => undefined,
-        statfsSync: () => ({ bsize: 4096 }),
+        probeDirectoryWritable: () => undefined,
       },
     });
     assert.equal(env.channel, "nightly");
