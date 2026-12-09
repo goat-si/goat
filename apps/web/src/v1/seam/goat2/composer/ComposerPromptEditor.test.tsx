@@ -23,6 +23,10 @@ import {
 import { createMainComposerHandle } from "../../composerHandleContext.ts";
 import { draftWithInsert } from "../../../../threads/mainComposer.ts";
 import { readDomShortcutContext, resolveDailyShortcut } from "../../../../ui-state/shortcuts.ts";
+import {
+  __resetKeybindingsForTests,
+  upsertLocalKeybindingRule,
+} from "../keybindingsStore.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -855,6 +859,72 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
       expect(sentPayloads).toHaveLength(7);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("honors custom composer.stash rebinds and unassigns at runtime and in stashShortcutLabel", () => {
+    __resetKeybindingsForTests();
+    let stateApi!: ReturnType<typeof useThreadComposerState>;
+    const stashed: string[] = [];
+
+    function StashRebindHarness() {
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      const state = useThreadComposerState({
+        threadId: "t-stash-rebind",
+        historyScopeKey: "scope-stash-rebind",
+        editorRef: ref,
+      });
+      stateApi = state;
+      return createElement(ComposerPromptEditor, {
+        ref,
+        value: state.draft,
+        placeholder: "Ask anything",
+        onChange: state.setDraft,
+        onSubmit: () => {},
+        onStash: () => {
+          stashed.push(state.draft);
+          return state.stashCurrentDraft();
+        },
+      });
+    }
+
+    act(() => root.render(createElement(StashRebindHarness)));
+    const textbox = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')!;
+    try {
+      // Rebind composer.stash from mod+s to mod+alt+s -> old Ctrl+S stops triggering, new Ctrl+Alt+S triggers.
+      act(() => {
+        upsertLocalKeybindingRule({
+          command: "composer.stash",
+          key: "mod+alt+s",
+          when: "!terminalFocus",
+          replace: { command: "composer.stash", key: "mod+s", when: "!terminalFocus" },
+        });
+      });
+      expect(stateApi.stashShortcutLabel).toBe("Ctrl+Alt+S");
+      act(() => stateApi.setDraft("keep draft"));
+      act(() => {
+        textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(stashed).toHaveLength(0);
+      act(() => {
+        textbox.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+      expect(stashed).toHaveLength(1);
+
+      // Unassign composer.stash -> label clears and chord stops firing.
+      act(() => {
+        upsertLocalKeybindingRule({
+          command: "composer.stash",
+          key: "mod+s",
+          when: "false",
+          replace: { command: "composer.stash", key: "mod+alt+s", when: "!terminalFocus" },
+        });
+      });
+      expect(stateApi.stashShortcutLabel).toBe("");
+    } finally {
+      __resetKeybindingsForTests();
     }
   });
 });

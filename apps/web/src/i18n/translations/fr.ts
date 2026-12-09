@@ -101,6 +101,7 @@ import ns_settings_snapshots from "./fr/settings.snapshots.json";
 import ns_settings_sourceControl from "./fr/settings.sourceControl.json";
 import ns_settings_storage from "./fr/settings.storage.json";
 import ns_settings_voice from "./fr/settings.voice.json";
+import ns_shortcuts from "./fr/shortcuts.json";
 import ns_sideChat from "./fr/sideChat.json";
 import ns_sidebar from "./fr/sidebar.json";
 import ns_sidebarUndo from "./fr/sidebarUndo.json";
@@ -225,6 +226,7 @@ const catalog = {
   ...ns_settings_sourceControl,
   ...ns_settings_storage,
   ...ns_settings_voice,
+  ...ns_shortcuts,
   ...ns_sideChat,
   ...ns_sidebar,
   ...ns_sidebarUndo,

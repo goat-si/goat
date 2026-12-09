@@ -101,6 +101,7 @@ import ns_settings_snapshots from "./ko/settings.snapshots.json";
 import ns_settings_sourceControl from "./ko/settings.sourceControl.json";
 import ns_settings_storage from "./ko/settings.storage.json";
 import ns_settings_voice from "./ko/settings.voice.json";
+import ns_shortcuts from "./ko/shortcuts.json";
 import ns_sideChat from "./ko/sideChat.json";
 import ns_sidebar from "./ko/sidebar.json";
 import ns_sidebarUndo from "./ko/sidebarUndo.json";
@@ -225,6 +226,7 @@ const catalog = {
   ...ns_settings_sourceControl,
   ...ns_settings_storage,
   ...ns_settings_voice,
+  ...ns_shortcuts,
   ...ns_sideChat,
   ...ns_sidebar,
   ...ns_sidebarUndo,

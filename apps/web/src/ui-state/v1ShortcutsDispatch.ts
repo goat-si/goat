@@ -29,6 +29,7 @@ import type { BotRowData } from "../host/store.ts";
 import { SETTINGS_GENERAL_PATH } from "../settings/SettingsMode.tsx";
 import { runWithThreadConfirmation, type ConfirmDialogFn, type ThreadConfirmationSettings } from "../threads/threadConfirmations.ts";
 import { remoteActionDetail } from "../host/remoteAction.ts";
+import { canGoBackInUiHistory, canGoForwardInUiHistory } from "./history.ts";
 import {
   deriveSidebarThreadIds,
   hasMountedSidebarThreadList,
@@ -110,6 +111,7 @@ export interface DailyShortcutDispatchDeps {
   readonly toggleSidebarActivity?: (() => void) | undefined;
   readonly toggleBotRightPanel?: (() => void) | undefined;
   readonly closeRightPanelOverlay?: (() => void) | undefined;
+  readonly toggleShortcutsHelp?: (() => void) | undefined;
   readonly lookup?: DailyShortcutLookup | undefined;
   readonly doc?: Document | null | undefined;
   readonly platform?: string | undefined;
@@ -461,6 +463,21 @@ export function dispatchDailyShortcut(
       });
       return true;
 
+    case "toggle_shortcuts_help":
+      if (!deps.toggleShortcutsHelp) return false;
+      event.preventDefault();
+      deps.toggleShortcutsHelp();
+      return true;
+
+    case "navigate_history": {
+      const canStep = action.direction === "back" ? canGoBackInUiHistory() : canGoForwardInUiHistory();
+      if (!canStep) return false;
+      event.preventDefault();
+      if (action.direction === "back") window.history.back();
+      else window.history.forward();
+      return true;
+    }
+
     case "open_usage":
       event.preventDefault();
       deps.setUi({ mode: cur.ui.mode === "usage" ? "threads" : "usage" });
@@ -584,6 +601,8 @@ const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
   "inbox.open",
   "workspace.nextNeedsAnswer",
   "view.reopenClosed",
+  "settings.open",
+  "shortcuts.help",
 ]);
 
 const FORWARDED_EVENT: DispatchableKeyboardEvent = {

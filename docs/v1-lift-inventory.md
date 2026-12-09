@@ -3899,6 +3899,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/settings/useCustomModelSaves.ts | ../../hooks/useStableCallback | LIFT | apps/web/src/hooks/useStableCallback.ts |
 | apps/web/src/components/settings/useKeybindingDisplayLabel.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/settings/useKeybindingDisplayLabel.ts | gt-react | EXTERNAL | gt-react |
+| apps/web/src/components/settings/useKeybindingDisplayLabel.ts | ../../seam/goat2/keybindingExtraLabels | SEAM | apps/web/src/v1/seam/goat2/keybindingExtraLabels.ts |
 | apps/web/src/components/settings/useKeybindingDisplayLabel.ts | ./KeybindingsSettings.logic | LIFT | apps/web/src/components/settings/KeybindingsSettings.logic.ts |
 | apps/web/src/components/sideChat/sideChat.logic.test.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/sideChat/sideChat.logic.test.ts | @goat/client-runtime/environment | BRIDGE | packages/client-runtime/src/environment/index.ts |
@@ -8292,6 +8293,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../../i18n/index.ts | GOAT2 | apps/web/src/i18n/index.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../environment.ts | SEAM | apps/web/src/v1/seam/goat2/environment.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../historySearch/historySearch.ts | SEAM | apps/web/src/v1/seam/goat2/historySearch/historySearch.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../shortcutsHelpStore.ts | SEAM | apps/web/src/v1/seam/goat2/shortcutsHelpStore.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteBrowse | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteBrowse.tsx |

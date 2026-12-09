@@ -9,6 +9,7 @@ import {
   safeInstallDesktopTray,
   syncWindowsStartMenuShortcutAumid,
 } from "./notifications/desktopPlatformIdentity.ts";
+import { MENU_ACTION_CHANNEL } from "./preview/channels.ts";
 import type { MainWindowContentsCommand, MainWindowZoomDirection } from "./window/DesktopApplicationMenu.ts";
 
 export function configurePreReadyDesktopIdentity(runtimeAppName: string, identity: DesktopChannelIdentity): void {
@@ -172,6 +173,16 @@ export function desktopMenuActions(input: {
       : {}),
     zoomMain,
     runMainContentsCommand,
+    openSettings: () => {
+      activateTrayWindow();
+      const contents = mainWindow()?.webContents;
+      if (contents && !contents.isDestroyed()) contents.send(MENU_ACTION_CHANNEL, "settings.open");
+    },
+    openShortcutsHelp: () => {
+      activateTrayWindow();
+      const contents = mainWindow()?.webContents;
+      if (contents && !contents.isDestroyed()) contents.send(MENU_ACTION_CHANNEL, "shortcuts.help");
+    },
   };
   return applicationMenuActions;
 }

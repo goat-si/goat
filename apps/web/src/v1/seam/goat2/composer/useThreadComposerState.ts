@@ -4,7 +4,9 @@ import type { ComposerDraftChips } from "./composerDraftChips.ts";
 // ArrowUp/ArrowDown sent prompt history, and Prompt Stash for GOAT 2's ThreadColumn.
 import { useCallback, useEffect, useInsertionEffect, useRef, useState } from "react";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
+import { shortcutLabelForCommand } from "../../../keybindings";
 import { isMacPlatform } from "../../../lib/utils";
+import { useResolvedKeybindings } from "../keybindingsStore.ts";
 import {
   areContextRecordsEqual,
   extractContextRecordsFromMarkdown,
@@ -430,8 +432,13 @@ export function useThreadComposerState(input: {
   const deleteStashAction = usePromptStashStore((state) => state.deleteEntry);
   const [stashMenuOpen, setStashMenuOpen] = useState(false);
 
+  const keybindings = useResolvedKeybindings();
   const macPlatform = typeof navigator !== "undefined" ? isMacPlatform(navigator.platform) : false;
-  const stashShortcutLabel = macPlatform ? "⌘S" : "Ctrl+S";
+  const stashShortcutLabel =
+    shortcutLabelForCommand(keybindings, "composer.stash", {
+      platform: macPlatform ? "MacIntel" : "Linux",
+      context: { terminalFocus: false, editableFocus: true, composerFocus: true },
+    }) ?? "";
 
   const stashCurrentDraft = useCallback((): boolean => {
     if (suspended) return false;
