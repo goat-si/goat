@@ -9,10 +9,14 @@
  *   node scripts/mobile-testflight.ts --export-only   # signed IPA, no upload
  *   node scripts/mobile-testflight.ts --distribute-only --build-number 42 --short-version 1.0.0
  *   node scripts/mobile-testflight.ts --dry-run       # print the commands and distribution plan
+ *   node scripts/mobile-testflight.ts --xcodebuild-api-key  # sign with the ASC API key (headless Macs)
  *
- * Signing is automatic for the GOAT team (GOAT_IOS_TEAM_ID, default U9ATA49N28). Xcode needs an
- * Apple account for that team (Xcode > Settings > Accounts), or an App Store Connect API key in
- * ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID (env, .env.local, or ~/.appstoreconnect/goat2.env).
+ * Signing is automatic for the GOAT team (GOAT_IOS_TEAM_ID, default U9ATA49N28). xcodebuild signs
+ * with the Apple account signed in to Xcode (Xcode > Settings > Accounts). An App Store Connect API
+ * key in ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID (env, .env.local, or
+ * ~/.appstoreconnect/goat2.env) drives external TestFlight distribution; xcodebuild uses it only with
+ * --xcodebuild-api-key or GOAT2_XCODEBUILD_USE_ASC_API_KEY=1, because the key overrides the Xcode
+ * account and lacks cloud signing permission on a Mac that has one.
  * See docs/operations/mobile-testflight-goat2.md.
  */
 import * as NodeChildProcess from "node:child_process";
@@ -53,6 +57,8 @@ export interface Options {
   readonly whatToTest: string | null;
   readonly shortVersion: string | null;
   readonly ascBuildId: string | null;
+  /** Pass the ASC API key to xcodebuild instead of using Xcode's signed-in Apple account. */
+  readonly xcodebuildApiKey: boolean;
 }
 
 export type ExternalDistributionPlan =
@@ -87,6 +93,7 @@ export function parseOptions(argv: ReadonlyArray<string>, now = Date.now()): Opt
   let whatToTest: string | null = null;
   let shortVersion: string | null = null;
   let ascBuildId: string | null = null;
+  let xcodebuildApiKey = false;
 
   const assertModeSwitch = (flag: string): void => {
     if (modeFlag !== null && modeFlag !== flag) {
@@ -145,6 +152,8 @@ export function parseOptions(argv: ReadonlyArray<string>, now = Date.now()): Opt
         throw new Error("--asc-build-id must be a non-empty App Store Connect build ID.");
       }
       ascBuildId = value;
+    } else if (arg === "--xcodebuild-api-key") {
+      xcodebuildApiKey = true;
     } else if (arg === "--dry-run") {
       dryRun = true;
     } else {
@@ -172,6 +181,9 @@ export function parseOptions(argv: ReadonlyArray<string>, now = Date.now()): Opt
   if (ascBuildId !== null && mode !== "distribute") {
     throw new Error("--asc-build-id can only be used with --distribute-only.");
   }
+  if (xcodebuildApiKey && (mode === "simulator" || mode === "distribute")) {
+    throw new Error(`Cannot combine ${modeFlag} with --xcodebuild-api-key.`);
+  }
 
   return {
     variant,
@@ -184,6 +196,7 @@ export function parseOptions(argv: ReadonlyArray<string>, now = Date.now()): Opt
     whatToTest,
     shortVersion,
     ascBuildId,
+    xcodebuildApiKey,
   };
 }
 
@@ -236,6 +249,51 @@ export function apiKeyArgs(
     credentials.keyId,
     "-authenticationKeyIssuerID",
     credentials.issuerId,
+  ];
+}
+
+/**
+ * The App Store Connect API key flags for xcodebuild archive and export, or null to sign with the
+ * Apple account signed in to Xcode. The key is opt-in (--xcodebuild-api-key or
+ * GOAT2_XCODEBUILD_USE_ASC_API_KEY=1) because it overrides that account, and an App Manager key
+ * cannot cloud sign the export. Having a key for TestFlight distribution alone does not opt in.
+ */
+export function xcodebuildAuthArgs(
+  options: Pick<Options, "xcodebuildApiKey">,
+  environment: NodeJS.ProcessEnv,
+  resolveOptions?: { readonly homeDir?: string },
+): ReadonlyArray<string> | null {
+  const raw = environment.GOAT2_XCODEBUILD_USE_ASC_API_KEY?.trim() ?? "";
+  if (raw !== "" && raw !== "0" && raw !== "1") {
+    throw new Error(`GOAT2_XCODEBUILD_USE_ASC_API_KEY must be 1 or 0 (got "${raw}").`);
+  }
+  if (!options.xcodebuildApiKey && raw !== "1") return null;
+  const args = apiKeyArgs(environment, resolveOptions);
+  if (args === null) {
+    throw new Error(
+      "--xcodebuild-api-key (or GOAT2_XCODEBUILD_USE_ASC_API_KEY=1) requires ASC_KEY_PATH, ASC_KEY_ID, and ASC_ISSUER_ID in env, .env.local, or ~/.appstoreconnect/goat2.env.",
+    );
+  }
+  return args;
+}
+
+/** The xcodebuild -exportArchive arguments; authArgs is null to use Xcode's signed-in account. */
+export function exportArchiveArgs(input: {
+  readonly archivePath: string;
+  readonly exportOptionsPlistPath: string;
+  readonly exportPath: string;
+  readonly authArgs: ReadonlyArray<string> | null;
+}): ReadonlyArray<string> {
+  return [
+    "-exportArchive",
+    "-archivePath",
+    input.archivePath,
+    "-exportOptionsPlist",
+    input.exportOptionsPlistPath,
+    "-exportPath",
+    input.exportPath,
+    "-allowProvisioningUpdates",
+    ...(input.authArgs ?? []),
   ];
 }
 
@@ -701,7 +759,7 @@ async function main(): Promise<void> {
     options = parseOptions(NodeProcess.argv.slice(2));
     testFlightEnv = loadAscEnvOverlay(repoEnv);
     ascCredentials = resolveAscCredentials(testFlightEnv);
-    keyArgs = apiKeyArgs(testFlightEnv);
+    keyArgs = xcodebuildAuthArgs(options, testFlightEnv);
     distributionPlan = resolveExternalDistributionPlan(options, testFlightEnv, ascCredentials);
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
@@ -760,7 +818,7 @@ async function main(): Promise<void> {
   const signed = options.mode !== "simulator";
   if (signed && !options.dryRun && keyArgs === null && !hasXcodeAccountForTeam(teamId)) {
     fail(
-      `Xcode has no Apple account for team ${teamId}. Sign in under Xcode > Settings > Accounts, or set ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID.`,
+      `Xcode has no Apple account for team ${teamId}. Sign in under Xcode > Settings > Accounts, or pass --xcodebuild-api-key (or GOAT2_XCODEBUILD_USE_ASC_API_KEY=1) with ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID set.`,
     );
   }
 
@@ -880,17 +938,12 @@ async function main(): Promise<void> {
   }
   run(
     "xcodebuild",
-    [
-      "-exportArchive",
-      "-archivePath",
+    exportArchiveArgs({
       archivePath,
-      "-exportOptionsPlist",
-      plistPath,
-      "-exportPath",
-      NodePath.join(output, "export"),
-      "-allowProvisioningUpdates",
-      ...(keyArgs ?? []),
-    ],
+      exportOptionsPlistPath: plistPath,
+      exportPath: NodePath.join(output, "export"),
+      authArgs: keyArgs,
+    }),
     at,
   );
   if (options.dryRun) {
