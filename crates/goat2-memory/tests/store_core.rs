@@ -511,8 +511,18 @@ fn remember_repeat_keeps_pins_and_revives_history_facts_as_current() {
     let revived = store.remember(req("Ships from the Tokyo region.")).unwrap();
     assert!(!revived.replaced);
     assert_ne!(revived.memory_id, "old-1");
+    let again = store.remember(req("Ships from the Tokyo region.")).unwrap();
+    assert!(
+        again.replaced,
+        "the revived fact is current, so a repeat finds it"
+    );
+    assert_eq!(again.memory_id, revived.memory_id);
 
     let mem = store.read_file("MEMORY.md", false).unwrap();
+    let (current, history) = mem.content.split_once("## History").unwrap();
+    assert!(current.contains(&format!("<!-- mem:{}", revived.memory_id)));
+    assert!(current.contains("- Ships from the Tokyo region."));
+    assert!(history.contains("<!-- mem:old-1 src:user -->"));
     assert!(
         mem.content
             .contains("provenance:dream_verified_pinned@2026-12-01")

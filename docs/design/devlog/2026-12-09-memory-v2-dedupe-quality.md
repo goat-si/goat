@@ -46,6 +46,11 @@ numbers, paths, operators). Duplicates still reached the prompt through three ot
   re-assertion never became current; P1 the rewrite dropped stored comment tokens (pins). P2
   file-order dedupe ignored Current over History; recall sibling suppression keyed on rendered text;
   lowercase key merged case-distinct paths. All folded with tests in round-1 fix commit.
+- Round 2 (same reviewer, `b64538b5e7`): REVISE, one P1: a new block was appended at end of file,
+  so with `## History` as the last section a revived fact landed back under History and every
+  repeat added another copy. Folded: `upsert_memory_block` inserts new blocks before the first
+  `## History` heading; the store test now asserts the block sits in the current part and a third
+  repeat is a no-op (red without the `lib.rs` change, observed). No third round (two-round cap).
 
 ## Proof (observed on `lidge`, Linux)
 

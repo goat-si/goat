@@ -547,6 +547,28 @@ fn upsert_memory_block(existing: &str, memory_id: &str, new_block: &str) -> (Str
         i += 1;
     }
 
+    // A new block is a current fact: it goes before the first `## History` heading, never into it.
+    let history_at = lines.iter().position(|l| {
+        l.trim()
+            .strip_prefix("## ")
+            .is_some_and(|t| t.trim().to_ascii_lowercase().starts_with("history"))
+    });
+    if let Some(at) = history_at {
+        let mut head: Vec<&str> = lines[..at].to_vec();
+        while head.last().is_some_and(|l| l.trim().is_empty()) {
+            head.pop();
+        }
+        let mut out = head.join("\n");
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(new_block);
+        out.push_str("\n\n");
+        out.push_str(&lines[at..].join("\n"));
+        out.push('\n');
+        return (out, false);
+    }
+
     let mut out = existing.trim_end().to_owned();
     if !out.is_empty() {
         out.push_str("\n\n");
