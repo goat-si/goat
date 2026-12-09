@@ -256,6 +256,21 @@ Windows machine anyway, without a firewall prompt:
   (the same exposure as `/v1/node` on the direct listener) or keep it busy. A relay that requires an entitlement refuses
   the rendezvous uplink of a machine without an account, so option C needs a relay both machines use without one (the
   build's allowlist relays today).
+  A code join by MagicDNS name (TS-5/TS-6) meets the rendezvous too: the new machine's host takes the label from the
+  peer its own `tailscale status` lists under that name (the peer's name and first Tailscale IPv4, which is the label
+  the peer computes for itself) and never resolves the name; a name no listed peer carries, or a peer without an IPv4,
+  gets no label and the join stays direct only (TS-3/TS-5 audit, 2026-12-09).
+- **One source behind `tailscale serve`** (known limit, TS-3/TS-5 audit 2026-12-09). Tailscale's TCP forward reaches the
+  loopback backend from 127.0.0.1, so on Windows every tailnet peer has the same address key: the direct listener's
+  per-address handshake bucket (64, 16 per second), pending and connection caps, and the code join's one pre-hello place
+  per source hold the whole tailnet together, the way the rendezvous counts as one source. The global caps are
+  unchanged and nothing trusts a loopback source (`PrivatePeer` only gates the listener, which serves tailnet traffic
+  here), so one tailnet device that keeps handshaking without an admitted key can make the others' direct sessions
+  fail: a client session then goes on through its relays, but a code join that already opened the direct socket ends
+  with an error when its handshake is refused or its pre-hello place is taken (it does not retry through the
+  rendezvous), and the person starts it again. Splitting them needs Tailscale's PROXY protocol (`tailscale serve --proxy-protocol=2`, a
+  `ProxyProtocol` field GOAT's route recognizer must then accept) with a fallback for older Tailscale clients; that is
+  follow-up work and needs a Windows run with a real `tailscale serve`.
 
 Not in TS-3: the Settings and Add a machine copy for these cases (TS-2), mobile (TS-4).
 

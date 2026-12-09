@@ -376,13 +376,133 @@ fn at(s: &str) -> CodeJoinTarget {
     CodeJoinTarget::Ip(ip(s))
 }
 
+/// The new machine's own `tailscale status` for the named-target rendezvous tests.
+struct Status(TailscaleRead);
+
+impl crate::identity::IdentityProbes for Status {
+    fn tailscale(&self) -> TailscaleRead {
+        self.0.clone()
+    }
+    fn system_full_name(&self) -> Option<String> {
+        None
+    }
+    fn machine_label(&self) -> String {
+        "office-mac".into()
+    }
+}
+
+// TS-3 x TS-5: a code join by MagicDNS name toward a machine whose direct listener does not answer (Windows without a
+// tailscale serve route, a firewalled listener) still meets it on the relays. The label comes from the peer this
+// machine's own tailscale status lists under that name, with no DNS lookup, and equals the label the joined machine
+// computes for itself; a name no peer carries gets none (the join stays direct only).
+#[tokio::test]
+async fn a_magicdns_target_gets_the_rendezvous_of_the_peer_with_that_name() {
+    use goat2_fleet::naming::TailnetDevice;
+    let mut joined = TailscaleRead::missing();
+    joined.self_ipv4 = Some("100.101.1.2".into());
+    joined.magic_dns = Some("win-box.tail1234.ts.net".into());
+    let mut joiner = TailscaleRead::missing();
+    joiner.magic_dns = Some("office-mac.tail1234.ts.net".into());
+    joiner.peers = vec![
+        TailnetDevice {
+            host_name: "studio".into(),
+            dns_name: Some("studio.tail1234.ts.net".into()),
+            ips: vec![ip("100.101.1.9")],
+            online: true,
+            os: "macOS".into(),
+        },
+        TailnetDevice {
+            host_name: "win-box".into(),
+            dns_name: Some("win-box.tail1234.ts.net".into()),
+            ips: vec![ip("fd7a:115c:a1e0::2"), ip("100.101.1.2")],
+            online: true,
+            os: "windows".into(),
+        },
+    ];
+    let probes: Arc<dyn crate::identity::IdentityProbes> = Arc::new(Status(joiner.clone()));
+    let target = goat2_host_api::code_join_address::parse_code_join_address(
+        "Win-Box.Tail1234.ts.net.:47021",
+    )
+    .unwrap();
+    let want = own_rendezvous(&joined);
+    assert_eq!(want.as_deref(), Some("tail1234.ts.net/100.101.1.2"));
+    assert_eq!(rendezvous_for(probes, &target).await, want);
+
+    for unknown in [
+        "laptop.tail1234.ts.net:47021",
+        "win-box.other99.ts.net:47021",
+    ] {
+        let probes: Arc<dyn crate::identity::IdentityProbes> = Arc::new(Status(joiner.clone()));
+        let target = goat2_host_api::code_join_address::parse_code_join_address(unknown).unwrap();
+        assert_eq!(rendezvous_for(probes, &target).await, None, "{unknown}");
+    }
+
+    // A peer listed with an IPv6 only has no label: an IPv6 never names a rendezvous.
+    let mut v6_only = joiner.clone();
+    v6_only.peers[1].ips = vec![ip("fd7a:115c:a1e0::2")];
+    let probes: Arc<dyn crate::identity::IdentityProbes> = Arc::new(Status(v6_only));
+    assert_eq!(rendezvous_for(probes, &target).await, None);
+
+    // An IPv4 outside 100.64.0.0/10 listed first is skipped, as the peer's own status read skips it.
+    let mut odd = joiner.clone();
+    odd.peers[1].ips = vec![ip("192.168.1.7"), ip("100.101.1.2")];
+    let probes: Arc<dyn crate::identity::IdentityProbes> = Arc::new(Status(odd));
+    assert_eq!(rendezvous_for(probes, &target).await, want);
+}
+
+/// The whole host path: `code_join_start` with a MagicDNS name sends Pen the name and the rendezvous label of the
+/// peer listed under it, so Pen can meet that machine on the relays when its listener does not answer (Pen's side:
+/// TestCodeJoinMagicDNSUnreachableUsesTheRendezvous and TestCodeJoinRefusesAMagicDNSRebinding).
+#[cfg(unix)]
+#[tokio::test]
+async fn code_join_start_by_name_sends_the_peers_rendezvous() {
+    use goat2_fleet::naming::TailnetDevice;
+    let script: Script = Arc::new(|v, _| match v["op"].as_str() {
+        Some("status") => {
+            vec![json!({"name": "n2", "features": ["join.code.relay/1", "join.code.magicdns/1"]})]
+        }
+        Some("join.code") => {
+            vec![json!({"t": "code", "code": "042917", "node": "aaaaaaaaaaaaaaaaaaaaaaaaaa"})]
+        }
+        _ => vec![json!({"error": "unexpected"})],
+    });
+    let (dir, seen) = scripted_pen(script);
+    let mut joiner = TailscaleRead::missing();
+    joiner.magic_dns = Some("office-mac.tail1234.ts.net".into());
+    joiner.peers = vec![TailnetDevice {
+        host_name: "win-box".into(),
+        dns_name: Some("win-box.tail1234.ts.net".into()),
+        ips: vec![ip("100.101.1.2")],
+        online: true,
+        os: "windows".into(),
+    }];
+    let joins = Arc::new(CodeJoins::default());
+    let value = joins
+        .start_value(
+            dir.path(),
+            Arc::new(Status(joiner)),
+            "Win-Box.Tail1234.ts.net:47021",
+            Some("office-mac".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(value.code_join_started.unwrap().code, "042917");
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![
+            json!({"op": "status"}),
+            json!({"op": "join.code", "address": "win-box.tail1234.ts.net:47021", "name": "office-mac", "rendezvous": "tail1234.ts.net/100.101.1.2"}),
+        ]
+    );
+}
+
 #[cfg(unix)]
 fn named(raw: &str) -> CodeJoinTarget {
     goat2_host_api::code_join_address::parse_code_join_address(raw).unwrap()
 }
 
-/// Pen v1.18: a MagicDNS name goes to Pen as `name:port` only after Pen's status lists join.code.magicdns/1, and
-/// with no rendezvous (the label needs the peer's Tailscale IPv4).
+/// Pen v1.18: a MagicDNS name goes to Pen as `name:port` only after Pen's status lists join.code.magicdns/1 (here
+/// without a rendezvous; a_magicdns_target_gets_the_rendezvous_of_the_peer_with_that_name covers the label).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_magicdns_name_is_sent_to_a_pen_that_lists_the_feature() {
