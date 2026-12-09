@@ -156,7 +156,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
           { current: currentName, target: targetName },
         );
     const sleepNote = hubCandidate.sleepProne
-      ? `\n\n${gt("Laptops sleep when closed — Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")}`
+      ? `\n\n${gt("Laptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")}`
       : "";
     Dialog.alert(
       gt("Set {name} as Hub?", { name: targetName }),
@@ -308,7 +308,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       </Text>
                       {hubCandidate.isCurrentHub ? (
                         <View className="rounded-full bg-foreground px-2.5 py-0.5">
-                          <Text className="font-goat-semibold text-[11px] text-screen">
+                          <Text className="font-goat-semibold text-2xs text-screen">
                             {gt("Hub")}
                           </Text>
                         </View>
@@ -321,7 +321,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       <>
                         {hubCandidate.sleepProne && hubCandidate.canSetAsHub ? (
                           <Text className="text-xs leading-snug text-foreground-muted">
-                            {gt("Laptops sleep when closed — Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")}
+                            {gt("Laptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")}
                           </Text>
                         ) : null}
                         {!hubCandidate.canSetAsHub ? (

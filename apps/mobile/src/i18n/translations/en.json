@@ -2947,7 +2947,7 @@
   "d62f81bf567ccc90": "Set as Hub",
   "dbe39d4491ed649f": "Switch to {standby} now or promote it as your primary Hub.",
   "de369eeb5035d41a": "{current} is currently offline. Make {target} your primary Hub? {current} stays saved on this phone and will reconnect when it returns.",
-  "efe6ca37623b1d3b": "Laptops sleep when closed — Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.",
+  "a21de8c9f7679ed8": "Laptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.",
   "f4b9eb821d758d89": "Make {target} your primary Hub? {current} stays saved on this phone and will reconnect automatically when it returns.",
   "f54067c4081c96ed": "Use {name}",
   "fc03f98b8462409c": "No Hub selected",

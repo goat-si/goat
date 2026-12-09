@@ -2947,7 +2947,7 @@
   "d62f81bf567ccc90": "设为中心",
   "dbe39d4491ed649f": "可立即切换到 {standby}，或将其提升为主中心。",
   "de369eeb5035d41a": "{current} 当前离线。将 {target} 设为主中心？{current} 会保留在此手机中并在上线后重连。",
-  "efe6ca37623b1d3b": "笔记本合盖后会休眠。中心最适合部署在 Mac Studio、Mac mini 或 Linux 服务器等常开设备上。",
+  "a21de8c9f7679ed8": "笔记本合盖后会休眠。中心最适合部署在 Mac Studio、Mac mini 或 Linux 服务器等常开设备上。",
   "f4b9eb821d758d89": "将 {target} 设为主中心？{current} 会保留在此手机中，上线后自动重连。",
   "f54067c4081c96ed": "使用 {name}",
   "fc03f98b8462409c": "未选择中心",
