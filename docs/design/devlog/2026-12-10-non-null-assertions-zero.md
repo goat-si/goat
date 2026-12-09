@@ -11,8 +11,8 @@ The last 15 non-null assertions outside tests are gone and the `non-null-asserti
   unix, the wrapper's fds 3-6 (lifeline, control, launch, failure) once, right after spawn. A missing pipe (Node opens
   every `"pipe"` entry, so this means a broken runtime) marks the run as a spawn failure, closes the child's stdio and
   ends its tree (SIGKILL to the unix group, `taskkill /t` on Windows) through the normal close path, so the run keeps
-  its permits and fails with `VcsProcessSpawnError` only after the tree is gone. The wrapper has not been told to launch anything at that point. `kill()` closes the
-  lifeline and launch pipes through the same struct. The pid handed to `beforeHandoff` is narrowed (a missing pid
+  its permits and fails with `VcsProcessSpawnError` only after the tree is gone. The wrapper has not been told to launch anything at
+  that point. `kill()` closes the lifeline and launch pipes through the same struct. The pid handed to `beforeHandoff` is narrowed (a missing pid
   goes through the existing spawn failure path), `waitGroupGone` checks both regex groups, and `notFoundDetail` is
   read once.
 - `apps/desktop/src/hostSupervisor.ts` (2): `#decideEnd` takes the pid its two callers already checked. The group
