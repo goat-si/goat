@@ -291,12 +291,13 @@ describe("Browser 4.1 secret fill P0 invariants", () => {
     guards.learnFilledEntry("tab-a", { loaderId: "L9", historyEntryId: 99 });
     // The page pushed entry 13 unseen, then navigated forward to a new document (entry 14).
     guards.onDocumentReplaced("tab-a", { beforeLoaderId: "L1", afterLoaderId: "L2", forceCrossDoc: true });
-    guards.fenceEntriesLeftBehind("tab-a", { currentIndex: 3, ids: [10, 11, 12, 13] });
-    assert.equal(guards.isSecretFenced("tab-a", "L3", "https://vault.example", 12), true, "seen same-document entry");
-    assert.equal(guards.isSecretFenced("tab-a", "L3", "https://vault.example", 13), true, "unseen pushState entry");
+    guards.fenceEntriesLeftBehind("tab-a", { currentIndex: 4, ids: [10, 11, 12, 13, 14] });
+    // Each check uses its own loaderId: a history match teaches the fence that loader.
+    assert.equal(guards.isSecretFenced("tab-a", "L-13", "https://vault.example", 13), true, "unseen pushState entry");
+    assert.equal(guards.isSecretFenced("tab-a", "L-12", "https://vault.example", 12), true, "seen same-document entry");
     assert.equal(guards.isSecretFenced("tab-a", "L2", "https://vault.example", 14), false, "the new document's entry");
-    assert.equal(guards.isSecretFenced("tab-a", "L4", "https://vault.example", 99), false, "another document's entry");
-    assert.equal(guards.isSecretFenced("tab-a", "L4", "https://vault.example", 10), false, "the entry before the fill");
+    assert.equal(guards.isSecretFenced("tab-a", "L-99", "https://vault.example", 99), false, "another document's entry");
+    assert.equal(guards.isSecretFenced("tab-a", "L-10", "https://vault.example", 10), false, "the entry before the fill");
 
     // Going back from a filled document fences every later entry: they may hold its pushState entries.
     const back = new TabGuardStore();
