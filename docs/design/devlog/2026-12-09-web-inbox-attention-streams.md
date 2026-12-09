@@ -57,6 +57,11 @@ Baseline `b3a2e624eeb` (goat2, 2026-12-09). Inferred from reading code at that c
     asks. An event heard in the last minute covers the card, so it never alerts twice.
   - The replay ends at the first frame shorter than the host's page size (50), and attention
     events skip snoozed and archived threads.
+- Review round 2 (Grok 4.7, REQUEST_CHANGES, one P1) fixed: after a gap, held card alerts wait
+  until the catch-up burst ends (the first frame shorter than a page), because an ask whose event
+  is on a later page would otherwise alert twice. Snooze now silences attention results only; a
+  fresh ask on a snoozed thread still alerts, as the card gate does. The remaining round-2 P2s are
+  fix-forward items under Open Gaps.
 
 ## Active Branches/SHAs
 
@@ -80,4 +85,13 @@ files) and pass with the change.
 3. The replay baseline compares the host's `occurredAt` with the client's clock for the backlog
    pages only. A Web client whose clock differs from its host's may alert or skip an event at the
    edge of the coordinator's start. With no backlog at all, the first live frame is judged the same
-   way.
+   way, and so is the frame after a backlog page of exactly 50 events.
+4. Review round 2 P2s (fix forward):
+   - `heardAt` is one timestamp per thread for 60 s, so a newer lost ask on a thread heard
+     recently is not held for a gap flush.
+   - A `store_error` is treated like a refusal: held asks show from cards, and the next
+     connection's resend of their events can alert again.
+   - A finish during snooze still alerts after the snooze ends, because the attention path does
+     not use `cardSnoozedForNotification`.
+   - When the newest open request on a card is a resend or usage limit, an older covered ask on the
+     same card frame can alert from both paths.

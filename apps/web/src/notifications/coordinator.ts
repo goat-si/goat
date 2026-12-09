@@ -269,6 +269,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   // refused (also after the card arrived first, as on a reconnect) or reports a gap. heardAt: a thread's last event.
   const deferred = new Map<string, "input" | "completion">();
   const heardAt = new Map<string, number>();
+  // A gap was reported and the pages after it are still arriving: held card alerts wait for the burst to end.
+  let gapPending = false;
 
   const viewing = (threadId: string) => env.focused() && deps.openThreadIds().includes(threadId);
 
@@ -456,14 +458,20 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       heardAt.delete(event.threadId);
       heardAt.set(event.threadId, now);
       if (heardAt.size > SEEN_ATTENTION_EVENTS) heardAt.delete(heardAt.keys().next().value as string);
-      // A snoozed or archived thread stays quiet, as the card gate keeps it.
+      // An archived thread stays quiet; a snoozed one only for results (the card gate's rules).
       const card = cards[event.threadId];
-      if (card && (card.archivedAt !== null || cardSnoozed(card, now))) continue;
+      const result = event.kind === "finished" || event.kind === "failed";
+      if (card && (card.archivedAt !== null || (result && cardSnoozed(card, now)))) continue;
       if (!isAttentionKind(event.kind) || !allowsBotAlert(mode, event.kind) || viewing(event.threadId)) continue;
-      (event.kind === "finished" || event.kind === "failed" ? results : asks).push({ event, kind: event.kind });
+      (result ? results : asks).push({ event, kind: event.kind });
     }
-    // Events the host lost: what the card rules left to them is shown from the cards instead.
-    if (batch.gap !== null) flushDeferred();
+    // Events the host lost: what the card rules left to them is shown from the cards, once the pages after the gap have
+    // all arrived (an ask whose event is on a later page is covered by it).
+    if (batch.gap !== null) gapPending = true;
+    if (gapPending && batch.caughtUp) {
+      gapPending = false;
+      flushDeferred();
+    }
     if (asks.length > 0 && kit.hasNotificationSound(kit.mode())) playSound("input");
     if (results.length > 0 && kit.hasNotificationSound(kit.mode())) playSound("completion");
     if (!botBannerOk()) return;
@@ -694,7 +702,10 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     events: presentAttention,
     served: (served) => {
       hostAttention = served;
-      if (!served) flushDeferred();
+      if (!served) {
+        gapPending = false;
+        flushDeferred();
+      }
     },
   });
   const stopFocus = env.onFocus(clearPending);

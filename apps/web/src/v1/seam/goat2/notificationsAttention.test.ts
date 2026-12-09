@@ -213,7 +213,26 @@ describe("bot alerts from the host attention stream", () => {
     d.client.close();
   });
 
-  it("the replay ends at the backlog's last page; a snoozed thread's result stays quiet", () => {
+  it("after a gap, an ask whose event comes on a later page of the catch-up alerts once", () => {
+    const d = desk();
+    const workers = Array.from({ length: 52 }, (_, i) => "w" + i);
+    d.connect([card("bot", { kind: "bot", botId: "builder" }), ...workers.map((id) => worker(id))]);
+    // The socket was down: the cards show every ask first, then the host sends the gap and two pages of events.
+    d.reconnect([]);
+    d.attention([event(1, "question", "w0", at(61))]);
+    d.reconnect(workers.map((id) => worker(id, asking)));
+    expect(d.shown).toHaveLength(1);
+    const page = (from: number, ids: string[]) => ids.map((id, i) => event(from + i, "approval", id, at(62)));
+    d.transport.emit({ type: "attention", subId: d.last("subscribe_attention")!.subId, events: page(10, workers.slice(1, 51)), gap: { from: 2, to: 9 } });
+    expect(d.shown).toHaveLength(51);
+    d.attention(page(60, workers.slice(51)));
+    expect(d.shown).toHaveLength(52);
+    expect(d.shown.filter((n) => n.title === "Builder needs approval")).toHaveLength(51);
+    d.stop();
+    d.client.close();
+  });
+
+  it("the replay ends at the backlog's last page; a snoozed thread's result stays quiet, its ask does not", () => {
     const d = desk();
     d.connect([card("bot", { kind: "bot", botId: "builder" }), worker("w"), worker("s", { snoozedUntil: at(900), snoozedAt: at(0) })]);
     d.attention([event(1, "approval", "w", at(10))]);
@@ -223,6 +242,8 @@ describe("bot alerts from the host attention stream", () => {
     expect(d.shown.map((n) => n.title)).toEqual(["Builder has a question"]);
     d.attention([event(3, "finished", "s", at(62))]);
     expect(d.shown).toHaveLength(1);
+    d.attention([event(4, "approval", "s", at(63))]);
+    expect(d.shown.map((n) => n.title)).toEqual(["Builder has a question", "Builder needs approval"]);
     d.stop();
     d.client.close();
   });

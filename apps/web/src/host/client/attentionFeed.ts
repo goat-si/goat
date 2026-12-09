@@ -18,6 +18,8 @@ export interface AttentionBatch {
   readonly gap: AttentionGap | null;
   /** The subscription started without a cursor, so these events may be history from before the client started. */
   readonly replay: boolean;
+  /** A frame shorter than a full page: the host has sent everything it kept up to now (a catch-up burst ended). */
+  readonly caughtUp: boolean;
 }
 
 export interface AttentionWatcher {
@@ -77,13 +79,14 @@ export class AttentionFeedController {
         : [];
       const gap = frame.gap ?? null;
       const replay = this.replay;
-      if (replay && (!Array.isArray(frame.events) || frame.events.length < ATTENTION_PAGE_SIZE)) this.replay = false;
+      const caughtUp = !Array.isArray(frame.events) || frame.events.length < ATTENTION_PAGE_SIZE;
+      if (replay && caughtUp) this.replay = false;
       let newest = this.after;
       for (const e of events) if (newest === null || e.sequence > newest) newest = e.sequence;
       if (gap !== null && Number.isSafeInteger(gap.to) && (newest === null || gap.to > newest)) newest = gap.to;
       this.after = newest;
       if (events.length === 0 && gap === null) return true;
-      const batch: AttentionBatch = { events, gap, replay };
+      const batch: AttentionBatch = { events, gap, replay, caughtUp };
       for (const w of [...this.watchers]) if (this.watchers.has(w)) w.events(batch);
       return true;
     }
