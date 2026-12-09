@@ -2234,14 +2234,7 @@ async fn a_background_terminal_keeps_the_process_until_codex_lists_none() {
     until(&mut h, is_finished).await;
     let finished = std::time::Instant::now();
     // Busy from the quiet edge on: the list is out, then a terminal runs.
-    let busy_until = finished + Duration::from_millis(400);
-    while std::time::Instant::now() < busy_until {
-        assert!(
-            h.session.has_pending_background_work(),
-            "busy while a terminal may run"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    busy_until_second_terminals_list(&h, &stdin_log).await;
     match tokio::time::timeout(Duration::from_secs(10), h.events.recv()).await {
         Ok(Some(EngineEvent::Exited { reason })) => assert_eq!(reason, "idle"),
         other => panic!("expected an idle exit, got {other:?}"),
@@ -2283,28 +2276,41 @@ async fn a_resumed_busy_thread_that_ends_with_a_terminal_running_keeps_the_proce
         log_child_stdin(o, &stdin_log);
     })
     .await;
-    let opened = std::time::Instant::now();
-    while opened.elapsed() < Duration::from_millis(400) {
-        assert!(
-            h.session.has_pending_background_work(),
-            "busy while the resumed turn's terminal may run"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let settled = std::time::Instant::now();
-    while h.session.has_pending_background_work() {
-        assert!(
-            settled.elapsed() < Duration::from_secs(10),
-            "quiet once Codex lists no terminal"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    busy_until_second_terminals_list(&h, &stdin_log).await;
     let lists = child_read(&stdin_log)
         .into_iter()
         .filter(|(method, _)| method == "thread/backgroundTerminals/list")
         .count();
     assert_eq!(lists, 2, "asked after the batch, then after the recheck");
     finish(h).await;
+}
+
+/// SB-04: waits (bounded, 10 s) for the driver's busy flag to clear and checks it never cleared
+/// before the fake read the second terminals list. The flag is read first: a false reading means
+/// the driver already applied the empty answer, which the fake sends only after it logged the
+/// list it answers. So the check holds however slowly the machine runs.
+async fn busy_until_second_terminals_list(h: &EngineHandle, stdin_log: &std::path::Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let busy = h.session.has_pending_background_work();
+        let lists = child_read(stdin_log)
+            .into_iter()
+            .filter(|(method, _)| method == "thread/backgroundTerminals/list")
+            .count();
+        if !busy {
+            assert!(
+                lists >= 2,
+                "quiet before Codex listed no terminal ({lists} lists)"
+            );
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "still busy 10 s after the empty list was due"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll (10 s deadline) of the busy flag, never a fixed wait
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
