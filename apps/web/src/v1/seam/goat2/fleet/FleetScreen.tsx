@@ -20,7 +20,7 @@ import {
   isControlPlaneDegraded,
   type HostControlPlaneMetadata,
 } from "../../../../fleet/fleetControlMeta.ts";
-import { createGoat2FleetAdapter, type Goat2FleetView } from "./fleetAdapter";
+import { createGoat2FleetAdapter, fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
 import { FleetAnalysis } from "./FleetAnalysis";
 import { FleetGraphCard } from "./FleetGraphCard";
 import {
@@ -62,8 +62,8 @@ const DOT = {
   waiting: "var(--goat2-disabled-icon, #BDBDBD)",
 } as const;
 
-function dotOf(view: Goat2FleetView, id: string, live: boolean): string {
-  const state = view.records.get(id)?.status.state;
+export function dotOf(view: Goat2FleetView, id: string, live: boolean): string {
+  const state = fleetMachineState(view.records.get(id)?.status);
   if (!live) return DOT.waiting;
   if (state === "online") return DOT.online;
   if (state === "update_needed" || state === "blocked") return DOT.update;
@@ -72,7 +72,7 @@ function dotOf(view: Goat2FleetView, id: string, live: boolean): string {
 
 /** The sidebar sits outside the Fleet panel: blue for needs-you, grey when away, none when healthy. */
 function sidebarDotOf(view: Goat2FleetView, id: string, live: boolean): string | null {
-  const state = view.records.get(id)?.status.state;
+  const state = fleetMachineState(view.records.get(id)?.status);
   if (!live) return DOT.waiting;
   if (state === "online") return null;
   if (state === "update_needed" || state === "blocked") return NEEDS_YOU;
@@ -97,10 +97,10 @@ export function machineLine(
   live: boolean,
   tr: WebTranslate = webT,
 ): string {
-  const state = view.records.get(machine.id)?.status.state;
+  const state = fleetMachineState(view.records.get(machine.id)?.status);
   if (view.refused) return tr("fleet.status.lastKnown");
   if (!live) return tr("fleet.status.reconnecting");
-  if (state === "goat_off") return tr("fleet.status.switchedOff");
+  if (state === "goat_off" || state === "switched_off") return tr("fleet.status.switchedOff");
   if (state === "offline") return tr("fleet.status.offline");
   if (state === "update_needed") return tr("fleet.status.updateAvailable");
   if (state === "blocked") return tr("fleet.status.needsAttention");
@@ -118,17 +118,17 @@ export function overviewAttention(view: Goat2FleetView | null): number | null {
 }
 
 /** The header line: "1 online · 2 running · 1 need you". */
-function summaryLine(view: Goat2FleetView, live: boolean, tr: WebTranslate): string {
+export function summaryLine(view: Goat2FleetView, live: boolean, tr: WebTranslate = webT): string {
   let online = 0;
   let reconnecting = 0;
   let off = 0;
   for (const machine of view.snapshot.machines) {
-    const state = view.records.get(machine.id)?.status.state;
+    const state = fleetMachineState(view.records.get(machine.id)?.status);
     if (!live) {
       if (!view.refused) reconnecting += 1;
     } else if (state === "online") {
       online += 1;
-    } else if (state === "goat_off" || state === "offline") {
+    } else if (state === "goat_off" || state === "switched_off" || state === "offline") {
       off += 1;
     }
   }
