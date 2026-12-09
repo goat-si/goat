@@ -32,7 +32,8 @@ export function demoListing(directoryPath: string): NonNullable<CommandValue["wo
     const name = slash === -1 ? rest : rest.slice(0, slash);
     const path = prefix + name;
     if (seen.has(path)) continue;
-    const ignored = IGNORED_ROOTS.has(path.split("/")[0]!);
+    const slashInPath = path.indexOf("/");
+    const ignored = IGNORED_ROOTS.has(slashInPath === -1 ? path : path.slice(0, slashInPath));
     seen.set(path, { path, kind: slash === -1 ? "file" : "directory", ...(ignored ? { ignored: true } : {}) });
   }
   const entries = [...seen.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

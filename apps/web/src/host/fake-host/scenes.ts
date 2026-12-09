@@ -234,7 +234,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
-      ...(this.lanScene !== null ? { lanConnections: this.lanStatus() } : {}),
+      ...(this.lanScene !== null ? { lanConnections: this.lanStatus(this.lanScene) } : {}),
       ...(this.fleetProviders !== null ? { remoteSettings: true } : {}),
       ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
       ...(this.fleetUsageMachines !== null ? { fleetUsage: true } : {}),
@@ -255,8 +255,7 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.lanScene.holdListener = false;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
-  protected lanStatus(): LanConnectionsStatus & { readonly direct: string } {
-    const scene = this.lanScene!;
+  protected lanStatus(scene: NonNullable<FakeHostState["lanScene"]>): LanConnectionsStatus & { readonly direct: string } {
     if (scene.directModes) return this.directModeStatus(scene);
     const setting = scene.relayOnly ? false : this.settings.lanConnections;
     const leased = !scene.relayOnly && scene.leases.size > 0;

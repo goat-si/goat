@@ -503,7 +503,10 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       } });
       return;
     }
-    if (this.terminalOpens.size >= 256) this.terminalOpens.delete(this.terminalOpens.keys().next().value!);
+    if (this.terminalOpens.size >= 256) {
+      const oldest = this.terminalOpens.keys().next();
+      if (!oldest.done) this.terminalOpens.delete(oldest.value);
+    }
     const result = this.ok({ threadId, terminal: this.terminals.open(frame, cwd) });
     this.terminalOpens.set(clientRequestId, { args, result });
     this.emit({ ...result, reqId });

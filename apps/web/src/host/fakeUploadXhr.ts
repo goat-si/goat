@@ -12,9 +12,9 @@ export function installFakeUploadXhr(upload: (token: string, bytes: Uint8Array) 
       Reflect.deleteProperty(this, "status");
       Reflect.deleteProperty(this, "responseText");
       const parsed = new URL(String(url), window.location.href);
-      const match = /^\/api\/attachments\/upload\/([A-Za-z0-9_.-]+)$/.exec(parsed.pathname);
-      if (parsed.origin === window.location.origin && !parsed.search && match && (method.toUpperCase() === "POST" || method.toUpperCase() === "PUT")) {
-        this.token = match[1]!;
+      const token = /^\/api\/attachments\/upload\/([A-Za-z0-9_.-]+)$/.exec(parsed.pathname)?.[1];
+      if (parsed.origin === window.location.origin && !parsed.search && token !== undefined && (method.toUpperCase() === "POST" || method.toUpperCase() === "PUT")) {
+        this.token = token;
       }
       super.open(method, url, async, username, password);
     }

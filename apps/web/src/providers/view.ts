@@ -201,10 +201,10 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
     }
   }
   // Local kinds the host does not report: its build lacks the driver (lane E lists only built-in drivers).
-  for (const driver of Object.keys(DRIVERS)) {
+  for (const [driver, meta] of Object.entries(DRIVERS)) {
     if (driver === "acpRegistry" || kinds.has(driver)) continue;
     const name = driverLabel(driver);
-    items.push({ key: driver, name, blurb: DRIVERS[driver]!.blurb, badge: webT("providers.badge.notInBuild"), added: false, section: "more", icon: { driver },
+    items.push({ key: driver, name, blurb: meta.blurb, badge: webT("providers.badge.notInBuild"), added: false, section: "more", icon: { driver },
       action: { kind: "none", reason: webT("providers.catalog.driverMissing", { name }) }, cloud: false, installed: false });
   }
   for (const p of PRESETS) {

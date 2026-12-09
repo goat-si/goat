@@ -98,8 +98,8 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       }
       case "update_bot": {
         const i = this.world.bots.findIndex((b) => b.botId === frame.botId);
-        if (i < 0) return this.unavailable("bot_not_found", "not_found", "No such bot.");
-        const prev = this.world.bots[i]!;
+        const prev = this.world.bots[i];
+        if (prev === undefined) return this.unavailable("bot_not_found", "not_found", "No such bot.");
         const bot: BotProfile = {
           ...prev,
           ...(frame.name !== undefined ? { name: frame.name } : {}),
@@ -729,8 +729,9 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           return this.unavailable("not_available", "unavailable", "Secrets vault is not available on this host yet.");
         }
         const idx = this.managedSecrets.findIndex((e) => e.id === frame.id);
-        if (idx === -1) return this.unavailable("not_found", "not_found", `Secret "${frame.id}" not found.`);
-        const updated: ManagedSecretEntry = { ...this.managedSecrets[idx]!, rotatedAt: this.opts.now() };
+        const current = this.managedSecrets[idx];
+        if (current === undefined) return this.unavailable("not_found", "not_found", `Secret "${frame.id}" not found.`);
+        const updated: ManagedSecretEntry = { ...current, rotatedAt: this.opts.now() };
         this.managedSecrets[idx] = updated;
         return this.ok({ secret: { ...updated } });
       }

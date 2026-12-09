@@ -208,9 +208,10 @@ export class FakeProviders {
         const e = this.entry(f.instanceId);
         if (!e) return this.missing(f.instanceId);
         if (e.setup && !e.setup.canInstall) return { ok: false, error: { code: "failed_precondition", reason: "install_unsupported", message: "This provider cannot be installed from GOAT.", retryable: false } };
-        const state: ProviderInstallState = { driver: e.driver, operationId: `install-${++this.seq}`, phase: "downloading", downloadedBytes: 0, totalBytes: 40_000_000, version: e.probe.version ?? "1.0.0", installedVersion: e.probe.installed ? e.probe.version : null, canRemove: false, message: null };
+        const operationId = `install-${++this.seq}`;
+        const state: ProviderInstallState = { driver: e.driver, operationId, phase: "downloading", downloadedBytes: 0, totalBytes: 40_000_000, version: e.probe.version ?? "1.0.0", installedVersion: e.probe.installed ? e.probe.version : null, canRemove: false, message: null };
         this.replace({ ...e, install: state });
-        this.stepInstall(e.instanceId, state.operationId!, 0);
+        this.stepInstall(e.instanceId, operationId, 0);
         return { ok: true, value: { installState: state } };
       }
       case "provider_install_cancel": {

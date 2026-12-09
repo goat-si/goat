@@ -529,9 +529,9 @@ export abstract class FakeHostState {
       const at = this.opts.now();
       this.append(t, { type: "item.completed", runId, item: item(t.card.id, runId, `it-${runId}`, at, { type: "assistant_message", messageId: `m-${runId}`, text: "Demo host: no engine is connected here, so nothing ran.", streaming: false }), engineLocator: null });
       this.append(t, { type: "run.finished", runId, outcome: "completed" });
-      const q = this.queued(t);
+      const oldest = this.queued(t)[0];
       this.touch(t, { status: "idle", latestAnswerExcerpt: "Demo host: no engine is connected here, so nothing ran.", latestRunCompletedAt: at, latestRunOutcome: "completed" });
-      if (q.length) this.startDemoRun(t, [q[0]!]);
+      if (oldest !== undefined) this.startDemoRun(t, [oldest]);
     }, this.opts.runStepMs);
   }
 }

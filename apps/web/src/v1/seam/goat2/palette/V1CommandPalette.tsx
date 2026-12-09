@@ -17,12 +17,14 @@ export type V1CommandPaletteProps = PaletteHostPort;
 
 export function V1CommandPalette(props: V1CommandPaletteProps) {
   const latestRef = useLatestRef(props);
+  const { cloneProject, cancelProjectClone } = props;
 
   // Keep a stable object identity while reactive fields are unchanged,
   // and update synchronously via useLayoutEffect so consumers subscribed to usePalettePort() see the port on render 1.
   const nextSnapshot: PaletteHostPort = {
-    ...(props.cloneProject ? { cloneProject: (input) => latestRef.current.cloneProject!(input) } : {}),
-    ...(props.cancelProjectClone ? { cancelProjectClone: (id) => latestRef.current.cancelProjectClone!(id) } : {}),
+    // The latest handler when the host still offers one, else the one this snapshot was built with.
+    ...(cloneProject ? { cloneProject: (input) => (latestRef.current.cloneProject ?? cloneProject)(input) } : {}),
+    ...(cancelProjectClone ? { cancelProjectClone: (id) => (latestRef.current.cancelProjectClone ?? cancelProjectClone)(id) } : {}),
     // Forward exactly the arguments given (a call for this machine has no machine).
     browse: (...args) => latestRef.current.browse(...args),
     openProjectFolder: (...args) => latestRef.current.openProjectFolder(...args),

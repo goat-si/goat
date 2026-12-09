@@ -125,7 +125,7 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
         if (frame.release) this.lanScene.leases.delete(frame.leaseId);
         else this.lanScene.leases.add(frame.leaseId);
         queueMicrotask(() => { for (const subId of this.hostStatusSubs) this.emitHostStatus(subId); });
-        return this.ok({ lanConnections: this.lanStatus() });
+        return this.ok({ lanConnections: this.lanStatus(this.lanScene) });
       }
       // Tailscale's peer list and the GOAT probes need a real host; only the serveTailnetPeers() scene answers.
       case "tailnet_peers_list":
@@ -156,7 +156,8 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
         let sourceSeq: number;
         if (frame.runId !== undefined) {
           const endIdx = source.lines.findIndex((l) => l.type === "run.finished" && l.runId === frame.runId);
-          if (endIdx < 0) {
+          const endLine = source.lines[endIdx];
+          if (endLine === undefined) {
             const started = source.lines.some((l) => l.type === "run.started" && l.runId === frame.runId);
             if (started) return this.fail("not_allowed", "Cannot fork from an in-progress run.");
             return this.fail("invalid_request", `No completed run ${frame.runId} found in thread.`);
@@ -168,7 +169,7 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
             else if (l.type === "input.delivered" && l.outcome === "accepted") deliveredInputIds.add(l.inputId);
           }
           sliceLines = prefix.filter((l) => l.type !== "input.accepted" || deliveredInputIds.has(l.inputId));
-          sourceSeq = source.lines[endIdx]!.seq;
+          sourceSeq = endLine.seq;
         } else {
           sliceLines = [...source.lines];
           sourceSeq = source.lines.at(-1)?.seq ?? 0;

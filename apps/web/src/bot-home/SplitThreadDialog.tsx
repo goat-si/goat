@@ -25,8 +25,8 @@ export function SplitThreadDialog({ cards, currentThreadId, onClose, onSelect }:
       if (e.key === "Escape") { e.stopPropagation(); onClose(); }
       if (e.key === "Tab") {
         const items = Array.from(dialog.current?.querySelectorAll<HTMLElement>("input, button") ?? []);
-        if (!items.length) return;
-        const first = items[0]!, last = items[items.length - 1]!;
+        const first = items[0], last = items.at(-1);
+        if (first === undefined || last === undefined) return;
         if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
         else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
       }
