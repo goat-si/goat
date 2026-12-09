@@ -49,7 +49,17 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
   if (host && scene === null) mount(host, {});
   else void Promise.all([
     host ?? import("./host/demoHost.ts").then(({ createDemoHost }) => createDemoHost(new URLSearchParams(location.search), scene)),
-    scene === null ? {} : import("./scenes.ts").then(({ sceneUi }) => sceneUi(scene)),
+    scene === null
+      ? {}
+      : import("./scenes.ts").then(
+          ({ sceneUi }) => sceneUi(scene),
+          // A real host (desktop, ?host=, hosted) ignores ?fake= for its connection: a scene chunk that did not load only
+          // costs the scene's layout, never the app. The fake host has nothing real to fall back to.
+          (error: unknown) => {
+            if (host) return {};
+            throw error;
+          },
+        ),
   ]).then(
     ([loaded, sceneState]) => mount(loaded, sceneState),
     // A chunk did not load: the root error screen says so (and reloads once for a stale chunk).

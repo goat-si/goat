@@ -431,12 +431,14 @@ const afterFirstPaint = createAfterFirstPaint({
  * synchronous and may run each shim's `version`, so it waits for the first window's paint (afterFirstPaint): a host
  * that is already running is ready within milliseconds, while the page is still loading.
  */
-function syncCliShimsOnce(state?: HostState): void {
+// _readyState: the state that made the host ready; the deferred sync reads supervisor.state when it runs instead.
+function syncCliShimsOnce(_readyState?: HostState): void {
   // The host starts only after installSubsystems() (whenReady), which loads cliShim.ts.
   if (cliShimSynced || !subsystemsInstalled) return;
   cliShimSynced = true;
-  const runningServiceHost = state?.mode === "attached" && state.owner === "service";
   afterFirstPaint.run("cli-shim sync", () => {
+    // Read when the sync runs: the host may have been replaced or stopped since it was first ready.
+    const current = supervisor.state;
     try {
       lazy.syncCliShimsAtStartup({
         packaged: app.isPackaged,
@@ -445,7 +447,7 @@ function syncCliShimsOnce(state?: HostState): void {
         resourcesPath: process.resourcesPath,
         homeDir: homedir(),
         expectedVersion: expectedHostVersion,
-        runningServiceHost,
+        runningServiceHost: current.mode === "attached" && current.owner === "service",
         log,
       });
     } catch (error) {
@@ -888,8 +890,9 @@ function createWindow(): BrowserWindow {
       return;
     }
     if (!isAppUrl(win.webContents.getURL())) return;
-    // Linux can miss ready-to-show (v1 DesktopWindow.ts reveals on did-finish-load there too): the app page loaded.
-    afterFirstPaint.painted("did-finish-load");
+    // Linux can miss ready-to-show (v1 DesktopWindow.ts:822-824 reveals on did-finish-load there too). Elsewhere the
+    // page loads before its first frame, so only ready-to-show (or the cap) opens the gate.
+    if (process.platform === "linux") afterFirstPaint.painted("did-finish-load");
     clearDevelopmentLoadRetry();
     developmentLoadRetryIndex = 0;
     if (process.platform === "darwin") syncMacosWindowButtons(win);

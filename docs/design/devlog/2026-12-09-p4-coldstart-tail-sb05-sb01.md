@@ -30,8 +30,9 @@ Baseline `origin/goat2` at `3676f7f336` (2026-12-09).
   build and `entryIsolation.test.ts` fail if it comes back. V1Fixture is left: it is reached through `@v1/surfaces`,
   which the entry needs anyway, and moving it means importing v1 internals from `main.tsx` for 1.7 KB.
 - Desktop: new `apps/desktop/src/app/afterFirstPaint.ts`, a gate that queues work until the first app window's
-  `ready-to-show` or its app page's `did-finish-load` (Linux can miss `ready-to-show`; v1 `DesktopWindow.ts` reveals
-  on both there), or a 10 s cap from the window's creation, so work still runs when a window never paints. It then runs
+  `ready-to-show` (on Linux also its app page's `did-finish-load`: Linux can miss `ready-to-show`, and v1
+  `DesktopWindow.ts:822-824` reveals on both there; elsewhere the page loads before its first frame), or a 10 s cap from
+  the window's creation, so work still runs when a window never paints. It then runs
   each task in its own macrotask (`setImmediate`) and logs `boot: first app window painted (<signal>) N ms after it
   was created`. Through it run the CLI shim sync and `registerDefaultProtocolClients`. The tray and system-wake hooks
   move after `createWindow()` (same tick, so no tray feed can arrive before the tray exists).
@@ -40,6 +41,21 @@ Baseline `origin/goat2` at `3676f7f336` (2026-12-09).
   `DesktopUpdates.check` answers "not checked", and that version is never asked again. Its automatic first check is
   already 15 s after `configure()`, and `configure()` only starts asynchronous I/O. Nothing under
   `apps/desktop/src/updates/` changes.
+
+## A-Gate (Grok 4.7 xhigh, read-only, 2026-12-09)
+GO-with-fixes, no P0/P1. The updater P1 risk (above) was raised mid-audit and fixed before its verdict. Its three P2s
+are folded:
+
+- A real host with `?fake=` (desktop, `?host=`, hosted) mounts with no scene state when `scenes.ts` fails to load,
+  instead of the fatal screen; the fake host still fails loudly.
+- `did-finish-load` opens the gate on Linux only.
+- The deferred shim sync reads `supervisor.state` when it runs (a service host may have replaced the one that was ready).
+  The call site keeps `syncCliShimsOnce(state)`, which `cliShim.test.ts` pins.
+
+GOAT 1 (`916b5ccc1b2`, per the auditor): `DesktopApp.ts:366` configures updates before the window, first check after a
+15 s sleep; `DesktopCliShim.install` writes a launcher file without running binaries; Windows protocol clients register
+in `DesktopClerk.ts:185-195` before ready. No post-paint deferral there; GOAT 2's shim sync is heavier (it runs
+`version`), which is why it moves.
 - Not touched (non-overlap): `apps/desktop/src/updates/`, `screen/`, `preview/`, `apps/web/src/host/demo*`.
 
 ## Active Branches/SHAs

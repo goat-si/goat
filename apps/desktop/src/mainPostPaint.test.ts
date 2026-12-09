@@ -56,7 +56,14 @@ describe("desktop boot: post-paint work waits for the first window (SB-01)", () 
     const show = create.slice(create.indexOf('win.once("ready-to-show", () => {'));
     assert.match(show.slice(0, 200), /afterFirstPaint\.painted\("ready-to-show"\);/u);
     const loaded = create.slice(create.indexOf('win.webContents.on("did-finish-load", () => {'));
-    assert.match(loaded.slice(0, 400), /isAppUrl\(win\.webContents\.getURL\(\)\)\) return;[\s\S]*afterFirstPaint\.painted\("did-finish-load"\);/u);
+    assert.match(loaded.slice(0, 600), /isAppUrl\(win\.webContents\.getURL\(\)\)\) return;[\s\S]*if \(process\.platform === "linux"\) afterFirstPaint\.painted\("did-finish-load"\);/u);
+  });
+
+  it("reads whether a service host runs when the deferred shim sync runs, not when the host first was ready", () => {
+    const sync = body("function syncCliShimsOnce(", "\n}\n");
+    const task = sync.slice(sync.indexOf("afterFirstPaint.run("));
+    assert.match(task, /const current = supervisor\.state/u);
+    assert.match(task, /runningServiceHost: current\.mode === "attached" && current\.owner === "service"/u);
   });
 });
 
