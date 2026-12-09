@@ -141,7 +141,6 @@ function RemoteReportCard({ report, findActive }: { readonly report: RemoteRepor
             type="button"
             onClick={open}
             aria-busy={locating || undefined}
-            title={t("chat.remoteReport.openThread")}
             data-remote-report-open=""
             className="min-w-0 truncate rounded-sm text-left font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring"
           >

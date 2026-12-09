@@ -7,6 +7,8 @@ import {
   type NativeMemoryHarness,
 } from "../../testing/memoryNativeHarness";
 const history = vi.hoisted(() => ({ allowed: true, select: vi.fn() }));
+const copied = vi.hoisted(() => ({ copyThreadShell: vi.fn(async () => true) }));
+vi.mock("../../lib/copyThreadReference", () => copied);
 vi.mock("../goat-bot/useMobileThreadFollowMenu", () => ({
   useMobileThreadFollowMenu: () => ({ actions: [], select: () => {}, dialog: null }),
 }));
@@ -78,7 +80,7 @@ afterEach(async () => {
   h?.dispose();
 });
 
-it("hides remote thread actions and keeps the route's subtitle, such as a reconnect status", async () => {
+it("keeps Copy thread on a remote thread, hides its other actions and keeps the route's subtitle", async () => {
   h = createNativeMemoryHarness();
   const props = {
     title: "Remote thread",
@@ -105,6 +107,14 @@ it("hides remote thread actions and keeps the route's subtitle, such as a reconn
   expect(view.container.textContent).not.toContain("Computer use history");
   expect(view.container.textContent).toContain("Reconnecting…");
   expect(view.container.textContent).not.toContain("Manage this thread on Studio Mac.");
+  // Copy thread is first-class on every thread, here, on a linked machine or behind a hub (owner 2026-12-10).
+  expect(view.container.textContent).toContain("Copy thread");
+  await view.click("Copy thread");
+  expect(copied.copyThreadShell).toHaveBeenCalledWith({
+    environmentId: nativeEnv,
+    id: "goat2-remote:studio:thread",
+    title: "Remote thread",
+  });
 });
 it("keeps memory management out of persistent headers on both platforms", async () => {
   h = createNativeMemoryHarness();

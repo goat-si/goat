@@ -470,7 +470,7 @@ export function ComposerThreadNodeView({ node, selected, editor, deleteNode }: N
           </span>
         ) : null}
         {/* A pasted or picked thread comes off with one click as well as with Backspace. */}
-        {editor.isEditable ? (
+        {editor?.isEditable === true ? (
           <button
             type="button"
             tabIndex={-1}
