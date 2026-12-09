@@ -22,6 +22,7 @@ import { observeResize } from "~/lib/observeResize";
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { SaveAsArtifactButton } from "../../seam/components/chat/SaveAsArtifactButton";
 import { buildLiveVisualArtifactHtml } from "../../seam/components/chat/liveVisualArtifact";
+import { useWebT } from "~/seam/goat2/timeline/webI18n";
 
 /** GOAT 2 (Artifacts P1-D): the page's own HTML for "Save as artifact" (a minted asset URL or a data: URL). */
 async function fetchHtmlRenderPage(src: string | undefined): Promise<string> {
@@ -141,6 +142,7 @@ export function HtmlRenderDialog(props: {
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onClose: () => void;
 }) {
+  const t = useWebT();
   const [zoom, setZoom] = useState(1);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
@@ -165,11 +167,13 @@ export function HtmlRenderDialog(props: {
         className="row-start-1"
         initialFocus={closeButtonRef}
       >
-        <DialogTitle className="sr-only">Expanded {props.htmlRender.title} preview</DialogTitle>
+        <DialogTitle className="sr-only">
+          {t("chat.visualExpandedTitle", { title: props.htmlRender.title })}
+        </DialogTitle>
         <div className="relative w-[92vw]">
           <Button
             ref={closeButtonRef}
-            aria-label="Close"
+            aria-label={t("previewSessions.close")}
             size="icon-xs"
             variant="media-close"
             className="absolute right-0 -top-10 z-20"
@@ -203,7 +207,7 @@ export function HtmlRenderDialog(props: {
               <span className="truncate">{props.htmlRender.title}</span>
               <div className="flex shrink-0 items-center gap-1">
                 <Button
-                  aria-label="Zoom out"
+                  aria-label={t("browser.preview.zoomOut")}
                   size="icon-sm"
                   variant="ghost"
                   disabled={zoom === 0.5}
@@ -212,7 +216,7 @@ export function HtmlRenderDialog(props: {
                   <MinusIcon />
                 </Button>
                 <Button
-                  aria-label="Reset zoom"
+                  aria-label={t("browser.preview.resetZoom")}
                   size="sm"
                   variant="ghost"
                   onClick={() => setZoom(1)}
@@ -220,7 +224,7 @@ export function HtmlRenderDialog(props: {
                   {Math.round(zoom * 100)}%
                 </Button>
                 <Button
-                  aria-label="Zoom in"
+                  aria-label={t("browser.preview.zoomIn")}
                   size="icon-sm"
                   variant="ghost"
                   disabled={zoom === 2}

@@ -16,6 +16,7 @@ import {
 import { memo, useEffect, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
+import { useWebT } from "~/seam/goat2/timeline/webI18n";
 import { useAssetHostConnectionOpen, useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
 import { observeResize } from "~/lib/observeResize";
 
@@ -50,6 +51,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
     readonly message: string;
   }) => void;
 }) {
+  const t = useWebT();
   const { attachmentId, title, mode } = props.htmlRender;
   const lru = getSharedWidgetViewportLru();
   const lruId = `html-render:${attachmentId}`;
@@ -165,7 +167,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
                 render={
                   <Button
                     type="button"
-                    aria-label="Open full screen"
+                    aria-label={t("chat.visualFullScreen")}
                     size="icon-xs"
                     variant="ghost"
                     className="text-muted-foreground hover:text-foreground"
@@ -180,8 +182,8 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
                       else
                         toastManager.add({
                           type: "error",
-                          title: "Page unavailable",
-                          description: "Reconnect to the environment and try again.",
+                          title: t("chat.visualPageUnavailable"),
+                          description: t("chat.visualPageUnavailableHint"),
                         });
                     }}
                   />
@@ -189,7 +191,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
               >
                 <Maximize2Icon className="size-3.5" />
               </TooltipTrigger>
-              <TooltipPopup side="left">Open full screen</TooltipPopup>
+              <TooltipPopup side="left">{t("chat.visualFullScreen")}</TooltipPopup>
             </Tooltip>
           </div>
         </header>
@@ -200,7 +202,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
             held ? (
               failed ? (
                 <p className="flex size-full items-center justify-center text-muted-foreground text-xs">
-                  Unable to load {title}
+                  {t("chat.visualLoadFailed", { title })}
                 </p>
               ) : null
             ) : (
@@ -209,7 +211,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
                   resetKeys={[attachmentId, src]}
                   fallback={
                     <p className="flex size-full items-center justify-center text-muted-foreground text-xs">
-                      Unable to render {title}
+                      {t("chat.visualRenderFailed", { title })}
                     </p>
                   }
                 >
@@ -246,12 +248,12 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
               className="flex size-full flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-border bg-muted/30 px-4 text-center text-xs text-muted-foreground hover:bg-muted/50"
             >
               <span className="font-medium text-foreground">{title}</span>
-              <span>Click or scroll back to restore visual</span>
+              <span>{t("chat.visualRestore")}</span>
             </button>
           )
         ) : failed ? (
           <p className="flex size-full items-center justify-center text-muted-foreground text-xs">
-            Unable to load {title}
+            {t("chat.visualLoadFailed", { title })}
           </p>
         ) : null}
       </div>
@@ -265,7 +267,7 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
           <div className="flex min-w-0 items-center gap-1.5">
             <TriangleAlertIcon className="size-3.5 shrink-0 text-destructive" />
             <span className="truncate text-muted-foreground">
-              Visual error: {runtimeError.message}
+              {t("chat.visualError", { error: runtimeError.message })}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1">
@@ -285,13 +287,13 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
               }}
             >
               <WrenchIcon className="size-3" />
-              <span>Fix visual</span>
+              <span>{t("chat.visualFix")}</span>
             </Button>
             <Button
               type="button"
               size="icon-xs"
               variant="ghost"
-              aria-label="Dismiss visual error"
+              aria-label={t("chat.visualDismiss")}
               onClick={() => setErrorDismissed(true)}
             >
               <XIcon className="size-3" />
