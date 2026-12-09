@@ -1140,6 +1140,7 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
     doorbell.ring(crate::push::doorbell::DoorbellEvent {
         kind: crate::push::sign::PushKind::NeedsYou,
         thread_id: thread.clone(),
+        bot_id: None,
     });
     tokio::time::timeout(Duration::from_secs(10), async {
         while doorbell.stats().skipped_gate != 1 {

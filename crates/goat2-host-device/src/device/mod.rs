@@ -26,6 +26,7 @@ mod phone_relay;
 mod physical_ios_wiring_tests;
 #[cfg(test)]
 mod proxy_tests;
+mod remote_phone;
 #[cfg(test)]
 mod seam_tests;
 mod serve_emu_idle;

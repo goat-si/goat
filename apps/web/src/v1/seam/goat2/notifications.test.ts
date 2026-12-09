@@ -17,7 +17,9 @@ import {
   playPresetNotificationSound,
   type AudibleNotificationSoundPreset,
 } from "../../../notifications/soundPresets.ts";
-import { openThreadPatch } from "../../../notifications/ThreadNotifications.tsx";
+import { openThreadPatch, threadsOnScreen } from "../../../notifications/ThreadNotifications.tsx";
+import { setActiveInboxThreadId } from "../../../inbox/inboxSelection.ts";
+import { DEFAULT_UI } from "../../../ui-state/uiState.ts";
 import { v1Notifications } from "./notifications.ts";
 
 const T0 = "2026-11-29T00:00:00.000Z";
@@ -60,7 +62,7 @@ function harness(opts: {
     fromCache: false,
     state: { cards: {} as Record<string, ThreadCard>, bots: opts.bots ?? {}, cardsCaughtUp: true },
   };
-  const shown: Array<{ title: string; body?: string; tag: string; silent?: boolean; click: () => void; closed: boolean; closes: number }> = [];
+  const shown: Array<{ title: string; body?: string; tag: string; silent?: boolean; requireInteraction?: boolean; click: () => void; closed: boolean; closes: number }> = [];
   const sounds: string[] = [];
   const soundChecks: Array<{ kind: string; shouldPlay: () => boolean }> = [];
   const opened: string[] = [];
@@ -68,7 +70,14 @@ function harness(opts: {
   let reveals = 0;
   const focusListeners = new Set<() => void>();
   const modeListeners = new Set<() => void>();
-  const page = { focused: false, open: [] as string[], permission: "granted" as ReturnType<NotificationEnv["permission"]>, mode: opts.mode ?? "notifications-and-sound" };
+  const page = {
+    focused: false,
+    windows: false,
+    inboxFocused: false,
+    open: [] as string[],
+    permission: "granted" as ReturnType<NotificationEnv["permission"]>,
+    mode: opts.mode ?? "notifications-and-sound",
+  };
   const prefs = {
     threadAlerts: opts.threadAlerts ?? "needs_you",
     botAlerts: opts.botAlerts ?? "needs_you",
@@ -77,7 +86,7 @@ function harness(opts: {
   const env: NotificationEnv = {
     now: () => Date.parse(at(60)),
     focused: () => page.focused,
-    windows: () => false,
+    windows: () => page.windows,
     permission: () => page.permission,
     show: (title, options, onClick) => {
       const entry = { title, ...options, click: onClick, closed: false, closes: 0 };
@@ -103,6 +112,7 @@ function harness(opts: {
     botAlerts: () => prefs.botAlerts as BotAlerts,
     soundPresets: () => prefs.soundPresets,
     openThreadIds: () => page.open,
+    inboxFocused: () => page.inboxFocused,
     open: (id) => opened.push(id),
     announce: (text) => spoken.push(text),
   });
@@ -898,4 +908,81 @@ it("keeps the remote approval banner and its click target on the owning machine"
   h.shown[0]!.click();
   expect(h.opened).toEqual([threadKey("shared", machine)]);
   h.stop();
+});
+
+describe("Slice N-0 cross-surface notification fixes", () => {
+  it("threadsOnScreen includes splitThreadId in bots mode and the active Inbox detail thread in inbox mode", () => {
+    const bots = { builder: { botId: "builder", name: "Builder", sessionThreadId: "bot-main" } as BotProfile };
+    const state = {
+      cards: { "bot-main": card("bot-main", { kind: "bot", botId: "builder" }) },
+      bots,
+    };
+    expect(
+      threadsOnScreen(
+        { ...DEFAULT_UI, mode: "bots", botId: "builder", panelOpen: true, panelThreadId: "worker-1", splitThreadId: "split-1" },
+        state,
+      ),
+    ).toEqual(["bot-main", "worker-1", "split-1"]);
+
+    setActiveInboxThreadId("inbox-thread-1");
+    try {
+      expect(threadsOnScreen({ ...DEFAULT_UI, mode: "inbox" }, state)).toEqual(["inbox-thread-1"]);
+    } finally {
+      setActiveInboxThreadId(null);
+    }
+    expect(threadsOnScreen({ ...DEFAULT_UI, mode: "inbox" }, state)).toEqual([]);
+  });
+
+  it("suppresses OS banners and completion sounds while focused on Inbox, and silences the selected item completely", () => {
+    const bots = { builder: { botId: "builder", name: "Builder", sessionThreadId: "bot" } as BotProfile };
+    const h = harness({ bots, threadAlerts: "needs_you_and_results", botAlerts: "needs_you_and_results" });
+    h.push(
+      card("bot", { kind: "bot", botId: "builder" }),
+      card("w-selected", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], status: "running" }),
+      card("w-other", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], status: "running" }),
+      card("u-done", { status: "running" }),
+    );
+    h.page.focused = true;
+    h.page.inboxFocused = true;
+    h.page.open = ["w-selected"];
+
+    // Selected inbox item: banner OFF and sound OFF.
+    h.push(card("w-selected", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], ...ask("approval", "Push?") }));
+    expect(h.shown).toHaveLength(0);
+    expect(h.sounds).toEqual([]);
+
+    // Non-selected completion while triaging Inbox: banner OFF and completion sound OFF.
+    h.push(card("u-done", { status: "idle", latestRunCompletedAt: at(2), latestRunOutcome: "completed" }));
+    expect(h.shown).toHaveLength(0);
+    expect(h.sounds).toEqual([]);
+
+    // Non-selected bot needs_you while triaging Inbox: OS banner OFF, optional needs-input sound ON.
+    h.push(card("w-other", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], ...ask("question", "Branch?") }));
+    expect(h.shown).toHaveLength(0);
+    expect(h.sounds).toEqual(["input"]);
+    h.stop();
+  });
+
+  it("uses hashed 16-hex bot tags, tracks bot banners for focus cleanup, and sets Windows requireInteraction on input+completion", () => {
+    const bots = { builder: { botId: "builder", name: "Builder", sessionThreadId: "bot" } as BotProfile };
+    const h = harness({ bots, threadAlerts: "needs_you_and_results", botAlerts: "needs_you_and_results" });
+    h.page.windows = true;
+    h.push(
+      card("bot", { kind: "bot", botId: "builder" }),
+      card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], status: "running" }),
+      card("u", { status: "running" }),
+    );
+    h.push(card("u", ask("approval", "Deploy?")));
+    h.push(card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], ...ask("question", "Which env?") }));
+    expect(h.shown).toHaveLength(2);
+    expect(h.shown[0]!.requireInteraction).toBe(true);
+    expect(h.shown[1]!.requireInteraction).toBe(true);
+    expect(h.shown[1]!.silent).toBe(true);
+    expect(h.shown[1]!.tag).toMatch(/^[0-9a-f]{16}$/);
+    // Bot banner is tracked and closes on window focus.
+    h.focus();
+    expect(h.shown[0]!.closed).toBe(true);
+    expect(h.shown[1]!.closed).toBe(true);
+    h.stop();
+  });
 });

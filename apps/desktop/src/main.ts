@@ -143,7 +143,7 @@ import { createDevelopmentLoadController, createRendererRecovery } from "./windo
 import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
 import { createMainQuit } from "./mainQuit.ts";
 import { createMainIpcHandlers } from "./mainIpcHandlers.ts";
-import { beginDesktopHostStart, desktopMenuActions, desktopTrayOptions, logDesktopStartup, protocolClientOptions } from "./mainReady.ts";
+import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, protocolClientOptions } from "./mainReady.ts";
 import { desktopSettingsDeps } from "./mainSettingsBridge.ts";
 import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
 import { createAfterFirstPaint, FIRST_PAINT_CAP_MS } from "./app/afterFirstPaint.ts";
@@ -205,7 +205,7 @@ const DATA_DIR = resolveDesktopDataDir(CHANNEL, process.env, homedir());
 const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
 registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
-app.setName(RUNTIME_APP_NAME);
+configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
 app.setPath("userData", join(DATA_DIR, "desktop"));
 const versionLabel = `${build.branch} ${build.commit}${build.dirty ? "+dirty" : ""}`;
 const startedInBackground = backgroundRelaunch(process.argv);
@@ -914,11 +914,11 @@ if (!app.requestSingleInstanceLock()) {
     if (liveAppWindows().length === 0) createWindow();
     // The first window is loading: the tray and the system-wake hooks are built while its renderer starts (SB-01). No
     // tray feed can come before this: it comes from the page over IPC, on a later turn.
-    desktopTray = lazy.installDesktopTray(desktopTrayOptions({
+    desktopTray = installDesktopTraySafe({
       DISPLAY_NAME, pickTrayAction, liveAppWindows, stopAllComputerUseFromMain,
       onComputerUseCleared: () => desktopTray?.updateComputerUse(null),
-      activateTrayWindow,
-    }));
+      activateTrayWindow, identity: CHANNEL, lazy, log,
+    });
     app.once('will-quit', () => desktopTray?.destroy());
     const stopSystemWake = lazy.installDesktopSystemWake(
       powerMonitor,

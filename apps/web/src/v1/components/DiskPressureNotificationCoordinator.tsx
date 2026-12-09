@@ -111,10 +111,7 @@ function DiskNotice(props: { readonly environmentId: EnvironmentId; readonly lab
         notification.addEventListener("click", () => {
           notification.close();
           window.focus();
-          void (window.goat2Desktop
-            ? window.goat2Desktop.revealWindow()
-            : window.desktopBridge?.revealWindow?.()
-          )?.catch(() => undefined);
+          void window.goat2Desktop?.revealWindow()?.catch(() => undefined);
           open();
         });
         return true;
