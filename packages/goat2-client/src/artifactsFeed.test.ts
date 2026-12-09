@@ -1,0 +1,110 @@
+// Artifacts feed core (Part 3 slice 5A): host-status gating, paged reads merged with live updates, resync and the
+// remote scope, through structural ports only.
+import { describe, expect, it } from "vitest";
+import type { ArtifactRecord, ClientFrame, HostFrame } from "@goat2/contracts-rs";
+import type { CommandResult } from "./wire.ts";
+import type { HostStatusFrame } from "./remoteCaps.ts";
+import {
+  ArtifactsFeedController,
+  EMPTY_ARTIFACTS_FEED,
+  artifactsScopeKey,
+  type ArtifactListRequest,
+  type ArtifactsFeed,
+  type HostStatusFeedEvent,
+} from "./artifactsFeed.ts";
+
+const REMOTE = { nodeId: "studio-node", name: "Mac Studio" };
+
+function record(id: string, createdAtMs: number, updatedAtMs = createdAtMs, latestVersion = 1): ArtifactRecord {
+  return {
+    artifactId: id, title: id, kind: "html", status: "active", latestVersion, latestVersionId: "v-" + id + "-" + latestVersion,
+    capabilities: { ai: false, storage: false, offlineSnapshot: false, share: false }, origin: "local", createdAtMs, updatedAtMs,
+  };
+}
+
+function harness(pages: Array<{ artifacts: ArtifactRecord[]; nextCursor?: string }>) {
+  const sent: ClientFrame[] = [];
+  const lists: ArtifactListRequest[] = [];
+  const pending: Array<(r: CommandResult) => void> = [];
+  let statusCb: ((s: HostStatusFrame | null, e: HostStatusFeedEvent) => void) | null = null;
+  let n = 0;
+  const controller = new ArtifactsFeedController(
+    (f) => sent.push(f),
+    (p) => p + "-" + ++n,
+    { watch: (cb) => { statusCb = cb; return () => { statusCb = null; }; } },
+    (frame) => { lists.push(frame); return new Promise((resolve) => pending.push(resolve)); },
+  );
+  let feed: ArtifactsFeed | null = null;
+  const stop = controller.watch((f) => { feed = f; });
+  const status = (fields: Record<string, unknown>) => statusCb?.({ type: "host_status", subId: "s", ...fields } as unknown as HostStatusFrame, "status");
+  const answerList = async () => {
+    const page = pages.shift() ?? { artifacts: [] };
+    pending.shift()?.({ type: "command_result", reqId: "r", ok: true, value: { artifactList: page } } as unknown as CommandResult);
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  };
+  return { controller, sent, lists, status, answerList, stop, watching: () => statusCb !== null, feed: () => feed as unknown as ArtifactsFeed };
+}
+
+const updated = (subId: string, artifact: ArtifactRecord, deleted = false) => ({ type: "artifact_updated", subId, artifact, ...(deleted ? { deleted: true } : {}) }) as unknown as HostFrame;
+const subIdOf = (sent: ClientFrame[]) => (sent.filter((f) => f.type === "subscribe_artifacts").at(-1) as { subId: string } | undefined)?.subId;
+
+describe("ArtifactsFeedController", () => {
+  it("names scopes by machine", () => {
+    expect(artifactsScopeKey(null)).toBe("local");
+    expect(artifactsScopeKey(REMOTE)).toBe("m:studio-node");
+  });
+
+  it("sends nothing before host_status says the host has artifacts", () => {
+    const h = harness([]);
+    h.controller.onOpen();
+    h.controller.use(null);
+    h.status({});
+    expect(h.sent).toEqual([]);
+    expect(h.feed().scopes.local?.status).toBe("unavailable");
+  });
+
+  it("reads every page and keeps a change the feed reported while the list was read", async () => {
+    const h = harness([{ artifacts: [record("b", 2)], nextCursor: "c1" }, { artifacts: [record("a", 1)] }]);
+    h.controller.onOpen();
+    h.status({ artifacts: true });
+    h.controller.use(null);
+    const sub = subIdOf(h.sent)!;
+    h.controller.onFrame(updated(sub, record("a", 1, 5, 2)));
+    h.controller.onFrame(updated(sub, record("c", 3)));
+    h.controller.onFrame(updated(sub, record("b", 2), true));
+    await h.answerList();
+    expect(h.lists[1]).toMatchObject({ type: "artifact_list", cursor: "c1" });
+    await h.answerList();
+    const scope = h.feed().scopes.local;
+    expect(scope?.status).toBe("ready");
+    expect(scope?.artifacts.map((a) => a.artifactId + "@" + a.latestVersion)).toEqual(["c@1", "a@2"]);
+  });
+
+  it("re-lists on artifacts_resync and keeps the published list object when nothing changed", async () => {
+    const h = harness([{ artifacts: [record("a", 1)] }, { artifacts: [record("a", 1)] }]);
+    h.controller.onOpen();
+    h.status({ artifacts: true });
+    h.controller.use(null);
+    await h.answerList();
+    const before = h.feed().scopes.local;
+    h.controller.onFrame({ type: "error", subId: subIdOf(h.sent)!, code: "artifacts_resync", message: "" } as unknown as HostFrame);
+    expect(h.sent.filter((f) => f.type === "subscribe_artifacts")).toHaveLength(2);
+    await h.answerList();
+    expect(h.feed().scopes.local).toBe(before);
+  });
+
+  it("serves another machine only when the host forwards artifacts, and stops watching status when unused", () => {
+    const h = harness([]);
+    h.controller.onOpen();
+    h.status({ artifacts: true });
+    const release = h.controller.use(REMOTE);
+    expect(h.feed().scopes["m:studio-node"]?.status).toBe("unavailable");
+    h.status({ artifacts: true, remoteArtifacts: true });
+    expect(h.sent.at(-1)).toMatchObject({ type: "subscribe_artifacts", machine: REMOTE });
+    release();
+    expect(h.sent.at(-1)).toMatchObject({ type: "unsubscribe" });
+    h.stop();
+    expect(h.watching()).toBe(false);
+    expect(h.controller.current).toBe(EMPTY_ARTIFACTS_FEED);
+  });
+});

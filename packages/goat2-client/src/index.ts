@@ -13,6 +13,17 @@ export {
 } from "./backoff.ts";
 export { approvalRequestKind, type ApprovalRequestKind } from "./approvalKind.ts";
 export {
+  ArtifactsFeedController,
+  EMPTY_ARTIFACTS_FEED,
+  artifactsScopeKey,
+  type ArtifactListRequest,
+  type ArtifactsFeed,
+  type ArtifactsScopeList,
+  type ArtifactsScopeStatus,
+  type HostStatusFeedEvent,
+  type HostStatusFeedSource,
+} from "./artifactsFeed.ts";
+export {
   BUILT_IN_SKILLS,
   isBuiltInSkillName,
   isMessageInvocableBuiltInSkill,
@@ -183,6 +194,56 @@ export {
   type OpenMachineOnce,
 } from "./machineInterest.ts";
 export {
+  DEFAULT_MEMORY_SUBSCRIBE_TIMEOUT_MS,
+  MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
+  MEMORY_FOLDERS,
+  MEMORY_L1_FILES,
+  MemoryStatusFeedController,
+  buildMemoryCommandBody,
+  classifyMemoryCommandError,
+  execMemoryCommand,
+  isRecord,
+  memoryCancelDream,
+  memoryCompact,
+  memoryDreamNow,
+  memoryEffectivePrompt,
+  memoryForget,
+  memoryListFiles,
+  memoryListHistoryRuns,
+  memoryReadFile,
+  memoryRebuildIndex,
+  memoryRemoveFile,
+  memoryRevertRun,
+  memorySearch,
+  memorySemanticAction,
+  memorySyncNow,
+  memoryWriteFile,
+  optionalField,
+  pickField,
+  readBool,
+  readMemoryStatusDetail,
+  readNonEmptyString,
+  readString,
+  readStringArray,
+  runMemoryCommand,
+  updateBotMemoryIsolation,
+  updateMemorySettings,
+  watchMemoryStatus,
+  type MemoryBodyLike,
+  type MemoryClientLike,
+  type MemoryCommandBody,
+  type MemoryCommandErrorKind,
+  type MemoryCommandOutcome,
+  type MemoryConnectionState,
+  type MemoryDreamStage,
+  type MemoryFrameSource,
+  type MemorySemanticActionKind,
+  type MemoryStatusDetail,
+  type MemoryStatusFeed,
+  type MemoryStatusTransport,
+  type MemoryWriteFileOutcome,
+} from "./memoryFeed.ts";
+export {
   Outbox,
   collectAcceptedClientRequestIds,
   createStorageOutbox,
@@ -197,6 +258,15 @@ export {
   type ThreadConfirmationTracker,
   type ThreadConfirmationTrackerOptions,
 } from "./outbox.ts";
+export {
+  PHONE_PAIRING_OUTCOME_COPY,
+  PhonesFeedController,
+  phoneCommandMessage,
+  phonesFullMessage,
+  type PhonePairing,
+  type PhonePairingEnd,
+  type PhonesFeed,
+} from "./phonesFeed.ts";
 export type { HostTransportPort, StoragePort, TimerPort } from "./ports.ts";
 export { PLAN_MODE_ENABLED } from "./planMode.ts";
 export {
