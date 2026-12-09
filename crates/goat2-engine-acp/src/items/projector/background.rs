@@ -46,7 +46,7 @@ impl TurnProjector {
         let Some(hooks) = self
             .hooks
             .clone()
-            .filter(|_| !tool.is_screen && !tool.is_code_run)
+            .filter(|_| !tool.is_screen && !tool.is_unresolved_goat_call && !tool.is_code_run)
         else {
             if tool.is_terminal() {
                 self.write_tool(index, None, out);
