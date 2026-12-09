@@ -52,7 +52,7 @@ export function SidebarResizeHandle({
   cssVarTarget,
 }: SidebarResizeHandleProps) {
   const t = useWebT();
-  const drag = useResizeDrag<HTMLDivElement>((event) => {
+  const { ref: dragRef, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onLostPointerCapture } = useResizeDrag<HTMLDivElement>((event) => {
     const handleEl = event.currentTarget;
     const target = resolveCssVarTarget(handleEl, cssVarTarget);
     const startWidth = Math.round(width);
@@ -107,7 +107,7 @@ export function SidebarResizeHandle({
   return (
     <HintTooltip label={t("sidebar.resize.title")} side="right" describe>
       <div
-        ref={drag.ref}
+        ref={dragRef}
         role="separator"
         aria-orientation="vertical"
         aria-label={t("sidebar.resize.aria")}
@@ -123,11 +123,11 @@ export function SidebarResizeHandle({
         onMouseLeave={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
         onFocus={(event) => setAdjacentMainWellHover(event.currentTarget, true)}
         onBlur={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
-        onPointerDown={drag.onPointerDown}
-        onPointerMove={drag.onPointerMove}
-        onPointerUp={drag.onPointerUp}
-        onPointerCancel={drag.onPointerCancel}
-        onLostPointerCapture={drag.onLostPointerCapture}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
+        onLostPointerCapture={onLostPointerCapture}
         onDoubleClick={(event) => {
           event.preventDefault();
           event.stopPropagation();

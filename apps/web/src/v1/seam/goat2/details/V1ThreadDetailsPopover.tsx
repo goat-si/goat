@@ -326,7 +326,7 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp 
 /** The header's ≡ control; the card itself lives inside V1StartedThreadCanvas, as in v1 ChatView. */
 export function V1ThreadDetailsPopover({ threadId }: StartedThreadDetailsProps) {
   const t = useWebT();
-  const { anchor, handle, presentation } = useStartedThreadDetails();
+  const { anchor: anchorRef, handle, presentation } = useStartedThreadDetails();
   const threadRef = startedThreadRef(threadId);
   const open = useRightPanelStore((state) => selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, threadRef, presentation));
   const toggle = <Toggle className="relative shrink-0 [-webkit-app-region:no-drag]" pressed={open}
@@ -334,7 +334,7 @@ export function V1ThreadDetailsPopover({ threadId }: StartedThreadDetailsProps) 
     aria-label={t("details.togglePanel")} aria-expanded={open} variant="ghost" size="sm"><SquareMenuIcon className="size-4" /></Toggle>;
   return <V1Boundary data-thread-details-toggle="" style={{ display: "flex", alignItems: "center" }}>
     <AgentScreenCardsToggle threadId={threadId} />
-    <span ref={(element) => { anchor.current = element?.closest("[data-chat-header]") ?? element; }} style={{ display: "contents" }}>
+    <span ref={(element) => { anchorRef.current = element?.closest("[data-chat-header]") ?? element; }} style={{ display: "contents" }}>
       <div className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]" data-panel-layout-controls="">
         <Tooltip><TooltipTrigger render={<span className="flex shrink-0" />}>
           {presentation === "popover" ? <PopoverTrigger handle={handle} render={toggle} /> : toggle}

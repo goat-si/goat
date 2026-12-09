@@ -2,6 +2,7 @@
 // Connects trigger detection, Escape-dismiss state, live/client-local sources, keyboard routing,
 // and inline chip / slash-command acceptance for GOAT 2's ThreadColumn composer.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 import type { GlobalSkillEntry, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type {
   ServerProviderSkill,
@@ -247,7 +248,6 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     return () => {
       closeComposerStatusSheet(scopeKey);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset active trigger only on thread switch or suspend toggle
   }, [threadId, suspended]);
 
   // Reset expanded skill groups and stale highlight state when trigger kind or query changes.
@@ -276,7 +276,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     }
   }
 
-  const stateRef = useRef({
+  const stateRef = useLatestRef({
     client,
     threadId,
     cwd,
@@ -300,30 +300,6 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     onOpenStatusSheet,
     statusSnapshotOverride,
   });
-  stateRef.current = {
-    client,
-    threadId,
-    cwd,
-    providers,
-    cardsOverride,
-    suspended,
-    open,
-    activeTrigger,
-    highlightScopeKey,
-    items,
-    itemsStaleForQuery,
-    sectionStarts,
-    highlightedIndex,
-    hasRetryAction,
-    isLoading,
-    onRetrySearch,
-    onOpenModelPicker,
-    onForkThread,
-    onInteractionModeChange,
-    onOpenComputerUseSettings,
-    onOpenStatusSheet,
-    statusSnapshotOverride,
-  };
 
   const selectItem = useCallback(
     (item: ComposerTriggerItem) => {
@@ -489,14 +465,14 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       setHighlightTarget(null);
       setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
     },
-    [editorRef, triggerState],
+    [editorRef, stateRef, triggerState],
   );
 
   const dismiss = useCallback(() => {
     const current = triggerState.getActiveTrigger() ?? stateRef.current.activeTrigger;
     triggerState.dismissTrigger(current);
     setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
-  }, [triggerState]);
+  }, [stateRef, triggerState]);
 
   const onTriggerEvent = useCallback(
     (event: ComposerTriggerEditorEvent) => {
@@ -512,7 +488,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         triggerState.resetTrigger(event.trigger);
       }
     },
-    [triggerState],
+    [stateRef, triggerState],
   );
 
   const onEditorKeyDown = useCallback(
@@ -597,7 +573,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       }
       return false;
     },
-    [selectItem, triggerState],
+    [selectItem, stateRef, triggerState],
   );
 
   return {

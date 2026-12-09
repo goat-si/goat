@@ -216,28 +216,19 @@ interface CachedHtmlThemeEntry {
 
 let cachedHtmlThemeEntry: CachedHtmlThemeEntry | null = null;
 
-export function useHtmlRenderTheme(): HtmlRenderTheme {
-  const { resolvedTheme } = useTheme();
-  const paletteState = useAppearancePaletteState();
-  const settings = useClientSettings();
-  const reducedMotionPref = useReducedMotion();
-  const domFlags = useSyncExternalStore(subscribeDomFlags, readDomFlags, () => DEFAULT_DOM_FLAGS);
-
-  const highContrast =
-    domFlags.highContrast || settings.appearanceContrast > DEFAULT_APPEARANCE_CONTRAST;
-  const reducedMotion = domFlags.reducedMotion || reducedMotionPref;
-  const rawInterfaceSize = settings.fontSizeInterface;
-  const fontScale =
-    typeof rawInterfaceSize === "number" && Number.isFinite(rawInterfaceSize) && rawInterfaceSize > 0
-      ? Math.min(1.35, Math.max(0.85, rawInterfaceSize / 14))
-      : 1;
-
-  const activePaletteId = paletteState.activePaletteId;
-  const customThemes = paletteState.customThemes;
-  const environmentTheme = paletteState.environmentTheme;
-  const fontFamilySans = settings.fontFamilySans;
-  const fontFamilyCode = settings.fontFamilyCode;
-
+// The one shared theme for every embed: equal inputs return the same object. Outside the hook because React Compiler
+// does not compile a hook that writes a module variable.
+function cachedHtmlRenderTheme(
+  resolvedTheme: CachedHtmlThemeEntry["resolvedTheme"],
+  activePaletteId: CachedHtmlThemeEntry["activePaletteId"],
+  customThemes: CachedHtmlThemeEntry["customThemes"],
+  environmentTheme: CachedHtmlThemeEntry["environmentTheme"],
+  highContrast: boolean,
+  reducedMotion: boolean,
+  fontScale: number,
+  fontFamilySans: CachedHtmlThemeEntry["fontFamilySans"],
+  fontFamilyCode: CachedHtmlThemeEntry["fontFamilyCode"],
+): HtmlRenderTheme {
   if (
     cachedHtmlThemeEntry !== null &&
     cachedHtmlThemeEntry.resolvedTheme === resolvedTheme &&
@@ -279,4 +270,39 @@ export function useHtmlRenderTheme(): HtmlRenderTheme {
     result,
   };
   return result;
+}
+
+export function useHtmlRenderTheme(): HtmlRenderTheme {
+  const { resolvedTheme } = useTheme();
+  const paletteState = useAppearancePaletteState();
+  const settings = useClientSettings();
+  const reducedMotionPref = useReducedMotion();
+  const domFlags = useSyncExternalStore(subscribeDomFlags, readDomFlags, () => DEFAULT_DOM_FLAGS);
+
+  const highContrast =
+    domFlags.highContrast || settings.appearanceContrast > DEFAULT_APPEARANCE_CONTRAST;
+  const reducedMotion = domFlags.reducedMotion || reducedMotionPref;
+  const rawInterfaceSize = settings.fontSizeInterface;
+  const fontScale =
+    typeof rawInterfaceSize === "number" && Number.isFinite(rawInterfaceSize) && rawInterfaceSize > 0
+      ? Math.min(1.35, Math.max(0.85, rawInterfaceSize / 14))
+      : 1;
+
+  const activePaletteId = paletteState.activePaletteId;
+  const customThemes = paletteState.customThemes;
+  const environmentTheme = paletteState.environmentTheme;
+  const fontFamilySans = settings.fontFamilySans;
+  const fontFamilyCode = settings.fontFamilyCode;
+
+  return cachedHtmlRenderTheme(
+    resolvedTheme,
+    activePaletteId,
+    customThemes,
+    environmentTheme,
+    highContrast,
+    reducedMotion,
+    fontScale,
+    fontFamilySans,
+    fontFamilyCode,
+  );
 }

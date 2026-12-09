@@ -7,6 +7,7 @@ import { useWebT } from "../../../../i18n/index";
 // The picked file opens on the left in v1's FilePreviewPanel (lifted unchanged: text and code, Markdown, large files
 // paged from the host, images and PDF through host asset URLs).
 import { lazy, Suspense, useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
+import { useLatestRef } from "../../../../lib/useLatest.ts";
 
 import FileBrowserPanel from "../../../components/files/FileBrowserPanel";
 import { FileSurfaceLoading } from "../../../components/files/fileSurfaceChrome";
@@ -244,8 +245,7 @@ export function V1FilesSurface({
       // Storage full or blocked: the choice lasts for this view only.
     }
   };
-  const toggleTreeRef = useRef(toggleTree);
-  toggleTreeRef.current = toggleTree;
+  const toggleTreeRef = useLatestRef(toggleTree);
   // oxlint-disable-next-line goat/react-effect-budget -- registers Mod+\ shortcut scoped to the Files surface so global Cmd+\ still toggles the right panel when focus is elsewhere
   useEffect(() => {
     if (!visible) return;

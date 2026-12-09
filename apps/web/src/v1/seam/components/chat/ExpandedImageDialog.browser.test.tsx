@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -133,5 +133,47 @@ describe("ExpandedImageDialog real browser layout & visual audit (S1)", () => {
     expect(dialog?.querySelector("[data-expanded-image-counter]")?.textContent).toBe("2 / 3");
     const tabs = dialog?.querySelectorAll('[data-expanded-image-strip] [role="tab"]');
     expect(tabs?.[1]?.getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+describe("ExpandedImageDialog focus return", () => {
+  it("returns focus to the control that opened the preview when it closes", async () => {
+    const preview: ExpandedImagePreview = {
+      images: [{ src: makeRasterPng(320, 200, "Focus return", "#0169CC", "#f4f4f5"), name: "focus-return.png" }],
+      index: 0,
+    };
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return createElement(
+        V1I18n,
+        null,
+        createElement("button", { type: "button", "data-opener": "", onClick: () => setOpen(true) }, "Open image"),
+        createElement(ExpandedImageDialog, { preview: open ? preview : null, onClose: () => setOpen(false) }),
+      );
+    }
+    root.render(createElement(Harness));
+    cleanup = () => {
+      root.unmount();
+      host.remove();
+    };
+    await flushFrames();
+    const opener = document.querySelector<HTMLButtonElement>("[data-opener]");
+    expect(opener).not.toBeNull();
+    opener!.focus();
+    opener!.click();
+    await flushFrames();
+    const dialog = document.querySelector<HTMLElement>("[data-expanded-image-dialog]");
+    expect(dialog).not.toBeNull();
+    // The dialog takes focus while it is open.
+    expect(document.activeElement).not.toBe(opener);
+    const close = dialog!.querySelector<HTMLButtonElement>('button[aria-label="Close preview"]');
+    expect(close).not.toBeNull();
+    close!.click();
+    await flushFrames();
+    expect(document.querySelector("[data-expanded-image-dialog]")).toBeNull();
+    expect(document.activeElement).toBe(opener);
   });
 });

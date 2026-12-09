@@ -39,38 +39,45 @@ function getDesktopCursorEntry(client: HostClient, threadId: string): ThreadCurs
   return entry;
 }
 
+// Outside the hook: the read keeps the last status on the shared entry, a write React Compiler does not allow in a hook.
+function readDesktopCursor(
+  client: HostClient,
+  threadId: string | null,
+  entry: ThreadCursorSubscriptionEntry | null,
+): DesktopCursorStatus | null {
+  if (!threadId || !entry) return null;
+  const raw =
+    typeof client.getThreadDesktopAgentCursor === "function"
+      ? client.getThreadDesktopAgentCursor(threadId)
+      : client.getThreadAgentCursor(threadId);
+  if (!raw || !isDesktopComputerUseCursor(raw)) {
+    entry.last = null;
+    return null;
+  }
+  const next: DesktopCursorStatus = {
+    targetId: raw.identity.targetId,
+    phase: raw.phase,
+    needsYou: raw.needsYou === true,
+    label: raw.label ?? null,
+  };
+  const prev = entry.last;
+  if (
+    prev !== null &&
+    prev.targetId === next.targetId &&
+    prev.phase === next.phase &&
+    prev.needsYou === next.needsYou &&
+    prev.label === next.label
+  ) {
+    return prev;
+  }
+  entry.last = next;
+  return next;
+}
+
 export function useDesktopAgentCursor(client: HostClient, threadId: string | null): DesktopCursorStatus | null {
   const entry = threadId ? getDesktopCursorEntry(client, threadId) : null;
 
-  const read = (): DesktopCursorStatus | null => {
-    if (!threadId || !entry) return null;
-    const raw =
-      typeof client.getThreadDesktopAgentCursor === "function"
-        ? client.getThreadDesktopAgentCursor(threadId)
-        : client.getThreadAgentCursor(threadId);
-    if (!raw || !isDesktopComputerUseCursor(raw)) {
-      entry.last = null;
-      return null;
-    }
-    const next: DesktopCursorStatus = {
-      targetId: raw.identity.targetId,
-      phase: raw.phase,
-      needsYou: raw.needsYou === true,
-      label: raw.label ?? null,
-    };
-    const prev = entry.last;
-    if (
-      prev !== null &&
-      prev.targetId === next.targetId &&
-      prev.phase === next.phase &&
-      prev.needsYou === next.needsYou &&
-      prev.label === next.label
-    ) {
-      return prev;
-    }
-    entry.last = next;
-    return next;
-  };
+  const read = () => readDesktopCursor(client, threadId, entry);
 
   return useSyncExternalStore(entry ? entry.subscribe : NOOP_CURSOR_SUBSCRIBE, read, () => null);
 }

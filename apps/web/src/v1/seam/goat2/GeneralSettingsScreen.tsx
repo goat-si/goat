@@ -19,7 +19,8 @@ import {
 import { resolveSnoozePreset, resolveSnoozePresets } from "@goat/client-runtime/state/thread-settled";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@goat/client-runtime/locales";
 import { T, useGT } from "gt-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { useLatestRef } from "../../../lib/useLatest.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey } from "../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../ui-state/ime.ts";
@@ -678,15 +679,14 @@ function SnoozePresetsRow(props: {
 
   // Latest presets/keys kept in refs so blur-triggered microtasks never read a stale render closure
   // after a child NumberField commits in the same focus-leave tick.
-  const presetsRef = useRef<ReadonlyArray<SnoozePresetSetting>>(props.presets);
-  const keysRef = useRef<ReadonlyArray<number>>(activeKeys);
-  presetsRef.current = props.presets;
-  keysRef.current = activeKeys;
+  const presetsRef = useLatestRef<ReadonlyArray<SnoozePresetSetting>>(props.presets);
+  const keysRef = useLatestRef<ReadonlyArray<number>>(activeKeys);
 
   const commitPresets = (
     nextPresets: ReadonlyArray<SnoozePresetSetting>,
-    nextKeys: ReadonlyArray<number> = keysRef.current,
+    keysArg?: ReadonlyArray<number>,
   ) => {
+    const nextKeys = keysArg === undefined ? keysRef.current : keysArg;
     if (!props.onChange(nextPresets)) return false;
     presetsRef.current = nextPresets;
     keysRef.current = nextKeys;
