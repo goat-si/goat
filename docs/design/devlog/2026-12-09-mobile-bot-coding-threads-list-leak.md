@@ -41,9 +41,36 @@ coding thread stays out with the setting off and is listed with it on.
 ## Decisions
 - Follow web exactly: lineage to any bot work hides, the fold no longer decides with the setting off.
 - Keep the promotion exemption: it is the user's explicit choice and web has no such launcher.
+- Plan audit (Codex gpt-6.1-terra xhigh, round 1, FAIL on two P1s), both resolved:
+  - P1 lift pins: `visibility.ts` and `state/models.ts` are hash-pinned adapted lifts. Their lines in
+    `scripts/v1-lift.d/v1_packages.txt` are updated, with a `docs/PROVENANCE.md` row and the deliberate difference in
+    `docs/parity/bot-work-list-visibility.md`.
+  - P1 reachability: hidden threads stay reachable because mobile list search ignores the hidden set
+    (`apps/mobile/src/features/threads/threadListV2.ts` `buildThreadListV2Items`), at any age; Bot Home lists current
+    tasks. Pinned by the new list test ("still finds it in search").
+  - P2s kept as decisions: mobile walks both the subagent parent and the launcher (a superset of web's one-edge
+    walk), and a launcher without an environment resolves to the thread's own machine (the existing delegated rule),
+    never a same-id thread elsewhere (test "matches a launcher only in its own environment").
+- GOAT 1's "never stranded" fallback (bot coding back in Threads while Home cannot govern: list pending, failed,
+  not permitted, capability withdrawn, other computer) no longer applies to threads whose own record names bot work,
+  as on web. Home's rule still decides threads with no bot record (`goatBotHomeThreadHiding.test.tsx` `fw*`).
+- Tests that encoded the leak were rewritten: `visibility.test.ts` (10), `homeThreadVisibility.property.test.ts`
+  (bot-launched threads hidden off Home's list now count as `exception`; "everything Home lists is hidden" unchanged),
+  `goatBotHomeThreadHiding.test.tsx`, `useThreadListV2.test.tsx` (the hold test split per setting, as web's
+  `BotCodingFold.test.tsx`) and `threadListV2.botVisibility.test.ts`.
 
 ## Verification Proofs
-(filled in as the work moves)
+- Red: `a83cc006c8` (tests only) on base `26f5ca3f7b`: `visibility.test.ts` 6 new cases fail; mobile
+  `threadListV2.botVisibility.test.ts` "keeps it and everything under it out" fails with
+  `['fix-login', 'fix-login-task', …]` listed. Rechecked after the fixture fix: base `visibility.ts` -> 5 failing there.
+- Green at `27875a883d`: `@goat/client-runtime` vitest 463 files, 5170 passed; `@goat/mobile` vitest 837 files, 8050
+  passed, 1 skipped; typecheck exit 0 for `@goat/client-runtime`, `@goat/mobile`, `@goat2/web`, `@goat2/client`;
+  `pnpm check:ratchets` exit 0; `python3 scripts/v1-lift.py --check` 0 problems;
+  `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- NOT RUN: iOS simulator (no `apps/mobile/src` production change; tests only); full CI suite.
 
 ## Open Gaps
-(filled in as the work moves)
+1. Bot Home's task list on mobile drops unpinned finished tasks older than 3 days
+   (`apps/mobile/src/features/goat-bot/MobileBotTaskList.tsx`); older bot work is reachable by search only, as on web.
+2. Web #4739 Open Gaps 3-4 (observer machine without the bot, peers without lineage/`bot_work_kind`) apply here too
+   for threads with no launch record.
