@@ -158,6 +158,31 @@ export interface DomElementProbe {
   readonly valueHash?: string;
 }
 
+const DRAG_PROBE_WORLD_NAME = "goat2-drag-probe";
+
+/**
+ * Runs in an isolated world: the HTML5 drag source under (x, y), walking into open shadow roots and back up
+ * through shadow hosts to the nearest draggable="true" element. Its text is blanked when it is or holds a
+ * password or card field. Only a boolean and at most 256 characters come back.
+ */
+export const DRAGGABLE_AT_POINT_SCRIPT = `function(x, y) {
+  var el = document.elementFromPoint(x, y);
+  for (var depth = 0; el && el.shadowRoot && depth < 32; depth++) {
+    var inner = el.shadowRoot.elementFromPoint(x, y);
+    if (!inner || inner === el) break;
+    el = inner;
+  }
+  var node = el, source = null;
+  for (var steps = 0; node && steps < 512; steps++) {
+    if (node.nodeType === 1 && String(node.getAttribute("draggable") || "").toLowerCase() === "true") { source = node; break; }
+    node = node.nodeType === 11 ? node.host : node.parentNode;
+  }
+  if (!source) return { draggable: false, text: "" };
+  var sel = 'input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]';
+  var sensitive = !!(source.matches(sel) || source.querySelector(sel));
+  return { draggable: true, text: sensitive ? "" : String(source.textContent || "").trim().slice(0, 256) };
+}`;
+
 export function createAutomationDomHelpers(sessionFor: SessionLookup) {
   return {
     async querySelector(
@@ -710,17 +735,24 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
     ): Promise<{ readonly draggable: boolean; readonly text: string } | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId);
       if (found === null || typeof found === "string") return found;
-      const rx = Math.round(x);
-      const ry = Math.round(y);
       const boundedTimeout = Math.max(50, Math.min(1000, Math.floor(timeoutMs)));
-      const expression = `(function(){const e=document.elementFromPoint(${rx},${ry});const d=e&&typeof e.closest==="function"?e.closest('[draggable="true"]'):null;if(!d)return{draggable:false,text:""};const sel='input[type="password"],input[autocomplete*="password"],input[autocomplete*="cc-"]';const sensitive=!!((d.matches&&d.matches(sel))||(d.querySelector&&d.querySelector(sel)));return{draggable:true,text:sensitive?"":String(d.textContent||"").trim().slice(0,256)};})()`;
       try {
+        // An isolated world shares the DOM but none of the page's JavaScript: getters or methods the page
+        // redefined on its own prototypes never run here. A page-world evaluate with throwOnSideEffect refuses
+        // DOM operations such as elementFromPoint, so the probe could never answer there.
+        const tree = (await found.send("Page.getFrameTree", {})) as { frameTree?: { frame?: { id?: unknown } } } | null;
+        const frameId = tree?.frameTree?.frame?.id;
+        if (typeof frameId !== "string" || frameId.length === 0) return "unavailable";
+        const world = (await found.send("Page.createIsolatedWorld", { frameId, worldName: DRAG_PROBE_WORLD_NAME })) as {
+          executionContextId?: unknown;
+        } | null;
+        if (typeof world?.executionContextId !== "number") return "unavailable";
         const response = (await found.send("Runtime.evaluate", {
-          expression,
+          contextId: world.executionContextId,
+          expression: `(${DRAGGABLE_AT_POINT_SCRIPT})(${Math.round(x)}, ${Math.round(y)})`,
           returnByValue: true,
           awaitPromise: false,
           silent: true,
-          throwOnSideEffect: true,
           timeout: boundedTimeout,
         })) as { exceptionDetails?: unknown; result?: { value?: { draggable?: unknown; text?: unknown } } };
         if (response.exceptionDetails) return "unavailable";
