@@ -55,6 +55,42 @@ describe("describeDesktopUpdateStatus", () => {
     expect(describeDesktopUpdateStatus(makeState({ status: "up-to-date" }), "en").failureNotice).toBeUndefined();
   });
 
+  it("words the update helper's own reason: the process that kept GOAT's folder busy, a missing file, or its error", () => {
+    const helper = (helperExitCode: number, reason: string, extra: { blocker?: string; detail?: string } = {}) =>
+      describeLastInstallFailure(
+        makeState({ lastInstallFailure: { version: "1.1.0", installerExitCode: null, folder: null, helperExitCode, reason, ...extra } }),
+        "en",
+      );
+    expect(helper(2, "blocked", { blocker: "goat2-host (pid 4242)" })).toBe(
+      "Update v1.1.0 did not install because goat2-host (pid 4242) was still running from the GOAT folder. Quit it, or end it in Task Manager, then install the update again.",
+    );
+    expect(helper(2, "blocked")).toBe("Update v1.1.0 did not install because a GOAT file was still in use. Install the update again once GOAT has fully quit.");
+    expect(helper(3, "setup-missing")).toBe("Update v1.1.0 did not install because its downloaded installer was missing. Download the update again, then install it.");
+    expect(helper(6, "installed-missing")).toContain("could not find the installed app afterwards");
+    expect(helper(9, "helper-error", { detail: "Access to the path is denied." })).toBe(
+      "Update v1.1.0 did not install: Access to the path is denied.. Your installed version was not changed.",
+    );
+    expect(helper(9, "helper-error")).toBe("Update v1.1.0 did not install (update helper exit code 9). Your installed version was not changed.");
+    expect(helper(4, "installer-timeout")).toContain("update helper exit code 4");
+    expect(helper(13, "later-reason")).toContain("update helper exit code 13");
+    // The helper exit code 6 is not the installer's leftover-folder exit code 6.
+    expect(helper(6, "installed-missing")).not.toContain("folder from an earlier update");
+    expect(describeLastInstallFailure(makeState({ status: "downloaded", downloadedVersion: "1.1.0", notAppliedVersion: "1.1.0" }), "ko")).toBe(
+      "업데이트 v1.1.0가 설치되지 않아서 GOAT가 기존 버전으로 다시 시작했어요. 이 업데이트를 위해 저절로 다시 시작하지 않으니, 준비되면 업데이트를 다시 설치해 주세요.",
+    );
+  });
+
+  it("says a version did not install, and that GOAT will not restart for it on its own, when no reason was recorded", () => {
+    const summary = describeDesktopUpdateStatus(
+      makeState({ status: "downloaded", availableVersion: "1.1.0", downloadedVersion: "1.1.0", downloadPercent: 100, notAppliedVersion: "1.1.0" }),
+      "en",
+    );
+    expect(summary.failureNotice).toBe(
+      "Update v1.1.0 did not install, so GOAT started the version you had. GOAT will not restart for this update on its own; install it again when you are ready.",
+    );
+    expect(summary.actionKind).toBe("install");
+  });
+
   it("formats every updater lifecycle state accurately", () => {
     expect(describeDesktopUpdateStatus(null)).toMatchObject({
       actionLabel: null,

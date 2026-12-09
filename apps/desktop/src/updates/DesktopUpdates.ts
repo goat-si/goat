@@ -139,6 +139,14 @@ export class DesktopUpdates {
     this.stopWork?.();
     this.stopWork = undefined;
   }
+  /**
+   * The downloaded version is the one whose install just failed: this app is the previous version the update helper
+   * started again. Restarting for it on its own would run the same failing install again and again, so only the
+   * person's own "Restart to update" (after reading why it failed) or a newer version installs.
+   */
+  private isFailedInstallVersion(version: string | null): boolean {
+    return version !== null && this.state.notAppliedVersion === version;
+  }
   /** Delay before an automatic restart that found the person present, or a deferred handoff, tries again. */
   private awayRecheckDelay(): number {
     return Math.max(1, this.options.awayRecheckMs ?? DEFAULT_AWAY_RECHECK_MS);
@@ -149,7 +157,8 @@ export class DesktopUpdates {
       this.state.installPolicy !== "restart-when-idle" ||
       this.state.status !== "downloaded" ||
       !this.state.downloadedVersion ||
-      (this.deferredVersion && this.deferredOrigin === "explicit")
+      (this.deferredVersion && this.deferredOrigin === "explicit") ||
+      this.isFailedInstallVersion(this.state.downloadedVersion)
     ) {
       return;
     }
@@ -216,7 +225,8 @@ export class DesktopUpdates {
       this.state.installPolicy !== "install-on-quit" ||
       this.state.status !== "downloaded" ||
       !this.state.downloadedVersion ||
-      !this.downloadedFile
+      !this.downloadedFile ||
+      this.isFailedInstallVersion(this.state.downloadedVersion)
     ) {
       return false;
     }
@@ -505,6 +515,10 @@ export class DesktopUpdates {
     // An install the app starts on its own never quits under a person using the computer
     // (docs/design/macos-first-run-update.md S2); the backend checks again right before its handoff.
     const automatic = !interactive && deferOrigin === "policy";
+    if (automatic && this.isFailedInstallVersion(this.state.downloadedVersion)) {
+      this.options.log?.("updates: not restarting on its own for " + this.state.downloadedVersion + ": its last install failed");
+      return this.result(false);
+    }
     if (automatic && !isPersonAway(this.options.presence)) {
       if (!this.waitingForAway) this.options.log?.("updates: the automatic restart waits until this computer has been idle for a while");
       this.waitingForAway = true;

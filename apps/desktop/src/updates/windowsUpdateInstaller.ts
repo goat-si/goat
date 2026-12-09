@@ -207,7 +207,11 @@ function Test-Watched([int]$Id) {
 
 function Get-Blocker([string]$Dir) {
   foreach ($w in $watched) {
-    if (Test-Watched $w.Id) { return "pid $($w.Id)" }
+    if (Test-Watched $w.Id) {
+      $name = 'process'
+      try { $name = (Get-Process -Id $w.Id -ErrorAction Stop).ProcessName } catch { }
+      return "$name (pid $($w.Id))"
+    }
   }
   # Any process still running from the install folder (host, helpers, crash handler) keeps files locked.
   $prefix = $Dir.TrimEnd('\') + '\'
@@ -215,29 +219,50 @@ function Get-Blocker([string]$Dir) {
     $path = $null
     try { $path = $p.Path } catch { }
     if ($path -and $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
-      return "pid $($p.Id) ($($p.ProcessName))"
+      return "$($p.ProcessName) (pid $($p.Id))"
     }
   }
   return $null
 }
 
-# What GOAT shows once it runs again (windowsUpdateInstaller.ts readWindowsInstallResult): the installer's exit code
-# and the folder its message names (package-platform-release.ts buildWindowsNsisScript exit codes).
-function Write-Result([int]$Code, [string]$Dir) {
+# One line without control characters, at most 300 characters: what GOAT shows of a process name or an error.
+function Format-Line([string]$Text) {
+  if ($null -eq $Text) { return '' }
+  $line = ($Text -split '[\r\n]', 2)[0] -replace '[\x00-\x1F\x7F]', ''
+  if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
+  return $line
+}
+
+# What GOAT shows once it runs again (windowsUpdateInstaller.ts readWindowsInstallResult), for every exit after GOAT
+# quit: the helper's exit code and reason, the process that kept the install folder busy or the error, and for an
+# installer failure its exit code and the folder its message names (package-platform-release.ts buildWindowsNsisScript).
+function Write-Result([int]$HelperExitCode, [string]$Reason, [string]$Dir = '', [int]$InstallerExitCode = 0, [string]$Blocker = '', [string]$Detail = '') {
   $folder = ''
-  $base = $Dir.TrimEnd('\')
-  if ($Code -eq 6) {
-    foreach ($suffix in @('.update-new', '.update-old')) {
-      if (Test-Path -LiteralPath ($base + $suffix) -PathType Container) { $folder = $base + $suffix; break }
+  $installerCode = $null
+  if ($InstallerExitCode -ne 0) {
+    $installerCode = $InstallerExitCode
+    $Code = $InstallerExitCode
+    $base = $Dir.TrimEnd('\')
+    if ($Code -eq 6) {
+      foreach ($suffix in @('.update-new', '.update-old')) {
+        if (Test-Path -LiteralPath ($base + $suffix) -PathType Container) { $folder = $base + $suffix; break }
+      }
+    } elseif ($Code -eq 7) {
+      $folder = $base + '.update-old'
+    } elseif ($Code -eq 8) {
+      $folder = $base
     }
-  } elseif ($Code -eq 7) {
-    $folder = $base + '.update-old'
-  } elseif ($Code -eq 8) {
-    $folder = $base
+    if ($folder -ne '') { Write-Log "the installer names the folder $folder" }
   }
-  if ($folder -ne '') { Write-Log "the installer names the folder $folder" }
   try {
-    $json = ConvertTo-Json -Compress -InputObject @{ installerExitCode = $Code; folder = $folder }
+    $json = ConvertTo-Json -Compress -InputObject @{
+      installerExitCode = $installerCode
+      folder = $folder
+      helperExitCode = $HelperExitCode
+      reason = $Reason
+      blocker = (Format-Line $Blocker)
+      detail = (Format-Line $Detail)
+    }
     [IO.File]::WriteAllText($ResultPath, $json)
   } catch {
     Write-Log ('could not write the result: ' + $_.Exception.Message)
@@ -247,6 +272,7 @@ function Write-Result([int]$Code, [string]$Dir) {
 # A result left by an earlier helper describes an earlier attempt.
 try { [IO.File]::Delete($ResultPath) } catch { }
 
+$installDir = ''
 try {
   $installDir = Get-InstallDir
   Write-Log "waiting up to $TimeoutSeconds s for GOAT to exit (install folder: $installDir)"
@@ -258,6 +284,7 @@ try {
   }
   if ($null -ne $blocker) {
     Write-Log "$blocker still runs after $TimeoutSeconds s; installed app left unchanged"
+    Write-Result -HelperExitCode 2 -Reason 'blocked' -Blocker $blocker
     # GOAT itself never quit: it still runs, so starting it again would only open a second copy.
     if (-not (Test-Watched $appPid)) { Start-Previous }
     exit 2
@@ -265,6 +292,7 @@ try {
   Start-Sleep -Seconds 1
   if (-not (Test-Path -LiteralPath $SetupPath -PathType Leaf)) {
     Write-Log 'the verified installer is missing; installed app left unchanged'
+    Write-Result -HelperExitCode 3 -Reason 'setup-missing'
     Start-Previous
     exit 3
   }
@@ -278,18 +306,20 @@ try {
   $installer = [System.Diagnostics.Process]::Start($info)
   if (-not $installer.WaitForExit($InstallerTimeoutSeconds * 1000)) {
     Write-Log "the installer still runs after $InstallerTimeoutSeconds s; not starting GOAT while it runs"
+    Write-Result -HelperExitCode 4 -Reason 'installer-timeout'
     exit 4
   }
   $code = $installer.ExitCode
   if ($code -ne 0) {
     Write-Log "the installer failed with exit code $code; the previous version stays installed"
-    Write-Result $code $installDir
+    Write-Result -HelperExitCode 5 -Reason 'installer' -Dir $installDir -InstallerExitCode $code
     Start-Previous
     exit 5
   }
   $installedExe = [IO.Path]::Combine((Get-InstallDir), $ExeName)
   if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
     Write-Log "the installer finished but $installedExe is missing"
+    Write-Result -HelperExitCode 6 -Reason 'installed-missing'
     Start-Previous
     exit 6
   }
@@ -298,6 +328,7 @@ try {
   exit 0
 } catch {
   Write-Log ('update helper failed: ' + $_.Exception.Message)
+  Write-Result -HelperExitCode 9 -Reason 'helper-error' -Detail $_.Exception.Message
   Start-Previous
   exit 9
 }
@@ -326,11 +357,50 @@ export async function inspectWindowsUpdateFolder(folder: string): Promise<Window
   return marker === "" || marker === WINDOWS_UPDATE_FOLDER_MARKER_TEXT ? "owned" : "foreign";
 }
 
-/** What the helper recorded about the installer's last failure (Write-Result in the helper script). */
+/** Why the helper did not install (Write-Result -Reason in the helper script). */
+export const WINDOWS_HELPER_FAILURE_REASONS = [
+  "installer",
+  "blocked",
+  "setup-missing",
+  "installer-timeout",
+  "installed-missing",
+  "helper-error",
+] as const;
+export type WindowsHelperFailureReason = (typeof WINDOWS_HELPER_FAILURE_REASONS)[number];
+
+/**
+ * What the helper recorded about the last failed install (Write-Result in the helper script). Helpers before
+ * 20261209 wrote only installerExitCode and folder, and only when the installer failed.
+ */
 export interface WindowsInstallResult {
-  readonly installerExitCode: number;
+  /** The NSIS installer's exit code; null when the helper stopped before or after the installer ran. */
+  readonly installerExitCode: number | null;
   /** The folder the installer's message names (exit 6, 7, 8), else null. */
   readonly folder: string | null;
+  /** The helper's own exit code (2 blocked, 3 setup missing, 4 installer timeout, 5 installer failed, 6, 9). */
+  readonly helperExitCode?: number;
+  readonly reason?: WindowsHelperFailureReason;
+  /** The process that kept the install folder busy, as "<name> (pid <n>)". */
+  readonly blocker?: string;
+  /** The error that stopped the helper, one line. */
+  readonly detail?: string;
+}
+
+const RESULT_LINE_MAX = 300;
+
+/** One line, no control characters, at most RESULT_LINE_MAX characters; undefined when nothing is left. */
+function resultLine(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const line = (value.split(/[\r\n]/u, 1)[0] ?? "")
+    .replace(/[\u0000-\u001F\u007F]/gu, "")
+    .trim()
+    .slice(0, RESULT_LINE_MAX)
+    .replace(/\p{Surrogate}$/u, "");
+  return line.length > 0 ? line : undefined;
+}
+
+function nonZeroInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value !== 0;
 }
 
 export async function readWindowsInstallResult(updatesDir: string): Promise<WindowsInstallResult | null> {
@@ -341,10 +411,23 @@ export async function readWindowsInstallResult(updatesDir: string): Promise<Wind
     return null;
   }
   if (typeof parsed !== "object" || parsed === null) return null;
-  const { installerExitCode, folder } = parsed as { installerExitCode?: unknown; folder?: unknown };
-  if (typeof installerExitCode !== "number" || !Number.isSafeInteger(installerExitCode) || installerExitCode === 0) return null;
+  const { installerExitCode, folder, helperExitCode, reason, blocker, detail } = parsed as Record<string, unknown>;
+  const installer = nonZeroInteger(installerExitCode) ? installerExitCode : null;
+  const helper = nonZeroInteger(helperExitCode) ? helperExitCode : undefined;
+  // A record says why at least through one of the two exit codes.
+  if (installer === null && helper === undefined) return null;
   const named = typeof folder === "string" && folder.length > 0 && folder.length <= 1024 ? folder : null;
-  return { installerExitCode, folder: named };
+  const knownReason = WINDOWS_HELPER_FAILURE_REASONS.find((known) => known === reason);
+  const blockerLine = resultLine(blocker);
+  const detailLine = resultLine(detail);
+  return {
+    installerExitCode: installer,
+    folder: installer === null ? null : named,
+    ...(helper !== undefined ? { helperExitCode: helper } : {}),
+    ...(helper !== undefined && knownReason !== undefined ? { reason: knownReason } : {}),
+    ...(blockerLine !== undefined ? { blocker: blockerLine } : {}),
+    ...(detailLine !== undefined ? { detail: detailLine } : {}),
+  };
 }
 
 /**
