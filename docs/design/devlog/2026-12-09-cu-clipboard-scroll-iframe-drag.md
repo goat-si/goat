@@ -44,4 +44,4 @@ grants check the destination, never only the requester; the drag probe keeps `th
   composition events the guest page reports (`guestPreload.cts`); focus and blur never count. Desktop computer-use
   input reaches it only when an OS event lands in the GOAT window, which should stay visible.
 
-NOT RUN: live macOS Electron measurement of B04/B18/B21 (Electron renderers cannot start from this host's shell).
+NOT RUN: live macOS Electron measurement of window and container scroll distance, loopback frames and HTML5 drag (Electron renderers could not start from the shell used for this work).
