@@ -86,3 +86,38 @@ refusal it is a tightening (a tracked unresolved goat_call is no longer rewritte
   cargo test -p goat2-contracts -p goat2-engine-acp; cargo test -p goat2-engine-claude (redaction
   label table); pnpm check:ratchets; node scripts/check-discipline.ts origin/goat2 HEAD.
 
+
+## Round 3 additions (coordinator wire-shape analysis, 2026-12-09)
+
+Observed ACP shape of agy's lazy proxy: `name: "call_mcp_tool"`, `kind: "execute"`,
+`title: "MCP Tool <ToolName>"`, `rawInput: {ServerName, ToolName, Arguments}`.
+
+7. Eager GOAT schemas: Antigravity `session_meta` (agents/antigravity.rs) adds
+   `_meta.antigravity.eagerMcpServers: ["goat"]` on every session open, so models see goat_call's
+   schema (the reason they dropped `path`). Older agy ignores the key. The per-server
+   `forceAllToolsEager` on `mcpServers[]` is not sent (the session key covers GOAT's server and
+   keeps the shared `mcpServers` entry identical for every agent).
+8. `kind: "execute"` proxy: `normalize_session_update` now classifies an update whose rawInput has
+   string `ServerName` + `ToolName` and no shell command field even under `execute` (shell commands
+   stay excluded). `normalize_tool_command` no longer rewrites such a proxy (or a call already
+   renamed `goat_screen_run` / `goat_run` / `goat_call` / `call_mcp_tool`) to `failed` from a
+   `code`/`exitCode` field in its MCP result. Limit: a bare result update with neither rawInput nor
+   name is still judged per update, as before.
+9. String `Arguments`, strictly: `goat2_contracts::parse_string_arguments` decodes a JSON-string
+   `Arguments` only when it is at most 256 KiB (checked before parsing), exactly one JSON object,
+   and has no repeated key at any depth; wrapper aliases must agree after decoding (contracts) and
+   `mcp_call` routes a present-but-invalid `Arguments` nowhere (Null), never to the wrapper's own
+   fields. Anything else stays an unresolved goat_call (refused, honest).
+10. Not done: unresolved->resolved record upgrade for ServerName/ToolName-before-Arguments updates.
+    Round 1 audit found it unsafe (non-transitive agreement, missing vs conflicting), and the
+    observed agy shape carries Arguments in the same update. Such a sequence stays refused, named
+    honestly.
+
+## Proof (fresh runs on a2ba749c465)
+
+- cargo test -p goat2-contracts: all suites ok (tests/unresolved_goat_call.rs 4 passed).
+- cargo test -p goat2-engine-acp: lib 583 passed, every integration suite ok, exit 0.
+- Red first: with crates/goat2-contracts/src and crates/goat2-engine-acp/src reset to origin/goat2,
+  `cargo test -p goat2-engine-acp --test engine agy_lazy_goat_call` fails with the live notice
+  "... a screen call whose identity is not GOAT's screen tool.", and `--test antigravity
+  run_workflow_disabled` fails (no eagerMcpServers). The contracts tests do not compile there (new API).
