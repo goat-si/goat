@@ -263,6 +263,11 @@ impl AutoUpdateRunner {
     /// Wakes every [policy::ACTIVATION_INTERVAL_MS] until `stop` turns true. The first round runs
     /// one interval after start, as GOAT 1 waits before its first activation (autoUpdate.ts:120).
     pub async fn run(self: Arc<Self>, mut stop: tokio::sync::watch::Receiver<bool>) {
+        // Child server updates a restart of this Hub deferred (#4768), resumed once Pen links are up;
+        // it ends with this loop, also when the host aborts it.
+        let _rollout = super::fleet_updater::AbortOnDrop(tokio::spawn(
+            Arc::clone(&self.updater).run_rollout(Duration::from_secs(60)),
+        ));
         loop {
             let wait = tokio::time::sleep(Duration::from_millis(policy::ACTIVATION_INTERVAL_MS));
             tokio::select! {

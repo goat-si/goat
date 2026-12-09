@@ -43,7 +43,7 @@ mod live_backend_ops;
 mod live_backend_runtime;
 mod members;
 mod rollout;
-pub use rollout::{Rollout, RolloutChild, RolloutStep};
+pub use rollout::{AbortOnDrop, Rollout, RolloutChild, RolloutStep};
 mod targets;
 mod versions;
 

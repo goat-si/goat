@@ -231,3 +231,12 @@ impl FleetUpdater {
         }
     }
 }
+
+/// Aborts its task when dropped (the rollout loop ends with the automatic-update loop that started it).
+pub struct AbortOnDrop(pub tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
