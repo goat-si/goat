@@ -38,19 +38,8 @@ pub(crate) struct ScreenState {
     computer_use_control_lock: tokio::sync::Mutex<()>,
     /// Monotonic transition clock guarding `computer_use_state` publishes.
     computer_use_stop_clock: Arc<Mutex<EmergencyStopClock>>,
-    /// Authenticated `(sender_thread_id, sender_run_id)` provenance for MCP-dispatched inputs
-    /// (`thread.launch`, `task.create`/`thread.start`, `thread.send`, `continueFrom`), bound
-    /// before `write_accepted` so CUA FullAccess auto-admission recursively validates the sender's
-    /// exact run. Bounded fail-closed (evicts on overflow -> caller fails closed to prompt).
-    dispatched_input_runs: Mutex<DispatchedInputRuns>,
-}
-
-const MAX_DISPATCHED_INPUT_RUNS: usize = 4096;
-
-#[derive(Default)]
-struct DispatchedInputRuns {
-    pending_by_key: HashMap<(ThreadId, String), (ThreadId, RunId)>,
-    by_input_id: HashMap<(ThreadId, goat2_contracts::InputId), (ThreadId, RunId)>,
+    /// Authenticated `(sender_thread_id, sender_run_id)` provenance for MCP-dispatched inputs.
+    dispatched_input_runs: crate::cua::desk_log::DispatchedInputRuns,
 }
 
 /// Monotonic transition clock guarding `computer_use_state` publishes so a concurrent or stale
@@ -98,7 +87,7 @@ impl ScreenState {
             computer_use_state,
             computer_use_control_lock: tokio::sync::Mutex::new(()),
             computer_use_stop_clock: Arc::new(Mutex::new(EmergencyStopClock::default())),
-            dispatched_input_runs: Mutex::new(DispatchedInputRuns::default()),
+            dispatched_input_runs: crate::cua::desk_log::DispatchedInputRuns::default(),
         }
     }
 
@@ -171,8 +160,6 @@ impl ScreenState {
         &self.computer_use_state
     }
 
-    /// Record the authenticated `(sender_thread, sender_run)` for a local MCP-dispatched input
-    /// right before `deliver()` / `Msg::Input`, keyed by `(target_thread, client_request_id)`.
     pub(crate) fn record_pending_dispatched_input(
         &self,
         target_thread: &ThreadId,
@@ -180,25 +167,14 @@ impl ScreenState {
         sender_thread: &ThreadId,
         sender_run: &RunId,
     ) {
-        if client_request_id.is_empty() {
-            return;
-        }
-        let mut guard = self
-            .dispatched_input_runs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if guard.pending_by_key.len() >= MAX_DISPATCHED_INPUT_RUNS {
-            guard.pending_by_key.clear();
-        }
-        guard.pending_by_key.insert(
-            (target_thread.clone(), client_request_id.to_owned()),
-            (sender_thread.clone(), sender_run.clone()),
+        self.dispatched_input_runs.record_pending(
+            target_thread,
+            client_request_id,
+            sender_thread,
+            sender_run,
         );
     }
 
-    /// Bind a previously recorded pending MCP-dispatched input to its minted `input_id` right
-    /// before durable acceptance in `Actor::accept_with_ceiling`, verifying the sender thread id
-    /// matches.
     pub(crate) fn bind_dispatched_input(
         &self,
         target_thread: &ThreadId,
@@ -206,38 +182,16 @@ impl ScreenState {
         input_id: &goat2_contracts::InputId,
         sender_thread: &ThreadId,
     ) {
-        let mut guard = self
-            .dispatched_input_runs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let key = (target_thread.clone(), client_request_id.to_owned());
-        if let Some((recorded_sender, sender_run)) = guard.pending_by_key.remove(&key)
-            && &recorded_sender == sender_thread
-        {
-            if guard.by_input_id.len() >= MAX_DISPATCHED_INPUT_RUNS {
-                guard.by_input_id.clear();
-            }
-            guard.by_input_id.insert(
-                (target_thread.clone(), input_id.clone()),
-                (recorded_sender, sender_run),
-            );
-        }
+        self.dispatched_input_runs
+            .bind(target_thread, client_request_id, input_id, sender_thread);
     }
 
-    /// Look up the authenticated `(sender_thread, sender_run)` bound to `(target_thread, input_id)`.
     pub(crate) fn lookup_dispatched_input(
         &self,
         target_thread: &ThreadId,
         input_id: &goat2_contracts::InputId,
     ) -> Option<(ThreadId, RunId)> {
-        let guard = self
-            .dispatched_input_runs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        guard
-            .by_input_id
-            .get(&(target_thread.clone(), input_id.clone()))
-            .cloned()
+        self.dispatched_input_runs.lookup(target_thread, input_id)
     }
 }
 
