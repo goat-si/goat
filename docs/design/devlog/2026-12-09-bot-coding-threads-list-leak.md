@@ -57,3 +57,10 @@ Baseline `origin/goat2` 578c8a5f1c.
 1. Mobile lists finished bot coding threads (`packages/v1/client-runtime/src/goatBot/visibility.ts` `isVisibleWork`);
    it needs its own change with the simulator check from AGENTS.md.
 2. Fast CI on this PR stays red on TypeScript until #4730 lands on `goat2`.
+3. P2 (review, Codex gpt-6.1-terra xhigh, PASS): a client that holds a finished coding card but not the bot that
+   launched it (an observer machine) hides it from the list, and Bot Home cannot reach it either, because Bot Home's
+   Tasks only list workers under a loaded bot (`apps/web/src/bot-home/BotInspector.tsx`,
+   `apps/web/src/host/cardSelectors.ts`). Next: an "unattributed bot work" entry in Bot Home, or a tested route.
+4. P2 (review, older behavior): a peer without the lineage and `bot_work_kind` capabilities gets neither field
+   (`crates/goat2-host-core/src/mcp/remote_dispatch/remote_launch.rs`), so its thread cannot be identified as bot
+   work and is still listed while the setting is off. Next: carry the kind for old peers, or accept and document the gap.
