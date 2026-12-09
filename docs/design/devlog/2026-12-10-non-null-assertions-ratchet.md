@@ -1,0 +1,35 @@
+# 2026-12-10 Non-null assertions ratchet (Part 3 TS safety)
+
+## Goal
+
+Remove TypeScript non-null assertions (`x!`) in `packages/goat2-client/src` and `apps/web/src` without changing behaviour
+on any reachable path, and lower the `non-null-assertions` ceiling in `scripts/ratchets.json` to the new measured count.
+
+## Baseline
+
+Base `d19a1a55005` (origin/goat2). Observed with `measureRepoRatchets` (`scripts/lib/ratchets.ts`): 67 counted sites, ceiling
+67. 48 of them sit in the slice's area; 19 are in `apps/forge-helper`, `apps/desktop`, `apps/engine-helper` and
+`apps/web/src/notifications` (owned elsewhere). `apps/web/src/v1/**` outside `v1/seam/` and `apps/mobile` are not counted.
+
+## Change
+
+40 sites in 26 files, each replaced by narrowing on a value the code already checked:
+
+- `findIndex` + index read: read the element once and check `undefined` (fake host bots, secrets, projects, fork run end).
+- Queue heads: take `queued(t)[0]` and start a demo run only when it exists (fake host send, resume, run end).
+- `goat2-client`: `threadCommands` eviction loop checks the shifted id, `hostClient/frames` keeps the narrowed
+  `cardDraft` in a local, `feedCommands` reads `result.error` through a local guard (`isUnknownOutcome` stays a boolean).
+- `composerTriggerEngine`: the lazily created trigger machine comes from a `useState` initializer instead of a ref.
+- `V1CommandPalette`: clone/cancel forward to the latest handler or the one the snapshot was built with.
+- Fake host `lanStatus` takes the scene its three callers already narrowed; `sideChatPort` and `main.tsx` throw a named error
+  if their constant shortcut or the `#root` element is missing.
+
+Left for later (in scope but skipped): `v1/seam/goat2/sidebar/ThreadSidebarList.tsx` (6, hot file),
+`forge/V1PullRequestDetailSurface.tsx` (1), `rightPanel/V1ThreadRightPanel.tsx` (1, `cwd!` needs a product decision).
+
+Measured after: 27; ceiling lowered 67 -> 27.
+
+## Review
+
+A-gate: Codex gpt-6.1-terra xhigh, APPROVE with two P2s, both fixed forward (`isUnknownOutcome` predicate reverted to a boolean;
+`StatusBanners` keeps its reverse index scan instead of `toReversed()` copies).

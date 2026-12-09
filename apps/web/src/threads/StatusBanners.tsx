@@ -46,7 +46,9 @@ export function detectRunRateLimitMessage(
   let lastRunId: string | null = null;
   let lastRunOutcome: string | null = null;
   let lastRunReason: string | null = null;
-  for (const line of lines.toReversed()) {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line === undefined) continue;
     if (line.type === "run.finished") {
       lastRunId = line.runId;
       lastRunOutcome = line.outcome;
@@ -63,7 +65,9 @@ export function detectRunRateLimitMessage(
     return lastRunReason;
   }
   if (lastRunId) {
-    for (const line of lines.toReversed()) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (line === undefined) continue;
       if (line.type === "item.completed" && line.runId === lastRunId && isKnownTurnItem(line.item)) {
         if (line.item.type === "error") {
           const failure = line.item.failure;

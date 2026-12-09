@@ -55,7 +55,7 @@ export function uncertainMutationResult(reqId: string, requestKey: string): Comm
 }
 
 /** A failure whose effect the host may or may not have applied. */
-export function isUnknownOutcome(result: CommandResult): result is CommandResult & { readonly error: CommandError } {
+export function isUnknownOutcome(result: CommandResult): boolean {
   return !result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome");
 }
 
