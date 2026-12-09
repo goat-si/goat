@@ -57,6 +57,12 @@ pub fn hello_for_host(host: &dyn WsHost) -> goat2_contracts::MeshHello {
             .capabilities
             .push(goat2_contracts::BOT_MODEL_POLICY_CAPABILITY.to_owned());
     }
+    // Advertised only by a host that enforces remote live access on every remote live path.
+    if host.live_access().is_some() {
+        hello
+            .capabilities
+            .push(goat2_contracts::LIVE_ACCESS_CAPABILITY.to_owned());
+    }
     hello
 }
 

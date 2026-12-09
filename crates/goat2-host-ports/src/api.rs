@@ -223,6 +223,12 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
         None
     }
+    /// This host's remote live access fence ([goat2_host_kit::live_access]): what people on other
+    /// machines and paired phones may watch and control live. None = this host serves no settings,
+    /// so it enforces nothing and never advertises `live_access/1`.
+    fn live_access(&self) -> Option<goat2_host_kit::live_access::LiveAccessFence> {
+        None
+    }
     /// Client appearance settings (`<dataDir>/settings/client.json`), current value and every
     /// change; None = this host serves no appearance feed.
     fn watch_appearance(

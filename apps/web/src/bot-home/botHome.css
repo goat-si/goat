@@ -853,6 +853,302 @@ button.bh-group-row:focus-visible,
   width: 30px;
 }
 
+/* Worker Activity Drawer (Work Peek) ------------------------------------------------------------------------ */
+.bh-worker-frame {
+  border-left: 1px solid var(--goat2-border, #ECECEC);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 14px;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: clip;
+  padding: 16px;
+  width: var(--goat2-bot-panel-width, 320px);
+}
+.bh-worker-header {
+  align-items: center;
+  box-sizing: border-box;
+  display: flex;
+  flex-shrink: 0;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bh-worker-header-actions {
+  align-items: center;
+  display: flex;
+  gap: 4px;
+}
+.bh-worker-icon-btn {
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-sizing: border-box;
+  color: var(--goat2-muted, #5D5D5D);
+  cursor: pointer;
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+  width: 28px;
+}
+.bh-worker-icon-btn:hover {
+  background: var(--goat2-surface-muted, #F3F3F3);
+  color: var(--goat2-ink, #0D0D0D);
+}
+.bh-worker-icon-btn:focus-visible,
+.bh-worker-fold-btn:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring, #0169CC);
+  outline-offset: 2px;
+}
+.bh-worker-title-block {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 4px;
+  min-width: 0;
+}
+.bh-worker-title {
+  color: var(--goat2-ink, #0D0D0D);
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 15px;
+  font-variation-settings: "wght" 600;
+  font-weight: 600;
+  line-height: 20px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bh-worker-meta {
+  color: var(--goat2-muted, #5D5D5D);
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+.bh-worker-section {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 4px;
+  min-width: 0;
+}
+.bh-worker-label {
+  color: var(--goat2-muted, #5D5D5D);
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 12px;
+  font-variation-settings: "wght" 500;
+  font-weight: 500;
+  line-height: 16px;
+}
+.bh-worker-body {
+  color: var(--goat2-ink, #0D0D0D);
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 18px;
+}
+.bh-worker-note {
+  color: var(--goat2-muted, #5D5D5D);
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 16px;
+}
+.bh-worker-clamp-3 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: pre-wrap;
+}
+.bh-worker-clamp-4 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+.bh-worker-latest-row {
+  align-items: center;
+  background: var(--goat2-surface-subtle, #FAFAFA);
+  border: 1px solid var(--goat2-border, #ECECEC);
+  border-radius: 8px;
+  box-sizing: border-box;
+  color: var(--goat2-ink, #0D0D0D);
+  display: flex;
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 13px;
+  gap: 8px;
+  line-height: 18px;
+  min-width: 0;
+  padding: 7px 10px;
+}
+.bh-worker-latest-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bh-worker-live-dot {
+  background: var(--goat2-ink, #0D0D0D);
+  border-radius: 999px;
+  flex-shrink: 0;
+  height: 6px;
+  opacity: 0.72;
+  width: 6px;
+}
+.bh-worker-divider {
+  background: var(--goat2-border, #ECECEC);
+  flex-shrink: 0;
+  height: 1px;
+}
+.bh-worker-activity-wrap {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  min-width: 0;
+}
+.bh-worker-activity-scroll {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-bottom: 4px;
+}
+.bh-worker-fold {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bh-worker-fold-btn {
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  box-sizing: border-box;
+  color: var(--goat2-muted, #5D5D5D);
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  gap: 6px;
+  line-height: 16px;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 3px 6px;
+  text-align: left;
+  transition: background-color 120ms ease, color 120ms ease;
+  width: fit-content;
+}
+.bh-worker-fold-btn:hover {
+  background: var(--goat2-surface-muted, #F3F3F3);
+  color: var(--goat2-ink, #0D0D0D);
+}
+.bh-worker-fold-chevron {
+  flex-shrink: 0;
+  transition: transform 140ms ease;
+}
+.bh-worker-fold-btn[aria-expanded="true"] .bh-worker-fold-chevron {
+  transform: rotate(90deg);
+}
+.bh-worker-fold-count {
+  color: var(--goat2-faint, #8F8F8F);
+  font-weight: 400;
+}
+.bh-worker-fold-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-left: 6px;
+}
+.bh-worker-step {
+  align-items: center;
+  color: var(--goat2-muted, #5D5D5D);
+  display: flex;
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 12px;
+  gap: 7px;
+  line-height: 17px;
+  min-height: 22px;
+  min-width: 0;
+  padding: 2px 4px;
+}
+.bh-worker-step[data-step-live="true"] {
+  color: var(--goat2-ink, #0D0D0D);
+  font-weight: 500;
+}
+.bh-worker-step-icon {
+  align-items: center;
+  color: var(--goat2-faint, #8F8F8F);
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 14px;
+  justify-content: center;
+  width: 14px;
+}
+.bh-worker-step[data-step-live="true"] .bh-worker-step-icon {
+  color: var(--goat2-ink-secondary, #3C3C3C);
+}
+.bh-worker-step-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Compact 2-line task subline (BotOverviewTasks) ------------------------------------------------------------ */
+.bh-task-subline {
+  align-items: center;
+  color: var(--goat2-muted, #5D5D5D);
+  display: flex;
+  flex-wrap: nowrap;
+  font-family: "SF Pro", system-ui, sans-serif;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  gap: 6px;
+  line-height: 16px;
+  min-width: 0;
+  overflow: hidden;
+}
+.bh-task-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bh-task-subline-sep {
+  color: var(--goat2-faint, #8F8F8F);
+  flex-shrink: 0;
+}
+.bh-task-pr-inline {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
 /* Return banner ---------------------------------------------------------------------------------------------- */
 .bh-return {
   align-items: center;
@@ -871,5 +1167,6 @@ button.bh-group-row:focus-visible,
 
 @media (prefers-reduced-motion: reduce) {
   .bh-button, .bh-pin-action, .bh-tile-main, .bh-row, .bh-hub-row, .bh-tab, .bh-pill, .bh-list-row, .bh-file-row,
-  .bh-section-action, .bh-section-icon-btn, .bh-group-row, .bh-group-footer, .bh-inline-link, .bh-row-chevron, .bh-icon-dismiss { transition: none; }
+  .bh-section-action, .bh-section-icon-btn, .bh-group-row, .bh-group-footer, .bh-inline-link, .bh-row-chevron, .bh-icon-dismiss,
+  .bh-worker-icon-btn, .bh-worker-fold-btn, .bh-worker-fold-chevron { transition: none; }
 }

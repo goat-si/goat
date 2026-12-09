@@ -10,6 +10,8 @@ import { Switch } from "../../../components/ui/switch";
 import { formatEnvironmentQueryError } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { deviceEnvironment, readDevicePhysicalMeta, readProjectAgentAccess, type PhysicalIosDeviceInfo } from "../../state/device";
+import { runThenCleanup } from "../../../../lib/runThenCleanup.ts";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 
 const primary = "bg-foreground text-background hover:bg-foreground/90 border-foreground";
 const validAddress = (value: string) => {
@@ -94,12 +96,12 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
     const refresh = async () => {
       if (inFlight) return;
       inFlight = true;
-      try {
+      await runThenCleanup(async () => {
         const result = await physicalList({ environmentId, input: {} });
         if (!active) return;
         if (result._tag === "Success") setPhysicalDevices(result.value);
         else setError(extractSafeError(result.cause, t("settings.deviceSettings.physicalScanUnavailable")));
-      } finally { inFlight = false; }
+      }, () => { inFlight = false; });
     };
     void refresh();
     const timer = window.setInterval(() => void refresh(), 10_000);
@@ -108,28 +110,28 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
   useEffect(() => { if (!open) setPairingCode(""); }, [open]);
   useEffect(() => () => { setPairingCode(""); }, []);
   const resetFeedback = () => { setConfirmWifiOff(false); setError(null); setInvalidField(null); setPairedStatus(null); setDuplicate(false); };
+  // The guide link follows the document language, which React does not track: read it on every render.
+  const guideUrl = useRenderPhase(() => phoneSetupGuideUrl(tab));
   const close = (next: boolean) => { if (!next) { setPairingCode(""); resetFeedback(); } onOpenChange(next); };
   const doRefreshPhysical = async () => {
     if (pending !== null || state.hostStatus !== "ready") return;
     setPending("refresh");
     setError(null);
-    try {
+    await runThenCleanup(async () => {
       const result = await physicalList({ environmentId, input: {} });
       if (result._tag === "Success") {
         setPhysicalDevices(result.value);
       } else {
         setError(extractSafeError(result.cause, t("settings.deviceSettings.physicalScanUnavailable")));
       }
-    } finally {
-      setPending(null);
-    }
+    }, () => setPending(null));
   };
   const doPair = async () => {
     if (!validAddress(address)) { setInvalidField("address"); setError(t("deviceAuth.invalidAddress")); return; }
     if (!/^\d{6}$/u.test(pairingCode)) { setInvalidField("code"); setError(t("deviceAuth.invalidCode")); return; }
     setInvalidField(null);
     setPending("pair"); setError(null); setPairedStatus(null);
-    try {
+    await runThenCleanup(async () => {
       const result = await pair({ environmentId, input: { address: address.trim(), pairingCode } });
       if (result._tag === "Failure") {
         setError(extractSafeError(result.cause, t("deviceAuth.pairFailed"), pairingCode));
@@ -138,22 +140,22 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
       setPairingCode("");
       const anyProjectGrant = Object.values(readProjectAgentAccess(state)).some(Boolean);
       setPairedStatus(!state.agentAccessEnabled && !anyProjectGrant ? { kind: "off" } : { kind: "android-enabled" });
-    } finally { setPending(null); }
+    }, () => setPending(null));
   };
   const doConnect = async () => {
     if (!validAddress(connectAddress)) { setInvalidField("connect"); setError(t("deviceAuth.invalidAddress")); return; }
     setInvalidField(null);
     setPending("connect"); setError(null);
-    try {
+    await runThenCleanup(async () => {
       const result = await connect({ environmentId, input: { address: connectAddress.trim() } });
       if (result._tag === "Failure") setError(extractSafeError(result.cause, t("deviceAuth.connectFailed")));
       else setDuplicate(result.value.duplicateTransport === true);
-    } finally { setPending(null); }
+    }, () => setPending(null));
   };
   const doWifi = async () => {
     if (!apple) return;
     setPending("wifi"); setError(null); setPairedStatus(null);
-    try {
+    await runThenCleanup(async () => {
       const result = await pairWifi({ environmentId, input: { udid: apple.id, enabled: wifi } });
       if (result._tag === "Failure") {
         setError(extractSafeError(result.cause, t("deviceAuth.pairFailed")));
@@ -174,11 +176,11 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
       if (confirmedAllowControl === false) setPairedStatus({ kind: "off" });
       else if (confirmedAllowControl === true) setPairedStatus({ kind: "apple-enabled", udid: apple.id });
       else setPairedStatus({ kind: "apple-unknown" });
-    } finally { setPending(null); }
+    }, () => setPending(null));
   };
   const doAppleControl = async (udid: string, allowControl: boolean) => {
     setPending("disable-control"); setError(null);
-    try {
+    await runThenCleanup(async () => {
       const result = await controlMode({ environmentId, input: { udid, allowControl } });
       if (result._tag === "Failure") {
         setError(extractSafeError(result.cause, t("deviceAuth.pairFailed")));
@@ -192,7 +194,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
       } else {
         setPairedStatus({ kind: "apple-unknown" });
       }
-    } finally { setPending(null); }
+    }, () => setPending(null));
   };
   return <Dialog open={open} onOpenChange={close}>
     <DialogPopup initialFocus={headingRef} showCloseButton={false}>
@@ -249,7 +251,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
           {pairedStatus?.kind === "android-enabled" && <p role="status" className="flex items-center gap-2"><CircleAlertIcon className="size-4 shrink-0" />{t("deviceAuth.pairedAndroidAgentOn")}</p>}
           {error && !invalidField && <p role="alert" className="flex items-center gap-2 text-destructive"><CircleAlertIcon className="size-4 shrink-0" />{error}</p>}
         </div>
-      </DialogPanel><DialogFooter className="sm:justify-between"><a href={phoneSetupGuideUrl(tab)} target="_blank" rel="noopener noreferrer" className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">{t("deviceAuth.setupGuide")}</a><Button variant="outline" onClick={() => close(false)}>{t("deviceAuth.close")}</Button></DialogFooter>
+      </DialogPanel><DialogFooter className="sm:justify-between"><a href={guideUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">{t("deviceAuth.setupGuide")}</a><Button variant="outline" onClick={() => close(false)}>{t("deviceAuth.close")}</Button></DialogFooter>
     </DialogPopup>
   </Dialog>;
 }

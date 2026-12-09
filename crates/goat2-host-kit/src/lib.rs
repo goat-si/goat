@@ -14,6 +14,7 @@ pub mod http_guard;
 pub mod idle_reclaim;
 pub mod keep_awake;
 pub mod lan_switch;
+pub mod live_access;
 pub mod net;
 pub mod owner_log;
 // Moved to goat2-engine-api (layer 0) so engine drivers share it; re-exported at its old path.

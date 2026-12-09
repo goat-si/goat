@@ -20,6 +20,9 @@ pub struct SettingsStore {
     /// Why the file must not be rewritten (another version, unreadable), if so.
     frozen: Option<String>,
     write: Mutex<()>,
+    /// Remote live access, moved before each publish so a reader of new settings never sees an
+    /// older fence ([crate::live_access]).
+    live_access: crate::live_access::LiveAccessFence,
 }
 
 impl SettingsStore {
@@ -38,6 +41,7 @@ impl SettingsStore {
         };
         Self {
             path,
+            live_access: crate::live_access::LiveAccessFence::new(settings.remote_live_access),
             current: watch::channel(settings).0,
             frozen,
             write: Mutex::new(()),
@@ -50,6 +54,11 @@ impl SettingsStore {
 
     pub fn watch(&self) -> watch::Receiver<HostSettings> {
         self.current.subscribe()
+    }
+
+    /// This host's remote live access fence (follows [HostSettings::remote_live_access]).
+    pub fn live_access(&self) -> crate::live_access::LiveAccessFence {
+        self.live_access.clone()
     }
 
     /// Apply a change: written to disk first (temp file synced, then renamed over the file),
@@ -84,6 +93,7 @@ impl SettingsStore {
         {
             tracing::warn!(%error, "host settings saved, but the folder sync failed");
         }
+        self.live_access.set(next.remote_live_access);
         self.current.send_replace(next.clone());
         Ok(next)
     }
@@ -138,6 +148,7 @@ impl SettingsStore {
         {
             tracing::warn!(%error, "host settings imported, but the folder sync failed");
         }
+        self.live_access.set(imported.remote_live_access);
         self.current.send_replace(imported);
         Ok(true)
     }

@@ -16,6 +16,7 @@ import {
 import { formatEnvironmentQueryError } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
+import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceLiveView } from "~/seam/goat2/device/DeviceLiveView";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";
@@ -44,6 +45,23 @@ function physicalIosScreenshotUrl(httpBase: string, wsTicket: string | undefined
   }
   const query = wsTicket ? `?wsTicket=${encodeURIComponent(wsTicket)}` : "";
   return `${origin}/api/device/physical-ios/${encodeURIComponent(deviceId)}/screenshot${query}`;
+}
+
+// React Compiler cannot compile a component holding try/finally, so the pending flag is cleared in this module function.
+async function runPhysicalControlRequest(
+  action: PhysicalControlAction,
+  request: () => Promise<AtomCommandResult<unknown, unknown>>,
+  onResult: (result: AtomCommandResult<unknown, unknown>) => void,
+  setPhysicalPending: (action: PhysicalControlAction | null) => void,
+  setPhysicalError: (error: string | null) => void,
+): Promise<void> {
+  setPhysicalPending(action);
+  setPhysicalError(null);
+  try {
+    onResult(await request());
+  } finally {
+    setPhysicalPending(null);
+  }
 }
 
 export function DeviceWorkspace(props: {
@@ -92,41 +110,42 @@ export function DeviceWorkspace(props: {
   const hostControlsError = runsHostCommands ? controls.error : null;
   const runPhysicalControl = async (action: PhysicalControlAction) => {
     if (!canConfigure || physicalPending !== null) return;
-    setPhysicalPending(action);
-    setPhysicalError(null);
-    try {
-      const result =
+    await runPhysicalControlRequest(
+      action,
+      () =>
         action === "disconnect"
-          ? await disconnect({ environmentId: props.environmentId, input: { address: props.device.id } })
+          ? disconnect({ environmentId: props.environmentId, input: { address: props.device.id } })
           : action === "androidResume"
-          ? await resumeAndroid({ environmentId: props.environmentId, input: { serial: props.device.id, hostId: props.device.hostId } })
+          ? resumeAndroid({ environmentId: props.environmentId, input: { serial: props.device.id, hostId: props.device.hostId } })
           : action === "androidEnable" || action === "androidDisable"
-          ? await controlModeAndroid({
+          ? controlModeAndroid({
               environmentId: props.environmentId,
               input: { serial: props.device.id, allowControl: action === "androidEnable", hostId: props.device.hostId },
             })
           : action === "deviceResume"
-          ? await resumeDevice({ environmentId: props.environmentId, input: { deviceId: props.device.id, hostId: props.device.hostId } })
+          ? resumeDevice({ environmentId: props.environmentId, input: { deviceId: props.device.id, hostId: props.device.hostId } })
           : action === "pause"
-          ? await pausePhysical({ environmentId: props.environmentId, input: { udid: props.device.id } })
+          ? pausePhysical({ environmentId: props.environmentId, input: { udid: props.device.id } })
           : action === "resume"
-            ? await resumePhysical({ environmentId: props.environmentId, input: { udid: props.device.id } })
-            : await controlModePhysical({
+            ? resumePhysical({ environmentId: props.environmentId, input: { udid: props.device.id } })
+            : controlModePhysical({
                 environmentId: props.environmentId,
                 input: { udid: props.device.id, allowControl: action === "enable" },
-              });
-      if (result._tag === "Failure") {
-        const message = formatEnvironmentQueryError(result.cause);
-        if (action === "androidResume" || action === "deviceResume") {
-          toastManager.add({ type: "error", title: t("deviceUi.resumeFailed", { device: props.device.name }), description: message });
+              }),
+      (result) => {
+        if (result._tag === "Failure") {
+          const message = formatEnvironmentQueryError(result.cause);
+          if (action === "androidResume" || action === "deviceResume") {
+            toastManager.add({ type: "error", title: t("deviceUi.resumeFailed", { device: props.device.name }), description: message });
+          }
+          if (action !== "androidResume") {
+            setPhysicalError(message);
+          }
         }
-        if (action !== "androidResume") {
-          setPhysicalError(message);
-        }
-      }
-    } finally {
-      setPhysicalPending(null);
-    }
+      },
+      setPhysicalPending,
+      setPhysicalError,
+    );
   };
   const saveScreenshot = () => {
     if (!access || capturing.current || !props.visible) return;

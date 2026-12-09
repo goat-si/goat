@@ -1,29 +1,17 @@
 // HostClient layer 3: thread views and history pages, VCS reads, terminal opens, remote capability getters, agent cursors and browser tab owners.
 // The thread operations themselves live in @goat2/client threadCommands; this layer hands them its state and socket.
-import {
-  acquireThreadWatch, attachmentUploadUrlAnswer, attachmentUploadUrlCommand, clearAllAgentCursors, clearBrowserOwners,
-  clearThreadAgentCursors, closeThreadView, notifyThreadAgentCursor, planReadOlder, releaseThreadWatch, requestHistoryPage,
-  requestVcs, subscribeAgentCursor, subscribeAgentCursorReset, subscribeBrowserOwners, subscribeThreadAgentCursor,
-  threadAgentCursor, threadAgentCursors, uploadHttpBase, vcsAnswerValue, vcsRequestFrame, withThreadTarget,
-  type AgentCursorRegistry, type BrowserOwnerRegistry, type ThreadTarget, type TimerPort, type VcsAnswerValue,
-  type VcsRequestInput, type VcsRequestType,
-} from "@goat2/client";
-import { dropToolOutput, emptyThread } from "../store.ts";
-import type { CommandBody, DiffFileContents, DiffList, DiffPatch, ThreadId } from "../wire.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, MachineRef } from "@goat2/contracts-rs";
-import { hostHttpBase } from "../hostHttpBase.ts";
+import { acquireThreadWatch, attachmentUploadUrlAnswer, attachmentUploadUrlCommand, clearAllAgentCursors, clearBrowserOwners, clearThreadAgentCursors, closeThreadView, notifyThreadAgentCursor, planReadOlder, releaseThreadWatch, requestHistoryPage, requestVcs, subscribeAgentCursor, subscribeAgentCursorReset, subscribeBrowserOwners, subscribeThreadAgentCursor, threadAgentCursor, threadAgentCursors, uploadHttpBase, vcsAnswerValue, vcsRequestFrame, withThreadTarget, type AgentCursorRegistry, type BrowserOwnerRegistry, type ThreadTarget, type VcsAnswerValue, type VcsRequestInput, type VcsRequestType } from "../threadCommands.ts";
+import { dropToolOutput, emptyThread } from "../hostStore.ts";
+import type { CommandBody } from "../wire.ts";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, DiffFileContents, DiffList, DiffPatch, MachineRef, ThreadId } from "@goat2/contracts-rs";
 import { selectPrimaryDesktopAgentCursor } from "../agentCursor.ts";
-import { type AttachmentUploadUrlAnswer, type AgentCursorFrameEvent, type BrowserOwnerEvent, newId, CLOSED_THREADS_KEPT } from "./shared.ts";
+import { type AttachmentUploadUrlAnswer, type BrowserOwnerEvent } from "../threadCommands.ts";
+import { type AgentCursorFrameEvent, newId, CLOSED_THREADS_KEPT } from "../clientSharedTypes.ts";
 import { HostClientCommands } from "./commands.ts";
-
-const HOST_TIMERS: TimerPort<ReturnType<typeof setTimeout>> = {
-  setTimeout: (callback, ms) => setTimeout(callback, ms),
-  clearTimeout: (handle) => clearTimeout(handle),
-};
 
 export abstract class HostClientThreads extends HostClientCommands {
   /** Where attachment bytes are POSTed: the host page's origin, or the demo host's own (C5-36). */
-  get uploadHttpBase(): string | null { return uploadHttpBase(hostHttpBase(), this.transport.uploadHttpBase); }
+  get uploadHttpBase(): string | null { return uploadHttpBase(this.platform.hostHttpBase(), this.transport.uploadHttpBase); }
 
   async createAttachmentUploadUrl(input: { threadId?: string; attachment: AttachmentUploadRequest; clientRequestId?: string }): Promise<AttachmentUploadUrlAnswer> {
     const { clientRequestId, ...body } = input;
@@ -73,7 +61,7 @@ export abstract class HostClientThreads extends HostClientCommands {
   readAgentHistoryPage(threadId: string, before: number, limit = 256) {
     return requestHistoryPage({
       connected: this.snapshot.connection === "open", pending: this.agentPages, send: (frame) => this.send(frame),
-      timers: HOST_TIMERS, cancelGraceMs: this.commandTimeoutMs, newId, machineOf: (key) => this.snapshot.state.cards[key]?.machine,
+      timers: this.timers, cancelGraceMs: this.commandTimeoutMs, newId, machineOf: (key) => this.snapshot.state.cards[key]?.machine,
     }, threadId, before, limit);
   }
 
@@ -108,7 +96,7 @@ export abstract class HostClientThreads extends HostClientCommands {
     const answer = await requestVcs({
       connected: this.snapshot.connection === "open", remotePanels: this.hostFlags.remotePanels,
       remotePanelsOutdatedMessage: (machine) => this.remotePanelsOutdatedError(machine).message,
-      pending: this.vcsPending, send: (f) => this.send(f), timers: HOST_TIMERS, timeoutMs: this.vcsTimeoutMs,
+      pending: this.vcsPending, send: (f) => this.send(f), timers: this.timers, timeoutMs: this.vcsTimeoutMs,
     }, frame);
     return vcsAnswerValue(type, answer);
   }

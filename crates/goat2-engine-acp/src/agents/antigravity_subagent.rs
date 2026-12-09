@@ -22,15 +22,22 @@ const TOOL_TEXT_LIMIT: usize = 8_000;
 /// v1 `MAX_SWARM_ADD_LAUNCHES` (AntigravitySwarmWork.ts:25-26).
 const MAX_SWARM_ADD_LAUNCHES: i64 = 64;
 
-/// v1 `ANTIGRAVITY_SUBAGENT_TITLES` (AntigravityProtocol.ts:694-701).
-const SUBAGENT_TITLES: [&str; 5] = [
+/// v1 `ANTIGRAVITY_SUBAGENT_TITLES` (AntigravityProtocol.ts:694-701), plus completed/bare
+/// invoke_subagent forms emitted by newer `agy_acp_server` builds.
+const SUBAGENT_TITLES: [&str; 9] = [
     "Running start_subagent",
     "Run start_subagent?",
+    "Run start_subagent",
+    "Ran start_subagent",
+    "start_subagent",
     "Running invoke_subagent",
     "Run invoke_subagent?",
     // agy 1.5 auto-approved calls.
     "Run invoke_subagent",
+    "Ran invoke_subagent",
 ];
+
+const SUBAGENT_TOOL_NAMES: [&str; 2] = ["invoke_subagent", "start_subagent"];
 
 const SWARM_TOOLS: [&str; 4] = ["swarm", "post_message", "read_board", "swarm_wait"];
 
@@ -102,11 +109,17 @@ pub fn is_subagent_tool_call(tool: &ToolState) -> bool {
             && !swarm.mcp
             && swarm.action.is_some_and(|a| a.eq_ignore_ascii_case("add"));
     }
-    if !tool
+    let title_matches = tool
         .title
         .as_deref()
-        .is_some_and(|t| SUBAGENT_TITLES.contains(&t))
-    {
+        .map(str::trim)
+        .is_some_and(|t| SUBAGENT_TITLES.contains(&t) || SUBAGENT_TOOL_NAMES.contains(&t));
+    let name_matches = tool
+        .name
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|n| SUBAGENT_TOOL_NAMES.contains(&n));
+    if !title_matches && !name_matches {
         return false;
     }
     tool.meta
@@ -250,6 +263,11 @@ static CONVERSATION_ID_FIELD: LazyLock<Regex> = LazyLock::new(|| {
         .expect("conversation id pattern")
 });
 
+static BRAIN_URI_UUID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"/brain/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:/|"|\s|$)"#)
+        .expect("brain uri uuid pattern")
+});
+
 fn trimmed_nonempty(value: Option<&Value>) -> Option<String> {
     value?
         .as_str()
@@ -285,9 +303,11 @@ fn conversation_id_from_text(text: &str) -> Option<String> {
             return Some(id);
         }
     }
-    // Fallback when output truncation cut off the closing brace of the JSON payload.
+    // Fallback when output truncation cut off the closing brace of the JSON payload, or only the
+    // brain transcript URI (`logAbsoluteUri`) is present.
     CONVERSATION_ID_FIELD
         .captures(trimmed)
+        .or_else(|| BRAIN_URI_UUID.captures(trimmed))
         .and_then(|caps| caps.get(1))
         .map(|m| m.as_str().trim())
         .filter(|s| !s.is_empty())
@@ -299,9 +319,19 @@ fn conversation_id_from_value(value: &Value) -> Option<String> {
         Value::Object(map) => trimmed_nonempty(map.get("conversation_id"))
             .or_else(|| trimmed_nonempty(map.get("conversationId")))
             .or_else(|| {
-                ["content", "text", "output"]
+                ["logAbsoluteUri", "log_absolute_uri"]
                     .into_iter()
-                    .find_map(|key| map.get(key).and_then(conversation_id_from_value))
+                    .find_map(|key| {
+                        trimmed_nonempty(map.get(key))
+                            .and_then(|uri| conversation_id_from_text(&uri))
+                    })
+            })
+            .or_else(|| {
+                [
+                    "content", "text", "output", "result", "response", "message", "data",
+                ]
+                .into_iter()
+                .find_map(|key| map.get(key).and_then(conversation_id_from_value))
             }),
         Value::Array(items) => items.iter().find_map(conversation_id_from_value),
         Value::String(text) => conversation_id_from_text(text),
@@ -360,16 +390,14 @@ pub fn subagent_tool_session(update: &Value) -> Option<String> {
     (!rest.is_empty() && is_hyphenated_uuid(prefix)).then(|| prefix.to_ascii_lowercase())
 }
 
-/// v1 `antigravitySwarmAddModel` (AntigravitySwarmProtocol.ts:245-255).
-fn swarm_add_model(tool: &ToolState) -> Option<String> {
+/// v1 `antigravitySwarmAddModel` (AntigravitySwarmProtocol.ts:245-255), plus explicit non-inherit
+/// `Model` passed to `invoke_subagent`.
+fn subagent_model(tool: &ToolState) -> Option<String> {
     output_field(tool, "model").or_else(|| {
-        tool.raw_input
-            .as_ref()?
-            .get("model")?
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+        let input = tool.raw_input.as_ref()?;
+        trimmed_nonempty(input.get("model")).or_else(|| {
+            trimmed_nonempty(input.get("Model")).filter(|m| !m.eq_ignore_ascii_case("inherit"))
+        })
     })
 }
 
@@ -414,7 +442,7 @@ pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
                 .map(|(title, _)| title)
                 .unwrap_or_else(|| ANTIGRAVITY_SUBAGENT_BATCH_TITLE.to_owned()),
         ),
-        model: swarm_add_model(tool),
+        model: subagent_model(tool),
         status: status.clone(),
         result: if status == TurnItemStatus::Failed {
             output
@@ -644,5 +672,35 @@ mod tests {
             .as_deref(),
             Some(lower)
         );
+    }
+
+    #[test]
+    fn recognizes_completed_titles_tool_names_nested_outputs_and_explicit_model() {
+        let uuid = "4dc78259-dc54-4515-bb13-8f7e65c7bc8d";
+
+        let mut completed_title = tool(
+            "Ran invoke_subagent",
+            json!({"Role": "Auditor", "Prompt": "Check", "Model": "pro"}),
+        );
+        completed_title.status = Some("completed".into());
+        completed_title.raw_output = Some(json!({
+            "result": {
+                "logAbsoluteUri": format!("file:///tmp/brain/{uuid}/.system_generated/logs/transcript.jsonl")
+            }
+        }));
+        let parsed = subagent_update(&completed_title).expect("recognized completed title");
+        assert_eq!(parsed.child_session_id.as_deref(), Some(uuid));
+        assert_eq!(parsed.model.as_deref(), Some("pro"));
+
+        let mut by_name = tool(
+            "A-Gate Plan Auditor",
+            json!({"Role": "Auditor", "Prompt": "Check", "Model": "inherit"}),
+        );
+        by_name.name = Some("invoke_subagent".into());
+        by_name.raw_output =
+            Some(json!({"message": format!("Created:\n{{\"conversationId\": \"{uuid}\"}}")}));
+        let parsed_name = subagent_update(&by_name).expect("recognized by tool name");
+        assert_eq!(parsed_name.child_session_id.as_deref(), Some(uuid));
+        assert_eq!(parsed_name.model, None);
     }
 }

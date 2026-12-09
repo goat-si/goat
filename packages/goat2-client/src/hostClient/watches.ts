@@ -1,12 +1,15 @@
 // HostClient layer 6: host capability watches, computer use, and pull request, VCS status/branch, preview frame and live view subscriptions.
 // Command bodies, subscription lifecycles and frames live in @goat2/client (watchCommands.ts); this layer plugs this client in.
-import type { HostCapabilityField } from "../computerUsePermissions.ts";
+import { type HostCapabilityField } from "../computerUsePermissions.ts";
 import { remoteThreadOp, type KeybindingEntry, type LiveViewControlState, type LiveViewInputEvent, type MachineRef, type PreviewFrameEvent, type PullRequestDetail, type PullRequestRef } from "@goat2/contracts-rs";
-import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, awaitHostAnswer, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type PendingAnswerPort, type WatchError, type WatchLifecyclePort } from "@goat2/client";
-import type { CommandResult, ThreadId } from "../wire.ts";
-import { newId, type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewTargetInput, type PreviewFrameWatch } from "./shared.ts";
+import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type WatchError, type WatchLifecyclePort } from "../watchCommands.ts";
+import { awaitHostAnswer, type PendingAnswerPort } from "../settingsCommands.ts";
+import { type CommandResult } from "../wire.ts";
+import type { ThreadId } from "@goat2/contracts-rs";
+import { newId } from "../clientSharedTypes.ts";
+import { type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewTargetInput, type PreviewFrameWatch } from "../watchCommands.ts";
 import { HostClientFeeds } from "./feeds.ts";
-import type { PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";
+import { type PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";
 
 type PanelInput = { readonly cwd: string; readonly threadId?: ThreadId; readonly machine?: MachineRef };
 
@@ -17,7 +20,7 @@ export abstract class HostClientWatches extends HostClientFeeds {
   }
   /** This client's pending map for @goat2/client requests answered by reqId. */
   protected get answerPort(): PendingAnswerPort {
-    return { isOpen: () => this.snapshot.connection === "open", newId, send: (frame) => this.send(frame), pending: this.pending, timers: { setTimeout: (cb, ms) => setTimeout(cb, ms), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) } };
+    return { isOpen: () => this.snapshot.connection === "open", newId, send: (frame) => this.send(frame), pending: this.pending, timers: this.timers };
   }
   private get panelGate(): PanelGate {
     return { remotePanels: this.hostFlags.remotePanels, remotePanelsSupported: this.hostFlags.remotePanelsSupported, outdatedError: (machine) => this.remotePanelsOutdatedError(machine) };
@@ -134,7 +137,7 @@ export abstract class HostClientWatches extends HostClientFeeds {
     return () => { this.liveViewControlListeners.delete(cb); };
   }
   protected notifyLiveViewControlListeners(control: LiveViewControlState): void {
-    notifyListeners(this.liveViewControlListeners, control, (error) => console.error("live_view_control_changed listener threw:", error));
+    notifyListeners(this.liveViewControlListeners, control, (error) => this.platform.error("live_view_control_changed listener threw:", error));
   }
   /** Explicitly take interactive control of a live-view desktop or browser surface. */
   liveViewTakeControl(input: LiveViewTargetInput): Promise<CommandResult> { return this.liveViewControl("live_view_take_control", input); }

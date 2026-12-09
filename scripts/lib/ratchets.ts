@@ -51,6 +51,7 @@ export const RATCHET_IDS = [
   "prompt-budget",
   "react-compiler-bailouts",
   "react-compiler-unlisted-bailouts",
+  "use-render-phase-calls",
   ...PART_HOT_W4_RATCHET_IDS,
   ...CLIENT_CORE_RATCHET_IDS,
 ] as const;
@@ -121,12 +122,14 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
     "apps/web/src components and hooks React Compiler leaves uncompiled (fresh identities every render; scripts/react-compiler-bailouts.ts)",
   "react-compiler-unlisted-bailouts":
     "React Compiler bailouts missing from scripts/react-compiler-bailouts.json, and entries there that compile now",
+  "use-render-phase-calls": "useRenderPhase(...) calls in apps/web production code: render-time reads and writes kept out of React Compiler's caching (apps/web/src/lib/renderPhase.ts); each is an escape hatch, so the count only goes down",
   ...PART_HOT_W4_DESCRIPTIONS,
   ...CLIENT_CORE_DESCRIPTIONS,
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
 const MANUAL_MEMO_HOOKS = new Set(["useCallback", "useMemo"]);
+const RENDER_PHASE_HOOKS = new Set(["useRenderPhase"]);
 const MEMO_DIRECTIVES = new Set(["use memo", "use no memo", "use no forget"]);
 const TITLE_IS_AN_ACCESSIBLE_NAME = new Set(["embed", "frame", "iframe", "math", "object"]);
 const GLOBAL_OBJECTS = new Set(["globalThis", "window", "self"]);
@@ -542,6 +545,7 @@ export function analyzeSource(filePath: string, text: string): RatchetFinding[] 
             detail: memoName,
           });
         }
+        if (calledHookName(node.expression, RENDER_PHASE_HOOKS)) findings.push({ ratchet: "use-render-phase-calls", file, line: lineOf(node), detail: "useRenderPhase" });
       }
 
       if (!testFile && ts.isNewExpression(node) && isRawResizeObserverCallee(node.expression)) {
@@ -651,6 +655,7 @@ export function measureRepoRatchets(
     "prompt-budget": [],
     "react-compiler-bailouts": [],
     "react-compiler-unlisted-bailouts": [],
+    "use-render-phase-calls": [],
     ...measurePartHotW4(repoRoot),
     ...measureClientCoreRatchets(repoRoot),
   };

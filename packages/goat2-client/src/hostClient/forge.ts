@@ -1,12 +1,20 @@
 // HostClient layer 8: provider commands, git actions, pull requests, issues and forge commands, and close(). The commands
 // are built by the shared core (@goat2/client forgeCommands.ts); this layer only plugs in this client's dispatch.
-import { createForgeCommands, type ForgeCommands, type HostCommandBody } from "@goat2/client";
+import { createForgeCommands, type ForgeCommands, type HostCommandBody } from "../forgeCommands.ts";
 import type { CommandBody, CommandResult } from "../wire.ts";
-import type { ProviderCommandBody } from "../../providers/wire.ts";
-import { newId } from "./shared.ts";
+import type { ClientFrame } from "@goat2/contracts-rs";
+import { newId } from "../clientSharedTypes.ts";
 import { HostClientSettings } from "./settings.ts";
 
 type Forge<K extends keyof ForgeCommands> = Parameters<ForgeCommands[K]>;
+type ProviderCommandType =
+  | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_start" | "provider_auth_cancel"
+  | "provider_auth_logout" | "provider_auth_respond" | "accept_acp_registry_url_auth" | "search_acp_registry" | "prepare_acp_registry_agent"
+  | "list_acp_registry_sessions" | "set_provider_instance";
+/** The provider commands (ClientFrame variants) without reqId / clientRequestId (Web: providers/wire.ts). */
+export type ProviderCommandBody = ClientFrame extends infer F
+  ? F extends { type: ProviderCommandType } ? Omit<F, "reqId" | "clientRequestId"> : never
+  : never;
 
 export abstract class HostClientForge extends HostClientSettings {
   private forgeCore: ForgeCommands | undefined;

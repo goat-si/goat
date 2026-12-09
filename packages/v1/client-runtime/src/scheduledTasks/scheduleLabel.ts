@@ -35,13 +35,21 @@ export function scheduleLabel(
       : weekdays.length === 5 && weekdays.every((day) => day >= 1 && day <= 5)
         ? (labels?.weekdays ?? "Weekdays")
         : labels && weekday
-          ? new Intl.ListFormat(labels.locale, { type: "unit", style: "short" }).format(
+          ? listWeekdays(
+              labels.locale,
               weekdays.map((day) => weekday.format(Date.UTC(2023, 0, 1 + day))),
             )
           : weekdays.map((day) => WEEKDAY_LABELS[day]).join(", ");
   const zone = scheduleTimeZoneLabel(timeZone, runAt, labels?.locale);
   const time = [formatTime(schedule.timeOfDay), zone].filter(Boolean).join(" ");
   return labels?.at(days, time) ?? `${days} at ${time}`;
+}
+
+/** Hermes (the phone) has no Intl.ListFormat; there the names are joined with commas. */
+function listWeekdays(locale: string, names: ReadonlyArray<string>): string {
+  return typeof Intl.ListFormat === "function"
+    ? new Intl.ListFormat(locale, { type: "unit", style: "short" }).format(names)
+    : names.join(", ");
 }
 
 /** Label for a positive delay until an upcoming run, such as "in 3h". */

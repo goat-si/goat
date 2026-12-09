@@ -11,6 +11,15 @@ import type { ThreadCounters } from "./ThreadCounters.ts";
  */
 export type FleetMachineSummary = { machine: MachineRef, state: MachineState, path?: MachinePath | null, running?: number, waiting?: number, threads?: number, agents?: number, cached?: boolean, lastSeenAt?: string | null, version?: string | null,
 /**
+ * `MachineStatus.enabled`: present when the host supports switching this machine on or off, `false` when it is
+ * switched Off here (#4778). A switched-off machine can still read `online` while Pen sees it.
+ */
+enabled?: boolean,
+/**
+ * `MachineStatus.hidden` (#4438): true when this hub hides the machine from its fleet views; omitted when shown.
+ */
+hidden?: boolean,
+/**
  * The machine's authoritative thread counters (`work.counters`, P1); absent when its host does not send them.
  */
 counters?: ThreadCounters,

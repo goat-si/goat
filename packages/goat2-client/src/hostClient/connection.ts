@@ -1,20 +1,18 @@
 // HostClient layer 9: access refusal, connection state changes (reconnect and resubscribe), full sync and deferred remote
 // panel watches. The pure transitions and resets live in @goat2/client connectionLifecycle.ts.
-import { LOST_BEFORE_ANSWER, connectionTransition, detachWatches, failPendingCommands, foldFullSyncFrame, freshThreadSubscriptions, resumeViewsAwaitingMachine, reviseThreadViews, settlePendingWaiters, startCardsSubscription, syncDeferredPanelWatches } from "@goat2/client";
-import { emptyState, emptyThread } from "../store.ts";
-import type { AccessRefusal, ConnectionState } from "../transport.ts";
-import type { MachineRef } from "@goat2/contracts-rs";
-import type { HostFrame } from "../wire.ts";
-import { type HostSnapshot, NO_STORAGE_CLEANUP, REMOTE_MACHINE_UNAVAILABLE } from "./shared.ts";
+import { LOST_BEFORE_ANSWER, connectionTransition, detachWatches, failPendingCommands, foldFullSyncFrame, freshThreadSubscriptions, resumeViewsAwaitingMachine, reviseThreadViews, settlePendingWaiters, startCardsSubscription, syncDeferredPanelWatches } from "../connectionLifecycle.ts";
+import { emptyState, emptyThread } from "../hostStore.ts";
+import type { HostFrame, MachineRef } from "@goat2/contracts-rs";
+import type { HostAccessRefusal, HostConnectionState } from "../connectionLifecycle.ts";
+import { type HostSnapshot, NO_STORAGE_CLEANUP, REMOTE_MACHINE_UNAVAILABLE } from "../clientSharedTypes.ts";
 import { HostClientForge } from "./forge.ts";
 
-const clearTimer = (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer);
 const lost = () => new Error(LOST_BEFORE_ANSWER);
 
 export abstract class HostClientConnection extends HostClientForge {
-  protected onRefusal(reason: AccessRefusal) {
-    if (this.cardPublishTimer !== null) { clearTimeout(this.cardPublishTimer); this.cardPublishTimer = null; }
-    if (this.cardPublishFrame !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.cardPublishFrame);
+  protected onRefusal(reason: HostAccessRefusal) {
+    if (this.cardPublishTimer !== null) { this.platform.timers.clearTimeout(this.cardPublishTimer); this.cardPublishTimer = null; }
+    if (this.cardPublishFrame !== null) this.platform.cancelAnimationFrame(this.cardPublishFrame);
     this.cardPublishFrame = null;
     this.cardDraft = null;
     this.fullSync = null;
@@ -29,7 +27,7 @@ export abstract class HostClientConnection extends HostClientForge {
     return [this.phonesFeed, this.pullRequestRefreshesFeed, this.artifactsFeed, this.memoryFeed, this.fleetUsageFeed, this.attentionFeed, this.remoteProjectsFeed, this.hostStatusFeed, this.remoteSettingsFeeds];
   }
 
-  protected onState(s: ConnectionState) {
+  protected onState(s: HostConnectionState) {
     if (this.cardDraft) this.publishCards();
     const change = connectionTransition(this.snapshot, s, this.intentionallyClosed);
     this.intentionallyClosed = change.intentionallyClosed;
@@ -95,7 +93,7 @@ export abstract class HostClientConnection extends HostClientForge {
     this.inboxResyncAttempts = 0;
     this.clearInboxResyncTimer();
     this.usageSubId = null;
-    settlePendingWaiters(this.usagePending, clearTimer, (waiter) => waiter.resolve(null));
+    settlePendingWaiters(this.usagePending, this.timers.clearTimeout, (waiter) => waiter.resolve(null));
     for (const feed of this.connectionFeeds()) feed.onClosed();
     this.machineInterest.onClosed();
     this.resetMachineOpenStates();
@@ -119,8 +117,8 @@ export abstract class HostClientConnection extends HostClientForge {
     this.appearanceReqIds.clear();
     this.clientSettingsReqIds.clear();
     this.fleetUpdateReqIds.clear();
-    settlePendingWaiters(this.vcsPending, clearTimer, (waiter) => waiter.reject(lost()));
-    settlePendingWaiters(this.agentPages, clearTimer, (waiter) => waiter.reject?.(lost()));
+    settlePendingWaiters(this.vcsPending, this.timers.clearTimeout, (waiter) => waiter.reject(lost()));
+    settlePendingWaiters(this.agentPages, this.timers.clearTimeout, (waiter) => waiter.reject?.(lost()));
     this.clearAllAgentCursorsInternal();
     this.clearBrowserOwners(null);
   }

@@ -8,6 +8,7 @@
   "settings.scope.offline": "离线",
   "settings.scope.olderHost": "此主机运行的是较旧版本的 GOAT 2；请更新后再管理其他设备上的设置。",
   "settings.scope.selectedEnvironment": "所选环境",
+  "settings.scope.switchedOff": "已关闭",
   "settings.scope.thisMachine": "本机",
   "settings.scope.triggerAria": "设备范围：{machine}",
   "settings.scope.unavailableSelection": "所选项不可用"
