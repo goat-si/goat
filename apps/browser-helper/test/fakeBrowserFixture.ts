@@ -9,6 +9,13 @@ import type {
 } from "../src/pageAdapter.ts";
 import { TabManager } from "../src/tabManager.ts";
 
+/** One in-page fill call as the page received it: the target object, the function source and the typed arguments. */
+export interface FakeFillCall {
+  readonly objectId: string;
+  readonly functionDeclaration: string;
+  readonly args: ReadonlyArray<unknown>;
+}
+
 export class FakePage implements PageLike {
   currentUrl = "about:blank";
   currentTitle = "Fake Page";
@@ -37,6 +44,21 @@ export class FakePage implements PageLike {
   private closeHandlers: Array<() => void> = [];
   private navStack: string[] = ["about:blank"];
   private navIdx = 0;
+  /** CDP identity of the committed document: a new loaderId per cross-document load, one id per history entry. */
+  private docSeq = 1;
+  private entrySeq = 1;
+  private entryIds: number[] = [1];
+  /** The in-page fill function's return value for one Runtime.callFunctionOn (throw to fail the CDP call). */
+  fillHook: ((call: FakeFillCall) => unknown) | null = null;
+  readonly fillCalls: FakeFillCall[] = [];
+
+  get loaderId(): string {
+    return `fake-loader-${this.docSeq}`;
+  }
+
+  get historyEntryId(): number {
+    return this.entryIds[this.navIdx] ?? 0;
+  }
 
   url(): string {
     return this.currentUrl;
@@ -48,10 +70,14 @@ export class FakePage implements PageLike {
 
   async goto(url: string): Promise<void> {
     this.actions.push(`goto:${url}`);
+    if (url.split("#")[0] !== this.currentUrl.split("#")[0]) this.docSeq += 1;
     this.currentUrl = url;
     this.currentTitle = `Title ${url}`;
     this.navStack = this.navStack.slice(0, this.navIdx + 1);
+    this.entryIds = this.entryIds.slice(0, this.navIdx + 1);
     this.navStack.push(url);
+    this.entrySeq += 1;
+    this.entryIds.push(this.entrySeq);
     this.navIdx = this.navStack.length - 1;
   }
 
@@ -59,6 +85,7 @@ export class FakePage implements PageLike {
     if (this.goBackHook) return this.goBackHook();
     if (this.navIdx <= 0) return false;
     this.navIdx -= 1;
+    this.docSeq += 1;
     this.currentUrl = this.navStack[this.navIdx] ?? "about:blank";
     this.currentTitle = `Title ${this.currentUrl}`;
     this.actions.push(`back:${this.currentUrl}`);
@@ -68,6 +95,7 @@ export class FakePage implements PageLike {
   async goForward(): Promise<boolean> {
     if (this.navIdx >= this.navStack.length - 1) return false;
     this.navIdx += 1;
+    this.docSeq += 1;
     this.currentUrl = this.navStack[this.navIdx] ?? "about:blank";
     this.currentTitle = `Title ${this.currentUrl}`;
     this.actions.push(`forward:${this.currentUrl}`);
@@ -76,6 +104,7 @@ export class FakePage implements PageLike {
 
   async reload(): Promise<void> {
     this.actions.push("reload");
+    this.docSeq += 1;
   }
 
   async close(): Promise<void> {
@@ -220,7 +249,38 @@ export class FakePage implements PageLike {
   probeEditableHook?: (x: number, y: number) => boolean;
   async sendCdp(method: string, params?: Readonly<Record<string, unknown>>): Promise<unknown> {
     this.cdpCalls.push({ method, ...(params ? { params } : {}) });
-    return {};
+    switch (method) {
+      case "Page.getFrameTree":
+        return { frameTree: { frame: { loaderId: this.loaderId } } };
+      case "Page.getNavigationHistory":
+        return { currentIndex: this.navIdx, entries: this.navStack.map((url, i) => ({ id: this.entryIds[i], url })) };
+      case "Runtime.evaluate":
+        return params?.["expression"] === "document" ? { result: { objectId: "fake-document" } } : {};
+      case "DOM.resolveNode":
+        return { object: { objectId: `fake-node-${String(params?.["backendNodeId"])}` } };
+      case "Runtime.callFunctionOn": {
+        const rawArgs = Array.isArray(params?.["arguments"]) ? (params["arguments"] as ReadonlyArray<{ value?: unknown }>) : [];
+        const call: FakeFillCall = {
+          objectId: String(params?.["objectId"]),
+          functionDeclaration: String(params?.["functionDeclaration"]),
+          args: rawArgs.map((arg) => arg.value),
+        };
+        this.fillCalls.push(call);
+        if (this.fillHook) return { result: { value: await this.fillHook(call) } };
+        const payload = call.args[1];
+        return {
+          result: {
+            value: {
+              status: "ok",
+              delivery: "complete",
+              ...(payload !== null && typeof payload === "object" ? { filledFields: Object.keys(payload) } : {}),
+            },
+          },
+        };
+      }
+      default:
+        return {};
+    }
   }
   async probeEditableAtPoint(x: number, y: number): Promise<boolean> {
     return this.probeEditableHook ? this.probeEditableHook(x, y) : false;

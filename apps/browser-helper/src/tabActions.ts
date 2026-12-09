@@ -7,7 +7,7 @@ import { isTransientNavigationRedactionError, ScreenshotRedactionError, sleepWit
 import { detectHtml5DragSource, dispatchHtml5DragEvents, parsePointArray } from "./tabDrag.ts";
 import { executeTabFetch } from "./tabFetch.ts";
 import { resolveInlinePdfReadPage } from "./inlinePdf.ts";
-import { originOfUrl, readMainFrameLoaderId, type TabGuardStore } from "./tabGuards.ts";
+import { originOfUrl, readDocIdentity, type TabGuardStore } from "./tabGuards.ts";
 import { executeTabSecretFill } from "./tabSecretFill.ts";
 import { executeTabNavigationOp } from "./tabNavActions.ts";
 import { stageUploadFiles, trackTabUploadStaging } from "./uploadSecurity.ts";
@@ -149,6 +149,18 @@ async function readDynamicSecrets(tab: LiveTabHandle): Promise<DynamicSecretsSna
     cookies: collected?.cookies ?? [],
     sensitiveValues: [...(collected?.sensitiveValues ?? []), ...filled],
   };
+}
+
+/** Whether the tab's current document is behind a post-fill secret fence (by loaderId and navigation history entry). */
+async function isTabSecretFenced(tab: LiveTabHandle, origin?: string | null): Promise<boolean> {
+  if (!tab.guards) return false;
+  const doc = await readDocIdentity(tab.page);
+  return tab.guards.isSecretFenced(
+    tab.ref.tabId,
+    doc.loaderId,
+    origin === undefined ? originOfUrl(tab.page.url()) : origin,
+    doc.historyEntryId,
+  );
 }
 
 async function observeTab(
@@ -410,7 +422,7 @@ async function dispatchTabOpCore(
         obs,
         page: buildReadPage(obs, maxChars),
         ...(maxChars !== undefined ? { maxChars } : {}),
-        isSecretFenced: async () => Boolean(tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url()))),
+        isSecretFenced: () => isTabSecretFenced(tab),
         fetchPdf: (url) =>
           executeTabFetch(
             {
@@ -450,7 +462,7 @@ async function dispatchTabOpCore(
     }
 
     case "screenshot": {
-      if (tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url()))) {
+      if (await isTabSecretFenced(tab)) {
         return refused("redaction_refused");
       }
       if (expired()) return refused("expired");
@@ -488,8 +500,7 @@ async function dispatchTabOpCore(
         page: tab.page,
         request,
         timeoutMs: remainingMs(deadline, monotonicNow),
-        isSecretFenced:
-          tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url())) === true,
+        isSecretFenced: await isTabSecretFenced(tab),
         fitsValueBudget,
         isRedactionError: (err) => err instanceof ScreenshotRedactionError,
       });
@@ -841,35 +852,42 @@ async function dispatchTabOpCore(
       }
       if (checkBlockedEvaluateExpression(expression).blocked) return refused("redaction_refused");
       if (expired()) return refused("expired");
-      const loaderId = await readMainFrameLoaderId(tab.page);
-      if (expired()) return refused("expired");
-      const currentOrigin = originOfUrl(tab.page.url());
-      if (tab.guards?.isSecretFenced(tab.ref.tabId, loaderId, currentOrigin)) return refused("redaction_refused");
-      const preSecrets = await readDynamicSecrets(tab);
-      if (expired()) return refused("expired");
-      const evalOrigin = originOfUrl(tab.page.url());
-      if (tab.guards?.isSecretFenced(tab.ref.tabId, loaderId, evalOrigin)) return refused("redaction_refused");
-      tab.guards?.recordEvaluate(tab.ref.tabId, evalOrigin, loaderId);
-      const evalRes = await tab.page.evaluateExpression(expression, remainingMs(deadline, monotonicNow), signal);
-      if (!evalRes.ok || cancelled()) {
-        return { kind: "unknown", reason: "lost_channel" };
-      }
-      const postOrigin = originOfUrl(tab.page.url());
-      const postLoaderId = postOrigin !== evalOrigin ? await readMainFrameLoaderId(tab.page) : loaderId;
-      if (postOrigin !== evalOrigin) {
-        tab.guards?.recordEvaluate(tab.ref.tabId, postOrigin, postLoaderId);
-      }
-      if (tab.guards?.isSecretFenced(tab.ref.tabId, postLoaderId, postOrigin)) {
-        return { kind: "unknown", reason: "lost_channel" };
-      }
-      const postSecrets = await readDynamicSecrets(tab);
-      const mergedSecrets = mergeDynamicSecrets([preSecrets, postSecrets]);
-      const dynamicRedactor = createDynamicSecretRedactor(mergedSecrets);
-      const value = { result: redactUnknownValue(evalRes.value ?? null, 0, dynamicRedactor) };
-      if (!fitsValueBudget(value)) {
-        return { kind: "unknown", reason: "lost_channel" };
-      }
-      return dispatchedOk(requestId, value);
+      // Same (thread, origin) gate as a secret fill: the fence check, the taint record and the script never
+      // interleave with a fill on another tab of this origin.
+      const runEvaluate = async (): Promise<ScreenTabOutcome> => {
+        if (expired()) return refused("expired");
+        const doc = await readDocIdentity(tab.page);
+        const loaderId = doc.loaderId;
+        if (expired()) return refused("expired");
+        const currentOrigin = originOfUrl(tab.page.url());
+        if (tab.guards?.isSecretFenced(tab.ref.tabId, loaderId, currentOrigin, doc.historyEntryId)) return refused("redaction_refused");
+        const preSecrets = await readDynamicSecrets(tab);
+        if (expired()) return refused("expired");
+        const evalOrigin = originOfUrl(tab.page.url());
+        if (tab.guards?.isSecretFenced(tab.ref.tabId, loaderId, evalOrigin, doc.historyEntryId)) return refused("redaction_refused");
+        tab.guards?.recordEvaluate(tab.ref.tabId, evalOrigin, loaderId);
+        const evalRes = await tab.page.evaluateExpression(expression, remainingMs(deadline, monotonicNow), signal);
+        if (!evalRes.ok || cancelled()) {
+          return { kind: "unknown", reason: "lost_channel" };
+        }
+        const postOrigin = originOfUrl(tab.page.url());
+        const postDoc = postOrigin !== evalOrigin ? await readDocIdentity(tab.page) : doc;
+        if (postOrigin !== evalOrigin) {
+          tab.guards?.recordEvaluate(tab.ref.tabId, postOrigin, postDoc.loaderId);
+        }
+        if (tab.guards?.isSecretFenced(tab.ref.tabId, postDoc.loaderId, postOrigin, postDoc.historyEntryId)) {
+          return { kind: "unknown", reason: "lost_channel" };
+        }
+        const postSecrets = await readDynamicSecrets(tab);
+        const mergedSecrets = mergeDynamicSecrets([preSecrets, postSecrets]);
+        const dynamicRedactor = createDynamicSecretRedactor(mergedSecrets);
+        const value = { result: redactUnknownValue(evalRes.value ?? null, 0, dynamicRedactor) };
+        if (!fitsValueBudget(value)) {
+          return { kind: "unknown", reason: "lost_channel" };
+        }
+        return dispatchedOk(requestId, value);
+      };
+      return tab.guards ? tab.guards.withOriginGate(tab.ref.threadId, originOfUrl(tab.page.url()), runEvaluate) : runEvaluate();
     }
 
     case "dialog": {
@@ -928,7 +946,7 @@ async function dispatchTabOpCore(
     }
 
     case "fetch": {
-      if (tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url()))) {
+      if (await isTabSecretFenced(tab)) {
         return refused("redaction_refused");
       }
       if (expired()) return refused("expired");
@@ -943,7 +961,7 @@ async function dispatchTabOpCore(
         request,
       );
       if (cancelled()) return refused("expired");
-      if (res.kind === "ok" && tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url()))) {
+      if (res.kind === "ok" && (await isTabSecretFenced(tab))) {
         return refused("redaction_refused");
       }
       return res;

@@ -1,5 +1,6 @@
 // Per-tab ownership, unknown-effect latch (FA-P1-4), and cross-document-bound post-fill secret fence (FA-P0-1)
 // for @goat2/browser-helper, matching Electron's AutomationCollabGuards + AutomationSecretFence.
+import { DeliverySessions, type DeliveryVerdict } from "./deliverySession.ts";
 import type { PageLike } from "./pageAdapter.ts";
 
 export type TabController = "agent" | "human";
@@ -30,8 +31,20 @@ interface TabGuardEntry {
   fencedDocGeneration: number | null;
   fencedOrigin: string | null;
   readonly fencedLoaderIds: Set<string>;
+  /** Navigation history entries a secret was filled on: a back/forward return re-engages the fence. */
+  readonly fencedHistoryEntryIds: Set<number>;
+  /** Origins this tab ever held a filled secret on (kept across document replacement). */
+  readonly fenceOrigins: Set<string>;
+  /** A fill whose document could not be identified, or changed while it ran: fenced until the tab closes. */
+  fenceFailClosed: boolean;
   readonly evaluateTaintedDocs: Map<number, Set<string>>;
   readonly evaluateTaintedLoaders: Map<string, Set<string>>;
+}
+
+/** The committed main-frame document: its CDP loaderId and its navigation history entry id. */
+export interface DocIdentity {
+  readonly loaderId: string | null;
+  readonly historyEntryId: number | null;
 }
 
 export function originOfUrl(rawUrl: string): string | null {
@@ -64,10 +77,34 @@ export async function readMainFrameLoaderId(page: Pick<PageLike, "sendCdp">): Pr
   }
 }
 
+/** Reads the current navigation history entry id (CDP Page.getNavigationHistory); null when unreadable. */
+export async function readMainFrameHistoryEntryId(page: Pick<PageLike, "sendCdp">): Promise<number | null> {
+  if (typeof page.sendCdp !== "function") return null;
+  try {
+    const res = (await page.sendCdp("Page.getNavigationHistory", {})) as
+      | { currentIndex?: unknown; entries?: ReadonlyArray<{ id?: unknown }> }
+      | undefined;
+    const index = res?.currentIndex;
+    if (typeof index !== "number" || !Array.isArray(res?.entries)) return null;
+    const id = res.entries[index]?.id;
+    return typeof id === "number" && Number.isSafeInteger(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function readDocIdentity(page: Pick<PageLike, "sendCdp">): Promise<DocIdentity> {
+  const [loaderId, historyEntryId] = await Promise.all([readMainFrameLoaderId(page), readMainFrameHistoryEntryId(page)]);
+  return { loaderId, historyEntryId };
+}
+
 export class TabGuardStore {
   private readonly tabs = new Map<string, TabGuardEntry>();
   private readonly secretsByThread = new Map<string, Set<string>>();
   private readonly taintedOriginsByThread = new Map<string, Set<string>>();
+  private readonly gates = new Map<string, Promise<void>>();
+  /** The cross-call delivery fence (deliverySession.ts). It belongs to the thread and outlives its tabs and contexts. */
+  private readonly delivery = new DeliverySessions();
 
   registerTab(tabId: string, threadKey: string): void {
     this.tabs.set(tabId, {
@@ -79,6 +116,9 @@ export class TabGuardStore {
       fencedDocGeneration: null,
       fencedOrigin: null,
       fencedLoaderIds: new Set(),
+      fencedHistoryEntryIds: new Set(),
+      fenceOrigins: new Set(),
+      fenceFailClosed: false,
       evaluateTaintedDocs: new Map(),
       evaluateTaintedLoaders: new Map(),
     });
@@ -100,6 +140,29 @@ export class TabGuardStore {
     this.tabs.clear();
     this.secretsByThread.clear();
     this.taintedOriginsByThread.clear();
+    this.delivery.clear();
+  }
+
+  /**
+   * Runs work after every earlier work on the same (thread, origin) settled, so a secret fill and an evaluate on
+   * the same origin can never interleave across their awaits (matching the desktop's withOriginGate).
+   */
+  async withOriginGate<T>(threadKey: string, origin: string | null, work: () => Promise<T>): Promise<T> {
+    const key = `${threadKey}\u0000${origin ?? "*"}`;
+    const prev = this.gates.get(key) ?? Promise.resolve();
+    let release: () => void = () => undefined;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => next);
+    this.gates.set(key, tail);
+    await prev;
+    try {
+      return await work();
+    } finally {
+      release();
+      if (this.gates.get(key) === tail) this.gates.delete(key);
+    }
   }
 
   controllerOf(tabId: string): TabController {
@@ -257,7 +320,12 @@ export class TabGuardStore {
     return false;
   }
 
-  recordSecretValues(threadKey: string, values: ReadonlyArray<string>): boolean {
+  /**
+   * Records filled values: all of them join the per-reply masking set, and the `fenced` ones (by default all) join
+   * the thread's delivery fence. false: a cap was hit and nothing may be filled (redaction_history_lost).
+   */
+  recordSecretValues(threadKey: string, values: ReadonlyArray<string>, fenced: ReadonlyArray<string> = values): boolean {
+    if (!this.delivery.remember(threadKey, fenced)) return false;
     let set = this.secretsByThread.get(threadKey);
     if (!set) {
       set = new Set<string>();
@@ -278,22 +346,73 @@ export class TabGuardStore {
     return set ? [...set] : [];
   }
 
+  /** Admits one reply's strings for the thread through the delivery fence (deliverySession.ts). */
+  admitDelivery(threadKey: string, texts: ReadonlyArray<string>): DeliveryVerdict {
+    return this.delivery.admit(threadKey, texts);
+  }
+
   activateSecretFence(tabId: string, origin: string, loaderId?: string | null): void {
     const entry = this.tabs.get(tabId);
     if (!entry) return;
     entry.fencedDocGeneration = entry.docGeneration;
     entry.fencedOrigin = origin;
+    entry.fenceOrigins.add(origin);
     if (loaderId) entry.fencedLoaderIds.add(loaderId);
   }
 
-  isSecretFenced(tabId: string, currentLoaderId?: string | null, currentOrigin?: string | null): boolean {
+  /**
+   * Binds the post-fill fence to the documents before and after the fill. It fails closed (fenced until the tab
+   * closes) when either document could not be identified, the main frame committed another document while the
+   * fill ran, or the fill's own outcome is uncertain (matching the desktop's combinePrePostDoc).
+   */
+  recordFillFence(tabId: string, origin: string, pre: DocIdentity, post: DocIdentity, forceFailClosed: boolean): void {
+    const entry = this.tabs.get(tabId);
+    if (!entry) return;
+    entry.fencedDocGeneration = entry.docGeneration;
+    entry.fencedOrigin = origin;
+    entry.fenceOrigins.add(origin);
+    for (const doc of [pre, post]) {
+      if (doc.loaderId) entry.fencedLoaderIds.add(doc.loaderId);
+      if (doc.historyEntryId !== null && Number.isSafeInteger(doc.historyEntryId)) entry.fencedHistoryEntryIds.add(doc.historyEntryId);
+    }
+    if (
+      forceFailClosed ||
+      pre.loaderId === null ||
+      post.loaderId === null ||
+      pre.loaderId !== post.loaderId ||
+      pre.historyEntryId === null ||
+      post.historyEntryId === null
+    ) {
+      entry.fenceFailClosed = true;
+    }
+  }
+
+  isSecretFenced(
+    tabId: string,
+    currentLoaderId?: string | null,
+    currentOrigin?: string | null,
+    currentHistoryEntryId?: number | null,
+  ): boolean {
     const entry = this.tabs.get(tabId);
     if (!entry) return false;
-    if (currentLoaderId && entry.fencedLoaderIds.has(currentLoaderId)) return true;
+    if (entry.fenceFailClosed) return true;
+    const historyId = typeof currentHistoryEntryId === "number" ? currentHistoryEntryId : null;
+    // A filled tab whose current document cannot be identified is treated as the filled one.
+    if ((entry.fencedLoaderIds.size > 0 || entry.fencedHistoryEntryIds.size > 0) && !currentLoaderId) return true;
+    if (currentLoaderId && entry.fencedLoaderIds.has(currentLoaderId)) {
+      if (historyId !== null) entry.fencedHistoryEntryIds.add(historyId);
+      return true;
+    }
+    // A back/forward return to a filled entry may restore the filled form under a new loaderId.
+    if (historyId !== null && entry.fencedHistoryEntryIds.has(historyId)) {
+      if (currentLoaderId) entry.fencedLoaderIds.add(currentLoaderId);
+      return true;
+    }
     if (entry.fencedDocGeneration !== null && entry.fencedDocGeneration === entry.docGeneration) return true;
     if (currentOrigin !== undefined) {
       for (const [otherId, other] of this.tabs) {
         if (otherId === tabId || other.threadKey !== entry.threadKey) continue;
+        if (other.fenceFailClosed && (currentOrigin === null || other.fenceOrigins.has(currentOrigin))) return true;
         if (other.fencedDocGeneration === null || other.fencedDocGeneration !== other.docGeneration) continue;
         if (currentOrigin === null || other.fencedOrigin === null || other.fencedOrigin === currentOrigin) {
           return true;
