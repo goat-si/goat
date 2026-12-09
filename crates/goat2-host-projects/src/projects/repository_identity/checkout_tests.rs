@@ -1,0 +1,167 @@
+use super::*;
+use std::path::Path;
+
+fn git(cwd: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(cwd)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+#[tokio::test]
+async fn checkout_placement_for_worktrees() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main = tmp.path().join("main");
+    std::fs::create_dir(&main).unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+    let linked = tmp.path().join("linked");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let second = tmp.path().join("second");
+    git(
+        &linked,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "second",
+            second.to_str().unwrap(),
+        ],
+    );
+    let git_client = Git::default();
+    // Plain on Windows (R-FP-8a canonicalize-verbatim-path): no `\\?\` prefix reaches the client.
+    let plain = |path: &Path| {
+        goat2_engine_api::verbatim::plain_path(&std::fs::canonicalize(path).unwrap())
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    let root = plain(&main);
+    assert!(!root.starts_with(r"\\?\"), "{root}");
+    for path in [&main, &linked, &second] {
+        assert_eq!(
+            resolve_main_checkout(&git_client, path)
+                .await
+                .unwrap()
+                .unwrap()
+                .main_root
+                .as_deref(),
+            Some(root.as_str())
+        );
+    }
+    assert_eq!(
+        resolve_main_checkout(&git_client, tmp.path())
+            .await
+            .unwrap()
+            .unwrap()
+            .main_root,
+        None
+    );
+    assert_eq!(
+        resolve_main_checkout(&git_client, &tmp.path().join("missing"))
+            .await
+            .unwrap(),
+        None
+    );
+    let bare = tmp.path().join("bare.git");
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            main.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+    let bare_worktree = tmp.path().join("bare-worktree");
+    git(
+        &bare,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "bare-linked",
+            bare_worktree.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        resolve_main_checkout(&git_client, &bare_worktree)
+            .await
+            .unwrap()
+            .unwrap()
+            .main_root
+            .as_deref(),
+        Some(plain(&bare_worktree).as_str())
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn checkout_placement_canonicalizes_symlinked_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let alias = tmp.path().join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let repo = alias.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+    let bare = alias.join("bare.git");
+    git(
+        &alias,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            repo.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+    let linked = alias.join("linked");
+    git(
+        &bare,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            linked.to_str().unwrap(),
+        ],
+    );
+    for path in [&repo, &linked] {
+        assert_eq!(
+            resolve_main_checkout(&Git::default(), path)
+                .await
+                .unwrap()
+                .unwrap()
+                .main_root
+                .as_deref(),
+            std::fs::canonicalize(path).unwrap().to_str()
+        );
+    }
+}
