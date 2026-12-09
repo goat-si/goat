@@ -142,6 +142,17 @@ impl super::Host {
         enforce(&mut live, self.inner.opts.live_idle_budget_bytes)
     }
 
+    /// Part 4 P4-D: whether `id` holds the one warm slot for idle engines: of the threads someone
+    /// watches (a live receiver), the one watched or created last.
+    pub(crate) fn holds_warm_slot(&self, id: &ThreadId) -> bool {
+        let live = self.inner.live.lock().expect("live");
+        let watched = live
+            .iter()
+            .filter(|(_, entry)| entry.tx.receiver_count() > 0)
+            .map(|(thread, entry)| (thread, entry.last_use));
+        goat2_host_kit::idle_reclaim::warm_slot(watched) == Some(id)
+    }
+
     /// Every [LIVE_SWEEP_INTERVAL]: drop idle rings over the budget whose viewers left since the
     /// last watch or run end.
     pub(crate) fn spawn_live_sweep(&self) {

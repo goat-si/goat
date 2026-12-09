@@ -15,7 +15,7 @@
 pub mod rules;
 pub(crate) mod timers;
 pub mod title;
-pub mod title_prompt;
+pub use goat2_host_kit::title_prompt;
 
 #[cfg(test)]
 mod tests;

@@ -358,9 +358,133 @@ pub fn read_title(answer: &serde_json::Value) -> Option<String> {
     ))
 }
 
+/// The most characters (trimmed) a first message may have and still be [trivial_first_message].
+pub const TRIVIAL_FIRST_MESSAGE_MAX_CHARS: usize = 20;
+
+/// Words that carry no task on their own: greetings, acknowledgements and test pings.
+const TRIVIAL_WORDS: &[&str] = &[
+    "hi",
+    "hii",
+    "hello",
+    "hey",
+    "heya",
+    "hiya",
+    "yo",
+    "sup",
+    "howdy",
+    "gm",
+    "morning",
+    "there",
+    "all",
+    "everyone",
+    "again",
+    "ok",
+    "okay",
+    "okey",
+    "k",
+    "kk",
+    "ty",
+    "thx",
+    "thanks",
+    "thank",
+    "you",
+    "cool",
+    "nice",
+    "great",
+    "good",
+    "yes",
+    "yep",
+    "yeah",
+    "no",
+    "nope",
+    "sure",
+    "test",
+    "testing",
+    "ping",
+    "hm",
+    "hmm",
+    "1",
+    "2",
+    "3",
+    "123",
+    "안녕",
+    "안녕하세요",
+    "하이",
+    "헬로",
+    "ㅎㅇ",
+    "테스트",
+    "고마워",
+    "고마워요",
+    "감사",
+    "감사해요",
+    "감사합니다",
+    "ㅇㅋ",
+    "오케이",
+    "네",
+    "넵",
+    "응",
+    "ㅇㅇ",
+    "좋아",
+    "좋아요",
+    "굿",
+    "ㅋㅋ",
+    "ㅎㅎ",
+];
+
+/// Part 4 P4-D: a first message too short and too empty of task content to be worth a background
+/// model call for its title ("hi", "ok", "test", "안녕하세요", "👍"). Trimmed, it has at most
+/// [TRIVIAL_FIRST_MESSAGE_MAX_CHARS] characters and every word is a [TRIVIAL_WORDS] entry once
+/// lowercased and stripped of punctuation and symbols (a message of symbols alone has no word).
+/// The thread then takes the message itself as its title.
+pub fn trivial_first_message(text: &str) -> bool {
+    let text = text.trim();
+    text.chars().count() <= TRIVIAL_FIRST_MESSAGE_MAX_CHARS
+        && text.split_whitespace().all(|word| {
+            let word: String = word
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect();
+            word.is_empty() || TRIVIAL_WORDS.contains(&word.as_str())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trivial_first_messages_are_short_greetings_acks_and_pings() {
+        for text in [
+            "hi",
+            "Hi!",
+            "ok",
+            "OK.",
+            "test",
+            "testing 123",
+            "hello there",
+            "thanks!",
+            "👍",
+            "?",
+            "안녕하세요",
+            "ㅎㅇ",
+            "테스트",
+            "  ok thank you  ",
+        ] {
+            assert!(trivial_first_message(text), "{text:?} is trivial");
+        }
+        for text in [
+            "fix the login bug",
+            "hi, can you fix the build",
+            "test the parser",
+            "ok now refactor this module",
+            "왜 빌드가 실패해?",
+            "hello hello hello hello",
+            "deploy",
+        ] {
+            assert!(!trivial_first_message(text), "{text:?} has task content");
+        }
+    }
 
     #[test]
     fn limit_title_message_keeps_both_ends_and_never_splits_a_pair() {

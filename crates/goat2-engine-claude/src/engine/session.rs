@@ -714,6 +714,17 @@ impl EngineSession for ClaudeSession {
             .unwrap_or(true)
     }
 
+    /// Part 4 P4-D: a later process continues the session with `--resume`.
+    fn is_resumable(&self) -> bool {
+        true
+    }
+
+    /// Part 4 P4-D (`#49438` parity): background commands, async subagents, live subagent
+    /// tasks and a held wake turn end with the CLI process ([ClaudeSession::should_defer_idle_cleanup]).
+    fn has_pending_background_work(&self) -> bool {
+        self.inner.has_pending_background_work()
+    }
+
     async fn shutdown(&self) {
         let inner = &self.inner;
         if let Ok(mut state) = inner.state.lock() {

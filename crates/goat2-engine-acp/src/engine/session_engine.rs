@@ -690,6 +690,15 @@ impl EngineSession for AcpSession {
         self.shared.exited.load(Ordering::SeqCst) || self.shared.closing.load(Ordering::SeqCst)
     }
 
+    /// Part 4 P4-D: only an agent that advertised session/load or session/resume continues this
+    /// session in a later process; without either a new process starts an empty conversation.
+    fn is_resumable(&self) -> bool {
+        self.shared
+            .init
+            .get()
+            .is_some_and(|init| init.load_session || init.session_resume)
+    }
+
     async fn shutdown(&self) {
         self.shared.stop("shutdown".into()).await;
     }

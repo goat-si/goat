@@ -1872,6 +1872,11 @@ impl EngineSession for CodexSession {
         }
     }
 
+    /// Part 4 P4-D: a later process continues the thread with thread/resume.
+    fn is_resumable(&self) -> bool {
+        true
+    }
+
     async fn shutdown(&self) {
         let (reply, done) = oneshot::channel();
         if self.commands.send(Command::Shutdown { reply }).is_ok() {
