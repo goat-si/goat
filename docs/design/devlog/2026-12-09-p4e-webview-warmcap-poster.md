@@ -202,7 +202,7 @@ display at 1x).
 
 Cap 3 / TTL 90 s / poster (#4701, `browserWarmSet.ts:6-8`), memory tiers (#4810) and PERF-P1-05 launch paging (#4853)
 are on the baseline; not changed. `vmmap` still cannot read processes from a GOAT shell here (Developer mode off), so a
-standalone Electron probe using the repo's own 45.5.0 binary (scratch `~/.cache/goat2/scratch/p4e/probe`, not
+standalone Electron probe using the repo's own 45.5.0 binary (a scratch folder, not
 committed) stood in. It is a synthetic stand-in, not the packaged app: one 1440 x 900 window, six `<webview>` tabs of
 a local 400-card page placed like `hostedBrowserWebviewStyle.ts` (tab 0 shown at 720 x 900; tabs 1-5 each shown once,
 then hidden), measured 8 s after the last hide with a browser-level CDP `Tracing.requestMemoryDump` (memory-infra, JSON
@@ -252,8 +252,8 @@ What this shows, for this probe and this page only:
   every box (no recapture per box). Manager's reservation, URL, secret-fence and final checks are unchanged.
 - Bounds: the base64 data URL stays under the renderer's 360 KiB validator cap (256 KiB -> 349,528 + 23 chars), so the
   IPC payload and the stored string per hibernated tab are bounded as before. The decoded poster is bigger: only the
-  shown tab's poster is decoded (`HostedBrowserWebview` draws it while `active`), at most 1280 x 1600 RGBA = 8 MiB,
-  against 640 x 800 = 2 MiB before; the height bound keeps very tall frames from growing it.
+  shown tab's poster is decoded (`HostedBrowserWebview` draws it while `active`), at most 1280 x 1600 RGBA = 8 MiB.
+  Before, only the width was bounded (640 px wide, any height); the new height bound caps very tall frames.
 - Main-process cost (encode probe, 3 runs each): the whole ladder, all three boxes, takes 7.8-12.2 ms on real pages
   (1800 x 931 and 3456 x 1788) and 17.7-20.8 ms on 3456 x 2234 random noise, the worst case for JPEG, which still fits
   at 1280 px (245 KiB). The 8 s `IDLE_POSTER_DEADLINE_MS` race is not a hard bound against synchronous work, but this
@@ -294,4 +294,3 @@ What this shows, for this probe and this page only:
 2. GPU surfaces 63 -> <= 40 `vmmap` regions (wave 2 gap 1) stays open; hidden warm guests keep their tiles until
    hibernated, and no reliable earlier release was found on Electron 45.5.0.
 3. Phone launch groups still list every child (wave 2 gap 2).
-

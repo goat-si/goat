@@ -142,9 +142,14 @@ describe("hibernation poster", () => {
   });
 
   it("skips the poster of a page with a password field (fail closed, no masked poster)", async () => {
-    const kit = await setup({ frames: [{ ...TOP_FRAME, fields: [{ type: "password", value: "" }, { value: "user@example.com" }] }] });
+    let encodes = 0;
+    const kit = await setup({
+      frames: [{ ...TOP_FRAME, fields: [{ type: "password", value: "" }, { value: "user@example.com" }] }],
+      capture: { width: 1800, height: 1000, jpegBytes: () => { encodes++; return 1024; } },
+    });
     const id = await kit.begin();
     assert.equal(await kit.manager.captureIdleTabPoster("tab_1", id, 1), null);
+    assert.equal(encodes, 0, "a sensitive frame is never encoded at any size");
     assert.ok(kit.logs.some((line) => line.includes("Preview idle poster skipped") && line.includes("sensitive")));
     // The hibernation itself still goes on.
     assert.equal(await kit.manager.finishIdleTabClose("tab_1", id, 1), true);

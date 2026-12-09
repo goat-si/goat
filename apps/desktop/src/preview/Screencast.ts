@@ -706,14 +706,14 @@ export const createScreencast = (deps: {
       if (sensitive) return null;
       const size = image.getSize?.();
       if (!size || size.width <= 0 || size.height <= 0 || !image.resize) return null;
-      let previousWidth = 0;
+      let previous = "";
       for (const box of IDLE_POSTER_BOXES) {
         const scale = Math.min(1, box.width / size.width, box.height / size.height);
         const width = Math.max(1, Math.round(size.width * scale));
         const height = Math.max(1, Math.round(size.height * scale));
         // A frame smaller than a box encodes the same as in the box before it: nothing new to try.
-        if (width === previousWidth) continue;
-        previousWidth = width;
+        if (`${width}x${height}` === previous) continue;
+        previous = `${width}x${height}`;
         const small = width === size.width && height === size.height ? image : image.resize({ width, height, quality: "good" });
         if (!small.toJPEG) return null;
         const jpeg = small.toJPEG(IDLE_POSTER_JPEG_QUALITY);
