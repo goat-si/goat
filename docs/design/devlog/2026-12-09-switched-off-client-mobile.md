@@ -91,7 +91,7 @@ and confirmed each new test fails on the old predicates. Folded:
 Left (P3): a fleet member of a hub that is not connected reads "Checking…" before "Switched off" (the hub's list proves
 nothing until it reconnects, the existing rule). GOAT 1's "Off" short label stays the web's "Switched off" wording here.
 
-After the folds: mobile fleet, goat-bot, About and i18n 137 files / 1219 passed; `tsc --noEmit` clean.
+After the folds: full mobile `pnpm run test` 842 files / 8087 passed, 1 skipped; `tsc --noEmit` clean.
 
 
 
