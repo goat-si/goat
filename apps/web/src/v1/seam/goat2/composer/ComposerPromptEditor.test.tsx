@@ -86,6 +86,41 @@ afterEach(() => {
 });
 
 describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integration)", () => {
+  it("stacks pasted thread links as removable thread chips that send as thread references", async () => {
+    let handle: ComposerEditorHandle | null = null;
+    const records: unknown[] = [];
+    function Harness() {
+      const [value, setValue] = useState("");
+      return createElement(ComposerPromptEditor, {
+        ref: (instance) => { handle = instance; }, value, placeholder: "Message",
+        onChange: setValue, onSubmit: () => {},
+        onContextRecordsChange: (next) => records.push(next),
+      });
+    }
+    act(() => root.render(createElement(Harness)));
+    const editor = host.querySelector('[contenteditable="true"]')!;
+    const paste = createClipboardEvent({
+      plain: "[Fix login](goat-thread://v1/thr_a)\n[Thread: Wave F](thread:node-cc05:thr_b)\n",
+    });
+    await act(async () => editor.dispatchEvent(paste));
+    expect(paste.defaultPrevented).toBe(true);
+    expect(handle!.getValue()).toBe("[Thread: Fix login](thread:thr_a) [Thread: Wave F](thread:node-cc05:thr_b) ");
+    const chips = host.querySelectorAll('[data-composer-chip="thread"]');
+    expect(Array.from(chips, (chip) => chip.textContent)).toEqual(["Fix login", "Wave F· node-cc05"]);
+    expect(host.textContent).not.toContain("goat-thread://");
+    // One click on the chip's × removes it.
+    const remove = chips[0]!.querySelector<HTMLButtonElement>("[data-composer-thread-remove]")!;
+    expect(remove.getAttribute("aria-label")).toBe("Remove Fix login");
+    await act(async () => remove.click());
+    expect(host.querySelectorAll('[data-composer-chip="thread"]')).toHaveLength(1);
+    expect(handle!.getValue()).not.toContain("thr_a");
+    // Cmd/Ctrl+Shift+V keeps a link as text.
+    act(() => window.dispatchEvent(new Event(DESKTOP_PASTE_AS_TEXT_EVENT)));
+    const plain = createClipboardEvent({ plain: "goat-thread://v1/thr_c" });
+    await act(async () => editor.dispatchEvent(plain));
+    expect(host.querySelectorAll('[data-composer-chip="thread"]')).toHaveLength(1);
+  });
+
   it("inserts voice text at the current selection without replacing surrounding edits", () => {
     let handle: ComposerEditorHandle | null = null;
     function Harness() {

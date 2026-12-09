@@ -205,6 +205,7 @@ const reactTests = [
   "src/features/settings/MemoryQuarantineSearch.test.tsx",
   "src/features/settings/SettingsMemoryRouteScreen.editSession.test.tsx",
   "src/features/threads/AgentMessageFold.test.tsx",
+  "src/features/threads/RemoteReportCard.test.tsx",
   "src/features/threads/HumanHandoffCard.test.tsx",
   "src/features/threads/SubagentRow.memory.test.tsx",
   "src/features/threads/ThreadHeader.memory.test.tsx",

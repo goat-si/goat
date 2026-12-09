@@ -123,6 +123,7 @@
   "composer.quotaWarning": "{subject} : {used}% utilisé ({remaining}% restant). Cliquez pour changer de modèle.",
   "composer.quotaWarningReset": "{subject} : {used}% utilisé ({remaining}% restant). Réinitialisation : {reset}. Cliquez pour changer de modèle.",
   "composer.remove": "Supprimer {label}",
+  "composer.removeThread": "Retirer {title}",
   "composer.restoreStash": "Invite de restauration cachée : {prompt}",
   "composer.retryUpload": "Réessayez d'importer pour {name}",
   "composer.search.filesFailed": "Impossible de rechercher des fichiers.",

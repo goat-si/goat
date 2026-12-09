@@ -123,6 +123,7 @@
   "composer.quotaWarning": "{subject}：已使用 {used}%（剩余 {remaining}%）。点击切换模型。",
   "composer.quotaWarningReset": "{subject}：已使用 {used}%（剩余 {remaining}%）。重置时间：{reset}。点击切换模型。",
   "composer.remove": "删除{label}",
+  "composer.removeThread": "移除 {title}",
   "composer.restoreStash": "恢复隐藏提示：{prompt}",
   "composer.retryUpload": "重试上传 {name}",
   "composer.search.filesFailed": "无法搜索文件。",
