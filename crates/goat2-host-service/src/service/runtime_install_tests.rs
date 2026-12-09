@@ -33,6 +33,7 @@ fn write_record_waits_out_a_reader_without_delete_sharing() {
         .open(dir.path().join(RECORD_FILE))
         .unwrap();
     let release = std::thread::spawn(move || {
+        // discipline-allow: test-fixed-sleep how long the stand-in reader holds the file; no fake child, nothing is read back after it
         std::thread::sleep(std::time::Duration::from_millis(300));
         drop(reader);
     });

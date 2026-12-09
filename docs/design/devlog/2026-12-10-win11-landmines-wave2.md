@@ -29,6 +29,8 @@ Baseline `origin/goat2` `e02c13d8e7`. Windows 11 25H2 build 26200.7705, ko-KR, `
 On Win11 25H2 at the branch head:
 - Red first: the four new `#[cfg(windows)]` lock tests fail before the fix (os error 5 for the three renames, os error 32 for the partial) and pass after.
 - `cargo test`: `goat2-thread-store`, `goat2-host-secrets`, `goat2-host-service`, `goat2-host-worktree` and `goat2-host-mesh` all pass. `goat2-host-core` lib: 6 failures that fail the same way at the base on this machine (`perf_p0_09_opted_in_stdio_server...`, `workspace_record_scan_has_one_overall_deadline`, `thread_turn_diff_reads_checkpoints...`, `cards_carry_their_folders_repository_key...`, `skips_base64_blob_storage...`, `linked_worktrees_of_one_repository_are_scanned_once`), plus `ticker_loop_backs_off...`, which failed once under the full parallel run and passes in isolation on base and branch.
-- `cargo clippy -D warnings --all-targets` on the six touched crates: clean.
+- `cargo clippy -D warnings --all-targets` on the six touched crates: clean. `cargo fmt --check`, `cargo check --workspace --all-targets` (exit 0), `pnpm check:ratchets` and `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings; Node 22.14 needs `--experimental-strip-types`): pass.
+- The worktree removal test: 50 runs, 50 passed (normal load, not under busy loops); it reaps cmd and its grandchild on every path.
+- C-Gate (codex, xai/grok-4.7, xhigh, read-only): no P0/P1. Fixed before the PR: test reaping, the bot waits temporary on a failed rename, audit wording. Fix forward (P2/P3): retry off async workers, v1's stop-on-changed-destination, a warning for a held partial.
 
-NOT RUN: real sshd end to end for the Korean output row; packaged desktop app with a data dir beyond 260 units; opencode2 runtime stop; worktree restore and device toolchain unlink sites; a 50-run load proof of the new worktree test.
+NOT RUN: real sshd end to end for the Korean output row; packaged desktop app with a data dir beyond 260 units; opencode2 runtime stop; worktree restore and device toolchain unlink sites; the worktree test's 50 runs under CPU load (busy loops on every core).

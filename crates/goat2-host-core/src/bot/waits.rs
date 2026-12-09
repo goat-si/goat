@@ -695,7 +695,10 @@ fn save(path: &Path, state: &WaitsState) -> std::io::Result<()> {
     out.sync_all()?;
     // Waits out a reader that holds the file without delete sharing on Windows
     // (docs/design/windows-landmine-audit.md atomic-rename-loses-to-scanner).
-    goat2_host_secrets::store::replace_file(&tmp, path)?;
+    // A rename that still fails takes its temporary along; the old file stays.
+    goat2_host_secrets::store::replace_file(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })?;
     #[cfg(unix)]
     fs::File::open(path.parent().unwrap_or(Path::new(".")))?.sync_all()?;
     Ok(())

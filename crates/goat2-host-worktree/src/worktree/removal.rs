@@ -652,6 +652,30 @@ mod windows_tests {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
+    /// Ends the test's cmd and its PowerShell grandchild on every path, a failed assert included.
+    struct Reap {
+        child: std::process::Child,
+        grandchild: Option<u32>,
+    }
+
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            // While cmd lives, /T reaches the grandchild even before its pid is known.
+            if matches!(self.child.try_wait(), Ok(None)) {
+                let _ = Command::new("taskkill")
+                    .args(["/T", "/F", "/PID", &self.child.id().to_string()])
+                    .output();
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if let Some(pid) = self.grandchild {
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .output();
+            }
+        }
+    }
+
     /// docs/design/windows-landmine-audit.md cwd-locked-cannot-unlink and
     /// async-child-holds-dir-after-stop: Windows refuses to rename a folder that a live process
     /// uses as its working directory (os error 32), also when the process is a grandchild whose
@@ -675,7 +699,7 @@ mod windows_tests {
         };
         // cmd starts a PowerShell grandchild that records its pid and waits; both have the
         // worktree as cwd. A raw command line: cmd does not read std's backslash-escaped quotes.
-        let mut child = Command::new("cmd")
+        let child = Command::new("cmd")
             .raw_arg(
                 "/d /c powershell -NoLogo -NoProfile -NonInteractive -Command \"[IO.File]::WriteAllText('pid.tmp', $PID); Move-Item pid.tmp pid.txt; Start-Sleep 120\"",
             )
@@ -683,6 +707,10 @@ mod windows_tests {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
+        let mut reap = Reap {
+            child,
+            grandchild: None,
+        };
         let started = Instant::now();
         let grandchild: u32 = loop {
             if let Some(pid) = std::fs::read_to_string(wt.join("pid.txt"))
@@ -697,15 +725,21 @@ mod windows_tests {
             );
             std::thread::sleep(Duration::from_millis(50));
         };
+        reap.grandchild = Some(grandchild);
         let refused = move_aside(&input);
         // Kill only cmd: its PowerShell keeps the folder as cwd.
-        let _ = child.kill();
-        let _ = child.wait();
+        let _ = reap.child.kill();
+        let _ = reap.child.wait();
         let orphan_refused = move_aside(&input);
         // End what is left of the tree, as a provider's kill-on-close job does.
-        let _ = Command::new("taskkill")
+        let killed = Command::new("taskkill")
             .args(["/F", "/PID", &grandchild.to_string()])
-            .output();
+            .status()
+            .unwrap();
+        assert!(
+            killed.success(),
+            "taskkill of the grandchild failed: {killed}"
+        );
         let err = refused.expect_err("moved while a process ran in it");
         assert!(
             err.starts_with("could not move the worktree aside"),
