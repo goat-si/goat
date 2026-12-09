@@ -120,7 +120,38 @@ async fn shell_output(
     adb(serial, &full, op).await
 }
 async fn shell(serial: &str, args: &[&str], op: &str) -> Result<(), DeviceError> {
-    check_command_ok(op, shell_output(serial, args, op).await?)
+    let output = shell_output(serial, args, op).await?;
+    let reported = android_reported_error(
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    );
+    check_command_ok(op, output)?;
+    match reported {
+        Some(line) => Err(DeviceError::operation_failed(
+            op,
+            "command_failed",
+            format!("Device {op} failed: {line}"),
+            false,
+        )),
+        None => Ok(()),
+    }
+}
+/// The line where an Android shell command reports it failed while exiting 0: `am start` prints
+/// "Error: Activity not started ...", `monkey` "** No activities found to run, monkey aborted.",
+/// `cmd` services "Exception occurred while executing ...". Old adb also drops every exit code.
+pub(crate) fn android_reported_error(stdout: &str, stderr: &str) -> Option<String> {
+    stdout
+        .lines()
+        .chain(stderr.lines())
+        .map(str::trim)
+        .find(|line| {
+            line.starts_with("Error:")
+                || line.starts_with("Error type ")
+                || line.starts_with("Exception occurred while executing")
+                || line.starts_with("Security exception:")
+                || (line.starts_with("** ") && line.ends_with("monkey aborted."))
+        })
+        .map(super::operations::bound_diagnostics)
 }
 pub(crate) async fn read_shell(serial: &str, args: &[&str]) -> Option<String> {
     let out = shell_output(serial, args, "read").await.ok()?;
@@ -495,6 +526,64 @@ pub(crate) async fn read_android_detail(
 mod tests {
     use super::super::{DeviceColorFilter, DeviceLiquidGlass};
     use super::*;
+    #[test]
+    fn android_commands_that_exit_zero_after_failing_are_errors() {
+        for (stdout, stderr, expected) in [
+            (
+                "Starting: Intent { act=android.intent.action.VIEW dat=myapp://x }\nError: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }\n",
+                "",
+                "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }",
+            ),
+            (
+                "Starting: Intent { cmp=com.example/.Main }\r\nError type 3\r\nError: Activity class {com.example/com.example.Main} does not exist.\r\n",
+                "",
+                "Error type 3",
+            ),
+            (
+                "  bash arg: -p\n** No activities found to run, monkey aborted.\n",
+                "",
+                "** No activities found to run, monkey aborted.",
+            ),
+            (
+                "",
+                "Exception occurred while executing 'night':\njava.lang.IllegalArgumentException: x\n",
+                "Exception occurred while executing 'night':",
+            ),
+            (
+                "",
+                "Security exception: Permission Denial: starting Intent\n",
+                "Security exception: Permission Denial: starting Intent",
+            ),
+        ] {
+            assert_eq!(
+                android_reported_error(stdout, stderr).as_deref(),
+                Some(expected)
+            );
+        }
+        for (stdout, stderr) in [
+            ("", ""),
+            ("Night mode: yes\n", ""),
+            (
+                "Starting: Intent { act=android.intent.action.VIEW dat=https://example.com/... }\n",
+                "",
+            ),
+            (
+                "Starting: Intent { cmp=com.example/.Main }\nWarning: Activity not started, intent has been delivered to currently running top-most instance.\n",
+                "",
+            ),
+            (
+                "Events injected: 1\n## Network stats: elapsed time=12ms\n",
+                "",
+            ),
+            ("Starting: Intent { dat=myapp://Error: in path }\n", ""),
+        ] {
+            assert_eq!(
+                android_reported_error(stdout, stderr),
+                None,
+                "{stdout}{stderr}"
+            );
+        }
+    }
     #[test]
     fn reads_the_emulator_acceleration_to_restore_after_a_shake() {
         assert_eq!(
