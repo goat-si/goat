@@ -839,6 +839,11 @@ pub struct HostDiagnosticsArgs {
 /// effects. Every method returns the v1 three-shape envelope.
 #[async_trait]
 pub trait McpHost: Send + Sync + 'static {
+    /// Held for one MCP tool call: the host counts it as busy (SB-06, its stall ticker runs while
+    /// calls do). None: nothing is counted.
+    fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
     /// Whether bot proposal tools are enabled on this host.
     fn bot_proposals_enabled(&self) -> bool {
         false

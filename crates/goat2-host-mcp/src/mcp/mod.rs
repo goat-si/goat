@@ -352,6 +352,7 @@ impl Service {
         e: &'static Value,
         settled: Option<Arc<tokio::sync::Notify>>,
     ) -> (SurfaceResult, Option<watch::Receiver<operations::Snapshot>>) {
+        let _busy = self.host.call_busy(); // SB-06: the host's stall ticker runs while calls do
         if let Some(kind) = e.get("operation") {
             if !matches!(self.keys(), Keys::Durable(_)) {
                 return (storage_failed(), None);
