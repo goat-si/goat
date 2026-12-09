@@ -581,6 +581,40 @@ async fn the_server_is_replaced_last_only_when_idle_and_confirmed_when_it_comes_
     );
 }
 
+/// #4768: a server that comes back past the version it was replaced with (or spelled `v0.5.0`) is
+/// confirmed; an exact string comparison failed it and backed off.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_comes_back_newer_than_its_target_is_confirmed() {
+    for came_back in ["0.5.1", "v0.5.0"] {
+        let fleet = Arc::new(FakeFleet {
+            targets: vec![target("local", true)],
+            ..FakeFleet::default()
+        });
+        fleet
+            .servers
+            .lock()
+            .unwrap()
+            .insert("local".into(), server("0.4.0", "0.5.0"));
+        let host = Arc::new(FakeHost::new(true));
+        let runner = runner(&fleet, &host, None);
+        assert_eq!(
+            runner.run_round().await.outcome,
+            FleetAutoUpdateOutcome::Updating
+        );
+        fleet
+            .servers
+            .lock()
+            .unwrap()
+            .insert("local".into(), server(came_back, came_back));
+        next_round(&host).await;
+        assert_eq!(
+            runner.run_round().await.outcome,
+            FleetAutoUpdateOutcome::Updated,
+            "{came_back}"
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_server_that_does_not_come_back_on_its_version_fails_and_backs_off() {
     let fleet = Arc::new(FakeFleet {

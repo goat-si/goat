@@ -5,6 +5,19 @@ use super::*;
 /// With `--stage-only`, verifies and publishes into `<prefix>/versions/<version>` without
 /// touching launchers or restarting any running service.
 pub fn run(options: &Options) -> Result<String, String> {
+    #[cfg(unix)]
+    let bin = crate::config::home_dir()
+        .ok_or("no HOME for launchers")?
+        .join(".local/bin");
+    #[cfg(not(unix))]
+    let bin = options.prefix.join("bin");
+    // An update that died part way through a launcher switch is settled first (#4768).
+    let recovered = activation::recover(
+        &options.prefix,
+        now_unix_ms(),
+        |pid| crate::host_process::process_gone(pid) != Some(true),
+        |target| switch_launchers(&options.prefix, &bin, target),
+    )?;
     let StagedRelease { version, target } = stage_and_publish(options)?;
     if options.stage_only {
         return Ok(format!(
@@ -15,20 +28,90 @@ pub fn run(options: &Options) -> Result<String, String> {
     if let Some(go) = &options.go_file {
         wait_for_go(|| go.exists(), std::thread::sleep);
     }
-    #[cfg(unix)]
-    let bin = crate::config::home_dir()
-        .ok_or("no HOME for launchers")?
-        .join(".local/bin");
-    #[cfg(not(unix))]
-    let bin = options.prefix.join("bin");
+    let mut previous = None;
+    let result = activate(options, &bin, &version, &target, &mut previous);
+    if result.is_ok() {
+        collect_versions(options, &bin, &version, &target, previous.as_ref());
+    }
+    match recovered {
+        Some(note) => result.map(|done| format!("{done} (Earlier: {note}.)")),
+        None => result,
+    }
+}
+
+/// After a successful activation: the release kept for it goes, and old versions and stale staging
+/// folders are collected ([activation::collect_garbage]). Windows keeps every version: a scheduled
+/// task's definition, which may name one, cannot be read here.
+fn collect_versions(
+    options: &Options,
+    bin: &Path,
+    version: &str,
+    target: &Path,
+    previous: Option<&activation::LauncherSnapshot>,
+) {
+    let kept = activation::kept_dir(&options.prefix, version);
+    if options
+        .archive
+        .as_deref()
+        .and_then(Path::parent)
+        .is_some_and(|dir| dir == kept)
+    {
+        let _ = fs::remove_dir_all(&kept);
+    }
+    let versions = options.prefix.join("versions");
+    let exe = std::env::current_exe().ok();
+    let mut paths: Vec<&Path> = vec![target];
+    paths.extend(exe.as_deref());
+    let protected = activation::Protected::gather(
+        &versions,
+        bin,
+        previous,
+        &paths,
+        &activation::service_definition_texts(),
+    );
+    let keep = if cfg!(windows) {
+        usize::MAX
+    } else {
+        activation::KEEP_NEWEST
+    };
+    for removed in
+        activation::collect_garbage(&versions, &protected, keep, std::time::SystemTime::now())
+    {
+        tracing::info!(path = %removed.display(), "update: removed an old version or staging folder");
+    }
+}
+
+/// Undoes a launcher switch whose server was not moved onto the new version, and says so.
+fn undo(activation: activation::Activation, why: String) -> String {
+    match activation.roll_back() {
+        Ok(()) => format!("{why} The launchers were switched back to the previous version."),
+        Err(e) => format!("{why} {e}"),
+    }
+}
+
+/// Switches launchers and, when approved, the running service onto `target` (`version`).
+fn activate(
+    options: &Options,
+    bin: &Path,
+    version: &str,
+    target: &Path,
+    previous: &mut Option<activation::LauncherSnapshot>,
+) -> Result<String, String> {
+    let bin = bin.to_path_buf();
     let installed = format!(
         "Installed {version} at {}; launchers unchanged.",
         target.display()
     );
     check_launchers(&options.prefix, &bin).map_err(|e| format!("{installed} {e}"))?;
-    let switch = || {
-        switch_launchers(&options.prefix, &bin, &target)
-            .map_err(|e| format!("{installed} Launcher switch did not finish: {e}"))
+    let switch = |on_crash, previous: &mut Option<activation::LauncherSnapshot>| {
+        activation::Activation::switch(&options.prefix, &bin, target, on_crash, || {
+            switch_launchers(&options.prefix, &bin, target)
+        })
+        .map(|done| {
+            *previous = Some(done.previous().clone());
+            done
+        })
+        .map_err(|e| format!("{installed} Launcher switch did not finish: {e}"))
     };
     let status = crate::service::status_for_update(&options.data_dir, &options.prefix)
         .map_err(|(_, e)| format!("{installed} Service status failed: {e}"))?;
@@ -42,13 +125,22 @@ pub fn run(options: &Options) -> Result<String, String> {
             crate::service::windows_detached::breakaway_preflight()
                 .map_err(|e| format!("{installed} Not restarting the running server: {e}."))?;
         }
-        switch()?;
+        // Until the server runs the new version, a crash or a failed restart brings the previous
+        // launchers back (#4768).
+        let switched = switch(activation::OnCrash::Restore, previous)?;
         if restarts {
-            commit_to_restart(options, now_unix_ms()).map_err(|e| format!("{installed} {e}"))?;
-            let pid = server["pid"]
+            if let Err(e) = commit_to_restart(options, now_unix_ms()) {
+                return Err(undo(switched, format!("{installed} {e}")));
+            }
+            let Some(pid) = server["pid"]
                 .as_u64()
                 .and_then(|pid| u32::try_from(pid).ok())
-                .ok_or_else(|| format!("{installed} The running server has no pid."))?;
+            else {
+                return Err(undo(
+                    switched,
+                    format!("{installed} The running server has no pid."),
+                ));
+            };
             let exe = target.join(if cfg!(windows) {
                 "goat2-host.exe"
             } else {
@@ -59,34 +151,35 @@ pub fn run(options: &Options) -> Result<String, String> {
                 port: crate::host_process::read_host_json(&options.data_dir.join("host.json"))
                     .map(|record| record.port),
             };
-            let previous = std::env::current_exe().ok();
-            restart_unmanaged_with(
+            let previous_exe = std::env::current_exe().ok();
+            if let Err(e) = restart_unmanaged_with(
                 &live,
                 pid,
                 &exe,
-                previous.as_deref(),
-                &version,
+                previous_exe.as_deref(),
+                version,
                 UNMANAGED_COME_BACK,
                 options.interrupt_running,
-            )
-            .map_err(|e| {
-                format!(
-                    "Installed {version} at {}; launchers updated. {e}",
-                    target.display()
-                )
-            })?;
+            ) {
+                return Err(undo(
+                    switched,
+                    format!("Installed {version} at {}. {e}", target.display()),
+                ));
+            }
+            switched.commit();
             return Ok(format!(
                 "Installed {version} at {}; launchers updated; restarted the running server (no service manager).",
                 target.display()
             ));
         }
+        switched.commit();
         return Ok(format!(
             "Installed {version} at {}; launchers updated. No service is installed for this data directory.",
             target.display()
         ));
     }
-    if service_is_current(&status, &options.prefix, &target, &version) {
-        switch()?;
+    if service_is_current(&status, &options.prefix, target, version) {
+        switch(activation::OnCrash::Complete, previous)?.commit();
         return Ok(format!(
             "Installed {version} at {}; service already current; launchers updated.",
             target.display()
@@ -159,7 +252,9 @@ pub fn run(options: &Options) -> Result<String, String> {
     if !restarted {
         return Ok(pending);
     }
-    switch().map_err(|e| format!("Service restarted on {version}.{warnings} {e}"))?;
+    switch(activation::OnCrash::Complete, previous)
+        .map_err(|e| format!("Service restarted on {version}.{warnings} {e}"))?
+        .commit();
     Ok(format!(
         "Installed {version} at {}; service restarted and launchers updated.{warnings}",
         target.display()

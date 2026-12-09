@@ -1,4 +1,5 @@
 //! Verified staging for host updates.
+pub mod activation;
 pub mod pq;
 pub mod release_source;
 mod server_archive;

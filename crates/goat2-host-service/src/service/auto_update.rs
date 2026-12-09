@@ -211,9 +211,9 @@ impl AutoUpdateRunner {
         let Ok(bytes) = serde_json::to_vec_pretty(record) else {
             return;
         };
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        // Flushed before it replaces the record: a crash leaves the old or the new one (#4768).
+        if let Err(e) = crate::update::activation::write_atomic(path, &bytes) {
+            tracing::warn!(error = %e, "auto-update: could not save the record");
         }
     }
 
@@ -748,7 +748,10 @@ impl AutoUpdateRunner {
                 Some(now + policy::ACTIVATION_INTERVAL_MS),
             )));
         };
-        let came_back = current.trim() == pending.to.trim();
+        // On the target or past it (a later release, or the same one spelled `v0.5.0`): confirmed
+        // (#4768: an exact string never confirmed a server that came back newer).
+        let came_back =
+            current.trim() == pending.to.trim() || policy::version_at_least(&current, &pending.to);
         if !came_back && now.saturating_sub(pending.started_ms) < SERVER_CONFIRM_MS {
             return Some(state(
                 switches,
