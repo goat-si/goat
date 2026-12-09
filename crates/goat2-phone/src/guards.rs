@@ -1203,6 +1203,27 @@ impl WaitAuthController {
         self.pending.as_ref()
     }
 
+    /// Drops the pending challenge `challenge_id` without a resume (timed out or abandoned): its
+    /// token is recorded as used, so it can never resume a later challenge. Another challenge, or
+    /// none, is left alone and returns `false`.
+    pub fn withdraw(&mut self, challenge_id: &str) -> bool {
+        if self
+            .pending
+            .as_ref()
+            .is_none_or(|pending| pending.challenge_id != challenge_id)
+        {
+            return false;
+        }
+        self.pending = None;
+        if let Some(spent) = self.expected_token_sha256.take() {
+            if self.consumed_token_hashes.len() >= MAX_CONSUMED_HISTORY {
+                self.consumed_token_hashes.pop_front();
+            }
+            self.consumed_token_hashes.push_back(spent);
+        }
+        true
+    }
+
     pub fn begin(
         &mut self,
         device_id: &str,

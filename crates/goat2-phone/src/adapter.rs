@@ -75,6 +75,8 @@ pub struct Goat2PhoneAdapter {
     known_sidecar_devices: StdMutex<BTreeSet<String>>,
     /// Sidecar device IDs currently stopped via `emergency_stop_device` or `emergency_stop_all`.
     sidecar_stopped_devices: StdMutex<BTreeSet<String>>,
+    /// Open `wait_auth` handoffs for sidecar devices (in-process devices keep theirs in the engine).
+    sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
 }
 
 impl fmt::Debug for Goat2PhoneAdapter {
@@ -120,6 +122,7 @@ impl Goat2PhoneAdapter {
             last_observed: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
+            sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
         }
     }
 
@@ -166,6 +169,7 @@ impl Goat2PhoneAdapter {
             last_observed: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
+            sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
         }
     }
 
@@ -782,6 +786,9 @@ impl Goat2PhoneAdapter {
         &self,
         device_id: &str,
     ) -> Result<Option<WaitAuthChallenge>, PhoneError> {
+        if self.use_sidecar_for(device_id).await {
+            return Ok(self.sidecar_wait_auth_challenge(device_id));
+        }
         self.engine.pending_wait_auth(device_id).await
     }
 
@@ -792,6 +799,11 @@ impl Goat2PhoneAdapter {
         resume_token: &str,
         intent_digest: &str,
     ) -> CommandReceipt {
+        if let Some(receipt) =
+            self.resume_sidecar_wait_auth(device_id, resume_token, intent_digest)
+        {
+            return receipt;
+        }
         self.engine
             .resume_wait_auth(device_id, resume_token, intent_digest)
             .await
@@ -920,6 +932,10 @@ impl Goat2PhoneAdapter {
                     nothing_sent: true,
                     detail: json!({ "method": method }),
                 };
+            }
+            if is_mutating && let Some(refusal) = self.sidecar_wait_auth_refusal(&device_id, method)
+            {
+                return refusal;
             }
             if is_mutating && self.privacy_curtain.is_active(&device_id) {
                 return CommandReceipt {
@@ -1061,6 +1077,18 @@ impl Goat2PhoneAdapter {
             };
         }
         if self.use_sidecar_for(&target.device_id).await {
+            if has_mutating
+                && let Some(refusal) =
+                    self.sidecar_wait_auth_refusal(&target.device_id, "phone.batch")
+            {
+                return BatchActionReceipt {
+                    completed_steps: 0,
+                    total_steps: request.steps.len(),
+                    halted: true,
+                    final_verdict: CommandVerdict::Refused,
+                    receipts: vec![refusal],
+                };
+            }
             if has_mutating && self.privacy_curtain.is_active(&target.device_id) {
                 return BatchActionReceipt {
                     completed_steps: 0,
@@ -1163,6 +1191,9 @@ impl Goat2PhoneAdapter {
                     "reason": "session is tainted; observe and clear_taint before swipe",
                 }),
             };
+        }
+        if let Some(refusal) = self.sidecar_wait_auth_refusal(&target.device_id, "phone.swipe") {
+            return refusal;
         }
 
         if request.edge != DigitizerEdge::None || request.motion != SwipeMotion::Flick {
@@ -1435,6 +1466,11 @@ impl Goat2PhoneAdapter {
             });
         }
         if self.use_sidecar_for(device_id).await {
+            if self.sidecar_wait_auth_challenge(device_id).is_some() {
+                return Err(PhoneError::ControlLocked(
+                    "human authentication handoff is pending".to_owned(),
+                ));
+            }
             if self.privacy_curtain.is_active(device_id) {
                 return Err(PhoneError::ControlLocked(
                     "privacy curtain active; live input blocked".to_owned(),
@@ -1478,3 +1514,6 @@ fn is_wait_step(step: &PhoneCommand) -> bool {
         PhoneCommand::WaitFor { .. } | PhoneCommand::WaitGone { .. }
     )
 }
+
+#[path = "adapter_wait_auth.rs"]
+mod wait_auth;
