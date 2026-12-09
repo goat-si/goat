@@ -1,4 +1,4 @@
-//! Settlement and snooze rules, ported from GOAT v1 at `916b5ccc1b2` (rows in docs/PROVENANCE.md).
+//! Settlement and snooze rules, ported from GOAT v1 at `916b5ccc1b2` (rows in docs/PROVENANCE.md); moved out of goat2-host-core (re-exported there as `thread_actions::rules`).
 //!
 //! Everything here reads card fields only, so the auto-settle sweep never
 //! open a thread's log (PRD part5/thread-actions.md section 6).

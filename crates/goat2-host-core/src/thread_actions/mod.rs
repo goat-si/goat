@@ -12,7 +12,8 @@
 //! `snooze_thread`, `unsnooze_thread`, `set_auto_settle`) reach [Host::organize] through
 //! `core/commands.rs`; the agent surface `thread.organize` is the next slice.
 
-pub mod rules;
+/// Settlement and snooze rules over card fields (pure logic, in goat2-host-ports).
+pub use goat2_host_ports::thread_rules as rules;
 pub(crate) mod timers;
 pub mod title;
 pub use goat2_host_kit::title_prompt;
