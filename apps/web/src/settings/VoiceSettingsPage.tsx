@@ -11,6 +11,7 @@ import {
   type VoicePreferences,
 } from "../voice/voicePreferences.ts";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
+import { desktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import {
   CARD_STYLE,
   CardHeader,
@@ -63,7 +64,7 @@ export type SpeechStatusStoreState =
 
 function resolveHostToken(): string | null {
   if (typeof window === "undefined") return null;
-  const fromPreload = window.goat2Host?.token;
+  const fromPreload = desktopHostEndpoint()?.token;
   if (typeof fromPreload === "string" && fromPreload.length > 0) {
     return fromPreload;
   }

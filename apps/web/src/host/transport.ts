@@ -25,6 +25,15 @@ export interface Transport {
   close(): void;
 }
 
+/** Without an address, why the transport waits: the host is on its way, or it is down. */
+export type EndpointWait = "pending" | "down";
+/** An endpoint handed over in place (the desktop preload's goat2Host.onHostEndpointChanged, P4-A). */
+export interface TransportEndpoint {
+  readonly wsUrl: string | null;
+  readonly token: string | null;
+  readonly status?: "pending" | "ready" | "down";
+}
+
 /** Reconnect ladder: 500 ms doubling to 8 s, no jitter (one local host per page), back to 500 ms on every open. */
 const WEB_RECONNECT_POLICY: BackoffPolicy = { baseMs: 500, maxMs: 8_000 };
 /** After a wake, an open socket must show a frame within one ping interval plus the v1 resume budget of 3 s. */
@@ -49,7 +58,12 @@ function deriveWsTicketUrl(wsUrl: string): string | null {
   }
 }
 
-/** Real host: `{wsUrl, token}` from preload `window.goat2Host` or `?host=&token=`. Reconnects with backoff. */
+/**
+ * Real host: `{wsUrl, token}` from preload `window.goat2Host` or `?host=&token=`. Reconnects with backoff.
+ * In the desktop app the page loads before the local host is ready (P4-A): the transport starts without an address
+ * (closed, connecting nowhere) and `setEndpoint` binds it in place when the host comes up or starts again with a new
+ * token, so the page is never reloaded for the host.
+ */
 export class WebSocketTransport implements Transport {
   state: ConnectionState = "connecting";
   private ws: WebSocket | null = null;
@@ -70,13 +84,66 @@ export class WebSocketTransport implements Transport {
   private suspended = false;
   private connectGen = 0;
   private ticketAbort: AbortController | null = null;
-  private readonly url: string;
-  private readonly token: string;
+  private url: string | null;
+  private token: string;
+  private stopEndpointUpdates: (() => void) | null = null;
 
-  constructor(url: string, token: string) {
+  constructor(
+    url: string | null,
+    token: string | null,
+    options?: {
+      /** Without an address: whether the host is on its way ("connecting") or not coming by itself ("closed"). */
+      readonly waiting?: EndpointWait;
+      readonly subscribeEndpoint?: (listener: (endpoint: TransportEndpoint) => void) => () => void;
+    },
+  ) {
     this.url = url;
-    this.token = token;
+    this.token = token ?? "";
+    if (url === null) this.state = options?.waiting === "down" ? "closed" : "connecting";
+    else this.open();
+    if (options?.subscribeEndpoint) {
+      this.stopEndpointUpdates = options.subscribeEndpoint((endpoint) =>
+        this.setEndpoint(endpoint.wsUrl, endpoint.token, endpoint.status === "down" ? "down" : "pending"),
+      );
+    }
+  }
+
+  /**
+   * Points the transport at a new endpoint without a page reload. The same endpoint changes nothing; a new one drops
+   * the current socket (and any ticket in flight) and connects at once; null drops it and waits for the next one,
+   * "connecting" while the host is on its way (waiting "pending") and "closed" when it is down.
+   */
+  setEndpoint(url: string | null, token: string | null, waiting: EndpointWait = "pending") {
+    const nextToken = token ?? "";
+    if (this.closed) return;
+    if (url === this.url && nextToken === this.token) {
+      if (url === null) this.setWaitingState(waiting);
+      return;
+    }
+    this.url = url;
+    this.token = nextToken;
+    this.connectGen++;
+    this.cancelPendingTicket();
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    this.stopProbe();
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
+    this.backoff.reset();
+    if (url === null) {
+      this.setWaitingState(waiting);
+      return;
+    }
+    if (this.suspended) {
+      this.setState("closed");
+      return;
+    }
     this.open();
+  }
+
+  private setWaitingState(waiting: EndpointWait) {
+    const next: ConnectionState = waiting === "down" ? "closed" : "connecting";
+    if (this.state !== next) this.setState(next);
   }
 
   private cancelPendingTicket() {
@@ -87,12 +154,13 @@ export class WebSocketTransport implements Transport {
   }
 
   private scheduleReconnect() {
-    if (this.closed || this.suspended) return;
+    if (this.closed || this.suspended || this.url === null) return;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => this.open(), this.backoff.nextDelayMs());
   }
 
   private open() {
+    if (this.url === null) return;
     const gen = ++this.connectGen;
     this.cancelPendingTicket();
     if (this.timer) {
@@ -165,7 +233,7 @@ export class WebSocketTransport implements Transport {
   }
 
   private openSocket(gen: number, auth: { ticket?: string; token?: string }) {
-    if (this.closed || this.suspended || gen !== this.connectGen) return;
+    if (this.closed || this.suspended || gen !== this.connectGen || this.url === null) return;
     const u = new URL(this.url);
     u.searchParams.delete("token");
     u.searchParams.delete("ticket");
@@ -250,6 +318,8 @@ export class WebSocketTransport implements Transport {
   onRefusal(cb: (reason: AccessRefusal) => void) { this.refusalCbs.add(cb); return () => { this.refusalCbs.delete(cb); }; }
   close() {
     this.closed = true;
+    this.stopEndpointUpdates?.();
+    this.stopEndpointUpdates = null;
     this.connectGen++;
     this.cancelPendingTicket();
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }

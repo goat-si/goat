@@ -174,6 +174,9 @@ import {
 import { installDesktopPasskeyIpc } from "./passkeys/DesktopPasskeyIpc.ts";
 import { MacPasskeyExecutor } from "./passkeys/MacPasskeyExecutor.ts";
 import { PasskeyBridgeServer } from "./passkeys/PasskeyBridgeServer.ts";
+import { hostEndpointOf } from "./app/hostEndpoint.ts";
+import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
+import { createAppWindowLoader } from "./window/appWindowLoader.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // An app opened over SSH on macOS (`open -a` from an SSH login) still runs in the local GUI session:
@@ -234,6 +237,8 @@ interface BuildInfo {
   readonly inspect?: boolean;
   /** Build channel stamped by scripts/build-dev-app.sh --channel; absent means Dev. */
   readonly channel?: string;
+  /** The bundled goat2-host's version (apps/desktop/scripts/write-build-info.ts); absent in dev checkouts and older bundles. */
+  readonly hostVersion?: string;
 }
 
 function readBuildInfo(): BuildInfo {
@@ -420,6 +425,15 @@ function screenRelayTarget(state: HostState): ScreenRelayTarget | null {
  */
 const appWindows = new Set<BrowserWindow>();
 const liveAppWindows = (): BrowserWindow[] => [...appWindows].filter((win) => !win.isDestroyed());
+// P4-A: every app window loads the moment it is created; the host's authenticated endpoint reaches its page over
+// goat2:host-endpoint-changed (only a page on the app's origin, in the window's top frame, gets it), never a reload.
+const windowLoader = createAppWindowLoader<BrowserWindow>({
+  windows: liveAppWindows,
+  applicationUrl,
+  isTrusted: (win) => !win.webContents.isDestroyed() && isAppUrl(win.webContents.getURL()),
+  sendEndpoint: (win, endpoint) => win.webContents.send(IPC_CHANNELS.HOST_ENDPOINT_CHANGED, endpoint),
+  log,
+});
 
 // The host's environment: what the app inherited (launchd's minimal one when opened from Finder) plus
 // the person's login-shell PATH and friends (v1 DesktopShellEnvironment), so the host and the agent
@@ -454,16 +468,6 @@ function appOwnerId(): string {
   return id;
 }
 
-/** `goat2-host version` of the host this app ships; null when it cannot be asked. */
-function shippedHostVersion(): string | null {
-  try {
-    const out = execFileSync(hostBinary, ["version"], { encoding: "utf8", timeout: 5_000, windowsHide: true });
-    const value = JSON.parse(out) as { version?: unknown };
-    return typeof value.version === "string" ? value.version : null;
-  } catch {
-    return null;
-  }
-}
 const engineHelperEntry = applyEngineHelperEnv(hostEnv, {
   packaged: app.isPackaged,
   resourcesPath: process.resourcesPath,
@@ -528,7 +532,13 @@ const passkeyBridgeServer = new PasskeyBridgeServer({
   log,
 });
 
-const expectedHostVersion = shippedHostVersion();
+// The shipped host's version comes from build-info.json (packaged builds); only a dev checkout without it asks
+// `goat2-host version`, asynchronously (app/shippedHostVersion.ts). Host starts wait for it; windows never do.
+let expectedHostVersion: string | null = null;
+const shippedHostVersionReady: Promise<void> = resolveShippedHostVersion({ build, hostBinary }).then((shipped) => {
+  expectedHostVersion = shipped.version;
+  log(`shipped host version: ${shipped.version ?? "unknown"} (${shipped.source})`);
+});
 let cliShimSynced = false;
 /**
  * Once per run, when the host is ready: point ~/.local/bin/{goat2,goat2-host,goat2-pen} at this app's bundled
@@ -563,7 +573,10 @@ const supervisor = new HostSupervisor({
   prepareSpawnEnv: (env) => applyHostMallocEnv(env, process.platform),
   cwd: DATA_DIR,
   dataDir: DATA_DIR,
-  expectedVersion: expectedHostVersion,
+  // Read at each attach: set by shippedHostVersionReady, which every host start waits for.
+  get expectedVersion() {
+    return expectedHostVersion;
+  },
   autoReplaceOwnerId: hostEnv.GOAT2_APP_OWNER_ID ?? "",
   healthUrl: (announce) => `http://127.0.0.1:${announce.port ?? HOST_PORT}/health`,
   getPasskeyBridgeConnection: () => passkeyBridgeServer.getConnection(),
@@ -572,8 +585,8 @@ const supervisor = new HostSupervisor({
   onState: (state) => {
     updateTitles(state);
     if (hostReady(state)) syncCliShimsOnce(state);
-    if (hostReady(state) || hostGaveUp(state)) loadWindows();
-    if (hostReady(state)) reloadStaleWindows(hostKey(state));
+    // Windows loaded when they were created; the host's endpoint reaches them in place, never by a reload.
+    windowLoader.publish(hostEndpointOf(state));
     screenRelay.update(screenRelayTarget(state));
     cuaSafetyBridge.updateHost(
       hostReady(state) && state.token
@@ -645,15 +658,6 @@ function hostReady(state: HostState): boolean {
   return state.phase === "ready" && state.announce !== null;
 }
 
-/** What a loaded page's preload froze: a new server start (new token) needs a reload. */
-function hostKey(state: HostState): string | null {
-  return state.announce === null ? null : `${state.announce.wsUrl} ${state.token ?? ""}`;
-}
-
-function hostGaveUp(state: HostState): boolean {
-  return state.phase === "crash-loop" || state.phase === "exited";
-}
-
 const HOST_SUFFIX: Partial<Record<HostState["phase"], DesktopTextId>> = {
   starting: "hostStarting",
   restarting: "hostRestarting",
@@ -688,34 +692,6 @@ const isAppUrl = (url: string | undefined) =>
 // v1 ElectronShell.parseSafeExternalUrl: only web links leave the app into the OS default browser.
 function openExternalIfSafe(url: unknown): Promise<boolean> {
   return openExternalUrlSafe(url, (safeUrl) => shell.openExternal(safeUrl));
-}
-
-// The page loads once the host is ready (so the preload can hand over wsUrl and token), or after a
-// short wait if it never is; the title bar shows the host state either way. A window that loaded
-// without the current host (wsUrl + token of this server start) reloads when it is ready, so the
-// preload's frozen {wsUrl, token} is never null or stale for long.
-const LOAD_WAIT_MS = 3_000;
-const loadedWith = new WeakMap<BrowserWindow, string | null>();
-/** A link to the app's own origin (open-url, second instance) waiting for the window to load. */
-let pendingAppUrl: string | null = null;
-function loadWindows(): void {
-  for (const win of liveAppWindows()) {
-    if (loadedWith.has(win)) continue;
-    loadedWith.set(win, hostReady(supervisor.state) ? hostKey(supervisor.state) : null);
-    const target = pendingAppUrl ?? applicationUrl;
-    pendingAppUrl = null;
-    // v1: load failures surface through did-fail-load; the promise rejection carries nothing more.
-    void win.loadURL(target).catch(() => undefined);
-  }
-}
-
-function reloadStaleWindows(key: string | null): void {
-  for (const win of liveAppWindows()) {
-    if (!loadedWith.has(win) || loadedWith.get(win) === key) continue;
-    log(`reload window: host ${loadedWith.get(win)?.split(" ")[0] ?? "none"} -> ${key?.split(" ")[0] ?? "none"} (new server start)`);
-    loadedWith.set(win, key);
-    win.webContents.reload();
-  }
 }
 
 const mainWindow = (): BrowserWindow | undefined => liveAppWindows()[0];
@@ -1115,8 +1091,8 @@ function createWindow(): BrowserWindow {
   win.on("unmaximize", scheduleBoundsPersist);
   win.on("close", persistBounds);
 
-  if (hostReady(supervisor.state) || hostGaveUp(supervisor.state)) loadWindows();
-  else setTimeout(loadWindows, LOAD_WAIT_MS);
+  // P4-A: load at once, whatever the host is doing; its endpoint follows over goat2:host-endpoint-changed.
+  windowLoader.load(win);
   return win;
 }
 
@@ -1128,9 +1104,12 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
     return;
   }
   // build: the Dev UI shows it in the top bar so the running version is unmistakable (owner 2026-11-28).
+  // The endpoint is the current one; later changes arrive as goat2:host-endpoint-changed (window/appWindowLoader.ts).
+  const endpoint = hostEndpointOf(supervisor.state);
   event.returnValue = {
-    wsUrl: hostReady(supervisor.state) ? (supervisor.state.announce?.wsUrl ?? null) : null,
-    token: hostReady(supervisor.state) ? supervisor.state.token : null,
+    wsUrl: endpoint.wsUrl,
+    token: endpoint.token,
+    status: endpoint.status,
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
   };
 });
@@ -1686,8 +1665,8 @@ function deliverOpenFile(rawPath: string): boolean {
 function openAppLink(url: string | undefined): boolean {
   if (url === undefined || !isAppUrl(url)) return false;
   const win = mainWindow();
-  if (win === undefined || !loadedWith.has(win)) {
-    pendingAppUrl = url;
+  if (win === undefined || !windowLoader.isLoaded(win)) {
+    windowLoader.setPendingUrl(url);
     if (win === undefined && app.isReady()) createWindow();
     return true;
   }
@@ -1812,9 +1791,12 @@ if (!app.requestSingleInstanceLock()) {
     app.on("certificate-error", (event, contents, url, error, certificate, callback, isMainFrame) => {
       browserSessions.handleCertificateError(event, contents, url, error, certificate, callback, isMainFrame);
     });
-    // Prime the default persistent browser session (protocol, permissions, client hints, downloads)
-    // before any window or guest <webview> can attach.
-    await browserSessions.getSession({ environmentId: "default" });
+    // Prime the default persistent browser session (protocol, permissions, client hints, downloads) without holding
+    // the first window back (P4-A): a guest <webview> attaches only after the page asked preview/ipc.ts for its
+    // config, which awaits the same session (one creation lock), so no guest attaches before it is ready.
+    void browserSessions.getSession({ environmentId: "default" }).catch((error: unknown) => {
+      log(`browser session: failed to prime the default session: ${String(error)}`);
+    });
     // The last login-shell answer starts the host at once; the probe refreshes it for later starts.
     // Without one (first launch, new shell), every host start waits for the probe, the menu's Start
     // Host included: started from Finder the host would otherwise not find codex & co, and a running
@@ -1840,9 +1822,11 @@ if (!app.requestSingleInstanceLock()) {
             return null;
           })
         : Promise.resolve(null);
+    // Only host starts wait for these; the window below loads at once.
     const hostEnvironmentReady: Promise<unknown> = Promise.all([
       cached ? Promise.resolve() : discovery.first,
       passkeyBridgeReady,
+      shippedHostVersionReady,
     ]);
     const startHost = () => void hostEnvironmentReady.then(() => supervisor.start());
     const restartHost = () => {

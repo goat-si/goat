@@ -288,3 +288,75 @@ describe("WebSocketTransport /auth/ws-ticket", () => {
     transport.close();
   });
 });
+
+describe("WebSocketTransport endpoint handover without reload (P4-A)", () => {
+  it("waits without an address, connects when the endpoint arrives and rebinds on a new server start", () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    let push: ((endpoint: { wsUrl: string | null; token: string | null; status?: "pending" | "ready" | "down" }) => void) | null = null;
+    let unsubscribed = false;
+    const transport = new WebSocketTransport(null, null, {
+      subscribeEndpoint: (listener) => {
+        push = listener;
+        return () => {
+          unsubscribed = true;
+        };
+      },
+    });
+    const states: string[] = [];
+    transport.onState((state) => states.push(state));
+    expect(transport.state).toBe("connecting");
+    expect(FakeSocket.instances).toHaveLength(0);
+
+    push!({ wsUrl: "ws://127.0.0.1:4123/ws", token: "", status: "ready" });
+    expect(FakeSocket.instances).toHaveLength(1);
+    FakeSocket.instances[0]!.open();
+    expect(transport.state).toBe("open");
+
+    // Same endpoint again: nothing happens.
+    push!({ wsUrl: "ws://127.0.0.1:4123/ws", token: "", status: "ready" });
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // The host restarts on another port: the old socket is dropped (its close is ignored) and a new one opens.
+    push!({ wsUrl: "ws://127.0.0.1:4999/ws", token: "", status: "ready" });
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(FakeSocket.instances[0]!.readyState).toBe(3);
+    expect(new URL(FakeSocket.instances[1]!.url).port).toBe("4999");
+    FakeSocket.instances[1]!.open();
+    expect(transport.state).toBe("open");
+
+    transport.close();
+    expect(unsubscribed).toBe(true);
+    expect(states).toEqual(["connecting", "open", "connecting", "open"]);
+  });
+
+  it("drops the socket at once when the endpoint is cleared and tells a host that is down", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "");
+    FakeSocket.instances[0]!.open();
+    transport.setEndpoint(null, null, "pending");
+    expect(transport.state).toBe("connecting");
+    expect(FakeSocket.instances[0]!.readyState).toBe(3);
+    transport.setEndpoint(null, null, "down");
+    expect(transport.state).toBe("closed");
+    // No reconnect to the old address while there is no endpoint.
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    transport.close();
+  });
+
+  it("re-mints a ticket with the new token after a new server start (never the stale one)", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse(200, { ticket: "fresh" })));
+    vi.stubGlobal("fetch", fetchMock);
+    const transport = new WebSocketTransport(null, null);
+    transport.setEndpoint("ws://127.0.0.1:4123/ws", "token-one");
+    await until(() => FakeSocket.instances.length === 1, "the first socket");
+    transport.setEndpoint("ws://127.0.0.1:4123/ws", "token-two");
+    await until(() => FakeSocket.instances.length === 2, "the second socket");
+    const auth = fetchMock.mock.calls.map(([, init]) => (init as RequestInit).headers as Record<string, string>);
+    expect(auth.map((headers) => headers.Authorization)).toEqual(["Bearer token-one", "Bearer token-two"]);
+    transport.close();
+  });
+});

@@ -5,6 +5,7 @@ import { webT } from "../../../../i18n/index.ts";
 // right-click always does (GOAT 1's mic context menu "Manage voice models", ComposerVoiceButton.tsx:129-143 @ 916b5ccc1b2).
 import { useId, useState, useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@goat/contracts";
+import { desktopHostEndpoint } from "../../../../host/desktopHostEndpoint.ts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { VoiceModelDialog } from "../../speech/VoiceModelDialog.tsx";
@@ -73,9 +74,9 @@ const UNAVAILABLE_CAPABILITY: ComposerSpeechCapability = {
 
 function resolveHostToken(): string | null {
   if (typeof window === "undefined") return null;
-  const host = (window as { goat2Host?: { readonly token?: string | null } }).goat2Host;
-  if (typeof host?.token === "string" && host.token.length > 0) {
-    return host.token;
+  const token = desktopHostEndpoint()?.token;
+  if (typeof token === "string" && token.length > 0) {
+    return token;
   }
   const fromQuery = new URLSearchParams(window.location.search).get("token");
   return fromQuery && fromQuery.length > 0 ? fromQuery : null;

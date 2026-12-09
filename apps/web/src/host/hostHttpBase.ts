@@ -1,3 +1,5 @@
+import { desktopHostEndpoint } from "./desktopHostEndpoint.ts";
+
 // In-memory capture of the URL auth token (`#token=` or `?token=`) so the token is
 // scrubbed from `window.location` immediately on first read while surviving re-renders,
 // React StrictMode double-mounts, and later HTTP/WS helper reads.
@@ -105,7 +107,8 @@ export function resetCapturedHostAuthTokenForTest(): void {
 
 /** The host HTTP origin from its WebSocket URL; null for the in-page fake host. */
 export function hostHttpBase(loc: Location | undefined = typeof window !== "undefined" ? window.location : undefined): string | null {
-  const ws = (typeof window !== "undefined" ? window.goat2Host?.wsUrl : undefined) ??
+  // The desktop endpoint is read live (P4-A): the page loads before the host is ready and is not reloaded for it.
+  const ws = desktopHostEndpoint()?.wsUrl ??
     (loc ? new URLSearchParams(loc.search).get("host") : null);
   if (!ws) return null;
   try {
@@ -119,7 +122,7 @@ export function hostHttpBase(loc: Location | undefined = typeof window !== "unde
 /** The host UI bearer token from desktop preload or captured `#token=` / `?token=`; null when absent. */
 export function hostAuthToken(loc: Location | undefined = typeof window !== "undefined" ? window.location : undefined): string | null {
   const urlToken = captureLocationAuthToken(loc);
-  const injected = typeof window !== "undefined" ? window.goat2Host?.token : undefined;
+  const injected = desktopHostEndpoint()?.token;
   const token = injected && injected.length > 0 ? injected : urlToken;
   return token && token.length > 0 ? token : null;
 }
