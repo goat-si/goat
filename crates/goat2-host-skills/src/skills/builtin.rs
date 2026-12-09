@@ -193,7 +193,7 @@ pub struct SessionCapabilityMask {
     /// `screen-code` capability active (`screen.run` listed and skill not disabled).
     pub screen_capable: bool,
     /// `browser` capability active (browser tabs ready through the desktop relay or the headless
-    /// helper, skill not disabled).
+    /// helper, skill not disabled, agent browser access allowed).
     pub browser_capable: bool,
     /// `computer-use` capability active (desktop app engine present, setting enabled, skill not disabled).
     pub computer_use_enabled: bool,

@@ -841,5 +841,8 @@ mod listed_contract_schema_shape_tests {
             guide.contains("screen_invocation_token_unvalidated"),
             "{guide}"
         );
+        let token = &entry("screen.run").expect("screen.run")["inputSchema"]["properties"]["invocationToken"];
+        let description = token["description"].as_str().unwrap_or("");
+        assert!(description.starts_with("Omit"), "{token}");
     }
 }
