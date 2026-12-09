@@ -66,5 +66,6 @@
   "welcome.providers.setupAction": "設定",
   "welcome.providers.skip": "今はスキップ",
   "welcome.providers.title": "エージェントを接続",
-  "welcome.providers.unknown": "状態不明"
+  "welcome.providers.unknown": "状態不明",
+  "welcome.providers.zeroConnectedHint": "まだ接続済みのエージェントがありません。今はスキップして、後からモデル選択や設定 › プロバイダーでいつでも追加・ログインできます。"
 }

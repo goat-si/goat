@@ -66,5 +66,6 @@
   "welcome.providers.setupAction": "Einrichten",
   "welcome.providers.skip": "Vorerst überspringen",
   "welcome.providers.title": "Agenten verbinden",
-  "welcome.providers.unknown": "Status unbekannt"
+  "welcome.providers.unknown": "Status unbekannt",
+  "welcome.providers.zeroConnectedHint": "Noch keine Agenten verbunden. Du kannst diesen Schritt überspringen und Anbieter jederzeit über die Modellauswahl oder Einstellungen › Anbieter einrichten."
 }

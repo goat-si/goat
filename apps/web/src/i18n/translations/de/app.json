@@ -20,6 +20,7 @@
   "app.errorBoundary.title": "Etwas ist schiefgelaufen",
   "app.errorBoundary.tryAgain": "Erneut versuchen",
   "app.hostRefused": "Der Host hat dies nicht angenommen.",
+  "app.hostStartMenuHint": "Behebe das Problem und starte den Host anschließend über das App-Menü (GOAT › Host starten) neu.",
   "app.loading": "Wird geladen…",
   "app.loadingBots": "Bots werden geladen…",
   "app.reload": "Neu laden"

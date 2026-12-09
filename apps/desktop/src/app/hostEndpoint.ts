@@ -14,6 +14,8 @@ export interface HostEndpoint {
   readonly token: string | null;
   readonly status: HostEndpointStatus;
   readonly serviceVersion?: string;
+  /** Redacted diagnostic reason when status is "down". */
+  readonly reason?: string;
 }
 
 export const NO_HOST_ENDPOINT: HostEndpoint = Object.freeze({ wsUrl: null, token: null, status: "pending" });
@@ -27,6 +29,9 @@ export interface HostEndpointState {
   readonly phase: string;
   readonly announce: { readonly wsUrl?: string | null; readonly serviceVersion?: string } | null;
   readonly token: string | null;
+  readonly blockedBy?: string | null;
+  readonly lastError?: string | null;
+  readonly lastExit?: string | null;
 }
 
 /** {wsUrl, token} of a ready host that announced an address and has a token; an empty endpoint otherwise. */
@@ -36,9 +41,11 @@ export function hostEndpointOf(state: HostEndpointState): HostEndpoint {
     state.phase === "ready" && typeof wsUrl === "string" && wsUrl.length > 0 && typeof state.token === "string" && state.token.length > 0;
   if (ready) return Object.freeze({ wsUrl, token: state.token, status: "ready", ...(state.announce?.serviceVersion !== undefined ? { serviceVersion: state.announce.serviceVersion } : {}) });
   // A ready host without an address or token cannot be reached yet: still pending.
-  return PENDING_PHASES.has(state.phase) || state.phase === "ready" ? NO_HOST_ENDPOINT : HOST_DOWN;
+  if (PENDING_PHASES.has(state.phase) || state.phase === "ready") return NO_HOST_ENDPOINT;
+  const reason = state.blockedBy?.trim() || state.lastError?.trim() || state.lastExit?.trim() || undefined;
+  return reason ? Object.freeze({ wsUrl: null, token: null, status: "down", reason }) : HOST_DOWN;
 }
 
 export function sameHostEndpoint(a: HostEndpoint, b: HostEndpoint): boolean {
-  return a.wsUrl === b.wsUrl && a.token === b.token && a.status === b.status && a.serviceVersion === b.serviceVersion;
+  return a.wsUrl === b.wsUrl && a.token === b.token && a.status === b.status && a.serviceVersion === b.serviceVersion && a.reason === b.reason;
 }

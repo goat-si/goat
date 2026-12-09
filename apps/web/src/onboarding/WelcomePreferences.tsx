@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { updateMemorySettings, type MemoryStatusFeed } from "../host/memory.ts";
 import { useWebT } from "../i18n/index.ts";
-import { insetPanelStyle, primaryButtonStyle, subtitleStyle } from "./onboardingStyles.ts";
+import { insetPanelStyle, primaryButtonStyle, secondaryButtonStyle, subtitleStyle } from "./onboardingStyles.ts";
 
-export function WelcomePreferences({ onContinue }: { readonly onContinue: () => void }) {
+export function WelcomePreferences({ onContinue, onBack }: { readonly onContinue: () => void; readonly onBack?: (() => void) | undefined }) {
   const client = useOptionalHostClient();
   const t = useWebT();
   const [feed, setFeed] = useState<MemoryStatusFeed>({ state: "loading", status: null, message: null });
@@ -53,6 +53,9 @@ export function WelcomePreferences({ onContinue }: { readonly onContinue: () => 
     </div>
     <p style={subtitleStyle}>{t("welcome.preferences.usageUnavailable")}</p>
     <p style={subtitleStyle}>{t("welcome.preferences.fullAccess")}</p>
-    <button type="button" data-welcome-continue="" disabled={busy} onClick={onContinue} style={{ ...primaryButtonStyle, width: "100%" }}>{t("welcome.preferences.continue")}</button>
+    <div className="welcome-actions" style={{ marginTop: 4 }}>
+      {onBack ? <button type="button" disabled={busy} onClick={onBack} style={secondaryButtonStyle}>{t("onboarding.action.back")}</button> : null}
+      <button type="button" data-welcome-continue="" disabled={busy} onClick={onContinue} style={{ ...primaryButtonStyle, flex: 1 }}>{t("welcome.preferences.continue")}</button>
+    </div>
   </section>;
 }
