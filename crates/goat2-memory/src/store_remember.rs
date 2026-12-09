@@ -46,12 +46,26 @@ impl MemoryStore {
             }
         };
 
-        let memory_id = req
+        let existing =
+            safe_read_to_string(&self.root, Path::new(&target_path))?.unwrap_or_default();
+
+        // Without an explicit id, a fact already stored verbatim as a current block is left as it
+        // is: minting a fresh id would append a second copy and inflate the L1 prompt slot on every
+        // repeat, and rewriting the block would drop its stored provenance and pins.
+        let explicit_id = req
             .memory_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(sanitize_slug)
+            .map(sanitize_slug);
+        let reused_id = if explicit_id.is_none() {
+            find_memory_id_for_text(&existing, &text)
+        } else {
+            None
+        };
+        let is_repeat = reused_id.is_some();
+        let memory_id = explicit_id
+            .or(reused_id)
             .unwrap_or_else(|| format!("m-{}", Uuid::new_v4().simple()));
 
         // Anti-resurrection check against `forgotten.jsonl`
@@ -65,6 +79,16 @@ impl MemoryStore {
         ) {
             return Err(MemoryError::Forgotten {
                 tombstone_id: ts.tombstone_id.clone(),
+            });
+        }
+        if is_repeat {
+            let doc = self.read_file(&target_path, false)?;
+            return Ok(MemoryRememberResult {
+                memory_id,
+                path: doc.path,
+                revision: doc.revision,
+                scope: req.scope,
+                replaced: true,
             });
         }
 
@@ -88,8 +112,6 @@ impl MemoryStore {
         meta.push_str(" -->");
         let block = format!("{meta}\n- {text}");
 
-        let existing =
-            safe_read_to_string(&self.root, Path::new(&target_path))?.unwrap_or_default();
         let (new_content, replaced) = upsert_memory_block(&existing, &memory_id, &block);
 
         let edit_res = self.write_file(EditRequest {

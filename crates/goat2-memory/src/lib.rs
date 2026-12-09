@@ -456,6 +456,62 @@ fn has_any_memory_files(root: &Path) -> Result<bool, MemoryError> {
     Ok(false)
 }
 
+/// Id of the current single-bullet `<!-- mem:<id> ... -->` block whose text equals `text`
+/// (whitespace collapsed), so remembering a fact again does not add a copy. Blocks under a
+/// `## History` heading and unverified blocks never match: re-asserting them must add a current,
+/// verified block.
+fn find_memory_id_for_text(existing: &str, text: &str) -> Option<String> {
+    let wanted = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if wanted.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = existing.lines().collect();
+    let mut in_history = false;
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if let Some(title) = trimmed.strip_prefix("## ") {
+            in_history = title.trim().to_ascii_lowercase().starts_with("history");
+            continue;
+        }
+        if trimmed.starts_with("# ") {
+            in_history = false;
+            continue;
+        }
+        if in_history || trimmed.to_ascii_lowercase().contains("unverified") {
+            continue;
+        }
+        let Some(rest) = trimmed
+            .strip_prefix("<!-- mem:")
+            .filter(|_| trimmed.ends_with("-->"))
+        else {
+            continue;
+        };
+        let id = rest
+            .trim_end_matches("-->")
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let body: Vec<&str> = lines[i + 1..]
+            .iter()
+            .map(|l| l.trim())
+            .take_while(|t| !t.is_empty() && !t.starts_with("<!-- mem:") && !t.starts_with('#'))
+            .collect();
+        let [only] = body.as_slice() else {
+            continue;
+        };
+        let Some(stored) = only.strip_prefix("- ") else {
+            continue;
+        };
+        if stored.split_whitespace().collect::<Vec<_>>().join(" ") == wanted {
+            return Some(id.to_owned());
+        }
+    }
+    None
+}
+
 fn upsert_memory_block(existing: &str, memory_id: &str, new_block: &str) -> (String, bool) {
     let lines: Vec<&str> = existing.lines().collect();
 
@@ -489,6 +545,28 @@ fn upsert_memory_block(existing: &str, memory_id: &str, new_block: &str) -> (Str
             return (out, true);
         }
         i += 1;
+    }
+
+    // A new block is a current fact: it goes before the first `## History` heading, never into it.
+    let history_at = lines.iter().position(|l| {
+        l.trim()
+            .strip_prefix("## ")
+            .is_some_and(|t| t.trim().to_ascii_lowercase().starts_with("history"))
+    });
+    if let Some(at) = history_at {
+        let mut head: Vec<&str> = lines[..at].to_vec();
+        while head.last().is_some_and(|l| l.trim().is_empty()) {
+            head.pop();
+        }
+        let mut out = head.join("\n");
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(new_block);
+        out.push_str("\n\n");
+        out.push_str(&lines[at..].join("\n"));
+        out.push('\n');
+        return (out, false);
     }
 
     let mut out = existing.trim_end().to_owned();

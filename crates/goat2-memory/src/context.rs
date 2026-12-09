@@ -386,7 +386,7 @@ fn load_v2_slot(
         }
     };
     let filtered = match filtered_slot_lines(&raw, filter) {
-        Ok(lines) => lines,
+        Ok(lines) => drop_repeated_lines(lines),
         Err(reason) => {
             return (
                 excluded_slot(slot_name, rel_path, chars_budget, reason),
@@ -426,6 +426,62 @@ fn filtered_slot_lines(raw: &str, filter: SlotFilter<'_>) -> Result<Vec<String>,
     Ok(filtered)
 }
 
+/// Keeps one copy of a repeated content line (bullet marker and runs of whitespace ignored), so a
+/// duplicated fact spends its slot budget once: the first copy outside `## History` wins, and a
+/// History line repeating a current line is dropped. Headings, lines inside fenced code and lines
+/// without any letter or digit (table rules, fences) always stay.
+fn drop_repeated_lines(lines: Vec<String>) -> Vec<String> {
+    // (dedupe key, is_history) per line; `None` for lines that always stay.
+    let mut in_fence = false;
+    let mut in_history = false;
+    let keys: Vec<Option<(String, bool)>> = lines
+        .iter()
+        .map(|line| {
+            let trimmed = line.trim();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+                return None;
+            }
+            if in_fence {
+                return None;
+            }
+            if let Some((level, _)) = heading_level_and_title(trimmed) {
+                if level <= 2 {
+                    in_history = is_history_heading(trimmed);
+                }
+                return None;
+            }
+            if !trimmed.chars().any(char::is_alphanumeric) {
+                return None;
+            }
+            let content = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
+                .or_else(|| trimmed.strip_prefix("+ "))
+                .unwrap_or(trimmed);
+            let key = content.split_whitespace().collect::<Vec<_>>().join(" ");
+            Some((key, in_history))
+        })
+        .collect();
+    let current: std::collections::HashSet<&str> = keys
+        .iter()
+        .flatten()
+        .filter(|(_, history)| !history)
+        .map(|(key, _)| key.as_str())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    lines
+        .into_iter()
+        .zip(keys.iter())
+        .filter(|(_, key)| match key {
+            None => true,
+            Some((key, true)) if current.contains(key.as_str()) => false,
+            Some((key, _)) => seen.insert(key.as_str()),
+        })
+        .map(|(line, _)| line)
+        .collect()
+}
+
 /// Prompt-slot occupancy of one shared L1 file before truncation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct L1SlotOccupancy {
@@ -438,7 +494,9 @@ pub struct L1SlotOccupancy {
 }
 
 /// Occupancy of the shared `USER.md` and `MEMORY.md` prompt slots, measured with the same filter
-/// the prompt builder uses and before truncation. Missing or unreadable files are left out.
+/// the prompt builder uses, before truncation and before repeated lines are dropped (so on-disk
+/// duplicates still raise dream pressure until a dream removes them). Missing or unreadable files
+/// are left out.
 pub fn shared_l1_slot_occupancy(root: &Path) -> Vec<L1SlotOccupancy> {
     let slots: [(&'static str, usize, bool); 2] = [
         ("USER.md", MEMORY_USER_L1_MAX_CHARS, true),
