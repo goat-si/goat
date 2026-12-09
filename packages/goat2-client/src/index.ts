@@ -931,3 +931,39 @@ export {
   type ComputerUseStateFrame,
   type ComputerUseStateSnapshot,
 } from "./computerUseState.ts";
+export {
+  DIRECT_MODES,
+  directModeNotes,
+  directModeOf,
+  listenerAddress,
+  type DirectModeNote,
+} from "./directMode.ts";
+export {
+  diagnoseDirect,
+  type DirectDiagnosis,
+  type DirectDiagnosisInput,
+  type DirectDiagnosisKind,
+  type DirectDiagnosisReason,
+  type DirectFailure,
+} from "./directDiagnosis.ts";
+export {
+  DIRECT_RE_RACE_BUDGET,
+  DIRECT_RE_RACE_DEBOUNCE_MS,
+  createDirectReRace,
+  type DirectReRace,
+  type DirectReRaceOptions,
+  type DirectReRaceSignal,
+  type DirectReRaceTimers,
+} from "./directReRace.ts";
+export {
+  MAX_DIRECT_ROUTES,
+  MAX_MANUAL_DIRECT_ROUTES,
+  classifyDirectCandidate,
+  isTailnetCandidate,
+  mergeDirectRoutes,
+  parseManualDirectRoute,
+  validMagicDnsName,
+  type DirectCandidateClass,
+  type ManualRouteRefusal,
+  type ManualRouteResult,
+} from "./directRoutes.ts";
