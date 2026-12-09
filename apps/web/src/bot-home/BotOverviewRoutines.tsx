@@ -1,6 +1,6 @@
 import { useLatestRef } from "../lib/useLatest.ts";
 // Bot Home Overview > Routines: this bot's routines, the host's scheduled tasks bound to the bot's own chat
-// (boundThreadId === sessionThreadId, as GOAT 1 botRoutines.ts and mobile scope them), five rows then Show more, each
+// (boundThreadId === sessionThreadId, as GOAT 1 botRoutines.ts and mobile scope them), two rows then Show more, each
 // with a schedule switch that sends update_scheduled_task and its last run as glyph plus text. Other bots' routines and
 // coding-thread crons never show here. Loading, offline, unsupported and error each say so (UX-STATE-01); New routine
 // opens the Routines page with a new routine for this bot.
@@ -18,7 +18,7 @@ import { VisibleSpin } from "./VisibleSpin.tsx";
 import "./botHome.css";
 import { HintTooltip } from "@v1/hint-tooltip";
 
-export const BOT_ROUTINES_ROW_LIMIT = 5;
+export const BOT_ROUTINES_ROW_LIMIT = 2;
 /** The host pushes no scheduled-task events, so a visible card asks again this often (and when the window shows again). */
 export const BOT_ROUTINES_REFRESH_MS = 30_000;
 

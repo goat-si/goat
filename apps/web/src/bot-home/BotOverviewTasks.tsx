@@ -1,5 +1,5 @@
 // Bot Home Overview > Tasks priority list: single flat list sorted needs_you -> failed -> running -> done
-// (newest first within each group), with quiet remote peer pills and done-row collapse after 5 items. The list says
+// (newest first within each group), with quiet remote peer pills, strict 2-line rows, and done-row collapse after 2 items. The list says
 // whether it is still loading, out of reach (saved cards) or settled, so a loading list never reads as empty (UX-STATE-01).
 import { useEffect, useId, useState } from "react";
 import { botTaskPullRequestsSpokenLabel, V1BotTaskPullRequestChips } from "@v1/surfaces";
@@ -26,7 +26,7 @@ const STILL_STATES = new Set(["queued", "no_progress", "waiting_reset"]);
 type TaskCardWithPullRequests = ThreadCard & {
   readonly pullRequests?: ReadonlyArray<{ readonly repository: string; readonly number: number; readonly state: string; readonly watching?: boolean | undefined }>;
 };
-export const BOT_TASKS_DONE_LIMIT = 5;
+export const BOT_TASKS_DONE_LIMIT = 2;
 const SKELETON_ROWS = 3;
 
 /** Known structure, unknown content: rows shaped like task rows, static (no shimmer to stop under reduced motion). */
@@ -294,7 +294,7 @@ export function BotOverviewTasks({
                 <TaskStatusGlyph bucket={row.state === "waiting_for_you" ? "needs_you" : "running"} still={STILL_STATES.has(row.state) ? row.state : undefined} />
                 <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
                   <span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "17px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.title}</span>
-                  <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: FONT, fontSize: 12, lineHeight: "16px" }}>{meta}</span>
+                  <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: FONT, fontSize: 12, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{meta}</span>
                 </span>
               </div>
             );
@@ -375,24 +375,26 @@ export function BotOverviewTasks({
                       </HintTooltip>
                       ) : null}
                     </span>
-                    <span
-                      className="bh-tabular"
-                      data-task-meta=""
-                      style={{
-                        color: metaColor,
-                        fontFamily: FONT,
-                        fontSize: 12,
-                        lineHeight: "16px",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {meta}
+                    <span className="bh-task-subline" data-task-subline="">
+                      <span
+                        className="bh-tabular bh-task-meta"
+                        data-task-meta=""
+                        style={{ color: metaColor }}
+                      >
+                        {meta}
+                      </span>
+                      {(card as TaskCardWithPullRequests).pullRequests?.length ? (
+                        <>
+                          {meta ? <span className="bh-task-subline-sep" aria-hidden="true">·</span> : null}
+                          <span className="bh-task-pr-inline">
+                            <V1BotTaskPullRequestChips
+                              pullRequests={(card as TaskCardWithPullRequests).pullRequests}
+                              compactSingleLine
+                            />
+                          </span>
+                        </>
+                      ) : null}
                     </span>
-                    {/* GOAT 1's work-row pull request chips under the status line (GoatBotHomeWork.tsx:574), from the host's
-                        ThreadCard.pullRequests; lane goat2_pr_presentation_parity S3. */}
-                    <V1BotTaskPullRequestChips pullRequests={(card as TaskCardWithPullRequests).pullRequests} />
                   </span>
                   <span className="bh-row-chevron" aria-hidden="true">
                     <ChevronRightIcon size={13} />

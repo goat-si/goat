@@ -127,6 +127,8 @@
   "botHome.starterSummarizeTitle": "요약·리서치",
   "botHome.tasks.empty": "아직 작업이 없어요.",
   "botHome.tasks.hideDone": "완료된 작업 접기",
+  "botHome.tasks.morePullRequestOne": "풀 리퀘스트 1개 더",
+  "botHome.tasks.morePullRequests": "풀 리퀘스트 {count}개 더",
   "botHome.tasks.showDone": "완료된 작업 {count}개 더 보기",
   "botHome.tasks.statusDone": "완료",
   "botHome.tasks.statusFailed": "실패",

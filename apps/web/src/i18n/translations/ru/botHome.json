@@ -127,6 +127,8 @@
   "botHome.starterSummarizeTitle": "Сводка и исследование",
   "botHome.tasks.empty": "Задач пока нет.",
   "botHome.tasks.hideDone": "Скрыть выполненные",
+  "botHome.tasks.morePullRequestOne": "ещё 1 pull request",
+  "botHome.tasks.morePullRequests": "ещё {count} pull requests",
   "botHome.tasks.showDone": "Показать выполненные ({count})",
   "botHome.tasks.statusDone": "Готово",
   "botHome.tasks.statusFailed": "Ошибка",

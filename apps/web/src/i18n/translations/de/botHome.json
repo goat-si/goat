@@ -127,6 +127,8 @@
   "botHome.starterSummarizeTitle": "Zusammenfassen & recherchieren",
   "botHome.tasks.empty": "Noch keine Aufgaben.",
   "botHome.tasks.hideDone": "Erledigte ausblenden",
+  "botHome.tasks.morePullRequestOne": "1 weiterer Pull Request",
+  "botHome.tasks.morePullRequests": "{count} weitere Pull Requests",
   "botHome.tasks.showDone": "{count} erledigte anzeigen",
   "botHome.tasks.statusDone": "Fertig",
   "botHome.tasks.statusFailed": "Fehlgeschlagen",

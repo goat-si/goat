@@ -127,6 +127,8 @@
   "botHome.starterSummarizeTitle": "Resumir e investigar",
   "botHome.tasks.empty": "Aún no hay tareas.",
   "botHome.tasks.hideDone": "Ocultar completadas",
+  "botHome.tasks.morePullRequestOne": "1 pull request más",
+  "botHome.tasks.morePullRequests": "{count} pull requests más",
   "botHome.tasks.showDone": "Mostrar {count} completadas",
   "botHome.tasks.statusDone": "Hecho",
   "botHome.tasks.statusFailed": "Fallido",

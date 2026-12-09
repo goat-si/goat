@@ -127,6 +127,8 @@
   "botHome.starterSummarizeTitle": "Summarize & research",
   "botHome.tasks.empty": "No tasks yet.",
   "botHome.tasks.hideDone": "Hide done",
+  "botHome.tasks.morePullRequestOne": "1 more pull request",
+  "botHome.tasks.morePullRequests": "{count} more pull requests",
   "botHome.tasks.showDone": "Show {count} done",
   "botHome.tasks.statusDone": "Done",
   "botHome.tasks.statusFailed": "Failed",
