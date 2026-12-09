@@ -158,8 +158,11 @@ pub(super) fn fetch_hops(
         let owned_args = curl_args_for_url_capped(&current, path, &max_arg, fail_http)?;
         let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
         let timeout = std::time::Duration::from_secs(120);
+        // System32 curl.exe on Windows (Schannel, the Windows certificate store), never a curl
+        // that the current folder or PATH puts first (#4763).
+        let curl = crate::windows_system::system_tool("curl");
         let written = ProcessRunner
-            .run("curl", &arg_refs, timeout)
+            .run(&curl, &arg_refs, timeout)
             .map(|out| out.stdout)
             .map_err(|_| "release download failed (curl unavailable or failed)".to_owned())?;
         if !fail_http && written.trim().split(' ').next() == Some("404") {

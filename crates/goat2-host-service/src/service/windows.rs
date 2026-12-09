@@ -32,45 +32,17 @@ trait Manager: Runner {
     fn host_stopping(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<bool, String> {
         crate::host_process::service_stopping(dir, pid, timeout)
     }
-    fn process_exited(&self, pid: u32, timeout: Duration) -> Result<bool, String> {
-        let script = format!(
-            "$ErrorActionPreference='Stop'; if (Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}') {{ 'running' }} else {{ 'exited' }}"
-        );
-        let encoded = encode_script(&script);
-        let output = self.run(
-            "powershell.exe",
-            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
-            timeout,
-        )?;
-        if output.code != Some(0) {
-            return Err("cannot inspect old process existence".into());
-        }
-        match task::decode_output(&output.stdout)?.trim() {
-            "running" => Ok(false),
-            "exited" => Ok(true),
-            _ => Err("ambiguous old process existence".into()),
-        }
+    /// Through Win32 (service/windows_process.rs, #4763): no PowerShell per poll.
+    fn process_exited(&self, pid: u32, _timeout: Duration) -> Result<bool, String> {
+        super::windows_process::exited(pid)
     }
     fn wait_for_stop_poll(&self, duration: Duration) {
         std::thread::sleep(duration);
     }
-    fn process_executable(&self, pid: u32, timeout: Duration) -> Result<PathBuf, String> {
-        let script = format!("$ErrorActionPreference='Stop'; (Get-Process -Id {pid}).Path");
-        let encoded = encode_script(&script);
-        let output = self.run(
-            "powershell.exe",
-            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
-            timeout,
-        )?;
-        if output.code != Some(0) {
-            return Err("cannot inspect running task executable".into());
-        }
-        let text = task::decode_output(&output.stdout)?;
-        let path = text.trim();
-        if path.is_empty() || path.lines().count() != 1 {
-            return Err("ambiguous running task executable".into());
-        }
-        Ok(PathBuf::from(path))
+    /// Through Win32 QueryFullProcessImageNameW (service/windows_process.rs, #4763): readable across
+    /// an elevation boundary and in any console code page.
+    fn process_executable(&self, pid: u32, _timeout: Duration) -> Result<PathBuf, String> {
+        super::windows_process::executable(pid)
     }
     fn stop_timeout(&self) -> Duration {
         Duration::from_secs(120)
@@ -101,6 +73,16 @@ trait Manager: Runner {
 impl Manager for task::ProcessRunner {}
 
 const FOREIGN: &str = "foreign or changed scheduled task; refusing change";
+
+/// Whether a host status answer names `dir`: Windows paths ignore case, so a host started with
+/// another spelling of the same folder is this service (#4763). Windows rules on every OS, so the
+/// scripted tests exercise them.
+fn same_dir(host: &Value, dir: &Path) -> bool {
+    match (host["dataDir"].as_str(), dir.to_str()) {
+        (Some(recorded), Some(dir)) => crate::windows_system::same_path_text(recorded, dir, true),
+        _ => false,
+    }
+}
 
 struct Context<'a> {
     runner: &'a dyn Manager,
@@ -155,10 +137,15 @@ impl Context<'_> {
     /// path existed. Every other definition is foreign.
     fn owned_command(&self, xml: &str) -> Result<PathBuf, String> {
         let command = task::plain_windows_path(&task::task_executable(xml).map_err(|_| FOREIGN)?);
-        let accepted = command == task::plain_windows_path(&self.spec.exe)
+        // Windows paths ignore case (#4763).
+        let same = |a: &Path, b: &Path| {
+            crate::windows_system::same_path_text(&a.to_string_lossy(), &b.to_string_lossy(), true)
+        };
+        let accepted = same(&command, &self.spec.exe)
             || self.stable.as_ref().is_some_and(|stable| {
-                command == stable.exe
-                    || managed_exe(&stable.prefix, &command, None).is_ok_and(|exe| exe == command)
+                same(&command, &stable.exe)
+                    || managed_exe(&stable.prefix, &command, None)
+                        .is_ok_and(|exe| same(&exe, &command))
             });
         if !accepted {
             return Err(FOREIGN.into());
@@ -184,34 +171,16 @@ impl Context<'_> {
         managed_exe(&stable.prefix, &path, None)
     }
     fn xml(&self) -> Result<Option<String>, String> {
-        let out = self.raw("schtasks.exe", &["/Query", "/TN", &self.name, "/XML"])?;
-        let result = task::query_xml_result(&out);
-        // Any other schtasks failure is "absent" only when the COM API says so.
-        if result.is_err() && !self.task_exists()? {
-            return Ok(None);
-        }
-        result
-    }
-    /// Whether the task exists, read through the Task Scheduler COM API by HRESULT alone: schtasks
-    /// prints its not-found error in the console language, and DESKTOP-7ITA50E printed it in Korean
-    /// (code page 949) in one session and in English in another, so the exact English text
-    /// query_xml_result accepts is not enough. File (0x80070002) or path (0x80070003) not found is
-    /// absent. Any other failure refuses.
-    fn task_exists(&self) -> Result<bool, String> {
-        let script = format!(
-            "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try {{ $null=$s.GetFolder('\\').GetTask('{}'); 'present' }} catch {{ $e=$_.Exception; while ($e.InnerException) {{ $e=$e.InnerException }}; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent' }} else {{ throw }} }}",
-            self.name.replace('\'', "''")
-        );
-        let encoded = encode_script(&script);
         let out = self.raw(
             "powershell.exe",
-            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &encode_script(&task_xml_script(&self.name)),
+            ],
         )?;
-        match (out.code, task::decode_output(&out.stdout)?.trim()) {
-            (Some(0), "present") => Ok(true),
-            (Some(0), "absent") => Ok(false),
-            _ => Err("cannot inspect scheduled task; refusing change".into()),
-        }
+        task::parse_com_xml(out.code, &out.stdout)
     }
     fn pid(&self) -> Result<Option<u32>, String> {
         self.pid_before(self.deadline)
@@ -272,7 +241,7 @@ impl Context<'_> {
             && host["running"] == true
             && host["owner"] == "service"
             && host["pid"].as_u64() == Some(pid.into())
-            && host["dataDir"].as_str() == self.dir.to_str();
+            && same_dir(&host, self.dir);
         let mut problems = Vec::new();
         if installed && !enabled {
             problems.push("service-disabled");
@@ -348,7 +317,7 @@ impl Context<'_> {
             if host["running"] != true
                 || host["owner"] != "service"
                 || host["pid"].as_u64() != Some(old.into())
-                || host["dataDir"].as_str() != self.dir.to_str()
+                || !same_dir(&host, self.dir)
             {
                 return Err("running task does not match the service host; refusing stop".into());
             }
@@ -566,23 +535,38 @@ impl Context<'_> {
                             .into(),
                     );
                 }
-                let Some(xml) = original else {
-                    return Ok(());
-                };
-                let temp = TempXml::create(self.dir, &super::task_xml_utf16(xml))?;
-                self.checked_output(
-                    "schtasks.exe",
-                    &[
-                        "/Create",
-                        "/TN",
-                        &self.name,
-                        "/XML",
-                        temp.path.to_str().ok_or("non-UTF-8 XML path")?,
-                        "/F",
-                    ],
-                )?;
-                if self.xml()? != *original {
-                    return Err("restored task definition differs from the original".into());
+                match original {
+                    // A first install: delete exactly the task it registered (checked just
+                    // above), once no instance of it runs, then go on to the junction (#4763).
+                    None => {
+                        if self.pid()?.is_some() {
+                            return Err(
+                                "the task this install registered is running; refusing to delete it"
+                                    .into(),
+                            );
+                        }
+                        self.checked_output("schtasks.exe", &["/Delete", "/TN", &self.name, "/F"])?;
+                        if self.xml()?.is_some() {
+                            return Err("the task this install registered is still there".into());
+                        }
+                    }
+                    Some(xml) => {
+                        let temp = TempXml::create(self.dir, &super::task_xml_utf16(xml))?;
+                        self.checked_output(
+                            "schtasks.exe",
+                            &[
+                                "/Create",
+                                "/TN",
+                                &self.name,
+                                "/XML",
+                                temp.path.to_str().ok_or("non-UTF-8 XML path")?,
+                                "/F",
+                            ],
+                        )?;
+                        if self.xml()? != *original {
+                            return Err("restored task definition differs from the original".into());
+                        }
+                    }
                 }
             }
             if let (Some(stable), Some(now)) = (&self.stable, pointed_to) {
@@ -644,12 +628,21 @@ impl Context<'_> {
                 self.verify_running(old)
             }
             ServiceCommand::Uninstall => {
-                if !self.verify_owned()? {
-                    return Ok(json!({"installed":false,"running":false}));
+                // The stable path goes with the task (#4763). It is checked to be this install's
+                // before anything changes, and removed even when no task is left, so an uninstall
+                // whose junction removal failed is finished by the next one.
+                let link = match &self.stable {
+                    Some(stable) => self.owned_link(stable)?.map(|_| stable.link.clone()),
+                    None => None,
+                };
+                if self.verify_owned()? {
+                    self.stop()?;
+                    self.ensure_idle()?;
+                    self.checked_output("schtasks.exe", &["/Delete", "/TN", &self.name, "/F"])?;
                 }
-                self.stop()?;
-                self.ensure_idle()?;
-                self.checked_output("schtasks.exe", &["/Delete", "/TN", &self.name, "/F"])?;
+                if let Some(link) = link {
+                    self.runner.remove_junction(&link)?;
+                }
                 Ok(json!({"installed":false,"running":false}))
             }
         }
@@ -700,8 +693,26 @@ pub(crate) fn encode_script(script: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
+/// The task definition through the Task Scheduler COM API (#4763). schtasks /Query /XML writes the
+/// definition through the console, in its OEM code page (949, 932, 936, 850 ...), so a non-ASCII
+/// path in it could not be decoded; and schtasks prints "not found" in the console language. This
+/// prints `absent` for file (0x80070002) or path (0x80070003) not found, else `xml:` and the
+/// definition's UTF-16LE bytes in base64, which is ASCII in every code page. Any other failure throws
+/// (a non-zero exit) and refuses.
+pub(crate) fn task_xml_script(name: &str) -> String {
+    format!(
+        "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try {{ $t=$s.GetFolder('\\').GetTask('{}') }} catch {{ $e=$_.Exception; while ($e.InnerException) {{ $e=$e.InnerException }}; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent'; exit 0 }} else {{ throw }} }}; 'xml:' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($t.Xml))",
+        name.replace('\'', "''")
+    )
+}
+
 /// Dispatch a Windows user task request.
 pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, String)> {
+    let runner = task::ProcessRunner;
+    // The spelling the existing task was registered with, when `dir` is the same folder in
+    // another case: its task name and junction come from that text (#4763).
+    let adopted = super::windows_data_dir::adopt(&runner, dir).map_err(|e| (1, e))?;
+    let dir = adopted.as_path();
     // A new task gets the plain path a person reads in Task Scheduler; ownership checks accept a
     // task written either way (task::verify_xml_owned).
     let binary = std::env::current_exe()
@@ -717,7 +728,6 @@ pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, Stri
     let exe = stable
         .as_ref()
         .map_or_else(|| binary.clone(), |stable| stable.exe.clone());
-    let runner = task::ProcessRunner;
     let (account, sid) = identity(&runner).map_err(|e| (1, e))?;
     let ctx = Context {
         runner: &runner,
@@ -809,15 +819,17 @@ pub fn update(
     version: &str,
 ) -> Result<Value, (i32, String)> {
     let runner = task::ProcessRunner;
+    let adopted = super::windows_data_dir::adopt(&runner, dir).map_err(|e| (1, e))?;
     let (account, sid) = identity(&runner).map_err(|e| (1, e))?;
-    update_with(&runner, dir, prefix, exe, version, &account, &sid).map_err(|e| (1, e))
+    update_with(&runner, &adopted, prefix, exe, version, &account, &sid).map_err(|e| (1, e))
 }
 
 /// Inspect an installed task from any version under this managed prefix.
 pub fn status_for_update(dir: &Path, prefix: &Path) -> Result<Value, (i32, String)> {
     let runner = task::ProcessRunner;
+    let adopted = super::windows_data_dir::adopt(&runner, dir).map_err(|e| (1, e))?;
     let (account, sid) = identity(&runner).map_err(|e| (1, e))?;
-    status_for_update_with(&runner, dir, prefix, &account, &sid).map_err(|e| (1, e))
+    status_for_update_with(&runner, &adopted, prefix, &account, &sid).map_err(|e| (1, e))
 }
 
 fn status_for_update_with(
@@ -1283,10 +1295,16 @@ mod tests {
         absence_results: VecDeque<Result<(), String>>,
         /// Replaces the scheduler state query's answer (exit code, stdout) when set.
         state_reply: Option<(Option<i32>, String)>,
-        /// schtasks answers a missing task in Korean (code page 949), as DESKTOP-7ITA50E did.
-        localized_not_found: bool,
-        /// schtasks /Query fails for a task that exists (access denied).
+        /// The task definition query fails for a task that exists (access denied).
         query_denied: bool,
+        /// Scripted answers for the next task definition queries: true fails that query once.
+        xml_query_failures: VecDeque<bool>,
+        /// The host reports its data dir spelled in upper case (it was started with another
+        /// spelling of the same folder, #4763).
+        host_dir_upper: bool,
+        /// The console's OEM code page is CP949 (a Korean Windows whose console is not UTF-8):
+        /// every non-ASCII character a scheduler query prints arrives as CP949 bytes (#4763).
+        oem_console: bool,
         /// Junctions by link path (the stable path's), and scripted failures to point one.
         links: std::collections::HashMap<PathBuf, PathBuf>,
         point_failures: VecDeque<bool>,
@@ -1298,6 +1316,22 @@ mod tests {
     }
     #[derive(Default)]
     struct Fake(RefCell<State>);
+    /// What a console in CP949 hands over for `text` when `oem` is set: non-ASCII characters
+    /// become double-byte CP949 sequences, which are not UTF-8.
+    fn oem_console_bytes(text: &str, oem: bool) -> Vec<u8> {
+        if !oem {
+            return text.as_bytes().to_vec();
+        }
+        let mut bytes = Vec::new();
+        for c in text.chars() {
+            if c.is_ascii() {
+                bytes.push(c as u8);
+            } else {
+                bytes.extend([0xC7, 0xD1]);
+            }
+        }
+        bytes
+    }
     impl Runner for Fake {
         fn run(
             &self,
@@ -1315,8 +1349,8 @@ mod tests {
                     .map(|b| u16::from_le_bytes([b[0], b[1]]))
                     .collect();
                 let script = String::from_utf16(&units).unwrap();
-                if script.contains("'absent'") {
-                    "exists"
+                if script.contains("ToBase64String") {
+                    "xml"
                 } else if script.contains(".GetTask(") {
                     "state"
                 } else {
@@ -1327,45 +1361,33 @@ mod tests {
             };
             // The state query replaced a schtasks /Query; keep its call name for the sequence checks.
             let call = match verb {
-                "state" => "/Query",
-                "exists" => "exists",
+                "state" | "xml" => "/Query",
                 other => other,
             };
             state.calls.push(call.to_owned());
-            if verb == "exists" {
-                let answer = if state.xml.is_some() {
-                    "present"
-                } else {
-                    "absent"
+            if verb == "xml" {
+                if state.query_denied || state.xml_query_failures.pop_front().unwrap_or(false) {
+                    return Ok(task::CommandOutput {
+                        code: Some(1),
+                        stdout: Vec::new(),
+                        stderr: b"Access is denied.\r\n".to_vec(),
+                    });
+                }
+                let answer = match &state.xml {
+                    Some(xml) => {
+                        let utf16: Vec<u8> =
+                            xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                        format!(
+                            "xml:{}",
+                            base64::engine::general_purpose::STANDARD.encode(utf16)
+                        )
+                    }
+                    None => "absent".to_owned(),
                 };
                 return Ok(task::CommandOutput {
                     code: Some(0),
-                    stdout: format!("{answer}\r\n").into_bytes(),
+                    stdout: oem_console_bytes(&format!("{answer}\r\n"), state.oem_console),
                     stderr: Vec::new(),
-                });
-            }
-            if verb == "/Query" && args.contains(&"/XML") && state.query_denied {
-                return Ok(task::CommandOutput {
-                    code: Some(1),
-                    stdout: Vec::new(),
-                    stderr: b"ERROR: Access is denied.\r\r\n".to_vec(),
-                });
-            }
-            if verb == "/Query"
-                && args.contains(&"/XML")
-                && state.xml.is_none()
-                && state.localized_not_found
-            {
-                // "오류: 지정된 파일을 찾을 수 없습니다." in code page 949.
-                return Ok(task::CommandOutput {
-                    code: Some(1),
-                    stdout: Vec::new(),
-                    stderr: vec![
-                        0xBF, 0xC0, 0xB7, 0xF9, 0x3A, 0x20, 0xC1, 0xF6, 0xC1, 0xA4, 0xB5, 0xC8,
-                        0x20, 0xC6, 0xC4, 0xC0, 0xCF, 0xC0, 0xBB, 0x20, 0xC3, 0xA3, 0xC0, 0xBB,
-                        0x20, 0xBC, 0xF6, 0x20, 0xBE, 0xF8, 0xBD, 0xC0, 0xB4, 0xCF, 0xB4, 0xD9,
-                        0x2E, 0x0D, 0x0D, 0x0A,
-                    ],
                 });
             }
             if verb == "pid" && state.stopped_once && state.fail_inspection_after_stop {
@@ -1381,17 +1403,6 @@ mod tests {
                 });
             }
             let text = match verb {
-                "/Query" if args.contains(&"/XML") => match &state.xml {
-                    Some(xml) => xml.clone(),
-                    None => {
-                        return Ok(task::CommandOutput {
-                            code: Some(1),
-                            stdout: Vec::new(),
-                            stderr: b"ERROR: The system cannot find the file specified.\r\r\n"
-                                .to_vec(),
-                        });
-                    }
-                },
                 "state" => format!(
                     "{} True\r\n",
                     if state.pid.is_some() || state.scheduler_running {
@@ -1490,6 +1501,11 @@ mod tests {
         }
         fn host_status(&self, dir: &Path, _: Duration) -> Value {
             let state = self.0.borrow();
+            let dir = if state.host_dir_upper {
+                json!(dir.to_string_lossy().to_uppercase())
+            } else {
+                json!(dir)
+            };
             json!({"running":state.host_pid != 0,"owner":"service","pid":state.host_pid,"dataDir":dir,"version":state.version})
         }
         fn stop_host(&self, _: &Path, pid: u32, _: Duration) -> Result<Value, String> {
@@ -1713,13 +1729,13 @@ mod tests {
         assert_eq!(mutations(&fake), ["/Create"]);
     }
     /// DESKTOP-7ITA50E: with its hand-made task deleted, every install refused "cannot inspect
-    /// scheduled task" because schtasks said "not found" in Korean. The COM API decides instead:
+    /// scheduled task" because schtasks said "not found" in Korean. The COM API decides by HRESULT:
     /// absent installs, and a task that exists but cannot be read still refuses.
     #[test]
-    fn a_localized_not_found_is_read_through_the_com_api() {
+    fn a_missing_task_is_read_through_the_com_api() {
         let tmp = temp();
         let fake = Fake::default();
-        fake.0.borrow_mut().localized_not_found = true;
+        fake.0.borrow_mut().oem_console = true;
         let ctx = context(&fake, tmp.path());
         let report = ctx
             .execute(ServiceCommand::Install {
@@ -1729,7 +1745,6 @@ mod tests {
             .unwrap();
         assert_eq!(report["installed"], true);
         assert_eq!(mutations(&fake), ["/Create"]);
-        assert!(fake.0.borrow().calls.contains(&"exists".to_owned()));
 
         fake.0.borrow_mut().query_denied = true;
         let refused = ctx.execute(ServiceCommand::Uninstall).unwrap_err();
@@ -1738,6 +1753,86 @@ mod tests {
             "{refused}"
         );
         assert_eq!(mutations(&fake), ["/Create"]);
+    }
+    /// #4763: a task whose definition holds a non-ASCII path (a Korean profile folder) is read back
+    /// on a console whose OEM code page is not UTF-8; schtasks /Query /XML wrote it in that code page
+    /// and every later status, install or uninstall refused "invalid UTF-8 output".
+    #[test]
+    fn a_non_ascii_task_reads_back_under_an_oem_console() {
+        let tmp = temp();
+        let dir = tmp.path().join("사용자");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = Fake::default();
+        fake.0.borrow_mut().oem_console = true;
+        let ctx = context(&fake, &dir);
+        let installed = ctx.execute(install_no_start()).unwrap();
+        assert_eq!(installed["installed"], true);
+        let status = ctx.execute(ServiceCommand::Status).unwrap();
+        assert_eq!(status["installed"], true, "{status}");
+        let removed = ctx.execute(ServiceCommand::Uninstall).unwrap();
+        assert_eq!(removed["installed"], false);
+        assert_eq!(mutations(&fake), ["/Create", "/Delete"]);
+    }
+    /// #4763: Task Scheduler and people write a task's command and account in any case; a task that
+    /// names this executable and account in another case is still this service's.
+    #[test]
+    fn a_task_naming_the_exe_and_account_in_another_case_is_owned() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let ctx = context(&fake, tmp.path());
+        ctx.execute(install_no_start()).unwrap();
+        {
+            let mut state = fake.0.borrow_mut();
+            let exe = ctx.spec.exe.to_string_lossy().into_owned();
+            let xml = state.xml.take().unwrap();
+            state.xml = Some(
+                xml.replace(
+                    &format!("<Command>{exe}</Command>"),
+                    &format!("<Command>{}</Command>", exe.to_uppercase()),
+                )
+                .replace(
+                    "<UserId>S-1-5-21-123</UserId>",
+                    "<UserId>s-1-5-21-123</UserId>",
+                ),
+            );
+        }
+        let status = ctx.execute(ServiceCommand::Status).unwrap();
+        assert_eq!(status["installed"], true, "{status}");
+        // Any other change (here the arguments) is still foreign.
+        let other = fake
+            .0
+            .borrow()
+            .xml
+            .clone()
+            .unwrap()
+            .replace("serve", "SERVE");
+        fake.0.borrow_mut().xml = Some(other);
+        assert!(
+            ctx.execute(ServiceCommand::Status)
+                .unwrap_err()
+                .contains("foreign")
+        );
+    }
+    fn install_no_start() -> ServiceCommand {
+        ServiceCommand::Install {
+            no_start: true,
+            allow_dev_binary: true,
+        }
+    }
+    /// #4763: Windows paths ignore case. A host that records its data dir as C:\USERS\... serves
+    /// the task registered for c:\users\...: status says running and restart stops and starts it.
+    #[test]
+    fn a_host_reporting_another_case_of_the_data_dir_is_the_service() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let ctx = context(&fake, tmp.path());
+        ctx.execute(install()).unwrap();
+        fake.0.borrow_mut().host_dir_upper = true;
+        let status = ctx.execute(ServiceCommand::Status).unwrap();
+        assert_eq!(status["running"], true, "{status}");
+        let restarted = ctx.execute(ServiceCommand::Restart).unwrap();
+        assert_eq!(restarted["running"], true, "{restarted}");
+        assert!(mutations(&fake).ends_with(&["/Run".to_owned(), "/Run".to_owned()]));
     }
     #[test]
     fn mismatched_pid_is_not_running() {
@@ -2497,6 +2592,63 @@ mod tests {
         fake.0.borrow().calls.iter().filter(|c| *c == call).count()
     }
     const S: &str = "S-1-5-21-123";
+
+    /// #4763: a first install that registered its task and pointed the stable path, then failed,
+    /// returned early from its undo and left both behind ("the previous service was left as it
+    /// was"). It now deletes exactly the task it registered and removes the junction it made.
+    #[test]
+    fn a_failed_first_install_removes_its_task_and_junction() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = versions(tmp.path());
+        // Queries: original, before /Create, the created readback, then the check that fails.
+        fake.0
+            .borrow_mut()
+            .xml_query_failures
+            .extend([false, false, false, true]);
+        let err = managed_context(&fake, tmp.path(), &prefix, "old")
+            .execute(install())
+            .unwrap_err();
+        assert!(err.contains("cannot inspect scheduled task"), "{err}");
+        let state = fake.0.borrow();
+        assert_eq!(state.xml, None, "{err}");
+        assert_eq!(state.links.get(&stable_of(&prefix, tmp.path()).link), None);
+        assert!(
+            state.calls.iter().filter(|c| *c == "/Delete").count() == 1,
+            "{:?}",
+            state.calls
+        );
+    }
+
+    /// #4763: uninstall left `<prefix>\current\<unit>` behind; it removes the install's junction, and an
+    /// uninstall that finds no task still removes a junction a failed earlier uninstall left.
+    #[test]
+    fn uninstall_removes_the_stable_path_junction() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        let link = stable_of(&prefix, tmp.path()).link;
+        assert!(fake.0.borrow().links.contains_key(&link));
+        let ctx = managed_context(&fake, tmp.path(), &prefix, "old");
+        let report = ctx.execute(ServiceCommand::Uninstall).unwrap();
+        assert_eq!(report["installed"], false);
+        assert!(!fake.0.borrow().links.contains_key(&link));
+
+        fake.0
+            .borrow_mut()
+            .links
+            .insert(link.clone(), version_dir(&prefix, "old"));
+        ctx.execute(ServiceCommand::Uninstall).unwrap();
+        assert!(!fake.0.borrow().links.contains_key(&link));
+
+        // A junction that points outside this install is never removed.
+        fake.0
+            .borrow_mut()
+            .links
+            .insert(link.clone(), tmp.path().join("elsewhere"));
+        assert!(ctx.execute(ServiceCommand::Uninstall).is_err());
+        assert!(fake.0.borrow().links.contains_key(&link));
+    }
 
     /// #4263: the task one build of an install registered was "foreign or changed" to every other
     /// build, so goat2-host service status from the next release refused it. Every build of the

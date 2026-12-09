@@ -39,12 +39,16 @@ const CONSTRAINED: &str = "PowerShell on this Windows host runs in Constrained L
 /// the first line; [super::exec_on] drops one anyway).
 const PROLOGUE: &str = "$ProgressPreference='SilentlyContinue'\ntry{[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false}catch{}\n";
 
-/// Sets $p (the install prefix of install-goat2-server.ps1) and $b (its goat2-host shim, else goat2-host on PATH,
-/// else empty).
-const FIND_HOST: &str = r"$p=Join-Path $env:LOCALAPPDATA 'goat2-host'
-$b=Join-Path $p 'bin\goat2-host.cmd'
-if(-not(Test-Path -LiteralPath $b -PathType Leaf)){$b='';$c=Get-Command goat2-host -CommandType Application,ExternalScript -ErrorAction SilentlyContinue|Select-Object -First 1;if($c){$b=$c.Source}}
-";
+/// Sets $p (the install prefix of install-goat2-server.ps1), $b (the goat2-host.exe its marked shim names, else
+/// goat2-host.exe on PATH, else empty) and $why (why a shim that is there was not used, else empty). The exe runs
+/// directly: through the .cmd shim cmd.exe would split an & in an argument such as C:\Users\R&D (#4763). A shim
+/// without the installer marker or with another command is reported, never bypassed for PATH.
+const FIND_HOST: &str = r#"$p=Join-Path $env:LOCALAPPDATA 'goat2-host'
+$s=Join-Path $p 'bin\goat2-host.cmd';$b='';$why=''
+if(Test-Path -LiteralPath $s -PathType Leaf){$l=@(Get-Content -LiteralPath $s);$m=$null;if($l.Count -ge 3 -and $l[0] -ceq '@rem GOAT2-HOST INSTALLER SHIM v1'){$m=[regex]::Match($l[2],'^"%~dp0\.\.\\versions\\([A-Za-z0-9_+.-]+)\\goat2-host\.exe" %\*$')}
+if($m -and $m.Success -and $m.Groups[1].Value -notin @('.','..')){$x=Join-Path $p ('versions\'+$m.Groups[1].Value+'\goat2-host.exe');if(Test-Path -LiteralPath $x -PathType Leaf){$b=$x}else{$why="$s names a missing $x"}}else{$why="$s is not a GOAT 2 launcher"}}
+else{$c=Get-Command goat2-host.exe -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1;if($c){$b=$c.Source}}
+"#;
 
 /// Sets $pen: the goat2-pen.exe installed beside the goat2-host.exe the shim runs (the installer puts the archive's
 /// Pen 2 node there), else goat2-pen.exe on PATH, else $null. Mirrors install-goat2-server.ps1's own lookup.
@@ -275,8 +279,55 @@ fn install_command(
 
 fn service_command(subcommand: &str, data_dir: &str) -> Result<String, String> {
     powershell_command(&format!(
-        "{FIND_HOST}if(-not $b){{[Console]::Error.WriteLine('goat2-host binary not found');exit 127}}\n& $b service {subcommand} --data-dir {}\nexit $LASTEXITCODE",
+        "{FIND_HOST}{HOST_FOUND}& $b service {subcommand} --data-dir {}\nexit $LASTEXITCODE",
         ps_path(data_dir)
+    ))
+}
+
+/// Stops a script after [FIND_HOST] when no goat2-host.exe is usable.
+const HOST_FOUND: &str = "if($why){[Console]::Error.WriteLine($why);exit 1}\nif(-not $b){[Console]::Error.WriteLine('goat2-host binary not found');exit 127}\n";
+
+/// The folder (under %LOCALAPPDATA%) that holds one activation's script, output and exit code.
+const ACTIVATION_ROOT: &str = r"goat2-host\activation";
+
+/// What the detached activation runs (activate.ps1 in its run folder): `service install` with its output
+/// in `out`, then its exit code written to code.tmp and renamed to `code`, so a reader never sees half a code.
+/// The goat2-host.exe to run is in `host` (found by [FIND_HOST] in the session).
+fn activate_script(data_dir: &str) -> String {
+    format!(
+        "$r=Split-Path -Parent $PSCommandPath;$o=\"$r\\out\";$c=1\ntry{{$b=[IO.File]::ReadAllText(\"$r\\host\");$d={};if($d.Length -gt 3){{$d=$d.TrimEnd('\\')}};& $b service install --data-dir $d *> $o;$c=$LASTEXITCODE}}catch{{Add-Content -LiteralPath $o -Value \"$_\"}}\n[IO.File]::WriteAllText(\"$r\\code.tmp\",\"$c\");Move-Item -LiteralPath \"$r\\code.tmp\" -Destination \"$r\\code\"\n",
+        ps_path(data_dir)
+    )
+}
+
+/// The Windows activation of an upgrade (#4763), the counterpart of the POSIX one in host_prepare_upgrade.rs:
+/// restarting the host ends the Pen 2 route of this session, and Windows OpenSSH ends the session's processes
+/// with it, so `service install` runs outside the session: Win32_Process.Create starts it from the WMI
+/// provider, not as a child of sshd. It writes activate.ps1 into `%LOCALAPPDATA%\goat2-host\activation\<run id>`
+/// (refused when that folder exists), starts it (a ReturnValue other than 0 or no ProcessId fails at once),
+/// waits up to 600 s for its exit code, prints its output on stderr and exits with that code (124 when it
+/// still runs). The folder (the receipt) stays until [activation_result_command] reads it.
+fn activation_command(data_dir: &str, run_id: &str) -> Result<String, String> {
+    if !super::upgrade::valid_run_id(run_id) {
+        return Err("invalid activation run id".into());
+    }
+    let root = ps_quote(ACTIVATION_ROOT);
+    let inner = ps_quote(&activate_script(data_dir));
+    powershell_command(&format!(
+        "$ErrorActionPreference='Stop'\n{FIND_HOST}{HOST_FOUND}$root=Join-Path $env:LOCALAPPDATA {root}\n$run=Join-Path $root '{run_id}'\n[IO.Directory]::CreateDirectory($root)|Out-Null\nif(Test-Path -LiteralPath $run){{[Console]::Error.WriteLine(\"the activation folder $run already exists\");exit 1}}\n[IO.Directory]::CreateDirectory($run)|Out-Null\n$utf8=New-Object System.Text.UTF8Encoding $true\n[IO.File]::WriteAllText((Join-Path $run 'host'),$b,(New-Object System.Text.UTF8Encoding $false))\n$script=Join-Path $run 'activate.ps1'\n[IO.File]::WriteAllText($script,{inner},$utf8)\n$ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\\v1.0\\powershell.exe'\n$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{CommandLine=('\"'+$ps+'\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"'+$script+'\"')}}\nif($r.ReturnValue -ne 0 -or -not $r.ProcessId){{[Console]::Error.WriteLine(\"could not start the activation (Win32_Process.Create returned $($r.ReturnValue))\");exit 1}}\n$c=Join-Path $run 'code';$n=0\nwhile(-not(Test-Path -LiteralPath $c)){{$n++;if($n -gt 600){{[Console]::Error.WriteLine(\"the activation still runs after 600 s; see $run\\out\");exit 124}};Start-Sleep -Seconds 1}}\n$o=Join-Path $run 'out';if(Test-Path -LiteralPath $o){{[Console]::Error.Write((Get-Content -LiteralPath $o -Raw))}}\nexit [int]([string](Get-Content -LiteralPath $c -Raw)).Trim()"
+    ))
+}
+
+/// Reads (and, once it has a code, removes) an activation's receipt: waits up to `wait_secs` for its exit
+/// code, then prints `ACTIVATION_CODE=<code>`, `running` or `gone`, with its output on stderr, as the POSIX
+/// reader does.
+fn activation_result_command(run_id: &str, wait_secs: u64) -> Result<String, String> {
+    if !super::upgrade::valid_run_id(run_id) {
+        return Err("invalid activation run id".into());
+    }
+    let root = ps_quote(ACTIVATION_ROOT);
+    powershell_command(&format!(
+        "$run=Join-Path (Join-Path $env:LOCALAPPDATA {root}) '{run_id}'\n$c=Join-Path $run 'code';$o=Join-Path $run 'out';$n=0\nwhile((Test-Path -LiteralPath $run) -and -not(Test-Path -LiteralPath $c) -and $n -lt {wait_secs}){{$n++;Start-Sleep -Seconds 1}}\nif(Test-Path -LiteralPath $c){{'ACTIVATION_CODE='+([string](Get-Content -LiteralPath $c -Raw)).Trim();if(Test-Path -LiteralPath $o){{[Console]::Error.Write((Get-Content -LiteralPath $o -Raw))}};Remove-Item -LiteralPath $run -Recurse -Force}}\nelseif(Test-Path -LiteralPath $run){{'ACTIVATION_CODE=running';if(Test-Path -LiteralPath $o){{[Console]::Error.Write((Get-Content -LiteralPath $o -Raw))}}}}\nelse{{'ACTIVATION_CODE=gone'}}"
     ))
 }
 
@@ -441,22 +492,20 @@ impl Platform {
     pub(super) fn activation_command(self, data_dir: &str, run_id: &str) -> Result<String, String> {
         match self {
             Self::Posix => super::upgrade::build_activation_command(data_dir, run_id),
-            Self::Windows => service_command("install", data_dir),
+            Self::Windows => activation_command(data_dir, run_id),
         }
     }
 
-    /// Reads a detached activation's result; Windows runs its activation in the session and keeps none.
+    /// Reads a detached activation's result (both platforms keep a receipt).
     pub(super) fn activation_result_command(
         self,
         run_id: &str,
         wait_secs: u64,
     ) -> Option<Result<String, String>> {
-        match self {
-            Self::Posix => Some(super::upgrade::build_activation_result_command(
-                run_id, wait_secs,
-            )),
-            Self::Windows => None,
-        }
+        Some(match self {
+            Self::Posix => super::upgrade::build_activation_result_command(run_id, wait_secs),
+            Self::Windows => activation_result_command(run_id, wait_secs),
+        })
     }
 
     pub(super) fn health_command(self, port: u16) -> Result<String, String> {

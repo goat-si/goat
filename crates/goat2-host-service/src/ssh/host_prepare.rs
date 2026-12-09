@@ -1863,7 +1863,7 @@ async fn read_activation_result<T: SshTransport + ?Sized>(
 
 /// Proves an activation whose SSH session closed (the restarted host may have ended its Pen 2
 /// route, or the session timed out): Ok only for a receipt with exit code 0. A failed, unfinished,
-/// missing or unreadable receipt, or a platform that keeps none (Windows), is an error naming it,
+/// missing or unreadable receipt, or a platform that keeps none, is an error naming it,
 /// with what the health wait saw.
 #[allow(clippy::too_many_arguments)] // reason: one call site; the proof needs the session, its drop and the health result
 async fn prove_detached_activation<T: SshTransport + ?Sized>(

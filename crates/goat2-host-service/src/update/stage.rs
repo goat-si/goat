@@ -10,7 +10,17 @@ pub struct Stage {
 
 impl Drop for Stage {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        // On Windows a scanner may still hold a file it just scanned (os error 5/32/33): retry
+        // briefly, and name a folder that stays behind instead of leaking it silently (#4763).
+        match crate::lock_retry::retry_io(|| fs::remove_dir_all(&self.root)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(
+                path = %self.root.display(),
+                error = %e,
+                "could not remove the update staging folder; remove it by hand"
+            ),
+        }
     }
 }
 
@@ -304,6 +314,20 @@ pub(super) fn stage_archive_verified(
 /// with ETXTBSY ("Text file busy"); retry that one error briefly, as cargo and Go do (lane C saw
 /// it in a parallel test run).
 pub(super) fn run_fresh_program(
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    // Windows: a scanner holding the freshly written program refuses its start for a moment
+    // (os error 5/32/33); retried on crate::lock_retry's backoff around the ETXTBSY loop (#4763).
+    crate::lock_retry::retry_with(
+        || run_fresh_program_once(program, args, timeout),
+        |e: &String| crate::lock_retry::is_transient_lock_text(e, cfg!(windows)),
+        std::thread::sleep,
+    )
+}
+
+fn run_fresh_program_once(
     program: &str,
     args: &[&str],
     timeout: std::time::Duration,
