@@ -48,10 +48,10 @@ it('projects reply-only subagentActivity steps cleanly with zero undecodable ite
   })
   const projected = projectGoat2Thread({ threadId: 'parent', lines, streaming: {} })
   expect(projected.undecodable).toEqual([])
+  // The model step's read_file call and its matching tool_output fold into one tool row that follows the model's text.
   expect(projected.visibleTurnItems.map(({ item }) => item.type)).toEqual([
     'user_message',
     'system_notice',
-    'dynamic_tool',
     'assistant_message',
     'dynamic_tool',
     'assistant_message',
@@ -60,6 +60,8 @@ it('projects reply-only subagentActivity steps cleanly with zero undecodable ite
     .filter(({ item }) => item.type === 'assistant_message')
     .map(({ item }) => ('text' in item ? item.text : null))
   expect(assistantTexts).toEqual(['Checking files', 'Done inspecting'])
-  const failedTool = projected.visibleTurnItems.find(({ item }) => item.id === 'step-tool-2')?.item
+  expect(projected.visibleTurnItems.some(({ item }) => item.id === 'step-tool-2')).toBe(false)
+  const failedTool = projected.visibleTurnItems.find(({ item }) => item.id === 'step-model-tool-1-0')?.item
   expect(failedTool?.status).toBe('failed')
+  expect(failedTool && 'output' in failedTool ? failedTool.output : undefined).toBe('src/index.ts')
 })
