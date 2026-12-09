@@ -89,12 +89,12 @@ describe("workspace file commands", () => {
   });
 
   it("sends a remote write to the card's raw id and machine, and throws when the machine is unknown", async () => {
-    const key = threadKey("raw-1", "node-b");
+    const key = threadKey("raw-1", { nodeId: "node-b" });
     const { port, calls } = fakePort({ [key]: card({ id: "raw-1", machine: remote, engine: { cwd: "/w" } }) });
     const ws = createWorkspaceCommands(port);
     await ws.workspaceWriteFile({ threadId: key, cwd: "/w", relativePath: "a", contents: "x" } as never);
     expect(calls[0]?.body).toEqual({ type: "workspace_write_file", threadId: "raw-1", cwd: "/w", relativePath: "a", contents: "x", machine: remote });
-    expect(() => ws.workspaceWriteFile({ threadId: threadKey("raw-2", "node-c"), cwd: "/w", relativePath: "a", contents: "x" } as never)).toThrow(
+    expect(() => ws.workspaceWriteFile({ threadId: threadKey("raw-2", { nodeId: "node-c" }), cwd: "/w", relativePath: "a", contents: "x" } as never)).toThrow(
       "Remote machine is unavailable.",
     );
   });
@@ -104,7 +104,7 @@ describe("answers", () => {
   it("reads the named command value or the host's error, else a clear internal error", () => {
     const refs = { isRepo: true } as never;
     expect(commandValueAnswer(ok({ listRefs: refs } as never), "listRefs", "list_refs without refs")).toEqual({ ok: true, value: refs });
-    const error = { code: "denied", reason: "denied", message: "no", retryable: false };
+    const error = { code: "unavailable" as const, reason: "denied", message: "no", retryable: false };
     expect(commandValueAnswer({ type: "command_result", reqId: "r", ok: false, error }, "listRefs", "x")).toEqual({ ok: false, error });
     expect(commandValueAnswer(ok(), "threadLocation", "locate_thread without a location")).toEqual({
       ok: false,

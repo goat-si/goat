@@ -123,7 +123,7 @@ describe("git status", () => {
   it("keeps any other remote answer as the host sent it and falls back to the node id for a blank name", () => {
     const ok: CommandResult = { type: "command_result", reqId: "r", ok: true };
     expect(remoteGitStatusResult(ok, remote, 1000)).toBe(ok);
-    const denied: CommandResult = { type: "command_result", reqId: "r", ok: false, error: { code: "denied", reason: "denied", message: "no", retryable: false } };
+    const denied: CommandResult = { type: "command_result", reqId: "r", ok: false, error: { code: "unavailable", reason: "denied", message: "no", retryable: false } };
     expect(remoteGitStatusResult(denied, remote, 1000)).toBe(denied);
     const noAnswer: CommandResult = { ...denied, error: { code: "unavailable", reason: "no_answer", message: "x", retryable: true } };
     expect(remoteGitStatusResult(noAnswer, { nodeId: "n9", name: "  " }, 1500).error?.message).toBe("n9 did not answer in 2 s.");
