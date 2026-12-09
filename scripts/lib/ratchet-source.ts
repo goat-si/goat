@@ -224,22 +224,33 @@ export const PLACEHOLDER_WAIT_STATES: Readonly<Record<string, readonly { readonl
     reason: "stale_reference refusal while the admitted window has not reported usable bounds; the next observe supplies them",
   }],
 };
-function exemptWaitStates(file: string, text: string, findings: RatchetFinding[]): RatchetFinding[] {
-  const entries = PLACEHOLDER_WAIT_STATES[normalizeRepoPath(file)];
-  if (!entries) return findings;
-  const lines = text.split("\n");
+/** A placeholder finding with the text the detector matched it in (masked Rust source, or one TS string or JSX text). */
+interface PlaceholderHit {
+  readonly finding: RatchetFinding;
+  readonly scope?: string;
+  readonly at?: number;
+}
+/** Whether the match lies inside one occurrence of `sentence` in the very text it was matched in. */
+function insideSentence(hit: PlaceholderHit, sentence: string): boolean {
+  if (hit.scope === undefined || hit.at === undefined) return false;
+  const end = hit.at + hit.finding.detail.length;
+  for (let s = hit.scope.indexOf(sentence); s >= 0 && s <= hit.at; s = hit.scope.indexOf(sentence, s + 1)) {
+    if (end <= s + sentence.length) return true;
+  }
+  return false;
+}
+function exemptWaitStates(file: string, hits: readonly PlaceholderHit[]): RatchetFinding[] {
+  const entries = PLACEHOLDER_WAIT_STATES[normalizeRepoPath(file)] ?? [];
   const used = new Set<number>();
-  return findings.filter((finding) => {
-    if (finding.ratchet !== "unwired-stub-placeholders") return true;
-    const line = lines[finding.line - 1] ?? "";
-    const index = entries.findIndex((entry, i) => !used.has(i) && line.includes(entry.sentence));
+  return hits.filter((hit) => {
+    const index = entries.findIndex((entry, i) => !used.has(i) && insideSentence(hit, entry.sentence));
     if (index < 0) return true;
     used.add(index);
     return false;
-  });
+  }).map((hit) => hit.finding);
 }
 
-/** One finding per PLACEHOLDER_WAIT_STATES entry whose file is gone or no longer counts a placeholder on a line holding its sentence. */
+/** One finding per PLACEHOLDER_WAIT_STATES entry whose file is gone or no longer holds a placeholder match inside its sentence. */
 export function stalePlaceholderWaitStateFindings(
   repoRoot: string,
   read: (file: string) => string | undefined = (file) => readRepoFile(repoRoot, file),
@@ -247,11 +258,10 @@ export function stalePlaceholderWaitStateFindings(
   const findings: RatchetFinding[] = [];
   for (const [file, entries] of Object.entries(PLACEHOLDER_WAIT_STATES)) {
     const text = read(file);
-    const raw = text === undefined ? [] : file.endsWith(".rs") ? rustPlaceholderFindings(file, text) : rawPlaceholderFindings(file, text);
-    const lines = text?.split("\n") ?? [];
+    const hits = text === undefined ? [] : file.endsWith(".rs") ? rustPlaceholderHits(file, text) : placeholderHits(file, text);
     for (const entry of entries) {
-      if (raw.some((finding) => (lines[finding.line - 1] ?? "").includes(entry.sentence))) continue;
-      const now = text === undefined ? "the file is gone" : "no placeholder line holds it";
+      if (hits.some((hit) => insideSentence(hit, entry.sentence))) continue;
+      const now = text === undefined ? "the file is gone" : "no placeholder match lies inside it";
       findings.push({ ratchet: "unwired-stub-placeholders", file, line: 1, detail: `PLACEHOLDER_WAIT_STATES lists "${entry.sentence}", ${now}: remove the entry` });
     }
   }
@@ -265,14 +275,18 @@ function readRepoFile(repoRoot: string, file: string): string | undefined {
     throw error;
   }
 }
-function rustPlaceholderFindings(file: string, text: string): RatchetFinding[] {
-  const findings: RatchetFinding[] = [];
-  if (isProductionRust(file)) addMatches(findings, file, rustProductionMask(text, true), PLACEHOLDER, "unwired-stub-placeholders");
-  return findings;
+function rustPlaceholderHits(file: string, text: string): PlaceholderHit[] {
+  if (!isProductionRust(file)) return [];
+  const masked = rustProductionMask(text, true);
+  return [...masked.matchAll(PLACEHOLDER)].map((m) => ({
+    finding: { ratchet: "unwired-stub-placeholders" as const, file, line: (masked.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] },
+    scope: masked,
+    at: m.index ?? 0,
+  }));
 }
 export function analyzeRustSource(file: string, text: string): RatchetFinding[] {
   if (!isProductionRust(file)) return [];
-  const findings: RatchetFinding[] = exemptWaitStates(file, text, rustPlaceholderFindings(file, text));
+  const findings: RatchetFinding[] = exemptWaitStates(file, rustPlaceholderHits(file, text));
   const lines = countLines(text);
   if (lines > MAX_FILE_LINES) findings.push({ ratchet: "rust-file-lines-over-1000", file, line: lines, detail: `${lines} lines (> ${MAX_FILE_LINES})` });
   if (lines > GIANT_FILE_LINES) findings.push({ ratchet: "rust-file-lines-over-5000", file, line: lines, detail: `${lines} lines (> ${GIANT_FILE_LINES})` });
@@ -423,22 +437,22 @@ export function isProductionApp(file: string): boolean {
   return /^(?:apps|crates)\//u.test(file) && CODE_FILE_PATTERN.test(file) && !DECLARATION_FILE_PATTERN.test(file) && !isTestCode(file) && !IGNORED_DIRS_PATTERN.test(file) && !GENERATED_PATTERN.test(file);
 }
 export function analyzePlaceholderSource(file: string, text: string): RatchetFinding[] {
-  return exemptWaitStates(file, text, rawPlaceholderFindings(file, text));
+  return exemptWaitStates(file, placeholderHits(file, text));
 }
-function rawPlaceholderFindings(file: string, text: string): RatchetFinding[] {
+function placeholderHits(file: string, text: string): PlaceholderHit[] {
   if (!isProductionApp(file)) return [];
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
   const diagnostics = (source as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics;
   const diagnostic = diagnostics[0];
   if (diagnostic) throw new Error(`${file}: parse error: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")}`);
-  const findings: RatchetFinding[] = [];
+  const findings: PlaceholderHit[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isJsxText(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
       const start = node.getStart(source);
       const part = text.slice(start, node.end);
-      for (const m of part.matchAll(PLACEHOLDER)) findings.push({ ratchet: "unwired-stub-placeholders", file, line: source.getLineAndCharacterOfPosition(start + (m.index ?? 0)).line + 1, detail: m[0] });
+      for (const m of part.matchAll(PLACEHOLDER)) findings.push({ finding: { ratchet: "unwired-stub-placeholders", file, line: source.getLineAndCharacterOfPosition(start + (m.index ?? 0)).line + 1, detail: m[0] }, scope: part, at: m.index ?? 0 });
     }
-    if (ts.isJsxAttribute(node) && node.name.getText(source) === "snapshot" && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression?.kind === ts.SyntaxKind.NullKeyword) findings.push({ ratchet: "unwired-stub-placeholders", file, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, detail: "snapshot={null}" });
+    if (ts.isJsxAttribute(node) && node.name.getText(source) === "snapshot" && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression?.kind === ts.SyntaxKind.NullKeyword) findings.push({ finding: { ratchet: "unwired-stub-placeholders", file, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, detail: "snapshot={null}" } });
     ts.forEachChild(node, visit);
   };
   visit(source);

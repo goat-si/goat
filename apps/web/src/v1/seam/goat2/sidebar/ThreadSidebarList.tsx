@@ -54,7 +54,7 @@ import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { delegatedChildMenuItems, openSidebarThreadMenu, pinnedReorderAllowed, stopDelegatedChildThread } from "./threadMenu.ts";
 import { remoteActionDetail } from "../../../../host/remoteAction.ts";
-import { useRemoteThreadCommands } from "../../../../host/remoteThreadCommands.ts";
+import { useRemoteThreadCommandsFlag } from "../../../../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
 import { ThreadSidebarArchivedView, ThreadSidebarFlatView, ThreadSidebarStatusView } from "./ThreadSidebarGroupedViews.tsx";
@@ -513,8 +513,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
 
   const cardByKeyRef = useRef(cardByKey);
   cardByKeyRef.current = cardByKey;
-  const remoteCommandsRef = useRef(false);
-  remoteCommandsRef.current = useRemoteThreadCommands();
+  const remoteCommandsRef = useRef<boolean | null>(null);
+  remoteCommandsRef.current = useRemoteThreadCommandsFlag();
   const openMenuRef = useRef(openMenu);
   openMenuRef.current = openMenu;
   // Stable row callbacks (perf.md #12): useListProps already wraps props.on* stably, so memoized SortableThreadRow
@@ -529,7 +529,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   }, [props.onOpenThread]);
   const handleStartRename = useCallback((ref: ScopedThreadRef, title: string) => {
     const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-    if (card?.machine && !remoteCommandsRef.current) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine) }); return; }
+    if (card?.machine && remoteCommandsRef.current !== true) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine, remoteCommandsRef.current) }); return; }
     setRenaming({ key: scopedThreadKey(ref), title });
   }, []);
   const handleRenameTitleChange = useCallback((title: string) => setRenaming((r) => (r ? { ...r, title } : r)), []);
@@ -539,7 +539,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     setRenaming(null);
     const next = title.trim();
     const card = cardByKeyRef.current.get(scopedThreadKey(ref));
-    if (card?.machine && !remoteCommandsRef.current) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine) }); return; }
+    if (card?.machine && remoteCommandsRef.current !== true) { toastManager.add({ type: "error", title: remoteActionDetail("Rename thread", card.machine, remoteCommandsRef.current) }); return; }
     if (next && next !== card?.title) props.onRename(threadKey(threadIdOf(ref), card?.machine), next);
   }, [props.onRename]);
   const handleCancelRename = useCallback(() => setRenaming(null), []);
@@ -550,8 +550,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // a remote row says why instead, like rename above (the host forwards none of these; REMOTE_THREAD_OPS).
   // A host with remoteThreadCommands forwards these to the row's machine (HostClient adds it): only an older host refuses.
   const refusedRemote = (ref: ScopedThreadRef, action: string) => {
-    const machine = remoteCommandsRef.current ? undefined : cardByKeyRef.current.get(scopedThreadKey(ref))?.machine;
-    if (machine) toastManager.add({ type: "error", title: remoteActionDetail(action, machine) });
+    const machine = remoteCommandsRef.current === true ? undefined : cardByKeyRef.current.get(scopedThreadKey(ref))?.machine;
+    if (machine) toastManager.add({ type: "error", title: remoteActionDetail(action, machine, remoteCommandsRef.current) });
     return Boolean(machine);
   };
   // The row's machine-scoped key: HostClient sends it to the row's own machine (a bare id would let a local thread with

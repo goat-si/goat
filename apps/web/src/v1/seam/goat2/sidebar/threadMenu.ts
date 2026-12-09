@@ -56,10 +56,10 @@ const isForwardedAction = (id: string) => FORWARDED_ACTIONS.has(id) || id.starts
 /** Created on the thread's machine by a host with remoteSideChatFork (fork_thread with machine). */
 const FORK_ACTIONS = new Set<string>(["fork", "fork:current", "fork:worktree"]);
 
-/** What this host forwards to a remote thread's machine (host status flags). */
+/** What this host forwards to a remote thread's machine (host status flags; null until a host status arrives). */
 export interface RemoteThreadForwarding {
-  readonly remoteThreadCommands?: boolean;
-  readonly remoteSideChatFork?: boolean;
+  readonly remoteThreadCommands?: boolean | null;
+  readonly remoteSideChatFork?: boolean | null;
 }
 
 function remoteActionRuns(id: string, forwarding: RemoteThreadForwarding): boolean {
@@ -70,7 +70,12 @@ function disableRemoteActions(items: ReadonlyArray<ContextMenuItem<ThreadActionM
   return items.map((item) => ({
     ...item,
     ...(isRemoteAction(item.id) && !remoteActionRuns(item.id, forwarding)
-      ? { disabled: true, detail: (item.id === "project-settings" ? remoteProjectSettingsDetail : remoteActionDetail)(item.label, machine) }
+      ? {
+        disabled: true,
+        detail: item.id === "project-settings"
+          ? remoteProjectSettingsDetail(item.label, machine)
+          : remoteActionDetail(item.label, machine, FORK_ACTIONS.has(item.id) ? forwarding.remoteSideChatFork : forwarding.remoteThreadCommands),
+      }
       : {}),
     ...(item.children ? { children: disableRemoteActions(item.children, machine, forwarding) } : {}),
   }));
@@ -185,9 +190,9 @@ export function threadMenuItems(
     readonly projectFilter?: { readonly label: string; readonly isActive: boolean } | null;
     readonly fork?: ThreadForkMenuState | null;
     /** The host forwards rename/settle/snooze/pin of a remote thread to its machine (host status remoteThreadCommands). */
-    readonly remoteThreadCommands?: boolean;
+    readonly remoteThreadCommands?: boolean | null;
     /** The host forwards a remote thread's fork to its machine (host status remoteSideChatFork). */
-    readonly remoteSideChatFork?: boolean;
+    readonly remoteSideChatFork?: boolean | null;
   } = {},
 ): { readonly items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>; readonly snoozePresets: ReadonlyArray<SnoozePreset> } {
   const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;
@@ -278,9 +283,9 @@ export function runThreadMenuPick(
     readonly presets?: ReadonlyArray<SnoozePresetSetting>;
     readonly timestampFormat?: TimestampFormat;
     /** The host forwards rename/settle/snooze/pin of a remote thread to its machine (host status remoteThreadCommands). */
-    readonly remoteThreadCommands?: boolean;
+    readonly remoteThreadCommands?: boolean | null;
     /** The host forwards a remote thread's fork to its machine (host status remoteSideChatFork). */
-    readonly remoteSideChatFork?: boolean;
+    readonly remoteSideChatFork?: boolean | null;
   } = {},
 ): void {
   if (card.machine && isRemoteAction(picked) && !remoteActionRuns(picked, options)) return;
@@ -490,8 +495,9 @@ export function openSidebarThreadMenu(input: {
     threadProjectGroup && !threadProjectGroup.archived
       ? { label: threadProjectGroup.displayName, isActive: scopeKeys.includes(threadProjectGroup.projectKey) }
       : null;
-  const remoteThreadCommands = hostClient?.remoteThreadCommands?.() === true;
-  const remoteSideChatFork = hostClient?.remoteSideChatFork?.() === true;
+  // The flags as the host said them: null until its host status arrives, so a refusal names the right reason.
+  const remoteThreadCommands = hostClient ? (hostClient.remoteThreadCommands ? hostClient.remoteThreadCommands() : false) : null;
+  const remoteSideChatFork = hostClient ? (hostClient.remoteSideChatFork ? hostClient.remoteSideChatFork() : false) : null;
   const fork = threadForkMenuState(card, {
     connected: hostClient !== null && hostClient.getSnapshot().connection === "open",
     forking: forkingRef.current,

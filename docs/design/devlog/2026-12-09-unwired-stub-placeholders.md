@@ -88,3 +88,11 @@ Base `3676f7f336` (origin/goat2). Scope: `apps/web/src/planned/registry.ts` and 
 
 Red first: `829f3bd635` (ratchet wait-state test failing on the CUA line counting) and `0c04d74567` (web tests: rail
 Pulls opens without forge, right-panel forge reason, remote-action wording; 8 failing).
+
+C-Gate round 1 (Grok 4.7 xhigh): REQUEST CHANGES, all folded. P1: the newer-host sentence also showed before any host
+status (flags `null`); `remoteActionDetail` now takes the flag and says the action waits for this machine's GOAT 2 to
+report what it forwards while it is `null`, and only `false` or absent names an older host (shortcuts, sidebar rows and
+menu, fork palette; a disconnected client keeps its not-connected reason). P2: an exemption covers only the match
+whose span lies inside one occurrence of the sentence in the text the detector reads (masked Rust, or the one TS
+string), so a comment or an earlier stub on the line never borrows it; the stale check uses the same test. P3: the
+right panel's unavailable reasons end in an exhaustive check.

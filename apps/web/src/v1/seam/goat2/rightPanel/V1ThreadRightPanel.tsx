@@ -114,6 +114,11 @@ function UnavailableSurface({ surface }: { surface: Extract<RightPanelSurface, {
   if (surface.kind === "diff") {
     return <p data-unavailable-surface="diff" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.diff}</p>;
   }
+  if (surface.kind !== "pull-request" && surface.kind !== "pull-requests") {
+    // A new right-panel kind must say its own reason here instead of inheriting the forge sentence.
+    const unhandled: never = surface;
+    return unhandled;
+  }
   return <p data-unavailable-surface="pull-requests" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{webT("pulls.unavailableDescription")}</p>;
 }
 
