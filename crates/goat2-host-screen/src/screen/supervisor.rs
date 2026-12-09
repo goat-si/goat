@@ -1522,7 +1522,7 @@ impl CellActions {
             }
             PhoneBind | PhoneDescribe | PhoneObserve | PhoneClaimControl | PhoneReleaseControl
             | PhoneEmergencyStop | PhoneWaitFor | PhoneWaitGone | PhoneWaitStable
-            | PhoneReleaseHid => {}
+            | PhoneReleaseHid | PhoneWaitAuth => {}
         }
         let verb = match method {
             PhoneBind => "phoneBind",
@@ -1542,6 +1542,7 @@ impl CellActions {
             PhoneWaitGone => "phoneWaitGone",
             PhoneWaitStable => "phoneWaitStable",
             PhoneReleaseHid => "phoneReleaseHid",
+            PhoneWaitAuth => "phoneWaitAuth",
         };
         self.push_step(verb);
     }

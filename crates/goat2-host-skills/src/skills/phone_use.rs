@@ -67,7 +67,7 @@ See references/workflows.md for shared screen-code workflows.
 - **Screen orientation**: read orientation with `await phone.describe()`; after rotating a simulator or emulator (via the Device panel or `xcrun simctl`/`adb` fallback), call `await phone.observe()` for updated geometry.
 - **Korean / CJK IME**: type via `await phone.type(target, text)` and verify composed text visually with `await phone.observe({ screenshot: true })` before submitting.
 - **Recovery playbooks** (details in `references/phone.md`):
-  - **Locked device**: stop mutating input and ask the human to unlock/authenticate, then end the turn or `phone.waitGone("Enter Passcode")` until it clears (GOAT does not offer agents a waitAuth handoff yet).
+  - **Locked device**: stop mutating input, tell the person to unlock or authenticate on the phone, then call `await phone.waitAuth(reason, { timeoutMs? })`: GOAT releases its input, refuses agent input and resolves only after it saw the phone go from locked or secure to unlocked. On `wait_auth_timeout` or `wait_auth_unverified` end the turn and ask again.
   - **USB / Wi-Fi disconnect**: stop input, inspect `device.list` / `screen.discover()`, report the drop, and wait for reconnect before rebinding.
   - **Android OEM limits**: handle OEM `INJECT_EVENTS` blocks (report required Developer Options toggle and stop) and Samsung `semclipboard` restrictions (fall back to IME-safe typing and verify readback).
 "#;

@@ -1908,7 +1908,7 @@ const __phone = (bound) => {
     identity: ref.id,
     ...(deviceId !== undefined ? { deviceId } : {}),
     environment: ref.environmentId,
-    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop']),
+    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop']),
     describe: (...extra) => {
       if (extra.length > 0 && extra[0] !== undefined)
         throw new ScreenError('invalid_argument', 'phone.describe() takes no arguments; nothing was sent.', true);
@@ -1999,6 +1999,16 @@ const __phone = (bound) => {
       if (checked.timeoutMs !== undefined && (!Number.isInteger(checked.timeoutMs) || checked.timeoutMs < 1 || checked.timeoutMs > 60000))
         throw new ScreenError('invalid_argument', 'phone.waitStable timeoutMs must be an integer from 1 to 60000; nothing was sent.', true);
       return phoneCall('phone_wait_stable', checked);
+    },
+    // Human handoff: the host releases input, refuses agent input and waits until it sees the person
+    // unlock or authenticate on the phone. The one-time resume token never reaches the cell.
+    waitAuth: (reason, opts = {}) => {
+      if (typeof reason !== 'string' || reason.trim().length === 0 || reason.trim().length > 200 || /[\u0000-\u001f\u007f]/.test(reason.trim()))
+        throw new ScreenError('invalid_argument', 'phone.waitAuth(reason) needs a one-line reason of 1 to 200 characters; nothing was sent.', true);
+      const checked = __only('phone waitAuth options', opts, ['timeoutMs']);
+      if (checked.timeoutMs !== undefined && (!Number.isInteger(checked.timeoutMs) || checked.timeoutMs < 1000 || checked.timeoutMs > 120000))
+        throw new ScreenError('invalid_argument', 'phone.waitAuth timeoutMs must be an integer from 1000 to 120000; nothing was sent.', true);
+      return phoneCall('phone_wait_auth', { reason: reason.trim(), ...checked });
     },
     fillSecret: (handle, mode = 'keypad') => {
       __secretRef(handle);
@@ -2290,7 +2300,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'phone_bind', 'phone_describe', 'phone_observe', 'phone_tap', 'phone_type', 'phone_swipe',
     'phone_press', 'phone_open_app', 'phone_fill_secret', 'phone_claim_control',
     'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',
-    'phone_wait_gone', 'phone_wait_stable', 'phone_release_hid',
+    'phone_wait_gone', 'phone_wait_stable', 'phone_release_hid', 'phone_wait_auth',
   ].map(method => [method, async (...args) => {
     if (__lowTargetInputs.has(method)) {
       if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]))

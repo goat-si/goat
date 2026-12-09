@@ -3667,4 +3667,73 @@ mod tests {
             assert!(text.contains(cap), "capabilities lists {cap}: {out}");
         }
     }
+
+    #[test]
+    fn screen_phone_wait_auth_sends_its_wire_method_and_checks_args() {
+        let mut engine = Engine::new(0).unwrap();
+        let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+        let phone_ref = json!({
+            "kind": "phone",
+            "environmentId": "env",
+            "runId": "r1",
+            "turnId": "t1",
+            "id": "phone-1",
+            "generation": 1
+        });
+        let replies = [
+            json!({"t":"reply","cellId":"c-wa","callId":1,"result":{"v":{"deviceId":"sim-1","targetRef":phone_ref}}}),
+            json!({"t":"reply","cellId":"c-wa","callId":2,"result":{"v":{"authenticated":true}}}),
+        ]
+        .iter()
+        .map(|reply| format!("{reply}\n"))
+        .collect::<String>();
+        let mut input = Input::from_bytes(replies.into_bytes());
+        let frame = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c-wa",
+            "code": r#"
+                const phone = await screen.phone('sim-1');
+                const bad = [];
+                for (const call of [
+                    () => phone.waitAuth(),
+                    () => phone.waitAuth('   '),
+                    () => phone.waitAuth('line\nbreak'),
+                    () => phone.waitAuth('x'.repeat(201)),
+                    () => phone.waitAuth('Unlock', { timeoutMs: 999 }),
+                    () => phone.waitAuth('Unlock', { timeoutMs: 120001 }),
+                    () => phone.waitAuth('Unlock', { resumeToken: 'wrt_x' }),
+                ]) {
+                    try { await call(); bad.push('accepted'); }
+                    catch (e) { bad.push(e.code + ':' + e.nothingSent); }
+                }
+                const done = await phone.waitAuth(' Unlock with Face ID ', { timeoutMs: 30000 });
+                return { bad, done, caps: phone.capabilities };
+            "#,
+            "deadlineMs": now_ms() + 5000
+        });
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["status"], "completed", "{out}");
+        let methods: Vec<&str> = out["journal"]
+            .as_array()
+            .expect("journal")
+            .iter()
+            .filter_map(|entry| entry["method"].as_str())
+            .collect();
+        assert_eq!(methods, vec!["phone_bind", "phone_wait_auth"], "{out}");
+        assert_eq!(out["value"]["bad"], json!(vec!["invalid_argument:true"; 7]), "{out}");
+        assert_eq!(out["value"]["done"]["authenticated"], json!(true));
+        assert!(
+            out["value"]["caps"]
+                .as_array()
+                .is_some_and(|caps| caps.contains(&json!("waitAuth"))),
+            "{out}"
+        );
+    }
 }

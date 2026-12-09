@@ -145,7 +145,13 @@ impl Goat2PhoneEngine {
 }
 
 /// Reads an optional whole number of milliseconds in `min..=max`.
-fn parse_ms(args: &Value, key: &str, default: u64, min: u64, max: u64) -> Result<u64, PhoneError> {
+pub(super) fn parse_ms(
+    args: &Value,
+    key: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<u64, PhoneError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(value) => value
@@ -159,7 +165,7 @@ fn parse_ms(args: &Value, key: &str, default: u64, min: u64, max: u64) -> Result
 
 /// The wait the cell can afford: the request, cut to the cell's deadline less a margin, and the
 /// instant past which the call is abandoned.
-fn clamp_to_cell(
+pub(super) fn clamp_to_cell(
     ctx: &PhoneCallCtx,
     requested_ms: u64,
 ) -> Result<(u64, tokio::time::Instant), PhoneError> {

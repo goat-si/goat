@@ -52,10 +52,11 @@ pub enum PhoneMethod {
     PhoneWaitGone,
     PhoneWaitStable,
     PhoneReleaseHid,
+    PhoneWaitAuth,
 }
 
 impl PhoneMethod {
-    pub const ALL: [PhoneMethod; 17] = [
+    pub const ALL: [PhoneMethod; 18] = [
         PhoneMethod::PhoneBind,
         PhoneMethod::PhoneDescribe,
         PhoneMethod::PhoneObserve,
@@ -73,6 +74,7 @@ impl PhoneMethod {
         PhoneMethod::PhoneWaitGone,
         PhoneMethod::PhoneWaitStable,
         PhoneMethod::PhoneReleaseHid,
+        PhoneMethod::PhoneWaitAuth,
     ];
 
     pub fn wire_name(self) -> &'static str {
@@ -94,6 +96,7 @@ impl PhoneMethod {
             PhoneMethod::PhoneWaitGone => "phone_wait_gone",
             PhoneMethod::PhoneWaitStable => "phone_wait_stable",
             PhoneMethod::PhoneReleaseHid => "phone_release_hid",
+            PhoneMethod::PhoneWaitAuth => "phone_wait_auth",
         }
     }
 
@@ -104,6 +107,7 @@ impl PhoneMethod {
     /// Whether the method can mutate device or control-lock state.
     /// Waits only observe, so they are not effecting; `phone_release_hid` drops the device's input
     /// session, which counts as an effect (it is still allowed after a halt, like an emergency stop).
+    /// `phone_wait_auth` releases that session too and blocks input until the person authenticates.
     pub fn is_effecting(self) -> bool {
         matches!(
             self,
@@ -118,6 +122,7 @@ impl PhoneMethod {
                 | PhoneMethod::PhoneEmergencyStop
                 | PhoneMethod::PhonePressKey
                 | PhoneMethod::PhoneReleaseHid
+                | PhoneMethod::PhoneWaitAuth
         )
     }
 }
