@@ -84,6 +84,25 @@ export {
 } from "./decisionProjection.ts";
 export { FAILED_START_SUMMARY, isFailedStartHold } from "./failedStart.ts";
 export {
+  FORGE_PANEL_COMMANDS,
+  createForgeCommands,
+  dispatchCommand,
+  issueWriteIsReadOnly,
+  panelCommandBody,
+  remoteGitStatusResult,
+  type CommandDispatchOptions,
+  type CommandDispatcher,
+  type CommandWaitOptions,
+  type ForgeCommandPort,
+  type ForgeCommands,
+  type ForgePanelCommandName,
+  type ForgePanelCommands,
+  type HostCommandBody,
+  type HostCommandInput,
+  type ThreadFields,
+  type ThreadTarget,
+} from "./forgeCommands.ts";
+export {
   acceptPhoneHello,
   createPhoneHandshake,
   parseInboundFrame,
@@ -388,6 +407,25 @@ export {
 } from "./threadIdentity.ts";
 export { utf8ByteLength } from "./utf8.ts";
 export { parseUsageLedgerCommandValue, parseUsageLedgerSnapshot } from "./usageLedger.ts";
+export {
+  TERMINAL_INPUT_CHUNK_UNITS,
+  TERMINAL_INPUT_MAX_QUEUED_UNITS,
+  commandValueAnswer,
+  createWorkspaceCommands,
+  legacyWorktreeWriteBlocked,
+  searchThreadsBody,
+  splitTerminalInput,
+  writeTerminalInput,
+  type CommandAnswer,
+  type LegacyWorktreeRules,
+  type TerminalGridSize,
+  type TerminalInputFrame,
+  type TerminalInputPort,
+  type TerminalInputQueue,
+  type WorkspaceCommandPort,
+  type WorkspaceCommands,
+  type WorkspaceScope,
+} from "./workspaceCommands.ts";
 export {
   CLIENT_FRAME_MAX_BYTES,
   HOST_SILENCE_TIMEOUT_MS,
