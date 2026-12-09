@@ -24,7 +24,7 @@ afterEach(() => {
   resetSideChatUnread();
 });
 
-async function mount(rowWidth: number) {
+async function mount(rowWidth: number, options: { readonly fullPane?: boolean } = {}) {
   const row = document.createElement("div");
   row.style.cssText = `display:flex;width:${rowWidth}px;height:600px`;
   document.body.append(row);
@@ -35,7 +35,7 @@ async function mount(rowWidth: number) {
   });
   root.render(
     <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
-      <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3w" container={row} />
+      <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3w" container={row} fullPane={options.fullPane} />
     </V1Boundary>,
   );
   await expect.poll(() => document.querySelector("[data-right-panel-tabbar]")).not.toBeNull();
@@ -124,6 +124,51 @@ it("becomes a sheet below 980px (v1 rightPanelLayout.ts) and closes from the she
     expect(row.querySelector('[data-preview-panel-mode="inline"]')).toBeNull();
     await userEvent.click(document.querySelector<HTMLElement>('[aria-label="Toggle right panel"]')!);
     await expect.poll(() => useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.endsWith(THREAD))!]?.isOpen).toBe(false);
+  } finally {
+    await page.viewport(1280, 800);
+  }
+});
+
+// Owner 2026-12-09: the Artifacts page has no chat column, so its panel (fullPane) fills the whole row; a thread's panel
+// stays a capped side panel with its resize handle and Maximize control.
+const shell = (row: HTMLElement) => row.querySelector<HTMLElement>('[data-preview-panel-mode="inline"]');
+const controlLabels = (row: HTMLElement) => [...row.querySelectorAll<HTMLElement>("[data-right-panel-tabbar] button")]
+  .filter((button) => !button.closest("[data-right-panel-tab]"))
+  .map((button) => button.getAttribute("aria-label"));
+
+it("fills its row as a full pane, with no resize handle or Maximize, where a side panel keeps its cap", async () => {
+  await page.viewport(1280, 800);
+  openTerminals(1);
+  useRightPanelStore.getState().setMaximized(ref, false);
+  const side = await mount(1100);
+  await expect.poll(() => shell(side)).not.toBeNull();
+  // The side panel: at most the row minus the chat column's 360px, with its handle and Maximize.
+  expect(Math.round(shell(side)!.getBoundingClientRect().width)).toBeLessThanOrEqual(1100 - 360);
+  expect(side.querySelector("[data-resize-handle]")).not.toBeNull();
+  expect(controlLabels(side)).toContain("Maximize panel");
+  for (const cleanup of cleanups.splice(0)) cleanup();
+
+  const full = await mount(1100, { fullPane: true });
+  await expect.poll(() => shell(full)).not.toBeNull();
+  await expect.poll(() => Math.round(shell(full)!.getBoundingClientRect().width)).toBe(1100);
+  expect(shell(full)!.dataset.previewPanelMaximized).toBe("true");
+  expect(full.querySelector("[data-resize-handle]")).toBeNull();
+  expect(controlLabels(full)).not.toContain("Maximize panel");
+  expect(controlLabels(full)).not.toContain("Restore panel size");
+  expect(controlLabels(full).at(-1)).toBe("Toggle right panel");
+  // The saved Maximize state stays off: full pane is the page's layout, not a toggle it stores.
+  expect(useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.endsWith(THREAD))!]?.maximized).not.toBe(true);
+});
+
+it("stays inline and full width as a full pane below 980px, where a side panel becomes a sheet", async () => {
+  await page.viewport(900, 700);
+  try {
+    openTerminals(1);
+    useRightPanelStore.getState().setMaximized(ref, false);
+    const row = await mount(700, { fullPane: true });
+    await expect.poll(() => shell(row)).not.toBeNull();
+    expect(document.querySelector('[data-preview-panel-mode="sheet"]')).toBeNull();
+    await expect.poll(() => Math.round(shell(row)!.getBoundingClientRect().width)).toBe(700);
   } finally {
     await page.viewport(1280, 800);
   }

@@ -164,6 +164,12 @@ test("a project's Artifacts (N) row in the thread sidebar opens an artifact in t
   const panel = page.locator('[data-right-panel="artifact"]');
   await expect(panel.locator("[data-artifact-title]")).toHaveText("Sidebar flicker report");
   await expect(panel.locator('iframe[data-artifact-frame][data-shown="true"]').contentFrame().locator("#t")).toHaveText("Sidebar flicker report v3");
+  // Beside a chat the artifact stays a side panel: capped, resizable and with Maximize (owner 2026-12-09).
+  const sideShell = page.locator('[data-preview-panel-mode="inline"]').filter({ has: panel });
+  await expect(sideShell).toHaveAttribute("data-preview-panel-maximized", "false");
+  await expect(sideShell.locator("[data-resize-handle]")).toHaveCount(1);
+  await expect(sideShell.getByRole("button", { name: "Maximize panel" })).toBeVisible();
+  expect((await sideShell.boundingBox())!.width).toBeLessThan(1440 / 2);
   await page.waitForTimeout(300);
   await page.screenshot({ path: SHOTS + "-panel-light.png" });
   expect(violations).toEqual([]);
@@ -229,19 +235,56 @@ test("a chip in another machine's thread opens its artifact through the host, an
   expect(violations).toEqual([]);
 });
 
-test("the Artifacts page opens an artifact in its own right side panel", async ({ page }) => {
+// Owner 2026-12-09: the Artifacts page has no chat column, so an open artifact fills the whole main area (no empty well
+// beside it, no side-panel width cap, resize handle or Maximize); closing its last tab brings the empty well back.
+test("the Artifacts page shows an open artifact across its whole main area", async ({ page }) => {
   await open(page);
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  const well = page.locator("[data-artifacts-well-empty]");
+  await expect(well).toBeVisible();
+  const row = page.locator("[data-artifacts-page-row]");
+  const rowWidth = (await row.boundingBox())!.width;
+  expect((await well.boundingBox())!.width).toBeGreaterThan(rowWidth - 2);
+
   await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: /Release checklist/ }).click();
   const panel = page.locator('[data-artifacts-page-panel] [data-right-panel="artifact"]');
   await expect(panel.locator("[data-artifact-title]")).toHaveText("Release checklist");
   await expect(page.locator("[data-artifacts-sidebar] [data-artifact-row][aria-current='true']")).toContainText("Release checklist");
-  // The page keeps its list; the panel is beside the well's hint, as a thread's panel is beside its chat.
-  await expect(page.locator("[data-artifacts-well-empty]")).toBeVisible();
+  await expect(well).toHaveCount(0);
+  const shell = page.locator('[data-artifacts-page-panel] [data-preview-panel-mode="inline"]');
+  await expect.poll(async () => Math.round((await shell.boundingBox())!.width)).toBe(Math.round(rowWidth));
+  await expect(shell.locator("[data-resize-handle]")).toHaveCount(0);
+  await expect(shell.getByRole("button", { name: "Maximize panel" })).toHaveCount(0);
+  await expect(shell.getByRole("button", { name: "Restore panel size" })).toHaveCount(0);
   await page.screenshot({ path: SHOTS + "-page-panel-light.png" });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.waitForTimeout(300);
   await page.screenshot({ path: SHOTS + "-page-panel-dark.png" });
+  await page.emulateMedia({ colorScheme: "light" });
+
+  // A second artifact opens as another tab of the same full-width panel.
+  await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: /Sidebar flicker report/ }).click();
+  await expect(panel.locator("[data-artifact-title]")).toHaveText("Sidebar flicker report");
+  await expect(shell.locator("[data-right-panel-tab]")).toHaveCount(2);
+  await expect.poll(async () => Math.round((await shell.boundingBox())!.width)).toBe(Math.round(rowWidth));
+
+  // A narrow window keeps the page's panel inline and full width (a thread's panel becomes a sheet there).
+  await page.setViewportSize({ width: 900, height: 800 });
+  await expect(page.locator('[data-preview-panel-mode="sheet"]')).toHaveCount(0);
+  await expect.poll(async () => Math.round((await shell.boundingBox())!.width)).toBe(Math.round((await row.boundingBox())!.width));
+  await page.screenshot({ path: SHOTS + "-page-panel-narrow.png" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Closing every tab returns to the empty well across the main area.
+  // The tab's close button is aria-hidden (the tab itself takes the keyboard), so it is found by its label.
+  for (const title of ["Sidebar flicker report", "Release checklist"]) {
+    const tab = shell.locator("[data-right-panel-tab]").filter({ hasText: title });
+    await tab.hover();
+    await tab.locator('button[aria-label="Close ' + title + '"]').click();
+  }
+  await expect(well).toBeVisible();
+  await expect(page.locator("[data-artifacts-page-panel] [data-right-panel-tabbar]")).toHaveCount(0);
+  await expect.poll(async () => Math.round((await well.boundingBox())!.width)).toBe(Math.round((await row.boundingBox())!.width));
 });
 
 // ART-UX item 5: machines answer at different times (one never) while the fleet flips two of them offline and back.

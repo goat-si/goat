@@ -169,6 +169,9 @@ export interface V1ThreadRightPanelProps {
   readonly cwd: string | null;
   /** The row the panel shares with the chat column (v1 workspaceLayoutElement): caps the panel's width. */
   readonly container: HTMLElement | null;
+  /** The panel is the whole page (the Artifacts page, which has no chat column): it always fills the row (no width cap,
+   * resize handle or Maximize control) and stays inline on a narrow window instead of becoming a sheet. */
+  readonly fullPane?: boolean | undefined;
   /** The page of a side chat tab, by side thread id (P3-T's V1SideChatSurface); null when the thread offers no side chat (v1 draws nothing). */
   readonly sideChat?: ((threadId: string) => ReactNode) | null;
   /** P3-T: closes side chat tabs (archives their side chats); without it they close as any tab. */
@@ -395,7 +398,11 @@ function PresentRightPanel(
 ) {
   const { panel, animationsActive, durationMs } = props;
   const webT = useWebT();
-  const { ref, open, maximized, sheet } = panel;
+  const { ref, open } = panel;
+  const fullPane = props.fullPane === true;
+  // A full-pane panel uses the maximized frame (flex-1, width 100%, no resize handle) whenever it is open.
+  const maximized = fullPane ? open : panel.maximized;
+  const sheet = fullPane ? false : panel.sheet;
   const state = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref));
   const inlineSize = usePreviewPanelInlineSize({
     container: props.container,
@@ -517,7 +524,7 @@ function PresentRightPanel(
   };
   const layoutControls = open ? (
     <div className="mr-px flex items-center gap-0.5">
-      <RightPanelMaximizeControl maximized={maximized} onToggle={panel.toggleMaximized} />
+      {fullPane ? null : <RightPanelMaximizeControl maximized={maximized} onToggle={panel.toggleMaximized} />}
       <PanelLayoutControls
         showThreadPanelControl={false}
         showTerminalControl={false}
