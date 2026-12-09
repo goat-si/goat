@@ -269,7 +269,9 @@ What this shows, for this probe and this page only:
   claim (now stated, plus the height bound), main-thread encode time (measured above), probe conclusions limited to the
   tested setup and the per-guest renderer number corrected, more boundary tests (960 kept, 1100 -> 960, exact cap, tall
   frame).
-
+- C-Gate (Codex `gpt-6.1-terra` xhigh, read-only, on 8f88af0424): PASS, no P0/P1. P3s fixed forward in 9ecda36928 and
+  this entry: sizes deduped on both dimensions, the old decoded bound stated correctly (width only), a sensitive frame
+  asserted to get zero encodes, no local path in this devlog.
 
 ### Verification Proofs (Wave 3)
 
