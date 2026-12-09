@@ -121,6 +121,56 @@ const rows = (layout: ReturnType<typeof layoutOf>) =>
   layout.items.map((item) => `${"  ".repeat(item.depth ?? 0)}${item.thread.id}`);
 
 describe("mobile thread list launch folds", () => {
+  it("counts a coordinator's relayed remote launches while Home is filtered to the coordinator's machine", () => {
+    // shellMethod's remote shells: the phone's environment, the peer in the id and source, launchedBy pointing at
+    // the coordinator here (mapRemoteLaunchedBy).
+    const remote = (
+      nodeId: string,
+      id: string,
+      running: boolean,
+      launcher: string | null = "coordinator",
+    ): EnvironmentThreadShell => {
+      const base = shell(`goat2-remote:${nodeId}:${id}`, { launchedBy: launcher ?? "none", running });
+      return {
+        ...base,
+        projectId: `goat2-folder:remote:${nodeId}:/work` as EnvironmentThreadShell["projectId"],
+        source: {
+          ...base.source,
+          remoteMachine: { nodeId, name: nodeId },
+          launchedBy: launcher === null ? undefined : { ...base.source.launchedBy!, environmentId },
+        },
+      };
+    };
+    const threads = [
+      shell("coordinator"),
+      shell("local-done", { launchedBy: "coordinator" }),
+      shell("local-busy", { launchedBy: "coordinator", running: true }),
+      remote("cc-05", "a", true),
+      remote("lidge", "b", true),
+      remote("macmini", "c", true),
+      remote("macmini", "d", false),
+      // A thread a remote child launched in turn folds under that child.
+      remote("lidge", "b-child", true, "goat2-remote:lidge:b"),
+      // Launched by nothing here: it stays out of the machine-filtered list.
+      remote("cc-01", "other-root", true, null),
+    ];
+    const groupLine = (layout: ReturnType<typeof layoutOf>) =>
+      buildThreadListV2ListItems({ items: layout.items, launchMarkers: layout.launchMarkers, pendingTasks: [] }).find(
+        (item) => item.type === "v2-launch-group" && item.parentKey === key("coordinator"),
+      );
+
+    const all = layoutOf(threads);
+    expect(groupLine(all)).toMatchObject({ label: "6 threads · 4 running" });
+
+    // Home filtered to the coordinator's machine: the remote children still count, and none gets its own row.
+    const filtered = layoutOf(threads, { environmentId });
+    expect(rows(filtered)).toEqual(["coordinator"]);
+    expect(groupLine(filtered)).toMatchObject({ label: "6 threads · 4 running" });
+    const expanded = layoutOf(threads, { environmentId, launchGroups: expandedFor("coordinator", "goat2-remote:lidge:b") });
+    expect(rows(expanded)).toEqual(expect.arrayContaining(["  goat2-remote:cc-05:a", "  goat2-remote:lidge:b", "    goat2-remote:lidge:b-child"]));
+    expect(rows(expanded)).not.toContain("goat2-remote:cc-01:other-root");
+  });
+
   it("keeps settled children of card rows as cards with the normal card time label", () => {
     const child = {
       ...shell("done", { launchedBy: "launcher", settled: true }),

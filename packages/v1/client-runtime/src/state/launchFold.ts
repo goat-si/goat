@@ -83,7 +83,9 @@ const attentionOnly = (lift: LaunchLift | null): LaunchLift | null =>
   lift === "approval" || lift === "input" ? lift : null;
 
 /** The launcher row a thread folds under, when it folds under one at all. */
-function launcherKeyOf(thread: LaunchFoldThread): string | null {
+export function launcherKeyOf(
+  thread: Pick<LaunchFoldThread, "environmentId" | "lineage" | "pinnedAt" | "source">,
+): string | null {
   const launcher = thread.source.launchedBy;
   if (launcher === undefined || !foldsUnderLauncherRow(thread)) return null;
   return scopedThreadKey(

@@ -516,8 +516,13 @@ export function listGoat2BotNotes(
   wire: Goat2Wire,
   input: ChannelListBotNotesInput,
 ): Effect.Effect<ChannelListBotNotesResult, ChannelGatewayError> {
-  const botId = input.botId ?? MAIN_BOT_ID;
-  return wire.command({ type: "list_bot_notes", botId }).pipe(
+  return Effect.gen(function* () {
+    // Without an id (Library > Memory, the main bot's home) the notes are the main bot's. A GOAT 2 host names its
+    // main bot "goat", not v1's "main": asking for "main" answers bot_not_found, which the phone showed as
+    // "Couldn't load GOAT Bot's notes".
+    const botId = input.botId ?? (yield* goat2MainBotId(wire));
+    return yield* wire.command({ type: "list_bot_notes", botId });
+  }).pipe(
     Effect.flatMap((value) => {
       const notes = value?.notes;
       if (!notes) {
@@ -537,6 +542,18 @@ export function listGoat2BotNotes(
     }),
     Effect.mapError(mapBotError),
   );
+}
+
+/** The host's main bot id, from its bot list (v1's "main" only while the host lists no bots at all). */
+function goat2MainBotId(wire: Goat2Wire) {
+  return Effect.gen(function* () {
+    yield* ensureGoat2BotsSnapshot(wire);
+    const store = wireBotStores.get(wire);
+    for (const bot of store?.bots.values() ?? []) {
+      if (bot.role === "main") return bot.botId;
+    }
+    return MAIN_BOT_ID;
+  });
 }
 
 export function writeGoat2BotNotes(
