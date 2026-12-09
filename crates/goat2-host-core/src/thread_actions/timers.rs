@@ -13,8 +13,10 @@ use goat2_contracts::{LogEvent, ThreadCard, ThreadId};
 use super::rules::{self, AutoSettlePolicy, CardTimes, now_ms};
 use crate::core::{Host, Inner};
 
-/// How long after [Host::start] the first auto-settle pass runs.
+/// How long after [Host::start] the first auto-settle pass runs, unless a quiet time under one day
+/// (v1's minimum, only reachable through `GOAT2_AUTO_SETTLE_AFTER_SECS`) asks for it right away.
 const STARTUP_SWEEP_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+const ONE_DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 /// Start the sweep. Called from [Host::start].
 pub(crate) fn start(host: &Host) {
@@ -27,7 +29,13 @@ pub(crate) fn start(host: &Host) {
 
 async fn sweep_loop(host: Weak<Inner>) {
     // P4-B: the start-up pass (a scan of every card) waits out the clients' first loads.
-    tokio::time::sleep(STARTUP_SWEEP_DELAY).await;
+    let short = host
+        .upgrade()
+        .and_then(|inner| inner.opts.auto_settle_after)
+        .is_some_and(|after| after < ONE_DAY);
+    if !short {
+        tokio::time::sleep(STARTUP_SWEEP_DELAY).await;
+    }
     loop {
         let Some(inner) = host.upgrade() else { return };
         let host_ref = Host { inner };
