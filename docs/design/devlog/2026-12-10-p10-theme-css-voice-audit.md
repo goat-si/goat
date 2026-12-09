@@ -39,3 +39,10 @@ Not carried: CSS inside an imported GOAT 1 theme file still drops on import, bec
 - Appearance unit tests (13 files, 67 tests): pass.
 
 NOT RUN: full `apps/web` unit and browser suites, desktop packaged-app run.
+
+## Review
+
+Codex `gpt-6.1-terra` xhigh at `308b02cc3e`: APPROVE, no P0/P1. P2 fixed forward in `1480deca4c`: a custom or
+environment theme reusing a built-in id (`ocean`) no longer applies its CSS under the built-in colors (red-first test
+added). Kept as a GOAT 2 difference: on refusal GOAT 1 restores the last valid theme (`hooks/useTheme.ts:384-420`); GOAT 2
+keeps the palette colors and says so in the notice.
