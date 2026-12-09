@@ -297,4 +297,54 @@ describe("Add a machine › computers on your tailnet", () => {
     await flush();
     expect(container.querySelector("[data-add-machine-tailnet]")).toBeNull();
   });
+
+  // TS-2: in direct mode off a fleet member publishes no tailnet address, so the host's member filter lets it through
+  // and it would read as a computer to add over SSH again. A row that names a machine already in this fleet says so and
+  // opens that machine instead.
+  it("an already-linked machine says so and opens it instead of connecting over SSH", async () => {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const connect = vi.fn<AddMachinePort["connect"]>();
+    const open = vi.fn();
+    const onClose = vi.fn();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const port: AddMachinePort = {
+      listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+      listTailnetPeers: async () => ({
+        ok: true,
+        value: {
+          tailscale: "running",
+          peers: [
+            { name: "studio", address: "100.64.0.20", goat: false, os: "macos" },
+            { name: "mini", address: "100.64.0.21", goat: false, os: "linux" },
+          ],
+        },
+      }),
+      connect,
+    };
+    const fleet = {
+      machines: [
+        { nodeId: "local-0", name: "Laptop", online: true },
+        { nodeId: "node-studio", name: "Studio", online: true },
+      ],
+      open,
+    };
+    act(() => root.render(<AddMachineDialog port={port} onClose={onClose} fleet={fleet} />));
+    await flush();
+    const rows = [...container.querySelectorAll<HTMLButtonElement>("[data-add-machine-tailnet-peer]")];
+    expect(rows.every((r) => r.tagName === "BUTTON")).toBe(true);
+    const linked = container.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-linked="node-studio"]')!;
+    expect(linked.textContent).toContain("In your fleet");
+    expect(linked.textContent).toContain("Online");
+    expect(linked.textContent).toContain("Open");
+    await act(async () => linked.click());
+    expect(open).toHaveBeenCalledWith("node-studio");
+    expect(onClose).toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+    // The other computer still connects over SSH.
+    expect(container.querySelector('[data-add-machine-tailnet-linked]')?.getAttribute("data-add-machine-tailnet-peer")).toBe("100.64.0.20");
+    expect(container.querySelector('[data-add-machine-tailnet-peer="100.64.0.21"]')?.textContent).toContain("Connect");
+    act(() => root.unmount());
+  });
 });

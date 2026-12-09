@@ -161,8 +161,9 @@ export abstract class FakeHostState {
   protected artifacts: FakeArtifacts | null = null;
   /** Connections on this network as goat2-host reports them (host_status.lanConnections, docs/design/pen-lan-off.md):
    * the person's setting from update_settings, Add a machine leases from lan_lease, Windows relay only, and the
-   * relayless reason while the setting is on. Off until serveLanConnections(). */
-  protected lanScene: { readonly relayOnly: boolean; readonly relayless: boolean; readonly bindError: string | null; holdListener: boolean; readonly leases: Set<string> } | null = null;
+   * relayless reason while the setting is on. Off until serveLanConnections(). directModes: the host reports the
+   * person's direct mode (lanConnections.mode, TS-1 HostSettings.directMode); without it, a host from before TS-1. */
+  protected lanScene: { readonly relayOnly: boolean; readonly relayless: boolean; readonly bindError: string | null; holdListener: boolean; readonly leases: Set<string>; readonly directModes: boolean } | null = null;
   readonly lanLeaseCalls: Array<{ readonly leaseId: string; readonly release: boolean }> = [];
   protected devImportStatus: DevImportStatus | null = null;
   protected devImportReport: DevImportReport | null = null;

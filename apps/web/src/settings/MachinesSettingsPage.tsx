@@ -17,7 +17,7 @@ import {
   type MachineActions,
 } from "../fleet/machineActions.tsx";
 import { useClient, useMachineInterest, useMachineOpenState } from "../host/HostProvider.tsx";
-import { useAddMachine } from "../fleet/useAddMachine.tsx";
+import { addMachineFleet, useAddMachine } from "../fleet/useAddMachine.tsx";
 import { DevicesSection } from "./DevicesSection.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
 import { SettingsBackToList, SettingsListDetail } from "./SettingsListDetail.tsx";
@@ -228,6 +228,36 @@ function PeerConnectButton({ machine }: { readonly machine: FleetMachine }) {
   );
 }
 
+/** The path to a remote machine as the host named it (TS-2): Tailnet direct (Pen's direct route over a Tailscale
+ * address), LAN direct, or Relay. A path the host only assumed (direct with no route named, an older Pen) gets none. */
+function routeKind(machine: FleetMachine): "tailnet" | "lan" | "relay" | null {
+  if (machine.status.path === "relay") return "relay";
+  if (machine.status.path !== "direct") return null;
+  if (machine.status.directRoute === "tailscale") return "tailnet";
+  if (machine.status.directRoute === "lan") return "lan";
+  return null;
+}
+
+function RouteBadge({ machine }: { readonly machine: FleetMachine }) {
+  const webT = useWebT();
+  const kind = routeKind(machine);
+  if (kind === null) return null;
+  return (
+    <span
+      data-machine-route-badge={kind}
+      style={{
+        ...mText(11, 16, MUTED, 500),
+        borderRadius: 999,
+        boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset",
+        flexShrink: 0,
+        paddingInline: 7,
+      }}
+    >
+      {webT(`settings.machines.route.${kind}`)}
+    </span>
+  );
+}
+
 function Detail({
   machine,
   snapshot,
@@ -291,6 +321,7 @@ function Detail({
             <div role="status" style={{ ...mText(13, 18, MUTED), fontVariantNumeric: "tabular-nums" }}>
               {statusLine(machine, current, live, webT)}
             </div>
+            {current ? null : <RouteBadge machine={machine} />}
           </div>
         </div>
         {!current && live && !alerts.some((alert) => alert.machine.nodeId === machine.status.machine.nodeId) ? <HostMachineConnection key={machine.status.machine.nodeId} status={machine.status} live={live} /> : null}
@@ -403,10 +434,10 @@ function MachineList(props: {
   readonly alerts: readonly FleetAlert[];
 }) {
   const webT = useWebT();
-  const addMachine = useAddMachine();
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const all = props.snapshot?.machines ?? [];
+  const addMachine = useAddMachine({ fleet: addMachineFleet(all, props.onSelect) });
   const matches = (m: FleetMachine) => q === "" || m.status.machine.name.toLowerCase().includes(q);
   const current = all[0] !== undefined && matches(all[0]) ? all[0] : null;
   const others = all.slice(1).filter(matches);

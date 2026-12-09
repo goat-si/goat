@@ -65,6 +65,35 @@ function sshCandidate(peer: TailnetPeer): boolean {
   return peer.goat || peer.os === "macos" || peer.os === "linux" || peer.os === "windows";
 }
 
+/** A machine already in this fleet, as the dialog matches tailnet devices against it. */
+export interface AddMachineFleetMember {
+  readonly nodeId: string;
+  readonly name: string;
+  readonly online: boolean;
+}
+
+/** The fleet the dialog adds to, and how to open one of its machines (Settings › Machines detail). */
+export interface AddMachineFleet {
+  readonly machines: ReadonlyArray<AddMachineFleetMember>;
+  readonly open: (nodeId: string) => void;
+}
+
+/** A host name compared loosely: case, spaces, dots and punctuation aside ("Jun's Mini" and "juns-mini" match), and
+ * only the first label of a MagicDNS name ("studio.tail1234.ts.net" is "studio"). */
+function nameKey(name: string): string {
+  return name.trim().toLowerCase().split(".")[0]!.replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
+}
+
+/** The fleet member a tailnet device is, by name. tailnet_peers_list leaves out devices holding an address a member
+ * published, but a member in direct mode off publishes none (TS-1), so it can still be listed: it is then opened, not
+ * added over SSH again. */
+function linkedMember(peer: TailnetPeer, fleet: AddMachineFleet | undefined): AddMachineFleetMember | null {
+  if (!fleet) return null;
+  const key = nameKey(peer.name);
+  if (key === "") return null;
+  return fleet.machines.find((machine) => nameKey(machine.name) === key) ?? null;
+}
+
 const field = {
   boxSizing: "border-box",
   height: 32,
@@ -81,6 +110,7 @@ export function AddMachineDialog({
   tailscaleOff = null,
   initialTarget = "",
   onJoined,
+  fleet,
 }: {
   readonly port: AddMachinePort;
   readonly onClose: () => void;
@@ -90,6 +120,8 @@ export function AddMachineDialog({
   readonly initialTarget?: string;
   /** Called once a machine joined this fleet (before the person closes the dialog). */
   readonly onJoined?: (result: SshConnectResult) => void;
+  /** This fleet's machines: a tailnet device that is one of them opens it instead of connecting over SSH. */
+  readonly fleet?: AddMachineFleet | undefined;
 }) {
   const webT = useWebT();
   const titleId = useId();
@@ -210,6 +242,7 @@ export function AddMachineDialog({
     void run(undefined, peer.address);
   };
 
+  const tailnetRows = tailnetPeers.map((peer) => ({ peer, member: linkedMember(peer, fleet) }));
   const saved = hosts.filter((h) => h.source === "goat");
   const confirmForget = async (alias: string) => {
     if (!port.forget) return;
@@ -314,13 +347,21 @@ export function AddMachineDialog({
             {tailnetPeers.length > 0 ? (
               <div data-add-machine-tailnet="" style={{ borderTop: "1px solid var(--goat2-line)", display: "flex", flexDirection: "column", gap: 6, paddingTop: 10 }}>
                 <span style={text(12, MUTED, 500)}>{webT("fleet.add.tailnetTitle")}</span>
-                {tailnetPeers.map((peer) => (
+                {tailnetRows.map(({ peer, member }) => (
                   <button
                     key={peer.address}
                     type="button"
                     data-add-machine-tailnet-peer={peer.address}
+                    data-add-machine-tailnet-linked={member?.nodeId}
                     disabled={busy}
-                    onClick={() => connectTailnetPeer(peer)}
+                    onClick={() => {
+                      if (member !== null && fleet) {
+                        fleet.open(member.nodeId);
+                        onClose();
+                        return;
+                      }
+                      connectTailnetPeer(peer);
+                    }}
                     style={{
                       alignItems: "center",
                       appearance: "none",
@@ -342,10 +383,13 @@ export function AddMachineDialog({
                     <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
                       <span style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{peer.name}</span>
                       <span style={text(12, FAINT)}>
-                        {[peer.address, peer.os ? OS_LABEL[peer.os] : null, peer.goat ? webT("fleet.add.tailnetGoat") : null].filter(Boolean).join(" · ")}
+                        {(member !== null
+                          ? [peer.address, webT("fleet.add.tailnetLinked"), member.online ? webT("fleet.add.tailnetLinkedOnline") : webT("fleet.add.tailnetLinkedOffline")]
+                          : [peer.address, peer.os ? OS_LABEL[peer.os] : null, peer.goat ? webT("fleet.add.tailnetGoat") : null]
+                        ).filter(Boolean).join(" · ")}
                       </span>
                     </span>
-                    <span style={{ ...text(12, INK, 500), flexShrink: 0 }}>{webT("fleet.add.connect")}</span>
+                    <span style={{ ...text(12, INK, 500), flexShrink: 0 }}>{member !== null ? webT("fleet.add.tailnetOpen") : webT("fleet.add.connect")}</span>
                   </button>
                 ))}
               </div>

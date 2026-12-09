@@ -17,7 +17,7 @@ import { SETTINGS_ACCOUNT_PATH } from "../settings/AccountSettingsPage.tsx";
 import { MachinesSettingsMain, type MachinesSubpage } from "../settings/MachinesSettingsPage.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { Button, INK, LINE, text } from "../providers/ui.tsx";
-import { useAddMachine } from "./useAddMachine.tsx";
+import { addMachineFleet, useAddMachine } from "./useAddMachine.tsx";
 import { FleetControlBand } from "./FleetControlBand.tsx";
 import { FleetDevicesTab } from "./FleetDevicesTab.tsx";
 import { TailscaleProxyRoutingSection } from "./TailscaleProxyRoutingSection.tsx";
@@ -63,7 +63,7 @@ export function FleetWorkspaceContent({
   const openState = useMachineOpenState(selectedRemoteMachine?.nodeId ?? null);
   const actions = useMachineActions();
   const webT = useWebT();
-  const addMachine = useAddMachine();
+  const addMachine = useAddMachine({ fleet: addMachineFleet(machines, (nodeId) => onOpenMachineSettings(nodeId)) });
 
   // Kept while the alerts, open-machine error and action state are unchanged, so a snapshot tick does not redraw the alert area.
   const alertsNode = useMemo(() => {

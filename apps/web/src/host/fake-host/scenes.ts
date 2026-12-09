@@ -3,7 +3,7 @@
 import { fakeWorktreeInventory } from "../fakeWorktreeInventory.ts";
 import type { BotWorkRow,ProjectCloneSnapshot } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
-import type { ClientAppearanceSettings,ComputerUsePermissions,FleetMachineUsage,FleetSnapshot,MachineIdentity,MachineRef,ManagedSecretEntry,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
+import type { ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineRef,ManagedSecretEntry,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeMemory,type MemorySceneKind } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
 import { composerSkillToWire,DEFAULT_FAKE_COMPOSER_SKILLS,DEFAULT_FAKE_DESKTOP_APPS } from "../composerCatalogRpc.ts";
@@ -231,10 +231,12 @@ export abstract class FakeHostScenes extends FakeHostState {
       remoteThreadContext: true } as HostFrame);
   }
   /** bindError: Pen's listener fails to open (a taken port) whenever the switch wants it on. holdListener: Pen has not
-   * applied the switch yet (direct stays "off") until openLanListener(). */
-  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean; readonly bindError?: string; readonly holdListener?: boolean } = {}) {
-    this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, bindError: opts.bindError ?? null, holdListener: opts.holdListener === true, leases: new Set() };
+   * applied the switch yet (direct stays "off") until openLanListener(). directModes: a host after TS-1, which reports
+   * the person's mode (lanConnections.mode) and takes update_settings({ directMode }); mode is that setting. */
+  serveLanConnections(opts: { readonly relayOnly?: boolean; readonly relayless?: boolean; readonly setting?: boolean; readonly bindError?: string; readonly holdListener?: boolean; readonly directModes?: boolean; readonly mode?: DirectMode } = {}) {
+    this.lanScene = { relayOnly: opts.relayOnly === true, relayless: opts.relayless === true, bindError: opts.bindError ?? null, holdListener: opts.holdListener === true, leases: new Set(), directModes: opts.directModes === true };
     if (opts.setting !== undefined) this.settings = { ...this.settings, lanConnections: opts.setting };
+    if (opts.mode !== undefined) this.settings = { ...this.settings, directMode: opts.mode, lanConnections: opts.mode === "lan" };
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   /** Pen applies the switch (direct.set answered): its listener follows the setting and leases from now on. */
@@ -243,8 +245,9 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.lanScene.holdListener = false;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
-  protected lanStatus() {
+  protected lanStatus(): LanConnectionsStatus & { readonly direct: string } {
     const scene = this.lanScene!;
+    if (scene.directModes) return this.directModeStatus(scene);
     const setting = scene.relayOnly ? false : this.settings.lanConnections;
     const leased = !scene.relayOnly && scene.leases.size > 0;
     const wanted = !scene.relayOnly && (leased || setting !== false) && !scene.holdListener;
@@ -255,6 +258,26 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(setting === true && scene.relayless ? { reason: "relayless" } : {}),
       ...(scene.relayOnly ? { relayOnly: true } : {}),
       direct: wanted ? (scene.bindError !== null ? "failed" : "192.0.2.10:47021") : "off",
+      ...(wanted && scene.bindError !== null ? { directError: scene.bindError } : {}),
+    };
+  }
+  /** host_status.lanConnections on a host after TS-1 (crates/goat2-host-kit/src/lan_switch.rs status): the person's
+   * mode (HostSettings::direct_mode_setting), Pen's listener following the mode, or lan while an Add a machine lease is
+   * live; tailnet listens on this machine's Tailscale address only. */
+  private directModeStatus(scene: NonNullable<FakeHostState["lanScene"]>): LanConnectionsStatus & { readonly direct: string } {
+    const stored = this.settings.directMode ?? (this.settings.lanConnections === undefined ? undefined : this.settings.lanConnections ? "lan" : "off");
+    const mode: DirectMode | undefined = scene.relayOnly ? "off" : stored;
+    const leased = !scene.relayOnly && scene.leases.size > 0;
+    const desired: DirectMode | undefined = scene.relayOnly ? "off" : leased ? "lan" : mode;
+    const wanted = desired !== undefined && desired !== "off" && !scene.holdListener;
+    const address = desired === "tailnet" ? "100.64.0.10:47021" : "192.0.2.10:47021";
+    return {
+      enabled: desired !== undefined && desired !== "off",
+      ...(mode !== undefined ? { setting: mode === "lan", mode } : {}),
+      ...(leased ? { leased: true } : {}),
+      ...((mode === "lan" || mode === "tailnet") && scene.relayless ? { reason: "relayless" } : {}),
+      ...(scene.relayOnly ? { relayOnly: true } : {}),
+      direct: wanted ? (scene.bindError !== null ? "failed" : address) : "off",
       ...(wanted && scene.bindError !== null ? { directError: scene.bindError } : {}),
     };
   }

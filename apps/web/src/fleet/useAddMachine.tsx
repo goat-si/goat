@@ -1,11 +1,12 @@
 // Add a machine entry points (Fleet header, Settings › Machines): shown only while the host advertises
 // host_status.sshConnect (PART1 split-feature switch), opening the AddMachineDialog against this host.
 import { useState, useSyncExternalStore, type ReactNode } from "react";
+import type { FleetMachine } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
 import { tailscaleOffKey } from "../identity/tailscaleReach.ts";
-import { AddMachineDialog, type AddMachinePort } from "./AddMachineDialog.tsx";
+import { AddMachineDialog, type AddMachineFleet, type AddMachinePort } from "./AddMachineDialog.tsx";
 
 type CapabilityStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => boolean };
 type Capability = "sshConnect" | "tailnetPeers";
@@ -48,9 +49,17 @@ export function hostAddMachinePort(client: HostClient, tailnetPeers = false): Ad
   };
 }
 
+/** The fleet as Add a machine matches tailnet devices against it: a device that is already a member opens that machine. */
+export function addMachineFleet(machines: ReadonlyArray<FleetMachine>, open: (nodeId: string) => void): AddMachineFleet {
+  return {
+    machines: machines.map((m) => ({ nodeId: m.status.machine.nodeId, name: m.status.machine.name, online: m.status.state === "online" })),
+    open,
+  };
+}
+
 /** Whether this host can add machines, functions that open the dialog (empty, or with a host filled in), and the dialog
- * to render. */
-export function useAddMachine(options?: { readonly onJoined?: () => void }): {
+ * to render. fleet: this fleet's machines and how to open one, so a tailnet device already in it is opened. */
+export function useAddMachine(options?: { readonly onJoined?: () => void; readonly fleet?: AddMachineFleet }): {
   readonly available: boolean;
   readonly open: () => void;
   readonly openWithTarget: (target: string) => void;
@@ -70,6 +79,7 @@ export function useAddMachine(options?: { readonly onJoined?: () => void }): {
         port={hostAddMachinePort(client, tailnetPeers)}
         tailscaleOff={tailscaleOff}
         initialTarget={openTarget}
+        fleet={options?.fleet}
         onJoined={() => {
           // The fleet grew: read this machine's identity again (its machine count) and tell the caller.
           if (identity.state.status !== "unsupported") void identity.refresh();
