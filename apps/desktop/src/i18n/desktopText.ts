@@ -221,6 +221,7 @@ export const DESKTOP_TEXT_EN = {
   hostBlockedOther: "another goat2-host holds this data dir",
   updateInstallTranslocated: "GOAT can't update itself while it runs from where it was downloaded. Move GOAT to Applications and reopen it. Servers this app connects to, including this Mac's SSH runtime, still update on their own.",
   updateInstallReadOnly: "GOAT can't update itself from a read-only disk. Move GOAT to Applications and reopen it. Servers this app connects to, including this Mac's SSH runtime, still update on their own.",
+  updateInstallReadOnlyVolume: "GOAT can't update itself on a read-only volume. Move GOAT to Applications or another writable location and reopen it.",
   updateInstallNeedsAdmin: "Your account can't write to GOAT or its folder, so installing updates needs an administrator. Servers this app connects to, including this Mac's SSH runtime, still update on their own.",
   updateUrlMalformed: "Update URL is malformed.",
   updateDiagnostic01: "Update URL must not contain embedded credentials.",

@@ -327,6 +327,7 @@
   "desktop.updateInstallFailedMessage": "Não foi possível instalar a atualização.",
   "desktop.updateInstallNeedsAdmin": "Sua conta não pode gravar no GOAT ou em sua pasta; portanto, instalar atualizações exige um administrador. Os servidores aos quais este aplicativo se conecta, incluindo o ambiente SSH deste {machineNoun}, continuam se atualizando por conta própria.",
   "desktop.updateInstallReadOnly": "O GOAT não pode se atualizar a partir de um disco somente leitura. Mova o GOAT para Aplicativos e abra-o novamente. Os servidores aos quais este aplicativo se conecta, incluindo o ambiente SSH deste Mac, continuam se atualizando por conta própria.",
+  "desktop.updateInstallReadOnlyVolume": "O GOAT não pode se atualizar em um volume somente leitura. Mova o GOAT para Aplicativos ou outro local gravável e abra-o novamente.",
   "desktop.updateInstallTranslocated": "O GOAT não pode se atualizar enquanto é executado do local em que foi baixado. Mova o GOAT para Aplicativos e abra-o novamente. Os servidores aos quais este aplicativo se conecta, incluindo o ambiente SSH deste Mac, continuam se atualizando por conta própria.",
   "desktop.updateNestedCause": "{error}; causado por {cause}",
   "desktop.updateNewest": "{name} {version} é atualmente a versão mais recente disponível.",

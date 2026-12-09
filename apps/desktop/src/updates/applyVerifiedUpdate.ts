@@ -5,7 +5,7 @@ import { access, chmod, copyFile, lstat, mkdir, readdir, readlink, realpath, rm,
 import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
-import { claimStagingDir, HELPER_PID_FILENAME, STAGING_PREFIX, sweepStaleStaging } from "./updateLeftovers.ts";
+import { claimStagingDir, HELPER_PID_FILENAME, STAGING_PREFIX, sweepStaleStaging, sweepSwapSiblings } from "./updateLeftovers.ts";
 import { resolveWindowsPowerShell, startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
 
 /**
@@ -176,12 +176,12 @@ function isInside(child: string, root: string): boolean {
   return child.startsWith(prefix);
 }
 
-async function isWritable(path: string): Promise<boolean> {
+export async function assertUpdateWritable(path: string, probe: typeof access = access): Promise<void> {
   try {
-    await access(path, constants.W_OK);
-    return true;
-  } catch {
-    return false;
+    await probe(path, constants.W_OK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "EROFS") throw new UpdateDiagnostic("updateInstallReadOnlyVolume");
+    throw new UpdateDiagnostic("updateInstallNeedsAdmin");
   }
 }
 
@@ -313,9 +313,8 @@ async function resolveMacTarget(bundlePath: string | null | undefined): Promise<
   if (info.isSymbolicLink() || !info.isDirectory()) fail("the installed app is a symlink or not a folder");
   const target = await realpath(bundlePath);
   if (!target.endsWith(".app")) fail("the installed app resolves outside an .app bundle");
-  if (!(await isWritable(dirname(target))) || !(await isWritable(target))) {
-    throw new UpdateDiagnostic("updateInstallNeedsAdmin");
-  }
+  await assertUpdateWritable(dirname(target));
+  await assertUpdateWritable(target);
   return target;
 }
 
@@ -406,9 +405,8 @@ async function resolveLinuxTarballTarget(execPath: string): Promise<{ readonly t
   const targetDir = dirname(real);
   const dirInfo = await lstat(targetDir);
   if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) fail("the app folder is a symlink");
-  if (!(await isWritable(dirname(targetDir))) || !(await isWritable(targetDir))) {
-    throw new UpdateDiagnostic("updateInstallNeedsAdmin");
-  }
+  await assertUpdateWritable(dirname(targetDir));
+  await assertUpdateWritable(targetDir);
   return { targetDir, exeName };
 }
 
@@ -423,9 +421,8 @@ async function resolveAppImageTarget(appImage: string | undefined): Promise<stri
     return fail("the running AppImage was not found");
   }
   if (info.isSymbolicLink() || !info.isFile()) fail("the running AppImage is a symlink or not a file");
-  if (!(await isWritable(dirname(appImage))) || !(await isWritable(appImage))) {
-    throw new UpdateDiagnostic("updateInstallNeedsAdmin");
-  }
+  await assertUpdateWritable(dirname(appImage));
+  await assertUpdateWritable(appImage);
   return appImage;
 }
 
@@ -454,7 +451,16 @@ function selectMethod(request: InPlaceUpdateRequest): InPlaceMethod | null {
  * installers (Windows .exe/.msi/.msix, macOS .pkg, Linux .deb/.rpm); throws, without starting anything, when an
  * in-place update applies but cannot be done safely.
  */
-export async function applyVerifiedUpdateInPlace(
+export async function applyVerifiedUpdateInPlace(request: InPlaceUpdateRequest, deps: InPlaceUpdateDeps) {
+  try {
+    return await applyVerifiedUpdateInPlaceInner(request, deps);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "EROFS") throw new UpdateDiagnostic("updateInstallReadOnlyVolume");
+    throw error;
+  }
+}
+
+async function applyVerifiedUpdateInPlaceInner(
   request: InPlaceUpdateRequest,
   deps: InPlaceUpdateDeps,
 ): Promise<InPlaceUpdateResult> {
@@ -520,6 +526,7 @@ export async function applyVerifiedUpdateInPlace(
     relaunchPath = join(targetPath, linuxTarball.exeName);
   }
 
+  await sweepSwapSiblings(targetPath, request.updatesDir);
   const { dir: stagingDir, release: releaseStaging } = await makeStagingDir(request.updatesDir, deps, request.platform);
   let keepBackup = false;
   try {
@@ -586,6 +593,7 @@ export async function applyVerifiedUpdateInPlace(
     try {
       helperPid = await deps.spawnDetached("/bin/sh", args, helperEnvironment(request.env));
     } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "EROFS") throw error;
       fail("could not start the update helper: " + (error instanceof Error ? error.message : String(error)));
     }
     if (helperPid !== undefined) {

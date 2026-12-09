@@ -125,6 +125,15 @@ function runHelper(args: readonly string[], env: NodeJS.ProcessEnv): Promise<num
 }
 
 describe("applyVerifiedUpdateInPlace: macOS", () => {
+  it("reports a read-only volume when handing off fails with EROFS", async () => {
+    const f = await macFixture();
+    const deps = makeFakeInPlaceDeps();
+    await assert.rejects(applyVerifiedUpdateInPlace(f.request, {
+      ...deps,
+      spawnDetached: async () => { throw Object.assign(new Error("read-only"), { code: "EROFS" }); },
+    }), { textId: "updateInstallReadOnlyVolume" });
+  });
+
   it("stages a .dmg through a private read-only mount, detaches it, and hands positional paths to the helper", async () => {
     const f = await macFixture();
     const deps = makeFakeInPlaceDeps();

@@ -327,6 +327,7 @@
   "desktop.updateInstallFailedMessage": "업데이트를 설치하지 못했어요.",
   "desktop.updateInstallNeedsAdmin": "계정에 GOAT 또는 해당 폴더의 쓰기 권한이 없어 업데이트 설치에 관리자가 필요해요. 이 {machineNoun}의 SSH 런타임을 포함해 앱이 연결하는 서버는 계속 자체적으로 업데이트돼요.",
   "desktop.updateInstallReadOnly": "GOAT가 읽기 전용 디스크에서 자체 업데이트를 할 수 없어요. GOAT를 응용 프로그램으로 옮긴 뒤 다시 열어 주세요. 이 Mac의 SSH 런타임을 포함해 앱이 연결하는 서버는 계속 자체적으로 업데이트돼요.",
+  "desktop.updateInstallReadOnlyVolume": "GOAT는 읽기 전용 볼륨에서 업데이트할 수 없어요. GOAT를 응용 프로그램 또는 다른 쓰기 가능한 위치로 옮긴 뒤 다시 열어 주세요.",
   "desktop.updateInstallTranslocated": "GOAT가 다운로드한 위치에서 실행 중이라 자체 업데이트를 할 수 없어요. GOAT를 응용 프로그램으로 옮긴 뒤 다시 열어 주세요. 이 Mac의 SSH 런타임을 포함해 앱이 연결하는 서버는 계속 자체적으로 업데이트돼요.",
   "desktop.updateNestedCause": "{error}; 원인: {cause}",
   "desktop.updateNewest": "{name} {version}이 현재 사용 가능한 최신 버전이에요.",

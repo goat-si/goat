@@ -4,7 +4,7 @@ import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
 import { createPublicKey } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
-import { basename, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import {
   DesktopUpdates,
   type InstallChoice,
@@ -651,13 +651,16 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   }
 
   async function runLeftoverSweep(): Promise<UpdateLeftoverSweep> {
-    const { createNodeLeftoverDeps, sweepUpdateLeftovers } = await import("./updateLeftovers.ts");
+    const { createNodeLeftoverDeps, sweepUpdateLeftovers, sweepSwapSiblings } = await import("./updateLeftovers.ts");
+    const swapTarget = platform === "darwin" ? macAppBundlePath : platform === "linux" ? (env["APPIMAGE"] ?? (basename(options.execPath).startsWith("goat2-desktop") ? dirname(options.execPath) : null)) : null;
+    if (swapTarget) await sweepSwapSiblings(swapTarget, updatesDir);
     const swept = await sweepUpdateLeftovers({
       platform,
       updatesDir,
       cacheDir,
       deps: options.inPlaceUpdateDeps ?? createNodeLeftoverDeps(),
     });
+    if (swapTarget) await sweepSwapSiblings(swapTarget, updatesDir);
     const prunedCache = await adapter.pruneCache();
     if (swept.ejected.length > 0 || swept.stuck.length > 0 || swept.removedStaging.length > 0 || prunedCache.length > 0) {
       options.log?.(
