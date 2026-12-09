@@ -46,9 +46,13 @@ export function logDesktopStartup(input: {
   log(`forge helper: ${forgeHelperEntry ?? "none (forge providers are unavailable)"}`);
   log(`browser helper: ${browserHelperEntry ?? "none (headless browser helper is unavailable)"}`);
   log(`speech helper: ${speechHelperEntry ?? "none (local voice input is unavailable)"}`);
+  setDesktopAboutPanel(DISPLAY_NAME, versionLabel);
+}
+
+export function setDesktopAboutPanel(displayName: string, versionLabel: string): void {
   // v1 DesktopAppIdentity.configure: About shows the app version and the build commit.
   app.setAboutPanelOptions({
-    applicationName: DISPLAY_NAME,
+    applicationName: displayName,
     applicationVersion: app.getVersion(),
     version: versionLabel,
   });

@@ -18,7 +18,6 @@ import {
   PREVIEW_PROMPT_READY_CHANNEL,
 } from "./preview/channels.ts";
 import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
-import { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } from "./shell/fileDrag.ts";
 import type { HostState } from "./hostSupervisor.ts";
 
 type Subsystems = typeof import("./mainSubsystems.ts");
@@ -344,6 +343,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
         : typeof payload === "object" && payload !== null && !Array.isArray(payload)
           ? (payload as Record<string, unknown>)["path"]
           : undefined;
+    const { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } = b.lazy();
     return executeFileDrag(rawPath, {
       platform: process.platform,
       getFileIcon: (filePath) => app.getFileIcon(filePath, { size: "normal" }),
