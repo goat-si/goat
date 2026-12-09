@@ -71,9 +71,21 @@ function row(host: HTMLElement, number: number): HTMLElement {
   return host.querySelector<HTMLElement>(`[data-pulls-row="github.com/goat-si/goat#${number}"]`)!;
 }
 
+// The browser tab and its mouse are shared with earlier test files, so the pointer can rest wherever their last hover
+// left it, often over the top of the page where the first row mounts. Move it to the bottom-right corner, outside the
+// 720px rows, so "at rest" really means no row is hovered.
+async function parkPointer() {
+  const corner = document.createElement("div");
+  corner.style.cssText = "position: fixed; right: 0; bottom: 0; width: 8px; height: 8px;";
+  document.body.append(corner);
+  await page.elementLocator(corner).hover();
+  corner.remove();
+}
+
 describe("V1PullRequestsRow hover actions (Chromium)", () => {
   it("shows an opaque actions pill with no backdrop-filter or fade layer, at rest and on hover", async () => {
     await page.viewport(900, 400);
+    await parkPointer();
     const host = mountRows();
     await expect.poll(() => host.querySelectorAll("[data-pulls-row-actions]").length).toBe(2);
     const [first, second] = [...host.querySelectorAll<HTMLElement>("[data-pulls-row-actions]")];
