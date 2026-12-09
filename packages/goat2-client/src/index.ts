@@ -169,7 +169,6 @@ export {
   type HostCommandBody,
   type HostCommandInput,
   type ThreadFields,
-  type ThreadTarget,
 } from "./forgeCommands.ts";
 export {
   acceptPhoneHello,
@@ -592,7 +591,6 @@ export { parseUsageLedgerCommandValue, parseUsageLedgerSnapshot } from "./usageL
 export {
   TERMINAL_INPUT_CHUNK_UNITS,
   TERMINAL_INPUT_MAX_QUEUED_UNITS,
-  commandValueAnswer,
   createWorkspaceCommands,
   legacyWorktreeWriteBlocked,
   searchThreadsBody,

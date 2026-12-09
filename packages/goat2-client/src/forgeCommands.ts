@@ -27,7 +27,8 @@ export interface CommandDispatchOptions {
 export type CommandWaitOptions = Pick<CommandDispatchOptions, "timeoutMs" | "retainWhileConnected">;
 /** The thread fields a scoped command carries: a raw thread id and, for another machine's thread, that machine. */
 export type ThreadFields = { readonly threadId?: string; readonly machine?: MachineRef };
-export type ThreadTarget = { readonly threadId: string; readonly machine?: MachineRef };
+import type { ThreadTarget } from "./threadCommands.ts";
+export type { ThreadTarget };
 
 /** Sends one command and resolves with its command_result; mints client request ids. */
 export interface CommandDispatcher {
