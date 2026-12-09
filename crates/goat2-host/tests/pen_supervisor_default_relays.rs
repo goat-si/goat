@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_host::pen_supervisor::{PenSupervisor, RealProcessSpawner, SupervisorConfig};
+use goat2_host_testkit as _;
 use goat2_mesh::pen::PenChannel;
 
 #[tokio::test]

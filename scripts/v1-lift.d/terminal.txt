@@ -1,9 +1,10 @@
 # P3-T: Ghostty rendering, assets, and drawer helpers from the pinned GOAT v1 tree.
 dir:apps/web/src/terminal/ghostty
-# P3-T large paste adaptation (owner decision 2026-11-29, docs/PROVENANCE.md); surface.ts also the TUI hand-off grid lookup.
+# P3-T large paste adaptation (owner decision 2026-11-29, docs/PROVENANCE.md); surface.ts also the TUI hand-off grid lookup
+# and (W4-4) the IME composition overlay drawn over the cursor cell until the composition commits.
 adapted:apps/web/src/terminal/ghostty/core.ts 18cb6334b4fb6f2f0140638c2001fedc118a99fc86d93267a635cfa33703080a
-adapted:apps/web/src/terminal/ghostty/surface.ts 73da1b3dcd070a777b3abb5e79bb32bd2cc93834309222b26ee6e5e3e6978f53
-adapted:apps/web/src/terminal/ghostty/surface.test.ts aa7e90bed5f4d428a909b00ad22097920d5945f29bcf8ae9279c0559f0678a1d
+adapted:apps/web/src/terminal/ghostty/surface.ts 8d0c26f51d63281a366f58a05facb9bad2d353aaa77d0c267fd75ed515c60842
+adapted:apps/web/src/terminal/ghostty/surface.test.ts 431c77421070e083bc3f6c16ee3d86366861d429ca1dbfdd853e56ec244ae0b2
 apps/web/src/terminal/ghostty/core.test.ts
 apps/web/src/terminal/ghostty/keyCodes.test.ts
 apps/web/src/terminal/ghostty/renderer.test.ts
