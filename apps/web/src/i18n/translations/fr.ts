@@ -49,6 +49,7 @@ import ns_nav from "./fr/nav.json";
 import ns_newBot from "./fr/newBot.json";
 import ns_newThread from "./fr/newThread.json";
 import ns_onboarding from "./fr/onboarding.json";
+import ns_onboardingDiag from "./fr/onboardingDiag.json";
 import ns_outbox from "./fr/outbox.json";
 import ns_passkeys from "./fr/passkeys.json";
 import ns_planned from "./fr/planned.json";
@@ -99,6 +100,7 @@ import ns_settings_snapshots from "./fr/settings.snapshots.json";
 import ns_settings_sourceControl from "./fr/settings.sourceControl.json";
 import ns_settings_storage from "./fr/settings.storage.json";
 import ns_settings_voice from "./fr/settings.voice.json";
+import ns_setupChecklist from "./fr/setupChecklist.json";
 import ns_sideChat from "./fr/sideChat.json";
 import ns_sidebar from "./fr/sidebar.json";
 import ns_sidebarUndo from "./fr/sidebarUndo.json";
@@ -171,6 +173,7 @@ const catalog = {
   ...ns_newBot,
   ...ns_newThread,
   ...ns_onboarding,
+  ...ns_onboardingDiag,
   ...ns_outbox,
   ...ns_passkeys,
   ...ns_planned,
@@ -221,6 +224,7 @@ const catalog = {
   ...ns_settings_sourceControl,
   ...ns_settings_storage,
   ...ns_settings_voice,
+  ...ns_setupChecklist,
   ...ns_sideChat,
   ...ns_sidebar,
   ...ns_sidebarUndo,

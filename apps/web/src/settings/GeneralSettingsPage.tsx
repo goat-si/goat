@@ -31,6 +31,7 @@ import { GeneralDisplayReadingSection } from "./general/GeneralDisplayReadingSec
 import { GeneralRelatedLinksSection } from "./general/GeneralRelatedLinksSection.tsx";
 import { GeneralSideChatConfirmRow } from "./general/GeneralSideChatConfirmRow.tsx";
 import { GeneralSidebarSection } from "./general/GeneralSidebarSection.tsx";
+import { SetupChecklistSection } from "./onboarding/SetupChecklistSection.tsx";
 import { NotificationsSettingsMain } from "./NotificationsPage.tsx";
 import { ShortcutsSettingsMain } from "./ShortcutsSettingsPage.tsx";
 import { VoiceSettingsMain } from "./VoiceSettingsPage.tsx";
@@ -197,6 +198,7 @@ export function GeneralSettingsMain({
             {...(renderModelPicker ? { renderModelPicker } : {})}
             afterGeneralSlot={
               <>
+                <SetupChecklistSection onOpenSettings={onOpenSettings} />
                 <V1SettingsSection id="welcome" title={webT("welcome.flow.dialog")}>
                   <V1SettingsRow
                     id="welcome-replay"
