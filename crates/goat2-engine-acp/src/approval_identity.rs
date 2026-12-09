@@ -1372,10 +1372,16 @@ mod tests {
                 let permission = payload(call.clone());
                 let recorded = record(&[update]);
                 let tracked = normalized(call.clone());
+                // Two identity aliases naming different tools are refused before the route is.
+                let reason = if raw.get("tool_name").is_some() {
+                    ALIAS_CONFLICT_REASON
+                } else {
+                    UNRESOLVED_GOAT_CALL_REASON
+                };
                 for (record, tracked) in [(None, None), (Some(&recorded), Some(&tracked))] {
                     assert_eq!(
                         resolve(Some("c1"), &permission, record, tracked),
-                        Resolution::Refused(UNRESOLVED_GOAT_CALL_REASON),
+                        Resolution::Refused(reason),
                         "{call}"
                     );
                 }

@@ -158,3 +158,14 @@ Observed ACP shape of agy's lazy proxy: `name: "call_mcp_tool"`, `kind: "execute
   (server/ServerName; ToolName/tool_name/tool-with-server must agree) makes `mcp_call` name no tool,
   and `Claim.alias_conflict` (latched in the record) refuses with ALIAS_CONFLICT_REASON before any
   identity is accepted. Contracts calls a dispatcher alias mix an unresolved goat_call.
+
+## C-Gate rounds 3-4
+
+- r3 FAIL (both on origin/goat2): Grok's use_tool rebuild erased an alias conflict before the check;
+  `_meta.serverId`/`toolName` were never compared with rawInput. Fixed: `call_identity_conflict`
+  (raw aliases, `_meta` vs `ServerName`/`ToolName`, and a marked wrapper's `server`/`tool`), judged
+  before and after flavor normalization in `claim_of_payload` and `CallRecords::observe`.
+- r4 PASS-WITH-FIXES: the remaining pre-existing gap (marked wrapper `tool` vs `_meta.toolName`) is
+  fixed in the same helper. Open P2: the alias check reads top-level `ToolName`/`tool_name`/`ServerName`
+  even for an ordinary tool whose own arguments use those names with different values; such a call
+  is refused with an honest reason rather than identified.
