@@ -40,7 +40,12 @@ import {
   type AscCredentials,
 } from "./lib/asc-testflight.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
-import { exportArchiveArgs, formatLoggedCommand, xcodebuildAuthArgs } from "./lib/testflight-xcodebuild.ts";
+import {
+  archiveSigningArgs,
+  exportArchiveArgs,
+  formatLoggedCommand,
+  xcodebuildAuthArgs,
+} from "./lib/testflight-xcodebuild.ts";
 
 const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const MOBILE_ROOT = NodePath.join(REPO_ROOT, "apps/mobile");
@@ -803,16 +808,7 @@ async function main(): Promise<void> {
   }
 
   const archivePath = NodePath.join(output, `${identity.xcodeName}.xcarchive`);
-  const signing = [
-    "-allowProvisioningUpdates",
-    // Automatic signing archives with a development profile first, and Apple creates one only for
-    // a team with a registered iPhone. This registers an iPhone connected to the Mac.
-    "-allowProvisioningDeviceRegistration",
-    ...(keyArgs ?? []),
-    `DEVELOPMENT_TEAM=${teamId}`,
-    "CODE_SIGN_STYLE=Automatic",
-    `CURRENT_PROJECT_VERSION=${options.buildNumber}`,
-  ];
+  const signing = archiveSigningArgs({ teamId, buildNumber: options.buildNumber, authArgs: keyArgs });
   run(
     "xcodebuild",
     [

@@ -43,6 +43,24 @@ export function xcodebuildAuthArgs(
   return args;
 }
 
+/** The xcodebuild archive signing arguments; authArgs is null to use Xcode's signed-in account. */
+export function archiveSigningArgs(input: {
+  readonly teamId: string;
+  readonly buildNumber: string;
+  readonly authArgs: ReadonlyArray<string> | null;
+}): ReadonlyArray<string> {
+  return [
+    "-allowProvisioningUpdates",
+    // Automatic signing archives with a development profile first, and Apple creates one only for
+    // a team with a registered iPhone. This registers an iPhone connected to the Mac.
+    "-allowProvisioningDeviceRegistration",
+    ...(input.authArgs ?? []),
+    `DEVELOPMENT_TEAM=${input.teamId}`,
+    "CODE_SIGN_STYLE=Automatic",
+    `CURRENT_PROJECT_VERSION=${input.buildNumber}`,
+  ];
+}
+
 /** The xcodebuild -exportArchive arguments; authArgs is null to use Xcode's signed-in account. */
 export function exportArchiveArgs(input: {
   readonly archivePath: string;

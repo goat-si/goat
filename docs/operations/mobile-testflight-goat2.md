@@ -47,6 +47,8 @@ names, and Xcode scheme names come from
      ASC_ISSUER_ID=00000000-0000-0000-0000-000000000000
      # Optional override for production external TestFlight group (default: "GOAT 2 Beta")
      # ASC_EXTERNAL_GROUP=GOAT 2 Beta
+     # Headless Mac without an Xcode account only: sign archive/export with this key
+     # GOAT2_XCODEBUILD_USE_ASC_API_KEY=1
      EOF
      chmod 600 ~/.appstoreconnect/goat2.env ~/.appstoreconnect/AuthKey_XXXXXXXXXX.p8
      ```

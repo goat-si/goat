@@ -25,9 +25,10 @@ import {
   simulatorAppProblems,
   type ArchiveFacts,
 } from "./mobile-testflight.ts";
-import { resolveAscCredentials } from "./lib/asc-testflight.ts";
+import { loadAscEnvOverlay, resolveAscCredentials } from "./lib/asc-testflight.ts";
 import {
   apiKeyArgs,
+  archiveSigningArgs,
   exportArchiveArgs,
   formatLoggedCommand,
   xcodebuildAuthArgs,
@@ -267,6 +268,13 @@ describe("xcodebuild authentication", () => {
     exportOptionsPlistPath: "/out/ExportOptions.plist",
     exportPath: "/out/export",
   } as const;
+  const baseArchiveArgs = [
+    "-allowProvisioningUpdates",
+    "-allowProvisioningDeviceRegistration",
+    "DEVELOPMENT_TEAM=U9ATA49N28",
+    "CODE_SIGN_STYLE=Automatic",
+    "CURRENT_PROJECT_VERSION=77",
+  ];
   const baseExportArgs = [
     "-exportArchive",
     "-archivePath",
@@ -286,6 +294,7 @@ describe("xcodebuild authentication", () => {
     const args = exportArchiveArgs({ ...exportInput, authArgs });
     assert.deepEqual(args, baseExportArgs);
     assert.ok(!args.some((arg) => arg.startsWith("-authenticationKey")));
+    assert.deepEqual(archiveSigningArgs({ teamId: "U9ATA49N28", buildNumber: "77", authArgs }), baseArchiveArgs);
 
     const credentials = resolveAscCredentials(ascEnv);
     assert.notEqual(credentials, null);
@@ -302,6 +311,28 @@ describe("xcodebuild authentication", () => {
     const authArgs = xcodebuildAuthArgs(options, ascEnv);
     assert.deepEqual(authArgs, keyArgs);
     assert.deepEqual(exportArchiveArgs({ ...exportInput, authArgs }), [...baseExportArgs, ...keyArgs]);
+    assert.deepEqual(archiveSigningArgs({ teamId: "U9ATA49N28", buildNumber: "77", authArgs }), [
+      ...baseArchiveArgs.slice(0, 2),
+      ...keyArgs,
+      ...baseArchiveArgs.slice(2),
+    ]);
+  });
+
+  it("reads GOAT2_XCODEBUILD_USE_ASC_API_KEY from ~/.appstoreconnect/goat2.env with the key", () => {
+    const overlay = (file: string) =>
+      loadAscEnvOverlay({}, { homeDir: "/home/tester", existsSync: () => true, readFileSync: () => file });
+    const keyFile = `ASC_KEY_PATH=/keys/AuthKey_ABC123.p8
+ASC_KEY_ID=ABC123
+ASC_ISSUER_ID=11111111-2222-3333-4444-555555555555
+`;
+    assert.deepEqual(
+      xcodebuildAuthArgs(parseOptions([]), overlay(`${keyFile}GOAT2_XCODEBUILD_USE_ASC_API_KEY=1
+`)),
+      keyArgs,
+    );
+    assert.equal(xcodebuildAuthArgs(parseOptions([]), overlay(`${keyFile}GOAT2_XCODEBUILD_USE_ASC_API_KEY=0
+`)), null);
+    assert.equal(xcodebuildAuthArgs(parseOptions([]), overlay(keyFile)), null);
   });
 
   it("passes the ASC API key to xcodebuild when GOAT2_XCODEBUILD_USE_ASC_API_KEY=1 opts in", () => {
