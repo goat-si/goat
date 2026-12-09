@@ -49,6 +49,9 @@ new fake-child deadline tests).
 
 ## Open
 
+- A routine the person steers by hand still marks that turn as a scheduled run (recursion guard).
+  That is the person's explicit choice.
+
 ## 2026-12-09: ratchet after merging goat2
 
 After merging `origin/goat2`, host-core-src-lines read 170419 / 170313, because goat2 had
@@ -57,6 +60,3 @@ pure logic over card fields with no host-core dependency) moved to
 `crates/goat2-host-ports/src/thread_rules.rs`. host-core re-exports them as
 `thread_actions::rules`, so every caller path is unchanged. host-core-src-lines is now
 170021 / 170313.
-
-- A routine the person steers by hand still marks that turn as a scheduled run (recursion guard).
-  That is the person's explicit choice.
