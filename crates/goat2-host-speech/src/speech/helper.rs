@@ -46,6 +46,8 @@ struct HelperProcs {
 
 struct HelperProc {
     tree: goat2_engine_api::spawn_guard::ProcessTree,
+    /// The engine's pid, which leads its Unix process group; Windows ends the job instead.
+    #[cfg(unix)]
     pid: Option<u32>,
 }
 
@@ -234,6 +236,7 @@ impl HelperSpeechBackend {
             .map_err(|_| failed("Could not start speech engine."))?;
         let registration = self.procs.register(HelperProc {
             tree,
+            #[cfg(unix)]
             pid: child.id(),
         });
         let stdin = child
