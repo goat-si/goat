@@ -100,7 +100,10 @@ export function BrowserEnginePill({
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
 
-  if (variant === "toolbar" && engine === "builtin" && !isRemote) {
+  // The local GOAT browser hides in the address bar, unless the host fell back to it: then the
+  // skipped engines and why stay one click away.
+  const fellBack = choice?.attempts.some((attempt) => !attempt.ok) ?? false;
+  if (variant === "toolbar" && engine === "builtin" && !isRemote && !fellBack) {
     return null;
   }
 

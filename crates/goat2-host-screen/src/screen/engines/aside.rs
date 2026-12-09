@@ -37,7 +37,9 @@ pub const RECHECK_AFTER: Duration = Duration::from_secs(30);
 
 const REPL_TITLE: &str = "GOAT agent tab";
 const READY_PROBE: &str = "console.log('ASIDE_READY')";
-const RESULT_MARK: &str = "GOAT_RESULT ";
+/// Start of the line a script prints its result on; each call adds its own random suffix, so
+/// page output mixed into the tool text cannot forge a result.
+const RESULT_MARK: &str = "GOAT_RESULT_";
 const TAB_ID_PREFIX: &str = "aside-";
 const READ_PAGE_DEFAULT_CHARS: usize = 20_000;
 const READ_PAGE_MAX_CHARS: usize = 200_000;
@@ -50,11 +52,12 @@ pub enum LaunchError {
     Failed,
 }
 
-/// A started `aside mcp` server: its stdout, its stdin and the child that ends with them.
+/// A started `aside mcp` server: its stdout, its stdin and the child that ends with them (dropping
+/// it ends the process, and on Windows its process tree).
 pub struct AsideTransport {
     pub reader: BoxedReader,
     pub writer: BoxedWriter,
-    pub child: Option<tokio::process::Child>,
+    pub child: Option<goat2_engine_api::spawn_guard::OwnedChild>,
 }
 
 /// Starts `aside mcp` servers (the real CLI, or a fake in tests).
@@ -72,7 +75,7 @@ impl AsideCli {
     pub fn find() -> Option<PathBuf> {
         let exe = if cfg!(windows) { "aside.exe" } else { "aside" };
         let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-            .map(|p| std::env::split_paths(&p).collect())
+            .map(|p| goat2_engine_api::path_env::split_paths(&p).collect())
             .unwrap_or_default();
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
             dirs.push(PathBuf::from(home).join(".local").join("bin"));
@@ -85,6 +88,7 @@ impl AsideCli {
 
 impl AsideLauncher for AsideCli {
     fn launch(&self) -> Result<AsideTransport, LaunchError> {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow as _;
         let program = Self::find().ok_or(LaunchError::NotInstalled)?;
         let mut command = tokio::process::Command::new(program);
         command
@@ -92,12 +96,16 @@ impl AsideLauncher for AsideCli {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
+            .no_console_window();
         goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
-        let mut child = command.spawn().map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => LaunchError::NotInstalled,
-            _ => LaunchError::Failed,
-        })?;
+        // Spawn lock, no console window, kill on drop and (Windows) a job for the whole tree.
+        let mut child =
+            goat2_engine_api::spawn_guard::OwnedChild::spawn(&mut command).map_err(|e| match e
+                .kind()
+            {
+                std::io::ErrorKind::NotFound => LaunchError::NotInstalled,
+                _ => LaunchError::Failed,
+            })?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(LaunchError::Failed);
         };
@@ -112,7 +120,7 @@ impl AsideLauncher for AsideCli {
 struct Session {
     client: McpStdio,
     epoch: u64,
-    _child: Option<tokio::process::Child>,
+    _child: Option<goat2_engine_api::spawn_guard::OwnedChild>,
 }
 
 enum SessionError {
@@ -154,7 +162,9 @@ pub struct AsideEngine {
 
 impl std::fmt::Debug for AsideEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AsideEngine").field("device", &self.device).finish()
+        f.debug_struct("AsideEngine")
+            .field("device", &self.device)
+            .finish()
     }
 }
 
@@ -230,7 +240,7 @@ impl AsideEngine {
             Ok(out) => classify(&out.text),
             Err(McpError::Rpc(text)) => classify(&text),
             Err(McpError::Timeout) => (EngineDiagnosisState::Busy, NEXT_BUSY),
-            Err(McpError::Closed | McpError::Protocol(_)) => {
+            Err(McpError::NotSent | McpError::Closed | McpError::Protocol(_)) => {
                 *slot = None;
                 (EngineDiagnosisState::NotRunning, NEXT_OPEN)
             }
@@ -309,16 +319,17 @@ impl AsideEngine {
             return Ran::Refused(ScreenTabRefusalReason::Disconnected);
         }
         let ran_in = session.epoch;
+        let mark = format!("{RESULT_MARK}{} ", uuid::Uuid::new_v4().simple());
         let code = format!(
-            "await (async () => {{\nconst __goatTabs = (globalThis.__goatTabs ??= new Map());\nconst out = async (t, extra = {{}}) => console.log({mark} + JSON.stringify({{ url: t.url(), title: await t.title(), ...extra }}));\n{body}\n}})();",
-            mark = js(RESULT_MARK),
+            "await (async () => {{\nconst __goatTabs = (globalThis.__goatTabs ??= new Map());\nconst __goatMark = {mark};\nconst out = async (t, extra = {{}}) => console.log(__goatMark + JSON.stringify({{ url: t.url(), title: await t.title(), ...extra }}));\n{body}\n}})();",
+            mark = js(&mark),
         );
         match session
             .client
             .call_tool("repl", json!({"title": REPL_TITLE, "code": code}), deadline)
             .await
         {
-            Ok(out) if !out.is_error => match parse_result(&out.text) {
+            Ok(out) if !out.is_error => match parse_result(&out.text, &mark) {
                 Some(value) if value.get("gone") == Some(&Value::Bool(true)) => Ran::Gone,
                 Some(value) => Ran::Value(value, ran_in),
                 None => Ran::NoAnswer,
@@ -334,6 +345,12 @@ impl AsideEngine {
             }
             // The server refused the call before running it.
             Err(McpError::Rpc(_)) => Ran::Refused(ScreenTabRefusalReason::Unavailable),
+            // The request never reached the server (it exited): nothing ran, the session is over.
+            Err(McpError::NotSent) => {
+                *slot = None;
+                self.forget_ready();
+                Ran::NotSent
+            }
             Err(McpError::Timeout) => Ran::NoAnswer,
             Err(McpError::Closed | McpError::Protocol(_)) => {
                 *slot = None;
@@ -384,9 +401,8 @@ impl AsideEngine {
             ScreenTabRequest::Reload { .. } => ("await tab.reload();\nawait out(tab);".to_owned(), true),
             ScreenTabRequest::Close { .. } => (
                 format!(
-                    "await closeTab(tab);\n__goatTabs.delete({id});\nconsole.log({mark} + '{{}}');",
+                    "await closeTab(tab);\n__goatTabs.delete({id});\nconsole.log(__goatMark + '{{}}');",
                     id = js(&key.1),
-                    mark = js(RESULT_MARK)
                 ),
                 true,
             ),
@@ -398,9 +414,8 @@ impl AsideEngine {
             _ => return refused(ScreenTabRefusalReason::UnsupportedOp),
         };
         let body = format!(
-            "const tab = __goatTabs.get({id});\nif (!tab) {{ console.log({mark} + JSON.stringify({{ gone: true }})); return; }}\n{body}",
+            "const tab = __goatTabs.get({id});\nif (!tab) {{ console.log(__goatMark + JSON.stringify({{ gone: true }})); return; }}\n{body}",
             id = js(&key.1),
-            mark = js(RESULT_MARK),
         );
         match self.run(&body, deadline, Some(epoch)).await {
             Ran::Value(value, _) => {
@@ -428,11 +443,20 @@ impl AsideEngine {
         }
     }
 
-    async fn open(&self, thread_key: &ScreenRelayThreadKey, url: &str, deadline: Instant) -> TabSend {
+    async fn open(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        url: &str,
+        deadline: Instant,
+    ) -> TabSend {
         let id = format!("{TAB_ID_PREFIX}{}", uuid::Uuid::new_v4().simple());
         let Some(tab_id) = ScreenRelayTabId::new(id.clone()) else {
             return refused(ScreenTabRefusalReason::Unavailable);
         };
+        // A full table refuses the new tab; a live tab is never forgotten to make room.
+        if self.tabs().len() >= MAX_TABS {
+            return refused(ScreenTabRefusalReason::TabLimit);
+        }
         let body = format!(
             "const tab = await openTab({url});\n__goatTabs.set({id}, tab);\nawait out(tab);",
             url = js(url),
@@ -440,13 +464,8 @@ impl AsideEngine {
         );
         match self.run(&body, deadline, None).await {
             Ran::Value(value, epoch) => {
-                let mut tabs = self.tabs();
-                if tabs.len() >= MAX_TABS
-                    && let Some(oldest) = tabs.keys().next().cloned()
-                {
-                    tabs.remove(&oldest);
-                }
-                tabs.insert((thread_key.as_str().to_owned(), id), epoch);
+                self.tabs()
+                    .insert((thread_key.as_str().to_owned(), id), epoch);
                 let tab_ref = ScreenTabRef {
                     thread_id: ThreadId::new(thread_key.as_str()),
                     tab_id,
@@ -486,7 +505,8 @@ const NEXT_UPDATE: &str = "Update the Aside CLI (aside update) so it serves the 
 const NEXT_OPEN: &str = "Open Aside on this machine; GOAT checks it again on a later tab";
 const NEXT_SIGN_IN: &str =
     "Sign in to Aside (Settings > Account > Devices, or run aside login) on this machine";
-const NEXT_BUSY: &str = "Aside did not answer within 2 seconds; GOAT checks it again on a later tab";
+const NEXT_BUSY: &str =
+    "Aside did not answer within 2 seconds; GOAT checks it again on a later tab";
 
 /// Reads the Aside CLI's own messages ("Sign in first: run 'aside login'", "Aside isn't running on
 /// this machine", "Start Aside Browser to use the local host"). Anything else reads as not running.
@@ -525,11 +545,11 @@ fn js(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
-/// The last `GOAT_RESULT {...}` line the script printed.
-fn parse_result(text: &str) -> Option<Value> {
+/// The last line the script printed with this call's `mark`.
+fn parse_result(text: &str, mark: &str) -> Option<Value> {
     text.lines()
         .rev()
-        .find_map(|line| line.trim().strip_prefix(RESULT_MARK.trim_end()))
+        .find_map(|line| line.trim_start().strip_prefix(mark))
         .and_then(|json| serde_json::from_str(json.trim()).ok())
 }
 
@@ -593,4 +613,3 @@ fn unfinished(ran: Ran, effecting: bool) -> TabSend {
 #[cfg(test)]
 #[path = "aside_tests.rs"]
 mod tests;
-

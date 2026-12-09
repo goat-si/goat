@@ -50,6 +50,31 @@ otherwise local development pages use GOAT browser; readiness is checked per dev
 ## GOAT 1
 GOAT 1 had no engine choice (PRD scope table row 18, "GOAT 2 new"), so nothing to lift. Aside behaviour
 follows the PRD and the Aside CLI 1.26 `aside mcp` tool schema (`repl` requires `title` and `code`).
+GOAT 1's preview badge is a static "in GOAT browser" label; the `TabSend` rule it carries (`NotSent` was
+never written, `NoAnswer` was written and is never replayed) is kept by the router.
+
+## Reviews (Codex xai/grok-4.7 xhigh, one round each, on 0ec0e422d3)
+- A-Gate (design): PASS, no P0/P1. P2s fixed: schemeless (`localhost:3000`) and IPv4-mapped loopback
+  count as local; only an engine that could not serve (`unavailable`, `disconnected`, `tab_limit`, with no
+  dispatched receipt) falls through to the next engine; the local toolbar pill stays visible when the
+  choice records a failed attempt; the store refuses engine reasons over 512 characters or containing
+  `://` (`is_storable_engine_reason`).
+- C-Gate (code): one P1, fixed. A dead `aside mcp` made the next open fail on write but reported it as
+  possibly landed, so the tab never fell back. Now a failed or cut write is `McpError::NotSent` ->
+  `TabSend::NotSent`, the session and the ready answer are dropped, and the router tries the next engine.
+  P2s fixed: a partly read answer survives a read deadline (buffer owned by the session, framing kept);
+  each repl call prints its result behind a random per-call marker; external tab bindings are never
+  evicted and a full Aside table refuses new opens with `tab_limit`; `listTabs` is refused while the
+  thread holds an external tab.
+
+## Follow-ups
+- Flip the default to `auto` once Aside serves observe, click and type through the persistent repl.
+- Remember an in-doubt external open per thread so a later open of the same work does not start in
+  another engine (A-Gate P2; today the in-doubt open itself is never repeated).
+- Tabs opened through `aside mcp` outlive that session: a new session sees them as the person's tabs and
+  cannot close them (`closeTab` only detaches; browser protocol methods are private to the CLI). A dead
+  session therefore leaves its tabs open in Aside.
+- `EngineChoice.device` is `this machine` when the mesh has no machine ref yet.
 
 ## Verification
 Measured on this Mac (Aside CLI 1.26.1126.1735): `aside mcp` initialize 0.13 s, `ASIDE_READY` probe 0.18 s.
@@ -61,4 +86,6 @@ Measured on this Mac (Aside CLI 1.26.1126.1735): `aside mcp` initialize 0.13 s, 
 - `cargo test -p goat2-host-screen -p goat2-contracts -p goat2-thread-store`: 1460 passed, 0 failed.
 - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` regenerated 2 TS files and 7
   schemas; the drift test passes.
+- Real Aside (opt-in `live_aside_round_trip`, `--include-ignored`): diagnose ready, open example.com in a
+  background tab, read_page, close: passed in 0.81 s.
 

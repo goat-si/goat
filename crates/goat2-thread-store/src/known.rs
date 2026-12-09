@@ -129,8 +129,18 @@ fn item(item: &TurnItem) -> Option<&'static str> {
                 if choice.attempts.len() > goat2_contracts::SCREEN_ENGINE_MAX_ATTEMPTS {
                     return Some("item.engineChoice.attempts");
                 }
+                if !goat2_contracts::is_storable_engine_reason(&choice.reason) {
+                    return Some("item.engineChoice.reason");
+                }
                 for attempt in &choice.attempts {
                     require_known!(attempt.engine, "item.engineChoice.attempts.engine");
+                    if attempt
+                        .reason
+                        .as_deref()
+                        .is_some_and(|r| !goat2_contracts::is_storable_engine_reason(r))
+                    {
+                        return Some("item.engineChoice.attempts.reason");
+                    }
                 }
             }
             for image in images {

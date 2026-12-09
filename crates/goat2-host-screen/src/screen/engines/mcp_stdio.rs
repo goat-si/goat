@@ -15,9 +15,13 @@ const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
 /// Why a call did not produce an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum McpError {
-    /// The server closed its output (it exited): the session is over.
+    /// The request was not (fully) written: the server never saw it, and the session is over.
+    NotSent,
+    /// The server closed its output (it exited) after the request was written: the session is
+    /// over and the request may have run.
     Closed,
-    /// No answer before the deadline. A request that was written may still run.
+    /// No answer before the deadline. The written request may still run; a partly read answer
+    /// is kept, so the session stays usable.
     Timeout,
     /// The server broke the protocol (bad JSON, an overlong line, a missing result).
     Protocol(&'static str),
@@ -39,6 +43,9 @@ pub(super) type BoxedWriter = Box<dyn AsyncWrite + Send + Unpin>;
 pub(super) struct McpStdio {
     reader: BufReader<BoxedReader>,
     writer: BoxedWriter,
+    /// Bytes of a line not finished yet. Kept across a read deadline, so a late answer is still
+    /// framed correctly when the next call reads it.
+    partial: Vec<u8>,
     next_id: u64,
 }
 
@@ -47,6 +54,7 @@ impl McpStdio {
         Self {
             reader: BufReader::new(reader),
             writer,
+            partial: Vec::new(),
             next_id: 1,
         }
     }
@@ -150,35 +158,40 @@ impl McpStdio {
     }
 
     async fn write(&mut self, message: &Value, deadline: Instant) -> Result<(), McpError> {
-        let mut line = serde_json::to_vec(message).map_err(|_| McpError::Protocol("encode"))?;
+        let mut line = serde_json::to_vec(message).map_err(|_| McpError::NotSent)?;
         line.push(b'\n');
         let writing = async {
             self.writer.write_all(&line).await?;
             self.writer.flush().await
         };
+        // A failed or cut write never reached the server whole: it cannot have run it.
         match tokio::time::timeout_at(deadline, writing).await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => Err(McpError::Closed),
-            Err(_) => Err(McpError::Timeout),
+            Ok(Err(_)) | Err(_) => Err(McpError::NotSent),
         }
     }
 
     async fn read_message(&mut self, deadline: Instant) -> Result<Value, McpError> {
         loop {
-            let mut line = Vec::new();
-            let mut limited = (&mut self.reader).take(MAX_LINE_BYTES + 1);
-            let reading = limited.read_until(b'\n', &mut line);
+            // read_until appends to `partial` as bytes arrive, so a deadline keeps them.
+            let limit = (MAX_LINE_BYTES + 1).saturating_sub(self.partial.len() as u64);
+            let mut limited = (&mut self.reader).take(limit);
+            let reading = limited.read_until(b'\n', &mut self.partial);
             let read = match tokio::time::timeout_at(deadline, reading).await {
                 Ok(Ok(read)) => read,
                 Ok(Err(_)) => return Err(McpError::Closed),
                 Err(_) => return Err(McpError::Timeout),
             };
-            if read == 0 {
+            if read == 0 && self.partial.last() != Some(&b'\n') {
                 return Err(McpError::Closed);
             }
-            if line.last() != Some(&b'\n') && line.len() as u64 > MAX_LINE_BYTES {
-                return Err(McpError::Protocol("line too long"));
+            if self.partial.last() != Some(&b'\n') {
+                if self.partial.len() as u64 > MAX_LINE_BYTES {
+                    return Err(McpError::Protocol("line too long"));
+                }
+                continue;
             }
+            let line = std::mem::take(&mut self.partial);
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
@@ -210,16 +223,27 @@ pub(super) mod fake {
     }
 
     /// Starts a fake server listing `tools` and answering calls with `script`. Answers the
-    /// client's reader and writer, and a count of the calls it received.
+    /// client's reader and writer, a count of the calls it received, and a handle that ends the
+    /// server (its process died).
     pub(crate) fn serve(
         tools: &'static [&'static str],
         script: CallScript,
-    ) -> (BoxedReader, BoxedWriter, Arc<AtomicUsize>) {
+    ) -> (
+        BoxedReader,
+        BoxedWriter,
+        Arc<AtomicUsize>,
+        tokio::task::AbortHandle,
+    ) {
         let (client_side, server_side) = duplex(1 << 20);
         let calls = Arc::new(AtomicUsize::new(0));
-        tokio::spawn(run(server_side, tools, script, calls.clone()));
+        let server = tokio::spawn(run(server_side, tools, script, calls.clone()));
         let (read, write) = tokio::io::split(client_side);
-        (Box::new(read), Box::new(write), calls)
+        (
+            Box::new(read),
+            Box::new(write),
+            calls,
+            server.abort_handle(),
+        )
     }
 
     async fn run(
@@ -238,7 +262,9 @@ pub(super) mod fake {
                 continue;
             };
             let result = match message["method"].as_str() {
-                Some("initialize") => Some(json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}}})),
+                Some("initialize") => Some(
+                    json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}}}),
+                ),
                 Some("tools/list") => Some(json!({
                     "tools": tools.iter().map(|name| json!({"name": name})).collect::<Vec<_>>()
                 })),
@@ -252,7 +278,9 @@ pub(super) mod fake {
                 return;
             }
             if let Some(result) = result {
-                let mut out = serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": id, "result": result})).unwrap();
+                let mut out =
+                    serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": id, "result": result}))
+                        .unwrap();
                 out.push(b'\n');
                 if write.write_all(&out).await.is_err() {
                     return;
@@ -265,4 +293,3 @@ pub(super) mod fake {
 #[cfg(test)]
 #[path = "mcp_stdio_tests.rs"]
 mod tests;
-

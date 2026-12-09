@@ -64,9 +64,14 @@ impl EngineSelection {
 
 /// Whether a page is local development work that GOAT browser serves when no engine is named:
 /// `localhost` and its subdomains, loopback and unspecified addresses (`127.0.0.0/8`, `::1`,
-/// `0.0.0.0`), `*.test`, `*.local` and `file:` pages. Unparsable URLs are not local.
+/// `0.0.0.0`, IPv4-mapped forms of those), `*.test`, `*.local` and `file:` pages. Input without a
+/// scheme (`localhost:3000`) is read as http. Unparsable URLs are not local.
 pub fn is_local_dev_url(url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(url) else {
+    let parsed = url::Url::parse(url)
+        .ok()
+        .filter(|u| u.has_host() || u.scheme() == "file")
+        .or_else(|| url::Url::parse(&format!("http://{url}")).ok());
+    let Some(parsed) = parsed else {
         return false;
     };
     if parsed.scheme() == "file" {
@@ -75,7 +80,13 @@ pub fn is_local_dev_url(url: &str) -> bool {
     match parsed.host() {
         Some(url::Host::Domain(domain)) => is_local_dev_domain(domain),
         Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+        }
         None => false,
     }
 }
@@ -190,7 +201,10 @@ pub fn choice_reason(
                 "Local development page: GOAT browser keeps its console and network logs".to_owned()
             }
             PlanWhy::Automatic => {
-                format!("{} is the first ready engine in the order Aside, Ego, GOAT browser", engine_name(chosen))
+                format!(
+                    "{} is the first ready engine in the order Aside, Ego, GOAT browser",
+                    engine_name(chosen)
+                )
             }
             PlanWhy::Requested { local_dev_page } => {
                 let mut text = format!("{} was requested with {ENGINE_ENV}", engine_name(chosen));
@@ -224,4 +238,3 @@ pub fn choice_reason(
 #[cfg(test)]
 #[path = "routing_tests.rs"]
 mod tests;
-

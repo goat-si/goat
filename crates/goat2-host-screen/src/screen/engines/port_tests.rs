@@ -2,7 +2,9 @@
 //! rule, lazy readiness checks, recorded fallbacks and per-tab affinity.
 
 use super::*;
-use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenRelayUrl, ScreenRelayValue, ScreenTabRef};
+use goat2_contracts::screen_relay::{
+    ScreenRelayTabId, ScreenRelayUrl, ScreenRelayValue, ScreenTabRef,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -173,10 +175,16 @@ async fn the_default_opens_in_goat_browser_without_checking_any_engine() {
     let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
     let (port, builtin) = routing_port(EngineSelection::Default, vec![aside.clone()]);
     let mark = port.choice_mark();
-    let sent = port.send(&thread(), open("https://example.com/"), soon()).await;
+    let sent = port
+        .send(&thread(), open("https://example.com/"), soon())
+        .await;
     assert!(is_ok(&sent));
     assert_eq!(builtin.ops(), ["open"]);
-    assert_eq!(aside.diagnoses.load(Ordering::SeqCst), 0, "no readiness check at all");
+    assert_eq!(
+        aside.diagnoses.load(Ordering::SeqCst),
+        0,
+        "no readiness check at all"
+    );
     let choice = port.choice_since(&thread(), mark).unwrap();
     assert_eq!(choice.engine, BrowserEngine::Builtin);
     assert_eq!(choice.device, "mac");
@@ -189,23 +197,45 @@ async fn automatic_routing_opens_in_aside_when_it_is_ready() {
     let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
     let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
     let mark = port.choice_mark();
-    let sent = port.send(&thread(), open("https://example.com/"), soon()).await;
+    let sent = port
+        .send(&thread(), open("https://example.com/"), soon())
+        .await;
     assert!(is_ok(&sent));
     assert_eq!(aside.ops(), ["open"]);
     assert!(builtin.ops().is_empty());
     let choice = port.choice_since(&thread(), mark).unwrap();
     assert_eq!(choice.engine, BrowserEngine::Aside);
-    assert_eq!(choice.attempts, vec![EngineAttempt { engine: BrowserEngine::Aside, ok: true, reason: None }]);
-    assert!(choice.reason.starts_with("Aside is the first ready engine"), "{}", choice.reason);
+    assert_eq!(
+        choice.attempts,
+        vec![EngineAttempt {
+            engine: BrowserEngine::Aside,
+            ok: true,
+            reason: None
+        }]
+    );
+    assert!(
+        choice.reason.starts_with("Aside is the first ready engine"),
+        "{}",
+        choice.reason
+    );
 }
 
 #[tokio::test]
 async fn local_pages_open_in_goat_browser_and_aside_is_never_asked() {
     let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
     let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
-    for url in ["http://localhost:3000/", "http://127.0.0.1:8080/", "http://[::1]/", "https://app.test/", "http://nas.local/"] {
+    for url in [
+        "http://localhost:3000/",
+        "http://127.0.0.1:8080/",
+        "http://[::1]/",
+        "https://app.test/",
+        "http://nas.local/",
+    ] {
         let mark = port.choice_mark();
-        assert!(is_ok(&port.send(&thread(), open(url), soon()).await), "{url}");
+        assert!(
+            is_ok(&port.send(&thread(), open(url), soon()).await),
+            "{url}"
+        );
         let choice = port.choice_since(&thread(), mark).unwrap();
         assert_eq!(choice.engine, BrowserEngine::Builtin, "{url}");
         assert!(choice.reason.starts_with("Local development page"), "{url}");
@@ -218,13 +248,26 @@ async fn local_pages_open_in_goat_browser_and_aside_is_never_asked() {
 #[tokio::test]
 async fn a_named_engine_wins_over_the_local_rule() {
     let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
-    let (port, builtin) = routing_port(EngineSelection::Explicit(BrowserEngine::Aside), vec![aside.clone()]);
+    let (port, builtin) = routing_port(
+        EngineSelection::Explicit(BrowserEngine::Aside),
+        vec![aside.clone()],
+    );
     let mark = port.choice_mark();
-    assert!(is_ok(&port.send(&thread(), open("http://localhost:3000/"), soon()).await));
+    assert!(is_ok(
+        &port
+            .send(&thread(), open("http://localhost:3000/"), soon())
+            .await
+    ));
     assert_eq!(aside.ops(), ["open"]);
     assert!(builtin.ops().is_empty());
     let choice = port.choice_since(&thread(), mark).unwrap();
-    assert!(choice.reason.contains("console and network logs are only in GOAT browser"), "{}", choice.reason);
+    assert!(
+        choice
+            .reason
+            .contains("console and network logs are only in GOAT browser"),
+        "{}",
+        choice.reason
+    );
 }
 
 #[tokio::test]
@@ -238,12 +281,23 @@ async fn every_skipped_engine_is_recorded_with_its_diagnosis() {
         let aside = FakeExternal::serving(BrowserEngine::Aside, state.clone());
         let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
         let mark = port.choice_mark();
-        assert!(is_ok(&port.send(&thread(), open("https://example.com/"), soon()).await));
-        assert!(aside.ops().is_empty(), "{state:?}: a not-ready engine gets no request");
+        assert!(is_ok(
+            &port
+                .send(&thread(), open("https://example.com/"), soon())
+                .await
+        ));
+        assert!(
+            aside.ops().is_empty(),
+            "{state:?}: a not-ready engine gets no request"
+        );
         assert_eq!(builtin.ops(), ["open"]);
         let choice = port.choice_since(&thread(), mark).unwrap();
         assert_eq!(choice.engine, BrowserEngine::Builtin);
-        let engines: Vec<_> = choice.attempts.iter().map(|a| (a.engine.clone(), a.ok)).collect();
+        let engines: Vec<_> = choice
+            .attempts
+            .iter()
+            .map(|a| (a.engine.clone(), a.ok))
+            .collect();
         assert_eq!(
             engines,
             vec![
@@ -261,22 +315,45 @@ async fn every_skipped_engine_is_recorded_with_its_diagnosis() {
             checked_at: String::new(),
         });
         assert_eq!(choice.attempts[0].reason.as_deref(), Some(words.as_str()));
-        assert_eq!(choice.attempts[1].reason.as_deref(), Some(routing::NO_ADAPTER_REASON));
-        assert!(choice.reason.contains("No engine before GOAT browser was ready"), "{}", choice.reason);
+        assert_eq!(
+            choice.attempts[1].reason.as_deref(),
+            Some(routing::NO_ADAPTER_REASON)
+        );
+        assert!(
+            choice
+                .reason
+                .contains("No engine before GOAT browser was ready"),
+            "{}",
+            choice.reason
+        );
     }
 }
 
 #[tokio::test]
 async fn a_named_engine_that_is_not_ready_falls_back_visibly() {
     let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::NotSignedIn);
-    let (port, builtin) = routing_port(EngineSelection::Explicit(BrowserEngine::Aside), vec![aside]);
+    let (port, builtin) =
+        routing_port(EngineSelection::Explicit(BrowserEngine::Aside), vec![aside]);
     let mark = port.choice_mark();
-    assert!(is_ok(&port.send(&thread(), open("https://example.com/"), soon()).await));
+    assert!(is_ok(
+        &port
+            .send(&thread(), open("https://example.com/"), soon())
+            .await
+    ));
     assert_eq!(builtin.ops(), ["open"]);
     let choice = port.choice_since(&thread(), mark).unwrap();
     assert_eq!(choice.engine, BrowserEngine::Builtin);
-    assert!(choice.reason.starts_with("Aside was requested but is not ready"), "{}", choice.reason);
-    assert_eq!(choice.attempts[0].reason.as_deref(), Some("not signed in: Fix it."));
+    assert!(
+        choice
+            .reason
+            .starts_with("Aside was requested but is not ready"),
+        "{}",
+        choice.reason
+    );
+    assert_eq!(
+        choice.attempts[0].reason.as_deref(),
+        Some("not signed in: Fix it.")
+    );
 }
 
 #[tokio::test]
@@ -288,12 +365,20 @@ async fn an_open_that_may_have_landed_is_never_repeated_elsewhere() {
     );
     let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
     let mark = port.choice_mark();
-    let sent = port.send(&thread(), open("https://example.com/"), soon()).await;
+    let sent = port
+        .send(&thread(), open("https://example.com/"), soon())
+        .await;
     assert!(matches!(sent, TabSend::NoAnswer));
-    assert!(builtin.ops().is_empty(), "GOAT browser must not open a second tab");
+    assert!(
+        builtin.ops().is_empty(),
+        "GOAT browser must not open a second tab"
+    );
     let choice = port.choice_since(&thread(), mark).unwrap();
     assert_eq!(choice.engine, BrowserEngine::Aside);
-    assert_eq!(choice.attempts[0].reason.as_deref(), Some("no answer; the tab may have opened"));
+    assert_eq!(
+        choice.attempts[0].reason.as_deref(),
+        Some("no answer; the tab may have opened")
+    );
 
     // An open the engine refused reached no page: the next engine may open it, on the record.
     let refusing = FakeExternal::new(
@@ -303,10 +388,17 @@ async fn an_open_that_may_have_landed_is_never_repeated_elsewhere() {
     );
     let (port, builtin) = routing_port(EngineSelection::Auto, vec![refusing]);
     let mark = port.choice_mark();
-    assert!(is_ok(&port.send(&thread(), open("https://example.com/"), soon()).await));
+    assert!(is_ok(
+        &port
+            .send(&thread(), open("https://example.com/"), soon())
+            .await
+    ));
     assert_eq!(builtin.ops(), ["open"]);
     let choice = port.choice_since(&thread(), mark).unwrap();
-    assert_eq!(choice.attempts[0].reason.as_deref(), Some("refused the tab (unavailable)"));
+    assert_eq!(
+        choice.attempts[0].reason.as_deref(),
+        Some("refused the tab (unavailable)")
+    );
 }
 
 #[tokio::test]
@@ -320,49 +412,86 @@ async fn calls_stay_on_the_engine_that_opened_the_tab_even_when_it_stops() {
         }),
     );
     let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
-    assert!(is_ok(&port.send(&thread(), open("https://example.com/"), soon()).await));
+    assert!(is_ok(
+        &port
+            .send(&thread(), open("https://example.com/"), soon())
+            .await
+    ));
     let mark = port.choice_mark();
-    let status = ScreenTabRequest::Status { tab_ref: tab_ref(THREAD, "aside-1") };
+    let status = ScreenTabRequest::Status {
+        tab_ref: tab_ref(THREAD, "aside-1"),
+    };
     let sent = port.send(&thread(), status, soon()).await;
     assert!(matches!(
         sent,
-        TabSend::Answered(ScreenTabOutcome::Refused { reason: ScreenTabRefusalReason::Disconnected, .. })
+        TabSend::Answered(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::Disconnected,
+            ..
+        })
     ));
     assert_eq!(aside.ops(), ["open", "status"]);
-    assert!(builtin.ops().is_empty(), "the call never moves to GOAT browser");
+    assert!(
+        builtin.ops().is_empty(),
+        "the call never moves to GOAT browser"
+    );
     // The cell that only used the tab still reports the tab's engine.
-    assert_eq!(port.choice_since(&thread(), mark).unwrap().engine, BrowserEngine::Aside);
+    assert_eq!(
+        port.choice_since(&thread(), mark).unwrap().engine,
+        BrowserEngine::Aside
+    );
 }
 
 #[tokio::test]
 async fn a_later_tab_in_another_engine_names_the_switch() {
     let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
     let (port, _builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
-    assert!(is_ok(&port.send(&thread(), open("https://example.com/"), soon()).await));
+    assert!(is_ok(
+        &port
+            .send(&thread(), open("https://example.com/"), soon())
+            .await
+    ));
     *aside.state.lock().unwrap() = EngineDiagnosisState::NotRunning;
     let mark = port.choice_mark();
-    assert!(is_ok(&port.send(&thread(), open("https://example.org/"), soon()).await));
+    assert!(is_ok(
+        &port
+            .send(&thread(), open("https://example.org/"), soon())
+            .await
+    ));
     let choice = port.choice_since(&thread(), mark).unwrap();
     assert_eq!(choice.engine, BrowserEngine::Builtin);
-    assert!(choice.reason.ends_with("; this thread used Aside before"), "{}", choice.reason);
+    assert!(
+        choice.reason.ends_with("; this thread used Aside before"),
+        "{}",
+        choice.reason
+    );
 }
 
 #[tokio::test]
 async fn closing_an_external_tab_forgets_it_and_unknown_tabs_go_to_goat_browser() {
     let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
     let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
-    assert!(is_ok(&port.send(&thread(), open("https://example.com/"), soon()).await));
-    let close = ScreenTabRequest::Close { tab_ref: tab_ref(THREAD, "aside-1") };
+    assert!(is_ok(
+        &port
+            .send(&thread(), open("https://example.com/"), soon())
+            .await
+    ));
+    let close = ScreenTabRequest::Close {
+        tab_ref: tab_ref(THREAD, "aside-1"),
+    };
     assert!(is_ok(&port.send(&thread(), close, soon()).await));
     // The id is forgotten: a stale call no longer reaches Aside.
-    let status = ScreenTabRequest::Status { tab_ref: tab_ref(THREAD, "aside-1") };
+    let status = ScreenTabRequest::Status {
+        tab_ref: tab_ref(THREAD, "aside-1"),
+    };
     let _ = port.send(&thread(), status, soon()).await;
     assert_eq!(aside.ops(), ["open", "close"]);
     assert_eq!(builtin.ops(), ["status"]);
 
     // A tab GOAT browser holds (a person's tab, or one opened before routing) reports GOAT browser.
     let mark = port.choice_mark();
-    let status = ScreenTabRequest::Status { tab_ref: tab_ref(THREAD, "desk-9") };
+    let status = ScreenTabRequest::Status {
+        tab_ref: tab_ref(THREAD, "desk-9"),
+    };
     assert!(is_ok(&port.send(&thread(), status, soon()).await));
     let choice = port.choice_since(&thread(), mark).unwrap();
     assert_eq!(choice.engine, BrowserEngine::Builtin);
@@ -373,25 +502,121 @@ async fn closing_an_external_tab_forgets_it_and_unknown_tabs_go_to_goat_browser(
 async fn another_threads_external_tab_never_reaches_that_engine() {
     let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
     let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
-    assert!(is_ok(&port.send(&thread(), open("https://example.com/"), soon()).await));
+    assert!(is_ok(
+        &port
+            .send(&thread(), open("https://example.com/"), soon())
+            .await
+    ));
     let other = ThreadId::new("thr_b");
     let mark = port.choice_mark();
-    let status = ScreenTabRequest::Status { tab_ref: tab_ref(THREAD, "aside-1") };
+    let status = ScreenTabRequest::Status {
+        tab_ref: tab_ref(THREAD, "aside-1"),
+    };
     let _ = port.send(&other, status, soon()).await;
     assert_eq!(aside.ops(), ["open"]);
-    assert_eq!(builtin.ops(), ["status"], "GOAT browser's own owner check refuses it");
+    assert_eq!(
+        builtin.ops(),
+        ["status"],
+        "GOAT browser's own owner check refuses it"
+    );
     assert!(port.choice_since(&other, mark).is_none());
 }
 
 #[tokio::test]
 async fn choices_are_per_thread_and_only_after_the_mark() {
     let (port, _) = routing_port(EngineSelection::Default, vec![]);
-    assert!(is_ok(&port.send(&thread(), open("https://example.com/"), soon()).await));
+    assert!(is_ok(
+        &port
+            .send(&thread(), open("https://example.com/"), soon())
+            .await
+    ));
     let mark = port.choice_mark();
     assert!(port.choice_since(&thread(), mark).is_none());
     let other = ThreadId::new("thr_b");
-    assert!(is_ok(&port.send(&other, open("https://example.com/"), soon()).await));
+    assert!(is_ok(
+        &port
+            .send(&other, open("https://example.com/"), soon())
+            .await
+    ));
     assert!(port.choice_since(&thread(), mark).is_none());
     assert!(port.choice_since(&other, mark).is_some());
 }
 
+#[tokio::test]
+async fn only_an_engine_that_could_not_serve_falls_through() {
+    use goat2_contracts::screen_relay::{
+        ScreenRelayRequestId, ScreenTabReceipt, ScreenTabReceiptKind,
+    };
+    let dispatched = || ScreenTabReceipt {
+        kind: ScreenTabReceiptKind::Dispatched,
+        request_id: ScreenRelayRequestId::new(
+            "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:1",
+        )
+        .unwrap(),
+    };
+    // A refusal that contradicts itself (dispatched) may have landed; a page refusal is the answer.
+    let outcomes: Vec<(TabSend, bool)> = vec![
+        (
+            TabSend::Answered(ScreenTabOutcome::Refused {
+                reason: ScreenTabRefusalReason::Unavailable,
+                receipt: Some(dispatched()),
+            }),
+            false,
+        ),
+        (refused(ScreenTabRefusalReason::NotAuthorized), false),
+        (refused(ScreenTabRefusalReason::MethodNotAllowed), false),
+        (refused(ScreenTabRefusalReason::Disconnected), true),
+        (refused(ScreenTabRefusalReason::TabLimit), true),
+        (TabSend::NotSent, true),
+        (TabSend::Unavailable, true),
+    ];
+    for (outcome, falls_through) in outcomes {
+        let answer = Arc::new(Mutex::new(Some(outcome)));
+        let script = {
+            let answer = answer.clone();
+            Box::new(move |_: &ScreenTabRequest| answer.lock().unwrap().take().unwrap())
+                as SendScript
+        };
+        let aside = FakeExternal::new(BrowserEngine::Aside, EngineDiagnosisState::Ready, script);
+        let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside]);
+        let sent = port
+            .send(&thread(), open("https://example.com/"), soon())
+            .await;
+        assert_eq!(builtin.ops().len(), usize::from(falls_through), "{sent:?}");
+        assert_eq!(is_ok(&sent), falls_through, "{sent:?}");
+    }
+}
+
+#[tokio::test]
+async fn listing_tabs_never_answers_from_goat_browser_while_aside_holds_one() {
+    let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
+    let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
+    assert!(is_ok(
+        &port
+            .send(&thread(), ScreenTabRequest::ListTabs {}, soon())
+            .await
+    ));
+    assert!(is_ok(
+        &port
+            .send(&thread(), open("https://example.com/"), soon())
+            .await
+    ));
+    let listed = port
+        .send(&thread(), ScreenTabRequest::ListTabs {}, soon())
+        .await;
+    assert!(matches!(
+        listed,
+        TabSend::Answered(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::UnsupportedOp,
+            ..
+        })
+    ));
+    assert_eq!(builtin.ops(), ["list_tabs"]);
+    // Another thread without external tabs still lists GOAT browser's.
+    let other = ThreadId::new("thr_b");
+    assert!(is_ok(
+        &port
+            .send(&other, ScreenTabRequest::ListTabs {}, soon())
+            .await
+    ));
+}

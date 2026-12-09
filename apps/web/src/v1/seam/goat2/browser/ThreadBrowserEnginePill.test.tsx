@@ -125,9 +125,18 @@ it("binds the pill to the engine the host reported and follows new cells live", 
   expect(aside?.getAttribute("aria-label")).toBe("Aside · mac-studio");
   await act(async () => aside?.click());
   expect(document.querySelector("[data-browser-engine-popover]")?.textContent).toContain(ASIDE_CHOICE.reason);
+  await act(async () => aside?.click());
 
-  // A later cell fell back to GOAT browser: the toolbar pill (local GOAT browser) hides again.
+  // A later cell fell back to GOAT browser: the local toolbar pill stays to show why.
   await act(async () => publish([cell("c1", { engine: "aside", engineChoice: ASIDE_CHOICE }), cell("c2", { engine: "builtin", engineChoice: FALLBACK_CHOICE })]));
+  const fallback = container.querySelector<HTMLButtonElement>('[data-browser-engine-pill="builtin"]');
+  expect(fallback).not.toBeNull();
+  await act(async () => fallback?.click());
+  expect(document.querySelector("[data-browser-engine-popover]")?.textContent).toContain("Aside · not signed in");
+
+  // A cell that chose GOAT browser with nothing skipped: the local toolbar pill hides again.
+  const plain: EngineChoice = { device: "mac-studio", engine: "builtin", reason: "GOAT browser serves agent tabs", attempts: [{ engine: "builtin", ok: true }] };
+  await act(async () => publish([cell("c3", { engine: "builtin", engineChoice: plain })]));
   expect(container.querySelector("[data-browser-engine-pill]")).toBeNull();
 });
 

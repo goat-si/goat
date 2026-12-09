@@ -12,7 +12,8 @@ use crate::screen::browser_helper::request_tab;
 use crate::screen::relay::{TabPort, TabSend, TabUnavailableReason};
 use async_trait::async_trait;
 use goat2_contracts::screen_relay::{
-    ScreenRelayThreadKey, ScreenTabOutcome, ScreenTabRefusalReason, ScreenTabRequest,
+    ScreenRelayThreadKey, ScreenTabOutcome, ScreenTabReceiptKind, ScreenTabRefusalReason,
+    ScreenTabRequest,
 };
 use goat2_contracts::{
     BrowserEngine, EngineAttempt, EngineChoice, EngineDiagnosis, EngineDiagnosisState, ThreadId,
@@ -79,18 +80,34 @@ impl RouteState {
         }
     }
 
+    /// Past [MAX_TRACKED] only GOAT browser bindings are forgotten: losing an external one would
+    /// send that tab's next call to GOAT browser.
     fn record_tab(&mut self, key: (String, String), engine: BrowserEngine, choice: EngineChoice) {
         let seq = self.next();
-        self.tabs.insert(key, TabRoute { engine, choice, seq });
+        self.tabs.insert(
+            key,
+            TabRoute {
+                engine,
+                choice,
+                seq,
+            },
+        );
         if self.tabs.len() > MAX_TRACKED
             && let Some(oldest) = self
                 .tabs
                 .iter()
+                .filter(|(_, route)| route.engine == BrowserEngine::Builtin)
                 .min_by_key(|(_, route)| route.seq)
                 .map(|(key, _)| key.clone())
         {
             self.tabs.remove(&oldest);
         }
+    }
+
+    fn holds_external_tab(&self, thread_key: &str) -> bool {
+        self.tabs.iter().any(|((thread, _), route)| {
+            thread == thread_key && route.engine != BrowserEngine::Builtin
+        })
     }
 }
 
@@ -258,13 +275,25 @@ impl RoutingTabPort {
 }
 
 /// True when a send provably changed nothing, so trying the next engine opens no second tab.
+///
+/// Only an engine that could not serve at all (unavailable, disconnected, out of tabs) falls
+/// through. Any other refusal (a blocked page, a permission) is the answer for this open, and a
+/// refusal whose receipt says the request was dispatched (or is unknown) may have landed.
 fn nothing_reached_a_page(sent: &TabSend) -> bool {
-    matches!(
-        sent,
-        TabSend::Unavailable
-            | TabSend::NotSent
-            | TabSend::Answered(ScreenTabOutcome::Refused { .. })
-    )
+    match sent {
+        TabSend::Unavailable | TabSend::NotSent => true,
+        TabSend::Answered(ScreenTabOutcome::Refused { reason, receipt }) => {
+            matches!(
+                reason,
+                ScreenTabRefusalReason::Unavailable
+                    | ScreenTabRefusalReason::Disconnected
+                    | ScreenTabRefusalReason::TabLimit
+            ) && receipt
+                .as_ref()
+                .is_none_or(|r| r.kind == ScreenTabReceiptKind::Refused)
+        }
+        _ => false,
+    }
 }
 
 fn attempt(engine: &BrowserEngine, sent: &TabSend) -> EngineAttempt {
@@ -338,6 +367,12 @@ impl TabPort for RoutingTabPort {
                 .open(thread, &thread_key, request, deadline, upload_roots)
                 .await;
         }
+        // GOAT browser's list would leave out this thread's tabs in another engine.
+        if matches!(request, ScreenTabRequest::ListTabs {})
+            && self.lock().holds_external_tab(thread_key.as_str())
+        {
+            return refused(ScreenTabRefusalReason::UnsupportedOp);
+        }
         let target = request_tab(&request)
             .map(|tab| {
                 (
@@ -403,4 +438,3 @@ impl TabPort for RoutingTabPort {
 #[cfg(test)]
 #[path = "port_tests.rs"]
 mod tests;
-

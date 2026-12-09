@@ -31,10 +31,12 @@ pub fn host_routing_port(
     let selection = EngineSelection::from_env();
     let device = device.into();
     let externals: Vec<Arc<dyn ExternalTabEngine>> = if selection.uses_external_engines() {
-        vec![Arc::new(AsideEngine::new(device.clone(), Arc::new(AsideCli)))]
+        vec![Arc::new(AsideEngine::new(
+            device.clone(),
+            Arc::new(AsideCli),
+        ))]
     } else {
         Vec::new()
     };
     RoutingTabPort::new(builtin, externals, selection, device)
 }
-

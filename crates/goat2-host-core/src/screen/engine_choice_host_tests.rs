@@ -178,4 +178,3 @@ async fn screen_run_reports_the_engine_its_tab_used() {
     assert_eq!(rows[1], (None, None));
     host.shutdown().await;
 }
-
