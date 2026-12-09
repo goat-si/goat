@@ -19,6 +19,7 @@
 use std::cmp::Ordering;
 
 use goat2_contracts::HostPressureLevel;
+use serde_json::{Value, json};
 
 use crate::admission::{DrainState, FencedRefusal, PlacementKey, TargetAnswer};
 
@@ -384,6 +385,55 @@ impl PlacementRanking {
             candidates: self.skipped.len(),
             reasons,
         })
+    }
+
+    /// The placement answer both `machine.placement` and `host.status {placement}` give:
+    /// `recommended` (absent when none, null for the local host), `eligible` in rank order with
+    /// their held heavy slots, `skipped` with every reason, and `noEligibleHost` (`code`,
+    /// `candidates`, per-reason counts) when nothing is eligible.
+    pub fn to_json(&self) -> serde_json::Map<String, Value> {
+        let eligible: Vec<Value> = self
+            .eligible
+            .iter()
+            .map(|r| {
+                json!({
+                    "rank": r.rank,
+                    "host": r.host_key,
+                    "score": r.score,
+                    "pressure": r.pressure_level,
+                    "loadPerCore": r.load_per_core,
+                    "running": r.running,
+                    "heavySlots": r.heavy_slots,
+                    "relayed": r.relayed,
+                })
+            })
+            .collect();
+        let skipped: Vec<Value> = self
+            .skipped
+            .iter()
+            .map(|s| {
+                let reasons: Vec<&'static str> = s.reasons.iter().map(|r| r.as_str()).collect();
+                json!({ "host": s.host_key, "reasons": reasons })
+            })
+            .collect();
+        let mut out = serde_json::Map::new();
+        if let Some(rec) = &self.recommended {
+            out.insert("recommended".into(), json!(rec));
+        }
+        out.insert("eligible".into(), Value::Array(eligible));
+        out.insert("skipped".into(), Value::Array(skipped));
+        if let Some(none) = self.no_eligible_host() {
+            let reasons: serde_json::Map<String, Value> = none
+                .reasons
+                .iter()
+                .map(|(reason, n)| (reason.as_str().to_owned(), json!(n)))
+                .collect();
+            out.insert(
+                "noEligibleHost".into(),
+                json!({ "code": NoEligibleHost::CODE, "candidates": none.candidates, "reasons": reasons }),
+            );
+        }
+        out
     }
 }
 

@@ -15,7 +15,7 @@ use goat2_fleet::admission::{
     admit_with_drain_state,
 };
 use goat2_fleet::placement::{
-    NoEligibleHost, PlacementCandidate, PlacementProvider, PlacementRanking, PlacementRequirements,
+    PlacementCandidate, PlacementProvider, PlacementRanking, PlacementRequirements,
     score_and_rank_candidates,
 };
 use goat2_fleet::{RelayTrafficCounters, project_fleet_machine_telemetry};
@@ -1018,65 +1018,6 @@ pub fn select_placement_target(
     score_and_rank_candidates(candidates, reqs)
 }
 
-/// The placement answer both `machine.placement` and `host.status {placement}` give: the
-/// recommendation, the eligible machines in rank order with their held heavy slots, the skipped
-/// ones with every reason, and `noEligibleHost` (code `no_eligible_host` and reason counts) when
-/// nothing is eligible.
-pub(crate) fn placement_ranking_json(ranking: &PlacementRanking) -> serde_json::Map<String, Value> {
-    let eligible: Vec<Value> = ranking
-        .eligible
-        .iter()
-        .map(|r| {
-            json!({
-                "rank": r.rank,
-                "host": r.host_key,
-                "score": r.score,
-                "pressure": r.pressure_level,
-                "loadPerCore": r.load_per_core,
-                "running": r.running,
-                "heavySlots": r.heavy_slots,
-                "relayed": r.relayed,
-            })
-        })
-        .collect();
-    let skipped: Vec<Value> = ranking
-        .skipped
-        .iter()
-        .map(|s| {
-            let reasons: Vec<&'static str> = s.reasons.iter().map(|r| r.as_str()).collect();
-            json!({
-                "host": s.host_key,
-                "reasons": reasons,
-            })
-        })
-        .collect();
-    let mut out = serde_json::Map::new();
-    if let Some(rec) = &ranking.recommended {
-        out.insert(
-            "recommended".into(),
-            rec.as_ref().map_or(Value::Null, |h| json!(h)),
-        );
-    }
-    out.insert("eligible".into(), Value::Array(eligible));
-    out.insert("skipped".into(), Value::Array(skipped));
-    if let Some(none) = ranking.no_eligible_host() {
-        let reasons: serde_json::Map<String, Value> = none
-            .reasons
-            .iter()
-            .map(|(reason, n)| (reason.as_str().to_owned(), json!(n)))
-            .collect();
-        out.insert(
-            "noEligibleHost".into(),
-            json!({
-                "code": NoEligibleHost::CODE,
-                "candidates": none.candidates,
-                "reasons": reasons,
-            }),
-        );
-    }
-    out
-}
-
 /// A bound remote machine as a placement candidate. `online`: its fleet row is Online
 /// (PenLinks::fleet_machines, as `host.status` ranks). A machine that went offline, whose host
 /// stopped answering or that needs an update is unreachable even while its last status is still
@@ -1761,7 +1702,7 @@ pub(crate) async fn placement(
         prefer_direct: args.prefer_direct.unwrap_or(true),
     };
     let ranking = select_placement_target(&candidates, &reqs);
-    let out_map = placement_ranking_json(&ranking);
+    let out_map = ranking.to_json();
     let mut out = Value::Object(out_map);
     crate::control::redact_host_value(host, &mut out);
     SurfaceResult::ok(out)

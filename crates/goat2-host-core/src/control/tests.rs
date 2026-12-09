@@ -3224,9 +3224,7 @@ async fn provider_diagnosis_returns_when_probe_hangs() {
 /// and say why when nothing is left.
 #[test]
 fn a_lost_machine_with_a_cached_status_is_skipped_and_the_next_one_is_placed() {
-    use super::machine::{
-        placement_ranking_json, remote_placement_candidate, select_placement_target,
-    };
+    use super::machine::{remote_placement_candidate, select_placement_target};
     use goat2_fleet::admission::DrainState;
     use goat2_fleet::placement::PlacementRequirements;
 
@@ -3292,7 +3290,7 @@ fn a_lost_machine_with_a_cached_status_is_skipped_and_the_next_one_is_placed() {
     // "fast" goes away: its cached status still looks best, but placement moves to "steady".
     let lost = select_placement_target(&candidates(false, true), &reqs);
     assert_eq!(lost.recommended, Some(Some("steady".to_owned())));
-    let out = Value::Object(placement_ranking_json(&lost));
+    let out = Value::Object(lost.to_json());
     assert_eq!(out["recommended"], "steady");
     assert_eq!(out["eligible"][0]["heavySlots"], 2);
     assert_eq!(
@@ -3303,7 +3301,7 @@ fn a_lost_machine_with_a_cached_status_is_skipped_and_the_next_one_is_placed() {
 
     // Both gone: no recommendation, and a structured reason.
     let none = select_placement_target(&candidates(false, false), &reqs);
-    let out = Value::Object(placement_ranking_json(&none));
+    let out = Value::Object(none.to_json());
     assert!(out.get("recommended").is_none());
     assert_eq!(
         out["noEligibleHost"],

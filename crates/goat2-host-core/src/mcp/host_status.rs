@@ -953,7 +953,7 @@ fn rank_placement(entries: &[&EvaluatedEntry], reqs: &HostStatusPlacementArgs) -
     let candidates: Vec<PlacementCandidate> = entries.iter().map(|e| e.candidate.clone()).collect();
     let placement_reqs = placement_requirements(reqs);
     let ranking = crate::control::machine::select_placement_target(&candidates, &placement_reqs);
-    let out = crate::control::machine::placement_ranking_json(&ranking);
+    let out = ranking.to_json();
     Value::Object(out)
 }
 
