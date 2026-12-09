@@ -120,7 +120,9 @@ const platformEngineOps = (): EngineGroupOps => ({
  * published, so a later host that got the same pid is never taken for it), and only a group whose
  * leader still has the recorded identity (start time + executable, as kill_leftovers), so a reused
  * group id is never signalled. POSIX only. The identity probes run at once under one deadline that
- * never waits for a probe to exit; nothing is signalled after it. Resolves with the groups signalled.
+ * never waits for a probe to exit; each group is signalled right after its own probe matched (a result
+ * kept while slower probes run could outlive its group), and nothing after the deadline. Resolves with
+ * the groups signalled.
  */
 export async function endRecordedEngineGroups(
   dataDir: string | undefined,
@@ -151,24 +153,24 @@ export async function endRecordedEngineGroups(
     candidates.push({ pgid, identity });
   }
   if (candidates.length === 0) return [];
+  const ended: number[] = [];
+  let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<"late">((resolveLate) => {
     timer = setTimeout(() => resolveLate("late"), deadlineMs);
   });
-  const probe = async (group: { pgid: number; identity: string }) =>
-    (await ops.identity(group.pgid).catch(() => null)) === group.identity ? group.pgid : null;
-  const outcome = await Promise.race([Promise.all(candidates.map(probe)), deadline]);
+  const probe = async (group: { pgid: number; identity: string }): Promise<void> => {
+    const now = await ops.identity(group.pgid).catch(() => null);
+    if (expired || now !== group.identity) return;
+    ops.kill(group.pgid);
+    ended.push(group.pgid);
+  };
+  const outcome = await Promise.race([Promise.all(candidates.map(probe)).then(() => "done" as const), deadline]);
   clearTimeout(timer);
   if (outcome === "late") {
-    log(`engine groups of host pid ${hostPid} not checked within ${deadlineMs} ms; left to the next host start`);
-    return [];
-  }
-  const ended: number[] = [];
-  for (const pgid of outcome) {
-    if (pgid === null) continue;
-    ops.kill(pgid);
-    ended.push(pgid);
+    expired = true;
+    log(`some engine groups of host pid ${hostPid} not checked within ${deadlineMs} ms; left to the next host start`);
   }
   if (ended.length > 0) log(`ended engine groups ${ended.join(", ")} that host pid ${hostPid} left behind`);
-  return ended;
+  return [...ended];
 }

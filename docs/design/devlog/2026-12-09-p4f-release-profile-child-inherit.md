@@ -77,6 +77,10 @@ already on `goat2`: root `Cargo.toml` `[profile.release]` has `lto = "thin"`, `s
   P1 unbounded serial probes on quit (fixed: one deadline); P2 the identity is second-granular start time +
   command name and there is a gap between probe and signal; the host's own `kill_leftovers` shares it
   (fix forward, not changed here).
+- Review r2 (same reviewer, final round): P1 a verified group waited for slower probes before its signal, so
+  its pgid could be reused meanwhile (fixed: each group is signalled right after its own probe matched, red test
+  first); P2 a host that starts an engine and crashes before it is ready has no captured instance, so its engines
+  wait for the next host start (fix forward: engines start only for runs on a ready host).
 - Observed: the two new supervisor tests (quit after a shutdown that ran out of grace; crash recovery) failed
   before the wiring (engine group alive) and pass after; the identity test proves a reused pgid and another
   host's record are never signalled.

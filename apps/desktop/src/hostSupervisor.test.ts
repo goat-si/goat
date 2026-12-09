@@ -682,3 +682,39 @@ test("engine cleanup is bounded by one deadline even when identity probes never 
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("a verified engine group is signalled as soon as its own probe answers, not after slower ones", { skip: process.platform === "win32", timeout: 5_000 }, async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "goat2-desktop-engine-"));
+  try {
+    const sent: number[] = [];
+    let sentWhenSlowAnswered: number[] | null = null;
+    let fastSignalled: () => void = () => undefined;
+    const fastWasSignalled = new Promise<void>((resolve) => {
+      fastSignalled = resolve;
+    });
+    writeFileSync(
+      join(dataDir, "host.json"),
+      JSON.stringify({ pid: 4242, pgid: 4242, port: 1, generation: 1, instance: "ours", engineGroups: [{ pgid: 6161, identity: "same" }, { pgid: 5151, identity: "slow" }] }),
+    );
+    const ended = await endRecordedEngineGroups(dataDir, 4242, "ours", () => undefined, {
+      platform: "linux",
+      alive: () => true,
+      identity: async (pid) => {
+        if (pid === 6161) return "same";
+        // The slow probe answers only once the fast group was signalled: code that holds every signal until all
+        // probes answered never gets there, the deadline wins and nothing is signalled.
+        await fastWasSignalled;
+        sentWhenSlowAnswered = [...sent];
+        return "slow";
+      },
+      kill: (pgid) => {
+        sent.push(pgid);
+        if (pgid === 6161) fastSignalled();
+      },
+    }, 1_000);
+    assert.deepEqual(sentWhenSlowAnswered, [6161], "a verified group waited for slower probes (its pgid could be reused meanwhile)");
+    assert.deepEqual([...ended].sort(), [5151, 6161]);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
