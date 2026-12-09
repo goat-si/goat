@@ -533,6 +533,10 @@ pub const SCREEN_CODE_SKILL_CORE: &str = "<screen_code>\n\
 shell/API (data, plumbing) > `screen.tab()` (web) > `screen.app()` (desktop) > `screen.phone()` (iOS/Android); never `screen.app()` on web. Phones, simulators, emulators: UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback. Run `goat_screen_run` cells; batch decided steps, observe at end.\n\
 </screen_code>";
 
+/// The phone sentence of [SCREEN_CODE_SKILL_CORE]: left out of a session's `<screen_code>` when its
+/// `<phone_use>` core (which carries the whole phone routing rule) is resident too (SB-07).
+pub const SCREEN_CODE_PHONE_RULE: &str = " Phones, simulators, emulators: UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback.";
+
 /// Compact resident pointer for `phone-use` (Codex caps each resident block at 4,000 B).
 /// Lives here so the prompt-budget ratchet (`scripts/lib/ratchets-prompt-budget.ts`) measures
 /// it with the other resident skill cores; `phone_use.rs` re-exports it.

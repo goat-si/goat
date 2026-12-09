@@ -1176,3 +1176,93 @@ async fn host_title_regeneration_works_with_non_codex_engine_claude() {
     assert_eq!(card(&t, &id).title, "Claude Host Title");
     assert_eq!(card(&t, &id).title_source, Some(TitleSource::Auto));
 }
+
+/// SB-10: a background model whose provider names its effort option `effort` (Claude, fx) keeps
+/// that effort on the title call; before, only an option named `reasoningEffort` reached it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_title_call_keeps_the_background_model_s_effort_under_any_reasoning_option_name() {
+    let t = open(Duration::from_secs(10)).await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Generated", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    t.host
+        .command(frame(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "set-effort",
+            "clientRequestId": "set-effort",
+            "textGenerationModelSelection": {
+                "instanceId": "codex",
+                "model": "test-model",
+                "options": [{"id": "effort", "value": "high"}]
+            }
+        })))
+        .await
+        .unwrap();
+    let id = answered_thread(&t, "effort-title").await;
+    t.host
+        .command(regenerate_frame("regen-effort", &id))
+        .await
+        .unwrap();
+    eventually("title completion", || outcome(&t, &id).is_some()).await;
+    let efforts: Vec<Option<String>> = t
+        .fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::GenerateText {
+                reasoning_effort, ..
+            } => Some(reasoning_effort),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(efforts, vec![Some("high".to_owned())]);
+}
+
+/// SB-07: the automatic first-message title never competes with the thread's own first start.
+/// The start is held; the title's provider call must not run until the run reached its engine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_title_waits_until_the_first_run_reached_its_engine() {
+    let t = open(Duration::from_secs(30)).await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Release Plan", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    t.fake.hold_starts(true);
+    let id = start_untitled(&t, "first-start", "plan the release train for friday").await;
+    eventually("the thread's process start is held", || {
+        t.fake.starts_in_flight() == 1
+    })
+    .await;
+    // The held start is the event; the window only bounds how long the title gets to jump it.
+    let jumped = tokio::time::timeout(Duration::from_secs(2), async {
+        while text_calls(&t).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .is_ok();
+    assert!(
+        !jumped,
+        "the title reached its provider while the thread's own start was still held"
+    );
+    t.fake.hold_starts(false);
+    eventually("titled", || card(&t, &id).title == "Release Plan").await;
+    let calls = t.fake.calls();
+    let turn = calls
+        .iter()
+        .position(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == &id))
+        .expect("the first turn reached the engine");
+    let title = calls
+        .iter()
+        .position(|c| matches!(c, FakeCall::GenerateText { .. }))
+        .expect("the title call");
+    assert!(
+        turn < title,
+        "the title ran before the first turn: {calls:?}"
+    );
+}

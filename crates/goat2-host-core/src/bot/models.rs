@@ -27,7 +27,9 @@ use crate::core::Host;
 
 const CHECKING_STATUS_MESSAGE: &str = "Checking status…";
 
-fn is_reasoning_option_id(id: &str) -> bool {
+/// The option ids providers give their reasoning effort (`reasoningEffort` Codex, `effort` Claude
+/// and fx, `thinkingLevel` Pi, ...): read through [crate::core::instructions::extract_reasoning_effort].
+pub(crate) fn is_reasoning_option_id(id: &str) -> bool {
     matches!(
         id,
         "reasoningEffort" | "effort" | "thinkingLevel" | "reasoning_effort" | "thought_level"
