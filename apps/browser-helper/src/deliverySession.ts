@@ -6,7 +6,8 @@
 // - the values GOAT filled into a page for this thread (remember), in every form a page could echo them in
 //   (verbatim, JSON, URL- and form-encoded, digits of a numeric value; compared in lower case);
 // - the delivered tail (last TAIL_CHARS characters): a reply is checked joined to it, and any form that ends inside
-//   the new text refuses the reply (contiguous rule);
+//   the new text refuses the reply (contiguous rule). A short form (under 4 characters, or 3 to 6 digits) counts only
+//   as a whole word, as the per-reply redactor and the desktop mask it, so a CVC is not found inside a port number;
 // - a coverage map per form: every delivered token of MIN_FRAGMENT or more characters that is a substring of a form
 //   marks the positions it covers. A reply that would complete a form's coverage is refused, and nothing of it is
 //   recorded (non-adjacent rule);
@@ -47,6 +48,19 @@ const LOW_ENTROPY_TOKENS: ReadonlySet<string> = new Set(["on", "off", "true", "f
 function tracksCoverage(value: string): boolean {
   const trimmed = value.trim();
   return trimmed.length >= COVERAGE_MIN_VALUE && !LOW_ENTROPY_TOKENS.has(trimmed.toLowerCase());
+}
+
+/** Short forms match only as whole words (createDynamicSecretRedactor in dynamicSecrets.ts uses the same rule). */
+function matchesAsWordOnly(form: string): boolean {
+  return form.length < 4 || /^\d{3,6}$/.test(form);
+}
+
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+
+function isWordBoundaryMatch(text: string, at: number, length: number): boolean {
+  const before = at > 0 ? text[at - 1] : undefined;
+  const after = text[at + length];
+  return (before === undefined || !WORD_CHAR.test(before)) && (after === undefined || !WORD_CHAR.test(after));
 }
 
 /** The forms a value is tracked in (lower case): verbatim, JSON, URL-encoded, form-encoded, digits of a numeric value. */
@@ -188,8 +202,11 @@ export class DeliverySessions {
     const lowerTail = session.tail.toLowerCase();
     const combined = lowerTail + joined.toLowerCase();
     for (const form of session.coverage.keys()) {
+      const wordOnly = matchesAsWordOnly(form);
       for (let at = combined.indexOf(form); at !== -1; at = combined.indexOf(form, at + 1)) {
-        if (at + form.length > lowerTail.length) return { kind: "refused", reason: "redaction_refused" };
+        if (at + form.length <= lowerTail.length) continue;
+        if (wordOnly && !isWordBoundaryMatch(combined, at, form.length)) continue;
+        return { kind: "refused", reason: "redaction_refused" };
       }
     }
     // Coverage rule: tentative marks first; a completed form refuses the whole reply.

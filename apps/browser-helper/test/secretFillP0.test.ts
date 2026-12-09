@@ -9,6 +9,7 @@ import * as NodeHttp from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, it } from "vitest";
 import { discoverBrowserExecutable } from "../src/browserDiscovery.ts";
+import { DeliverySessions } from "../src/deliverySession.ts";
 import { TabGuardStore } from "../src/tabGuards.ts";
 import { TabManager } from "../src/tabManager.ts";
 import { executeTabSecretFill } from "../src/tabSecretFill.ts";
@@ -150,6 +151,18 @@ describe("Browser 4.1 secret fill P0 invariants", () => {
     } finally {
       await manager.shutdown();
     }
+  });
+
+  it("(a) the delivery fence matches a short value only as a whole word, a long one anywhere", () => {
+    const fence = new DeliverySessions();
+    assert.equal(fence.remember("t", ["987", "4111222233334444"]), true);
+    // A CVC inside a port number or across adjacent fields that run on into a word is not the CVC.
+    assert.deepEqual(fence.admit("t", ["http://127.0.0.1:38987/cards", "1000001", "98", "7x"]), { kind: "admitted" });
+    assert.deepEqual(fence.admit("t", ["cvc: 987."]), { kind: "refused", reason: "redaction_refused" });
+    // A card number inside a longer run of digits is still the card number.
+    assert.deepEqual(fence.admit("t", ["id 9041112222333344445"]), { kind: "refused", reason: "redaction_refused" });
+    // Another thread never filled these values.
+    assert.deepEqual(fence.admit("u", ["cvc: 987."]), { kind: "admitted" });
   });
 
   it("(b) going back to the filled history entry engages the fence again", async () => {
