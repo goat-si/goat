@@ -1,4 +1,7 @@
 use super::*;
+use goat2_contracts::MemoryFileKind;
+use goat2_memory::paths::sanitize_slug;
+use serde_json::json;
 use goat2_contracts::MemoryMatchKind;
 
 fn sample_hit(path: &str, excerpt: &str, revision: &str) -> MemorySearchHit {
