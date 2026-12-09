@@ -164,4 +164,43 @@ describe("useThreadActionMenu Command Palette actions & remote thread support", 
     });
     expect(commandSpy).not.toHaveBeenCalled();
   });
+
+  it("says a remote action waits for host status while the flags are unknown, and not connected while the host is away", async () => {
+    const remoteCard = makeCard("t-remote-unknown", { machine: { nodeId: "node-mac-studio", name: "Mac Studio" } });
+    const remoteEnvId = EnvironmentId.make("peer:node-mac-studio");
+    const remoteIds = ["pin", "settle", "rename", "regenerate-title"];
+    async function menuFor(connect: "open" | "never") {
+      const world = demoWorld();
+      world.threads[remoteCard.id] = { card: remoteCard, lines: [] };
+      const client = new HostClient(new FakeHost(world, { connect }), { outbox: memoryStorage(), cache: null, demo: null });
+      vi.spyOn(client, "remoteThreadCommands").mockReturnValue(null);
+      vi.spyOn(client, "remoteSideChatFork").mockReturnValue(null);
+      if (connect === "never") vi.spyOn(client, "getSnapshot").mockReturnValue({ ...client.getSnapshot(), state: { ...client.getSnapshot().state, cards: { [remoteCard.id]: remoteCard } } } as never);
+      let readMenuRef: (() => ThreadActionMenuResult | null) | null = null;
+      function Harness() {
+        readMenuRef = useThreadActionMenu({ threadRef: scopeThreadRef(remoteEnvId, ThreadId.make(remoteCard.id)), projectCwd: "/remote/repo" }).readMenu;
+        return null;
+      }
+      await act(async () => {
+        root.render(createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(V1I18n, { children: createElement(Harness) }),
+        }));
+        await new Promise((r) => setTimeout(r, 25));
+      });
+      const menu = readMenuRef?.();
+      expect(menu, connect).not.toBeNull();
+      return menu!.items.filter((item) => remoteIds.includes(item.id));
+    }
+    for (const item of await menuFor("open")) {
+      expect(item.disabled, item.id).toBe(true);
+      expect(item.detail).toBe(`${item.label} on Mac Studio waits for GOAT 2 on this machine to report what it forwards`);
+    }
+    const away = await menuFor("never");
+    expect(away.length).toBeGreaterThan(0);
+    for (const item of away) {
+      expect(item.disabled, item.id).toBe(true);
+      expect(item.detail, item.id).toBe("Not connected to GOAT host.");
+    }
+  });
 });
