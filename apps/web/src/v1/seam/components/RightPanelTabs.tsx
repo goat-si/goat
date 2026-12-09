@@ -16,13 +16,15 @@ import type {
 } from "@goat/contracts";
 import { getTerminalLabel } from "@goat/shared/terminalLabels";
 import {
-  SmartphoneIcon as Smartphone,
+  BrowserUseIcon as Globe2,
+  PhoneUseIcon as Smartphone,
+} from "../../../components/icons/SurfaceUseIcons.tsx";
+import {
   ChevronDownIcon as ChevronDown,
   ChevronLeftIcon as ChevronLeft,
   ChevronRightIcon as ChevronRight,
   FileDiffIcon as FileDiff,
   FilesIcon as Files,
-  GlobeIcon as Globe2,
   PlusIcon as Plus,
   MessagesSquareIcon,
   TerminalIcon as TerminalSquare,

@@ -503,6 +503,83 @@ export function withLostHtmlRender(w: FakeWorld): FakeWorld {
   return w;
 }
 
+/** Verification scene "v1-3use-chips": real goat_screen_run rows for Browser, Computer, and Phone Use
+ * with host-sanitized targets and live/completed verbs for e2e/surface-icons-live-chips.spec.ts. */
+export function withSurfaceUseChips(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"];
+  if (!t) return w;
+  const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-a");
+  if (i < 0) return w;
+  const at = "2026-11-28T15:34:11Z";
+  const browserRow = line(0, at, {
+    type: "item.completed",
+    runId: "run-b1",
+    engineLocator: null,
+    item: item("t-billing", "run-b1", "b1-screen-browser", at, {
+      type: "dynamic_tool",
+      toolName: "goat_screen_run",
+      input: { code: "await screen.tab().navigate('https://github.com')" },
+      outputOmitted: true,
+      outputMeta: {
+        screenRun: {
+          title: "Inspect PR checks",
+          status: "completed",
+          durationMs: 1240,
+          actionCount: 2,
+          targets: [{ kind: "tab", label: "github.com", tabId: "tab-gh" }],
+          calls: [{ method: "navigate_tab", verb: "open", outcome: "confirmed", durationMs: 320 }],
+        },
+      },
+    } as never),
+  });
+  const computerRow = line(0, at, {
+    type: "item.completed",
+    runId: "run-b1",
+    engineLocator: null,
+    item: item("t-billing", "run-b1", "b1-screen-computer", at, {
+      type: "dynamic_tool",
+      toolName: "goat_screen_run",
+      input: { code: "await screen.app('Notes').click()" },
+      outputOmitted: true,
+      outputMeta: {
+        screenRun: {
+          title: "Capture release notes",
+          status: "completed",
+          durationMs: 890,
+          actionCount: 3,
+          targets: [{ kind: "app", label: "Notes", bundleId: "com.apple.Notes" }],
+          calls: [{ method: "click", verb: "click", outcome: "confirmed", durationMs: 95 }],
+        },
+      },
+    } as never),
+  });
+  const phoneRow = line(0, at, {
+    type: "item.completed",
+    runId: "run-b1",
+    engineLocator: null,
+    item: item("t-billing", "run-b1", "b1-screen-phone", at, {
+      type: "dynamic_tool",
+      toolName: "goat_screen_run",
+      input: { code: "await screen.phone().tap()" },
+      outputOmitted: true,
+      outputMeta: {
+        screenRun: {
+          title: "Verify simulator settings",
+          status: "running",
+          durationMs: 2100,
+          actionCount: 2,
+          targets: [{ kind: "phone", label: "GOAT Dev iPhone · Settings", bundleId: "com.apple.Preferences" }],
+          calls: [{ method: "phone_tap", verb: "tap", outcome: "confirmed", durationMs: 140 }],
+          steps: ["phoneBind", "phoneObserve", "phoneTap"],
+        },
+      },
+    } as never),
+  });
+  t.lines.splice(i, 0, browserRow, computerRow, phoneRow);
+  t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
+  return w;
+}
+
 /** Rich blocks a reply can hold, in the order a person meets them: a paragraph, a short table, a 12-column table, a
  * chart-json card, a live-html visual and a Mermaid diagram. Used by verification scene "v1-rich-blocks". */
 export const RICH_BLOCKS_MARKDOWN = [

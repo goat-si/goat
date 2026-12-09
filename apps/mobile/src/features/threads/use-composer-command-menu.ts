@@ -23,7 +23,7 @@ import {
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 
 const EMPTY_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = [];
-import { COMPOSER_CONTEXT_MAX_RECORDS } from "@goat/contracts";
+import { COMPOSER_CONTEXT_MAX_RECORDS, ComposerContextId } from "@goat/contracts";
 import { formatComposerContextReference } from "@goat/shared/composerContextReferences";
 import { pullRequestComposerContext, threadComposerContext } from "../../lib/composerContext";
 import { PLAN_MODE_ENABLED, providerOffersPlan } from "../../state/legacy-plan-mode";
@@ -99,6 +99,14 @@ const idleWorkspaceSnapshotRefreshAtom: Atom.Atom<unknown> = Atom.make<void>(und
 const CAPABILITY_ALIASES: Readonly<Record<string, ReadonlyArray<string>>> = {
   browser: ["browser", "web", "preview"],
   "computer-use": ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps"],
+  phone: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile"],
+};
+
+const MOBILE_PHONE_CAPABILITY_ITEM: ComposerCommandItem = {
+  id: "capability:phone",
+  type: "phone-capability",
+  label: "Phone",
+  description: "See and operate a connected device or simulator for this turn",
 };
 
 function composerSelectionAtEnd(draftMessage: string): ComposerEditorSelection {
@@ -691,16 +699,19 @@ export function useComposerCommandMenu({
 
     if (trigger.kind === "path" && parsedMention !== null) {
       if (isBareAt) {
-        const capabilities = matchComposerCapabilityItems("", capabilityContext).map((item) => ({
-          ...item,
-          section: "Capabilities",
-        }));
+        const capabilities: ComposerCommandItem[] = [
+          ...matchComposerCapabilityItems("", capabilityContext).map((item) => ({
+            ...item,
+            section: "Capabilities",
+          })),
+          { ...MOBILE_PHONE_CAPABILITY_ITEM, section: "Capabilities" },
+        ];
         return [...capabilities, ...MOBILE_BARE_AT_CATEGORIES];
       }
 
       const candidates: MobileMentionCandidate<ComposerCommandItem>[] = [];
 
-      // 1. Capabilities (@Browser, @Computer)
+      // 1. Capabilities (@Browser, @Computer, @Phone)
       for (const cap of matchComposerCapabilityItems("", capabilityContext)) {
         candidates.push({
           id: cap.id,
@@ -714,6 +725,17 @@ export function useComposerCommandMenu({
           sortKey: cap.label,
         });
       }
+      candidates.push({
+        id: MOBILE_PHONE_CAPABILITY_ITEM.id,
+        kind: "capability",
+        item: MOBILE_PHONE_CAPABILITY_ITEM,
+        fields: {
+          primary: MOBILE_PHONE_CAPABILITY_ITEM.label,
+          aliases: CAPABILITY_ALIASES.phone ?? [],
+          secondary: [{ text: MOBILE_PHONE_CAPABILITY_ITEM.description, weight: 0.6 }],
+        },
+        sortKey: MOBILE_PHONE_CAPABILITY_ITEM.label,
+      });
 
       // 2. Skills (unified @ includes skills, inserting `$skillName ` on pick)
       for (const skill of dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable))) {
@@ -879,6 +901,35 @@ export function useComposerCommandMenu({
         : trigger.kind === "slash-command"
           ? trigger.query.replace(/^\/+(?:skill:)?/i, "")
           : trigger.query;
+    if (item.type === "phone-capability") {
+      if (!ownerKey || trigger.kind !== "path") return;
+      const record = {
+        version: 1 as const,
+        kind: "phone-capability",
+        contextId: ComposerContextId.make("capability_phone"),
+        label: "Phone",
+        payload: { capability: "phone" },
+      };
+      const existing = getComposerDraftSnapshot(ownerKey).context?.records ?? [];
+      const alreadyAttached = existing.some((entry) => entry.contextId === record.contextId);
+      if (!alreadyAttached && existing.length >= COMPOSER_CONTEXT_MAX_RECORDS) {
+        Dialog.alert("Too many context items", "Remove some context from the draft and try again.");
+        return;
+      }
+      const result = replaceTriggerRangeCleanly(
+        draftMessage,
+        trigger.rangeStart,
+        trigger.rangeEnd,
+        formatComposerContextReference(record),
+        { appendSpace: true },
+      );
+      recordMobileMentionPick(item.id, rawPickQuery);
+      onChangeDraftMessage(result.text);
+      if (!alreadyAttached)
+        setComposerDraftContext(ownerKey, { version: 1, records: [...existing, record] });
+      setSelection({ start: result.cursor, end: result.cursor });
+      return;
+    }
     if (item.type === "capability") {
       if (!ownerKey || trigger.kind !== "path") return;
       const { availability } = item;

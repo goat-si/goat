@@ -1,0 +1,136 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import type { ScreenRunMeta } from "@goat2/contracts-rs";
+import { ScreenRunMetaStrip } from "../../components/chat/ScreenRunMetaStrip.tsx";
+import { deriveSurfaceActivity } from "./surfaceActivityChips.ts";
+import { ToolRowDecorationsContext, type ToolRowDecoration } from "./toolRowDecorations.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  document.body.innerHTML = "";
+});
+
+function renderStrip(meta: ScreenRunMeta, expanded = false): HTMLDivElement {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const map = new Map<string, ToolRowDecoration>([["item-1", { screenRun: meta }]]);
+  act(() => {
+    root.render(
+      createElement(
+        ToolRowDecorationsContext,
+        { value: map },
+        createElement(ScreenRunMetaStrip, { itemId: "item-1", expanded }),
+      ),
+    );
+  });
+  cleanups.push(() => {
+    act(() => {
+      root.unmount();
+    });
+  });
+  return container;
+}
+
+describe("surfaceActivityChips & ScreenRunMetaStrip", () => {
+  it("derives live Browser site chip with navigating verb and bespoke browser SVG", () => {
+    const meta: ScreenRunMeta = {
+      status: "running",
+      durationMs: 420,
+      targets: [{ kind: "tab", label: "github.com", tabId: "tab-1" }],
+      calls: [
+        {
+          method: "navigate_tab",
+          verb: "open",
+          outcome: "confirmed",
+          durationMs: 120,
+        },
+      ],
+    };
+
+    const activity = deriveSurfaceActivity(meta);
+    expect(activity).not.toBeNull();
+    expect(activity?.chips).toHaveLength(1);
+    expect(activity?.chips[0]).toMatchObject({
+      surface: "browser",
+      targetKind: "tab",
+      targetLabel: "github.com",
+      actionKey: "navigating",
+      running: true,
+    });
+
+    const container = renderStrip(meta, false);
+    expect(container.querySelector('[data-surface-icon="browser"]')).not.toBeNull();
+    expect(container.querySelector('[data-screen-target-kind="tab"]')?.textContent).toContain("github.com");
+    expect(container.querySelector('[data-screen-activity-action="navigating"]')?.textContent).toBe("Navigating");
+    expect(container.querySelector("[data-screen-activity-live-dot]")).not.toBeNull();
+    // Sub-second running duration is hidden to avoid 0s noise.
+    expect(container.querySelector("[data-screen-run-duration]")).toBeNull();
+  });
+
+  it("derives completed Computer app chip with clicked verb and bundleId attribute", () => {
+    const meta: ScreenRunMeta = {
+      status: "completed",
+      durationMs: 1450,
+      actionCount: 3,
+      targets: [{ kind: "app", label: "Notes", bundleId: "com.apple.Notes" }],
+      calls: [
+        {
+          method: "click",
+          verb: "click",
+          outcome: "confirmed",
+          durationMs: 40,
+        },
+      ],
+    };
+
+    const container = renderStrip(meta, true);
+    expect(container.querySelector('[data-surface-icon="computer"]')).not.toBeNull();
+    const chip = container.querySelector('[data-screen-target-kind="app"]');
+    expect(chip?.getAttribute("data-screen-target-bundle-id")).toBe("com.apple.Notes");
+    expect(chip?.textContent).toContain("Notes");
+    expect(container.querySelector('[data-screen-activity-action="clicking"]')?.textContent).toBe("Clicked");
+    expect(container.querySelector("[data-screen-activity-live-dot]")).toBeNull();
+    expect(container.querySelector("[data-screen-run-duration]")?.textContent).toContain("1.4s");
+    expect(container.querySelector("[data-screen-run-calls]")?.textContent).toContain("click · confirmed");
+  });
+
+  it("derives live Phone device/app chip with mobile-native tapping verb and bespoke phone SVG", () => {
+    const meta: ScreenRunMeta = {
+      status: "running",
+      durationMs: 2100,
+      targets: [{ kind: "phone", label: "GOAT Dev iPhone · Settings", bundleId: "com.apple.Preferences" }],
+      steps: ["phoneBind", "phoneObserve", "phoneTap"],
+    };
+
+    const container = renderStrip(meta, false);
+    expect(container.querySelector('[data-surface-icon="phone"]')).not.toBeNull();
+    const chip = container.querySelector('[data-screen-target-kind="phone"]');
+    expect(chip?.getAttribute("data-screen-surface")).toBe("phone");
+    expect(chip?.textContent).toContain("GOAT Dev iPhone · Settings");
+    expect(container.querySelector('[data-screen-activity-action="tapping"]')?.textContent).toBe("Tapping");
+    expect(container.querySelector("[data-screen-run-duration]")?.textContent).toContain("2.1s");
+  });
+
+  it("caps target chips at 2 and reports +N overflow count", () => {
+    const meta: ScreenRunMeta = {
+      status: "completed",
+      targets: [
+        { kind: "tab", label: "github.com" },
+        { kind: "app", label: "Notes" },
+        { kind: "phone", label: "GOAT Dev iPhone" },
+      ],
+      steps: ["phoneSwipe"],
+    };
+
+    const container = renderStrip(meta, false);
+    expect(container.querySelectorAll("[data-screen-target-kind]")).toHaveLength(2);
+    expect(container.querySelector("[data-screen-target-overflow]")?.textContent).toBe("+1");
+  });
+});
