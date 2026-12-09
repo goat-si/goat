@@ -3,6 +3,7 @@ import { botRows, botTaskBucket, compareBotTasks, sortBotTasks, workerThreads } 
 import { publishCardRevision } from "./cardRevisions.ts";
 import { emptyState, type HostState } from "./store.ts";
 import type { ThreadCard } from "./wire.ts";
+import { threadKey } from "./threadIdentity.ts";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
@@ -307,5 +308,18 @@ describe("cardSelectors workerThreads & bot task priority", () => {
     expect(fromSelector.map((c) => c.id)).toEqual(expectedOrder);
     expect(sortBotTasks(cards).map((c) => c.id)).toEqual(expectedOrder);
     expect([...cards].sort(compareBotTasks).map((c) => c.id)).toEqual(expectedOrder);
+  });
+});
+
+describe("workerThreads with this machine's node id", () => {
+  it("never lists a worker another machine launched under this machine's same-id thread", () => {
+    const peer = { nodeId: "peer", name: "Peer" };
+    const bot = makeCard("shared", { kind: "bot" });
+    // Launched by the thread "shared" on "studio", whose card this map does not hold.
+    const foreign = makeCard("foreign", { machine: peer, launchedBy: { kind: "launch", threadId: "shared", environmentId: "studio", environmentLabel: null, threadTitle: null } } as Partial<ThreadCard>);
+    const mine = makeCard("mine", { machine: peer, launchedBy: { kind: "launch", threadId: "shared", environmentId: "this-mac", environmentLabel: null, threadTitle: null } } as Partial<ThreadCard>);
+    const state: HostState = { ...emptyState(), cards: { shared: bot, [threadKey("foreign", peer)]: foreign, [threadKey("mine", peer)]: mine } };
+    expect(workerThreads(state, "shared", "this-mac").map((c) => c.id)).toEqual(["mine"]);
+    expect(workerThreads(state, "shared", null).map((c) => c.id)).toEqual([]);
   });
 });

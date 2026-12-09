@@ -7,6 +7,8 @@ import { thread_card__example } from "../../../../../../../packages/contracts-rs
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { HostClient } from "../../../../host/client.ts";
 import { memoryStorage } from "../../../../host/outbox.ts";
+import { OfflineTransport } from "../../../../host/transport.ts";
+import { knowLocalNode } from "../../../../test/localFleet.ts";
 import { blankCard, FakeHost, item, line } from "../../../../host/fakeHost.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
@@ -717,6 +719,9 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       launchedBy: { threadId: "t-root", kind: "launch", via: "thread_launch" },
       latestRunOutcome: "completed",
     });
+    // "node-a" is this machine: the remote launched thread names it as its launcher's machine.
+    const localHost = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    knowLocalNode(localHost, "node-a");
 
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -726,17 +731,21 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
 
     act(() => {
       root.render(
-        createElement(V1AgentsDetailsSection, {
-          threadId: "t-root",
-          card: currentCard,
-          cards: {
-            "t-root": currentCard,
-            "t-remote-launched": remoteLaunched,
-            "t-sub-both": subagentWithLauncher,
-          },
-          onOpenThread,
-          onClose,
-        }),
+        createElement(
+          HostProvider,
+          { value: { client: localHost, now: () => new Date(), desktop: false, build: null } },
+          createElement(V1AgentsDetailsSection, {
+            threadId: "t-root",
+            card: currentCard,
+            cards: {
+              "t-root": currentCard,
+              "t-remote-launched": remoteLaunched,
+              "t-sub-both": subagentWithLauncher,
+            },
+            onOpenThread,
+            onClose,
+          }),
+        ),
       );
     });
     cleanup = () => {
@@ -863,6 +872,8 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     );
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
     const unwatch = client.watchThread("t-origin");
+    // "peer-a" (Origin MacBook) is this machine: the remote children name it as their launcher's machine.
+    knowLocalNode(client, "peer-a");
 
     const cards: Record<string, ThreadCard> = {};
     for (const [id, entry] of Object.entries(threads)) cards[id] = entry.card;

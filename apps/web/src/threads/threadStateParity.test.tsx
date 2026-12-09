@@ -56,6 +56,7 @@ import type { BotRowData, HostState } from "../host/store.ts";
 import { emptyState } from "../host/store.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
+import { knowLocalNode } from "../test/localFleet.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import {
   V1AgentsDetailsSection,
@@ -554,6 +555,8 @@ describe("Fix 2: Machine-scoped child matching & remote delegated child handling
   it("stops remote delegated children directly with machine when stopping background work for an idle parent", () => {
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    // "local-node" is this machine: the remote delegated child names it as its launcher's machine.
+    knowLocalNode(client, "local-node");
     const peerStudio: MachineRef = { nodeId: "peer-studio", name: "Studio" };
     const parent = makeCard("p-local", { status: "idle" });
     const remoteDelegated = makeCard("c-remote-del", {

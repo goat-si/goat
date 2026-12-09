@@ -35,6 +35,8 @@ import { compareSettledSidebarThreads, settledSidebarTimestamp, sortSettledSideb
 export interface SidebarShellsData {
   /** The cards map this was derived from. */
   readonly cards: Readonly<Record<string, Goat2SidebarCard>>;
+  /** This machine's node id the shells were built with (cardShell localNodeId): another one builds them all again. */
+  readonly localNodeId: string | null | undefined;
   /** Ids a card names as its launcher, parent or side-chat main thread: those cards' shells depend on other cards. */
   readonly relatedIds: ReadonlySet<string>;
   /** Root row key -> index in shells. */
@@ -98,7 +100,7 @@ function shellsDelta(
   const changedKeys = new Set<string>();
   for (const card of changed) {
     // A plain card's shell reads no other card, so the last full build's map (its indexes already built) answers the same.
-    const shell = cardShell(card, previous.fullCards);
+    const shell = cardShell(card, previous.fullCards, previous.localNodeId);
     if (!shell || isSideChatThread(shell)) return null;
     const k = keyOf(shell);
     const index = previous.indexByKey.get(k);
@@ -112,15 +114,17 @@ function shellsDelta(
   return { ...previous, cards, cardList: Object.values(cards), shells, cardByKey, shellByKey, allShells, generation: ++shellsGeneration, delta: { previousGeneration: previous.generation, changedKeys } };
 }
 
-/** WeakMap-cached card -> v1 shell projection keyed by the cards map object reference; incremental from the last one. */
+/** WeakMap-cached card -> v1 shell projection keyed by the cards map object reference; incremental from the last one.
+ * localNodeId: this machine's node id (cardShell), part of the cache key. */
 export function deriveSidebarShells(
   cards: Readonly<Record<string, Goat2SidebarCard>>,
   keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string,
-  { incremental: allowIncremental = true }: { readonly incremental?: boolean } = {},
+  { incremental: allowIncremental = true, localNodeId }: { readonly incremental?: boolean; readonly localNodeId?: string | null } = {},
 ): SidebarShellsData {
-  const hit = allowIncremental ? shellsDataCache.get(cards) : undefined;
+  const cached = allowIncremental ? shellsDataCache.get(cards) : undefined;
+  const hit = cached?.localNodeId === localNodeId ? cached : undefined;
   if (hit !== undefined) return hit;
-  const incremental = lastShellsData === null || !allowIncremental ? null : shellsDelta(lastShellsData, cards, keyOf);
+  const incremental = lastShellsData === null || !allowIncremental || lastShellsData.localNodeId !== localNodeId ? null : shellsDelta(lastShellsData, cards, keyOf);
   if (incremental !== null) {
     shellsDataCache.set(cards, incremental);
     lastShellsData = incremental;
@@ -139,7 +143,7 @@ export function deriveSidebarShells(
     if (card.sideChatOf) relatedIds.add(card.sideChatOf);
   }
   for (const card of cardList) {
-    const shell = cardShell(card, cards);
+    const shell = cardShell(card, cards, localNodeId);
     // Side chats live in their main thread's side chat tab, never as rows (v1 Sidebar.logic.ts:926, P3-T wp5b).
     if (!shell || isSideChatThread(shell)) continue;
     if (card.parent) {
@@ -157,6 +161,7 @@ export function deriveSidebarShells(
   const data: SidebarShellsData = {
     generation: ++shellsGeneration,
     cards,
+    localNodeId,
     fullCards: cards,
     relatedIds,
     indexByKey,

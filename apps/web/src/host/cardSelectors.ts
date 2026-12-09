@@ -106,12 +106,13 @@ function getBotIndex(cards: Record<string, ThreadCard>): BotIndex {
   return index;
 }
 
-const cardIndexCache = new WeakMap<Record<string, ThreadCard>, CardIndex>();
+// One index per cards map, built for one localNodeId (a caller passing another one rebuilds it).
+const cardIndexCache = new WeakMap<Record<string, ThreadCard>, { readonly localNodeId: string | null | undefined; readonly index: CardIndex }>();
 const EMPTY_WORKERS: ThreadCard[] = Object.freeze([]) as unknown as ThreadCard[];
 
-function getCardIndex(cards: Record<string, ThreadCard>): CardIndex {
-  let index = cardIndexCache.get(cards);
-  if (index) return index;
+function getCardIndex(cards: Record<string, ThreadCard>, localNodeId: string | null | undefined): CardIndex {
+  const hit = cardIndexCache.get(cards);
+  if (hit && hit.localNodeId === localNodeId) return hit.index;
   const workersByParent = new Map<string, ThreadCard[]>();
   const addWorker = (ownerKey: string, card: ThreadCard) => {
     if (!ownerKey || ownerKey === threadKey(card.id, card.machine)) return;
@@ -130,15 +131,15 @@ function getCardIndex(cards: Record<string, ThreadCard>): CardIndex {
       const launchedBy = c.launchedBy ?? null;
       if (parentId) addWorker(threadKey(parentId, c.machine), c);
       if (launchedBy?.threadId && launchedBy.threadId !== parentId) {
-        addWorker(resolveLauncherOwnerKey(c, launchedBy, cards), c);
+        addWorker(resolveLauncherOwnerKey(c, launchedBy, cards, localNodeId), c);
       }
     }
   }
-  index = {
+  const index: CardIndex = {
     workersByParent,
     sortedWorkersByParent: new Map(),
   };
-  cardIndexCache.set(cards, index);
+  cardIndexCache.set(cards, { localNodeId, index });
   return index;
 }
 
@@ -173,9 +174,11 @@ export function botRows(state: HostState): BotRowData[] {
   return rows;
 }
 
-/** Worker threads started or launched by a thread (parent or launchedBy), sorted needs_you -> failed -> running -> done (newest first). */
-export function workerThreads(state: HostState, parentThreadId: string): ThreadCard[] {
-  const index = getCardIndex(state.cards);
+/** Worker threads started or launched by a thread (parent or launchedBy), sorted needs_you -> failed -> running -> done (newest first).
+ * `localNodeId`: this machine's node id (useLocalNodeId); with it a thread launched from another machine is never
+ * listed under a same-id thread here (resolveLauncherOwnerKey). */
+export function workerThreads(state: HostState, parentThreadId: string, localNodeId?: string | null): ThreadCard[] {
+  const index = getCardIndex(state.cards, localNodeId);
   const cached = index.sortedWorkersByParent.get(parentThreadId);
   if (cached) return cached;
   const raw = index.workersByParent.get(parentThreadId);

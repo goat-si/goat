@@ -62,6 +62,8 @@ import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
+import { threadKey } from "../host/threadIdentity.ts";
+import { knowLocalNode } from "../test/localFleet.ts";
 import { ThreadMode } from "./ThreadMode.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -710,5 +712,33 @@ describe("Fix 5: Sidebar Goal/Woke, SideChat Goal paused, Header launchedBy, Tim
       dismissBtn?.click();
     });
     expect(settledHost.querySelector('[data-chat-thread-status-line="true"]')).toBeNull();
+  });
+});
+
+describe("ThreadMode opens a store key a surface already resolved as it is (P2 #4697 fix-forward)", () => {
+  it("opens the local launcher from a remote thread this machine launched, never the remote same-id key", () => {
+    const transport = new TimelineTestTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    knowLocalNode(client, "this-mac");
+    const peer = { nodeId: "peer-studio", name: "Studio" };
+    const launcher = makeCard("launcher-shared", { title: "Local Coordinator" });
+    const remote = makeCard("t-remote-launched", {
+      title: "Remote lane",
+      machine: peer,
+      launchedBy: { kind: "launch", threadId: "launcher-shared", threadTitle: "Local Coordinator", environmentId: "this-mac", environmentLabel: null },
+    });
+    const setUi = vi.fn();
+    const remoteKey = threadKey(remote.id, peer);
+    const uiState = { ...DEFAULT_UI, mode: "threads" as const, threadId: remoteKey, nativeAgent: null, sidebarOpen: true, sidebarWidth: 280, readPositions: {}, firstSeenAnswers: {}, hostReadState: false };
+    const { host } = mountWithHost(
+      client,
+      createElement(ThreadMode, { ui: uiState as unknown as Parameters<typeof ThreadMode>[0]["ui"], setUi, rail: null, lights: null, stamp: null, toggleSidebar: vi.fn() }),
+    );
+    seedCards(transport, [launcher, remote]);
+    const crumb = [...host.querySelectorAll("button")].find((button) => button.textContent === "Local Coordinator");
+    expect(crumb).toBeDefined();
+    setUi.mockClear();
+    act(() => crumb?.click());
+    expect(setUi).toHaveBeenCalledWith({ threadId: "launcher-shared", nativeAgent: null });
   });
 });
