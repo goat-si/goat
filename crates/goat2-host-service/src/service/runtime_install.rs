@@ -259,7 +259,7 @@ emit() {{\n\
   v=\n\
   base=${{cmd##*/}}\n\
   case \",$prog,\" in\n\
-    *\",$base,\"*) [ -x \"$cmd\" ] && v=$(\"$cmd\" --version </dev/null 2>&1 | head -n 1 | tr '\\t\\r\\n' '   ') ;;\n\
+    *\",$base,\"*) if [ -x \"$cmd\" ] && vo=$(\"$cmd\" --version </dev/null 2>/dev/null); then v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi ;;\n\
   esac\n\
   printf 'CAND\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$rt\" \"$src\" \"$cmd\" \"$real\" \"$v\"\n\
   case \"$real\" in\n\
@@ -1363,7 +1363,7 @@ pub fn update_command(
 #[must_use]
 pub fn version_command(install: &RuntimeInstall, login_path: &str) -> String {
     format!(
-        "{}exec {} --version </dev/null 2>&1\n",
+        "{}exec {} --version </dev/null\n",
         path_line(bin_dir(&install.kind).as_deref(), login_path),
         sh_quote(&install.command)
     )

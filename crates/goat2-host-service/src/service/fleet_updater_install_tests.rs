@@ -177,6 +177,59 @@ impl Machine {
         shim.parent().unwrap().to_path_buf()
     }
 
+    /// One npm global prefix (its own npm) holding codex and opencode. Its npm logs each install,
+    /// says OVERLAP when another install still runs in the prefix, holds the prefix a second, then
+    /// puts the package on the requested version (or on the one \`lands-on\` names).
+    fn npm_prefix(&self, codex: &str, opencode: &str) -> PathBuf {
+        let prefix = self.root.join("npm-global");
+        for (package, bin, version) in [
+            ("@openai/codex", "codex", codex),
+            ("opencode-ai", "opencode", opencode),
+        ] {
+            let dir = prefix.join("lib/node_modules").join(package);
+            let entry = dir.join("bin").join(format!("{bin}.js"));
+            self.runtime(&entry, bin, version, OnUpdate::Nothing);
+            std::fs::write(
+                dir.join("package.json"),
+                format!("{{\"name\":\"{package}\",\"version\":\"{version}\"}}"),
+            )
+            .unwrap();
+            link(&entry, &prefix.join("bin").join(bin));
+        }
+        let p = prefix.display();
+        exe(
+            &prefix.join("bin/npm"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1 $2\" = \"prefix -g\" ]; then echo '{p}'; exit 0; fi\n\
+                 [ \"$1\" = install ] || exit 0\n\
+                 echo \"npm $*\" >> '{log}'\n\
+                 mkdir '{p}/.busy' 2>/dev/null || echo OVERLAP >> '{log}'\n\
+                 sleep 1\n\
+                 rm -rf '{p}/.busy'\n\
+                 for a in \"$@\"; do spec=$a; done\n\
+                 package=${{spec%@*}}; version=${{spec##*@}}\n\
+                 [ -f '{p}/lands-on' ] && version=$(cat '{p}/lands-on')\n\
+                 for f in '{p}'/lib/node_modules/$package/bin/*.version; do printf '%s\\n' \"$version\" > \"$f\"; done\n",
+                log = self.log.display()
+            ),
+        );
+        prefix
+    }
+
+    /// A runtime at \`path\` whose \`--version\` first prints \`stderr\` on stderr, then runs \`real\`
+    /// (a [Machine::runtime]) and exits with \`code\` (\`real\`'s when None).
+    fn noisy(&self, path: &Path, real: &Path, stderr: &str, code: Option<i32>) {
+        let tail = code.map_or_else(String::new, |c| format!("exit {c}\n"));
+        exe(
+            path,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{stderr}' >&2; '{}' --version; {tail}exit $?; fi\nexec '{}' \"$@\"\n",
+                real.display(),
+                real.display()
+            ),
+        );
+    }
+
     fn record(&self, dirs: &[&Path]) {
         let mut path: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
         path.push(
@@ -232,6 +285,10 @@ async fn feeds() -> String {
                     AGY_MANIFEST
                 } else if path == "/npm/@anthropic-ai%2fclaude-code/latest" {
                     r#"{"version":"2.0.1"}"#
+                } else if path == "/npm/@openai%2fcodex/latest" {
+                    r#"{"version":"0.174.0"}"#
+                } else if path == "/npm/opencode-ai/latest" {
+                    r#"{"version":"1.0.200"}"#
                 } else if path == "/cursor/install" {
                     "DOWNLOAD_URL=\"https://downloads.cursor.com/lab/2026.12.05-aaaaaaa/${OS}/${ARCH}/agent-cli-package.tar.gz\"\n"
                 } else {
@@ -1318,4 +1375,148 @@ async fn the_cursor_agent_cli_is_checked_against_its_installer_and_updates_itsel
     let outcome = live.apply_runtime_update(&local(), cursor).await.unwrap();
     assert_eq!(outcome.to_version.as_deref(), Some("2026.12.05-aaaaaaa"));
     assert_eq!(m.changes(), "agent update\n");
+}
+
+/// #4769: a Node warning on stderr is never a version: the probe and the check after the update
+/// read the version from stdout.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_warning_on_stderr_is_not_the_version() {
+    let m = Machine::new();
+    let real = m.root.join("real/agy-real");
+    m.runtime(&real, "agy", "1.5.22", OnUpdate::Bump("1.5.24"));
+    let agy = m.home.join(".local/bin/agy");
+    m.noisy(
+        &agy,
+        &real,
+        "(node:4242) ExperimentalWarning: SQLite is an experimental feature",
+        None,
+    );
+    m.record(&[agy.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let row = entry(&rows, "agy");
+    assert_eq!(row.current_version.as_deref(), Some("1.5.22"), "{row:?}");
+    let outcome = live.apply_runtime_update(&local(), row).await.unwrap();
+    assert_eq!(outcome.status, FleetApplyItemStatus::Updated);
+    assert_eq!(outcome.to_version.as_deref(), Some("1.5.24"));
+}
+
+/// #4769: a \`--version\` that fails gives no version, whatever it printed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_version_command_gives_no_version() {
+    let m = Machine::new();
+    let real = m.root.join("real/agy-real");
+    m.runtime(&real, "agy", "1.5.22", OnUpdate::Nothing);
+    let agy = m.home.join(".local/bin/agy");
+    m.noisy(&agy, &real, "env: node: No such file or directory", Some(127));
+    m.record(&[agy.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    assert_eq!(entry(&rows, "agy").current_version, None, "{rows:?}");
+}
+
+/// #4769: an update that leaves an older version than before is not an update.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_update_that_went_back_is_not_updated() {
+    let m = Machine::new();
+    let agy = m.home.join(".local/bin/agy");
+    m.runtime(&agy, "agy", "1.5.22", OnUpdate::Bump("1.5.20"));
+    m.record(&[agy.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let err = live
+        .apply_runtime_update(&local(), entry(&rows, "agy"))
+        .await
+        .unwrap_err();
+    assert!(err.contains("1.5.20"), "{err}");
+}
+
+/// A CLI that updates itself may land past the offered version: that is an update.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_self_update_past_the_offered_version_is_updated() {
+    let m = Machine::new();
+    let agy = m.home.join(".local/bin/agy");
+    m.runtime(&agy, "agy", "1.5.22", OnUpdate::Bump("1.5.30"));
+    m.record(&[agy.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let done = live
+        .apply_runtime_update(&local(), entry(&rows, "agy"))
+        .await
+        .unwrap();
+    assert_eq!(done.to_version.as_deref(), Some("1.5.30"));
+}
+
+/// #4769: npm installs exactly the offered version; landing anywhere else is not an update.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_npm_update_that_lands_off_the_offered_version_is_not_updated() {
+    let m = Machine::new();
+    let prefix = m.npm_prefix("0.170.0", "1.0.100");
+    std::fs::write(prefix.join("lands-on"), "0.175.0\n").unwrap();
+    m.record(&[&prefix.join("bin")]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let codex = entry(&rows, "codex");
+    assert_eq!(codex.available_version.as_deref(), Some("0.174.0"), "{codex:?}");
+    let err = live.apply_runtime_update(&local(), codex).await.unwrap_err();
+    assert!(err.contains("0.175.0") && err.contains("0.174.0"), "{err}");
+}
+
+/// #4769: two npm CLIs in one prefix update one after the other, never at once.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_npm_updates_in_one_prefix_take_turns() {
+    let m = Machine::new();
+    let prefix = m.npm_prefix("0.170.0", "1.0.100");
+    m.record(&[&prefix.join("bin")]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let (codex, opencode) = (entry(&rows, "codex"), entry(&rows, "opencode"));
+    assert!(codex.selectable && opencode.selectable, "{rows:?}");
+    let target = local();
+    let (a, b) = tokio::join!(
+        live.apply_runtime_update(&target, codex),
+        live.apply_runtime_update(&target, opencode)
+    );
+    assert_eq!(a.unwrap().to_version.as_deref(), Some("0.174.0"));
+    assert_eq!(b.unwrap().to_version.as_deref(), Some("1.0.200"));
+    let log = m.log();
+    assert!(!log.contains("OVERLAP"), "{log}");
+    assert_eq!(log.lines().filter(|l| l.starts_with("npm install")).count(), 2, "{log}");
+}
+
+/// #4769: an apply answers inside its own time limit. An installer still running when the limit
+/// nears is reported as still running (it is left to finish), never as a bare apply timeout.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slow_update_is_reported_inside_the_apply_limit() {
+    let m = Machine::new();
+    let gate: &'static Path = Box::leak(m.root.join("let-it-finish").into_boxed_path());
+    let agy = m.home.join(".local/bin/agy");
+    m.runtime(&agy, "agy", "1.5.22", OnUpdate::BumpAfter("1.5.24", gate));
+    m.record(&[agy.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let result = super::entries::execute_runtime_apply_with_timeout(
+        &live,
+        &local(),
+        entry(&rows, "agy"),
+        Duration::from_secs(10),
+    )
+    .await;
+    let error = result.error.unwrap_or_default();
+    assert!(error.contains("still running"), "{error}");
+    std::fs::write(gate, "").unwrap();
+    // Bounded: the installer ends within its own 30 s loop once the gate exists.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::fs::read_to_string(agy.with_extension("version")).unwrap() != "1.5.24\n" {
+        assert!(std::time::Instant::now() < deadline, "the installer never finished");
+        // discipline-allow: test-fixed-sleep bounded poll for the installer's own end
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
