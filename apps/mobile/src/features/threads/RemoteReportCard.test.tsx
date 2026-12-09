@@ -122,7 +122,8 @@ describe("RemoteReportCard", () => {
     expect(expanded.container.querySelector("[data-body]")?.textContent).toBe(
       "Wave F on goat2_host-core-wave-f: pure pr_watch model moved.",
     );
-    // An unheld source thread reads as a short id and still opens through the link rules.
+    // An unheld source thread on a named machine reads as a short id and opens nothing (no guessed machine).
     expect(expanded.container.textContent).toContain("thr_1f27…8dbf");
+    expect(expanded.container.querySelector('[aria-label^="Open "]')).toBeNull();
   });
 });

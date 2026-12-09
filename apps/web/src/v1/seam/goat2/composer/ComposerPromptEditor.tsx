@@ -496,10 +496,14 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
                   const lines: ProseMirrorNode[][] = [[]];
                   for (const segment of segments) {
                     if (segment.kind === "thread") {
-                      lines[lines.length - 1]?.push(threadNode.create(pastedThreadChipAttrs(segment.link, cards)));
-                      continue;
+                      const attrs = pastedThreadChipAttrs(segment.link, cards);
+                      if (attrs) {
+                        lines[lines.length - 1]?.push(threadNode.create(attrs));
+                        continue;
+                      }
                     }
-                    segment.text.replace(/\r\n?/g, "\n").split("\n").forEach((line, index) => {
+                    const text = segment.kind === "thread" ? plainText.slice(segment.link.start, segment.link.end) : segment.text;
+                    text.replace(/\r\n?/g, "\n").split("\n").forEach((line, index) => {
                       if (index > 0) lines.push([]);
                       if (line.length > 0) lines[lines.length - 1]?.push(view.state.schema.text(line));
                     });

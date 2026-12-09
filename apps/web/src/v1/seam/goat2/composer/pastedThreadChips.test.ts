@@ -7,8 +7,10 @@ const studio = { nodeId: "node-studio", name: "mac-studio" };
 const cards: Record<string, PastedThreadCard> = {
   thr_local: { id: "thr_local", title: "Fix login" },
   [threadKey("thr_remote", studio)]: { id: "thr_remote", title: "Wave F", machine: studio },
+  [threadKey("thr_twice", studio)]: { id: "thr_twice", title: "A", machine: studio },
+  [threadKey("thr_twice", { nodeId: "node-mini", name: "mini" })]: { id: "thr_twice", title: "B", machine: { nodeId: "node-mini", name: "mini" } },
 };
-const chip = (text: string) => pastedThreadChipAttrs(findPastedThreadLinks(text)[0]!, cards);
+const chip = (text: string) => pastedThreadChipAttrs(findPastedThreadLinks(text)[0]!, cards)!;
 
 describe("pastedThreadChipAttrs", () => {
   it("names a thread on this machine by its card title", () => {
@@ -35,5 +37,8 @@ describe("pastedThreadChipAttrs", () => {
   });
   it("falls back to a short id for an unknown bare link", () => {
     expect(chip("goat-thread://v1/thr_1f277bfd6711ee970a91b46f00fc8dbf").title).toBe("thr_1f27…8dbf");
+  });
+  it("leaves a link two other machines hold as text", () => {
+    expect(pastedThreadChipAttrs(findPastedThreadLinks("goat-thread://v1/thr_twice")[0]!, cards)).toBeNull();
   });
 });

@@ -116,6 +116,18 @@ function RemoteReportCard({ report, findActive }: { readonly report: RemoteRepor
     void client.locateThread(report.threadId).then((answer) => {
       setLocating(false);
       const outcome = locateOutcome(answer);
+      // The report names its machine: a thread with this id on another machine is not the report's.
+      const location = answer.ok ? answer.value : null;
+      const otherMachine =
+        report.machine !== null &&
+        location?.outcome === "remote" &&
+        location.machine !== undefined &&
+        location.machine !== null &&
+        location.machine.name.trim().toLowerCase() !== report.machine.trim().toLowerCase();
+      if (otherMachine) {
+        toastManager.add({ type: "info", title: t("chat.threadNotFound") });
+        return;
+      }
       if (outcome.kind === "open") {
         void navigate({ to: `/${encodeURIComponent(outcome.environmentId)}/${encodeURIComponent(outcome.threadId)}` });
         return;

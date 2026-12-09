@@ -57,7 +57,11 @@ function describeShell(shell: EnvironmentThreadShell) {
   };
 }
 
-/** Where the card's title opens: the held source thread, else the thread a chat link to its id would open. */
+/**
+ * Where the card's title opens: the held source thread. A report that names no machine (the legacy line) may also open
+ * the one held thread a chat link to its id resolves to. Anything else opens nothing: a report names its machine, and
+ * a guess would open another machine's thread.
+ */
 export function remoteReportTarget(input: {
   readonly report: Pick<RemoteReport, "threadId" | "machine">;
   readonly shells: ReadonlyArray<EnvironmentThreadShell>;
@@ -66,7 +70,7 @@ export function remoteReportTarget(input: {
 }): { readonly source: EnvironmentThreadShell | null; readonly target: { environmentId: string; threadId: string } | null } {
   const source = findRemoteReportSource(input.shells, input.report, describeShell);
   if (source) return { source, target: { environmentId: String(source.environmentId), threadId: String(source.id) } };
-  if (input.report.threadId === null) return { source: null, target: null };
+  if (input.report.threadId === null || input.report.machine !== null) return { source: null, target: null };
   const resolved = resolveMobileThreadLink({
     environmentId: input.environmentId,
     threadId: ThreadIdSchema.make(input.report.threadId),
@@ -78,7 +82,7 @@ export function remoteReportTarget(input: {
   return {
     source: null,
     target:
-      resolved.kind === "thread"
+      resolved.kind === "thread" && resolved.held
         ? { environmentId: String(resolved.ref.environmentId), threadId: String(resolved.ref.threadId) }
         : null,
   };

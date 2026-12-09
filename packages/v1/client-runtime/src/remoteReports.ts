@@ -194,7 +194,8 @@ function lineTagIndex(text: string, tag: string, from: number): number {
     let lineStart = index;
     while (lineStart > 0 && (text[lineStart - 1] === " " || text[lineStart - 1] === "\t")) lineStart -= 1;
     if (lineStart === 0 || text[lineStart - 1] === "\n" || lineStart === from) return index;
-    if (text.slice(index + tag.length).trim().length === 0) return index;
+    // `<remote_reports>text</remote_reports>` on one line: a closer that ends the message on the opener's own line.
+    if (!text.slice(from, index).includes("\n") && text.slice(index + tag.length).trim().length === 0) return index;
     index = text.indexOf(tag, index + tag.length);
   }
   return -1;
@@ -231,8 +232,8 @@ export interface RemoteReportCandidate {
 
 /**
  * The held thread a report came from: the thread with the report's id on the machine the report names, else the one
- * held thread with that id (a report from this machine names it, while its threads carry no machine). Two other
- * threads with the id and none on the named machine: null, so the card never opens the wrong one.
+ * held thread with that id on this client's own machine (a report from this machine names it, while its threads carry
+ * no machine). A holder on another named machine, or two holders: null, so the card never opens the wrong one.
  */
 export function findRemoteReportSource<T>(
   candidates: Iterable<T>,
@@ -246,7 +247,7 @@ export function findRemoteReportSource<T>(
     const described = describe(candidate);
     if (described.threadId !== report.threadId) continue;
     if (machine !== null && described.machineName?.trim().toLowerCase() === machine) return candidate;
-    sameId.push(candidate);
+    if (machine === null || described.machineName === null) sameId.push(candidate);
   }
   return sameId.length === 1 ? (sameId[0] ?? null) : null;
 }

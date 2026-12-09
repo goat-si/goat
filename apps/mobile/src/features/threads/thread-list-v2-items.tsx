@@ -1387,7 +1387,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               canUnsettle
                 ? { id: "unsettle", title: gt("Un-settle"), image: "arrow.uturn.backward" }
                 : { id: "settle", title: gt("Settle"), image: "checkmark" },
+              snoozedRow
+                ? { id: "unsnooze", title: gt("Wake thread"), image: "clock" }
+                : { id: "snooze", title: gt("Snooze"), image: "clock", subactions: snoozePresetActions },
               { id: "rename", title: gt("Rename"), image: "square.and.pencil" },
+              ...autoSettleMenuItems,
             ]
           : []),
         { id: "copy-thread-id", title: gt("Copy thread ID"), image: "doc.on.doc" },

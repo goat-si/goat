@@ -701,8 +701,8 @@ describe("M2 mobile Priority list, remote fold, and remote mark-read", () => {
     )?.[1];
     expect(remoteIdleMenu?.map((a) => a.id)).toEqual(["copy-thread", "copy-thread-id"]);
 
-    // A host that forwards thread commands to the thread's machine (host_status.remoteThreadCommands) gets pin, settle
-    // and rename on remote rows too, so they work the same over Pen 2 or a hub (owner 2026-12-10).
+    // A host that forwards thread commands to the thread's machine (host_status.remoteThreadCommands) gets pin, settle,
+    // snooze, rename and auto-settle on remote rows too, as on the web, over Pen 2 or a hub alike (owner 2026-12-10).
     const capabilityOwner = {};
     act(() => setRemoteThreadCommandsCapability(ENV_ID, capabilityOwner, true));
     const forwardedMenu = Array.from(mocks.menuActionsByLabel.entries()).find(([label]) =>
@@ -712,7 +712,9 @@ describe("M2 mobile Priority list, remote fold, and remote mark-read", () => {
       "copy-thread",
       "pin",
       "settle",
+      "snooze",
       "rename",
+      "auto-settle",
       "copy-thread-id",
     ]);
     act(() => clearRemoteThreadCommandsCapability(ENV_ID, capabilityOwner));

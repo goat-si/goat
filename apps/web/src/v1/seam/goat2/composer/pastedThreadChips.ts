@@ -16,18 +16,20 @@ export interface PastedThreadCard {
 /**
  * The chip a pasted link makes. A machine-scoped link names its machine and stays there; GOAT's link resolves like a
  * chat link (this machine's thread, else the one other machine holding the id, none when two do). The title is the
- * held card's, else the link's, else a short id.
+ * held card's, else the link's, else a short id. Two other machines holding the id: null, the link stays text (GOAT 1
+ * threadLinks.ts resolveThreadLinkRef; chat links fail closed the same way).
  */
 export function pastedThreadChipAttrs(
   link: PastedThreadLink,
   cards: Readonly<Record<string, PastedThreadCard | undefined>>,
-): ThreadChipAttrs {
+): ThreadChipAttrs | null {
   const fallbackTitle = link.title ?? shortThreadIdLabel(link.threadId);
   if (link.host !== null) {
     const card = cards[threadKey(link.threadId, { nodeId: link.host })];
     return createThreadChipAttrs(link.threadId, card?.title.trim() || fallbackTitle, card?.machine ?? link.host);
   }
   const resolved = resolveThreadLinkKey(cards, [link.threadId], null);
+  if (resolved.ambiguous) return null;
   const card = resolved.held ? cards[resolved.key] : undefined;
   return createThreadChipAttrs(card?.id ?? link.threadId, card?.title.trim() || fallbackTitle, card?.machine ?? null);
 }
