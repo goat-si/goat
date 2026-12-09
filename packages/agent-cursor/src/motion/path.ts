@@ -1,4 +1,4 @@
-import { dist, lerp, lerpPt, perp, pt, unit, type Pt } from './geom.ts';
+import { at, dist, lerp, lerpPt, perp, pt, unit, type Pt } from './geom.ts';
 
 /** A parametric path with an arc-length table, so speed curves act on distance. */
 export class Path {
@@ -51,12 +51,13 @@ export class Path {
     let hi = this.ss.length - 1;
     while (hi - lo > 1) {
       const mid = (lo + hi) >> 1;
-      if (this.ss[mid]! < target) lo = mid;
+      if (at(this.ss, mid) < target) lo = mid;
       else hi = mid;
     }
-    let span = this.ss[hi]! - this.ss[lo]!;
+    const sLo = at(this.ss, lo);
+    let span = at(this.ss, hi) - sLo;
     if (span === 0) span = 1;
-    return this.f(lerp(this.us[lo]!, this.us[hi]!, (target - this.ss[lo]!) / span));
+    return this.f(lerp(at(this.us, lo), at(this.us, hi), (target - sLo) / span));
   }
 }
 

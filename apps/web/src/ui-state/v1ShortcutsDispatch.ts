@@ -336,7 +336,7 @@ export function dispatchDailyShortcut(
     case "rename_thread": {
       if (!activeCard || !activeThreadId || activeCard.archivedAt != null) return false;
       if (activeCard.machine && deps.client.remoteThreadCommands?.() !== true) {
-        notifyError(remoteActionDetail("Rename thread", activeCard.machine));
+        notifyError(remoteActionDetail("Rename thread", activeCard.machine, deps.client.remoteThreadCommands?.()));
         return false;
       }
       const id = activeCard.machine ? threadKey(activeCard.id, activeCard.machine) : activeCard.id;
@@ -373,7 +373,7 @@ export function dispatchDailyShortcut(
       // A remote card: forwarded with its machine-scoped key when the host has remoteThreadCommands, refused otherwise.
       const cardThreadId = activeCard.machine ? threadKey(activeCard.id, activeCard.machine) : activeCard.id;
       if (activeCard.machine && deps.client.remoteThreadCommands?.() !== true) {
-        notifyError(remoteActionDetail(unpinning ? "Unpin thread" : "Pin thread", activeCard.machine));
+        notifyError(remoteActionDetail(unpinning ? "Unpin thread" : "Pin thread", activeCard.machine, deps.client.remoteThreadCommands?.()));
         return true;
       }
       if (unpinning) {
@@ -415,7 +415,7 @@ export function dispatchDailyShortcut(
       const settled = activeCard.settledOverride === "settled";
       const settleThreadId = activeCard.machine ? threadKey(activeCard.id, activeCard.machine) : activeCard.id;
       if (activeCard.machine && deps.client.remoteThreadCommands?.() !== true) {
-        notifyError(remoteActionDetail(settled ? "Reopen" : "Mark done", activeCard.machine));
+        notifyError(remoteActionDetail(settled ? "Reopen" : "Mark done", activeCard.machine, deps.client.remoteThreadCommands?.()));
         return true;
       }
       const cmd = settled

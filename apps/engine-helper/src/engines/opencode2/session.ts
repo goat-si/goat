@@ -37,8 +37,8 @@ function rejected(error: unknown): boolean {
 function olderThan226(version: string): boolean {
   const match = /^(\d+)\.(\d+)\.(\d+)(?:-([^+]+))?/.exec(version);
   if (!match) return false;
-  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  return major! < 2 || (major === 2 && (minor! < 2 || (minor === 2 && (patch! < 6 || (patch === 6 && !!match[4])))));
+  const major = Number(match[1]), minor = Number(match[2]), patch = Number(match[3]);
+  return major < 2 || (major === 2 && (minor < 2 || (minor === 2 && (patch < 6 || (patch === 6 && !!match[4])))));
 }
 function eventSession(event: V2Event): string | undefined {
   if (event.type === "form.created") return event.data?.form?.sessionID;
@@ -186,7 +186,7 @@ export class OpenCode2Session implements EngineSession {
           ]);
           for (let passes = 0; !this.closed; passes++) {
             if (passes >= 128) throw new Error("recovery activity did not settle");
-            while (recoveryBuffer.length && !this.closed) await this.route(recoveryBuffer.shift()!);
+            while (!this.closed) { const buffered = recoveryBuffer.shift(); if (!buffered) break; await this.route(buffered); }
             if (!this.active?.held || !this.runningChildren.size) break;
             const active = await bounded(5_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.active({ signal }));
             if (recoveryBuffer.length) continue;
@@ -353,8 +353,8 @@ export class OpenCode2Session implements EngineSession {
     const queue = this.recoveredRequestEvents = entries; const done = this.requestRecoveryDone = Promise.withResolvers<void>();
     setImmediate(() => { void (async () => {
       try {
-        while (queue.length && !this.closed) {
-          const entry = queue.shift()!, event = entry.event;
+        while (!this.closed) {
+          const entry = queue.shift(); if (!entry) break; const event = entry.event;
           this.requestRecoveryBytes -= Buffer.byteLength(JSON.stringify(event));
           if (entry.generation !== this.streamGeneration) { this.host.log("debug", `OpenCode 2 session ${this.engineRef}: dropping stale request recovery event after reconnect`); continue; }
           if (event.type === "permission.asked") await this.openPermission(undefined, event.data);
@@ -455,13 +455,15 @@ export class OpenCode2Session implements EngineSession {
     if (metadata?.source !== "subagent" || typeof metadata.childID !== "string") return;
     const candidates = [...this.detached.values()].filter((child) => child.childId === metadata.childID && this.waitingReports.has(child.id));
     const matched = candidates.filter((child) => !child.ambiguous && (typeof metadata.assistantMessageID === "string" ? [...child.texts.keys()].some((key) => key.startsWith(`${metadata.assistantMessageID}:`)) : this.waitingReports.get(child.id)?.result === text));
-    if (matched.length === 1) { const child = matched[0]!; const waiting = this.waitingReports.get(child.id)!; this.finishDetached(child.id, waiting.status, waiting.result ?? text); }
-    else if (!matched.length && candidates.length === 1 && !candidates[0]!.ambiguous && this.waitingReports.get(candidates[0]!.id)?.result === null && ["completed", "failed", "cancelled"].includes(String(metadata.state))) {
-      const child = candidates[0]!; const waiting = this.waitingReports.get(child.id)!; this.finishDetached(child.id, waiting.status, text);
-    } else if (!candidates.length) {
+    const [onlyMatch] = matched, [onlyCandidate] = candidates;
+    const matchWaiting = matched.length === 1 && onlyMatch ? this.waitingReports.get(onlyMatch.id) : undefined;
+    const candidateWaiting = !matched.length && candidates.length === 1 && onlyCandidate && !onlyCandidate.ambiguous ? this.waitingReports.get(onlyCandidate.id) : undefined;
+    if (onlyMatch && matchWaiting) this.finishDetached(onlyMatch.id, matchWaiting.status, matchWaiting.result ?? text);
+    else if (onlyCandidate && candidateWaiting?.result === null && ["completed", "failed", "cancelled"].includes(String(metadata.state))) this.finishDetached(onlyCandidate.id, candidateWaiting.status, text);
+    else if (!candidates.length) {
       const running = [...this.detached.values()].filter((child) => child.childId === metadata.childID && !this.waitingReports.has(child.id)).map((child) => child.tool);
       for (const tool of this.active?.tools.values() ?? []) if (tool.childId === metadata.childID && tool.background) running.push(tool);
-      if (running.length === 1) running[0]!.earlyReport = text;
+      const [onlyRunning] = running; if (running.length === 1 && onlyRunning) onlyRunning.earlyReport = text;
     }
   }
   private async route(event: V2Event, replay = false): Promise<void> {
@@ -744,14 +746,15 @@ export class OpenCode2Session implements EngineSession {
         }
       }
     }
-    if (this.params.mcp) {
+    const goatMcp = this.params.mcp;
+    if (goatMcp) {
       // Built-in GOAT MCP server is added LAST so it always wins and remains fatal on failure.
       await bounded(10_000, this.shutdownSignal.signal, (signal) =>
         this.runtime.client.mcp.add(
           {
             server: goatName,
             location: { directory: this.params.cwd },
-            config: goatRemoteMcpConfig(this.params.mcp!.url, `Bearer ${this.params.mcp!.bearerToken}`),
+            config: goatRemoteMcpConfig(goatMcp.url, `Bearer ${goatMcp.bearerToken}`),
           },
           { signal },
         ),
@@ -787,14 +790,14 @@ export class OpenCode2Session implements EngineSession {
     if (inputs.some((input) => input.attachments.length || input.text !== "OpenCode background work")) return { status: "declined" as const, reason: "OpenCode 2 continuation received an unexpected input" };
     const selected = this.selection(settings);
     if (!selected || !sameModel(selected, this.nativeModel) || settings.runtimeMode !== this.settings.runtimeMode || (settings.interactionMode ?? "default") !== (this.settings.interactionMode ?? "default")) return { status: "declined" as const, reason: "OpenCode 2 continuation settings differ from the running execution" };
-    const prior = this.wakes.splice(0, index);
-    const wake = this.wakes.shift()!;
+    const wake = this.wakes[index]; if (!wake) return { status: "declined" as const, reason: "continuation no longer available" };
+    const prior = this.wakes.splice(0, index); this.wakes.shift();
     const id = `${this.engineRef}:attempt:${randomUUID()}`;
     const queue = [...prior.flatMap((entry) => entry.events), ...wake.events];
     const priorWakeTerminals = new Set(prior.flatMap((entry) => entry.events.filter((event) => eventSession(event) === this.engineRef && (event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted" || event.type === "session.execution.failed")).map((event) => event.id)));
     const turn: Turn = { id, promptId: "", admitted: true, draining: true, queue, queueBytes: prior.reduce((sum, entry) => sum + entry.bytes, wake.bytes), priorWakeTerminals, steers: new Map(), settled: new Set(), running: false, awaitingStart: false, interrupted: false, stopping: false, admissionCancelled: Promise.withResolvers<void>(), finished: Promise.withResolvers<void>(), projection: new OpenCode2Projection(this.host, id), tools: new Map(), completedTools: new Set() };
     this.active = turn;
-    setImmediate(() => { void (async () => { for (const dropped of prior) this.host.emit({ type: "continuation_withdrawn", key: dropped.key }); while (this.active === turn && turn.queue.length) { const event = turn.queue.shift()!; turn.queueBytes -= Buffer.byteLength(JSON.stringify(event)); await this.route(event, true); } if (this.active === turn) turn.draining = false; })().catch(() => this.broken("OpenCode 2 continuation event processing failed")); });
+    setImmediate(() => { void (async () => { for (const dropped of prior) this.host.emit({ type: "continuation_withdrawn", key: dropped.key }); while (this.active === turn) { const event = turn.queue.shift(); if (!event) break; turn.queueBytes -= Buffer.byteLength(JSON.stringify(event)); await this.route(event, true); } if (this.active === turn) turn.draining = false; })().catch(() => this.broken("OpenCode 2 continuation event processing failed")); });
     return { status: "accepted" as const, turnId: id };
     } finally { this.starting = false; }
   }
@@ -874,7 +877,7 @@ export class OpenCode2Session implements EngineSession {
         finally { submission.abort(); }
         if (this.closed || this.active !== turn) return { status: "unknown" as const, reason: "OpenCode 2 session ended during admission" };
         turn.admitted = true; if (!compact) this.first = false;
-        setImmediate(() => { void (async () => { if (turn.takenWakeKeys) { for (const key of turn.takenWakeKeys) this.host.emit({ type: "continuation_withdrawn", key }); delete turn.takenWakeKeys; } while (this.active === turn && turn.queue.length) { const event = turn.queue.shift()!; turn.queueBytes -= Buffer.byteLength(JSON.stringify(event)); await this.route(event, true); } if (this.active === turn) turn.draining = false; })().catch(() => this.broken("OpenCode 2 event processing failed")); });
+        setImmediate(() => { void (async () => { if (turn.takenWakeKeys) { for (const key of turn.takenWakeKeys) this.host.emit({ type: "continuation_withdrawn", key }); delete turn.takenWakeKeys; } while (this.active === turn) { const event = turn.queue.shift(); if (!event) break; turn.queueBytes -= Buffer.byteLength(JSON.stringify(event)); await this.route(event, true); } if (this.active === turn) turn.draining = false; })().catch(() => this.broken("OpenCode 2 event processing failed")); });
         return { status: "accepted" as const, turnId: id };
       } catch (error) { if (this.closed) return { status: "declined" as const, reason: "OpenCode 2 session is closed" }; if (error instanceof HelperError) return { status: "declined" as const, reason: error.message }; return { status: "declined" as const, reason: "OpenCode 2 turn could not be prepared" }; }
     } finally { this.starting = false; }

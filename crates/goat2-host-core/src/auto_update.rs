@@ -122,9 +122,24 @@ impl AutoUpdateHost for HostAdapter {
 /// updates, and the fenced OpenCodex Child sync, P1-03.1). Dropping the hold reopens admission.
 pub(crate) fn hold_new_work(host: &Host) -> Option<Box<dyn Send + Sync>> {
     let hold = host.inner.sched.hold_new_runs();
-    // Under the hold no new run starts; anything admitted or queued before it still counts.
-    let idle = host.busy_threads() == 0 && host.inner.sched.running() == 0;
+    // Under the hold no new run starts; anything admitted before it still counts: a run, a thread
+    // with work, and an engine start admitted but not settled yet (#4768).
+    let idle = work_in_flight(host) == 0;
     idle.then(|| Box::new(hold) as Box<dyn Send + Sync>)
+}
+
+/// Work this host runs now: threads with work, admitted runs and engine starts not settled yet.
+/// Read under an admission hold, it can only fall.
+pub(crate) fn work_in_flight(host: &Host) -> usize {
+    host.busy_threads()
+        .max(host.inner.sched.running())
+        .saturating_add(host.admitted_starts())
+}
+
+/// Closes admission of new runs on this host for as long as the result lives, whatever runs now: a
+/// person's forced update (#4750) interrupts running work, but no new run may start under it (#4768).
+pub(crate) fn hold_new_work_now(host: &Host) -> Box<dyn Send + Sync> {
+    Box::new(host.inner.sched.hold_new_runs())
 }
 
 /// The Update dialog's applies wait for idle machines like automatic updates (#4750), with the same hold and reads.
@@ -132,6 +147,9 @@ pub(crate) fn hold_new_work(host: &Host) -> Option<Box<dyn Send + Sync>> {
 impl crate::service::fleet_updater::ActivityReader for HostAdapter {
     fn hold_local(&self) -> Option<Box<dyn Send + Sync>> {
         hold_new_work(&self.host()?)
+    }
+    fn hold_local_now(&self) -> Option<Box<dyn Send + Sync>> {
+        Some(hold_new_work_now(&self.host()?))
     }
     fn local_busy(&self) -> Option<u32> {
         AutoUpdateHost::busy_threads(self)

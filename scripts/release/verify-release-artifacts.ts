@@ -25,6 +25,7 @@ import { SHA256SUMS_MLDSA65_SIG_FILE, resolveMldsa65Signing, writeMldsa65SumsSig
 import { desktopFeedExpiresAt, signDesktopFeed } from "./desktop-feed.ts";
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
 import { type SignedCtx, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyTeamCodeSign } from "./verify-mac-signing.ts";
+import { type AuthenticodeExpectation, checkAuthenticodeScope, parseAuthenticodeScopes, parseTrust } from "./windows-signing.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
 export { checkEntitlementsProblems, checkInfoPlistProblems } from "./verify-binary-format.ts";
@@ -424,6 +425,8 @@ export interface VerifyPlatformOptions {
   readonly stagedAppDir?: string;
   /** Only the server core archive (package-platform-release.ts --host-only, scripts/build-goat2-server-archive.sh). */
   readonly hostOnly?: boolean;
+  /** Windows, opt-in: the parts a SignPath step reported signed (docs/operations/windows-signpath.md). */
+  readonly authenticode?: AuthenticodeExpectation;
 }
 
 export async function verifyPlatformArtifacts(
@@ -448,6 +451,9 @@ export async function verifyPlatformArtifacts(
   const checks: string[] = [];
   let bundledPublicKeySha256: string | null = null;
   const expectedNames = options.hostOnly === true ? [cliName] : [desktopName, cliName];
+  const authenticodeScopes = options.authenticode?.scopes ?? [];
+  if (authenticodeScopes.length > 0 && platform !== "windows") throw new Error("Authenticode checks apply to Windows artifacts only");
+  const firstPartyExes = [...expectedBins, rt.serverPenRelPath(platform)];
   const { inputs, present } = await collectExpectedArtifacts(dir, expectedNames, problems, checks);
 
   if (present.has(desktopName)) {
@@ -509,6 +515,7 @@ export async function verifyPlatformArtifacts(
       const nsis = await inspectNsisInstaller(desktopPath);
       if (!nsis.ok) problems.push(`${desktopName}: ${nsis.error}`);
       else checks.push(`${desktopName}: NSIS PE installer (${nsis.machine}, ${nsis.size} bytes)`);
+      await checkAuthenticodeScope({ expected: options.authenticode, scope: "installer", label: desktopName, files: [desktopPath], runner, problems, checks });
       if (options.stagedAppDir !== undefined) {
         const stagedAppDir = resolve(options.stagedAppDir);
         bundledPublicKeySha256 = await inspectWindowsStagedAppDir({
@@ -518,6 +525,14 @@ export async function verifyPlatformArtifacts(
         const { checkDesktopFuses } = await import("./desktop-fuses.ts");
         await checkDesktopFuses({ platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks });
         await verifyCuaDriverFiles({ binDir: join(stagedAppDir, "resources", "bin"), label: "staged-app-dir", prefix: "resources/bin", platform: "windows", arch, problems, checks });
+        const installedLabel = `${desktopName} installed`;
+        await checkAuthenticodeScope({ expected: options.authenticode, scope: "desktop-exe", label: installedLabel, files: [join(stagedAppDir, exeName)], runner, problems, checks });
+        await checkAuthenticodeScope({
+          expected: options.authenticode, scope: "cli", label: installedLabel, runner, problems, checks,
+          files: firstPartyExes.map((name) => join(stagedAppDir, "resources", "bin", name)),
+        });
+      } else if (authenticodeScopes.includes("desktop-exe")) {
+        problems.push(`${desktopName}: the desktop-exe Authenticode check needs --staged-app-dir (the installed app)`);
       }
     }
   }
@@ -578,6 +593,10 @@ export async function verifyPlatformArtifacts(
             ],
           });
           await verifyCuaDriverFiles({ binDir: rootDir, label: cliName, prefix: "", platform, arch, problems, checks });
+          await checkAuthenticodeScope({
+            expected: options.authenticode, scope: "cli", label: cliName, runner, problems, checks,
+            files: firstPartyExes.map((name) => join(rootDir, name)),
+          });
           if (platform === "linux") {
             await auditLinuxTreeElfFloors({ rootDir, label: cliName, arch, problems, checks });
           }
@@ -874,6 +893,7 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
     "--dir", "--reports", "--version", "--channel", "--sha", "--team", "--platform", "--arch",
     "--report", "--tag", "--repo", "--signing-key-env", "--public-key-file", "--promoted-from-tag",
     "--expect-public-key-file", "--expect-host-version", "--staged-app-dir", "--mldsa65-public-key-file",
+    "--expect-authenticode", "--authenticode-scopes",
   ]);
   const boolFlags = new Set(["--require-signing", "--require-feed-signature", "--allow-partial-platforms", "--host-only"]);
   for (let i = 1; i < argv.length; i += 1) {
@@ -910,6 +930,12 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
   }
   if (subcommand === "platform") {
     const stagedAppDir = values["--staged-app-dir"];
+    const rawTrust = values["--expect-authenticode"];
+    const rawScopes = values["--authenticode-scopes"];
+    if ((rawTrust === undefined) !== (rawScopes === undefined)) {
+      throw new Error("--expect-authenticode and --authenticode-scopes go together");
+    }
+    const scopes = rawScopes === undefined ? [] : parseAuthenticodeScopes(rawScopes);
     return {
       subcommand: "platform",
       options: {
@@ -919,6 +945,7 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
         ...(expectHostVersion !== undefined ? { expectHostVersion } : {}),
         ...(stagedAppDir !== undefined ? { stagedAppDir } : {}),
         ...(flags.has("--host-only") ? { hostOnly: true } : {}),
+        ...(rawTrust !== undefined && scopes.length > 0 ? { authenticode: { trust: parseTrust(rawTrust), scopes } } : {}),
       },
     };
   }

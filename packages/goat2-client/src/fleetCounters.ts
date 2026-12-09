@@ -1,4 +1,5 @@
 import type { FleetMachine, FleetMachineWork, ThreadCounters } from "@goat2/contracts-rs";
+import { fleetMachineOnline } from "./fleetMachineState.ts";
 
 /**
  * Plane ① machine counters of the 3-Plane Fleet/Card Sync design (FLEET-P1-CLIENT-MONOTONIC-COUNTERS).
@@ -227,7 +228,8 @@ export function sameThreadCounters(a: ThreadCounters | undefined, b: ThreadCount
 }
 
 /**
- * The remote machines whose counts a client takes from their host: listed online and not a cached record, with valid
+ * The remote machines whose counts a client takes from their host: listed online, not switched off here
+ * (`fleetMachineOnline`) and not a cached record, with valid
  * `ThreadCounters` on their `work`, keyed by node id. Their loaded cards (whatever links are attached) never change
  * these counts. The local machine (`localNodeId`) is left out: a client counts its own loaded cards.
  */
@@ -238,7 +240,7 @@ export function hostCountedRemoteMachines(
   const counted = new Map<string, MachineThreadCounts>();
   for (const { status, work, cached } of machines) {
     const nodeId = status.machine.nodeId;
-    if (nodeId === localNodeId || status.state !== "online" || cached === true || work === undefined) continue;
+    if (nodeId === localNodeId || !fleetMachineOnline(status) || cached === true || work === undefined) continue;
     if (threadCountersOf(work) === undefined) continue;
     counted.set(nodeId, machineCountsOfWork(work));
   }
@@ -333,7 +335,7 @@ export function orderFleetMachines(
       nodeId: status.machine.nodeId,
       counts: machineCountsOfWork(work),
       receivedAtMs: nowMs,
-      offline: status.state !== "online",
+      offline: !fleetMachineOnline(status),
     };
     const held = store.apply(status.machine.nodeId, next);
     if (held === next) return machine;

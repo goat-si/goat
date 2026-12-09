@@ -314,7 +314,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   }, [artifactsAvailable, forgeEnabled, ui.railPrefs]);
   const railCustomized = isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
 
-  const railDestinationMeta = useRailDestinationMeta({ artifactsAvailable, forgeEnabled, inbox, locale, setUi, ui });
+  const railDestinationMeta = useRailDestinationMeta({ artifactsAvailable, inbox, locale, setUi, ui });
 
   const railMoreDestinations = useMemo<RailMoreDestinationEntry[]>(
     () =>

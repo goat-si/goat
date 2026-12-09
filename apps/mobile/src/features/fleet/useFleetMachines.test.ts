@@ -119,7 +119,13 @@ import {
   resetHotShellStoreForTests,
 } from "../../persistence/hot-shell-store";
 import { MAX_LIVE_MACHINES } from "../../state/steadyShells";
-import { buildFleetMachineSummaries, selectFleetMachine, type FleetMachineSummary } from "./fleetModel";
+import {
+  buildFleetMachineSummaries,
+  computeFleetCounts,
+  filterAndSortFleetMachines,
+  selectFleetMachine,
+  type FleetMachineSummary,
+} from "./fleetModel";
 import { remoteMachineKey } from "./threadMachine";
 import {
   applyHotShellSummariesToNonLiveMachines,
@@ -166,6 +172,27 @@ it("leaves out a machine its hub hides", () => {
     ] }],
   ));
   expect(machines.map((m) => m.label).sort()).toEqual(["Alpha", "Paired"]);
+});
+
+// #4778: a machine switched Off here still arrives as online while Pen sees it; this host keeps no link to it.
+it("reads a machine switched Off here as switched off, offline in the counts and without its stale host counts", () => {
+  const environmentId = EnvironmentId.make("paired");
+  const machines = buildFleetMachineSummaries(fleetSnapshotEnvironments(
+    [{ environmentId, label: "Paired", connectionState: "connected" }],
+    [{ environmentId, localNodeId: "paired", machines: [
+      { status: { machine: { nodeId: "paired", name: "Paired" }, state: "online" } },
+      { status: { machine: { nodeId: "a", name: "Alpha" }, state: "online", enabled: true } },
+      { status: { machine: { nodeId: "b", name: "Laptop" }, state: "online", enabled: false }, work: { running: 2, attention: 1, agents: [] } },
+    ] } as never],
+    createFleetHostCounters(),
+  ));
+  const laptop = machines.find((m) => m.label === "Laptop");
+  expect(laptop).toMatchObject({ status: "switched_off", runningCount: 0, waitingCount: 0 });
+  expect(laptop?.hostCounted).toBeUndefined();
+  expect(machines.find((m) => m.label === "Alpha")?.status).toBe("online");
+  expect(computeFleetCounts(machines)).toMatchObject({ online: 2, offline: 1, needsYou: 0 });
+  expect(filterAndSortFleetMachines(machines, { query: "", filter: "offline" }).map((m) => m.label)).toEqual(["Laptop"]);
+  expect(filterAndSortFleetMachines(machines, { query: "", filter: "online" }).map((m) => m.label)).not.toContain("Laptop");
 });
 
 // Fleet of 100 (owner 2026-12-05, docs/lanes/goat2_fleet_scale_100.md M1): a remote machine whose threads are not loaded
@@ -312,6 +339,39 @@ describe("Plane ① authoritative host counts", () => {
       },
     });
     expect(merged[0]).toMatchObject({ runningCount: 0, waitingCount: 0 });
+  });
+
+  it("does not let a cached hot-shell count come back on a machine switched Off on its hub (#4778)", () => {
+    const id = EnvironmentId.make("p1-switched-off");
+    const summaries = buildFleetMachineSummaries([{ environmentId: id, label: "Laptop", connectionState: "switched_off" }]);
+    const merged = applyHotShellSummariesToNonLiveMachines(summaries, {
+      liveMachineIds: new Set(),
+      hotShellSnapshot: {
+        schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+        savedAt: 0,
+        lastRoute: null,
+        activeMachineId: null,
+        machines: [
+          { id: String(id), name: "Laptop", status: "online", route: "via-home", waiting: 2, running: 3, unread: 0, lastActivityMs: 0, summarySeq: 1 },
+        ],
+        cards: [],
+        pinnedBots: [],
+        inboxCounts: { needsYou: 0, unread: 0, pendingApprovals: 0 },
+        cursors: {},
+        composerDrafts: {},
+        outboxCount: 0,
+      },
+    });
+    expect(merged[0]).toMatchObject({ status: "switched_off", runningCount: 0, waitingCount: 0 });
+  });
+
+  it("counts nothing loaded on the phone for a machine switched Off on its hub, and keeps it switched off (#4778)", () => {
+    const id = EnvironmentId.make("p1-switched-off-loaded");
+    const [laptop] = buildFleetMachineSummaries([{ environmentId: id, label: "Laptop", connectionState: "switched_off" }], {
+      inboxRefs: [{ environmentId: id, threadId: "t-ask" }],
+      offlineEnvironmentIds: new Set([String(id)]),
+    });
+    expect(laptop).toMatchObject({ status: "switched_off", runningCount: 0, waitingCount: 0 });
   });
 
   it("never regresses to an out-of-order lower counterSeq and adopts a new storeEpoch", () => {

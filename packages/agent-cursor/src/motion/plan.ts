@@ -3,6 +3,7 @@ import { bumpProfile, easeFn, inOutSine, minJerk, wobbleProfile } from './ease.t
 import { DEFAULT_TRAIL, type TrailSpec } from './effects.ts';
 import {
   anchorForPointer,
+  at,
   dist,
   lerp,
   pointerForAnchor,
@@ -77,11 +78,13 @@ function sampleTimed(pos: (tau: number) => Pt, ms: number): Raw[] {
 }
 
 function pinEnds(samples: Raw[], from: Pt, aim: Pt): Raw[] {
-  if (samples.length) {
-    samples[0]!.x = from.x;
-    samples[0]!.y = from.y;
-    samples[samples.length - 1]!.x = aim.x;
-    samples[samples.length - 1]!.y = aim.y;
+  const first = samples[0];
+  const last = samples.at(-1);
+  if (first && last) {
+    first.x = from.x;
+    first.y = from.y;
+    last.x = aim.x;
+    last.y = aim.y;
   }
   return samples;
 }
@@ -96,8 +99,11 @@ const glide = (from: Pt, aim: Pt, path: Path, profile: (t: number) => number, ms
 function speedShaped(from: Pt, aim: Pt, path: Path, shape: (s: number) => number, ms: number) {
   const N = 600;
   const ts = new Float64Array(N + 1);
-  for (let i = 1; i <= N; i++) ts[i] = ts[i - 1]! + 1 / Math.max(shape((i - 0.5) / N), 1e-3);
-  const total = ts[N]!;
+  let total = 0;
+  for (let i = 1; i <= N; i++) {
+    total += 1 / Math.max(shape((i - 0.5) / N), 1e-3);
+    ts[i] = total;
+  }
   return pinEnds(
     sampleTimed((tau) => {
       const target = tau * total;
@@ -105,10 +111,10 @@ function speedShaped(from: Pt, aim: Pt, path: Path, shape: (s: number) => number
       let hi = N;
       while (hi - lo > 1) {
         const mid = (lo + hi) >> 1;
-        if (ts[mid]! < target) lo = mid;
+        if (at(ts, mid) < target) lo = mid;
         else hi = mid;
       }
-      const f = (target - ts[lo]!) / Math.max(ts[hi]! - ts[lo]!, 1e-9);
+      const f = (target - at(ts, lo)) / Math.max(at(ts, hi) - at(ts, lo), 1e-9);
       return path.atFraction((lo + f) / N);
     }, ms),
     from,
@@ -256,7 +262,7 @@ export function adaptivePick(c: Ctx): 'precise_click' | 'keynote_swoop' | 'fitts
 }
 
 function retime(samples: Raw[], targetMs: number) {
-  const total = samples.length ? samples[samples.length - 1]!.t : 0;
+  const total = samples.at(-1)?.t ?? 0;
   if (Number.isNaN(total) || total <= 0 || samples.length < 3) return;
   const k = targetMs / total;
   for (const s of samples) s.t *= k;
@@ -269,9 +275,10 @@ function applyTiming(
   timing: MotionTiming,
   fixedMs: number
 ) {
-  const total = samples.length ? samples[samples.length - 1]!.t : 0;
+  const lastSample = samples.at(-1);
+  const total = lastSample?.t ?? 0;
   let want: number;
-  const last = samples.length ? samples[samples.length - 1]! : c.aim;
+  const last = lastSample ?? c.aim;
   const d = dist(c.from, pt(last.x, last.y));
   const w = Math.min(c.target[2], c.target[3]);
   const floor = timingFloorMs(timing);
@@ -285,7 +292,7 @@ function applyTiming(
   }
   if (total > 0) {
     retime(samples, want);
-    for (let i = 0; i < events.length; i++) events[i] = (events[i]! * want) / total;
+    for (const [i, event] of events.entries()) events[i] = (event * want) / total;
   }
 }
 
@@ -325,16 +332,16 @@ export class Trajectory {
   }
 
   duration(): number {
-    return this.samples.length ? this.samples[this.samples.length - 1]!.t : 0;
+    return this.samples.at(-1)?.t ?? 0;
   }
 
   end(): Sample {
-    return this.samples[this.samples.length - 1]!;
+    return at(this.samples, this.samples.length - 1);
   }
 
   /** Interpolated sample at `t` seconds, clamped to the ends. */
   sampleAt(t: number): Sample {
-    const first = this.samples[0]!;
+    const first = at(this.samples, 0);
     if (t <= first.t) return first;
     const last = this.end();
     if (t >= last.t) return last;
@@ -342,11 +349,11 @@ export class Trajectory {
     let hi = this.samples.length;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (this.samples[mid]!.t <= t) lo = mid + 1;
+      if (at(this.samples, mid).t <= t) lo = mid + 1;
       else hi = mid;
     }
-    const a = this.samples[lo - 1]!;
-    const b = this.samples[lo]!;
+    const a = at(this.samples, lo - 1);
+    const b = at(this.samples, lo);
     const f = (t - a.t) / (b.t - a.t);
     return {
       t,
@@ -408,9 +415,9 @@ function finish(
   const n = raw.length;
   let rot = wrapAngle(q.fromHeading - q.endHeading);
   const samples: Sample[] = [];
-  for (let i = 0; i < n; i++) {
-    const a = raw[Math.max(i - 2, 0)]!;
-    const b = raw[Math.min(i + 2, n - 1)]!;
+  for (const [i, cur] of raw.entries()) {
+    const a = at(raw, Math.max(i - 2, 0));
+    const b = at(raw, Math.min(i + 2, n - 1));
     const dt = Math.max((b.t - a.t) / 1000, 1e-3);
     const vx = (b.x - a.x) / dt;
     const vy = (b.y - a.y) / dt;
@@ -420,12 +427,12 @@ function finish(
       const w = Math.min(Math.max((speed - 40) / 260, 0), 1);
       want = wrapAngle(Math.atan2(vy, vx) - TIP_ANGLE) * w;
     }
-    const step = i > 0 ? (raw[i]!.t - raw[i - 1]!.t) / 1000 : 0;
+    const step = i > 0 ? (cur.t - at(raw, i - 1).t) / 1000 : 0;
     const k = 1 - Math.exp(-step * 22);
     rot += wrapAngle(want - rot) * k;
-    samples.push({ t: raw[i]!.t / 1000, x: raw[i]!.x, y: raw[i]!.y, heading: q.endHeading + rot });
+    samples.push({ t: cur.t / 1000, x: cur.x, y: cur.y, heading: q.endHeading + rot });
   }
-  const end = samples[samples.length - 1]!;
+  const end = at(samples, samples.length - 1);
   let t = end.t;
   const dt = DT_MS / 1000;
   for (let i = 0; i < 36; i++) {
@@ -434,9 +441,11 @@ function finish(
     rot -= rot * (1 - Math.exp(-dt * 22));
     samples.push({ ...end, t, heading: q.endHeading + rot });
   }
-  samples[samples.length - 1] = { ...samples[samples.length - 1]!, heading: q.endHeading };
+  const lastIndex = samples.length - 1;
+  const settled = { ...at(samples, lastIndex), heading: q.endHeading };
+  samples[lastIndex] = settled;
   const hit = samples.find((s) => Math.hypot(s.x - q.to.x, s.y - q.to.y) <= ARRIVAL_TOLERANCE_PT);
-  const arrival = hit ? hit.t : samples[samples.length - 1]!.t;
+  const arrival = hit ? hit.t : settled.t;
   return new Trajectory(
     samples,
     arrival,
@@ -490,7 +499,7 @@ export function planMove(params: Partial<MotionParams>, req: MoveRequest): Traje
   applyTiming(raw, events, c, timing, fixedMs);
   return finish(
     raw,
-    events.length ? events[0]! : null,
+    events[0] ?? null,
     q,
     resolvedEffects(p),
     { ...DEFAULT_TRAIL },
@@ -574,7 +583,7 @@ function planClassic(
   }
   push(t + dt, tx, ty, q.endHeading);
   if (timing === 'fitts') {
-    const total = out[out.length - 1]!.t;
+    const total = at(out, out.length - 1).t;
     if (total > 0) {
       const want = fittsTimingMs(dist(q.from, q.to), Math.min(q.target[2], q.target[3])) / 1000;
       const k = want / total;

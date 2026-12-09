@@ -20,9 +20,7 @@ for (const theme of ["light", "dark"] as const) {
     test(`R6 connections on this network contrast ${theme} ${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
-      await page.goto("/?fake=1");
-      type Host = { serveLanConnections(opts?: { relayless?: boolean; setting?: boolean }): void };
-      await page.evaluate(() => (window as unknown as { __goat2FakeHost: Host }).__goat2FakeHost.serveLanConnections({ setting: false }));
+      await page.goto("/?fake=1&demo=lan-off");
       await page.getByRole("button", { name: /Computers,.*Open Machines settings/ }).click();
       const section = page.locator('[data-settings-page="machines"]');
       // Under ~900 px Settings drills down (UX audit R4/R10): the machine list comes first, then the picked machine.

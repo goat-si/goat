@@ -232,10 +232,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // keeps that draft on screen instead of blanking it (the blank pane is only for a card that has not arrived yet).
   // Cleared once the card is there, so a thread whose card came after its start_thread result is never a draft again.
   const [draftThreadId, setDraftThreadId] = useState<string | null>(null);
-  useEffect(() => {
-    if (selectedLoaded) setDraftThreadId(null);
-    else if (ui.threadId !== null && snap.cardsCaughtUp) setDraftThreadId(ui.threadId);
-  }, [ui.threadId, selectedLoaded, snap.cardsCaughtUp]);
+  // Settled during render, so the frame that loses the card already knows whether it showed the draft.
+  if (selectedLoaded) {
+    if (draftThreadId !== null) setDraftThreadId(null);
+  } else if (ui.threadId !== null && snap.cardsCaughtUp && draftThreadId !== ui.threadId) {
+    setDraftThreadId(ui.threadId);
+  }
   const opening = ui.threadId !== null && !selectedLoaded && !snap.cardsCaughtUp && draftThreadId !== ui.threadId;
   useEffect(() => {
     const id = ui.threadId;
