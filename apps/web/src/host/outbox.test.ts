@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { StoragePort } from "@goat2/client";
-import { HostClient, type CacheSnapshot } from "./client.ts";
+import type { CacheSnapshot, StoragePort } from "@goat2/client";
+import { HostClient } from "./client.ts";
 import { Outbox, localStorageOutbox, memoryStorage, type OutboxEntry, type OutboxStorage } from "./outbox.ts";
 import { readSendTrace, sendTraceDigest } from "./sendTrace.ts";
 import { OfflineTransport } from "./transport.ts";

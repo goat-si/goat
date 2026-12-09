@@ -1,14 +1,9 @@
 // HostClient card cache in localStorage (split out of client.ts; re-exported there): @goat2/client's snapshot cache
 // store with the browser's localStorage, timers, requestIdleCallback and pagehide.
-import {
-  CACHE_CARDS_MAX, CACHE_THREADS_MAX, SNAPSHOT_CACHE_DEBOUNCE_MS, createSnapshotCacheStore, type CacheSnapshot, type CacheStorage,
-} from "@goat2/client";
+import { SNAPSHOT_CACHE_DEBOUNCE_MS, createSnapshotCacheStore, type CacheSnapshot, type CacheStorage } from "@goat2/client";
 
-export { CACHE_CARDS_MAX, CACHE_THREADS_MAX };
-/** Trailing debounce window for synchronous localStorage cache writes (avoids main-thread stalls on reconnect bursts). */
-export const LOCAL_STORAGE_CACHE_DEBOUNCE_MS = SNAPSHOT_CACHE_DEBOUNCE_MS;
-
-export const localStorageCache = (key = "goat2.cards.v1", debounceMs = LOCAL_STORAGE_CACHE_DEBOUNCE_MS): CacheStorage =>
+// The trailing debounce batches synchronous localStorage writes (no main-thread stalls on reconnect bursts).
+export const localStorageCache = (key = "goat2.cards.v1", debounceMs = SNAPSHOT_CACHE_DEBOUNCE_MS): CacheStorage =>
   createSnapshotCacheStore<CacheSnapshot, ReturnType<typeof setTimeout>, number>({
     key,
     debounceMs,

@@ -1,6 +1,7 @@
 // The GOAT 2 side of the provider seam: answers the v1 methods the lifted provider screens call (seam/state/server.ts)
 // with the approved provider frames (docs/part2/provider-wire.md) on a HostClient, real host or fake host alike.
-import { newId, type HostClient, type ProviderFeedState } from "../host/client.ts";
+import { newId, type HostClient } from "../host/client.ts";
+import type { ProviderFeedState } from "@goat2/client";
 import type { ClientFrame, MachineRef } from "@goat2/contracts-rs";
 import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "./providerPortTypes.ts";
 import type { ProviderAuthState, ProviderCommandBody, ProviderCommandValue, ProviderInstallState, ServerProviderEntry } from "./wire.ts";

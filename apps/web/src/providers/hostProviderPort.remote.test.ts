@@ -2,7 +2,8 @@
 // cancel and sign-out run on that machine over Pen 2; sign-in and registry flows run there too (ui_remote_panels.provider_flows/1).
 import { describe, expect, it } from "vitest";
 import type { CommandValue, MachineRef, ProviderAuthState } from "@goat2/contracts-rs";
-import type { HostClient, ProviderFeedState } from "../host/client.ts";
+import type { HostClient } from "../host/client.ts";
+import type { ProviderFeedState } from "@goat2/client";
 import type { CommandResult } from "../host/wire.ts";
 import { hostProviderPort } from "./hostProviderPort.ts";
 

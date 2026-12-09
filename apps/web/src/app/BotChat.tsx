@@ -9,7 +9,7 @@ import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { INITIAL_COMPUTER_USE_STATE } from "../host/client.ts";
+import { INITIAL_COMPUTER_USE_STATE } from "@goat2/client";
 import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { type BotRowData } from "../host/store.ts";

@@ -2,14 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import { CLIENT_FRAME_ID_MAX_UTF16 } from "@goat2/contracts-rs";
 import { effectiveThreadCwd } from "./threadCwd.ts";
 import { FakeHost } from "./fakeHost.ts";
-import { CLOSED_THREADS_KEPT, HostClient, TOOL_OUTPUT_BATCH_MS, type CacheStorage } from "./client.ts";
+import { HostClient, type CacheStorage } from "./client.ts";
+import { CLOSED_THREADS_KEPT, TOOL_OUTPUT_BATCH_MS } from "@goat2/client";
 import { memoryStorage } from "./outbox.ts";
 import { demoWorld, withQueue } from "./demoWorld.ts";
 import { botRows, deriveThread, workerThreads } from "./store.ts";
 import { deriveThreadCached } from "./HostProvider.tsx";
 import type { ClientFrame, CommandBody, HostFrame } from "./wire.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
-
 import { setup, tick } from "./client.test-utils.ts";
 
 describe("client + fake host", () => {

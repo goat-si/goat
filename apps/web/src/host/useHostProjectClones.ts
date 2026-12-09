@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useClient } from "./HostProvider.tsx";
-import type { ProjectClonesFeed } from "./client.ts";
+import type { ProjectClonesFeed } from "@goat2/client";
 
 const EMPTY: ProjectClonesFeed = { clones: [], unavailable: null };
 

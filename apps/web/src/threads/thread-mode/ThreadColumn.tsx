@@ -41,7 +41,7 @@ import { deriveStatusBanners, StatusBanners } from "../StatusBanners.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";
 import { WorkspaceRestoreBanner } from "@v1/surfaces";
 import { WorktreeHandoff, WorktreeHandoffResult } from "../WorktreeHandoff";
-import { INITIAL_COMPUTER_USE_STATE } from "../../host/client.ts";
+import { INITIAL_COMPUTER_USE_STATE } from "@goat2/client";
 import { commandKeepingUncertainKey } from "../../host/uncertainWrites.ts";
 import { shortcutActionToast } from "@v1/surfaces";
 import { useDesktopAgentCursor } from "../../host/useDesktopAgentCursor.ts";

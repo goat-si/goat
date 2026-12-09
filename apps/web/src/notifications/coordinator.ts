@@ -22,7 +22,8 @@ import type { HostNotificationSettings } from "@goat2/contracts-rs";
 import { cardsSettled } from "../host/store.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
-import type { AttentionBatch, AttentionWatcher, CardChanges } from "../host/client.ts";
+import type { CardChanges } from "../host/client.ts";
+import type { AttentionBatch, AttentionWatcher } from "@goat2/client";
 import type {
   V1BackgroundThreadMemory,
   V1BackgroundThreadSnapshot,

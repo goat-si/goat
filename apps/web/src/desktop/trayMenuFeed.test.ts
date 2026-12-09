@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentCursorSnapshot } from '@goat2/contracts-rs';
 import type { BotProfile, ThreadCard, TurnItem } from '../host/wire.ts';
-import type { AgentCursorFrameEvent, HostClient } from '../host/client.ts';
+import type { AgentCursorFrameEvent } from '@goat2/client';
+import type { HostClient } from '../host/client.ts';
 import type { ThreadView } from '../host/store.ts';
 import type { UiStore } from '../ui-state/uiState.ts';
 import type { DesktopTrayAction, Goat2DesktopBridge } from '../env.d.ts';
