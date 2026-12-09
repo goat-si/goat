@@ -346,6 +346,7 @@ async fn p2_4b_spawn_blocking_offloads_wait_and_read_async_without_stalling_toki
     let blocker = std::thread::spawn(move || {
         let _guard = conn_for_blocker.lock().unwrap();
         locked_tx.send(()).unwrap();
+        // discipline-allow: test-fixed-sleep holds the SQLite lock for a bounded window after the locked handshake; nothing is read back after it
         std::thread::sleep(Duration::from_millis(250));
     });
     locked_rx.recv().unwrap();
@@ -354,6 +355,7 @@ async fn p2_4b_spawn_blocking_offloads_wait_and_read_async_without_stalling_toki
     let ticks_ref = ticks.clone();
     let ticker = tokio::spawn(async move {
         for _ in 0..5 {
+            // discipline-allow: test-fixed-sleep the ticker measures Tokio worker liveness with short real ticks while the lock is held
             tokio::time::sleep(Duration::from_millis(10)).await;
             ticks_ref.fetch_add(1, Ordering::SeqCst);
         }

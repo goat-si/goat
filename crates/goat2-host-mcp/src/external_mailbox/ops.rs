@@ -181,7 +181,7 @@ impl ExternalMailboxStore {
     /// `candidates` MUST hold a live row in `external_mailbox_reply_grants` for `peer_id`.
     /// When `None`, delivery is an internal host mirror (e.g., `RunFinished` auto-mirror after a
     /// validated `thread.send { replyTo }`).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- mirrors the mailbox.send MCP arguments one to one
     pub fn send(
         &self,
         peer_id: &str,
@@ -410,7 +410,7 @@ impl ExternalMailboxStore {
     }
 
     /// Non-destructive cursor read (`mailbox.read`) requiring matching `token_id` + `mailbox_token`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- mirrors the mailbox.read MCP arguments one to one
     pub fn read(
         &self,
         token_id: &str,
@@ -505,7 +505,7 @@ impl ExternalMailboxStore {
 
     /// Event-driven wait (`mailbox.wait`) bounded by `timeout_ms <= 25_000`, max 1 concurrent
     /// waiter per `peerId`, and max `64` active waiters globally.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- mirrors the mailbox.wait MCP arguments one to one
     pub async fn wait(
         &self,
         token_id: &str,

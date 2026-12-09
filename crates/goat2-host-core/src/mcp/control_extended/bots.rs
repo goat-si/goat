@@ -55,7 +55,7 @@ pub(super) fn handle_bot_read(host: &Host, args: Value) -> SurfaceResult {
     SurfaceResult::ok(out)
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // -- SurfaceResult refusals are large; moved verbatim from control_extended.rs
 pub(super) fn validate_host_model_selection(
     host: &Host,
     selection: &ModelSelection,

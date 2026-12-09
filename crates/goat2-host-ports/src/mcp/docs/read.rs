@@ -136,7 +136,7 @@ pub(super) fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
     idx
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // -- one page slice needs every read bound and cursor field
 pub(super) fn slice_doc_content(
     path: &str,
     source: &'static str,
@@ -474,7 +474,7 @@ pub(super) fn list_docs(
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // -- the docs.read response carries every page field
 pub(super) fn render_doc_response(
     path: &str,
     source: &'static str,

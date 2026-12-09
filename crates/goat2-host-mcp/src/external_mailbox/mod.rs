@@ -446,7 +446,7 @@ impl ExternalMailboxStore {
             .map_err(|e| MailboxError::Internal(format!("mailbox blocking task failed: {e}")))?
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- mirrors the mailbox.send MCP arguments one to one
     pub async fn send_async(
         &self,
         peer_id: String,
@@ -477,7 +477,7 @@ impl ExternalMailboxStore {
         .map_err(|e| MailboxError::Internal(format!("mailbox blocking task failed: {e}")))?
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- mirrors the mailbox.read MCP arguments one to one
     pub async fn read_async(
         &self,
         token_id: String,
