@@ -13,6 +13,8 @@ pub mod presence;
 pub(crate) use goat2_host_ports::core::command_receipts;
 #[cfg(test)]
 pub(crate) mod bot_work_kind_tests;
+#[cfg(test)]
+mod child_model_inherit_tests;
 pub mod commands;
 #[cfg(test)]
 mod context_screen_tests;

@@ -1,6 +1,7 @@
 //! Child starts: fork worktree options, model selection, role prefixes and started values.
 
 use super::*;
+use crate::api::child_options::{descriptor_id, override_options};
 
 pub(super) fn fork_worktree_options(
     workspace: Option<crate::api::ForkWorkspace>,
@@ -272,24 +273,15 @@ pub(super) fn child_selection(
             )));
         }
     }
-    // Options inherit only for the same instance and model (v1 inheritsOptions), filtered to
-    // ids the model still knows (knownOptions).
+    // Options inherit on the same instance and model (v1 inheritsOptions, filtered to ids the
+    // model still knows); a model switch on the same instance keeps only what that model accepts.
     let canonical = |m: &str| advertised(m).map_or(m.to_owned(), |a| a.slug.clone());
-    let inherits = same && canonical(&model) == canonical(&inherited.model);
-    let base = if inherits {
-        inherited
-            .options
-            .clone()
-            .map(|list| match &model_descriptors {
-                Some(d) => list
-                    .into_iter()
-                    .filter(|o| d.iter().any(|x| descriptor_id(x) == o.id))
-                    .collect(),
-                None => list,
-            })
-    } else {
-        None
-    };
+    let base = crate::api::child_options::inherited_child_options(
+        inherited.options.as_deref(),
+        same,
+        canonical(&model) == canonical(&inherited.model),
+        model_descriptors.as_deref(),
+    );
     let base = match (&thinking, &requested_options) {
         (Some(t), r) if r.as_ref().is_none_or(|r| !r.is_empty()) => {
             override_options(base, Some(vec![t.clone()]))
@@ -487,34 +479,4 @@ pub(super) fn started_json(
         mode,
     };
     serde_json::to_value(started).unwrap_or(serde_json::Value::Null)
-}
-
-pub(super) fn descriptor_id(d: &goat2_contracts::ProviderOptionDescriptor) -> String {
-    match d {
-        goat2_contracts::ProviderOptionDescriptor::Select { id, .. }
-        | goat2_contracts::ProviderOptionDescriptor::Boolean { id, .. } => id.clone(),
-    }
-}
-
-/// v1 overrideOptionSelections (modelOptionOverrides.ts): each requested id replaces its
-/// inherited value, other inherited values stay, and an empty request clears them.
-pub(super) fn override_options(
-    inherited: Option<Vec<goat2_contracts::ProviderOptionSelection>>,
-    requested: Option<Vec<goat2_contracts::ProviderOptionSelection>>,
-) -> Option<Vec<goat2_contracts::ProviderOptionSelection>> {
-    let Some(requested) = requested else {
-        return inherited;
-    };
-    let mut out = if requested.is_empty() {
-        Vec::new()
-    } else {
-        inherited.unwrap_or_default()
-    };
-    for selection in requested {
-        match out.iter_mut().find(|o| o.id == selection.id) {
-            Some(slot) => *slot = selection,
-            None => out.push(selection),
-        }
-    }
-    Some(out)
 }

@@ -105,7 +105,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Ok(mode) => mode,
         Err(error) => return *error,
     };
-    let forwarded_model_selection = args.model_selection;
+    let forwarded_model_selection = args.model_selection.map(|sel| {
+        crate::api::child_options::launch_selection(
+            caller_card
+                .as_ref()
+                .map(|card| &card.engine.model_selection),
+            sel,
+        )
+    });
     if caller_is_plan
         && forwarded_model_selection
             .as_ref()
