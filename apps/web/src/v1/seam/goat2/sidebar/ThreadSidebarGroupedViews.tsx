@@ -5,6 +5,7 @@
 // - ThreadSidebarFlatView: Pinned isolated at top + flat chronological list + Snoozed (windowed)
 // - ThreadSidebarArchivedView: real archived threads inline (stabilized archived-only snapshot, windowed, click-to-open & Unarchive)
 import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import type { FleetLiveHeadRow, MachineThreadCounts } from "@goat2/client";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { ThreadPriorityRank } from "@goat/client-runtime/state/thread-list-priority";
@@ -611,7 +612,9 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
     raw: Readonly<Record<string, Goat2SidebarCard>> | null;
     archived: ReadonlyArray<Goat2SidebarCard>;
   }>({ raw: null, archived: EMPTY_ARCHIVED_LIST });
-  const archivedSource = hostClient
+  // Render-time snapshot and sort caches keep identity while replies stream; useRenderPhase keeps them per render, as
+  // before this component compiled.
+  const archivedSource = useRenderPhase(() => hostClient
     ? hostArchived
     : (() => {
         if (fallbackCache.current.raw === props.fallbackCards) return fallbackCache.current.archived;
@@ -621,7 +624,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
           fallbackCache.current.archived = next;
         }
         return fallbackCache.current.archived;
-      })();
+      })());
 
   const sortedCache = useRef<{
     source: ReadonlyArray<Goat2SidebarCard>;
@@ -630,7 +633,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
     sorted: ReadonlyArray<Goat2SidebarCard>;
   } | null>(null);
 
-  const archived = (() => {
+  const archived = useRenderPhase(() => {
     const cached = sortedCache.current;
     if (
       cached &&
@@ -664,7 +667,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
       sorted,
     };
     return sorted;
-  })();
+  });
 
   const shownArchived = archived.length <= visibleCount ? archived : archived.slice(0, visibleCount);
   const hiddenArchived = Math.max(0, archived.length - shownArchived.length);

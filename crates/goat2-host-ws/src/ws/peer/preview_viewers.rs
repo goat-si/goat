@@ -101,6 +101,15 @@ impl PeerPreviewViewers {
 
     /// Whether this stream holds an open preview of `thread_id` on `surface` (Privacy Rule 5:
     /// remote takeover and input need one).
+    /// The subscription ids watching `surface`.
+    pub(super) fn sub_ids_on(&self, surface: PreviewFrameSurface) -> Vec<String> {
+        self.viewers
+            .iter()
+            .filter(|(_, viewer)| viewer.surface == surface)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     pub(super) fn watches(&self, thread_id: &ThreadId, surface: PreviewFrameSurface) -> bool {
         self.viewers
             .values()

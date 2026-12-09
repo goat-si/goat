@@ -1626,6 +1626,7 @@ fn update_settings_frame(
         memory_semantic_enabled: None,
         automatic_git_fetch_interval: None,
         provider_order: None,
+        remote_live_access: None,
         machine: None,
     }
 }

@@ -18,6 +18,7 @@ import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contract
 import { useFilesystemReadAccess } from "./filesystem";
 import { goat2RefsRevision, listGoat2Refs, subscribeGoat2Refs } from "./vcs";
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useRenderPhase } from "../../../lib/renderPhase.ts";
 import type { HostClient } from "../../../host/client.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
@@ -325,6 +326,43 @@ const NO_UNAVAILABLE_HOSTS: ReadonlyArray<PaletteUnavailableSearchHost> = [];
 const NO_HOST_SUBSCRIBE = () => () => {};
 const READ_HOST_DISCONNECTED = () => false;
 
+
+function convertThreadSearchMatches(
+  active: boolean,
+  remoteMatches: ReturnType<typeof usePaletteRemoteThreadSearch>["matches"],
+  scopeKey: string,
+): ReadonlyArray<EnvironmentThreadSearchMatch> {
+  if (!active || remoteMatches.length === 0) return NO_THREAD_SEARCH_MATCHES;
+  const scopedSet = scopeKey ? new Set(scopeKey.split("\0")) : null;
+  const out: EnvironmentThreadSearchMatch[] = [];
+  for (const match of remoteMatches) {
+    // Local title search already ranks title hits cleanly; never coerce "title" into "assistant".
+    if (match.source === "title") continue;
+    if (match.kind === "bot" || match.kind === "worker" || match.sideChat === true) continue;
+    if (scopedSet !== null) {
+      if (match.projectId == null || !scopedSet.has(match.projectId)) continue;
+    }
+    const snippet = (match.snippet ?? "").trim().slice(0, 240);
+    if (!snippet) continue;
+    const source =
+      match.source === "user_message" || match.source === "user" ? "user" : "assistant";
+    const remoteHost = match.host?.trim();
+    out.push({
+      environmentId:
+        remoteHost && remoteHost !== GOAT2_ENVIRONMENT_ID
+          ? EnvironmentId.make(remoteHost)
+          : GOAT2_ENVIRONMENT_ID,
+      threadId: ThreadId.make(match.threadId),
+      projectId: ProjectId.make(match.projectId ?? "goat2"),
+      source,
+      snippet,
+      messageCreatedAt: ((match.messageCreatedAt ?? match.updatedAt ?? null) as IsoDateTime | null),
+      ...(match.messageId ? { messageId: MessageId.make(match.messageId) } : {}),
+    });
+  }
+  return out;
+}
+
 export function useThreadSearch(
   environmentIds: ReadonlyArray<EnvironmentId>,
   query: string,
@@ -350,9 +388,13 @@ export function useThreadSearch(
     client ? () => client.getSnapshot().connection === "open" : READ_HOST_DISCONNECTED,
     READ_HOST_DISCONNECTED,
   );
-  const portSearcher = port?.searcher ?? null;
-  const searcher = portSearcher ?? resolveHostThreadSearcher(client);
-  const connected = portSearcher !== null ? (port?.connected ?? false) : clientConnected;
+  // The palette port's fields and the host searcher lookup change outside React: read them on every render.
+  const { portSearcher, portConnected, hostSearcher } = useRenderPhase(() => {
+    const fromPort = port?.searcher ?? null;
+    return { portSearcher: fromPort, portConnected: port?.connected ?? false, hostSearcher: fromPort === null ? resolveHostThreadSearcher(client) : null };
+  });
+  const searcher = portSearcher ?? hostSearcher;
+  const connected = portSearcher !== null ? portConnected : clientConnected;
 
   const trimmed = query.trim();
   const hasLocalEnv = environmentIds.includes(GOAT2_ENVIRONMENT_ID);
@@ -389,37 +431,22 @@ export function useThreadSearch(
     ...(scopedProjectIds !== undefined ? { projectIds: scopedProjectIds } : {}),
   });
 
-  const convertedMatches = useMemo<ReadonlyArray<EnvironmentThreadSearchMatch>>(() => {
-    if (!active || remote.matches.length === 0) return NO_THREAD_SEARCH_MATCHES;
-    const scopedSet = scopeKey ? new Set(scopeKey.split("\0")) : null;
-    const out: EnvironmentThreadSearchMatch[] = [];
-    for (const match of remote.matches) {
-      // Local title search already ranks title hits cleanly; never coerce "title" into "assistant".
-      if (match.source === "title") continue;
-      if (match.kind === "bot" || match.kind === "worker" || match.sideChat === true) continue;
-      if (scopedSet !== null) {
-        if (match.projectId == null || !scopedSet.has(match.projectId)) continue;
-      }
-      const snippet = (match.snippet ?? "").trim().slice(0, 240);
-      if (!snippet) continue;
-      const source =
-        match.source === "user_message" || match.source === "user" ? "user" : "assistant";
-      const remoteHost = match.host?.trim();
-      out.push({
-        environmentId:
-          remoteHost && remoteHost !== GOAT2_ENVIRONMENT_ID
-            ? EnvironmentId.make(remoteHost)
-            : GOAT2_ENVIRONMENT_ID,
-        threadId: ThreadId.make(match.threadId),
-        projectId: ProjectId.make(match.projectId ?? "goat2"),
-        source,
-        snippet,
-        messageCreatedAt: ((match.messageCreatedAt ?? match.updatedAt ?? null) as IsoDateTime | null),
-        ...(match.messageId ? { messageId: MessageId.make(match.messageId) } : {}),
-      });
-    }
-    return out;
-  }, [active, remote.matches, scopeKey]);
+  // Rebuilt only when active, the remote matches or the scope change, as the useMemo it replaces was: the identity of
+  // these matches feeds the set-state-during-render comparison below, so it must not change on any other render.
+  const remoteMatches = remote.matches;
+  const convertedRef = useRef<{
+    readonly active: boolean;
+    readonly remoteMatches: typeof remoteMatches;
+    readonly scopeKey: string;
+    readonly matches: ReadonlyArray<EnvironmentThreadSearchMatch>;
+  } | null>(null);
+  const convertedMatches = useRenderPhase((): ReadonlyArray<EnvironmentThreadSearchMatch> => {
+    const cached = convertedRef.current;
+    if (cached !== null && cached.active === active && cached.remoteMatches === remoteMatches && cached.scopeKey === scopeKey) return cached.matches;
+    const matches = convertThreadSearchMatches(active, remoteMatches, scopeKey);
+    convertedRef.current = { active, remoteMatches, scopeKey, matches };
+    return matches;
+  });
 
   // Mirror GOAT 1 state/queries.ts:137-151: synchronous pending when the trimmed query
   // has not settled yet, and visibleThreadSearch clears stale results across unrelated queries or scopes.

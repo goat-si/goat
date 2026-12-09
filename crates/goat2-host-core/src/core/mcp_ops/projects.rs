@@ -6,15 +6,24 @@ impl Host {
     /// The [McpHost::project_list] effect.
     pub(super) async fn mcp_project_list(
         &self,
-        _: &Caller,
+        caller: &Caller,
         args: ProjectListArgs,
     ) -> SurfaceResult {
-        if args.input.host.is_some() {
-            return err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                "host is not supported",
-            );
+        match crate::mcp::remote_dispatch::resolve_target_host(
+            self,
+            args.input.host.as_ref().map(|h| h.as_str()),
+        ) {
+            Ok(Some(peer)) => {
+                let args = serde_json::to_value(&args).unwrap_or_default();
+                let args = goat2_host_ports::remote_symmetry::without_host(args);
+                let path = "project.list";
+                return crate::mcp::remote_dispatch::project_remote(
+                    self, caller, &peer, path, args,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(refused) => return refused,
         }
         let projects = match self.inner.forge.projects() {
             Ok(projects) => projects.list(false),

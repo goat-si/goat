@@ -438,6 +438,11 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         | PeerRpcBody::InterruptThread { .. }
         | PeerRpcBody::OrganizeThread { .. }
         | PeerRpcBody::ResendThread { .. }
+        // A thread's queue and this machine's projects: stream trust of agent dispatch; the handler
+        // asks RemoteThreads (full peer) for anything beyond the caller's own launches.
+        | PeerRpcBody::QueueRead { .. }
+        | PeerRpcBody::QueueWrite { .. }
+        | PeerRpcBody::ProjectRead { .. }
         | PeerRpcBody::DecisionList { .. }
         | PeerRpcBody::DecisionRead { .. }
         | PeerRpcBody::DecisionAnswer { .. }
@@ -453,6 +458,7 @@ mod tests {
     use super::*;
     use crate::rpc::{PeerRpcBody, UiListRefsRequest, UiStartRequest};
     use goat2_contracts::{ModelSelection, RuntimeMode};
+    use serde_json::json;
 
     #[test]
     fn ui_start_options_and_list_refs_require_control_threads_and_deny_workers() {
@@ -614,5 +620,99 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// Owner directive 2026-12-09: the stop, interrupt, queue and project operations of another
+    /// machine's agent. Old-shape stop and interrupt frames (an older sender) still decode, the new
+    /// fields are not written when unset (an older owner decodes with deny_unknown_fields), the new
+    /// operations need RemoteDispatch on the stream (never a voter or phone), and only queue writes
+    /// carry the brain fence.
+    #[test]
+    fn symmetric_remote_ops_keep_old_frames_and_need_remote_dispatch() {
+        let old_stop = json!({"op":"stop_thread","callerThreadId":"c","threadId":"t"});
+        let old_interrupt = json!({"op":"interrupt_thread","callerThreadId":"c","threadId":"t","runId":"r","ceiling":"auto"});
+        for frame in [old_stop.clone(), old_interrupt.clone()] {
+            let body: PeerRpcBody = serde_json::from_value(frame.clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&body).unwrap(),
+                frame,
+                "round trip unchanged"
+            );
+        }
+        let unset = PeerRpcBody::InterruptThread {
+            caller_thread_id: goat2_contracts::ThreadId::new("c".to_owned()),
+            thread_id: goat2_contracts::ThreadId::new("t".to_owned()),
+            run_id: None,
+            reason: None,
+            ceiling: None,
+            caller_runtime_mode: None,
+        };
+        let wire = serde_json::to_value(&unset).unwrap();
+        assert!(
+            wire.get("runId").is_none() && wire.get("callerRuntimeMode").is_none(),
+            "{wire}"
+        );
+        let access = PeerAccess::new("self-node");
+        access.set_members(BTreeSet::from(
+            [
+                "self-node",
+                "peer-node",
+                "worker-node",
+                "voter-node",
+                "phone-node",
+            ]
+            .map(str::to_owned),
+        ));
+        access.set_member_role("worker-node", PeerRole::Worker);
+        access.set_member_role("voter-node", PeerRole::Voter);
+        access.set_member_role("phone-node", PeerRole::Phone);
+        let c = || goat2_contracts::ThreadId::new("c".to_owned());
+        let bodies = [
+            (
+                PeerRpcBody::QueueRead {
+                    caller_thread_id: c(),
+                    path: "queue.list".into(),
+                    args: json!({}),
+                },
+                false,
+            ),
+            (
+                PeerRpcBody::QueueWrite {
+                    caller_thread_id: c(),
+                    caller_runtime_mode: RuntimeMode::FullAccess,
+                    path: "queue.cancel".into(),
+                    args: json!({}),
+                },
+                true,
+            ),
+            (
+                PeerRpcBody::ProjectRead {
+                    caller_thread_id: c(),
+                    path: "project.list".into(),
+                    args: json!({}),
+                },
+                false,
+            ),
+        ];
+        for (body, write) in bodies {
+            assert_eq!(body.is_agent_write(), write, "{body:?}");
+            let needed = required_peer_rpc_capability(&body);
+            assert_eq!(needed, PeerCapability::RemoteDispatch);
+            assert!(access.peer_may("peer-node", needed));
+            assert!(
+                access.peer_may("worker-node", needed),
+                "workers dispatch; the handler narrows them"
+            );
+            assert!(!access.peer_may("voter-node", needed));
+            assert!(!access.peer_may("phone-node", needed));
+            let back: PeerRpcBody =
+                serde_json::from_value(serde_json::to_value(&body).unwrap()).unwrap();
+            assert_eq!(back.is_agent_write(), write);
+        }
+        assert!(access.peer_may("peer-node", PeerCapability::RemoteThreads));
+        assert!(!access.peer_may("worker-node", PeerCapability::RemoteThreads));
+        assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_REMOTE_STOP_ANY));
+        assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_REMOTE_QUEUE));
+        assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_REMOTE_PROJECTS));
     }
 }

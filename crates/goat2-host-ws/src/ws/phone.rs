@@ -748,12 +748,21 @@ async fn phone_connection(
             .push_target
             .as_ref()
             .and_then(|target| target()),
-        hello: phone_hello_for_live_view(
-            &app.services,
-            app.options.push,
-            app.host.serves_slack_channel(),
-            app.mobile_live_view,
-        ),
+        hello: {
+            let mut hello = phone_hello_for_live_view(
+                &app.services,
+                app.options.push,
+                app.host.serves_slack_channel(),
+                app.mobile_live_view,
+            );
+            // This host enforces its remote live access on the phone's live views (live_access.rs).
+            if app.host.live_access().is_some() {
+                hello
+                    .capabilities
+                    .push(goat2_contracts::LIVE_ACCESS_CAPABILITY.to_owned());
+            }
+            hello
+        },
         environment_id,
         label,
         phone_id: phone_hello_id(&client),

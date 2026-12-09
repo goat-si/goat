@@ -1,7 +1,6 @@
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
-// The implementation lives in ./client/: shared types and helpers, the localStorage cache, and HostClient built as a
-// chain of layers (state -> snapshot -> commands -> threads -> workspace -> feeds -> watches -> settings -> forge ->
-// connection -> frames -> hostClient). This file is the public entry point and re-exports the public API.
+// Its layer chain is the shared host client core (@goat2/client hostClient/); ./client/ keeps the browser platform,
+// the localStorage cache and the re-exports. This file is the public entry point and re-exports the public API.
 export type { RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
 export type { ComposerSkillCatalogAnswer, ComputerUseTargetsAnswer } from "./composerCatalogRpc.ts";
 export type {

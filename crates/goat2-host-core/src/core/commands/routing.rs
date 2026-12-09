@@ -437,6 +437,7 @@ pub(crate) fn handle_for_connection<'a>(
     restrict_workspace: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
     Box::pin(async move {
+        let _busy = host.inner.stall.busy(); // SB-06: the stall ticker runs while commands do
         // P4-B: commands wait for restart recovery (dedupe table, bots); a failed one refuses them.
         let ready = host.inner.sched.startup.wait_operational().await;
         ready.map_err(|why| command_error(Reason::NotAvailable, why))?;

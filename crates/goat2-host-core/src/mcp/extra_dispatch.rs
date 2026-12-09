@@ -127,6 +127,9 @@ pub(crate) async fn handle_host(
     path: &str,
     args: Value,
 ) -> Option<SurfaceResult> {
+    if let Some(remote) = queue::queue_with_host(host, caller, path, &args).await {
+        return Some(remote);
+    }
     match path {
         "queue.list" => Some(handle_queue_list(host, caller, args)),
         "queue.read" => Some(handle_queue_read(host, caller, args)),
@@ -222,6 +225,26 @@ fn resolve_thread_target(
             SurfaceResult::Error { error } => Box::new(error),
             _ => unreachable!("ownership checks only return errors"),
         })
+}
+
+/// A queue write's target check before its approval: a thread on another machine (`host` naming a
+/// peer, `threadId` required) is checked there; one here as [resolve_thread_target] checks it.
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' refusal type
+fn check_queue_target(
+    host: &Host,
+    caller: &Caller,
+    thread: Option<&ThreadId>,
+    on: Option<&str>,
+) -> Result<(), SurfaceResult> {
+    match crate::mcp::remote_dispatch::resolve_target_host(host, on)? {
+        Some(_) if thread.is_some() => Ok(()),
+        Some(_) => Err(invalid_params(
+            "threadId is required for a queue on another machine",
+        )),
+        None => resolve_thread_target(host, caller, thread)
+            .map(|_| ())
+            .map_err(|err| SurfaceResult::from(*err)),
+    }
 }
 
 fn owned_thread_ids(host: &Host, caller: &Caller) -> Vec<ThreadId> {
@@ -383,6 +406,7 @@ use computer_use::*;
 
 mod queue;
 use queue::*;
+pub(crate) use queue::{queue_effect, queue_with_host};
 
 mod ssh;
 pub(crate) use ssh::*;

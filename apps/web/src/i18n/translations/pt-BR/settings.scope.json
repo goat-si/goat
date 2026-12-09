@@ -8,6 +8,7 @@
   "settings.scope.offline": "Offline",
   "settings.scope.olderHost": "Este host executa uma versão mais antiga do GOAT 2; atualize-o para gerenciar as configurações em outra máquina.",
   "settings.scope.selectedEnvironment": "Ambiente selecionado",
+  "settings.scope.switchedOff": "Desligada",
   "settings.scope.thisMachine": "Esta máquina",
   "settings.scope.triggerAria": "Escopo da máquina: {machine}",
   "settings.scope.unavailableSelection": "Seleção indisponível"

@@ -2,7 +2,7 @@
 pkg:@goat/client-runtime/pull-request-markdown
 pkg:@goat/shared/diffCutLines
 apps/web/src/components/RelativeTime.tsx
-adapted:apps/web/src/components/pullRequest/PullRequestMarkdown.tsx 94b8316afcfac003d86e5959fecb88e2b9d35d285ac96cbe6d1ee5ebc7421c73
+adapted:apps/web/src/components/pullRequest/PullRequestMarkdown.tsx b7556ed322cc3930aa34d05b6fc8c7bf3f6002be3bbcf1b18e74461ad5b306af
 apps/web/src/components/pullRequest/pullRequestMarkdown.logic.ts
 apps/web/src/components/pullRequest/PullRequestDiffCommitMenu.tsx
 apps/web/src/components/pullRequest/pullRequestDiffModel.ts
@@ -20,7 +20,7 @@ pkg:@goat/shared/pullRequestAnchor
 adapted:packages/shared/src/pullRequestAnchor.ts d70cfcfe6e850cc2e1db846bfc7d157463d21cf300abf48a6598f2e11ba046bb
 adapted:apps/web/src/components/pullRequest/PullRequestTitleEditor.tsx 045366b5f0cbdafc09fc79be9a2a8e6596cdb9fdc2aec968339c31718462ad36
 apps/web/src/components/pullRequest/PullRequestEditButton.tsx
-adapted:apps/web/src/components/pullRequest/PullRequestComposer.tsx 9cb75339ff56a62505ed687f85cc3460022fe060cfcad4ce64fed12b0653c14f
+adapted:apps/web/src/components/pullRequest/PullRequestComposer.tsx 788b0472dfc93505b7b22da609128d5850c70e27b54b21161bb7131ee67eae7c
 adapted:apps/web/src/components/pullRequest/PullRequestReactions.tsx 7c0488098cde9835e196794f2998f5521d629dd97a4d41a7fe09910bb6a97738
 pkg:@goat/client-runtime/pull-request-reactions
 packages/client-runtime/src/pullRequestReactions.ts

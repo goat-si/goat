@@ -1,10 +1,27 @@
 import { useMemo } from 'react'
 import { isKnownTurnItem } from '@goat2/contracts-rs'
 import { V1Boundary, V1ThreadTimeline } from '@v1/surfaces'
+import { humanizeToolName, stripAgentOutputBoilerplate } from '../bot-home/workerStepPresentation.ts'
 import { webT } from '../i18n/index.ts'
 import type { LogLine, TurnItem } from '../host/wire'
 import type { AgentEntry } from './model'
 import type { AgentDetailData } from './AgentDetail'
+
+function cleanInlineSummary(text: string): string | undefined {
+  const first = text.split(/\r?\n/u).find((line) => line.trim().length > 0)?.trim() ?? ''
+  if (!first) return undefined
+  // Suppress raw structured dumps (JSON, XML, code fences, diff headers, read_file line-range banners)
+  // from inline row summaries; the full output stays inspectable on expand.
+  if (
+    /^[{\[<`]/u.test(first) ||
+    /^Showing lines \d+/iu.test(first) ||
+    /^Command exited with code /iu.test(first) ||
+    /^(?:diff --git|@@ |\+\+\+ |--- )/u.test(first)
+  ) {
+    return undefined
+  }
+  return first.length > 100 ? `${first.slice(0, 97)}…` : first
+}
 
 // Native engine subagents do not have a GOAT log. Project their recorded prompt, reply-only subagentActivity
 // steps (from get_turn_item), progress fallback, and final response through the same timeline seam as a real thread;
@@ -71,8 +88,7 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
 
   const finalTrimmed = data.finalResponse?.trim() ?? ''
   const steps = activity?.steps ?? []
-  let lastToolLineIndex = -1
-  let lastToolName: string | null = null
+  const pendingTools: Array<{ readonly lineIndex: number; readonly rawName: string }> = []
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i]
     if (!step) continue
@@ -81,8 +97,7 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
     const tools = step.tools?.filter((name) => name.trim().length > 0) ?? []
 
     if (step.kind === 'input') {
-      lastToolLineIndex = -1
-      lastToolName = null
+      pendingTools.length = 0
       if (i === 0 && promptTrimmed.length > 0 && text === promptTrimmed) continue
       if (!text) continue
       pushItem(lines, stepAt, `step-input-${i}`, 'completed', null, {
@@ -98,22 +113,9 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
     }
 
     if (step.kind === 'model') {
-      lastToolLineIndex = -1
-      lastToolName = null
-      for (let t = 0; t < tools.length; t++) {
-        const toolName = tools[t] ?? 'Tool'
-        pushItem(lines, stepAt, `step-model-tool-${i}-${t}`, step.error ? 'failed' : 'completed', toolName, {
-          type: 'dynamic_tool',
-          toolName,
-          input: {},
-        })
-        lastToolLineIndex = lines.length - 1
-        lastToolName = toolName
-      }
+      pendingTools.length = 0
       if (text && !(finalTrimmed.length > 0 && i === steps.length - 1 && text === finalTrimmed)) {
-        lastToolLineIndex = -1
-        lastToolName = null
-        const hasLaterContent = i < steps.length - 1 || finalTrimmed.length > 0
+        const hasLaterContent = i < steps.length - 1 || finalTrimmed.length > 0 || tools.length > 0
         pushItem(lines, stepAt, `step-model-${i}`, step.error ? 'failed' : 'completed', step.model ?? null, {
           type: 'assistant_message',
           messageId: `step-model-${i}`,
@@ -122,50 +124,69 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
           streaming: false,
         })
       }
+      for (let t = 0; t < tools.length; t++) {
+        const rawToolName = tools[t] ?? 'Tool'
+        const displayName = humanizeToolName(rawToolName, { active: false }).label
+        pushItem(lines, stepAt, `step-model-tool-${i}-${t}`, step.error ? 'failed' : 'completed', displayName, {
+          type: 'dynamic_tool',
+          toolName: rawToolName,
+          input: {},
+        })
+        pendingTools.push({ lineIndex: lines.length - 1, rawName: rawToolName })
+      }
       continue
     }
 
     if (step.kind === 'tool_output') {
-      const toolLabel = tools.length > 0 ? tools.join(', ') : step.error ? webT('agents.transcript.toolFailed') : webT('agents.transcript.toolOutput')
-      const summary = text ? text.split(/\r?\n/)[0]?.slice(0, 120) : undefined
-      // Fold an immediately preceding model tool invocation + its matching tool_output into one row
-      // so drivers that emit both steps (e.g. Antigravity / Claude) never duplicate tool rows.
-      const prevLine = lastToolLineIndex >= 0 ? lines[lastToolLineIndex] : undefined
+      const cleanedText = stripAgentOutputBoilerplate(text)
+      const toolLabel =
+        tools.length > 0
+          ? tools.map((name) => humanizeToolName(name, { active: false }).label).join(', ')
+          : step.error
+            ? webT('agents.transcript.toolFailed')
+            : webT('agents.transcript.toolOutput')
+      const summary = cleanInlineSummary(cleanedText)
+      // Fold preceding model tool invocations + their matching tool_output steps in FIFO order
+      // so parallel batches (e.g. 6 read_file calls + 6 GENERIC outputs) fold 1-to-1 without
+      // emitting raw orphan "Tool output" rows.
+      const matchIdx =
+        tools.length === 1
+          ? pendingTools.findIndex((entry) => entry.rawName === tools[0])
+          : pendingTools.length > 0
+            ? 0
+            : -1
+      const pending = matchIdx >= 0 ? pendingTools.splice(matchIdx, 1)[0] : undefined
+      const prevLine = pending !== undefined ? lines[pending.lineIndex] : undefined
       if (
+        pending !== undefined &&
         prevLine?.type === 'item.completed' &&
         isKnownTurnItem(prevLine.item) &&
         prevLine.item.type === 'dynamic_tool' &&
-        prevLine.item.output === undefined &&
-        (tools.length === 0 || (tools.length === 1 && tools[0] === lastToolName))
+        prevLine.item.output === undefined
       ) {
-        lines[lastToolLineIndex] = {
+        lines[pending.lineIndex] = {
           ...prevLine,
           item: {
             ...prevLine.item,
             status: step.error ? 'failed' : prevLine.item.status,
-            ...(step.text !== undefined ? { output: step.text } : {}),
+            ...(cleanedText ? { output: cleanedText } : {}),
             ...(summary ? { toolSummary: summary } : {}),
           },
         } as LogLine
-        lastToolLineIndex = -1
-        lastToolName = null
         continue
       }
-      lastToolLineIndex = -1
-      lastToolName = null
       pushItem(lines, stepAt, `step-tool-${i}`, step.error ? 'failed' : 'completed', toolLabel, {
         type: 'dynamic_tool',
         toolName: tools[0] ?? toolLabel,
         input: {},
-        ...(step.text !== undefined ? { output: step.text } : {}),
+        ...(cleanedText ? { output: cleanedText } : {}),
         ...(summary ? { toolSummary: summary } : {}),
       })
       continue
     }
 
-    lastToolLineIndex = -1
-    lastToolName = null
-    const fallbackText = text || tools.join(', ')
+    pendingTools.length = 0
+    const fallbackText = text || tools.map((name) => humanizeToolName(name, { active: false }).label).join(', ')
     if (fallbackText) {
       pushItem(lines, stepAt, `step-other-${i}`, step.error ? 'failed' : 'completed', null, {
         type: 'system_notice',
@@ -177,14 +198,15 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
 
   // Progress fallback when no structured steps are recorded yet (historical/older native subagent
   // or mid-turn before the first tool/model step completes): project cleanly inside the timeline.
-  const activityTrimmed = data.activity?.trim() ?? ''
+  const activityTrimmed = stripAgentOutputBoilerplate(data.activity?.trim() ?? '')
   if (steps.length === 0 && activityTrimmed.length > 0 && activityTrimmed !== finalTrimmed) {
-    const firstLine = activityTrimmed.split(/\r?\n/)[0]?.slice(0, 140) || activityTrimmed
+    const rawFirstLine = activityTrimmed.split(/\r?\n/)[0]?.slice(0, 140) || activityTrimmed
+    const firstLine = humanizeToolName(rawFirstLine, { active: isActive }).label
     pushItem(lines, endAt, 'native-progress', isActive ? 'running' : 'completed', firstLine, {
       type: 'dynamic_tool',
       toolName: firstLine,
       input: {},
-      ...(activityTrimmed !== firstLine ? { output: activityTrimmed } : {}),
+      ...(activityTrimmed !== rawFirstLine ? { output: activityTrimmed } : {}),
     })
   }
 

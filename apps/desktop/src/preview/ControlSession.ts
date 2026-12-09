@@ -7,6 +7,7 @@
 //   (browserHost.attach / loadFailed: no DesktopBrowserHost in GOAT 2 yet).
 // v1's SynchronizedRef over the session map is one AsyncLock here: ensure, detach and recover queue behind each
 // other exactly as they did on the ref's semaphore. Screencast.ts (slice 2) builds on this module.
+import { mediaFeaturesFor } from "./EmulatedMedia.ts";
 import { AsyncLock } from "./asyncLock.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
 import {
@@ -199,9 +200,8 @@ export const createControlSessions = (deps: {
     colorScheme: DesktopPreviewColorScheme,
   ) =>
     attemptPromise({ operation: "applyColorScheme", tabId, webContentsId: wc.id }, () =>
-      control.debugger.sendCommand("Emulation.setEmulatedMedia", {
-        features: [{ name: "prefers-color-scheme", value: colorScheme === "system" ? "" : colorScheme }],
-      }),
+      // The agent's tab.emulate media (if any) composes with the preview theme: setEmulatedMedia replaces every feature.
+      control.debugger.sendCommand("Emulation.setEmulatedMedia", { features: mediaFeaturesFor(wc.id, colorScheme) }),
     );
 
   // The scheme is read after the session attaches so a concurrent color-scheme change is not

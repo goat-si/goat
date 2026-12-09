@@ -1174,16 +1174,18 @@
   },
   {
     "path": "queued_run.start",
+    "hostRoutable": true,
     "name": "goat_queued_run_start",
     "summary": "Send a selected queued user message now.",
     "description": "Start a selected queued user message while stopped. Stale selections are refused. Acceptance is not execution. Retry with the same clientRequestId within 24 hours.",
-    "guide": "Pass the queued input ID as queuedRunId. The target must be a direct child on this machine, and the input must still be queued while the thread is stopped. Refusals include restart_required, thread_running, not_queued, resend_held, not_allowed, not_available, thread_not_found, not_your_child, and no_active_run. Retry an identical request with the same key: only an identical retained key and arguments are deduplicated, for 24 hours after the first outcome; after that the key is free again. Use thread.read to inspect the thread after an uncertain response; never infer non-execution from a missing receipt, which may have expired.",
+    "guide": "Pass the queued input ID as queuedRunId. The target must be a direct child on this machine, and the input must still be queued while the thread is stopped. Refusals include restart_required, thread_running, not_queued, resend_held, not_allowed, not_available, thread_not_found, not_your_child, and no_active_run. Retry an identical request with the same key: only an identical retained key and arguments are deduplicated, for 24 hours after the first outcome; after that the key is free again. Use thread.read to inspect the thread after an uncertain response; never infer non-execution from a missing receipt, which may have expired. With host, threadId names a thread on that machine: the one this thread launched there, or any thread there whose runtime mode is not above yours (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read the queue with queue.list and host before trying again.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "either",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" },
         "queuedRunId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" },
         "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" }
@@ -1197,6 +1199,7 @@
     "reconcile": "thread.read",
     "annotations": { "title": "Start a selected queued user run", "idempotentHint": false, "openWorldHint": true },
     "parameters": {
+      "host": "The machine that owns the thread or project (a peer's name or node id); omit for this machine.",
       "threadId": "The direct child thread whose queue contains the input.",
       "queuedRunId": "The queued input ID.",
       "clientRequestId": "Required key for idempotent retries."
@@ -1207,8 +1210,8 @@
     "hostRoutable": true,
     "name": "goat_thread_interrupt",
     "summary": "Interrupt a GOAT thread",
-    "description": "Interrupt a GOAT thread’s running turn without sending it anything, on this machine or, with host, on the machine you launched it on. Locally runId is optional (defaults to the active run); pass runId to bind strictly to one run or when using a remote host. stopCascade:true is not available yet. Retry with the same clientRequestId.",
-    "guide": "Locally, omit runId to interrupt the thread's active run directly (saving a thread.read/thread.status call), or pass runId so a retry after 24h key expiry never interrupts a later run. Remote interrupts (with host) require runId. An identical retained key and arguments replay the first outcome for 24 hours after it; after that the key is free again. A run that has already ended, or a thread with no active turn, returns without another interruption side effect. stopCascade:true is not available yet. The target must be a direct child of the calling thread, or with host a thread this thread launched on that machine. A machine running an older GOAT 2 answers remote_outdated and is not touched.",
+    "description": "Interrupt a GOAT thread’s running turn without sending it anything, on this machine or, with host, on another machine. runId is optional (defaults to the active run); pass runId to bind strictly to one run. stopCascade:true is not available yet. Retry with the same clientRequestId.",
+    "guide": "Omit runId to interrupt the thread's active run directly (saving a thread.read/thread.status call), or pass runId so a retry after 24h key expiry never interrupts a later run. An older GOAT 2 on the host machine needs runId (remote_outdated otherwise); a remote interrupt without runId whose answer is lost is unknown_outcome: read the thread's status before interrupting again. An identical retained key and arguments replay the first outcome for 24 hours after it; after that the key is free again. A run that has already ended, or a thread with no active turn, returns without another interruption side effect. stopCascade:true is not available yet. The target must be a direct child of the calling thread; with host, the thread this thread launched on that machine, or any thread there whose runtime mode is not above yours (runtime_mode_escalation_denied otherwise), while a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 only lets the launcher interrupt, or answers remote_outdated and is not touched.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "either",
@@ -1283,7 +1286,7 @@
     },
     "parameters": {
       "threadId": "The thread whose turn to interrupt.",
-      "runId": "Optional locally (defaults to the active run); required when interrupting on a remote host or to bind retries to one run.",
+      "runId": "Optional (defaults to the active run); pass it to bind retries to one run.",
       "host": "The machine the thread runs on (as given to goat_thread_launch); omit for this machine.",
       "reason": "Why it stops, recorded with the interruption.",
       "stopCascade": "Not available yet.",
@@ -1295,7 +1298,7 @@
     "hostRoutable": true,
     "name": "goat_thread_stop",
     "summary": "Interrupt a GOAT thread",
-    "description": "Stop a child thread’s running turn without sending it anything, on this machine or, with host, on the machine you launched it on.",
+    "description": "Stop a child thread’s running turn without sending it anything, on this machine or, with host, a thread on another machine.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "thread",
@@ -1330,7 +1333,7 @@
       }
     ],
     "idempotencyReason": "Each call stops the current run; a repeat can stop a later run.",
-    "guide": "The target must be a child of the calling thread, or with host a thread this thread launched on that machine. Its queue is not held and no message is sent. A machine running an older GOAT 2 answers remote_outdated and is not touched.",
+    "guide": "The target must be a child of the calling thread; with host, the thread this thread launched on that machine, or any thread there whose runtime mode is not above yours (runtime_mode_escalation_denied otherwise), while a worker member of the mesh reaches only the threads it launched there (not_authorized). Its queue is not held and no message is sent. A machine running an older GOAT 2 only lets the launcher stop, or answers remote_outdated and is not touched.",
     "annotations": {
       "title": "Interrupt a GOAT thread",
       "idempotentHint": false,

@@ -6,11 +6,49 @@ import { threadKey } from "../../../../host/threadIdentity.ts";
 import type { LogLine } from "../../../../host/wire.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
+import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 
 const NO_SUBSCRIBE = () => () => {};
 const EMPTY_LINES: LogLine[] = [];
 type MergeRequest = { requestId: string; target: string; runId?: string };
 const uncertainMerges = new WeakMap<HostClient, Map<string, MergeRequest>>();
+
+// React Compiler cannot compile a component holding try/finally, so the merge request runs in this module function.
+async function requestMergeBack(
+  client: HostClient,
+  { threadId, target, requestScope, canMerge, runId, onOpen, setBusy, setError, t }: {
+    threadId: string; target: string; requestScope: string; canMerge: boolean | undefined; runId: string | undefined;
+    onOpen: (id: string) => void; setBusy: (busy: boolean) => void; setError: (error: string | null) => void;
+    t: ReturnType<typeof useWebT>;
+  },
+): Promise<void> {
+  const requests = uncertainMerges.get(client) ?? new Map<string, MergeRequest>();
+  const prior = requests.get(requestScope);
+  const request = prior ?? (canMerge ? { requestId: newId(), target, ...(runId ? { runId } : {}) } : null);
+  if (!request) return;
+  requests.set(requestScope, request);
+  uncertainMerges.set(client, requests);
+  setBusy(true);
+  setError(null);
+  try {
+    const result = await client.command({
+      type: "merge_back", threadId, targetThreadId: request.target,
+      ...(request.runId ? { runId: request.runId } : {}),
+    }, request.requestId);
+    if (result.ok) {
+      requests.delete(requestScope);
+      onOpen(request.target);
+    } else {
+      const uncertain = result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome";
+      if (!uncertain && !(prior && result.error?.reason === "not_connected")) requests.delete(requestScope);
+      setError(result.error?.message ?? t("lineage.mergeFailed"));
+    }
+  } catch {
+    setError(t("lineage.mergeFailed"));
+  } finally {
+    setBusy(false);
+  }
+}
 
 export function MergeBackControl({ threadId, card, onOpen }: {
   threadId: string;
@@ -37,37 +75,13 @@ export function MergeBackControl({ threadId, card, onOpen }: {
     (!latestRunEvent && view?.caughtUp === true && view.childHasOlder));
   const target = card.forkedFrom ? threadKey(card.forkedFrom.threadId, card.machine) : null;
   const requestScope = JSON.stringify([threadId, card.epoch, target, card.forkedFrom?.epoch]);
-  const pending = client && uncertainMerges.get(client)?.get(requestScope);
+  // The module map changes outside React: read it on every render, as before this component compiled.
+  const pending = useRenderPhase(() => client && uncertainMerges.get(client)?.get(requestScope));
 
   if (!target) return null;
   const merge = async () => {
     if (!client || busy) return;
-    const requests = uncertainMerges.get(client) ?? new Map<string, MergeRequest>();
-    const prior = requests.get(requestScope);
-    const request = prior ?? (canMerge ? { requestId: newId(), target, ...(runId ? { runId } : {}) } : null);
-    if (!request) return;
-    requests.set(requestScope, request);
-    uncertainMerges.set(client, requests);
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await client.command({
-        type: "merge_back", threadId, targetThreadId: request.target,
-        ...(request.runId ? { runId: request.runId } : {}),
-      }, request.requestId);
-      if (result.ok) {
-        requests.delete(requestScope);
-        onOpen(request.target);
-      } else {
-        const uncertain = result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome";
-        if (!uncertain && !(prior && result.error?.reason === "not_connected")) requests.delete(requestScope);
-        setError(result.error?.message ?? t("lineage.mergeFailed"));
-      }
-    } catch {
-      setError(t("lineage.mergeFailed"));
-    } finally {
-      setBusy(false);
-    }
+    await requestMergeBack(client, { threadId, target, requestScope, canMerge, runId, onOpen, setBusy, setError, t });
   };
   return <div>
     <ThreadDetailsControl size="sm" variant="ghost" part="row" disabled={busy || !client || (!canMerge && !pending)} onClick={() => void merge()}>

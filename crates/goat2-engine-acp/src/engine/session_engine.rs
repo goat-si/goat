@@ -648,16 +648,29 @@ impl EngineSession for AcpSession {
         item_id: &str,
     ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
         let redaction = Arc::clone(&self.shared.tool_redaction);
-        let (child, live_fallback) = {
+        let parent_session_id = self.shared.session_id.get().cloned();
+        let (child, item_title, live_fallback) = {
             let state = self.shared.state.lock().expect("state");
             let child = state.subagents.child_session_of_item(item_id);
+            let title = state.subagents.title_of_item(item_id);
             let fallback = state
                 .subagents
                 .detail_for_item(item_id, &|text| redaction.replace_all(text));
-            (child, fallback)
+            (child, title, fallback)
         };
-        if let Some(child) = child {
-            let flavor = Arc::clone(&self.shared.flavor);
+        let flavor = Arc::clone(&self.shared.flavor);
+        let resolved_child = if child.is_some() {
+            child
+        } else if let (Some(parent), Some(role)) = (parent_session_id, item_title) {
+            let lookup_flavor = Arc::clone(&flavor);
+            tokio::task::spawn_blocking(move || lookup_flavor.find_subagent_session(&parent, &role))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        if let Some(child) = resolved_child {
             let scrub_redaction = Arc::clone(&redaction);
             // The session's own GOAT MCP token and home, as on the parent's tool rows, replaced in
             // every text before it is cut (review P1: the shared ruleset alone misses a bare token).
@@ -668,11 +681,28 @@ impl EngineSession for AcpSession {
             .ok()
             .flatten();
             if let Some(transcript) = transcript {
+                let activity = transcript.activity();
+                let merged_activity = if activity.steps.is_empty() {
+                    live_fallback
+                        .as_ref()
+                        .map(|f| f.activity.clone())
+                        .unwrap_or(activity)
+                } else {
+                    activity
+                };
                 return Ok(Some(goat2_engine_api::SubagentDetail {
-                    activity: transcript.activity(),
-                    result: transcript.final_response.clone(),
-                    model: transcript.model.clone(),
-                    duration_ms: transcript.duration_ms,
+                    activity: merged_activity,
+                    result: transcript
+                        .final_response
+                        .clone()
+                        .or_else(|| live_fallback.as_ref().and_then(|f| f.result.clone())),
+                    model: transcript
+                        .model
+                        .clone()
+                        .or_else(|| live_fallback.as_ref().and_then(|f| f.model.clone())),
+                    duration_ms: transcript
+                        .duration_ms
+                        .or_else(|| live_fallback.as_ref().and_then(|f| f.duration_ms)),
                 }));
             }
         }

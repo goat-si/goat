@@ -2,7 +2,7 @@ import { setSideChatDraftChips, useSideChatDraftChips } from "../sideChat/sideCh
 import type { ComposerDraftChips } from "./composerDraftChips.ts";
 // Unified thread composer state hook combining persistent drafts, large-paste chips,
 // ArrowUp/ArrowDown sent prompt history, and Prompt Stash for GOAT 2's ThreadColumn.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useInsertionEffect, useRef, useState } from "react";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { isMacPlatform } from "../../../lib/utils";
 import {
@@ -122,15 +122,28 @@ export function useThreadComposerState(input: {
   const contextRecords = sideChatDraft ? sideContextRecords : persisted.contextRecords;
 
   const draftRef = useRef(draft);
-  draftRef.current = draft;
   const pastesRef = useRef(largePastes);
-  pastesRef.current = largePastes;
   const contextRecordsRef = useRef(contextRecords);
-  contextRecordsRef.current = contextRecords;
   const suspendedRef = useRef(suspended);
-  suspendedRef.current = suspended;
   const timelineRef = useRef(timelinePrompts);
-  timelineRef.current = timelinePrompts;
+  // ratchet-allow react-effect-hooks -- useLatestRef's commit-time write for refs the handlers below also write ahead of a render
+  useInsertionEffect(() => {
+    draftRef.current = draft;
+    pastesRef.current = largePastes;
+    contextRecordsRef.current = contextRecords;
+    suspendedRef.current = suspended;
+    timelineRef.current = timelinePrompts;
+  });
+  // Locals for the persisted draft's functions, so React Compiler keys the callbacks below on the same values as
+  // their dependency lists (it cannot preserve memoization keyed on member expressions).
+  const {
+    text: persistedText,
+    setText: setPersistedText,
+    setDraft: setPersistedDraft,
+    addLargePaste: addPersistedLargePaste,
+    removeLargePaste: removePersistedLargePaste,
+    expandLargePaste: expandPersistedLargePaste,
+  } = persisted;
 
   const setDraftChips = (chips: ComposerDraftChips) => { if (sideChatDraft && threadId) setSideChatDraftChips(threadId, draftRef.current, chips); else if (draftKey !== null) setComposerDraftChips(draftKey, chips); };
 
@@ -151,10 +164,10 @@ export function useThreadComposerState(input: {
       if (sideChatDraft) {
         sideChatDraft.setDraft(update);
       } else {
-        persisted.setText(update);
+        setPersistedText(update);
       }
     },
-    [sideChatDraft, persisted.setText],
+    [sideChatDraft, setPersistedText],
   );
 
   const setLargePastes = useCallback(
@@ -163,10 +176,10 @@ export function useThreadComposerState(input: {
       if (sideChatDraft) {
         setSidePastes(next);
       } else {
-        persisted.setDraft({ text: persisted.text, largePastes: next });
+        setPersistedDraft({ text: persistedText, largePastes: next });
       }
     },
-    [sideChatDraft, persisted.setDraft, persisted.text],
+    [sideChatDraft, setPersistedDraft, persistedText],
   );
 
   const setDraftWithPastes = useCallback(
@@ -179,10 +192,10 @@ export function useThreadComposerState(input: {
         setSidePastes(nextPastes);
         setSideContextRecords([]);
       } else {
-        persisted.setDraft({ text: nextText, largePastes: nextPastes, contextRecords: [] });
+        setPersistedDraft({ text: nextText, largePastes: nextPastes, contextRecords: [] });
       }
     },
-    [sideChatDraft, persisted.setDraft],
+    [sideChatDraft, setPersistedDraft],
   );
 
   // Prompt history cursor (per mounted thread/bot; resets on scope switch).
@@ -204,10 +217,10 @@ export function useThreadComposerState(input: {
       if (sideChatDraft) {
         setSidePastes((prev) => [...prev, chip]);
       } else {
-        persisted.addLargePaste(chip);
+        addPersistedLargePaste(chip);
       }
     },
-    [sideChatDraft, persisted.addLargePaste],
+    [sideChatDraft, addPersistedLargePaste],
   );
 
   const removeLargePaste = useCallback(
@@ -215,10 +228,10 @@ export function useThreadComposerState(input: {
       if (sideChatDraft) {
         setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
       } else {
-        persisted.removeLargePaste(chipId);
+        removePersistedLargePaste(chipId);
       }
     },
-    [sideChatDraft, persisted.removeLargePaste],
+    [sideChatDraft, removePersistedLargePaste],
   );
 
   const expandLargePaste = useCallback(
@@ -237,9 +250,9 @@ export function useThreadComposerState(input: {
         setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
         return;
       }
-      persisted.expandLargePaste(chipId);
+      expandPersistedLargePaste(chipId);
     },
-    [sideChatDraft, persisted.expandLargePaste],
+    [sideChatDraft, expandPersistedLargePaste],
   );
 
   const buildSubmitPayload = useCallback((textOverride?: string) => {

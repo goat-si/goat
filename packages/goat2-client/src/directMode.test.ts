@@ -10,6 +10,7 @@ describe("directModeOf", () => {
     expect(directModeOf(lan({ setting: true }))).toBe("lan");
     expect(directModeOf(lan({ setting: false, enabled: false }))).toBe("off");
     expect(directModeOf(lan({ mode: "lan", relayOnly: true }))).toBe("off");
+    expect(directModeOf(lan({ mode: "tailnet", relayOnly: true }))).toBe("tailnet");
     expect(directModeOf(lan({ enabled: false }))).toBeNull();
     expect(directModeOf(null)).toBeNull();
   });
@@ -23,8 +24,16 @@ describe("listenerAddress", () => {
 });
 
 describe("directModeNotes", () => {
-  it("says Windows is relay only and nothing else", () => {
+  it("says Windows is relay only when off, and shows tailnet status when tailnet is selected", () => {
     expect(directModeNotes(lan({ relayOnly: true, reason: "relayless", direct: "failed" }), "off")).toEqual([{ kind: "relay-only" }]);
+    expect(directModeNotes(lan({ relayOnly: true, mode: "tailnet", direct: "100.64.0.1:47021" }), "tailnet")).toEqual([
+      { kind: "relay-only" },
+      { kind: "listening", address: "100.64.0.1:47021" },
+    ]);
+    expect(directModeNotes(lan({ relayOnly: true, mode: "tailnet", direct: "failed", directError: "tailscale serve refused" }), "tailnet")).toEqual([
+      { kind: "relay-only" },
+      { kind: "failed", message: "tailscale serve refused" },
+    ]);
   });
 
   it("follows TS-2's row: relayless, lease, failure or the listening address", () => {

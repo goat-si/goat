@@ -355,6 +355,10 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
     if goat2_host::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref()) {
         caps.as_array_mut().unwrap().push(json!("push/1"));
     }
+    // This host enforces its remote live access on the phone (owner 2026-12-09 opt-out).
+    caps.as_array_mut()
+        .unwrap()
+        .push(json!(goat2_contracts::LIVE_ACCESS_CAPABILITY));
     assert_eq!(first["hello"]["capabilities"], caps);
     assert_eq!(first["hello"]["hostVersion"], goat2_host::server::version());
 
