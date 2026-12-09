@@ -545,6 +545,19 @@ func TestTheCacheIsBoundedExpiresAndIsClearedOnUnpair(t *testing.T) {
 	if c.Hints(n1.nodeID, ident.B64.EncodeToString(n1.noisePub)) == "" {
 		t.Fatal("a 4404 dropped the entry")
 	}
+	// Backlog P2 (contract v1.15): GOAT on the node is not registered right now (it quit, crashed, is updating or
+	// restarting). That passes, so the entry stays; the node's unlisted answer forgets it.
+	n1Pub := ident.B64.EncodeToString(n1.noisePub)
+	unregistered := &relayOpenError{code: CloseCodeNotAdmitted, sentinel: ErrNotRegistered, also: ErrNotAdmitted, message: "unregistered"}
+	c.ObserveDialResult(c.Epoch(), phone, n1, "", unregistered)
+	if c.Hints(n1.nodeID, n1Pub) == "" {
+		t.Fatal("the node's unregistered answer dropped the entry")
+	}
+	unlisted := &relayOpenError{code: CloseCodeNotAdmitted, sentinel: ErrNotListed, also: ErrNotAdmitted, message: "unlisted"}
+	c.ObserveDialResult(c.Epoch(), phone, n1, "", unlisted)
+	if c.Hints(n1.nodeID, n1Pub) != "" {
+		t.Fatal("the node's unlisted answer kept the entry")
+	}
 
 	// Unpair while an ask is in flight: the ask's answer is not stored.
 	hold = true

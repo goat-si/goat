@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -319,6 +320,17 @@ func (c *DirectAddrCache) Epoch() int64 {
 // Observe is ObserveDial for a dial that started at the current epoch.
 func (c *DirectAddrCache) Observe(id *Identity, node *Node, path string, closeCode int) {
 	c.ObserveDial(c.Epoch(), id, node, path, closeCode)
+}
+
+// ObserveDialResult is ObserveDial for a Dial's result: path is the winning path ("" when err is set) and err the
+// Dial's error. The node's "unregistered" answer (ErrNotRegistered, contract v1.15: GOAT there quit, crashed, is
+// updating or restarting) passes, so it keeps what the node told this phone; every other 4401 forgets it as before.
+func (c *DirectAddrCache) ObserveDialResult(epoch int64, id *Identity, node *Node, path string, err error) {
+	code := RelayCloseCode(err)
+	if errors.Is(err, ErrNotRegistered) {
+		code = 0
+	}
+	c.ObserveDial(epoch, id, node, path, code)
 }
 
 // ObserveDial records how a dial to node ended: epoch is Epoch() read before the dial, path the winning path

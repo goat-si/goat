@@ -13,6 +13,13 @@ const recoveries = new WeakMap<SecureItems, Promise<Array<{ nodeId: string; outc
 // Native rejects a node's 4401 refusal at dial with this code (penbridge RefusedCode, mapped by Swift and Kotlin).
 const refusedByNode = (error: unknown) =>
   typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ERR_PEN_REFUSED";
+// Only the node's explained "no longer listed" answer (Pen contract v1.8; penbridge UnlistedCode after RefusedCode) is
+// definite. A plain 4401, and the node's "GOAT is not registered right now" answer (v1.15, ERR_PEN_UNREGISTERED: GOAT
+// there quit, crashed, is updating or restarting), may pass, so they never mark a machine removed.
+const unlistedByNode = (error: unknown) =>
+  refusedByNode(error) &&
+  typeof (error as { message?: unknown }).message === "string" &&
+  ((error as { message: string }).message.startsWith("ERR_PEN_REFUSED: ERR_PEN_UNLISTED:"));
 // Pen 2 derives the invite PSK from its channel's protocol name, so a Dev app and a release machine (or the reverse)
 // meet as a 4401 refusal at dial. v1's flow reports any dial failure as unreachable; this names the real causes.
 const REFUSED_INVITE = "the machine refused this invite: it was used, expired or cancelled, or the machine runs a different GOAT channel (Dev or release) than this app";
@@ -288,9 +295,10 @@ export function createPenPairing(options: PenPairingOptions) {
   type IdentityOutcome = "completed" | "pending" | "refused";
   /**
    * Asks the host for the machine's phone_hello and records the result: completed (identity stored, target
-   * registered), refused (the host refused this phone with 4401, so it is no longer listed: removed or replaced;
+   * registered), refused (the node answered that GOAT there no longer lists this phone: removed or replaced;
    * recorded on the machine so recovery stops dialling it and the UI can offer to pair again) or pending
-   * (no hook, unreachable, a bad first frame or a store failure: retried on the next recovery).
+   * (no hook, unreachable, a plain 4401 or GOAT not registered with Pen right now, a bad first frame or a store
+   * failure: retried on the next recovery).
    */
   const identify = async (target: PenIdentityTarget, issuedKey?: Uint8Array): Promise<IdentityOutcome> => {
     let outcome: IdentityOutcome = "pending";
@@ -302,7 +310,7 @@ export function createPenPairing(options: PenPairingOptions) {
         phoneId = hello.phoneId;
         outcome = "completed";
       } catch (error) {
-        if (refusedByNode(error)) {
+        if (unlistedByNode(error)) {
           try { await machines.markRefused(target.nodeId, options.clock.now()); outcome = "refused"; } catch { /* stays pending */ }
         }
       }

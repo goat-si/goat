@@ -69,7 +69,8 @@ it("a 4401 names both causes and keeps rechecking, never a block only pairing wo
   );
   expect(dialError).toMatchObject({ ...refused, detail: bothCauses });
 
-  // 2. A live stream Pen ends with 4401 (GOAT's registration ended, or the phone was dropped from its list).
+  // 2. A live stream Pen ends with 4401 (GOAT's registration ended, or the phone was dropped from its list). The phone
+  // redials soon: the node's explained answer at that dial (Pen contract v1.8/v1.15) says which cause it was.
   const liveHost = makeHostDouble();
   const liveError = await Effect.runPromise(
     Effect.scoped(
@@ -84,13 +85,20 @@ it("a 4401 names both causes and keeps rechecking, never a block only pairing wo
       }),
     ),
   );
-  expect(liveError).toMatchObject(refused);
+  expect(liveError).toMatchObject({
+    _tag: "ConnectionTransientError",
+    reason: "transport",
+    hop: "server",
+    retryAfterMillis: 3_000,
+    detail: "Studio ended this connection (GOAT there may be restarting). Reconnecting.",
+  });
 
-  // The diagnosis carries the pairing hint beside the usual steps for a machine that did not answer.
-  if (liveError._tag !== "ConnectionTransientError") throw new Error("expected a transient failure");
+  // The diagnosis of a plain 4401 at dial carries the pairing hint beside the usual steps for a machine that did not
+  // answer.
+  if (dialError._tag !== "ConnectionTransientError") throw new Error("expected a transient failure");
   const diagnosis = presentConnectionDiagnosis({
     hostLabel: "Studio",
-    state: { ...AVAILABLE_CONNECTION_STATE, phase: "backoff", lastFailure: liveError },
+    state: { ...AVAILABLE_CONNECTION_STATE, phase: "backoff", lastFailure: dialError },
     via: "relay",
   });
   expect(diagnosis?.facts).toContainEqual(["Error", bothCauses]);
@@ -157,9 +165,11 @@ it.effect("a 4401 from a registration that ended recovers on its own once GOAT r
       }
       const backoff = yield* SubscriptionRef.get(supervisor.state);
       expect(backoff.phase).toBe("backoff");
-      expect(backoff.retryAt ?? 0).toBeGreaterThanOrEqual(30_000);
+      // A live 4401 redials soon (its dial's explained answer, Pen contract v1.8/v1.15, settles the cause).
+      expect(backoff.retryAt ?? 0).toBeGreaterThanOrEqual(3_000);
+      expect(backoff.retryAt ?? Infinity).toBeLessThan(30_000);
       // No pairing: the next recheck connects.
-      yield* TestClock.adjust("31 seconds");
+      yield* TestClock.adjust("4 seconds");
       for (let i = 0; i < 60; i++) {
         if (attempts >= 2 && (yield* SubscriptionRef.get(supervisor.state)).phase === "connected") break;
         yield* Effect.yieldNow;
@@ -212,4 +222,20 @@ it("the node's unlisted answer at dial blocks as a refusal by GOAT on that machi
 
   const plain = await dialWith("ERR_PEN_REFUSED: the node refused this phone (4401): this phone is not listed");
   expect(plain).toMatchObject({ ...refused, detail: bothCauses });
+
+  // Pen contract v1.15: a node with no goat2 registration right now (GOAT there quit, crashed, is updating or
+  // restarting) says so. That is never the refusal: the phone shows GOAT restarting, rechecks soon, and never asks to
+  // pair again.
+  const unregistered = await dialWith(
+    "ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED: the node refused this phone (4401): GOAT there is not running right now (it quit, crashed, or is updating or restarting)",
+  );
+  expect(unregistered).toMatchObject({
+    _tag: "ConnectionTransientError",
+    reason: "transport",
+    hop: "server",
+    retryAfterMillis: 5_000,
+    detail: "GOAT on Studio is not running right now (it quit, or is updating or restarting). Reconnecting when it is back.",
+  });
+  if (unregistered._tag !== "ConnectionTransientError") throw new Error("expected a transient failure");
+  expect(unregistered.detail).not.toMatch(/pair/i);
 });

@@ -230,8 +230,9 @@ describe("Pen mobile pairing", () => {
     expect(readIdentity).toHaveBeenCalledTimes(3);
   });
 
-  it("records a 4401 refusal on the machine and stops dialling it until a new pairing", async () => {
-    const readIdentity = vi.fn<NonNullable<PenPairingOptions["readIdentity"]>>(async () => { throw refused(); });
+  it("records the node's unlisted answer on the machine and stops dialling it until a new pairing", async () => {
+    const unlisted = refused("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: the node refused this phone (4401): GOAT there no longer lists this phone (it was removed or replaced there)");
+    const readIdentity = vi.fn<NonNullable<PenPairingOptions["readIdentity"]>>(async () => { throw unlisted; });
     const s = setup([new Error("network")], undefined, { readIdentity });
     await s.client.pair(qr);
     expect(await s.client.identified()).toBe("refused");
@@ -239,6 +240,23 @@ describe("Pen mobile pairing", () => {
     expect(await s.client.recoverMachineIdentities()).toEqual([]);
     expect(readIdentity).toHaveBeenCalledTimes(1);
     expect(s.targets).toHaveLength(0);
+  });
+
+  // Backlog P2 (Pen contract v1.15): GOAT quitting, crashing, updating or restarting leaves its node without a goat2
+  // registration. The node then answers "unregistered", or a plain 4401 when it is older; neither is a removal, so the
+  // machine stays paired and pending and completes once GOAT is back.
+  it.each([
+    ["the node's unregistered answer", "ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED: the node refused this phone (4401): GOAT there is not running right now (it quit, crashed, or is updating or restarting)"],
+    ["a plain 4401", "ERR_PEN_REFUSED: the node refused this phone (4401): the invite is spent, expired or cancelled, or this phone is not listed"],
+  ])("keeps a machine pending on %s and completes it once GOAT is back", async (_why, message) => {
+    const readIdentity = vi.fn<NonNullable<PenPairingOptions["readIdentity"]>>(async () => { throw refused(message); });
+    const s = setup([new Error("network")], undefined, { readIdentity });
+    await s.client.pair(qr);
+    expect(await s.client.identified()).toBe("pending");
+    expect(await s.client.machines.load(nodeId)).not.toHaveProperty("refusedAt");
+    readIdentity.mockResolvedValueOnce({ environmentId: "env-1", label: "Mac", phoneId: "phone-1" });
+    expect(await s.client.recoverMachineIdentities()).toEqual([{ nodeId, outcome: "completed" }]);
+    expect(s.targets[0]).toMatchObject({ environmentId: "env-1", label: "Mac" });
   });
 
   // A node from Pen contract v1.6 answers a handshake that finds no free phone slot with 4429 (busy), which the bridge

@@ -76,7 +76,29 @@ func TestDialTellsTheNodesUnlistedAnswerFromAPlain4401(t *testing.T) {
 
 	plain, _ := refusingNode(t, ctx, rs, &relay.CloseError{Code: wire.CodeNotAdmitted})
 	_, err = Dial(phone, plain, "goat2", 10000)
-	if errors.Is(err, ErrNotListed) || !errors.Is(err, ErrNotAdmitted) || RelayCloseCode(err) != CloseCodeNotAdmitted {
+	if errors.Is(err, ErrNotListed) || errors.Is(err, ErrNotRegistered) || !errors.Is(err, ErrNotAdmitted) || RelayCloseCode(err) != CloseCodeNotAdmitted {
 		t.Fatalf("plain 4401: %v, want ErrNotAdmitted alone", err)
+	}
+}
+
+// Backlog P2 "Pen: answer no GOAT registration with a code other than 4401": the node's "unregistered" answer (contract
+// v1.15: GOAT there quit, crashed, is updating or restarting) is ErrNotRegistered, passing, never ErrNotListed, and still
+// ErrNotAdmitted with 4401 and the old text first, so a caller that knows only the 4401 reads it as before.
+func TestDialTellsTheNodesUnregisteredAnswerFromUnlisted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	phone, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _ := refusingNode(t, ctx, rs, &session.Refusal{Reason: session.RefusedUnregistered})
+	_, err = Dial(phone, node, "goat2", 10000)
+	if !errors.Is(err, ErrNotRegistered) || errors.Is(err, ErrNotListed) || !errors.Is(err, ErrNotAdmitted) || RelayCloseCode(err) != CloseCodeNotAdmitted {
+		t.Fatalf("unregistered: %v (code %d), want ErrNotRegistered and ErrNotAdmitted with 4401, not ErrNotListed", err, RelayCloseCode(err))
+	}
+	if !strings.HasPrefix(err.Error(), "the node refused this phone (4401)") {
+		t.Fatalf("unregistered text %q, want the 4401 text first", err)
 	}
 }

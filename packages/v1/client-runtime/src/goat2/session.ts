@@ -178,6 +178,32 @@ const isUnlistedSocketFailure = (socket: Goat2PenSocketLike): boolean => {
   return typeof message === "string" && message.startsWith(PEN_UNLISTED_PREFIX);
 };
 
+// Pen contract v1.15: a node with no goat2 registration right now (GOAT there quit, crashed, is updating or restarting)
+// says so to a phone that asks; the native bridge names ERR_PEN_UNREGISTERED after ERR_PEN_REFUSED
+// (apps/mobile/modules/goat-pen/go/refused.go). That answer is passing by definition: the phone shows GOAT restarting
+// and rechecks soon, and never offers to pair again.
+const PEN_UNREGISTERED_PREFIX = `${PEN_REFUSED_ERROR_CODE}: ERR_PEN_UNREGISTERED:`;
+const PEN_UNREGISTERED_RECHECK_MS = 5_000;
+
+const isUnregisteredSocketFailure = (socket: Goat2PenSocketLike): boolean => {
+  const failure = socket.failure;
+  if (typeof failure !== "object" || failure === null) return false;
+  const message = (failure as { readonly message?: unknown }).message;
+  return typeof message === "string" && message.startsWith(PEN_UNREGISTERED_PREFIX);
+};
+
+// A live session Pen ends with 4401 (GOAT's registration ended, or its list dropped this phone) carries no explanation.
+// The phone redials soon: a node of v1.8 or later answers that dial with "unregistered" or "unlisted", which settles it,
+// and an older node's plain 4401 at dial falls back to the slow recheck above.
+const PEN_ENDED_REDIAL_MS = 3_000;
+
+const isRefusedAtDial = (socket: Goat2PenSocketLike): boolean => {
+  const failure = socket.failure;
+  if (typeof failure !== "object" || failure === null) return false;
+  if ((failure as { readonly code?: unknown }).code === PEN_REFUSED_ERROR_CODE) return true;
+  return isRefusedMessage((failure as { readonly message?: unknown }).message);
+};
+
 const resolveRetryAfterMillis = (
   socket: Goat2PenSocketLike,
   error: { readonly code?: number; readonly reason?: string; readonly message?: string },
@@ -884,6 +910,22 @@ export const makeGoat2RpcSession = (
           reason: "permission",
           hop: "server",
           detail: `${connection.label} no longer lists this phone (it was removed or replaced there). Pair this phone with ${connection.label} again.`,
+        });
+      }
+      if (isUnregisteredSocketFailure(penSocket)) {
+        return new ConnectionTransientError({
+          reason: "transport",
+          hop: "server",
+          detail: `GOAT on ${connection.label} is not running right now (it quit, or is updating or restarting). Reconnecting when it is back.`,
+          retryAfterMillis: PEN_UNREGISTERED_RECHECK_MS,
+        });
+      }
+      if (error.code === PEN_REFUSED_CLOSE_CODE && !isRefusedAtDial(penSocket)) {
+        return new ConnectionTransientError({
+          reason: "transport",
+          hop: "server",
+          detail: `${connection.label} ended this connection (GOAT there may be restarting). Reconnecting.`,
+          retryAfterMillis: PEN_ENDED_REDIAL_MS,
         });
       }
       if (isRefusedSocketFailure(penSocket, error)) {

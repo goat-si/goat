@@ -63,6 +63,16 @@ func (f *clientFixture) plain(t *testing.T, why string, p *ident.Identity, paylo
 	}
 }
 
+// unregistered requires the node's explained "unregistered" answer: no goat2 registration right now, which passes once
+// GOAT registers again (contract v1.15). It is never the definite "unlisted".
+func (f *clientFixture) unregistered(t *testing.T, why string, p *ident.Identity) {
+	t.Helper()
+	_, err := dialAs(f.ctx, f.rs, p, f.a, askingGoatService())
+	if reason, ok := explainedAs(err); !ok || reason != session.RefusedUnregistered || relay.CodeOf(err) != wire.CodeNotAdmitted {
+		t.Fatalf("%s: got %v (explained %q), want the node's unregistered answer with 4401", why, err, reason)
+	}
+}
+
 func TestAKeyTheGoatListDoesNotNameGetsTheDefiniteAnswerOnlyOnceAVouchedListApplies(t *testing.T) {
 	f := newClientFixture(t)
 	p, stranger := phone(t), phone(t)
@@ -90,26 +100,47 @@ func TestAKeyTheGoatListDoesNotNameGetsTheDefiniteAnswerOnlyOnceAVouchedListAppl
 	f.plain(t, "a dropped key that does not ask", p, goatService())
 }
 
-func TestNoGoatRegistrationOrOneWithoutItsListIsNeverDefinite(t *testing.T) {
+// Backlog P2 "Pen: answer no GOAT registration with a code other than 4401": GOAT quitting, crashing, updating or
+// restarting leaves no goat2 registration for a while. A phone the vouched list named dials in that gap and hears
+// "unregistered" (retry), never "unlisted" (pair again); a key the vouched list does not name still hears "unlisted"
+// while GOAT is registered. A registration whose list has not arrived stays the plain 4401.
+func TestAListedPhoneDialingWhileGoatIsNotRegisteredHearsUnregisteredNotUnlisted(t *testing.T) {
 	f := newClientFixture(t)
-	p := phone(t)
-	f.h.setList(t, 1)
+	p, stranger := phone(t), phone(t)
+	f.h.setList(t, 1, p)
 	f.h.vouched(t, 1)
-	f.definite(t, "listed nowhere under a vouched list", p)
+	sec, err := dialAs(f.ctx, f.rs, p, f.a, askingGoatService())
+	if err != nil {
+		t.Fatalf("a listed key that asks: %v", err)
+	}
+	sec.Close(wire.CodeNormal)
+	f.definite(t, "a key the vouched list does not name", stranger)
 	// GOAT quits (or restarts its Pen run): no registration.
 	f.h.c.Close()
 	awaitEnded(t, f.ctx, f.ended, f.h.reply["id"])
-	f.plain(t, "no registration", p, askingGoatService())
+	f.unregistered(t, "the listed phone while GOAT is not registered", p)
+	f.unregistered(t, "any key while GOAT is not registered", stranger)
+	f.plain(t, "the listed phone not asking while GOAT is not registered", p, goatService())
 	// GOAT registers again; its list has not arrived.
 	h := register(t, f.a, "goat2", f.prog.port(), f.prog.key)
 	f.plain(t, "a new registration without its list", p, askingGoatService())
 	h.setList(t, 1, p)
 	h.vouched(t, 1)
-	sec, err := dialAs(f.ctx, f.rs, p, f.a, askingGoatService())
+	sec, err = dialAs(f.ctx, f.rs, p, f.a, askingGoatService())
 	if err != nil {
 		t.Fatalf("listed again: %v", err)
 	}
 	sec.Close(wire.CodeNormal)
+	f.definite(t, "a key the new vouched list does not name", stranger)
+}
+
+// A key the node never saw hears "unregistered" too while GOAT is not registered; only the goat2 service explains it.
+func TestOnlyTheGoat2ServiceAnswersUnregistered(t *testing.T) {
+	f := newClientFixture(t)
+	f.h.c.Close()
+	awaitEnded(t, f.ctx, f.ended, f.h.reply["id"])
+	f.unregistered(t, "a fresh key", phone(t))
+	f.plain(t, "another service name", phone(t), session.Payload{V: 1, Stream: "service", Name: "other", Refusal: 1})
 }
 
 func TestOnlyTheGoat2ServiceExplains(t *testing.T) {

@@ -160,6 +160,12 @@ func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) 
 	reg := d.svc.byName[p.Name]
 	if reg == nil || reg.ended || reg.name != clientsService {
 		d.svc.mu.Unlock()
+		if p.Name == clientsService && (reg == nil || reg.ended) {
+			// No live goat2 registration: GOAT on this machine is not running its Pen run right now. Passing, and
+			// explained as such to a phone that asks (contract v1.15), never as "unlisted": the list ended with the
+			// registration, so the node cannot say whether this key was on it.
+			return clientAdmission{}, errUnregistered
+		}
 		return clientAdmission{}, errNotAdmitted
 	}
 	if _, listed := reg.clients[key]; listed {
