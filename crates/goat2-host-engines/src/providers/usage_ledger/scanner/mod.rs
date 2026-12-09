@@ -3,7 +3,7 @@
 //! Discovers session logs under the configured Codex, Claude, Gemini CLI, Antigravity,
 //! OpenCode, and Cursor roots, tracks byte offsets / file identities in [`CursorStore`],
 //! handles truncation/rotation and partial trailing lines cleanly, and normalizes events
-//! into non-overlapping [`TokenCounts`].
+//! into non-overlapping [`TokenCounts`](super::types::TokenCounts).
 
 use std::collections::HashSet;
 use std::path::PathBuf;
