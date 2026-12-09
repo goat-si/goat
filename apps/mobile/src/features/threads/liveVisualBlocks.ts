@@ -30,6 +30,32 @@ export type LiveVisualBlockSegment =
 const LIVE_VISUAL_QUICK_CHECK = /live-html|chart-json/i;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/;
 
+function isClosingFenceLine(line: string, fenceChar: "`" | "~", minLen: number): boolean {
+  const len = line.length;
+  let idx = 0;
+  // CommonMark allows 0-3 leading ASCII spaces (never a leading tab).
+  while (idx < len && idx < 3 && line.charCodeAt(idx) === 0x20) {
+    idx += 1;
+  }
+  const fenceCode = fenceChar.charCodeAt(0);
+  let fenceCount = 0;
+  while (idx < len && line.charCodeAt(idx) === fenceCode) {
+    fenceCount += 1;
+    idx += 1;
+  }
+  if (fenceCount < minLen) {
+    return false;
+  }
+  while (idx < len) {
+    const code = line.charCodeAt(idx);
+    if (code !== 0x20 && code !== 0x09) {
+      return false;
+    }
+    idx += 1;
+  }
+  return true;
+}
+
 function parseLiveVisualMeta(meta: string): {
   readonly mode: LiveVisualMode;
   readonly compact: boolean;
@@ -72,12 +98,7 @@ export function splitLiveVisualBlocks(
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
 
     if (outerFenceChar !== null) {
-      const trimmed = line.replace(/^ {0,3}/, "");
-      if (
-        trimmed.length >= outerFenceLen &&
-        trimmed.startsWith(outerFenceChar.repeat(outerFenceLen)) &&
-        new RegExp(`^${outerFenceChar}{${outerFenceLen},}[ \\t]*$`).test(trimmed)
-      ) {
+      if (isClosingFenceLine(line, outerFenceChar, outerFenceLen)) {
         outerFenceChar = null;
         outerFenceLen = 0;
       }
@@ -115,7 +136,6 @@ export function splitLiveVisualBlocks(
     let bodyEnd = markdown.length;
     let closed = false;
     let scan = bodyStart;
-    const closePattern = new RegExp(`^ {0,3}${fenceChar}{${fence.length},}[ \\t]*$`);
 
     while (scan < markdown.length) {
       const scanLineStart = scan;
@@ -124,7 +144,7 @@ export function splitLiveVisualBlocks(
       const scanNext = scanNewline === -1 ? markdown.length : scanNewline + 1;
       const scanRaw = markdown.slice(scanLineStart, scanLineEnd);
       const scanLine = scanRaw.endsWith("\r") ? scanRaw.slice(0, -1) : scanRaw;
-      if (closePattern.test(scanLine)) {
+      if (isClosingFenceLine(scanLine, fenceChar, fence.length)) {
         bodyEnd = scanLineStart;
         closed = true;
         scan = scanNext;

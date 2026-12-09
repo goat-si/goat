@@ -342,6 +342,54 @@ describe("timelineVisibleTurnItemsAtom", () => {
     registry.dispose();
   });
 
+  it("holds through streamed reasoning text while reasoningTextAtom updates live and advances on completion", () => {
+    const reasoning: OrchestrationV2TurnItem = {
+      ...assistant,
+      id: TurnItemId.make("reasoning-stream"),
+      type: "reasoning",
+      text: "",
+      streaming: true,
+    };
+    const stateAtom = Atom.make(
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some<OrchestrationV2ThreadProjection>(withItem(reasoning)),
+      }),
+    );
+    const details = createEnvironmentThreadDetailAtoms(() => stateAtom);
+    const timelineAtom = details.timelineVisibleTurnItemsAtom(ref);
+    const reasoningAtom = details.reasoningTextAtom(ref, v2ThreadId, reasoning.id);
+    const registry = AtomRegistry.make();
+    registry.mount(timelineAtom);
+    registry.mount(reasoningAtom);
+    const push = (item: OrchestrationV2TurnItem) =>
+      registry.set(
+        stateAtom,
+        AsyncResult.success({
+          ...EMPTY_ENVIRONMENT_THREAD_STATE,
+          data: Option.some(withItem(item, later)),
+        }),
+      );
+    const first = registry.get(timelineAtom);
+
+    push({ ...reasoning, text: "Step 1", updatedAt: later });
+    expect(registry.get(timelineAtom)).toBe(first);
+    expect(registry.get(reasoningAtom)).toBe("Step 1");
+
+    push({ ...reasoning, text: "Step 1\nStep 2", updatedAt: later });
+    expect(registry.get(timelineAtom)).toBe(first);
+    expect(registry.get(reasoningAtom)).toBe("Step 1\nStep 2");
+
+    push({ ...reasoning, text: "Step 1\nStep 2", streaming: false, status: "completed" });
+    expect(registry.get(timelineAtom)).not.toBe(first);
+    expect(registry.get(timelineAtom)[0]?.item).toMatchObject({
+      type: "reasoning",
+      text: "Step 1\nStep 2",
+      streaming: false,
+    });
+    registry.dispose();
+  });
+
   it("compares one row per consecutive streamed token in a long conversation", () => {
     const { counter, CountedRows } = countSlotReads();
     const { streaming, rows } = longConversation(200);
@@ -404,8 +452,18 @@ describe("timelineVisibleTurnItemsAtom", () => {
     };
 
     tokens(message, ["Hello", "Hello the", "Hello there"]);
-    const afterReasoning = step({ ...reasoning, text: "Thinking", updatedAt: later });
-    expect(afterReasoning[0]?.item).toMatchObject({ type: "reasoning", text: "Thinking" });
+    const afterReasoning = step({
+      ...reasoning,
+      text: "Thinking",
+      streaming: false,
+      status: "completed",
+      updatedAt: later,
+    });
+    expect(afterReasoning[0]?.item).toMatchObject({
+      type: "reasoning",
+      text: "Thinking",
+      streaming: false,
+    });
 
     tokens(message, ["Hello there,", "Hello there, I"]);
     expect(timeline.read()).toBe(afterReasoning);

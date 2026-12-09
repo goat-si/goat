@@ -13,10 +13,7 @@ const metroConfig: Promise<{ transformer: { babelTransformerPath: string } }> =
   requireFromMobile("./metro.config.js");
 
 // Remove bailout entries and manual memoization when compilation starts; this check rejects stale entries.
-const KNOWN_BAILOUTS: Record<string, string> = {
-  "src/native/GoatComposerEditor.ios.tsx": "ref read during render",
-  "src/native/GoatComposerEditor.native.tsx": "ref read during render",
-};
+const KNOWN_BAILOUTS: Record<string, string> = {};
 
 // Use Metro's iOS release flags; experiments.reactCompiler enables supportsReactCompiler.
 const metroCaller = {
