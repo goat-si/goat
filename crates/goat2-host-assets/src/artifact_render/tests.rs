@@ -648,3 +648,80 @@ fn a_handle_of_a_pruned_version_is_stale() {
         Err(StorageRefusal::STALE)
     );
 }
+
+/// Below the store's free-space floor a storage write answers 507 `disk_space_low` and writes
+/// nothing; reads and deletes still answer, so the page can free what it stored.
+#[test]
+fn a_storage_write_below_the_free_space_floor_answers_507() {
+    let f = fixture();
+    let id = create(&f.store, ArtifactKind::Html, true, "<p>x</p>");
+    let render = open(&f, &owner(1), &id, true);
+    let (h, g) = (render.bridge_handle.unwrap(), render.frame_generation);
+    call(
+        &f,
+        Some(&h),
+        "set",
+        serde_json::json!({"frameGeneration": g, "key": "k", "value": "v"}),
+    )
+    .unwrap();
+
+    // The same data dir reopened on a volume below the floor.
+    let Fixture {
+        _dir: dir,
+        store,
+        svc,
+        now,
+    } = f;
+    drop((svc, store));
+    let mut cfg = ArtifactStoreConfig::new(dir.path(), "host-a");
+    cfg.limits.min_free_disk_bytes = u64::MAX;
+    let clock = now.clone();
+    cfg.clock = Arc::new(move || clock.load(Ordering::SeqCst));
+    let store = ArtifactStore::open(cfg).unwrap().0;
+    let clock = now.clone();
+    let svc = ArtifactRenderService::with_clock(
+        store.clone(),
+        false,
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    );
+    let f = Fixture {
+        _dir: dir,
+        store,
+        svc,
+        now,
+    };
+    let render = open(&f, &owner(1), &id, true);
+    let (h, g) = (render.bridge_handle.unwrap(), render.frame_generation);
+    assert_eq!(
+        call(
+            &f,
+            Some(&h),
+            "set",
+            serde_json::json!({"frameGeneration": g, "key": "k", "value": "w"}),
+        ),
+        Err(StorageRefusal {
+            status: 507,
+            code: "disk_space_low"
+        })
+    );
+    assert_eq!(
+        call(
+            &f,
+            Some(&h),
+            "get",
+            serde_json::json!({"frameGeneration": g, "key": "k"})
+        )
+        .unwrap(),
+        serde_json::json!({"value": "v"})
+    );
+    assert_eq!(
+        call(
+            &f,
+            Some(&h),
+            "delete",
+            serde_json::json!({"frameGeneration": g, "key": "k"})
+        )
+        .unwrap(),
+        serde_json::json!({"deleted": true})
+    );
+}

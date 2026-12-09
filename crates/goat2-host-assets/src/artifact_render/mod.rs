@@ -706,6 +706,11 @@ fn kv_refusal(e: KvError) -> StorageRefusal {
             status: 429,
             code: "rate_limited",
         },
+        // The volume is below the store's free-space floor; reads and deletes still answer.
+        KvErrorCode::DiskSpaceLow => StorageRefusal {
+            status: 507,
+            code: "disk_space_low",
+        },
         // The frame was replaced or closed while the write waited for the KV lock.
         KvErrorCode::Refused => StorageRefusal::STALE,
         _ => StorageRefusal::INTERNAL,
