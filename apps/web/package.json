@@ -8,7 +8,7 @@
     "build": "vite build",
     "build:hosted": "node scripts/build-hosted.mjs",
     "typecheck": "tsc -p tsconfig.json && node --max-old-space-size=4096 scripts/tsc-v1.mjs tsconfig.v1.json",
-    "test": "vitest run --project unit",
+    "test": "vitest run --project unit --project unit-compiled",
     "test:perf": "vitest run --project perf",
     "test:browser": "vitest run --project browser",
     "test:browser-perf": "vitest run --project browser-perf --no-file-parallelism",
