@@ -301,7 +301,11 @@ export function parseMobileOAuthCallback(
   if (
     parsed.protocol.toLowerCase() !== expected.protocol.toLowerCase() ||
     parsed.hostname.toLowerCase() !== expected.hostname.toLowerCase() ||
-    parsed.pathname !== expected.pathname
+    parsed.pathname !== expected.pathname ||
+    parsed.username ||
+    parsed.password ||
+    parsed.port ||
+    parsed.hash
   ) {
     return { ok: false, error: "OAuth callback did not match the allowlisted app redirect URI." };
   }

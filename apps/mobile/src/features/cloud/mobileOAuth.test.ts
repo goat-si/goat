@@ -103,6 +103,15 @@ describe("mobileOAuth security invariants", () => {
       expectedState,
     );
     expect(missingCode.ok).toBe(false);
+
+    // Embedded credentials, port, or fragment MUST fail closed.
+    for (const bad of [
+      `goat2://user:pass@oauth/callback?code=c1&state=${expectedState}`,
+      `goat2://oauth:8443/callback?code=c1&state=${expectedState}`,
+      `goat2://oauth/callback?code=c1&state=${expectedState}#frag`,
+    ]) {
+      expect(parseMobileOAuthCallback(bad, expectedRedirect, expectedState).ok, bad).toBe(false);
+    }
   });
 
   it("opens ONLY system browser via openAuthSessionAsync and rejects insecure URLs", async () => {

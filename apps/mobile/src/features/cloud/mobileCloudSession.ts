@@ -159,6 +159,9 @@ export function createMobileCloudSessionController(deps?: {
   };
   const listeners = new Set<() => void>();
   let activeRoomId: string | null = null;
+  // Any stale or failed-stop room IDs remain tracked here so a stale stop failure NEVER
+  // overwrites a newer live `activeRoomId` and every unstopped room is retried on next stop/signOut.
+  const pendingStopRoomIds = new Set<string>();
   let roomSubs: Array<{ remove(): void }> = [];
   let appStateSub: { remove(): void } | null = null;
   // Monotonic generations:
@@ -195,29 +198,58 @@ export function createMobileCloudSessionController(deps?: {
   };
 
   const stopAccountRoom = async (): Promise<string | null> => {
-    const roomId = activeRoomId;
+    const toStop = new Set<string>(pendingStopRoomIds);
+    if (activeRoomId) {
+      toStop.add(activeRoomId);
+    }
     cleanupRoomListeners();
-    if (!roomId) return null;
+    if (toStop.size === 0) return null;
+    let firstError: string | null = null;
+    let bridge: MobileAccountRoomBridge;
     try {
-      const bridge = await loadBridge();
-      await bridge.stopAccountRoom(roomId);
-      if (activeRoomId === roomId) {
-        activeRoomId = null;
-      }
-      return null;
+      bridge = await loadBridge();
     } catch (err: unknown) {
-      // Keep activeRoomId intact on failure so a subsequent stopAccountRoom/signOut retries it.
+      for (const id of toStop) pendingStopRoomIds.add(id);
       return sanitizeMobileAuthError(err, "Failed to stop account room cleanly.");
     }
+    for (const roomId of toStop) {
+      try {
+        await bridge.stopAccountRoom(roomId);
+        pendingStopRoomIds.delete(roomId);
+        if (activeRoomId === roomId) {
+          activeRoomId = null;
+        }
+      } catch (err: unknown) {
+        pendingStopRoomIds.add(roomId);
+        if (!firstError) {
+          firstError = sanitizeMobileAuthError(err, "Failed to stop account room cleanly.");
+        }
+      }
+    }
+    return firstError;
   };
 
   const ensurePhoneIdentity = async (): Promise<{ noiseKey: string; noisePub: string; signPub: string }> => {
+    const myGen = sessionGen;
     const bridge = await loadBridge();
+    if (myGen !== sessionGen) {
+      throw new Error("Signed out while initializing phone identity.");
+    }
     let noiseKey = await store.getItemAsync(MOBILE_CLOUD_NOISE_KEY);
+    if (myGen !== sessionGen) {
+      throw new Error("Signed out while initializing phone identity.");
+    }
     if (!noiseKey) {
       const fresh = await bridge.newIdentity();
+      if (myGen !== sessionGen) {
+        throw new Error("Signed out while initializing phone identity.");
+      }
       assertWithinSecureStoreCap(MOBILE_CLOUD_NOISE_KEY, fresh.noiseKey);
       await store.setItemAsync(MOBILE_CLOUD_NOISE_KEY, fresh.noiseKey);
+      if (myGen !== sessionGen) {
+        await store.deleteItemAsync(MOBILE_CLOUD_NOISE_KEY).catch(() => undefined);
+        throw new Error("Signed out while initializing phone identity.");
+      }
       noiseKey = fresh.noiseKey;
     }
     const signPub = await bridge.signPubFromKey(noiseKey);
@@ -226,6 +258,9 @@ export function createMobileCloudSessionController(deps?: {
       newIdentity: () => Promise<{ noiseKey: string; noisePub: string }>;
     };
     const noisePub = native.noisePubFromKey ? await native.noisePubFromKey(noiseKey) : "";
+    if (myGen !== sessionGen) {
+      throw new Error("Signed out while initializing phone identity.");
+    }
     return { noiseKey, noisePub, signPub };
   };
 
@@ -268,8 +303,8 @@ export function createMobileCloudSessionController(deps?: {
       try {
         await bridge.stopAccountRoom(roomId);
       } catch (err: unknown) {
-        // Track unstopped room so the next signOut/stopAccountRoom can retry cleanup, and surface error.
-        activeRoomId = roomId;
+        // Track unstopped room in pendingStopRoomIds without overwriting any newer live activeRoomId!
+        pendingStopRoomIds.add(roomId);
         emit({
           ...snapshot,
           error: sanitizeMobileAuthError(err, "Failed to close superseded account room."),
@@ -525,28 +560,32 @@ export function createMobileCloudSessionController(deps?: {
       readonly noisePub: string;
       readonly relays: readonly string[];
     }) => Promise<{ readonly roomKey: string; readonly relayUrl?: string } | null>;
-    readonly onConnected?: (machine: MobileCloudMachineEntry) => Promise<void>;
+    readonly onConnected?: (
+      machine: MobileCloudMachineEntry,
+      isSessionCurrent: () => boolean,
+    ) => Promise<void>;
   }): Promise<boolean> => {
     const myGen = sessionGen;
+    const isSessionCurrent = () => myGen === sessionGen;
     const noiseKey = await store.getItemAsync(MOBILE_CLOUD_NOISE_KEY);
-    if (!noiseKey || myGen !== sessionGen) return false;
+    if (!noiseKey || !isSessionCurrent()) return false;
     const result = await params.fetchRoomKeyOverPen({
       noiseKey,
       nodeId: params.machine.nodeId,
       noisePub: params.machine.noisePub,
       relays: params.machine.relays,
     });
-    if (!result || myGen !== sessionGen) return false;
-    // Register the approved machine into PenMachines + EnvironmentRegistry FIRST; fail visibly if registration fails!
+    if (!result || !isSessionCurrent()) return false;
+    // Register the approved machine into PenMachines + EnvironmentRegistry FIRST; pass session fence!
     if (params.onConnected) {
-      await params.onConnected(params.machine);
+      await params.onConnected(params.machine, isSessionCurrent);
     }
-    if (myGen !== sessionGen) return false;
+    if (!isSessionCurrent()) return false;
     await provisionAccountRoomKey({
       roomKey: result.roomKey,
       ...(result.relayUrl ? { relayUrl: result.relayUrl } : {}),
     });
-    if (myGen !== sessionGen) return false;
+    if (!isSessionCurrent()) return false;
     emit({
       ...snapshot,
       status: "signed_in",
@@ -588,7 +627,13 @@ export function createMobileCloudSessionController(deps?: {
     setError: (message: string) =>
       emit({
         ...snapshot,
-        status: snapshot.account ? "signed_in" : "signed_out",
+        // Preserve awaiting_approval so transient machine-registration errors do not tear down retries.
+        status:
+          snapshot.status === "awaiting_approval" && snapshot.pendingApproval
+            ? "awaiting_approval"
+            : snapshot.account
+              ? "signed_in"
+              : "signed_out",
         error: message ? sanitizeMobileAuthError(message) : null,
       }),
     restore,

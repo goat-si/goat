@@ -170,6 +170,19 @@ pub enum InviteError {
 }
 
 /// Why answer_phone_pairing was refused.
+/// Outcome errors for `Phones::admit_account_phone_checked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AccountAdmitError {
+    #[error("this machine lists the most phones it can")]
+    Full,
+    #[error("the phone could not be saved")]
+    NotSaved,
+    #[error("account or mesh changed before publishing phone grant")]
+    EpochChanged,
+    #[error("account or mesh changed and rolling back phones.json failed")]
+    RollbackFailed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AnswerError {
     #[error("no such pairing waits")]
@@ -1352,18 +1365,22 @@ impl Phones {
         Ok(())
     }
 
-    /// Admits a mobile OAuth phone after explicit Desktop approval (T6): writes the phone
-    /// durably into `<data_dir>/mesh/phones.json` with `PhoneTrustLevel::Owner` + standard owner
-    /// scopes (never `accountVerified`, never mesh voter/peer) and pushes `service.clients` to
-    /// Pen so the phone connects as an ordinary revocable listed client (`4401` on `remove`).
-    pub async fn admit_account_phone(
+    /// Admits a mobile OAuth phone after explicit Desktop approval (T6): verifies `verify_epoch`
+    /// BEFORE persisting and again BEFORE publishing `service.clients` to Pen so a racing logout
+    /// or mesh replacement never grants live Pen access, and reports any rollback failure explicitly.
+    pub async fn admit_account_phone_checked<F, Fut>(
         self: &Arc<Self>,
         noise_pub: String,
         name: String,
         platform: String,
-    ) -> Result<String, AnswerError> {
+        mut verify_epoch: F,
+    ) -> Result<String, AccountAdmitError>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
         if goat2_mesh::pen::decode_key32(&noise_pub).is_none() {
-            return Err(AnswerError::NotSaved);
+            return Err(AccountAdmitError::NotSaved);
         }
         let clean_name: String = name
             .trim()
@@ -1383,6 +1400,9 @@ impl Phones {
         };
 
         let _change = self.change.lock().await;
+        if !verify_epoch().await {
+            return Err(AccountAdmitError::EpochChanged);
+        }
         let previous = self.list.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let mut next: Vec<StoredPhone> = previous
             .iter()
@@ -1390,7 +1410,7 @@ impl Phones {
             .cloned()
             .collect();
         if next.len() >= MAX_PHONES {
-            return Err(AnswerError::Full);
+            return Err(AccountAdmitError::Full);
         }
         let id = random_id();
         next.push(StoredPhone {
@@ -1408,7 +1428,16 @@ impl Phones {
         if let Err(e) = self.save() {
             *self.list.lock().unwrap_or_else(|p| p.into_inner()) = previous;
             tracing::warn!(%e, "approved OAuth phone could not be saved; not added");
-            return Err(AnswerError::NotSaved);
+            return Err(AccountAdmitError::NotSaved);
+        }
+        // Re-verify account/mesh epoch BEFORE pushing live `service.clients` to Pen.
+        if !verify_epoch().await {
+            *self.list.lock().unwrap_or_else(|p| p.into_inner()) = previous;
+            if let Err(e) = self.save() {
+                tracing::error!(%e, "failed to roll back phones.json after epoch change");
+                return Err(AccountAdmitError::RollbackFailed);
+            }
+            return Err(AccountAdmitError::EpochChanged);
         }
         self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
         self.feed.send_replace(self.rows());
@@ -1416,6 +1445,21 @@ impl Phones {
             self.resend_later();
         }
         Ok(id)
+    }
+
+    /// Admits a mobile OAuth phone after explicit Desktop approval (T6).
+    pub async fn admit_account_phone(
+        self: &Arc<Self>,
+        noise_pub: String,
+        name: String,
+        platform: String,
+    ) -> Result<String, AnswerError> {
+        self.admit_account_phone_checked(noise_pub, name, platform, || async { true })
+            .await
+            .map_err(|err| match err {
+                AccountAdmitError::Full => AnswerError::Full,
+                _ => AnswerError::NotSaved,
+            })
     }
 
     fn save(&self) -> std::io::Result<()> {

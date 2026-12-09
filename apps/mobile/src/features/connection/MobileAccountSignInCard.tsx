@@ -48,7 +48,6 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
     mobileCloudSession.getSnapshot,
   );
   const [activeDeviceLogin, setActiveDeviceLogin] = useState<MobileDeviceLoginStart | null>(null);
-  const [activeNoiseKey, setActiveNoiseKey] = useState<string | null>(null);
   const [busyMachineId, setBusyMachineId] = useState<string | null>(null);
   const [cachedAssertionJson, setCachedAssertionJson] = useState<string | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -110,12 +109,19 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
               timeoutMs: 4000,
             });
             if (res.status !== 200 || !res.roomKey) return null;
+            // Verify room key belongs to the active signed-in account & mesh (fail closed).
+            if (res.accountId && snap.account?.accountId && res.accountId !== snap.account.accountId) {
+              throw new Error("Machine account did not match signed-in account.");
+            }
+            if (res.meshId && snap.account?.meshId && res.meshId !== snap.account.meshId) {
+              throw new Error("Machine mesh did not match signed-in mesh.");
+            }
             return {
               roomKey: res.roomKey,
               ...(res.relayUrl ? { relayUrl: res.relayUrl } : {}),
             };
           },
-          onConnected: async (approvedMachine) => {
+          onConnected: async (approvedMachine, isSessionCurrent) => {
             const { getMobilePenMachines } = await import("../../connection/penPairingPlatform");
             const machines = await getMobilePenMachines();
             await machines.registerAccountApprovedMachine({
@@ -124,8 +130,11 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
               relays: approvedMachine.relays,
               fallbackLabel: approvedMachine.name,
               phoneKeyRef: MOBILE_CLOUD_NOISE_KEY,
+              isSessionCurrent,
             });
-            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            if (isSessionCurrent()) {
+              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            }
           },
         });
       } catch (err: unknown) {
@@ -157,7 +166,6 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
       pollTimerRef.current = null;
     }
     setActiveDeviceLogin(null);
-    setActiveNoiseKey(null);
   };
 
   const handleCancelSignIn = () => {
@@ -230,7 +238,6 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
       });
       if (cancelledRef.current) return;
       setActiveDeviceLogin(started);
-      setActiveNoiseKey(noiseKey);
       const redirectUri = buildMobileOAuthRedirectUri(activeAppScheme());
       const authUrl = buildDirectPkceOAuthUrl({
         provider: "google",
@@ -239,41 +246,29 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
         userCode: started.userCode,
       });
 
-      // Fail-closed: do NOT poll `/v1/device/token` before the system browser finishes OAuth.
+      // Fail-closed: NEVER poll `/v1/device/token` before the system browser returns a verified
+      // allowlisted callback matching `pkce.state` AND handoff redemption succeeds.
       const browserResult = await openSystemAuthBrowser(authUrl, redirectUri);
       if (cancelledRef.current) return;
-      if (browserResult.type === "success" && "url" in browserResult && typeof browserResult.url === "string") {
-        const verified = parseMobileOAuthCallback(browserResult.url, redirectUri, pkce.state);
-        if (!verified.ok) {
-          stopPolling();
-          mobileCloudSession.setError(verified.error);
-          return;
-        }
-        // Redeem the verified handoff code + PKCE verifier fail-closed before polling the signed token.
-        await redeemMobileOAuthHandoff({
-          deviceCode: started.deviceCode,
-          handoffCode: verified.code,
-          codeVerifier: pkce.codeVerifier,
-        });
-        if (cancelledRef.current) return;
-        startSignedTokenPolling(started, noiseKey);
+      if (browserResult.type !== "success" || !("url" in browserResult) || typeof browserResult.url !== "string") {
+        stopPolling();
+        mobileCloudSession.setError(gt("Sign-in was cancelled before verification completed."));
+        return;
       }
-    } catch (err: unknown) {
-      stopPolling();
-      mobileCloudSession.setError(sanitizeMobileAuthError(err));
-    }
-  };
-
-  const handleManualDeviceCodeFallback = async () => {
-    if (!activeDeviceLogin || !activeNoiseKey) return;
-    const started = activeDeviceLogin;
-    const noiseKey = activeNoiseKey;
-    try {
+      const verified = parseMobileOAuthCallback(browserResult.url, redirectUri, pkce.state);
+      if (!verified.ok) {
+        stopPolling();
+        mobileCloudSession.setError(verified.error);
+        return;
+      }
+      // Redeem the verified handoff code + PKCE verifier fail-closed before polling the signed token.
+      await redeemMobileOAuthHandoff({
+        deviceCode: started.deviceCode,
+        handoffCode: verified.code,
+        codeVerifier: pkce.codeVerifier,
+      });
+      if (cancelledRef.current) return;
       startSignedTokenPolling(started, noiseKey);
-      await openSystemAuthBrowser(
-        started.verificationUri,
-        buildMobileOAuthRedirectUri(activeAppScheme()),
-      );
     } catch (err: unknown) {
       stopPolling();
       mobileCloudSession.setError(sanitizeMobileAuthError(err));
@@ -388,12 +383,12 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
             <Pressable
               accessibilityRole="button"
               onPress={() => {
-                void handleManualDeviceCodeFallback();
+                void handleGoogleSignIn();
               }}
               className="flex-1 items-center justify-center rounded-xl border border-border bg-grouped-card py-2.5"
             >
               <Text className="font-goat-medium text-sm text-foreground">
-                {gt("Verify with code")}
+                {gt("Try again")}
               </Text>
             </Pressable>
             <Pressable

@@ -468,15 +468,12 @@ async fn post_phone_admit_action(
         attach_origin_cors(&state.http_guard, &headers, &mut r);
         return r;
     };
-    let mut response = match phones
-        .admit_account_phone(noise_pub, device_name, platform)
-        .await
-    {
-        Ok(device_id) => {
-            // Re-verify daemon account/mesh epoch after persisting into phones.json so a direct
-            // daemon logout or replaceMesh racing the persist window rolls back atomically (T4).
-            let post_ok = match state
-                .client
+    let check_daemon_epoch = || {
+        let client = state.client.clone();
+        let expected_mesh = approved_mesh_id.clone();
+        let expected_acct = approved_account_id.clone();
+        async move {
+            match client
                 .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
                 .await
             {
@@ -492,25 +489,42 @@ async fn post_phone_admit_action(
                     let post_mesh = clean_str(post_status.get("meshId"), 128);
                     let post_acct = clean_str(post_status.get("accountId"), 128)
                         .or_else(|| clean_str(post_status.get("sub"), 128));
-                    let mesh_ok = approved_mesh_id
+                    let mesh_ok = expected_mesh
                         .as_deref()
                         .is_none_or(|m| post_mesh.as_deref() == Some(m));
-                    let acct_ok = approved_account_id
+                    let acct_ok = expected_acct
                         .as_deref()
                         .is_none_or(|a| post_acct.as_deref() == Some(a));
                     post_signed_in && !post_deleting && mesh_ok && acct_ok
                 }
                 Err(_) => false,
-            };
-            if !post_ok {
-                let _ = phones.remove(std::slice::from_ref(&device_id)).await;
-                json_response(
-                    StatusCode::CONFLICT,
-                    json!({
-                        "error": "account_changed_during_approval",
-                        "message": "account or mesh changed while approving phone; rolled back"
-                    }),
-                )
+            }
+        }
+    };
+    let mut response = match phones
+        .admit_account_phone_checked(noise_pub, device_name, platform, check_daemon_epoch)
+        .await
+    {
+        Ok(device_id) => {
+            // Final post-publish recheck: if a direct daemon logout raced the push window,
+            // explicitly roll back AND check the rollback result (never swallow remove failures).
+            if !check_daemon_epoch().await {
+                match phones.remove(std::slice::from_ref(&device_id)).await {
+                    Ok(()) => json_response(
+                        StatusCode::CONFLICT,
+                        json!({
+                            "error": "account_changed_during_approval",
+                            "message": "account or mesh changed while approving phone; rolled back"
+                        }),
+                    ),
+                    Err(_) => json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        json!({
+                            "error": "rollback_failed",
+                            "message": "account or mesh changed during approval and rollback failed; remove the phone manually"
+                        }),
+                    ),
+                }
             } else {
                 json_response(
                     StatusCode::OK,
@@ -518,11 +532,25 @@ async fn post_phone_admit_action(
                 )
             }
         }
-        Err(goat2_host_mesh::phones::AnswerError::Full) => json_response(
+        Err(goat2_host_mesh::phones::AccountAdmitError::EpochChanged) => json_response(
+            StatusCode::CONFLICT,
+            json!({
+                "error": "account_changed_during_approval",
+                "message": "account or mesh changed before publishing phone grant"
+            }),
+        ),
+        Err(goat2_host_mesh::phones::AccountAdmitError::RollbackFailed) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({
+                "error": "rollback_failed",
+                "message": "account or mesh changed during approval and rollback failed"
+            }),
+        ),
+        Err(goat2_host_mesh::phones::AccountAdmitError::Full) => json_response(
             StatusCode::CONFLICT,
             json!({ "error": "phones_full", "message": "this machine lists the most phones it can" }),
         ),
-        Err(_) => json_response(
+        Err(goat2_host_mesh::phones::AccountAdmitError::NotSaved) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "phones_save_failed", "message": "the approved phone could not be saved" }),
         ),

@@ -547,14 +547,25 @@ export function createPenPairing(options: PenPairingOptions) {
       readonly relays: readonly string[];
       readonly fallbackLabel: string;
       readonly phoneKeyRef: string;
+      readonly isSessionCurrent?: () => boolean;
     }) {
       if (!validNodeId(params.nodeId)) throw new Error("invalid Pen node id");
       if (!options.readIdentity) throw new Error("machine identity reader is unavailable");
+      if (params.isSessionCurrent && !params.isSessionCurrent()) return;
       if (pairingBusy.has(options.storage)) throw new PenPairingBusyError();
       pairingBusy.add(options.storage);
       try {
         const relays = await filter(params.relays);
+        if (params.isSessionCurrent && !params.isSessionCurrent()) return;
+        const hello = await options.readIdentity({
+          nodeId: params.nodeId,
+          noisePub: params.noisePub,
+          relays,
+          phoneKeyRef: params.phoneKeyRef,
+        });
+        if (params.isSessionCurrent && !params.isSessionCurrent()) return;
         const existing = await machines.load(params.nodeId);
+        if (params.isSessionCurrent && !params.isSessionCurrent()) return;
         await machines.put({
           ...(existing ?? {}),
           nodeId: params.nodeId,
@@ -562,12 +573,6 @@ export function createPenPairing(options: PenPairingOptions) {
           relays,
           phoneKeyRef: params.phoneKeyRef,
           pairedAt: existing?.pairedAt ?? options.clock.now(),
-        });
-        const hello = await options.readIdentity({
-          nodeId: params.nodeId,
-          noisePub: params.noisePub,
-          relays,
-          phoneKeyRef: params.phoneKeyRef,
         });
         await machines.completeMachineIdentity(params.nodeId, {
           environmentId: hello.environmentId,
