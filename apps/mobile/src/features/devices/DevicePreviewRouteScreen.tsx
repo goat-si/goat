@@ -123,6 +123,8 @@ export function DevicePreviewScreen({
     remoteThread,
   );
   const canControl = inputConnected && !liveAccess.viewOnly;
+  // Off and view only both withhold control, and shutdown is not fenced by the host for a phone.
+  const canManageDevice = liveAccess.blockReason === null && !liveAccess.viewOnly;
   const onInputConnected = async (connected: boolean) => {
     setInputConnected(connected);
     if (!connected) setControlsVisible(true);
@@ -147,7 +149,7 @@ export function DevicePreviewScreen({
   });
 
   const shutDownDevice = async () => {
-    if (!preview || shuttingDown) return;
+    if (!preview || shuttingDown || !canManageDevice) return;
     setShuttingDown(true);
     const result = await shutdown({
       environmentId,
@@ -256,7 +258,7 @@ export function DevicePreviewScreen({
             id: "shutdown",
             title: shuttingDown ? gt("Shutting down…") : gt("Shut down device"),
             icon: "power",
-            disabled: !preview || shuttingDown || liveAccess.viewOnly,
+            disabled: !preview || shuttingDown || !canManageDevice,
             onPress: () => void shutDownDevice(),
           },
         ]

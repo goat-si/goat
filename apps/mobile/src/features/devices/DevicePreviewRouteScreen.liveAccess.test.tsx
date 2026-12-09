@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   access: { status: "loading" } as Record<string, unknown>,
   enabled: [] as boolean[],
   connect: null as null | ((connected: boolean) => Promise<void>),
+  menuItems: [] as ReadonlyArray<{ readonly id: string; readonly disabled?: boolean }>,
 }));
 
 vi.mock("react-native", () => ({
@@ -70,7 +71,10 @@ vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
 vi.mock("../../components/ui/headerMenu.android", () => ({
-  androidHeaderMenuActions: () => [],
+  androidHeaderMenuActions: (items: ReadonlyArray<{ readonly id: string; readonly disabled?: boolean }>) => {
+    mocks.menuItems = items;
+    return [];
+  },
   findHeaderMenuAction: () => undefined,
 }));
 vi.mock("../../lib/appState", () => ({ useAppForeground: () => true }));
@@ -111,7 +115,7 @@ vi.mock("./threadDevicePreviews", () => {
     description: "Android 16",
     physical: false,
     session: { hostId: "local", deviceId: "pixel", platform: "android" },
-    capabilities: { canRotate: false, canShutdown: false, canBack: true, supportsHubWebView: true, isPhysicalIos: false },
+    capabilities: { canRotate: false, canShutdown: true, canBack: true, supportsHubWebView: true, isPhysicalIos: false },
   };
   return { threadDevicePreviews: () => [preview], selectedThreadDevicePreview: () => preview };
 });
@@ -125,6 +129,7 @@ beforeEach(() => {
   mocks.access = { status: "loading" };
   mocks.enabled = [];
   mocks.connect = null;
+  mocks.menuItems = [];
 });
 afterEach(() => {
   unmount?.();
@@ -156,6 +161,7 @@ const supported = (devices: string) => ({
   access: { devices, desktop: "control", browser: "control" },
 });
 const home = (container: HTMLElement) => container.querySelector('[aria-label="Home"]') as HTMLButtonElement | null;
+const shutdown = () => mocks.menuItems.find((item) => item.id === "shutdown");
 
 describe("DevicePreviewScreen remote live access", () => {
   it("off never opens the device stream and says why", async () => {
@@ -165,6 +171,7 @@ describe("DevicePreviewScreen remote live access", () => {
     expect(container.querySelector('[data-testid="device-live-access-off"]')?.textContent).toBe(
       "This machine does not share its phones and simulators with other devices.",
     );
+    expect(shutdown()?.disabled).toBe(true);
   });
 
   it("view keeps the picture but turns touches and device buttons off", async () => {
@@ -173,6 +180,7 @@ describe("DevicePreviewScreen remote live access", () => {
     const stream = container.querySelector('[data-testid="device-stream"]');
     expect(stream?.parentElement?.getAttribute("data-pointer-events")).toBe("none");
     expect(home(container)?.disabled).toBe(true);
+    expect(shutdown()?.disabled).toBe(true);
     expect(container.querySelector('[data-testid="device-live-access-view-only"]')?.textContent).toBe(
       "View only. This machine lets other devices watch its phones and simulators but not control them.",
     );
@@ -184,6 +192,7 @@ describe("DevicePreviewScreen remote live access", () => {
       const container = await render();
       expect(container.querySelector('[data-testid="device-stream"]')?.parentElement?.getAttribute("data-pointer-events")).toBe("auto");
       expect(home(container)?.disabled).toBe(false);
+      expect(shutdown()?.disabled).toBe(false);
       expect(container.querySelector('[data-testid="device-live-access-view-only"]')).toBeNull();
       unmount?.();
       unmount = null;
