@@ -43,12 +43,24 @@ enum Input {
     Resize(String, u16, u16),
 }
 
-/// The latest size per terminal that found the input queue full. A resize is never dropped like a
-/// keystroke: it waits here, superseding older ones, and reaches the core once the input queued
-/// before it has (or ahead of the next input for that terminal, whichever comes first).
-type PendingSizes = Arc<Mutex<HashMap<String, (u16, u16)>>>;
+/// A resize that found the input queue full, kept in its place in the input order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Parked {
+    cols: u16,
+    rows: u16,
+    /// How many inputs the connection had queued before this resize: the input task applies it
+    /// only once it has taken all of them, so it never lands ahead of earlier input.
+    after: u64,
+    /// Parking order, so sizes parked behind the same input keep the order they came in.
+    order: u64,
+}
 
-fn sizes(pending: &PendingSizes) -> MutexGuard<'_, HashMap<String, (u16, u16)>> {
+/// The latest size per terminal that found the input queue full. A resize is never dropped like a
+/// keystroke: it waits here, superseding older ones, and reaches the core right after the input
+/// queued before it (or ahead of the next input for that terminal, whichever comes first).
+type PendingSizes = Arc<Mutex<HashMap<String, Parked>>>;
+
+fn sizes(pending: &PendingSizes) -> MutexGuard<'_, HashMap<String, Parked>> {
     pending.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -71,6 +83,10 @@ pub struct Conn {
     pending: PendingSizes,
     /// Wakes the input task for [Self::pending] when no queued input would.
     wake: Arc<Notify>,
+    /// Inputs put into the queue so far (the input task counts the ones it took the same way).
+    sent: u64,
+    /// Resizes parked so far ([Parked::order]).
+    parks: u64,
     /// The connection's bounded queue of terminal output frames ([TERMINAL_FRAMES]).
     frames: mpsc::Sender<crate::ws::Tagged>,
 }
@@ -83,6 +99,8 @@ impl Conn {
             resume: HashSet::new(),
             pending: PendingSizes::default(),
             wake: Arc::new(Notify::new()),
+            sent: 0,
+            parks: 0,
             frames,
         }
     }
@@ -655,25 +673,56 @@ fn queue(conn: &mut Conn, service: &Arc<TerminalService>, tx: &Tx, input: Input)
         });
         sender
     });
-    // A size still waiting for this terminal goes first, so it never lands after later input.
+    // A size still parked for this terminal goes first, so later input never passes it; a newer
+    // size replaces it. If it still does not fit, a keystroke behind it does not go either.
     let waiting = sizes(&pending).remove(&id);
-    if let Some((cols, rows)) = waiting
+    let mut blocked = false;
+    if let Some(parked) = waiting
         && matches!(input, Input::Write(..))
-        && sender
-            .try_send(Input::Resize(id.clone(), cols, rows))
-            .is_err()
     {
-        sizes(&pending).insert(id.clone(), (cols, rows));
+        match sender.try_send(Input::Resize(id.clone(), parked.cols, parked.rows)) {
+            Ok(()) => conn.sent += 1,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                sizes(&pending).insert(id.clone(), parked);
+                blocked = true;
+            }
+            // The input task is gone with its connection.
+            Err(mpsc::error::TrySendError::Closed(_)) => return,
+        }
     }
     if let Input::Resize(_, cols, rows) = input {
-        if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(input) {
-            sizes(&pending).insert(id, (cols, rows));
-            // The input task may have emptied the queue since: make sure it looks again.
-            wake.notify_one();
+        match sender.try_send(input) {
+            Ok(()) => conn.sent += 1,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                let order = conn.parks;
+                conn.parks += 1;
+                let after = conn.sent;
+                sizes(&pending).insert(
+                    id,
+                    Parked {
+                        cols,
+                        rows,
+                        after,
+                        order,
+                    },
+                );
+                // The input task may have taken everything since: make sure it looks again.
+                wake.notify_one();
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
         }
         return;
     }
-    if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(input) {
+    let full = blocked
+        || match sender.try_send(input) {
+            Ok(()) => {
+                conn.sent += 1;
+                false
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => true,
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        };
+    if full {
         conn.stopped.insert(id.clone());
         send(
             tx,
@@ -687,8 +736,8 @@ fn queue(conn: &mut Conn, service: &Arc<TerminalService>, tx: &Tx, input: Input)
     }
 }
 
-/// The connection's input task: queued input in order, then, whenever the queue is empty, the sizes
-/// that did not fit in it ([PendingSizes]).
+/// The connection's input task: queued input in order, each parked size ([PendingSizes]) right
+/// after the last input that was queued before it.
 async fn run_input<F, Fut>(
     rx: &mut mpsc::Receiver<Input>,
     pending: &PendingSizes,
@@ -698,20 +747,33 @@ async fn run_input<F, Fut>(
     F: FnMut(Input) -> Fut,
     Fut: Future<Output = ()>,
 {
+    let mut taken: u64 = 0;
     loop {
         tokio::select! {
             biased;
             input = rx.recv() => match input {
-                Some(input) => apply(input).await,
+                Some(input) => {
+                    apply(input).await;
+                    taken += 1;
+                }
                 None => return,
             },
             () = wake.notified() => {}
         }
-        if rx.is_empty() {
-            let waiting: Vec<_> = sizes(pending).drain().collect();
-            for (id, (cols, rows)) in waiting {
-                apply(Input::Resize(id, cols, rows)).await;
-            }
+        let mut due: Vec<(String, Parked)> = {
+            let mut parked = sizes(pending);
+            let ids: Vec<String> = parked
+                .iter()
+                .filter(|(_, p)| p.after <= taken)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| parked.remove(&id).map(|p| (id, p)))
+                .collect()
+        };
+        due.sort_by_key(|(_, p)| p.order);
+        for (id, p) in due {
+            apply(Input::Resize(id, p.cols, p.rows)).await;
         }
     }
 }
@@ -1285,17 +1347,16 @@ mod tests {
         );
         assert!(rx.try_recv().is_err());
     }
-    /// R1-L1: a size parked on a full queue reaches the core once the stalled core catches up,
-    /// after the input queued before it, even when nothing more is typed.
-    #[tokio::test]
-    async fn a_parked_resize_reaches_the_core_with_no_further_input() {
-        let service = unconnected();
-        let (frames, _) = mpsc::channel(1);
-        let mut conn = Conn::new(frames);
-        let (sender, mut rx) = mpsc::channel(2);
-        conn.input = Some(sender.clone());
+    /// A connection whose input task runs [run_input] against a core that applies one input per
+    /// permit of the returned gate and reports what it applied, in order.
+    fn gated_core(
+        conn: &mut Conn,
+        capacity: usize,
+    ) -> (Arc<tokio::sync::Semaphore>, mpsc::UnboundedReceiver<String>) {
+        let (sender, mut rx) = mpsc::channel(capacity);
+        conn.input = Some(sender);
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        let (seen_tx, mut seen) = mpsc::unbounded_channel::<Input>();
+        let (seen_tx, seen) = mpsc::unbounded_channel::<String>();
         let (pending, wake) = (conn.pending.clone(), conn.wake.clone());
         let core_gate = gate.clone();
         tokio::spawn(async move {
@@ -1303,15 +1364,43 @@ mod tests {
                 let (gate, seen_tx) = (core_gate.clone(), seen_tx.clone());
                 async move {
                     gate.acquire().await.unwrap().forget();
-                    let _ = seen_tx.send(input);
+                    let _ = seen_tx.send(match input {
+                        Input::Write(_, bytes) => String::from_utf8(bytes).unwrap(),
+                        Input::Resize(id, cols, rows) => format!("{id}:{cols}x{rows}"),
+                    });
                 }
             })
             .await;
         });
+        (gate, seen)
+    }
+
+    async fn applied(seen: &mut mpsc::UnboundedReceiver<String>, n: usize) -> Vec<String> {
+        let mut order = Vec::new();
+        for _ in 0..n {
+            order.push(
+                tokio::time::timeout(Duration::from_secs(10), seen.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        order
+    }
+
+    /// R1-L1: sizes parked on a full queue reach the core once the stalled core catches up, after
+    /// the input queued before them and in the order they came, even when nothing more is typed.
+    #[tokio::test]
+    async fn a_parked_resize_reaches_the_core_with_no_further_input() {
+        let service = unconnected();
+        let (frames, _) = mpsc::channel(1);
+        let mut conn = Conn::new(frames);
+        let (gate, mut seen) = gated_core(&mut conn, 2);
+        let (tx, mut notices) = mpsc::unbounded_channel();
+        let write = |b: &str| Input::Write("t2".into(), b.as_bytes().to_vec());
         // The core takes one write and stalls on it; then the queue fills up behind it.
-        sender
-            .try_send(Input::Write("t2".into(), b"0".to_vec()))
-            .unwrap();
+        queue(&mut conn, &service, &tx, write("0"));
+        let sender = conn.input.clone().unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
             while sender.capacity() != sender.max_capacity() {
                 tokio::task::yield_now().await;
@@ -1319,33 +1408,60 @@ mod tests {
         })
         .await
         .unwrap();
-        sender
-            .try_send(Input::Write("t2".into(), b"1".to_vec()))
-            .unwrap();
-        sender
-            .try_send(Input::Write("t2".into(), b"2".to_vec()))
-            .unwrap();
-        let (tx, mut notices) = mpsc::unbounded_channel();
+        queue(&mut conn, &service, &tx, write("1"));
+        queue(&mut conn, &service, &tx, write("2"));
         queue(
             &mut conn,
             &service,
             &tx,
             Input::Resize("t1".into(), 100, 40),
         );
+        queue(&mut conn, &service, &tx, Input::Resize("t3".into(), 80, 20));
         assert!(notices.try_recv().is_err());
         gate.add_permits(16);
-        let mut order = Vec::new();
-        for _ in 0..4 {
-            match tokio::time::timeout(Duration::from_secs(10), seen.recv())
-                .await
-                .unwrap()
-                .unwrap()
-            {
-                Input::Write(_, bytes) => order.push(String::from_utf8(bytes).unwrap()),
-                Input::Resize(id, cols, rows) => order.push(format!("{id}:{cols}x{rows}")),
-            }
-        }
-        assert_eq!(order, ["0", "1", "2", "t1:100x40"]);
+        assert_eq!(
+            applied(&mut seen, 5).await,
+            ["0", "1", "2", "t1:100x40", "t3:80x20"]
+        );
+    }
+
+    /// R1-L1 review P1: a parked size never passes the input queued before it, even when the input
+    /// task finds the queue empty in between (it was woken, or took everything, before that input
+    /// arrived).
+    #[tokio::test]
+    async fn a_parked_resize_waits_for_the_input_queued_before_it() {
+        let service = unconnected();
+        let (frames, _) = mpsc::channel(1);
+        let mut conn = Conn::new(frames);
+        let (gate, mut seen) = gated_core(&mut conn, 8);
+        gate.add_permits(16);
+        // As if two inputs had been queued before this size was parked, and the input task wakes
+        // while the queue is still empty.
+        sizes(&conn.pending).insert(
+            "t1".into(),
+            Parked {
+                cols: 100,
+                rows: 40,
+                after: 2,
+                order: 0,
+            },
+        );
+        conn.wake.notify_one();
+        tokio::task::yield_now().await;
+        let (tx, _) = mpsc::unbounded_channel();
+        queue(
+            &mut conn,
+            &service,
+            &tx,
+            Input::Write("t2".into(), b"0".to_vec()),
+        );
+        queue(
+            &mut conn,
+            &service,
+            &tx,
+            Input::Write("t2".into(), b"1".to_vec()),
+        );
+        assert_eq!(applied(&mut seen, 3).await, ["0", "1", "t1:100x40"]);
     }
 
     #[tokio::test]
