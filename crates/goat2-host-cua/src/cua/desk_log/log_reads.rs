@@ -73,6 +73,16 @@ pub fn is_person_authored_input(i: &goat2_contracts::InputAccepted) -> bool {
             .is_none_or(|s| *s == CreationSource::Web || *s == CreationSource::Mobile)
 }
 
+/// Whether an `InputAccepted` event was dispatched by a local GOAT thread via MCP
+/// (`thread.launch`, `task.create`, `thread.start`, `thread.send`).
+pub fn is_dispatched_agent_input(i: &goat2_contracts::InputAccepted) -> bool {
+    matches!(i.from, InputSource::User | InputSource::System)
+        && i.kind.is_none()
+        && i.created_by == Some(Actor::Agent)
+        && i.sender_thread_id.is_some()
+        && i.creation_source == Some(CreationSource::Mcp)
+}
+
 /// Whether `run` of the thread `card` was started by a person (owner 2026-12-01: only such runs
 /// inherit Always allow). Fails closed: the thread must be one a person talks to directly
 /// ([person_facing_thread]), and every input in the run's run.started (at least one) must be an
@@ -101,6 +111,197 @@ pub fn person_started_in<'a>(
     started.is_some_and(|inputs| {
         !inputs.is_empty() && inputs.iter().all(|id| person_inputs.contains(id))
     })
+}
+
+/// An agent-dispatched input in a run whose sender run provenance must be verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchedInputRef {
+    pub input_id: goat2_contracts::InputId,
+    pub sender_thread_id: ThreadId,
+    pub from_user: bool,
+}
+
+/// A child-completion or local-launch wake input in an ancestor run whose exact child run must be
+/// validated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildWakeRef {
+    pub input_id: goat2_contracts::InputId,
+    pub child_thread_id: ThreadId,
+    /// Durably parsed child run id when `client_request_id` carries it (`child:<tid>:<run_id>`,
+    /// `local-complete:<corr>:<run_id>`, `local-preparation:<corr>:<run_id>`).
+    pub durable_child_run_id: Option<RunId>,
+    /// True when this wake arrived as a mid-run steer rather than starting the run.
+    pub is_steer: bool,
+}
+
+/// Result of inspecting a run's initial inputs and mid-run steers (`InputSteering`/`InputDelivered`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunInputProvenance {
+    /// Missing run, empty inputs, or any input/steer came from an unauthorized source.
+    Unauthorized,
+    /// Every input and active/delivered steer is either person-authored or traceable to one of the
+    /// listed agent/child dependencies (which the caller must recursively validate).
+    Authorized {
+        agent_deps: Vec<DispatchedInputRef>,
+        child_wake_deps: Vec<ChildWakeRef>,
+    },
+}
+
+#[derive(Clone)]
+enum TrustedInputKind {
+    Person,
+    Agent(DispatchedInputRef),
+    ChildWake {
+        input_id: goat2_contracts::InputId,
+        child_thread_id: ThreadId,
+        durable_child_run_id: Option<RunId>,
+    },
+}
+
+fn parse_child_wake_run_id(client_request_id: &str, child_thread_id: &ThreadId) -> Option<RunId> {
+    let prefix = format!("child:{}:", child_thread_id.as_str());
+    if let Some(run_id) = client_request_id.strip_prefix(&prefix) {
+        if run_id.is_empty() || run_id == "restart" {
+            return None;
+        }
+        return Some(RunId::new(run_id.to_owned()));
+    }
+    if let Some(rest) = client_request_id
+        .strip_prefix("local-complete:")
+        .or_else(|| client_request_id.strip_prefix("local-preparation:"))
+        && let Some((corr, run_id)) = rest.rsplit_once(':')
+        && !corr.is_empty()
+        && !run_id.is_empty()
+    {
+        return Some(RunId::new(run_id.to_owned()));
+    }
+    None
+}
+
+/// Inspects every input that started or steered into `run` (`RunStarted`, in-flight
+/// `InputSteering`, and non-declined/non-refused `InputDelivered`). Fails closed if `run` is
+/// missing, has no starting inputs, or includes any input from an unauthorized source.
+pub fn inspect_run_inputs_in<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    run: &RunId,
+    allowed_senders: &std::collections::HashSet<ThreadId>,
+    allow_child_wakes: bool,
+) -> RunInputProvenance {
+    let mut trusted_inputs: std::collections::HashMap<goat2_contracts::InputId, TrustedInputKind> =
+        std::collections::HashMap::new();
+    let mut started: Option<Vec<goat2_contracts::InputId>> = None;
+    let mut in_flight_steers = std::collections::HashSet::new();
+    let mut delivered_inputs = std::collections::HashSet::new();
+    for event in events {
+        match event {
+            LogEvent::InputAccepted(i) => {
+                if is_person_authored_input(i) {
+                    trusted_inputs.insert(i.input_id.clone(), TrustedInputKind::Person);
+                } else if !allowed_senders.is_empty()
+                    && is_dispatched_agent_input(i)
+                    && let Some(sender) = i
+                        .sender_thread_id
+                        .as_ref()
+                        .filter(|sender| allowed_senders.contains(*sender))
+                {
+                    trusted_inputs.insert(
+                        i.input_id.clone(),
+                        TrustedInputKind::Agent(DispatchedInputRef {
+                            input_id: i.input_id.clone(),
+                            sender_thread_id: sender.clone(),
+                            from_user: i.from == InputSource::User,
+                        }),
+                    );
+                } else if allow_child_wakes
+                    && i.kind.is_none()
+                    && let InputSource::Child { thread_id } = &i.from
+                {
+                    trusted_inputs.insert(
+                        i.input_id.clone(),
+                        TrustedInputKind::ChildWake {
+                            input_id: i.input_id.clone(),
+                            child_thread_id: thread_id.clone(),
+                            durable_child_run_id: parse_child_wake_run_id(
+                                &i.client_request_id,
+                                thread_id,
+                            ),
+                        },
+                    );
+                }
+            }
+            LogEvent::RunStarted(s) if s.run_id == *run => {
+                started = Some(s.input_ids.clone());
+            }
+            LogEvent::InputSteering(s) if s.run_id == *run => {
+                in_flight_steers.insert(s.input_id.clone());
+            }
+            LogEvent::InputDelivered(d) if d.run_id == *run => {
+                in_flight_steers.remove(&d.input_id);
+                if !matches!(
+                    d.outcome,
+                    goat2_contracts::DeliveryOutcome::Declined
+                        | goat2_contracts::DeliveryOutcome::Refused
+                ) {
+                    delivered_inputs.insert(d.input_id.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(inputs) = started.filter(|inputs| !inputs.is_empty()) else {
+        return RunInputProvenance::Unauthorized;
+    };
+    let started_set: std::collections::HashSet<&goat2_contracts::InputId> = inputs.iter().collect();
+    let mut seen_inputs = std::collections::HashSet::new();
+    let mut agent_deps = Vec::new();
+    let mut child_wake_deps = Vec::new();
+    for id in inputs
+        .iter()
+        .chain(in_flight_steers.iter())
+        .chain(delivered_inputs.iter())
+    {
+        if !seen_inputs.insert(id.clone()) {
+            continue;
+        }
+        match trusted_inputs.get(id) {
+            Some(TrustedInputKind::Person) => {}
+            Some(TrustedInputKind::Agent(dep)) => agent_deps.push(dep.clone()),
+            Some(TrustedInputKind::ChildWake {
+                input_id,
+                child_thread_id,
+                durable_child_run_id,
+            }) => {
+                child_wake_deps.push(ChildWakeRef {
+                    input_id: input_id.clone(),
+                    child_thread_id: child_thread_id.clone(),
+                    durable_child_run_id: durable_child_run_id.clone(),
+                    is_steer: !started_set.contains(id),
+                });
+            }
+            None => return RunInputProvenance::Unauthorized,
+        }
+    }
+    RunInputProvenance::Authorized {
+        agent_deps,
+        child_wake_deps,
+    }
+}
+
+/// Whether every input that started or steered into `run` came from either a person directly
+/// ([is_person_authored_input]) or a verified local ancestor in `allowed_senders`
+/// ([is_dispatched_agent_input]). Fails closed when `run` is absent, has no starting inputs, or
+/// includes any input (initial batch, in-flight steer, or delivered steer) from an unauthorized
+/// sender (such as an external channel, scheduled trigger, child wake, outside MCP client, or
+/// non-ancestor thread).
+pub fn run_inputs_authorized_in<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    run: &RunId,
+    allowed_senders: &std::collections::HashSet<ThreadId>,
+) -> bool {
+    matches!(
+        inspect_run_inputs_in(events, run, allowed_senders, false),
+        RunInputProvenance::Authorized { .. }
+    )
 }
 
 /// Whether `events` (one thread's log) hold a person-authored `@App` or `@Window` mention naming

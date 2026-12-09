@@ -350,6 +350,13 @@ impl<S: Selector> View<S> {
                             run_of_input.insert(input, &run.run_id);
                         }
                     }
+                    LogEvent::InputDelivered(delivered)
+                        if delivered.outcome == goat2_contracts::DeliveryOutcome::Accepted =>
+                    {
+                        run_of_input
+                            .entry(&delivered.input_id)
+                            .or_insert(&delivered.run_id);
+                    }
                     LogEvent::RequestOpened(opened) => {
                         run_of_request
                             .entry(&opened.request_id)
@@ -363,6 +370,8 @@ impl<S: Selector> View<S> {
                 .iter()
                 .map(|event| match event {
                     LogEvent::RunStarted(run) => Owner::Run(&run.run_id),
+                    LogEvent::InputSteering(steering) => Owner::Run(&steering.run_id),
+                    LogEvent::InputDelivered(delivered) => Owner::Run(&delivered.run_id),
                     LogEvent::InputAccepted(input) => match run_of_input.get(&input.input_id) {
                         Some(run) if finished.get(*run) != Some(&false) => Owner::Run(run),
                         _ => Owner::Pending,

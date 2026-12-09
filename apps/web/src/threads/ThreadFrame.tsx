@@ -1,5 +1,6 @@
 import { useWebT } from "../i18n/index.ts";
 import { workspaceAreaProps } from "@v1/surfaces";
+import { HintTooltip } from "@v1/hint-tooltip";
 // Thread-mode frame (lane F). Was the generated part ThreadFrame (board 1NEM-1 path 0); the thread boards are now drawn
 // from GOAT v1 code and are a visual check only (docs/DECISIONS.md 2026-11-29), so the frame is GOAT 2 code until v1's
 // AppSidebarLayout is lifted. Change from the generated copy: the fixed title bar control (left 91px, top 6px, after the
@@ -17,7 +18,10 @@ import type { El } from "../paper/parts.tsx";
 // row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
 // G34: the chat column is v1's data-chat-column with its header (data-chat-header) inside (v1 ChatView.tsx:3361-3371), so
 // the terminal drawer's cap (terminalDrawerLayout.ts readDrawerLayout) subtracts the header from the column it measures.
-export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar, toggle, bottom, panel, stamp, sidebarWidth, headerInset, collapsedInset, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; headerActions?: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined;
+export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar, toggle, bottom, bottomHint, panel, panelHint, stamp, sidebarWidth, headerInset, collapsedInset, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; headerActions?: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined;
+  /** Hover and focus hints of the terminal drawer and right panel toggles, shown with the app tooltip (HintTooltip). */
+  bottomHint?: string;
+  panelHint?: string;
   /** P3-T wp5b: the side chat toggle, before the details toggle in the header controls order (side chat, menu,
    * terminal, panel); v1 ChatHeader.tsx:506-522. */
   sideChat?: ReactNode;
@@ -67,18 +71,20 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
                 {stamp}
                 {sideChat}
                 {threadPanel}
+                <HintTooltip label={bottomHint} describe>
                 <div {...bottom} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
                   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
                     <path d="M13 2C16.771 2 18.657 2 19.828 3.172C21 4.343 21 6.229 21 10L21 14C21 17.771 21 19.657 19.828 20.828C18.657 22 16.771 22 13 22L11 22C7.229 22 5.343 22 4.172 20.828C3 19.657 3 17.771 3 14L3 10C3 6.229 3 4.343 4.172 3.172C5.343 2 7.229 2 11 2L13 2Z" fill="none" stroke="var(--fg-primary)" strokeWidth="1.75" strokeLinecap="round" />
                     <path d="M3 15L21 15" fill="none" stroke="var(--fg-primary)" strokeWidth="1.75" strokeLinecap="round" />
                   </svg>
                 </div>
-                {!panelInline && <div {...panel} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
+                </HintTooltip>
+                {!panelInline && <HintTooltip label={panelHint}><div {...panel} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
                   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
                     <path d="M2 11C2 7.229 2 5.343 3.172 4.172C4.343 3 6.229 3 10 3H14C17.771 3 19.657 3 20.828 4.172C22 5.343 22 7.229 22 11V13C22 16.771 22 18.657 20.828 19.828C19.657 21 17.771 21 14 21H10C6.229 21 4.343 21 3.172 19.828C2 18.657 2 16.771 2 13V11Z" fill="none" stroke="var(--fg-primary)" strokeWidth="1.75" strokeLinecap="round" />
                     <path d="M15 21L15 3" fill="none" stroke="var(--fg-primary)" strokeWidth="1.75" strokeLinecap="round" />
                   </svg>
-                </div>}
+                </div></HintTooltip>}
               </div>
             </div>
           </div>

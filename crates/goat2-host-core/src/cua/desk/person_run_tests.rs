@@ -258,7 +258,8 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
         assert_eq!(err.code(), "app_needs_approval", "{key} run must ask");
     }
 
-    // 3) A full-access worker under the bot's thread still asks.
+    // 3) A FullAccess worker under the FullAccess local-owner bot auto-admits (owner 2026-12-10),
+    //    while an ApprovalRequired worker under the bot still asks.
     let worker = host
         .command(cmd(serde_json::json!({
             "type": "start_thread",
@@ -276,8 +277,32 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
         .unwrap();
     person_send(worker.clone(), "bot-worker").await;
     let worker_run = wait_run(worker.clone()).await;
-    assert!(!desk.full_access(&worker).await);
+    assert!(desk.full_access(&worker).await);
+    assert!(!desk.person_started(&worker, &worker_run).await);
     let err = launch(&worker, &worker_run, "com.apple.iCal")
+        .await
+        .expect_err("no driver attached");
+    assert_eq!(err.code(), "computer_use_driver_missing");
+
+    let ar_worker = host
+        .command(cmd(serde_json::json!({
+            "type": "start_thread",
+            "reqId": "s-bot-ar-worker",
+            "clientRequestId": "start-bot-ar-worker",
+            "kind": "worker",
+            "parent": bot,
+            "title": "bot-ar-worker",
+            "runtimeMode": "approval-required",
+            "modelSelection": {"instanceId": "codex", "model": "m"}
+        })))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    person_send(ar_worker.clone(), "bot-ar-worker").await;
+    let ar_worker_run = wait_run(ar_worker.clone()).await;
+    assert!(!desk.full_access(&ar_worker).await);
+    let err = launch(&ar_worker, &ar_worker_run, "com.apple.iCal")
         .await
         .expect_err("needs approval");
     assert_eq!(err.code(), "app_needs_approval");
@@ -517,14 +542,28 @@ async fn cua_engine_refuses_plan_mode_and_respects_deny_and_person_started_under
         .expect_err("explicit deny must hold in FullAccess");
     assert_eq!(denied_err.code(), "app_denied");
 
-    // 3) FullAccess worker thread (!person_started) -> app_needs_approval (no auto-admit).
+    // 3) Worker thread under a non-FullAccess parent -> app_needs_approval (no auto-admit).
+    let ar_parent_tid = host
+        .command(cmd(serde_json::json!({
+            "type": "start_thread",
+            "reqId": "ar-p1",
+            "clientRequestId": "ar-parent-start",
+            "kind": "user",
+            "title": "ar-parent",
+            "runtimeMode": "approval-required",
+            "modelSelection": {"instanceId": "codex", "model": "m"}
+        })))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
     let worker_tid = host
         .command(cmd(serde_json::json!({
             "type": "start_thread",
             "reqId": "w1",
             "clientRequestId": "worker-fa-start",
             "kind": "worker",
-            "parent": fa_tid,
+            "parent": ar_parent_tid,
             "title": "worker-fa",
             "runtimeMode": "full-access",
             "modelSelection": {"instanceId": "codex", "model": "m"}
@@ -551,6 +590,6 @@ async fn cua_engine_refuses_plan_mode_and_respects_deny_and_person_started_under
             serde_json::json!({"bundle_id": "com.apple.calculator"}),
         )
         .await
-        .expect_err("non-person-started FullAccess run must ask approval");
+        .expect_err("worker under non-FullAccess parent must ask approval");
     assert_eq!(worker_err.code(), "app_needs_approval");
 }

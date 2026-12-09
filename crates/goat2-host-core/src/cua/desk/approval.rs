@@ -3,6 +3,64 @@
 use super::*;
 
 #[async_trait]
+impl CuaProvenanceHost for Host {
+    fn store(&self) -> std::sync::Arc<dyn crate::store::ThreadStore> {
+        Host::store(self).clone()
+    }
+
+    fn card_in_plan_mode(&self, card: &goat2_contracts::ThreadCard) -> bool {
+        Host::card_in_plan_mode(self, card)
+    }
+
+    fn bot_lineage_is_local_owner(
+        &self,
+        thread_id: &ThreadId,
+        card: &goat2_contracts::ThreadCard,
+    ) -> bool {
+        let bot = card
+            .bot_id
+            .as_ref()
+            .and_then(|id| self.bot(id))
+            .or_else(|| crate::bot::registry::bot_of_thread(self, thread_id));
+        if let Some(bot) = bot {
+            bot.trust_origin == goat2_contracts::BotTrustOrigin::LocalOwner
+        } else {
+            card.bot_id.is_none() && card.kind != goat2_contracts::ThreadKind::Bot
+        }
+    }
+
+    async fn is_scheduled_task_origin(&self, thread_id: &ThreadId, run_id: &RunId) -> bool {
+        !matches!(
+            self.inner
+                .bot
+                .scheduled_tasks()
+                .is_scheduled_task_origin(self, thread_id, run_id)
+                .await,
+            Ok(false)
+        )
+    }
+
+    fn lookup_dispatched_input(
+        &self,
+        thread_id: &ThreadId,
+        input_id: &goat2_contracts::InputId,
+    ) -> Option<(ThreadId, RunId)> {
+        self.inner
+            .screen
+            .lookup_dispatched_input(thread_id, input_id)
+    }
+}
+
+pub(crate) async fn is_full_access_cua_run(
+    host: &Host,
+    thread_id: &ThreadId,
+    run_id: &RunId,
+) -> bool {
+    let views = host.cua_desk().map(|desk| &desk.views);
+    is_full_access_cua_run_with_views(host, views, thread_id, run_id).await
+}
+
+#[async_trait]
 impl ApprovalDesk for HostDesk {
     fn audit(&self, record: &crate::cua::audit_log::Record) -> std::io::Result<()> {
         #[cfg(test)]
@@ -53,13 +111,8 @@ impl ApprovalDesk for HostDesk {
     }
 
     async fn full_access(&self, thread: &ThreadId) -> bool {
-        self.host().is_some_and(|host| {
-            !host.is_thread_in_plan_mode(thread)
-                && host.store().card(thread).is_some_and(|card| {
-                    card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
-                        && person_facing_thread(&card)
-                })
-        })
+        self.host()
+            .is_some_and(|host| is_full_access_cua_thread(&host, thread))
     }
 
     async fn ask(&self, thread: &ThreadId, run: &RunId, app: &str) -> Result<(), ()> {
@@ -115,6 +168,9 @@ impl ApprovalDesk for HostDesk {
         let Some(host) = self.host() else {
             return false;
         };
+        if !is_top_level_full_access_person_facing_thread(&host, thread) {
+            return false;
+        }
         let thread = thread.clone();
         let app = app.to_owned();
         let views = self.views.clone();
@@ -174,6 +230,23 @@ impl ApprovalDesk for HostDesk {
         })
         .await
         .unwrap_or(false)
+    }
+
+    async fn full_access_run(&self, thread: &ThreadId, run: &RunId) -> bool {
+        let Some(host) = self.host() else {
+            return false;
+        };
+        is_full_access_cua_run_with_views(&host, Some(&self.views), thread, run).await
+    }
+
+    async fn active_run_full_access(&self, thread: &ThreadId) -> Option<bool> {
+        let Some(host) = self.host() else {
+            return Some(false);
+        };
+        let Some(run) = host.runtime_of(thread).and_then(|rt| rt.active_run) else {
+            return Some(false);
+        };
+        Some(is_full_access_cua_run_with_views(&host, Some(&self.views), thread, &run).await)
     }
 
     fn take_revocations(&self) -> Vec<(ThreadId, String)> {

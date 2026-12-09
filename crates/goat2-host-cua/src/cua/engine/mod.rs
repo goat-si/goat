@@ -13,9 +13,11 @@
 //! - launch_app (bind: true answers the opened window's binding).
 //! - verify_state is the same read as get_window_state; select_text goes through the input gates
 //!   to the driver's select_text.
-//! - hover: the cell API refuses it for apps. Here it is a window-scoped move_cursor, which moves
-//!   only GOAT's cursor overlay, never the person's pointer (docs/parity/cursor.md R15), so it
-//!   cannot show an app's hover-only controls. list_menu_bar_extras is read-only.
+//! - hover: a window-scoped move_cursor, which never moves the person's pointer
+//!   (docs/parity/cursor.md R15). It answers a hover receipt only where the driver delivered a
+//!   pointer-free hover (macOS AXShowAlternateUI / Electron / Chromium, Linux Hyprland), else a
+//!   Tier 2 `hover_not_delivered` refusal; Windows refuses before dispatch (engine/hover.rs).
+//!   list_menu_bar_extras is read-only.
 //! - screenshot: an AppImage beside the value, never while secure input is on (checked by the
 //!   host every 5 ms through the capture).
 //! - Approvals: an app with no answer gets one person-only needs-you approval (cua::desk;
@@ -116,6 +118,7 @@ mod driver_adapters;
 mod errors_redaction;
 mod gate;
 mod guards;
+mod hover;
 mod input;
 mod input_reply;
 mod launch;
@@ -224,6 +227,21 @@ pub trait ApprovalDesk: Send + Sync {
     /// inherit Always allow (owner 2026-12-01). Default: not, so nothing is inherited.
     async fn person_started(&self, _thread: &ThreadId, _run: &RunId) -> bool {
         false
+    }
+    /// Whether `thread`'s `run` qualifies for `FullAccess` CUA auto-admission: either a
+    /// person-started run on a `FullAccess` person-facing thread, or a run on a dispatched
+    /// `FullAccess` child/launched thread whose entire ancestry chain stays `FullAccess`
+    /// (non-Plan, non-external, non-scheduled) and whose inputs (and ancestor spawning/sending
+    /// runs) trace back to authorized provenance. Default delegates to [Self::person_started].
+    async fn full_access_run(&self, thread: &ThreadId, run: &RunId) -> bool {
+        self.person_started(thread, run).await
+    }
+    /// Live provenance check for `thread`'s currently active run (used by live preview frames and
+    /// live view control so an unauthorized mid-run steer or run switch revokes access immediately
+    /// without waiting for another app call). `None` falls back to the engine's cached flag (mock
+    /// test desks only).
+    async fn active_run_full_access(&self, _thread: &ThreadId) -> Option<bool> {
+        None
     }
     /// The (thread, app) Always allows a person revoked since the last call; the engine drops
     /// them (and this run's Allow once of them) before its next approval check.

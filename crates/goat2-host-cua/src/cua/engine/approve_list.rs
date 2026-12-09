@@ -46,18 +46,21 @@ impl CuaAppEngine {
                 person
             }
         };
+        // Owner policy: `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use apps on
+        // person-started non-Plan runs and verified FullAccess dispatched child/launched runs,
+        // and also retains thread-scoped `@App` / `@Window` mention admission for bound scheduled
+        // / follow-up runs on the same FullAccess thread (#4443), while still respecting explicit
+        // `AppAnswer::Deny` for this run (plus excluded apps, revocations, secure-input password
+        // protection, and emergency stop).
+        let full_access = self.desk.full_access(&ctx.thread).await;
+        let full_access_run =
+            full_access && self.desk.full_access_run(&ctx.thread, &ctx.run_id).await;
         self.live_person_runs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(ctx.thread.clone(), person);
-        // Owner policy: `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use apps on
-        // person-started non-Plan runs, and also retains thread-scoped `@App` / `@Window` mention
-        // admission for bound scheduled / follow-up runs on the same FullAccess thread (#4443),
-        // while still respecting explicit `AppAnswer::Deny` for this run (plus excluded apps,
-        // revocations, secure-input password protection, and emergency stop).
-        let full_access = self.desk.full_access(&ctx.thread).await;
-        let full_access_admitted =
-            full_access && (person || self.desk.thread_mentioned_app(&ctx.thread, app).await);
+            .insert(ctx.thread.clone(), person || full_access_run);
+        let full_access_admitted = full_access
+            && (full_access_run || self.desk.thread_mentioned_app(&ctx.thread, app).await);
         if full_access_admitted {
             if matches!(
                 inner
@@ -162,10 +165,12 @@ impl CuaAppEngine {
             return Box::pin(self.approved(inner, ctx, app)).await;
         }
         // Owner policy: `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use apps and
-        // actions with zero human approval prompts for person-started runs and thread-mentioned
-        // apps on the same FullAccess thread (#4443) with no explicit same-run denial.
+        // actions with zero human approval prompts for person-started runs, verified FullAccess
+        // dispatched child/launched runs, and thread-mentioned apps on the same FullAccess thread
+        // (#4443) with no explicit same-run denial.
         if self.desk.full_access(&ctx.thread).await
-            && (person || self.desk.thread_mentioned_app(&ctx.thread, app).await)
+            && (self.desk.full_access_run(&ctx.thread, &ctx.run_id).await
+                || self.desk.thread_mentioned_app(&ctx.thread, app).await)
         {
             // Keep FullAccess auto-admission out of `live_approved` (explicit grants only).
             self.live_frames_signal.bump();

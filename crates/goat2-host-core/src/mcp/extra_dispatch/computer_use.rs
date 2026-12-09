@@ -79,11 +79,12 @@ pub(super) async fn handle_computer_use_request(
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
     // Owner policy: in `RuntimeMode::FullAccess`, Computer Use auto-admits all non-excluded apps
-    // and actions with zero human approval prompts for person-started top-level user runs with no
-    // explicit same-run denial, and retains thread-scoped `@App` / `@Window` mention admission for
-    // bound scheduled / follow-up runs on the same FullAccess thread (#4443).
+    // and actions with zero human approval prompts for person-started top-level runs and verified
+    // FullAccess dispatched child/launched runs with no explicit same-run denial, and retains
+    // thread-scoped `@App` / `@Window` mention admission for bound scheduled / follow-up runs on
+    // the same FullAccess thread (#4443).
     let full_access_thread = is_full_access_user_thread(host, &caller.thread_id);
-    let full_access = person_started && full_access_thread;
+    let full_access = full_access_thread && caller_full_access_cua_run(host, caller).await;
 
     let mut unapproved = Vec::new();
     let mut mention_admitted_apps = Vec::new();
@@ -138,11 +139,7 @@ pub(super) async fn handle_computer_use_request(
                 );
             }
         }
-        let still_full_access = caller_person_started(host, caller).await
-            && host.store().card(&caller.thread_id).is_some_and(|card| {
-                !host.card_in_plan_mode(&card)
-                    && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
-            });
+        let still_full_access = caller_full_access_cua_run(host, caller).await;
         if still_full_access {
             return SurfaceResult::ok(json!({
                 "granted": true,
@@ -363,8 +360,7 @@ pub(super) async fn handle_computer_use_foreground_request(
     }
     let serves_cua = WsHost::serves_computer_use_apps(host);
     let always_allowed = current_always_allowed(host, &caller.thread_id).await;
-    let person_started = caller_person_started(host, caller).await;
-    let full_access = person_started && is_full_access_user_thread(host, &caller.thread_id);
+    let full_access = caller_full_access_cua_run(host, caller).await;
 
     let _fenced = match host.fence(caller).await {
         Ok(guard) => guard,
@@ -408,11 +404,7 @@ pub(super) async fn handle_computer_use_foreground_request(
         ),
         CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => granted_ok(),
         CuaRequestState::None if full_access => {
-            let still_full_access = caller_person_started(host, caller).await
-                && host.store().card(&caller.thread_id).is_some_and(|card| {
-                    !host.card_in_plan_mode(&card)
-                        && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
-                });
+            let still_full_access = caller_full_access_cua_run(host, caller).await;
             if still_full_access {
                 return granted_ok();
             }
@@ -663,8 +655,8 @@ pub(super) async fn handle_computer_use_update(
     let always_allowed = current_always_allowed(host, &caller.thread_id).await;
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
-    let full_access_thread = is_full_access_user_thread(host, &caller.thread_id);
-    let full_access = person_started && full_access_thread;
+    let mut full_access_thread = is_full_access_user_thread(host, &caller.thread_id);
+    let mut full_access = full_access_thread && caller_full_access_cua_run(host, caller).await;
 
     if requested_apps.is_empty() {
         return SurfaceResult::ok(json!({
@@ -699,11 +691,7 @@ pub(super) async fn handle_computer_use_update(
                 );
             }
         }
-        let still_full_access = caller_person_started(host, caller).await
-            && host.store().card(&caller.thread_id).is_some_and(|card| {
-                !host.card_in_plan_mode(&card)
-                    && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
-            });
+        let still_full_access = caller_full_access_cua_run(host, caller).await;
         if still_full_access {
             return SurfaceResult::ok(json!({
                 "updated": true,
@@ -713,6 +701,8 @@ pub(super) async fn handle_computer_use_update(
             }));
         }
         drop(fenced);
+        full_access = false;
+        full_access_thread = is_full_access_user_thread(host, &caller.thread_id);
     }
 
     let mut needs_approval = Vec::new();
