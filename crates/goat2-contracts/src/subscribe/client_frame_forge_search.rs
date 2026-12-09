@@ -619,7 +619,7 @@ macro_rules! client_frame_forge_search {
                     deserialize_with = "crate::thread_search::search_time"
                 )]
                 #[ts(optional)]
-                #[schemars(with = "String", length(min = 1, max = 64))]
+                #[schemars(with = "String", length(min = 1, max = 64), regex(pattern = r"\S"))]
                 since: Option<String>,
                 /// Only messages written before this time (a bare date covers that whole day).
                 #[serde(
@@ -628,7 +628,7 @@ macro_rules! client_frame_forge_search {
                     deserialize_with = "crate::thread_search::search_time"
                 )]
                 #[ts(optional)]
-                #[schemars(with = "String", length(min = 1, max = 64))]
+                #[schemars(with = "String", length(min = 1, max = 64), regex(pattern = r"\S"))]
                 until: Option<String>,
                 /// Only messages by these roles; titles are then not matched.
                 #[serde(

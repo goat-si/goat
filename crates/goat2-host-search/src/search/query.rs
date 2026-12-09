@@ -524,7 +524,8 @@ fn role_filter(req: &SearchRequest, params: &mut Vec<Value>) -> String {
     format!(" AND m.role IN ({})", vec!["?"; roles.len()].join(", "))
 }
 
-/// Up to `n` messages of `thread_id` on each side of the message at `rowid`, oldest first.
+/// Up to `n` messages of `thread_id` on each side of the message at `rowid`, oldest first. Only
+/// messages that ran (`indexed = 1`): a queued input is not part of the conversation yet.
 fn neighbours(
     conn: &Connection,
     thread_id: &str,
@@ -553,12 +554,12 @@ fn neighbours(
     };
     let mut before = read(
         "SELECT message_id, role, created_at, text FROM messages
-         WHERE thread_id = ?1 AND rowid < ?2 ORDER BY rowid DESC LIMIT ?3",
+         WHERE thread_id = ?1 AND rowid < ?2 AND indexed = 1 ORDER BY rowid DESC LIMIT ?3",
     )?;
     before.reverse();
     let after = read(
         "SELECT message_id, role, created_at, text FROM messages
-         WHERE thread_id = ?1 AND rowid > ?2 ORDER BY rowid ASC LIMIT ?3",
+         WHERE thread_id = ?1 AND rowid > ?2 AND indexed = 1 ORDER BY rowid ASC LIMIT ?3",
     )?;
     Ok(MatchContext { before, after })
 }

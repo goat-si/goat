@@ -24,7 +24,7 @@ export interface HistorySearchInput {
   readonly query: string;
   readonly scope: HistoryScope;
   readonly threadId?: string;
-  readonly projectIds?: ReadonlyArray<string>;
+  readonly projectIds?: string[];
   readonly hitsPerThread?: number;
   readonly contextMessages?: number;
   readonly limit: number;

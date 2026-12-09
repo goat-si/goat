@@ -13,7 +13,7 @@ export type ThreadSearchResults = {
  */
 matches: Array<ThreadSearchHit>,
 /**
- * Matching threads across all pages.
+ * Matches across all pages: threads without `hitsPerThread`, hits with it.
  */
 total: number,
 /**

@@ -11596,6 +11596,7 @@
           "description": "Only messages written at or after this time (RFC 3339 or `YYYY-MM-DD` UTC); titles\nare then not matched.",
           "maxLength": 64,
           "minLength": 1,
+          "pattern": "\\S",
           "type": "string"
         },
         "threadId": {
@@ -11614,6 +11615,7 @@
           "description": "Only messages written before this time (a bare date covers that whole day).",
           "maxLength": 64,
           "minLength": 1,
+          "pattern": "\\S",
           "type": "string"
         }
       },

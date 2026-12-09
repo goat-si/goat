@@ -25156,7 +25156,7 @@
           ]
         },
         "total": {
-          "description": "Matching threads across all pages.",
+          "description": "Matches across all pages: threads without `hitsPerThread`, hits with it.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,

@@ -387,7 +387,7 @@ pub struct ThreadSearchResults {
     #[serde(deserialize_with = "hit_list")]
     #[schemars(length(max = 50))]
     pub matches: Vec<ThreadSearchHit>,
-    /// Matching threads across all pages.
+    /// Matches across all pages: threads without `hitsPerThread`, hits with it.
     pub total: u32,
     /// Another page follows (`nextOffset`).
     pub has_more: bool,

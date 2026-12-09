@@ -180,6 +180,17 @@ pub(crate) fn apply_scope(
     {
         return Err("since must be before until");
     }
+    if request.hosts.is_some()
+        && (request.roles.is_some()
+            || request.message_after.is_some()
+            || request.message_before.is_some()
+            || request.hits_per_thread > 1
+            || request.context > 0)
+    {
+        return Err(
+            "since, until, roles, hitsPerThread and contextMessages search this machine only: no hosts",
+        );
+    }
     match scope {
         Some(scope @ (ThreadSearchScope::Thread | ThreadSearchScope::Subtree)) => {
             let Some(root) = thread_id else {
