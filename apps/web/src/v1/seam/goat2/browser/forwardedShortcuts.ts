@@ -20,6 +20,8 @@ export const FORWARDED_LAYOUT_COMMANDS = [
   "workspace.focusPrevious",
   "inbox.open",
   "workspace.nextNeedsAnswer",
+  "settings.open",
+  "shortcuts.help",
 ] as const satisfies ReadonlyArray<KeybindingCommand>;
 
 const PAGE_FOCUS_CONTEXT = {
