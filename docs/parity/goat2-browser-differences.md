@@ -163,4 +163,5 @@ A `<a target="_blank">` link or `window.open` popup opened from an agent tab bec
 popup opened by a popup counts against the same top-level opener. It shows up in `list_tabs` with `isPopup`,
 `openerTabId`, `adopted` and `hidden`, and `select_tab` by its `tabId` (or URL) adopts it so the returned tab ref
 drives every tab op. There are no separate popup list or adopt ops. The headless server browser
-(`apps/browser-helper`, Playwright) names and lists its popups the same way (`apps/browser-helper/PROTOCOL.md`).
+(`apps/browser-helper`, Playwright) names, lists and adopts its popups the same way, without `hidden` since it has no
+windows to show (`apps/browser-helper/PROTOCOL.md`).

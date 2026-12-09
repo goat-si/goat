@@ -34,4 +34,10 @@ Branch `goat2_track-6a4-dead-popup-rpc-cleanup`, base `origin/goat2` `e02c13d8e7
   registration order", `src/mainPostPaint.test.ts` "post-paint work waits for the first window (SB-01)") fail the same
   way on the base `e02c13d8e7` with this change stashed; they check `main.ts` boot order, which this branch does not touch.
 - `pnpm -r typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check` (0 problems): pass.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Secrets: the removed helper handlers masked thread-filled secrets in popup URL/title; `list_tabs` / `select_tab`
+  replies keep `scrubPopupUrl` plus static redaction and pass the thread's delivery fence (`fenceReply` in
+  `apps/browser-helper/src/deliverySession.ts`), which refuses any reply carrying a filled secret.
+- C-Gate (codex `xai/grok-4.7`, xhigh) on `f5aa86b4fd`: APPROVE, no P0/P1. Its P3 (parity doc implied helper summaries
+  carry `hidden`) is fixed in the follow-up commit.
 
