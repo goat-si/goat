@@ -119,7 +119,10 @@ impl FleetUpdater {
         rollout.forced |= forced;
         for id in child_ids {
             match rollout.children.iter_mut().find(|c| &c.id == id) {
-                Some(child) => child.done = false,
+                Some(child) => {
+                    child.done = false;
+                    child.failures = 0;
+                }
                 None => rollout.children.push(RolloutChild {
                     id: id.clone(),
                     done: false,
