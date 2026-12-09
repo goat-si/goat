@@ -337,9 +337,7 @@ impl HelperServiceManager {
                 state
                     .by_bundle
                     .insert(app.bundle_id.clone(), created.clone());
-                state
-                    .generations
-                    .retain(|entry| entry.strong_count() > 0);
+                state.generations.retain(|entry| entry.strong_count() > 0);
                 state.generations.push(std::sync::Arc::downgrade(&created));
                 created
             }
@@ -412,7 +410,9 @@ impl HelperServiceManager {
             let mut entries: Vec<_> = state.by_bundle.drain().map(|(_, entry)| entry).collect();
             for weak in state.generations.drain(..) {
                 if let Some(entry) = weak.upgrade()
-                    && !entries.iter().any(|known| std::sync::Arc::ptr_eq(known, &entry))
+                    && !entries
+                        .iter()
+                        .any(|known| std::sync::Arc::ptr_eq(known, &entry))
                 {
                     entries.push(entry);
                 }

@@ -431,7 +431,10 @@ mod tests {
         let matches = super::super::local_host_proc::stale_hub_identity_matches;
         assert!(matches(&record, Path::new(node), 999));
         assert!(matches(&record, Path::new(node), 1_000));
-        assert!(!matches(&record, Path::new(node), 1_001), "a reused pid starts later");
+        assert!(
+            !matches(&record, Path::new(node), 1_001),
+            "a reused pid starts later"
+        );
         assert!(!matches(&record, Path::new("/usr/bin/other"), 999));
         let legacy: HubStateRecord =
             serde_json::from_str(r#"{"pid":4242,"port":41234,"entryPath":"cli.mjs"}"#).unwrap();

@@ -2561,7 +2561,10 @@ for line in sys.stdin:
             {
                 return pid;
             }
-            assert!(std::time::Instant::now() < deadline, "child pid file never appeared");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child pid file never appeared"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -2571,8 +2574,11 @@ for line in sys.stdin:
             return true;
         }
         // A zombie waiting for an init that does not reap (containers) is gone too.
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .is_ok_and(|stat| stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')))
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit(')')
+                .next()
+                .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+        })
     }
     async fn wait_gone(pid: i32) -> bool {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -2588,7 +2594,10 @@ for line in sys.stdin:
     let dir = tempfile::tempdir().unwrap();
     let bundle_id = "si.goat.goat2.dev.computer-use";
     let (exe_a, exe_b) = (dir.path().join("svc-a"), dir.path().join("svc-b"));
-    let (child_a, child_b) = (dir.path().join("child-a.pid"), dir.path().join("child-b.pid"));
+    let (child_a, child_b) = (
+        dir.path().join("child-a.pid"),
+        dir.path().join("child-b.pid"),
+    );
     write_service(&exe_a, bundle_id, &child_a);
     write_service(&exe_b, bundle_id, &child_b);
     let app = |executable: PathBuf| HelperApp {
@@ -2610,7 +2619,10 @@ for line in sys.stdin:
         .open_agent_session(&app(exe_b), &manifest, &[])
         .await
         .expect("open on service B");
-    assert_ne!(lease_a.descriptor().generation, lease_b.descriptor().generation);
+    assert_ne!(
+        lease_a.descriptor().generation,
+        lease_b.descriptor().generation
+    );
     let services = [
         lease_a.descriptor().service_pid as i32,
         lease_b.descriptor().service_pid as i32,
@@ -2620,7 +2632,10 @@ for line in sys.stdin:
     manager.shutdown_all().await;
 
     for pid in services.into_iter().chain(children) {
-        assert!(wait_gone(pid).await, "pid {pid} outlived the helper service shutdown");
+        assert!(
+            wait_gone(pid).await,
+            "pid {pid} outlived the helper service shutdown"
+        );
     }
     assert!(!lease_a.is_alive());
     assert!(!lease_b.is_alive());

@@ -141,11 +141,11 @@ impl HelperServiceClient {
             None
         };
         let mut command = helper_command(&app.executable);
-        let (mut child, tree) = goat2_engine_api::spawn_guard::ProcessTree::spawn(
-            &mut command,
-            |command| goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()),
-        )
-        .map_err(|e| format!("failed to start shared helper service: {e}"))?;
+        let (mut child, tree) =
+            goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut command, |command| {
+                goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            })
+            .map_err(|e| format!("failed to start shared helper service: {e}"))?;
         // Drain stderr continuously from spawn so the OS pipe buffer never fills and deadlocks
         // the shared helper service (C-Gate P1).
         let stderr_task = spawn_stderr_drain(child.stderr.take());

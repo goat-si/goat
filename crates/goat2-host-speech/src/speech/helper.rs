@@ -328,7 +328,10 @@ impl SpeechBackend for HelperSpeechBackend {
     fn kill_all_sessions(&self) {
         let killed = self.procs.kill_all();
         if killed > 0 {
-            tracing::warn!(killed, "ended speech engines that outlived the shutdown drain");
+            tracing::warn!(
+                killed,
+                "ended speech engines that outlived the shutdown drain"
+            );
         }
     }
 

@@ -53,8 +53,9 @@ fn identity_of(handle: &Handle) -> Option<ProcessIdentity> {
     let mut buffer = vec![0u16; 32_768];
     let mut len = buffer.len() as u32;
     // SAFETY: the buffer holds len UTF-16 units; the call writes at most that many.
-    if unsafe { QueryFullProcessImageNameW(handle.0, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut len) }
-        == 0
+    if unsafe {
+        QueryFullProcessImageNameW(handle.0, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut len)
+    } == 0
     {
         return None;
     }
@@ -65,7 +66,8 @@ fn identity_of(handle: &Handle) -> Option<ProcessIdentity> {
     };
     let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
     // SAFETY: the handle is open with query access; the four outputs are valid FILETIMEs.
-    if unsafe { GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
+    if unsafe { GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) } == 0
+    {
         return None;
     }
     let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);

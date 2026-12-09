@@ -142,7 +142,14 @@ impl Inner {
             retired: AtomicBool::new(false),
             closing: AtomicBool::new(false),
         });
-        Ok((generation, (child, tree), stdin, stdout, receiver, cancel_rx))
+        Ok((
+            generation,
+            (child, tree),
+            stdin,
+            stdout,
+            receiver,
+            cancel_rx,
+        ))
     }
 
     pub(super) async fn ready(

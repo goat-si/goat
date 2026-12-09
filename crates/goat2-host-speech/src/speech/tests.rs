@@ -3508,7 +3508,12 @@ for line in sys.stdin:
         ),
     )
     .unwrap();
-    let backend = Arc::new(HelperSpeechBackend::new(&service, "python3".into(), script, false));
+    let backend = Arc::new(HelperSpeechBackend::new(
+        &service,
+        "python3".into(),
+        script,
+        false,
+    ));
     service.attach_backend(backend.clone());
     let guard = service
         .try_register_session("s-stuck".into())
