@@ -43,6 +43,27 @@ specs, `pnpm check:ratchets`, `scripts/check-discipline.ts`, a live GOAT-tab run
 
 Out of scope: a native `tab.emulate` for ad hoc viewport/reduced-motion in cells (screen contract change, C4).
 
+## Plan audit (Terra xhigh, round 1)
+
+Three P1s, all taken: the `main.tsx` error path did not catch a throw from `createDemoHost` (now chained before
+`mount`); pairing needed a scan after the invite exists (preset `phone-scan` scans each new invite after 1.5 s); presets
+could mask each other through `fleetSnapshot()` precedence (one preset per group, fleet presets refused on scenes with
+their own fleet snapshot). P2 taken: presets need `?fake=`; ports and the Vite one-server-per-worktree lock documented.
+
 ## Progress
 
 - 2026-12-09: plan written.
+- 2026-12-09: implemented in 7523ef3702 (branch `goat2_4675_goat_browser_demo_presets`).
+
+## Verification (observed 2026-12-09 on 7523ef3702's tree)
+
+- Red first: `demoPresets.test.ts` failed (module missing) and `e2e/demo-presets.spec.ts` failed 4/4 before the code.
+- `vitest run --project unit src/host/demoPresets.test.ts src/test/entryIsolation.test.ts`: 6 + 2 passed.
+- Playwright `e2e/demo-presets.spec.ts` 5 passed; `e2e/ux-color-controls.spec.ts` 12 passed (R6 now uses `demo=lan-off`).
+- `pnpm --filter @goat2/web typecheck` exit 0; `pnpm check:ratchets` exit 0; `python3 scripts/v1-lift.py --check` 0
+  problems; `node scripts/check-discipline.ts origin/goat2` 0 findings.
+- GOAT's built-in tab (`goat_screen_run`): `/?fake=1&demo=lan-off,phone-scan` showed the live "Connections on this
+  network" switch, and Pair a device (after "turn on and pair") showed "Demo iPhone" with code 482 913. Playwright UI
+  mode (`e2e:ui`) opened in a GOAT tab and ran `demo-presets.spec.ts`: 5 / 5 passed.
+- Found on the way: `e2e/fleet.spec.ts` fails on the base 95d7eba3ee too (`getByTitle("Fleet")` no longer matches);
+  not touched here.
