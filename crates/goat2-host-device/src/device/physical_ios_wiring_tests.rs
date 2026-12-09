@@ -2899,20 +2899,14 @@ struct HumanInputBridge {
     notes: StdMutex<Vec<(String, bool)>>,
 }
 
-#[async_trait]
-impl super::PhoneEngineBridge for HumanInputBridge {
-    fn is_emergency_stopped(&self) -> bool {
-        false
-    }
-    fn is_device_stopped(&self, _device_id: &str) -> bool {
-        false
-    }
-    async fn resume_device(&self, _device_id: &str) {}
-    async fn resume_all(&self) {}
-    fn note_human_input(&self, device_id: &str, typing: bool) -> bool {
-        let mut notes = self.notes.lock().unwrap();
-        notes.push((device_id.to_owned(), typing));
-        notes.len() == 1
+impl HumanInputBridge {
+    fn sink(self: &Arc<Self>) -> super::HumanInputSink {
+        let me = self.clone();
+        Arc::new(move |device_id: &str, typing: bool| {
+            let mut notes = me.notes.lock().unwrap();
+            notes.push((device_id.to_owned(), typing));
+            notes.len() == 1
+        })
     }
 }
 
@@ -2924,7 +2918,7 @@ async fn person_input_socket_yields_the_agent_and_releases_hid_after_the_first_t
     let f = Fixture::new(UI).await;
     enable_device_support(&f.service, true).await;
     let bridge = Arc::new(HumanInputBridge::default());
-    f.service.attach_phone_bridge(bridge.clone());
+    f.service.attach_human_input_sink(bridge.sink());
     assert_eq!(
         f.post(
             &f.physical("control-mode"),

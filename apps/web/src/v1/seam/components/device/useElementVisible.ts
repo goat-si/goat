@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 
 /**
  * Whether an element is on screen (intersects the viewport with a non-zero area). A device preview
@@ -7,17 +7,15 @@ import { useCallback, useState } from "react";
  */
 export function useElementVisible(): readonly [boolean, (element: Element) => () => void] {
   const [visible, setVisible] = useState(true);
-  const observe = useCallback((element: Element) => {
+  // One stable observe function for the component's life (a ref callback depends on it).
+  const [observe] = useState(() => (element: Element) => {
     if (typeof IntersectionObserver === "undefined") return () => {};
     const observer = new IntersectionObserver((entries) => {
       const entry = entries[entries.length - 1];
       if (entry) setVisible(entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0);
     });
     observer.observe(element);
-    return () => {
-      observer.disconnect();
-      setVisible(true);
-    };
-  }, []);
+    return () => observer.disconnect();
+  });
   return [visible, observe] as const;
 }

@@ -250,12 +250,11 @@ pub trait PhoneEngineBridge: Send + Sync {
     /// control off for a physical Android phone. The access policy already denies the next
     /// mutation; this also ends a lease the engine still holds.
     async fn revoke_device_control(&self, _device_id: &str) {}
-    /// A person tapped (typing false) or typed on device_id through a live preview, so agent
-    /// mutations there yield. Returns true when this opened a new yield episode.
-    fn note_human_input(&self, _device_id: &str, _typing: bool) -> bool {
-        false
-    }
 }
+
+/// Receives a person's tap (`false`) or typing (`true`) on a device from a live preview, so the
+/// phone engine yields agent mutations there; returns true when that opened a new yield episode.
+pub type HumanInputSink = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
 
 /// Central Stage 1 local iOS Simulator device service.
 pub struct DeviceService {
@@ -293,6 +292,7 @@ pub struct DeviceService {
     /// (the host's own phone-policy watcher subscribes at startup) never start usbmuxd/adb probes or the hub.
     discovery_requested: std::sync::atomic::AtomicBool,
     phone_bridge: StdRwLock<Option<Arc<dyn PhoneEngineBridge>>>,
+    human_input_sink: StdRwLock<Option<HumanInputSink>>,
     /// Answers the phone relay's Android reads (`dumpsys window windows`, `screencap`); `None`
     /// uses adb. Tests set a fake.
     android_adb_probe: StdMutex<Option<phone_relay::AndroidAdbProbe>>,
@@ -593,6 +593,7 @@ impl DeviceService {
                 probe
             }),
             phone_bridge: StdRwLock::new(None),
+            human_input_sink: StdRwLock::new(None),
         });
         service.start_idle_sweeper();
         service.start_presence_watch();
@@ -847,8 +848,20 @@ impl DeviceService {
     /// A person's tap or typing on a device from a live preview: forwarded to the phone engine so
     /// agent mutations on that device yield. Returns true when it opened a new yield episode.
     pub fn note_human_device_input(&self, device_id: &str, typing: bool) -> bool {
-        self.phone_bridge()
-            .is_some_and(|bridge| bridge.note_human_input(device_id, typing))
+        let sink = self
+            .human_input_sink
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        sink.is_some_and(|sink| sink(device_id, typing))
+    }
+
+    /// Connects live-preview person input to the phone engine (see [HumanInputSink]).
+    pub fn attach_human_input_sink(&self, sink: HumanInputSink) {
+        *self
+            .human_input_sink
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(sink);
     }
 
     /// Broadcast an updated state snapshot (with any attached phone-engine overlay applied)

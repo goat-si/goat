@@ -8,13 +8,13 @@ import { emptyState, emptyThread } from "../../../../host/store.ts";
 import { item, line } from "../../../../host/fakeHost.ts";
 import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
 import { PreviewSessionStack } from "./PreviewSessionStack.tsx";
-import { resetDesktopHoldsForTests, useDesktopHolds } from "./desktopHolds.ts";
+import { releaseDesktopThread, useDesktopHolds } from "./desktopHolds.ts";
 import { resetDeviceStateStoreForTests } from "../../state/device.ts";
 
 vi.mock("../../assets/assetUrls.ts", () => ({ useAssetUrls: (_env: unknown, resources: unknown[]) => resources.map(() => "https://example.test/screen.png"), useAssetUrlState: () => ({ _tag: "Failure" }) }));
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let unmount: (() => void) | undefined;
-afterEach(() => { unmount?.(); unmount = undefined; resetDeviceStateStoreForTests(); resetDesktopHoldsForTests(); vi.restoreAllMocks(); });
+afterEach(() => { unmount?.(); unmount = undefined; resetDeviceStateStoreForTests(); for (const threadId of Object.keys(useDesktopHolds.getState().held)) releaseDesktopThread(threadId, null, () => {}); vi.restoreAllMocks(); });
 
 async function mountDesktopCard(overrides: Record<string, unknown>) {
   const now = new Date().toISOString();

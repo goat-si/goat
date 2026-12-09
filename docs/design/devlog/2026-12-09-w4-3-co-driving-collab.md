@@ -38,6 +38,9 @@ Baseline `origin/goat2` ae6a3d309475 (2026-12-09). Read from code at that commit
   physical iOS input socket for operator and input-ticket principals (never the agent token). The first
   tap of a person's episode on a physical iPhone calls `release_hid` after the finger lifts, so the
   phone's own keyboard and AutoFill come up.
+  The device service hands that input to the phone engine through a `HumanInputSink` the host binary
+  attaches when it builds the engine (`crates/goat2-host/src/server.rs`), which keeps
+  `crates/goat2-host-core` at its line ceiling.
 - Browser compare-and-write: the guards remember the value the agent knows a text field holds (its own
   write, or empty from an observation), freeze it when a person starts an episode, and check it with
   `matchElementValue` before `type_text` / `set_value` / `select`. A changed field refuses
@@ -54,6 +57,8 @@ Baseline `origin/goat2` ae6a3d309475 (2026-12-09). Read from code at that commit
   back. A lease from the local UI socket is marked local (`DesktopLiveControl::take_control_local`), so
   the person's own keyboard and mouse only revoke remote viewers (`revoke_remote`). Cards of another
   machine keep the host stop.
+  The card's hold flag follows the host: it clears when the host reports the control ended (emergency
+  stop, lost driver, closed live view) or the connection drops (C-Gate round 2 P1).
 - Emergency stop: the web coordinator arms for `browserActive || desktopActive || device`
   (`hasActiveBrowserControl`); the host halts every device with a live session on any host.
 - Escape: `apps/web/src/v1/seam/goat2/cua/escapeCoordinator.ts` defines nine tiers; the emergency stop

@@ -82,9 +82,3 @@ export function releaseDesktopThread(threadId: string, client: DesktopHoldClient
     if (failed(res)) onError(commandFailureMessage(res, "Failed to hand the desktop app back."));
   }, onError);
 }
-
-/** Tests only: forget every hold and its host watch. */
-export function resetDesktopHoldsForTests(): void {
-  for (const threadId of [...watchers.keys()]) clearHold(threadId);
-  useDesktopHolds.setState({ held: {} });
-}
