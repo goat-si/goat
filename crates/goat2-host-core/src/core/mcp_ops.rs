@@ -1592,6 +1592,10 @@ impl McpHost for Host {
         self.mcp_mcp_host_diagnostics(caller, args).await
     }
 
+    fn storage_diagnostics(&self) -> Option<crate::diagnostics::HostDiagnostics> {
+        self.diagnostics().cloned()
+    }
+
     async fn authorize_queued_run_start(
         &self,
         caller: &Caller,

@@ -1,0 +1,126 @@
+[
+  {
+    "path": "storage.usage",
+    "name": "goat_storage_usage",
+    "summary": "Show what GOAT's data folder holds on this machine",
+    "description": "Read what GOAT's own data folder holds on this machine, item by item: threads, attachments, active and rotated logs, temp folders, indexes, MCP keys, worktrees and other files, with bytes, file count, and whether storage cleanup may remove each item and why. Reads only.",
+    "guide": "Items carry an id and a token; pass both to goat_storage_clean. A token stops matching once the item changes. state is removable, needs_attention (cleanup never deletes it; check it yourself), protected (in use: threads, attachments, active logs, indexes, keys) or report_only (worktrees and unknown files). selected marks the default selection. Only rotated log files are ever removable; Settings > Storage removes worktrees. The last scan is returned; rescan:true scans now.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Show what GOAT's data folder holds",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "rescan": {
+          "type": "boolean",
+          "description": "Scan now instead of returning the last scan."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Scan GOAT's data folder now",
+        "args": {
+          "rescan": true
+        }
+      }
+    ]
+  },
+  {
+    "path": "storage.clean",
+    "name": "goat_storage_clean",
+    "summary": "Delete removable GOAT storage after a person approves",
+    "description": "Preview or delete removable items from goat_storage_usage on this machine. dryRun defaults to true and deletes nothing. dryRun:false asks a person to approve exactly those items for this call; call again with the same arguments once they have.",
+    "guide": "Without items, a dry run previews the default selection (removable rotated log files). Every call needs a clientRequestId; dryRun:false also needs items, each {id, token} as listed. Items that are not removable or no longer match the latest scan are refused before anyone is asked. The first call returns needs_human: a person approves this exact call on the needs-you card in every runtime mode; call again with the same arguments once they answer. A new clientRequestId needs a new approval. Right before deleting, GOAT scans again and checks each file is still the one approved; a changed, replaced or linked file is skipped. Threads, attachments, active logs, indexes, keys, worktrees and temp folders are never deleted here. Each deletion is recorded in host.jsonl.",
+    "effect": "destructive",
+    "capability": "none",
+    "capabilityReason": "A caller only asks a person to approve the exact items; deletion runs once that approval is given, for that call only.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "storage.usage",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Delete removable GOAT storage",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "description": "Items to delete, each {id, token} exactly as goat_storage_usage or a dry run listed it. A dry run without items previews the default selection.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "token": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            },
+            "required": [
+              "id",
+              "token"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "Default true: list what would be deleted. false deletes, after a person approves."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "A retry with the same key replays the outcome; a new key needs a new approval."
+        }
+      },
+      "required": [
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Preview the default selection",
+        "args": {
+          "clientRequestId": "storage-preview-1"
+        }
+      },
+      {
+        "title": "Delete two rotated logs a dry run listed",
+        "args": {
+          "items": [
+            {
+              "id": "rotated_logs:logs/host.jsonl.1",
+              "token": "<token>"
+            },
+            {
+              "id": "rotated_logs:logs/host.jsonl.2",
+              "token": "<token>"
+            }
+          ],
+          "dryRun": false,
+          "clientRequestId": "storage-clean-1"
+        }
+      }
+    ]
+  }
+]

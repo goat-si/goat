@@ -272,6 +272,33 @@ impl GatePolicy {
                     ),
                 })
             }
+            // storage.clean deletes files: ALWAYS a person's approval of these exact items for this
+            // exact call (the router's digest binds the (id, token) pairs and clientRequestId),
+            // in every runtime mode, never Always allow.
+            "storage.clean" => {
+                let Some((digest, plan)) =
+                    target.and_then(|t| t.split_once('|')).filter(|(d, p)| {
+                        d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()) && !p.is_empty()
+                    })
+                else {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_request",
+                        "storage.clean requires its checked items.",
+                        false,
+                    ));
+                };
+                Ok(Self {
+                    scope: format!("storage.clean:{digest}"),
+                    full_access_bypass: false,
+                    allow_session: false,
+                    summary: "Delete GOAT storage on this machine?".to_owned(),
+                    detail: format!(
+                        "The agent wants to run storage.clean to delete {plan}. Deleting cannot be undone. Approve only if these files should go."
+                    ),
+                    handoff_title: "Deleting GOAT storage always requires a person's explicit approval of these exact items. GOAT asked them on the needs-you card; call again with the same arguments once they answer.".to_owned(),
+                })
+            }
             "machine.hide" | "machine.unhide" => Ok(Self {
                 scope: SETTINGS_WRITE_SCOPE.to_owned(),
                 full_access_bypass: true,

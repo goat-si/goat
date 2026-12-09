@@ -1807,6 +1807,7 @@ dependencies = [
  "goat2-engine-claude",
  "goat2-engine-sdk",
  "goat2-host-assets",
+ "goat2-host-diagnostics",
  "goat2-host-engines",
  "goat2-host-gateway",
  "goat2-host-kit",

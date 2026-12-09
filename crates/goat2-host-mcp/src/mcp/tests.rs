@@ -2458,6 +2458,11 @@ fn registry_examples_decode() {
                 "artifact.promote" => {
                     serde_json::from_value::<artifacts::ArtifactPromoteArgs>(a).map(|_| ())
                 }
+                "storage.usage" => serde_json::from_value::<api::StorageUsageArgs>(a).map(|_| ()),
+                "storage.clean" => serde_json::from_value::<api::StorageCleanArgs>(a)
+                    .map_err(|e| e.to_string())
+                    .and_then(|a| a.check())
+                    .map_err(|e| serde_json::Error::io(std::io::Error::other(e))),
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -3108,6 +3113,11 @@ fn registry_schema_fields_match_structs() {
             "artifact.list" => fields::<artifacts::ArtifactListArgs>(e),
             "artifact.delete" => fields::<artifacts::ArtifactDeleteArgs>(e),
             "artifact.promote" => fields::<artifacts::ArtifactPromoteArgs>(e),
+            "storage.usage" => fields::<api::StorageUsageArgs>(e),
+            // The second example names items and dryRun, so every field is set.
+            "storage.clean" => {
+                fields_of::<api::StorageCleanArgs>(e, e["examples"][1]["args"].clone())
+            }
             // Generated from the contract struct itself, in its compact listed form; examples omit
             // optional fields.
             "screen.run" => assert_eq!(
@@ -3443,6 +3453,15 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "queue.promote_to_steer" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
+                }
+                // The fake host has no storage diagnostics: refused, nothing recorded or deleted.
+                "storage.usage" | "storage.clean" => {
+                    assert_eq!(result["status"], "error", "{path}: {result}");
+                    assert_eq!(
+                        result["error"]["reason"], "not_available",
+                        "{path}: {result}"
+                    );
+                    assert!(recorded[before..].is_empty(), "{path}: {recorded:?}");
                 }
                 _ => panic!("no dispatch expectation for {path}"),
             }

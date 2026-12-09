@@ -4805,3 +4805,10 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 | GOAT 2 | Compared source | Treatment |
 |---|---|---|
 | `apps/forge-helper/v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts`, `GitHubRest.ts`, `GitHubQuota.ts`, `gitHubGraphQlClient.ts`; `apps/forge-helper/v1/packages/source-control-core/src/server/SourceControlRateLimit.ts` | GOAT 1 `origin/dev` `98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84`, `GitHubRequestPolicy.ts:245-305`; T3 Code `333cad380384dd42cf30c33c5cb95c57c404ca8b`, `GitHubRequestPolicy.ts:151-166,384-385,423` | Adapted: bucket-specific primary pauses, host-wide secondary backoff, decaying attempts, and value-free refusal diagnostics. |
+
+## Storage MCP tools (storage.usage, storage.clean)
+
+| GOAT 2 | Source | Treatment |
+|---|---|---|
+| `crates/goat2-host-mcp/src/mcp/storage_ops.rs`, `crates/goat2-host-mcp-catalog/src/catalog/storage.json` | GOAT 1 `apps/server/src/mcp/toolkits/storage/handlers.ts`, `packages/contracts/src/agentSurface/entries/storage.ts`, `packages/contracts/src/storageUsage.ts` @ `916b5ccc1b2` | Adapted: same tool names, dry-run default, `{id, token}` items (at most 200), person approval of the exact items. GOAT 2 binds the approval to the call's `clientRequestId` on the needs-you card and covers only the data-dir scan; worktree, build-output and runtime deletion stay with Part 5 cleanup runs. |
+| `crates/goat2-host-diagnostics/src/storage.rs` (temp folders, rotated-log identity) | GOAT 1 `apps/server/src/storage/storageScan.ts` (`stamped`), `storagePaths.ts` (`TEMP_MIN_AGE_MS`) @ `916b5ccc1b2` | Reimplemented: GOAT 1 offered a temp folder only after proving nothing used it; GOAT 2 cannot prove that, so temp folders are reported for a person. Rotated-log tokens bind file identity, and deletion re-checks it through a no-follow `logs/` handle. |
