@@ -10,6 +10,7 @@ import {
   addImportedCustomTheme,
   addImportedCustomThemes,
   addImportedCustomThemeThroughHost,
+  getAppearancePaletteState,
   useAppearancePaletteState,
 } from "./appearanceHostSync.ts";
 import type { ImportedThemePalette, ThemeImportErrorCode } from "./appearanceThemeImport.ts";
@@ -74,20 +75,30 @@ export function ThemeImportRow({
       : webT("settings.appearance.import.errorCssHostRefused");
 
   // Each theme with CSS is kept only if the host accepts its CSS too (addImportedCustomThemeThroughHost), one at a time
-  // so one refusal never takes the others along; then the kept themes are selected as before. Null when a newer import
-  // took over while the host answered.
+  // so one refusal never takes the others along; then the kept themes are selected as before. What the person did
+  // while the host answered wins: a theme removed meanwhile stays removed, and a palette chosen meanwhile stays chosen
+  // (the imported themes are then added without selecting them). Null when a newer import took over.
   const storeImportedThemes = async (requestId: number, themes: ReadonlyArray<ImportedThemePalette>) => {
+    const activeBefore = getAppearancePaletteState().activePaletteId;
+    let waited = false;
     const refused: Array<{ readonly theme: ImportedThemePalette; readonly refusal: "refused" | "offline" }> = [];
     for (const theme of themes) {
       if (!theme.css) continue;
       const outcome = await addImportedCustomThemeThroughHost(theme);
       if (requestId !== importRequestRef.current) return null;
+      waited = true;
       if (outcome !== "saved") refused.push({ theme, refusal: outcome });
     }
-    const kept = themes.filter((theme) => !refused.some((item) => item.theme === theme));
+    const current = getAppearancePaletteState();
+    const kept = themes.filter(
+      (theme) => !refused.some((item) => item.theme === theme) && (!theme.css || current.customThemes.includes(theme)),
+    );
+    const select = !waited || current.activePaletteId === activeBefore;
     const [only] = kept;
-    const saved = kept.length === 0 || (kept.length === 1 && only ? addImportedCustomTheme(only) : addImportedCustomThemes(kept));
-    return { kept, saved, refused };
+    const saved =
+      kept.length === 0 ||
+      (select && kept.length === 1 && only ? addImportedCustomTheme(only) : addImportedCustomThemes(kept, select));
+    return { kept, saved, refused, select };
   };
 
   const handleImportJsonText = async (requestId: number, rawText: string, fileName?: string) => {
@@ -109,10 +120,16 @@ export function ThemeImportRow({
       setImportError(formatHostRefusal(refused.refusal));
       return;
     }
-    const modeOk = followImportedThemeMode(theme);
     setImportError(null);
-    setImportStatus(webT("settings.appearance.import.statusImported", { name: theme.label }));
     setImportDraft("");
+    // Removed or another palette chosen while the host answered: the import stays as the person left it, unannounced.
+    if (stored.kept.length === 0 || !stored.select) {
+      setImportStatus(null);
+      onSaved(stored.saved);
+      return;
+    }
+    const modeOk = followImportedThemeMode(theme);
+    setImportStatus(webT("settings.appearance.import.statusImported", { name: theme.label }));
     onSaved(modeOk && stored.saved);
   };
 
@@ -139,8 +156,9 @@ export function ThemeImportRow({
     );
     const kept = stored?.kept ?? [];
     const [first] = kept;
-    if (!first || !stored) {
+    if (!first || !stored || !stored.select) {
       setImportStatus(null);
+      if (stored) onSaved(stored.saved);
       return;
     }
     const modeOk = followImportedThemeMode(first);

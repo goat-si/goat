@@ -323,10 +323,11 @@ export function addImportedCustomTheme(theme: ImportedThemePalette): boolean {
   return savedThemes && savedActive;
 }
 
-/** Removes the custom themes `remove` matches, adds `themes` in one save and activates the first of them. */
+/** Removes the custom themes `remove` matches, adds `themes` in one save and (unless select is false) activates the first. */
 export function replaceImportedCustomThemes(
   remove: (theme: ImportedThemePalette) => boolean,
   themes: ReadonlyArray<ImportedThemePalette>,
+  select = true,
 ): boolean {
   const [first] = themes;
   if (!first) return true;
@@ -338,22 +339,22 @@ export function replaceImportedCustomThemes(
     ...themes,
   ];
   const savedThemes = writeStoredCustomThemes(nextThemes);
-  const savedActive = writeStoredActivePaletteId(first.id);
+  const savedActive = !select || writeStoredActivePaletteId(first.id);
   setState({
     ...state,
-    activePaletteId: first.id,
+    activePaletteId: select ? first.id : state.activePaletteId,
     customThemes: nextThemes,
   });
   persistPatchToHost({
-    themeId: first.id,
+    ...(select ? { themeId: first.id } : {}),
     customThemes: nextThemes.map(importedThemeToRecord),
   });
   return savedThemes && savedActive;
 }
 
-/** Adds or replaces several imported themes in one save and activates the first of them. */
-export function addImportedCustomThemes(themes: ReadonlyArray<ImportedThemePalette>): boolean {
-  return replaceImportedCustomThemes(() => false, themes);
+/** Adds or replaces several imported themes in one save and (unless select is false) activates the first of them. */
+export function addImportedCustomThemes(themes: ReadonlyArray<ImportedThemePalette>, select = true): boolean {
+  return replaceImportedCustomThemes(() => false, themes, select);
 }
 
 /**
