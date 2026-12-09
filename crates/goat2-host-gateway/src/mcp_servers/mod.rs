@@ -22,7 +22,7 @@
 //!   delete every stale secret file for that server alone.
 //! - Reserved built-in name `"goat"` (case-insensitive) is always rejected.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -449,6 +449,29 @@ impl McpServerStore {
             secret_reader,
             approval_values,
             MCP_SECRET_REFERENCE_TIMEOUT,
+            &BTreeSet::new(),
+        )
+        .await
+    }
+
+    /// Like [Self::resolve_for_driver_kind], but the HTTP servers named in `gateway` (those signed
+    /// in through the host's MCP OAuth gateway) are resolved even for a driver without HTTP MCP:
+    /// the gateway reaches them for it (W4-5).
+    pub async fn resolve_for_driver_kind_with_gateway(
+        &self,
+        driver_kind: &str,
+        settings: &HostSettings,
+        secret_reader: Option<&dyn ReferenceReader>,
+        approval_values: &Arc<ApprovalValues>,
+        gateway: &BTreeSet<String>,
+    ) -> ResolvedExternalMcpBundle {
+        self.resolve_for_driver_kind_with_timeout(
+            driver_kind,
+            settings,
+            secret_reader,
+            approval_values,
+            MCP_SECRET_REFERENCE_TIMEOUT,
+            gateway,
         )
         .await
     }
@@ -460,6 +483,7 @@ impl McpServerStore {
         secret_reader: Option<&dyn ReferenceReader>,
         approval_values: &Arc<ApprovalValues>,
         reference_timeout: Duration,
+        gateway: &BTreeSet<String>,
     ) -> ResolvedExternalMcpBundle {
         let supported = supported_transports_for_driver_kind(driver_kind);
         let mut servers = Vec::new();
@@ -499,7 +523,8 @@ impl McpServerStore {
                 });
                 continue;
             }
-            if !supported.contains(&transport_kind) {
+            let via_gateway = transport_kind == McpTransportKind::Http && gateway.contains(name);
+            if !supported.contains(&transport_kind) && !via_gateway {
                 skipped.push(SkippedExternalMcpServer {
                     name: name.clone(),
                     reason: SkipReason::UnsupportedTransport,
@@ -1670,6 +1695,21 @@ mod tests {
             assert_eq!(bundle.skipped.len(), 1, "{driver:?}");
             assert_eq!(bundle.skipped[0].name, "linear");
             assert_eq!(bundle.skipped[0].reason, SkipReason::UnsupportedTransport);
+
+            // W4-5: an HTTP server signed in through the host OAuth gateway resolves for them too.
+            let gateway: BTreeSet<String> = ["linear".to_owned()].into();
+            let bundle = store
+                .resolve_for_driver_kind_with_gateway(
+                    driver.driver_kind(),
+                    &host_settings,
+                    None,
+                    &approval_values,
+                    &gateway,
+                )
+                .await;
+            let names: Vec<&str> = bundle.servers.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, vec!["fs", "linear"], "{driver:?}");
+            assert!(bundle.skipped.is_empty(), "{driver:?}");
         }
 
         // opencode, muse, pi, omo -> stdio + http
@@ -2224,6 +2264,7 @@ mod tests {
                 Some(&HangingReferenceReader),
                 &approval_values,
                 Duration::from_millis(50),
+                &BTreeSet::new(),
             )
             .await;
 

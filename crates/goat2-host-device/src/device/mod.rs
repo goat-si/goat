@@ -16,6 +16,7 @@ mod actions;
 mod actions_android;
 mod android_env;
 mod config;
+mod emulator_idle;
 mod hub_human_input;
 mod hub_proxy;
 mod local_host_proc;
@@ -89,21 +90,23 @@ impl Drop for ShutdownGateEntries<'_> {
     }
 }
 
-/// Idle reclamation thresholds for unused GOAT-owned device helper processes.
-///
-/// Only GOAT-owned helper hubs (`expo-device-hub`) and physical iOS streams are ever reclaimed;
-/// running simulators/emulators are never shut down automatically.
+/// Idle reclamation thresholds for GOAT-owned device helpers (`expo-device-hub`, physical iOS
+/// streams) and for Android emulators GOAT booted (`emulator_idle`, `None` = never). Simulators,
+/// physical devices and emulators GOAT did not boot are never shut down automatically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceIdleConfig {
     pub agent_idle_timeout: Duration,
     pub hub_idle_timeout: Duration,
+    pub emulator_idle_timeout: Option<Duration>,
 }
 
 impl Default for DeviceIdleConfig {
     fn default() -> Self {
+        let emulator = std::env::var(emulator_idle::EMULATOR_IDLE_TIMEOUT_ENV).ok();
         Self {
             agent_idle_timeout: DEFAULT_AGENT_IDLE_TIMEOUT,
             hub_idle_timeout: DEFAULT_HUB_IDLE_TIMEOUT,
+            emulator_idle_timeout: emulator_idle::emulator_idle_timeout_from(emulator.as_deref()),
         }
     }
 }
@@ -285,6 +288,7 @@ pub struct DeviceService {
     idle_config: DeviceIdleConfig,
     idle: Arc<IdleTracker>,
     idle_sweeper: StdMutex<Option<AbortHandle>>,
+    emulator_idle: emulator_idle::EmulatorIdleShutdown,
     android_keep_awake: Arc<android_keep_awake::AndroidKeepAwake>,
     presence_watch: StdMutex<Option<AbortHandle>>,
     presence_probe: StdMutex<PresenceProbe>,
@@ -566,6 +570,7 @@ impl DeviceService {
             idle_config,
             idle: IdleTracker::new(),
             idle_sweeper: StdMutex::new(None),
+            emulator_idle: Default::default(),
             android_keep_awake: Arc::new(android_keep_awake::AndroidKeepAwake::with_store(
                 {
                     #[cfg(test)]
@@ -724,9 +729,10 @@ impl DeviceService {
 
     /// Reclaim idle `expo-device-hub` and idle physical iOS streams once no sessions, in-flight
     /// operations, or media streams remain. Serializes stop claims with lease admission so an
-    /// active operation can never lose its hub mid-flight, and never shuts down any running
-    /// simulator/emulator.
+    /// active operation can never lose its hub mid-flight. Of running devices it stops only
+    /// unused Android emulators GOAT booted (`emulator_idle`).
     pub async fn reclaim_idle_if_due(&self) {
+        self.reclaim_idle_emulators().await;
         let (phys, protected) = {
             let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             (

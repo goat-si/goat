@@ -1,6 +1,7 @@
 // Small workspace pieces that subscribe to the host on their own so the workspace does not re-render with the cards.
-import { type ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { shallowEqual, useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { type BotRowData, type HostState } from "../host/store.ts";
 import { useUi } from "../ui-state/uiState.ts";
 import { useReadBaselines } from "../threads/useReadBaselines.ts";
@@ -40,14 +41,34 @@ export function botRowsEqual(a: BotRowData[], b: BotRowData[]): boolean {
   return a.length === b.length && a.every((row, i) => shallowEqual(row, b[i]));
 }
 
+function subscribeDesktopDownReason(cb: () => void): () => void {
+  return subscribeDesktopHostEndpoint(cb);
+}
+
+function readDesktopDownReason(): string | null {
+  const endpoint = desktopHostEndpoint();
+  return endpoint?.status === "down" && endpoint.reason ? endpoint.reason : null;
+}
+
 export function Disconnected() {
   const webT = useWebT();
   const connection = useHostSelector((s) => s.connection, Object.is);
   // P1-01.5: a host that refused this device shows nothing it sent and says why (v1 availability.ts:89).
   const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
+  const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
   return (
-    <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
-      {refused ? webT("app.deviceRefused") : connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 24, textAlign: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
+      <div>{refused ? webT("app.deviceRefused") : connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}</div>
+      {!refused && connection !== "open" && downReason ? (
+        <div role="alert" data-host-down-reason="" style={{ maxWidth: 480, padding: "8px 12px", borderRadius: 8, border: "1px solid var(--goat2-border, #ECECEC)", background: "var(--goat2-surface-subtle, #FAFAFA)", color: "var(--goat2-ink, #111215)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12, lineHeight: "17px", overflowWrap: "anywhere" }}>
+          {downReason}
+        </div>
+      ) : null}
+      {!refused && connection !== "open" && downReason ? (
+        <div style={{ maxWidth: 440, fontSize: 12, lineHeight: "17px", color: "var(--goat2-faint, #8F8F8F)" }}>
+          {webT("app.hostStartMenuHint")}
+        </div>
+      ) : null}
     </div>
   );
 }

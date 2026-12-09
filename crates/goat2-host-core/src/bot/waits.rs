@@ -32,6 +32,34 @@ mod tests {
         assert!(state.pending.is_empty());
     }
 
+    /// A reader holding bot-waits.json without delete sharing (a virus scanner, the search indexer,
+    /// a backup tool) makes Windows refuse the rename over it with ERROR_ACCESS_DENIED; the save
+    /// waits it out instead of dropping the waits (docs/design/windows-landmine-audit.md
+    /// atomic-rename-loses-to-scanner).
+    #[cfg(windows)]
+    #[test]
+    fn save_waits_out_a_reader_without_delete_sharing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bot-waits.json");
+        save(&path, &WaitsState::default()).unwrap();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE.
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(reader);
+        });
+        let saved = save(&path, &WaitsState::default());
+        release.join().unwrap();
+        saved.unwrap();
+        assert!(load(&path).unwrap().loaded);
+        assert!(!dir.path().join("bot-waits.json.tmp").exists());
+    }
+
     #[test]
     fn wrong_version_is_moved_aside() {
         let dir = tempfile::tempdir().unwrap();
@@ -665,7 +693,12 @@ fn save(path: &Path, state: &WaitsState) -> std::io::Result<()> {
     let mut out = fs::File::create(&tmp)?;
     out.write_all(&bytes)?;
     out.sync_all()?;
-    fs::rename(&tmp, path)?;
+    // Waits out a reader that holds the file without delete sharing on Windows
+    // (docs/design/windows-landmine-audit.md atomic-rename-loses-to-scanner).
+    // A rename that still fails takes its temporary along; the old file stays.
+    goat2_host_secrets::store::replace_file(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })?;
     #[cfg(unix)]
     fs::File::open(path.parent().unwrap_or(Path::new(".")))?.sync_all()?;
     Ok(())

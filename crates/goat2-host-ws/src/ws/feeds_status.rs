@@ -415,6 +415,8 @@ pub(super) async fn host_status(
                         // Joining with a six-digit code (Part 10 #2b, Pen v1.10): the start/finish/answer commands, and
                         // the machines waiting to join through this one (the Home's dock).
                         code_join: host.serves_code_join(),
+                        // Desktop-to-desktop Pen 2 single-use invite create/join.
+                        machine_invite: host.serves_machine_invite(),
                         code_joins: host.code_joins(),
                         // lane goat2_p7_host_events S1: update_bot.tools is kept.
                         bot_tools: host.serves_bot_tools(),

@@ -636,6 +636,7 @@ pub fn safe_process_cwd() -> Option<PathBuf> {
 pub fn create_model_capabilities(descriptors: Vec<ProviderOptionDescriptor>) -> ModelCapabilities {
     ModelCapabilities {
         option_descriptors: Some(descriptors),
+        video_input: None,
     }
 }
 

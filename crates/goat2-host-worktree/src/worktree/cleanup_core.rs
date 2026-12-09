@@ -135,6 +135,35 @@ pub struct Decision {
     /// Some(reason) to remove; None to keep with `keep`.
     pub remove: Option<String>,
     pub keep: String,
+    /// The merged pull request a `worktree_on_merge` removal relies on; the move checks it again.
+    pub merged_pr: Option<std::num::NonZeroU32>,
+}
+
+impl Decision {
+    /// This worktree's report entry with `outcome` and `reason` (no size, snapshot or plan mark).
+    pub fn entry(
+        &self,
+        outcome: StorageCleanupOutcome,
+        reason: String,
+    ) -> StorageCleanupReportEntry {
+        StorageCleanupReportEntry {
+            kind: goat2_contracts::storage_cleanup::StorageCleanupKind::Worktree,
+            outcome,
+            reason: text(reason),
+            path: Some(goat2_contracts::storage_cleanup::CleanupPath(
+                self.facts.entry.path.to_string_lossy().into_owned(),
+            )),
+            project_path: Some(goat2_contracts::storage_cleanup::CleanupPath(
+                self.facts.entry.repository.to_string_lossy().into_owned(),
+            )),
+            thread_id: self.owner.as_ref().map(|c| c.id.clone()),
+            thread_title: self.owner.as_ref().map(|c| text(c.title.clone())),
+            bytes: None,
+            files: None,
+            snapshot_ref: None,
+            planned: None,
+        }
+    }
 }
 
 /// Contract rule (`goat2-contracts/src/storage_cleanup.rs:2`): an unknown keep policy from a newer
@@ -347,6 +376,7 @@ impl PendingCheck<'_> {
             owner: self.owner.clone(),
             remove: None,
             keep: why,
+            merged_pr: None,
         };
         let reason = match &self.reason {
             Reason::Rule(r) => r.clone(),
@@ -385,6 +415,10 @@ impl PendingCheck<'_> {
             owner: self.owner.clone(),
             remove: Some(reason),
             keep: String::new(),
+            merged_pr: match self.reason {
+                Reason::Merged(n, _) => Some(n),
+                _ => None,
+            },
         }
     }
 }

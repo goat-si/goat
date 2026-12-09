@@ -7,6 +7,7 @@ import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-r
 import { summarizeFleetHub } from "@goat2/client";
 import { ProviderUpdatesAction, V1Boundary } from "@v1/surfaces";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
+import { useFleetControlSync, type FleetControlSyncResult } from "../fleet/fleetControlClient.ts";
 import { fleetMachineState, machineOnline } from "../fleet/machineState.ts";
 import { readHostRelayMetadata, shouldShowDeviceRelayWarning, formatRelayBytes } from "../fleet/fleetControlMeta.ts";
 import {
@@ -28,6 +29,7 @@ import {
   INK,
   Laptop,
   MachineDetailsDisclosure,
+  MachineSchedulingSection,
   MetricCard,
   MUTED,
   NEEDS_YOU,
@@ -277,6 +279,7 @@ function Detail({
   live,
   alerts,
   actions,
+  scheduling,
   onOpenSubpage,
   onSetHome,
   onStepDown,
@@ -287,6 +290,7 @@ function Detail({
   readonly live: boolean;
   readonly alerts: readonly FleetAlert[];
   readonly actions: MachineActions;
+  readonly scheduling: FleetControlSyncResult;
   readonly onOpenSubpage: (subpage: Exclude<MachinesSubpage, null>) => void;
   readonly onSetHome?: SetHomeHandler | undefined;
   readonly onStepDown?: StepDownHandler | undefined;
@@ -412,6 +416,7 @@ function Detail({
       )}
 
       {current ? <OnThisMachineSection /> : null}
+      <MachineSchedulingSection key={machine.status.machine.nodeId} machine={machine} control={scheduling} />
       {/* A host without a phone list shows no Devices section here; System › Devices says why. */}
       {current ? <DevicesSection unavailable={null} /> : null}
 
@@ -472,12 +477,13 @@ function MachineList(props: {
   readonly selected: string | null;
   readonly onSelect: (id: string) => void;
   readonly alerts: readonly FleetAlert[];
+  readonly canAddMachine: boolean;
+  readonly onAddMachine: () => void;
 }) {
   const webT = useWebT();
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const all = props.snapshot?.machines ?? [];
-  const addMachine = useAddMachine({ fleet: addMachineFleet(all, props.onSelect) });
   const matches = (m: FleetMachine) => q === "" || m.status.machine.name.toLowerCase().includes(q);
   const current = all[0] !== undefined && matches(all[0]) ? all[0] : null;
   const others = all.slice(1).filter(matches);
@@ -717,11 +723,11 @@ function MachineList(props: {
       <V1Boundary style={{ marginBottom: 6 }}>
         <ProviderUpdatesAction variant="machines" className="w-full justify-center" />
       </V1Boundary>
-      {addMachine.available ? (
+      {props.canAddMachine ? (
         <button
           type="button"
           data-machines-add=""
-          onClick={addMachine.open}
+          onClick={props.onAddMachine}
           style={{
             all: "unset",
             alignItems: "center",
@@ -740,7 +746,6 @@ function MachineList(props: {
           <span style={mText(13, 18, INK, 500)}>{webT("settings.machines.addMachine")}</span>
         </button>
       ) : null}
-      {addMachine.dialog}
     </nav>
   );
 }
@@ -779,6 +784,8 @@ export function MachinesSettingsMain({
   const machines = feed.snapshot?.machines ?? [];
   const alerts = identityAlerts(feed.snapshot);
   const actions = useMachineActions();
+  // The host's cordon and drain (POST /api/fleet/*), as Fleet uses them; no handlers on a host without that surface.
+  const scheduling = useFleetControlSync(feed.snapshot, live);
 
   const routeKey = `${subpage ?? ""}|${hash ?? ""}`;
   const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
@@ -798,6 +805,7 @@ export function MachinesSettingsMain({
     setSubpage(null);
     onSelect(nextId);
   };
+  const addMachine = useAddMachine({ fleet: addMachineFleet(machines, handleSelectMachine) });
 
   const pickedAlert = machines.some((m) => m.status.machine.nodeId === machineId)
     ? null
@@ -820,6 +828,8 @@ export function MachinesSettingsMain({
         alerts={alerts}
         selected={activeSubpage === null ? (pickedAlert?.machine.nodeId ?? picked?.status.machine.nodeId ?? null) : null}
         onSelect={handleSelectMachine}
+        canAddMachine={addMachine.available}
+        onAddMachine={addMachine.open}
       />
       <div data-settings-ld-detail="" data-settings-ld-pad="" style={{ flex: "1 1 0%", minWidth: 0, overflowY: "auto", paddingBottom: 32, paddingInline: 36, paddingTop: 28 }}>
         {onShowList ? <SettingsBackToList list={webT("settings.machines.navAria")} onBack={onShowList} /> : null}
@@ -878,6 +888,7 @@ export function MachinesSettingsMain({
             live={live}
             alerts={alerts}
             actions={actions}
+            scheduling={scheduling}
             onOpenSubpage={(next) => setSubpage(next)}
             onSetHome={onSetHome}
             onStepDown={onStepDown}
@@ -885,6 +896,7 @@ export function MachinesSettingsMain({
         )}
       </div>
       </SettingsListDetail>
+      {addMachine.dialog}
     </div>
   );
 }

@@ -7,13 +7,19 @@ import { useWebT } from "../../../../i18n/index.ts";
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { KnownComposerContextRecord } from "@goat/contracts";
 
+import {
+  BrowserUseIcon,
+  ComputerUseIcon,
+  PhoneUseIcon,
+} from "../../../../components/icons/SurfaceUseIcons.tsx";
 import { ContextChip, ContextChipLabel } from "../../../components/ContextChip";
 import { reviewCommentContextLabel } from "../../../lib/composerContextRecords";
-import { GlobeIcon, MessageCircleIcon, MonitorIcon } from "../../../components/solar";
+import { MessageCircleIcon } from "../../../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 
 export function UserMessageContextReferenceChip(props: {
   readonly record?: KnownComposerContextRecord | undefined;
+  readonly reference?: { readonly kind?: string; readonly contextId?: string; readonly label?: string } | undefined;
   readonly onExpandImage: (image: { readonly id: string }) => void;
   readonly onExpandVideo: (file: never) => void;
   readonly onOpenFile: (file: never) => void;
@@ -31,11 +37,28 @@ export function UserMessageContextReferenceChip(props: {
         aria-label={t("chat.capabilityLabel", { label })}
       >
         {isBrowser ? (
-          <GlobeIcon aria-hidden="true" />
+          <BrowserUseIcon aria-hidden="true" />
         ) : (
-          <MonitorIcon aria-hidden="true" />
+          <ComputerUseIcon aria-hidden="true" />
         )}
         {/* Icon + label without '@', as v1's CapabilityContextChip draws it in sent messages (CapabilityContextChip.tsx:27-57). */}
+        <ContextChipLabel>{label}</ContextChipLabel>
+      </ContextChip>
+    );
+  }
+  if (
+    props.reference?.kind === "phone-capability" ||
+    props.reference?.contextId === "capability_phone"
+  ) {
+    const label = t("composer.phone");
+    return (
+      <ContextChip
+        kind="capability"
+        dir="ltr"
+        data-capability-reference="capability_phone"
+        aria-label={t("chat.capabilityLabel", { label })}
+      >
+        <PhoneUseIcon aria-hidden="true" />
         <ContextChipLabel>{label}</ContextChipLabel>
       </ContextChip>
     );

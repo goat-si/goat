@@ -1384,7 +1384,7 @@ fn moved_aside_in(dir: &Path) -> bool {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use crate::secrets::store::{set_mode, write_exclusive};
+    use crate::secrets::store::{replace_file, set_mode, write_exclusive};
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     set_mode(dir, 0o700)?;
@@ -1399,7 +1399,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    if let Err(e) = write_exclusive(&tmp, bytes, true).and_then(|()| std::fs::rename(&tmp, path)) {
+    // replace_file waits out a reader that holds the file without delete sharing on Windows
+    // (docs/design/windows-landmine-audit.md atomic-rename-loses-to-scanner).
+    if let Err(e) = write_exclusive(&tmp, bytes, true).and_then(|()| replace_file(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }

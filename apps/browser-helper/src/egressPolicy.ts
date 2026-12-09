@@ -6,6 +6,7 @@
 import * as NodeDnsPromises from "node:dns/promises";
 import * as NodeNet from "node:net";
 import * as NodeOs from "node:os";
+import { agentBrowserPolicy, isBlockedBrowserHost } from "./browserPolicy.ts";
 
 const MAX_URL_CHARS = 8192;
 const MAX_EARLY_BYTES = 64 * 1024;
@@ -215,6 +216,22 @@ export function isMetadataHostname(rawHost: string): boolean {
   return false;
 }
 
+/** Track 6A-2: the person's live agent browser policy refuses this normalized host (agent access off, or blocked). */
+export function agentPolicyBlocksHost(host: string): boolean {
+  const policy = agentBrowserPolicy();
+  if (!policy.agentAccess) return true;
+  if (policy.blockedBrowserHosts.length === 0) return false;
+  let canonical = host;
+  if (NodeNet.isIP(host) === 6) {
+    try {
+      canonical = new URL(`http://[${host}]/`).hostname;
+    } catch {
+      return true;
+    }
+  }
+  return isBlockedBrowserHost(canonical, policy.blockedBrowserHosts);
+}
+
 /** True only when the literal hostname explicitly names loopback (`localhost`, `*.localhost`, `127.x.x.x`, `::1`). */
 export function isExplicitLoopbackHost(rawHost: string): boolean {
   const host = normalizeHostname(rawHost);
@@ -237,6 +254,7 @@ export function isAllowedEgressHost(
   const allowLoopback = options?.allowLoopback ?? true;
   const host = normalizeHostname(rawHost);
   if (!host) return false;
+  if (agentPolicyBlocksHost(host)) return false;
   if (isMetadataHostname(host)) return false;
 
   const ipFamily = NodeNet.isIP(host);
@@ -340,6 +358,8 @@ export async function resolveAllowedAddresses(
   const lookup = options?.lookup ?? defaultLookup;
   const host = normalizeHostname(rawHost);
   if (!host || isMetadataHostname(host)) return null;
+  // Checked before any DNS lookup, for every SOCKS5 CONNECT (WebSockets and redirects included).
+  if (agentPolicyBlocksHost(host)) return null;
 
   const own = ownNonLoopbackAddresses();
   const literalFamily = NodeNet.isIP(host);

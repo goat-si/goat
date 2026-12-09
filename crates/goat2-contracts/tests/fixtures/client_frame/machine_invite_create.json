@@ -1,0 +1,5 @@
+{
+  "type": "machine_invite_create",
+  "reqId": "req-machine-invite-1",
+  "clientRequestId": "cli-machine-invite-1"
+}

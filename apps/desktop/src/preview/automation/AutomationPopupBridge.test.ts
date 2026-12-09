@@ -4,11 +4,18 @@ import { createManagedPopupRegistry, type ManagedPopupTabRecord } from "../Popup
 import { createAutomationPorts, runtimeTabIdFor } from "./AutomationPorts.ts";
 import { createTabStore } from "../TabLife.ts";
 import { makeTestPort } from "../../test-fixtures/previewTestkit.ts";
-import type { AgentTabRef } from "./AutomationPort.ts";
+import type { AgentTabRef, AgentTabSummary, AutomationPort } from "./AutomationPort.ts";
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
 const THREAD_A = "local:thread-a";
 const THREAD_B = "local:thread-b";
+
+/** Popups are plain listTabs() entries; reads one by tabId. */
+async function popupSummaryOf(port: Pick<AutomationPort, "listTabs">, tabId: string): Promise<AgentTabSummary | undefined> {
+  const listed = await port.listTabs();
+  assert.ok(!("kind" in listed), "listTabs refused: " + JSON.stringify(listed));
+  return listed.tabs.find((tab) => tab.tabId === tabId);
+}
 
 function makeBaseState(tabId: string, webContentsId: number, url: string) {
   return {
@@ -114,7 +121,7 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     };
     registry.registerPopup(popupRecord);
 
-    // 1. Thread A sees popup in both listTabs() and listPopups(), with secret query redacted.
+    // 1. Thread A sees the popup in listTabs(), with secret query redacted.
     const listedA = await portA.listTabs();
     assert.ok(!("kind" in listedA));
     const popupEntry = listedA.tabs.find((t) => t.tabId === "popup-oauth-1");
@@ -125,17 +132,13 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     assert.equal(popupEntry.title, "Sign in to Example");
     assert.equal(popupEntry.url.includes("ghp_123456789012345678901234567890123456"), false, "secret token must be redacted");
 
-    const popupsA = await portA.listPopups?.();
-    assert.ok(popupsA && !("kind" in popupsA));
-    assert.equal(popupsA.popups.length, 1);
-    assert.equal(popupsA.popups[0]?.tabId, "popup-oauth-1");
-
-    // 2. Thread B MUST NOT see or adopt Thread A's popup.
+    // 2. Thread B MUST NOT see or bind Thread A's popup.
     const listedB = await portB.listTabs();
     assert.ok(!("kind" in listedB));
     assert.equal(listedB.tabs.some((t) => t.tabId === "popup-oauth-1"), false);
-    const adoptB = await portB.adoptPopup?.("popup-oauth-1");
-    assert.ok(adoptB && "kind" in adoptB && adoptB.reason === "tab_closed");
+    const adoptB = await portB.selectTab({ tabId: "popup-oauth-1" });
+    assert.ok("kind" in adoptB && adoptB.reason === "tab_closed");
+    assert.deepEqual(adoptedCalls, []);
 
     // 3. Thread A selects popup via selectTab({ url: "accounts.example.com" }) -> adopts & returns controllable AgentTabRef.
     const selected = await portA.selectTab({ url: "accounts.example.com" });
@@ -293,8 +296,8 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     const openerRef = (await portA.openAgentTab({ requestId: `${EPOCH}.c:10`, url: "https://accounts.example.com/app" })) as AgentTabRef;
     registry.registerPopup({ ...popupRecord, openerTabId: openerRef.tabId });
 
-    const adopted = await portA.adoptPopup?.("popup-lifecycle-1");
-    assert.ok(adopted && !("kind" in adopted));
+    const adopted = await portA.selectTab({ tabId: "popup-lifecycle-1" });
+    assert.ok(!("kind" in adopted));
     await Promise.resolve();
     await Promise.resolve();
 
@@ -305,25 +308,22 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     );
     assert.ok(cdpCommands.includes("Runtime.enable"), "startLogs must auto-start on popup adoption");
 
-    // 2. Popup navigation bumps surfaceGeneration, updates scrubbed URL, and is reflected in toPopupSummaries (listPopups).
+    // 2. Popup navigation bumps surfaceGeneration, updates scrubbed URL, and is reflected in listTabs().
     popupLoading = true;
     popupUrl = "https://accounts.example.com/consent?code=secret_oauth_code_123";
     emitPopup("did-navigate", {}, popupUrl);
     const keepRes = await portA.keepTab(`${EPOCH}.c:11`, adopted.tabRef, "oauth");
     assert.equal(keepRes.receipt.kind, "dispatched");
-    const popupsMid = await portA.listPopups?.(openerRef.tabId);
-    assert.ok(popupsMid && !("kind" in popupsMid));
-    assert.equal(popupsMid.popups[0]?.surfaceGeneration, 2);
-    assert.equal(popupsMid.popups[0]?.kept, true);
-    assert.equal(popupsMid.popups[0]?.loading, true);
-    assert.equal(popupsMid.popups[0]?.navPhase, "loading");
-    assert.equal(popupsMid.popups[0]?.url, "https://accounts.example.com/consent");
+    const popupMid = await popupSummaryOf(portA, "popup-lifecycle-1");
+    assert.equal(popupMid?.surfaceGeneration, 2);
+    assert.equal(popupMid?.kept, true);
+    assert.equal(popupMid?.loading, true);
+    assert.equal(popupMid?.navPhase, "loading");
+    assert.equal(popupMid?.url, "https://accounts.example.com/consent");
 
     popupLoading = false;
     emitPopup("did-navigate-in-page", {}, "https://accounts.example.com/consent#done");
-    const popupsAfterInPage = await portA.listPopups?.(openerRef.tabId);
-    assert.ok(popupsAfterInPage && !("kind" in popupsAfterInPage));
-    assert.equal(popupsAfterInPage.popups[0]?.surfaceGeneration, 3);
+    assert.equal((await popupSummaryOf(portA, "popup-lifecycle-1"))?.surfaceGeneration, 3);
 
     // 3. cdp() awaits Emulation.setFocusEmulationEnabled({ enabled: true }) before resolving the lease.
     let leaseSettled = false;
@@ -444,15 +444,15 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
         selectTab: async () => ({ kind: "refused", reason: "tab_closed", message: "none", nothingSent: true }),
       },
     );
-    const adopted = await actions.adoptPopup?.(popupRecord.tabId);
-    assert.ok(adopted && !("kind" in adopted));
+    const adopted = await actions.selectTab({ tabId: popupRecord.tabId });
+    assert.ok(!("kind" in adopted));
     assert.equal(
       agentTabs.get(popupRecord.tabId)?.authorizedLoopbackOrigin,
       null,
       "popup whose opener matched via bare tabId without loopback authorization must NOT self-grant loopback",
     );
     // Orphan popup whose opener does not exist in agentTabs is not owned by this thread -> refused tab_closed.
-    const orphanRes = await actions.adoptPopup?.(orphanPopup.tabId);
-    assert.ok(orphanRes && "kind" in orphanRes && orphanRes.reason === "tab_closed");
+    const orphanRes = await actions.selectTab({ tabId: orphanPopup.tabId });
+    assert.ok("kind" in orphanRes && orphanRes.reason === "tab_closed");
   });
 });

@@ -18,6 +18,7 @@ const HOST_SUFFIX: Partial<Record<HostState["phase"], DesktopTextId>> = {
   restarting: "hostRestarting",
   blocked: "hostWaiting",
   stuck: "hostStuck",
+  "start-timeout": "hostStopped",
   "crash-loop": "hostStopped",
   exited: "hostNotRunning",
   stopping: "hostQuitting",

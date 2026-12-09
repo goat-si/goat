@@ -38,7 +38,9 @@ export interface ScreenCellTimelineModel {
   readonly title: string;
   readonly usesActionFallbackTitle: boolean;
   readonly targetLabel: string | null;
-  readonly targetKind: "browser" | "desktop" | "site" | "app" | null;
+  readonly targetKind: "browser" | "desktop" | "site" | "app" | "phone" | null;
+  readonly activityLabel: string | null;
+  readonly actionCount: number | null;
   readonly action: ScreenCellAction;
   readonly status: ScreenCellStatus;
   readonly durationMs: number | null;
@@ -242,10 +244,161 @@ export function formatScreenCellEngine(
   }
 }
 
+function extractTargetFromScreenRun(
+  screenRunRecord: Record<string, unknown> | undefined,
+): { readonly label: string | null; readonly kind: ScreenCellTimelineModel["targetKind"] } | null {
+  if (!screenRunRecord) return null;
+  const targets = Array.isArray(screenRunRecord.targets) ? screenRunRecord.targets : [];
+  for (let i = targets.length - 1; i >= 0; i -= 1) {
+    const entry = asRecord(targets[i]);
+    if (!entry) continue;
+    const rawKind = typeof entry.kind === "string" ? entry.kind.trim().toLowerCase() : "";
+    const safeLabel = sanitizeScreenCellTitle(entry.label);
+    if (!safeLabel) continue;
+    const capped = safeLabel.length > 60 ? `${safeLabel.slice(0, 59).trimEnd()}…` : safeLabel;
+    if (rawKind === "phone") return { label: capped, kind: "phone" };
+    if (rawKind === "app") return { label: capped, kind: "app" };
+    if (rawKind === "tab") return { label: capped, kind: "site" };
+  }
+  const calls = Array.isArray(screenRunRecord.calls) ? screenRunRecord.calls : [];
+  for (let i = calls.length - 1; i >= 0; i -= 1) {
+    const call = asRecord(calls[i]);
+    const subject = asRecord(call?.subject);
+    if (!subject) continue;
+    const rawKind = typeof subject.kind === "string" ? subject.kind.trim().toLowerCase() : "";
+    const safeLabel = sanitizeScreenCellTitle(subject.label);
+    if (!safeLabel) continue;
+    const capped = safeLabel.length > 60 ? `${safeLabel.slice(0, 59).trimEnd()}…` : safeLabel;
+    if (rawKind === "phone") return { label: capped, kind: "phone" };
+    if (rawKind === "app") return { label: capped, kind: "app" };
+    if (rawKind === "tab") return { label: capped, kind: "site" };
+  }
+  return null;
+}
+
+function formatSurfaceActivityVerb(
+  token: string,
+  targetKind: ScreenCellTimelineModel["targetKind"],
+  running: boolean,
+): string | null {
+  const normalized = token.trim().toLowerCase();
+  const isBrowser = targetKind === "site" || targetKind === "browser";
+  switch (normalized) {
+    case "open_tab":
+    case "navigate_tab":
+    case "opentab":
+    case "navigatetab":
+    case "navigate":
+    case "open":
+      return running ? "Navigating" : "Navigated";
+    case "read_page":
+    case "readpage":
+    case "tab_status":
+    case "tabstatus":
+      return running ? "Reading" : "Read";
+    case "reload_tab":
+    case "reloadtab":
+    case "reload":
+      return running ? "Reloading" : "Reloaded";
+    case "click":
+    case "right_click":
+    case "rightclick":
+    case "hover":
+    case "drag":
+      return running ? "Clicking" : "Clicked";
+    case "type_text":
+    case "typetext":
+    case "type":
+    case "phone_type":
+    case "phonetype":
+      return running ? "Typing" : "Typed";
+    case "tab_fill_secret":
+    case "tab_fill_login":
+    case "phone_fill_secret":
+    case "phonefillsecret":
+      return running ? "Filling form" : "Filled form";
+    case "scroll":
+      return running ? "Scrolling" : "Scrolled";
+    case "launch_app":
+    case "launchapp":
+    case "launch":
+    case "phone_open_app":
+    case "phoneopenapp":
+      return running ? "Opening app" : "Opened app";
+    case "bring_to_front":
+    case "bringtofront":
+      return running ? "Focusing" : "Focused";
+    case "press_key":
+    case "presskey":
+    case "phone_press":
+    case "phonepress":
+    case "phone_press_key":
+    case "phonepresskey":
+      return running ? "Pressing key" : "Pressed key";
+    case "phone_tap":
+    case "phonetap":
+    case "tap":
+      return running ? "Tapping" : "Tapped";
+    case "phone_swipe":
+    case "phoneswipe":
+    case "swipe":
+      return running ? "Swiping" : "Swiped";
+    case "wait_for":
+    case "waitfor":
+    case "phone_wait_for":
+    case "phonewaitfor":
+    case "phone_wait_stable":
+    case "phonewaitstable":
+      return running ? "Waiting" : "Waited";
+    case "observe":
+    case "screenshot":
+    case "phone_observe":
+    case "phoneobserve":
+    case "phone_describe":
+    case "phonedescribe":
+      return running ? (isBrowser ? "Reading" : "Observing") : isBrowser ? "Read" : "Observed";
+    default:
+      return null;
+  }
+}
+
+function deriveActivityLabel(
+  screenRunRecord: Record<string, unknown> | undefined,
+  action: ScreenCellAction,
+  targetKind: ScreenCellTimelineModel["targetKind"],
+  status: ScreenCellStatus,
+): string | null {
+  const running = status === "running";
+  if (screenRunRecord) {
+    const calls = Array.isArray(screenRunRecord.calls) ? screenRunRecord.calls : [];
+    for (let i = calls.length - 1; i >= 0; i -= 1) {
+      const call = asRecord(calls[i]);
+      const method = typeof call?.method === "string" ? call.method : "";
+      const verb = formatSurfaceActivityVerb(method, targetKind, running);
+      if (verb !== null) return verb;
+    }
+    const steps = Array.isArray(screenRunRecord.steps) ? screenRunRecord.steps : [];
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      const step = typeof steps[i] === "string" ? steps[i] : "";
+      const verb = formatSurfaceActivityVerb(step, targetKind, running);
+      if (verb !== null) return verb;
+    }
+    if (typeof screenRunRecord.action === "string") {
+      const verb = formatSurfaceActivityVerb(screenRunRecord.action, targetKind, running);
+      if (verb !== null) return verb;
+    }
+  }
+  return formatSurfaceActivityVerb(action, targetKind, running);
+}
+
 function extractTarget(
   inputRecord: Record<string, unknown> | undefined,
   outputRecord: Record<string, unknown> | undefined,
+  screenRunRecord?: Record<string, unknown> | undefined,
 ): { readonly label: string | null; readonly kind: ScreenCellTimelineModel["targetKind"] } {
+  const fromScreenRun = extractTargetFromScreenRun(screenRunRecord);
+  if (fromScreenRun !== null) return fromScreenRun;
+
   const urlCandidates = [
     outputRecord?.url,
     inputRecord?.url,
@@ -491,8 +644,10 @@ export function parseScreenCellEntry(
 
   const inputRecord = unwrapInputRecord(item.input);
   const outputRecord = unwrapOutputRecord(item.output);
+  const screenRunRecord = asRecord(outputRecord?.screenRun);
   const hasStructuredPayload =
     toolName.toLowerCase() === "screen_run" ||
+    screenRunRecord !== undefined ||
     typeof outputRecord?.cellStatus === "string" ||
     Array.isArray(outputRecord?.images) ||
     typeof inputRecord?.action === "string" ||
@@ -503,32 +658,53 @@ export function parseScreenCellEntry(
     return null;
   }
 
-  const action = normalizeScreenCellAction(inputRecord?.action);
+  const action = normalizeScreenCellAction(inputRecord?.action ?? screenRunRecord?.action);
   const customTitle =
     sanitizeScreenCellTitle(item.title) ??
     sanitizeScreenCellTitle(inputRecord?.title) ??
+    sanitizeScreenCellTitle(screenRunRecord?.title) ??
     sanitizeScreenCellTitle(outputRecord?.title);
   const title = customTitle ?? screenCellActionFallbackTitle(action);
   const usesActionFallbackTitle = customTitle === null;
 
-  const target = extractTarget(inputRecord, outputRecord);
-  const status = normalizeScreenCellStatus(outputRecord?.cellStatus, item.status, workLogStatus);
+  const target = extractTarget(inputRecord, outputRecord, screenRunRecord);
+  const status = normalizeScreenCellStatus(
+    screenRunRecord?.status ?? outputRecord?.cellStatus,
+    item.status,
+    workLogStatus,
+  );
+  const activityLabel = deriveActivityLabel(screenRunRecord, action, target.kind, status);
 
-  const rawDurationMs = outputRecord?.durationMs;
+  const rawDurationMs = screenRunRecord?.durationMs ?? outputRecord?.durationMs;
   const durationMs =
     typeof rawDurationMs === "number" && Number.isFinite(rawDurationMs) && rawDurationMs > 0
       ? rawDurationMs
       : null;
   const durationLabel = formatScreenCellDuration(durationMs);
 
+  const rawActionCount = screenRunRecord?.actionCount;
+  const callsCount = Array.isArray(screenRunRecord?.calls) ? screenRunRecord.calls.length : 0;
+  const actionCount =
+    typeof rawActionCount === "number" && Number.isFinite(rawActionCount) && rawActionCount > 0
+      ? Math.round(rawActionCount)
+      : callsCount > 0
+        ? callsCount
+        : null;
+
   const images = extractScreenCellImages(outputRecord?.images);
-  const diagnostic = resolveDiagnostic(status, outputRecord?.cellStatus, outputRecord);
+  const diagnostic = resolveDiagnostic(
+    status,
+    screenRunRecord?.status ?? outputRecord?.cellStatus,
+    outputRecord,
+  );
 
   return {
     title,
     usesActionFallbackTitle,
     targetLabel: target.label,
     targetKind: target.kind,
+    activityLabel,
+    actionCount,
     action,
     status,
     durationMs,
@@ -537,6 +713,58 @@ export function parseScreenCellEntry(
     diagnosticNote: diagnostic.note,
     diagnosticKind: diagnostic.kind,
     diagnosticIsCustom: diagnostic.isCustom,
+  };
+}
+
+/** Maps a parsed ScreenCell entry to the cohesive 3-Use surface icon family. */
+export function screenCellSurfaceKind(
+  model: Pick<ScreenCellTimelineModel, "targetKind" | "action">,
+): "browser" | "computer" | "phone" {
+  if (model.targetKind === "phone") return "phone";
+  if (model.targetKind === "site" || model.targetKind === "browser") return "browser";
+  if (model.targetKind === "app" || model.targetKind === "desktop" || model.action === "launch") {
+    return "computer";
+  }
+  return "browser";
+}
+
+/** Formats a ScreenCell into one single-line primary label + compact tail metadata (zero duplication). */
+export function formatScreenCellInlineRow(model: ScreenCellTimelineModel): {
+  readonly primary: string;
+  readonly meta: string | null;
+} {
+  const primary =
+    model.targetLabel !== null && model.activityLabel !== null
+      ? `${model.targetLabel} · ${model.activityLabel}`
+      : model.targetLabel !== null
+        ? model.usesActionFallbackTitle || model.title === model.targetLabel
+          ? model.targetLabel
+          : `${model.targetLabel} · ${model.title}`
+        : model.activityLabel !== null
+          ? model.activityLabel
+          : model.title;
+
+  const hideSubsecondRunningDuration =
+    model.status === "running" && model.durationMs !== null && model.durationMs < 1000;
+  const compactDuration =
+    !hideSubsecondRunningDuration && model.durationLabel !== null
+      ? model.durationLabel.replace(/\s+(ms|s)$/u, "$1")
+      : null;
+
+  const metaParts: string[] = [];
+  if (model.actionCount !== null && model.actionCount > 0) {
+    metaParts.push(model.actionCount === 1 ? "1 action" : `${model.actionCount} actions`);
+  }
+  if (compactDuration !== null) {
+    metaParts.push(compactDuration);
+  }
+  if (model.status === "failed") metaParts.push("Failed");
+  else if (model.status === "blocked") metaParts.push("Blocked");
+  else if (model.status === "cancelled") metaParts.push("Cancelled");
+
+  return {
+    primary,
+    meta: metaParts.length > 0 ? metaParts.join(" · ") : null,
   };
 }
 

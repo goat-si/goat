@@ -70,6 +70,24 @@ export async function createMobilePenPairing(show: (view: PairingView) => void) 
   });
 }
 export { PenPairingBusyError };
+
+/** Observes native Pen network path changes (Wi-Fi <-> cellular / offline) while pairing; no-op when native module is unavailable. */
+export function subscribePenNetworkPath(
+  listener: (event: { readonly summary: string; readonly satisfied: boolean }) => void,
+): () => void {
+  let disposed = false;
+  let subscription: { remove: () => void } | null = null;
+  void import("@goat/mobile-pen-native")
+    .then((native) => {
+      if (disposed || typeof native.addNetworkPathListener !== "function") return;
+      subscription = native.addNetworkPathListener(listener);
+    })
+    .catch(() => undefined);
+  return () => {
+    disposed = true;
+    subscription?.remove();
+  };
+}
 export type MobilePenMachines = Pick<Awaited<ReturnType<typeof createMobilePenPairing>>, "completeMachineIdentity" | "noteMachineSession" | "recoverMachineIdentities">
   & Awaited<ReturnType<typeof createMobilePenPairing>>["machines"];
 let mobilePenMachines: Promise<MobilePenMachines> | undefined;

@@ -1,6 +1,7 @@
 //! user.send, fork, merge back and organize: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
+use goat2_host_ports::unshipped::Unshipped;
 
 impl Host {
     /// The [McpHost::user_send] effect.
@@ -96,11 +97,7 @@ impl Host {
             crate::api::MergeBackSourcePoint::LatestStable => None,
             crate::api::MergeBackSourcePoint::Run { run_id } => Some(run_id),
             crate::api::MergeBackSourcePoint::Checkpoint { .. } => {
-                return err(
-                    ErrorCode::Unavailable,
-                    "not_available",
-                    "checkpoint fork is not available yet",
-                );
+                return Unshipped::CheckpointFork.surface();
             }
         };
         let worktree = fork_worktree_options(args.workspace);
@@ -132,11 +129,7 @@ impl Host {
             crate::api::MergeBackSourcePoint::LatestStable => None,
             crate::api::MergeBackSourcePoint::Run { run_id } => Some(run_id),
             crate::api::MergeBackSourcePoint::Checkpoint { .. } => {
-                return err(
-                    ErrorCode::Unavailable,
-                    "not_available",
-                    "checkpoint merge-back is not available yet",
-                );
+                return Unshipped::CheckpointMergeBack.surface();
             }
         };
         let command = crate::api::Command::MergeBack {

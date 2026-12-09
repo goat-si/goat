@@ -22,6 +22,8 @@ export function mobileGoatBotEnvironmentInput(
   },
 ): GoatBotEnvironmentInput {
   const connected = entry.connection.phase === "connected";
+  const connecting =
+    entry.connection.phase === "connecting" || entry.connection.phase === "reconnecting";
   const supportsBot = environmentSupportsChannelLedger(
     entry.serverConfig?.environment.capabilities,
   );
@@ -29,6 +31,7 @@ export function mobileGoatBotEnvironmentInput(
   return {
     environmentId: entry.environmentId,
     connected,
+    ...(connecting ? { connecting: true } : {}),
     primary: false,
     label:
       entry.serverConfig?.environment.label?.trim() || entry.label.trim() || entry.environmentId,

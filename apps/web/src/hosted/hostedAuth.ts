@@ -115,7 +115,8 @@ export function buildHostedWebOAuthStartUrl(
   authOrigin: string = DEFAULT_HOSTED_AUTH_ORIGIN,
 ): string {
   const base = authOrigin.replace(/\/+$/, "");
-  return `${base}/v1/oauth/${provider}/web-start?return_to=${encodeURIComponent(returnOrigin)}`;
+  const prompt = provider === "google" ? "&prompt=select_account" : "";
+  return `${base}/v1/oauth/${provider}/web-start?return_to=${encodeURIComponent(returnOrigin)}${prompt}`;
 }
 
 export function parseHostedSessionExchangePayload(

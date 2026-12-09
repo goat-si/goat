@@ -694,6 +694,36 @@ async fn live_capability_mask_counts_the_headless_helper_as_a_browser() {
 }
 
 #[tokio::test]
+async fn agent_browser_access_off_clears_the_live_mask_and_tab_availability() {
+    let dir = TempDir::new().unwrap();
+    let (host, caller, _client) = helper_only_host(&dir).await;
+    let browser_capable = |settings: &goat2_contracts::HostSettings| {
+        crate::core::actor::compute_live_capability_mask(
+            &host, true, true, false, "codex", "codex", settings,
+        )
+        .browser_capable
+    };
+    assert!(browser_capable(&host.inner.settings.get()));
+    host.inner
+        .settings
+        .update(|s| s.enable_agent_browser_access = false)
+        .expect("settings update");
+    assert!(
+        !browser_capable(&host.inner.settings.get()),
+        "the live mask must agree with turn start and the tab gate"
+    );
+    let value = run_cell(&host, &caller, OPEN_TAB_CELL).await;
+    assert_eq!(value["value"]["code"], "browser_disabled", "{value}");
+    assert_eq!(value["availability"][0]["kind"], "tab", "{value}");
+    assert_eq!(value["availability"][0]["available"], false, "{value}");
+    assert_eq!(
+        value["availability"][0]["code"], "browser_disabled",
+        "{value}"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn disabled_code_mode_skill_turns_code_run_off_live() {
     use crate::api::McpHost;
     let dir = TempDir::new().unwrap();
@@ -715,6 +745,37 @@ async fn disabled_code_mode_skill_turns_code_run_off_live() {
     assert!(host.is_code_mode_disabled_live(&grant));
     set_disabled_built_in(&host, &[]);
     assert!(!host.is_code_mode_disabled_live(&grant));
+    host.shutdown().await;
+}
+
+/// A process that starts while the code-mode skill is off never sees goat_run in tools/list, and
+/// the decision stays frozen for that process; the next process follows the setting again.
+#[tokio::test]
+async fn disabled_code_mode_skill_keeps_goat_run_out_of_a_new_process_listing() {
+    use crate::api::McpHost;
+    let dir = TempDir::new().unwrap();
+    let (host, caller, _client) = helper_only_host(&dir).await;
+    let grant = |process_generation| crate::api::McpGrant {
+        thread_id: caller.thread_id.clone(),
+        process_generation,
+        host_generation: 1,
+        model_id: None,
+        screen_capable: true,
+        driver_kind: Some("claudeAgent".into()),
+        provider_instance_id: None,
+        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
+        client: None,
+    };
+    assert!(host.resolve_code_mode_exposed(&grant(1)).await, "baseline");
+    set_disabled_built_in(&host, &["code-mode"]);
+    assert!(!host.resolve_code_mode_exposed(&grant(2)).await);
+    set_disabled_built_in(&host, &[]);
+    assert!(
+        !host.resolve_code_mode_exposed(&grant(2)).await,
+        "frozen for the process"
+    );
+    assert!(host.resolve_code_mode_exposed(&grant(3)).await);
     host.shutdown().await;
 }
 

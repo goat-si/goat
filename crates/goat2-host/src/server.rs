@@ -848,7 +848,8 @@ async fn start_inner(
         .merge(crate::control::repl::router(
             host.clone(),
             http_guard.clone(),
-        ));
+        ))
+        .merge(host.mcp_oauth_gateway_router());
     let app = match (host.remote_links(), overflow) {
         (Some(links), Some(overflow)) => app.merge(crate::remote_links::debug_router(
             links.clone(),

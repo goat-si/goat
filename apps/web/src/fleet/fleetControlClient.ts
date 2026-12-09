@@ -361,6 +361,8 @@ export function mergeSnapshotDrainStates(
 
 export interface FleetControlSyncResult {
   readonly snapshot: FleetSnapshot | null;
+  /** The host answered GET /api/fleet/drain-state at least once: a machine missing from it is active, not unknown. */
+  readonly drainStatesKnown: boolean;
   readonly controlPlane: HostControlPlaneMetadata | null | undefined;
   readonly onCordonMachine: ((machineId: string, cordoned: boolean) => Promise<void>) | undefined;
   readonly onDrainMachine: ((machineId: string, draining: boolean) => Promise<void>) | undefined;
@@ -447,6 +449,7 @@ export function useFleetControlSync(
   if (httpConfig === null) {
     return {
       snapshot,
+      drainStatesKnown: false,
       controlPlane: undefined,
       onCordonMachine: undefined,
       onDrainMachine: undefined,
@@ -488,6 +491,7 @@ export function useFleetControlSync(
 
   return {
     snapshot: mergeSnapshotDrainStates(snapshot, drainStates),
+    drainStatesKnown: drainStates !== null,
     controlPlane,
     onCordonMachine,
     onDrainMachine,

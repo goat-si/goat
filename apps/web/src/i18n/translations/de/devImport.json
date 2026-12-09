@@ -1,8 +1,10 @@
 {
   "devImport.action": "Einstellungen aus GOAT 2 (Dev) importieren",
   "devImport.bannerDescription": "Übernimm deine Anbieter-Instanzen, Einstellungen, Projekte und genehmigten Setup-Skripte aus GOAT 2 (Dev). Vorhandene Dateien, Geheimnisse, Anbieter-Anmeldungen, Pen-Status und Threads bleiben unberührt.",
+  "devImport.dismissErrorFallback": "Das Importangebot konnte nicht geschlossen werden.",
   "devImport.done": "Fertig",
   "devImport.eyebrow": "GOAT 2 (Dev) auf dieser Maschine gefunden",
+  "devImport.importErrorFallback": "Einstellungen konnten nicht aus GOAT 2 (Dev) importiert werden.",
   "devImport.importing": "Wird importiert…",
   "devImport.item.approvedSetupScripts": "Genehmigte Setup-Skripte",
   "devImport.item.projects": "Projekte",

@@ -10,6 +10,7 @@ interface Endpoint {
   readonly token: string | null;
   readonly status: string;
   readonly serviceVersion?: string;
+  readonly reason?: string;
 }
 interface ExposedHost {
   readonly wsUrl: string | null;
@@ -102,12 +103,19 @@ describe("preload host endpoint (P4-A)", () => {
     ]);
   });
 
-  it("tells a host that is down from one that is starting", () => {
+  it("tells a host that is down from one that is starting and delivers down reason changes", () => {
     const { host, push } = loadPreload({ wsUrl: null, token: null, build: BUILD });
-    push({ wsUrl: null, token: null, status: "down" });
+    const reasons: (string | undefined)[] = [];
+    host.onHostEndpointChanged((endpoint) => reasons.push(endpoint.reason));
+    push({ wsUrl: null, token: null, status: "down", reason: "port 4193 is already used" });
     assert.deepEqual(plain(host.getHostEndpoint()), { wsUrl: null, token: null, status: "down" });
+    assert.equal(host.getHostEndpoint().reason, "port 4193 is already used");
+    push({ wsUrl: null, token: null, status: "down", reason: "Host did not become ready within 30s" });
+    assert.equal(host.getHostEndpoint().reason, "Host did not become ready within 30s");
     push({ wsUrl: null, token: null, status: "pending" });
     assert.deepEqual(plain(host.getHostEndpoint()), { wsUrl: null, token: null, status: "pending" });
+    assert.equal(host.getHostEndpoint().reason, undefined);
+    assert.deepEqual(reasons, ["port 4193 is already used", "Host did not become ready within 30s", undefined]);
   });
 
   it("a page main refused never holds an endpoint or listens for one", () => {

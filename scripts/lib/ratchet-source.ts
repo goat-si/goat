@@ -198,6 +198,26 @@ export function rustProductionMask(text: string, keepStrings = false): string {
 // "Not available yet" placeholders, contractions included ("Device view ... isn't available yet" in V1DeviceTab.tsx
 // slipped past the first pattern), with a straight or a curly apostrophe.
 export const PLACEHOLDER = /\b(?:(?:not|isn['\u2019]t|aren['\u2019]t) available yet|coming soon)\b/giu;
+/**
+ * The one home of the refusal texts for options GOAT 2 accepts but has not shipped (`goat2_host_ports::unshipped`).
+ * Its texts are written once, as `Self::<Variant> => "..."` match arms, and are not counted there; every
+ * `Unshipped::<Variant>` use in production Rust counts instead, so moving a refusal into the enum keeps its count
+ * (docs/design/devlog/2026-12-10-unshipped-refusals.md). Any other literal in the home still counts.
+ */
+export const UNSHIPPED_HOME = "crates/goat2-host-ports/src/unshipped.rs";
+const UNSHIPPED_ARM = /\bSelf::[A-Z]\w*\s*=>\s*\{?\s*"[^"]*$/u;
+// A variant is CamelCase (`Unshipped::REASON` is not a refusal). `use` items do not count; a file that imports
+// variants (`use ...::Unshipped::{Feed, ..}`) counts every bare `Variant.surface()`/`.surface_error()`/`.message()`
+// call instead, so an import never folds several refusals into one finding.
+const UNSHIPPED_USE = /\bUnshipped::[A-Z][a-z0-9]\w*/gu;
+const USE_ITEM = /\buse\b[^;]*;/gu;
+const UNSHIPPED_VARIANT_IMPORT = /\buse\b[^;]*\bUnshipped::(?:\{|[A-Z][a-z0-9])/u;
+const BARE_VARIANT_CALL = /(?<![\w:])[A-Z][a-z0-9]\w*(?=\s*\.\s*(?:surface_error|surface|message)\s*\()/gu;
+function unshippedUses(code: string): RegExpMatchArray[] {
+  const imports = UNSHIPPED_VARIANT_IMPORT.test(code);
+  const outsideUse = code.replace(USE_ITEM, (item) => " ".repeat(item.length));
+  return [...outsideUse.matchAll(UNSHIPPED_USE), ...(imports ? outsideUse.matchAll(BARE_VARIANT_CALL) : [])];
+}
 function addMatches(findings: RatchetFinding[], file: string, text: string, pattern: RegExp, ratchet: RatchetId): void {
   for (const m of text.matchAll(pattern)) findings.push({ ratchet, file, line: (text.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] });
 }
@@ -278,11 +298,14 @@ function readRepoFile(repoRoot: string, file: string): string | undefined {
 function rustPlaceholderHits(file: string, text: string): PlaceholderHit[] {
   if (!isProductionRust(file)) return [];
   const masked = rustProductionMask(text, true);
-  return [...masked.matchAll(PLACEHOLDER)].map((m) => ({
+  const home = normalizeRepoPath(file) === UNSHIPPED_HOME;
+  const literals = [...masked.matchAll(PLACEHOLDER)].filter((m) => !(home && UNSHIPPED_ARM.test(masked.slice(0, m.index))));
+  const code = rustProductionMask(text);
+  return [...literals, ...unshippedUses(code)].map((m) => ({
     finding: { ratchet: "unwired-stub-placeholders" as const, file, line: (masked.slice(0, m.index).match(/\n/gu)?.length ?? 0) + 1, detail: m[0] },
     scope: masked,
     at: m.index ?? 0,
-  }));
+  })).sort((a, b) => a.at - b.at);
 }
 export function analyzeRustSource(file: string, text: string): RatchetFinding[] {
   if (!isProductionRust(file)) return [];
