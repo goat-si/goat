@@ -22,7 +22,7 @@
       "description": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)"
     },
     "non-null-assertions": {
-      "max": 27,
+      "max": 15,
       "description": "Non-null assertions (x!) outside tests (goat/code-budget)"
     },
     "casts-to-any": {

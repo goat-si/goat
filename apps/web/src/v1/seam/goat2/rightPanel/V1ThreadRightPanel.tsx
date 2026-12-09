@@ -548,13 +548,13 @@ function PresentRightPanel(
     >
       <p className="max-w-xs text-muted-foreground text-sm">{worktreeNotice}</p>
     </div>
-  ) : activeSurface.kind === "terminal" && hasWorkspace && props.threadId !== null && client !== null ? (
+  ) : activeSurface.kind === "terminal" && hasWorkspace && props.cwd !== null && props.threadId !== null && client !== null ? (
     <AppAtomRegistryProvider><PersistentThreadTerminalPanel
       key={activeSurface.id}
       threadRef={ref}
       threadId={ref.threadId}
       surface={activeSurface}
-      cwd={props.cwd!}
+      cwd={props.cwd}
       visible={open}
       keybindings={keybindings}
       splitShortcutLabel={terminalShortcutLabels.split}
