@@ -1673,6 +1673,7 @@ mod unit_tests {
     use super::*;
     use chrono::TimeZone;
 
+    #[cfg(unix)]
     fn make_removable_data_dir(dir: &Path) {
         fs::create_dir_all(dir.join("logs")).unwrap();
         fs::write(dir.join("logs/host.jsonl"), "{\"ok\":true}\n").unwrap();
