@@ -20,6 +20,7 @@ import {
   resolvePrStatePresentation,
 } from "./pullRequestPresentation.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { pullRequestCardClickProps, systemBrowserClickModifier } from "./pullRequestExternalClick.ts";
 
 function StateIcon({ pr }: { readonly pr: PullRequestSummary }) {
   const state = resolvePrStatePresentation({ state: pr.state, isDraft: pr.isDraft });
@@ -62,14 +63,19 @@ export function V1ThreadPrRows({
                 className="w-full items-start [&>svg]:mt-px"
                 data-thread-pr-row={String(current.number)}
                 aria-label={"#" + current.number + " " + state.label + ": " + current.title}
-                onClick={() => onOpenPullRequest(current)}
+                {...pullRequestCardClickProps(current.url, () => onOpenPullRequest(current))}
               />
             }
           >
             <StateIcon pr={current} />
             <span className="min-w-0 flex-1 text-left line-clamp-2 whitespace-normal leading-4.5">{current.title}</span>
           </TooltipTrigger>
-          <TooltipPopup side="top">{"#" + current.number + " · " + state.label + " · " + current.baseBranch + " ← " + current.headBranch}</TooltipPopup>
+          <TooltipPopup side="top">
+            <span className="block">{"#" + current.number + " · " + state.label + " · " + current.baseBranch + " ← " + current.headBranch}</span>
+            <span data-pr-system-browser-hint="" className="block text-muted-foreground">
+              {webT("threadPr.systemBrowserClickHint", { modifier: systemBrowserClickModifier() })}
+            </span>
+          </TooltipPopup>
         </Tooltip>
         <div data-thread-pr-meta="" className="flex h-5 min-w-0 items-center gap-1 ps-9 pe-1 text-xs text-muted-foreground">
           <span className="me-1 shrink-0 tabular-nums">#{current.number}</span>
@@ -98,7 +104,7 @@ export function V1ThreadPrRows({
               className="w-full"
               data-thread-pr-row={String(pr.number)}
               aria-label={"#" + pr.number + " " + resolvePrStatePresentation({ state: pr.state, isDraft: pr.isDraft }).label + ": " + pr.title}
-              onClick={() => onOpenPullRequest(pr)}
+              {...pullRequestCardClickProps(pr.url, () => onOpenPullRequest(pr))}
             >
               <StateIcon pr={pr} />
               <span className="min-w-0 flex-1 truncate text-left">{"#" + pr.number + ": " + pr.title}</span>

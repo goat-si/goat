@@ -186,7 +186,9 @@ impl ForgeHost {
     }
 
     /// Explicitly link (or update in place) a PR on a thread, clearing any unlink tombstone, and
-    /// return an error if persisting `thread-prs.json` fails.
+    /// return an error if persisting `thread-prs.json` fails. A visible link keeps its place and
+    /// `linked_at`; a re-link after an unlink is the newest link, so it moves to the end of the
+    /// link-order list with a fresh `linked_at` (clients list links newest first).
     pub fn try_link_thread_pr(
         &self,
         thread_id: ThreadId,
@@ -202,16 +204,19 @@ impl ForgeHost {
         let key = pr_identity_key(&summary.host, &summary.repository, summary.number);
         self.mutate_thread_prs(|map| {
             let list = map.entry(thread_id).or_default();
-            if let Some(existing) = list.iter_mut().find(|l| l.identity_key() == key) {
-                let linked_at = if !existing.dismissed && existing.linked_at.is_some() {
-                    existing.linked_at.clone()
+            if let Some(position) = list.iter().position(|l| l.identity_key() == key) {
+                if !list[position].dismissed && list[position].linked_at.is_some() {
+                    let existing = &mut list[position];
+                    existing.cwd = cwd;
+                    existing.summary = summary;
                 } else {
-                    Some(now_rfc3339())
-                };
-                existing.cwd = cwd;
-                existing.summary = summary;
-                existing.linked_at = linked_at;
-                existing.dismissed = false;
+                    let mut relinked = list.remove(position);
+                    relinked.cwd = cwd;
+                    relinked.summary = summary;
+                    relinked.linked_at = Some(now_rfc3339());
+                    relinked.dismissed = false;
+                    list.push(relinked);
+                }
             } else {
                 list.push(LinkedPullRequest {
                     cwd,

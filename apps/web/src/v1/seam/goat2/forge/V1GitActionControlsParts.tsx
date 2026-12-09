@@ -9,6 +9,7 @@ import type { GitStatusResult, PullRequestSummary } from "@goat2/contracts-rs";
 import { ChangeBreakdownGrid } from "../../../components/pullRequest/ChangeBreakdownGrid";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
+import { openPullRequestInSystemBrowser, pullRequestCardClickProps } from "./pullRequestExternalClick.ts";
 import {
   CloudUploadIcon,
   FileDiffIcon,
@@ -298,15 +299,13 @@ export function GitBranchPrRow({
       panel
       data-git-pr-row=""
       aria-label={safePrUrl ?? t("forge.openPullRequest", { number: pr.number })}
-      onClick={() => {
+      {...pullRequestCardClickProps(pr.url, () => {
         if (onOpenPullRequest) {
           onOpenPullRequest(pr);
           return;
         }
-        if (safePrUrl && typeof window !== "undefined") {
-          window.open(safePrUrl, "_blank", "noopener,noreferrer");
-        }
-      }}
+        openPullRequestInSystemBrowser(pr.url);
+      })}
     >
       <GitPullRequestArrowIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
       <span className={cn("flex-1 truncate text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
