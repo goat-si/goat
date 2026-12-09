@@ -2262,14 +2262,22 @@ async fn computer_use_full_access_honors_same_run_deny_blocks_unattended_and_fen
         "FullAccess computer_use.update must reject stale/ended run via fence, got {fenced_upd:?}"
     );
 
-    // 3. Unattended non-person-started run (worker/subagent thread in FullAccess) MUST NOT
-    //    silently auto-admit; both request and update must require human approval.
+    // 3. Worker thread under a non-FullAccess parent MUST NOT silently auto-admit; both request
+    //    and update must require human approval.
+    let (ar_parent_tid, _) = start_thread_with_mode(
+        &host,
+        &codex,
+        "cua-ar-parent",
+        &cwd,
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
     let (_worker_tid, worker_caller) = start_thread_with_text(
         &host,
         &codex,
         "cua-fa-worker",
         &cwd,
-        Some(thread_id.clone()),
+        Some(ar_parent_tid),
         "do unattended desktop work",
     )
     .await;
@@ -4749,13 +4757,24 @@ async fn full_access_computer_use_respects_explicit_deny_person_started_and_post
         "FullAccess computer_use.update must respect explicit AppAnswer::Deny, got {denied_upd:?}"
     );
 
-    // 2) Non-person-started runs (e.g., Worker child thread) do NOT auto-admit in FullAccess.
+    // 2) Worker child thread under a non-FullAccess parent does NOT auto-admit even if the child
+    //    itself has FullAccess; worker child under FullAccess parent is still !person_started
+    //    (does not inherit AlwaysAllow) while FullAccess auto-admission applies only when the
+    //    entire ancestry stays FullAccess.
+    let (ar_parent_tid, _) = start_thread_with_mode(
+        &host,
+        &codex,
+        "ar-parent-no-auto",
+        &cwd,
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
     let (_worker_tid, worker_caller) = start_thread_with_parent_and_mode(
         &host,
         &codex,
         "fa-worker-no-auto",
         &cwd,
-        Some(tid.clone()),
+        Some(ar_parent_tid),
         "do work",
         RuntimeMode::FullAccess,
     )
@@ -4774,7 +4793,7 @@ async fn full_access_computer_use_respects_explicit_deny_person_started_and_post
     .unwrap();
     assert!(
         matches!(worker_req, SurfaceResult::NeedsHuman { .. }),
-        "non-person-started FullAccess run must require approval (NeedsHuman), got {worker_req:?}"
+        "worker under non-FullAccess parent must require approval (NeedsHuman), got {worker_req:?}"
     );
 
     // 3) Post-fence TOCTOU check: holding the thread fence while emergency stop fires

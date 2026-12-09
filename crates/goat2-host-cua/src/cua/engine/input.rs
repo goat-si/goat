@@ -276,8 +276,8 @@ impl CuaAppEngine {
             // respecting explicit user decline (`foreground_denied`), pause, stop, and plan mode.
             let explicit_foreground = !inner.foreground_ended.contains(&run_key)
                 && self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await;
-            let full_access_foreground = self.desk.person_started(&ctx.thread, &ctx.run_id).await
-                && self.desk.full_access(&ctx.thread).await
+            let full_access_foreground = self.desk.full_access(&ctx.thread).await
+                && self.desk.full_access_run(&ctx.thread, &ctx.run_id).await
                 && !self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await;
             explicit_foreground || full_access_foreground
         } else {

@@ -781,6 +781,18 @@ impl Actor {
                     "wait wake brain fence expired",
                 ));
             }
+            let origin_tid = accepted.sender_thread_id.as_ref().or(match &accepted.from {
+                InputSource::Child { thread_id } => Some(thread_id),
+                _ => None,
+            });
+            if let Some(origin_tid) = origin_tid {
+                self.host.inner.screen.bind_dispatched_input(
+                    &self.id,
+                    &accepted.client_request_id,
+                    &accepted.input_id,
+                    origin_tid,
+                );
+            }
             self.write_accepted(
                 &pre,
                 &accepted,

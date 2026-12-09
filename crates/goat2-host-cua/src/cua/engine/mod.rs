@@ -225,6 +225,21 @@ pub trait ApprovalDesk: Send + Sync {
     async fn person_started(&self, _thread: &ThreadId, _run: &RunId) -> bool {
         false
     }
+    /// Whether `thread`'s `run` qualifies for `FullAccess` CUA auto-admission: either a
+    /// person-started run on a `FullAccess` person-facing thread, or a run on a dispatched
+    /// `FullAccess` child/launched thread whose entire ancestry chain stays `FullAccess`
+    /// (non-Plan, non-external, non-scheduled) and whose inputs (and ancestor spawning/sending
+    /// runs) trace back to authorized provenance. Default delegates to [Self::person_started].
+    async fn full_access_run(&self, thread: &ThreadId, run: &RunId) -> bool {
+        self.person_started(thread, run).await
+    }
+    /// Live provenance check for `thread`'s currently active run (used by live preview frames and
+    /// live view control so an unauthorized mid-run steer or run switch revokes access immediately
+    /// without waiting for another app call). `None` falls back to the engine's cached flag (mock
+    /// test desks only).
+    async fn active_run_full_access(&self, _thread: &ThreadId) -> Option<bool> {
+        None
+    }
     /// The (thread, app) Always allows a person revoked since the last call; the engine drops
     /// them (and this run's Allow once of them) before its next approval check.
     fn take_revocations(&self) -> Vec<(ThreadId, String)> {

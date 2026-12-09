@@ -85,6 +85,8 @@ struct Desk {
     not_person: std::sync::atomic::AtomicBool,
     /// Whether the thread is configured in `RuntimeMode::FullAccess`.
     full_access: std::sync::atomic::AtomicBool,
+    /// Optional live override for `active_run_full_access` (simulating a mid-run untrusted steer).
+    active_run_full_access_override: std::sync::Mutex<Option<bool>>,
     /// Whether foreground control was explicitly approved for this run.
     foreground_allowed: std::sync::atomic::AtomicBool,
     /// Whether foreground control was explicitly declined for this run.
@@ -119,6 +121,9 @@ impl ApprovalDesk for Desk {
 
     async fn full_access(&self, _: &ThreadId) -> bool {
         self.full_access.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    async fn active_run_full_access(&self, _: &ThreadId) -> Option<bool> {
+        *self.active_run_full_access_override.lock().unwrap()
     }
     async fn ask(&self, _: &ThreadId, _: &RunId, app: &str) -> Result<(), ()> {
         if self.ask_fails.load(std::sync::atomic::Ordering::SeqCst) {

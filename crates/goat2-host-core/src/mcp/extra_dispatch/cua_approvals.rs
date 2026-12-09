@@ -204,6 +204,9 @@ pub(super) async fn current_thread_mentioned_app(
     thread_id: &ThreadId,
     app: &str,
 ) -> bool {
+    if !crate::cua::desk::is_top_level_full_access_person_facing_thread(host, thread_id) {
+        return false;
+    }
     if let Some(desk) = host.cua_desk() {
         return desk.thread_mentioned_app(thread_id, app).await;
     }
@@ -577,9 +580,9 @@ pub(super) async fn open_cua_app_approvals(
 }
 
 pub(super) fn is_full_access_user_thread(host: &Host, thread_id: &ThreadId) -> bool {
-    host.store().card(thread_id).is_some_and(|card| {
-        !host.card_in_plan_mode(&card)
-            && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
-            && crate::cua::desk::person_facing_thread(&card)
-    })
+    crate::cua::desk::is_full_access_cua_thread(host, thread_id)
+}
+
+pub(super) async fn caller_full_access_cua_run(host: &Host, caller: &Caller) -> bool {
+    crate::cua::desk::is_full_access_cua_run(host, &caller.thread_id, &caller.run_id).await
 }

@@ -344,6 +344,12 @@ impl Host {
                             return refusal;
                         }
                     };
+                self.inner.screen.record_pending_dispatched_input(
+                    &existing.id,
+                    &first.client_request_id,
+                    &caller.thread_id,
+                    &caller.run_id,
+                );
                 match crate::mcp::agent_attachments::deliver(
                     self,
                     &existing.id,
@@ -652,6 +658,12 @@ impl Host {
                 return refusal;
             }
         };
+        self.inner.screen.record_pending_dispatched_input(
+            &child.id,
+            &input.client_request_id,
+            &caller.thread_id,
+            &caller.run_id,
+        );
         match crate::mcp::agent_attachments::deliver(
             self,
             &child.id,

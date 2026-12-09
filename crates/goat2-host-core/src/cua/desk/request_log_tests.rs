@@ -470,3 +470,204 @@ fn the_request_is_one_only_a_person_answers() {
         &RequestKind::Approval
     ));
 }
+
+#[test]
+fn run_inputs_authorized_in_validates_person_ancestor_steers_and_fails_closed() {
+    use goat2_contracts::{
+        DeliveredAs, DeliveryOutcome, InputAccepted, InputDelivered, InputId, InputKind,
+        InputMode, InputSteering, RunStarted,
+    };
+    use std::collections::HashSet;
+
+    let run = RunId::new("r-auth");
+    let root = ThreadId::new("thr-root");
+    let mid = ThreadId::new("thr-mid");
+    let other = ThreadId::new("thr-other");
+    let ancestors: HashSet<ThreadId> = [root.clone(), mid.clone()].into_iter().collect();
+    let empty_ancestors: HashSet<ThreadId> = HashSet::new();
+
+    let mk_input = |id: &str,
+                    from: InputSource,
+                    created_by: Option<Actor>,
+                    sender: Option<ThreadId>,
+                    src: Option<CreationSource>,
+                    kind: Option<InputKind>| {
+        LogEvent::InputAccepted(InputAccepted {
+            input_id: InputId::new(id),
+            from,
+            created_by,
+            sender_thread_id: sender,
+            creation_source: src,
+            mode: InputMode::Followup,
+            text: "x".into(),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            client_request_id: id.into(),
+            kind,
+            source: None,
+            request_hash: None,
+            starts_run: false,
+            model_override: None,
+        })
+    };
+    let started = |ids: &[&str]| {
+        LogEvent::RunStarted(RunStarted {
+            run_id: run.clone(),
+            input_ids: ids.iter().map(|s| InputId::new(*s)).collect(),
+            generation: 1,
+            engine_ref: None,
+        })
+    };
+
+    // 1. thread.launch initial input (from: User, Agent, Mcp, sender = root) passes when root is ancestor.
+    let launch_events = [
+        mk_input(
+            "l1",
+            InputSource::User,
+            Some(Actor::Agent),
+            Some(root.clone()),
+            Some(CreationSource::Mcp),
+            None,
+        ),
+        started(&["l1"]),
+    ];
+    assert!(run_inputs_authorized_in(
+        launch_events.iter(),
+        &run,
+        &ancestors
+    ));
+    assert!(!run_inputs_authorized_in(
+        launch_events.iter(),
+        &run,
+        &empty_ancestors
+    ));
+
+    // 2. task.create / thread.send input (from: System, Agent, Mcp, sender = mid) passes when mid is ancestor.
+    let task_events = [
+        mk_input(
+            "t1",
+            InputSource::System,
+            Some(Actor::Agent),
+            Some(mid.clone()),
+            Some(CreationSource::Mcp),
+            None,
+        ),
+        started(&["t1"]),
+    ];
+    assert!(run_inputs_authorized_in(
+        task_events.iter(),
+        &run,
+        &ancestors
+    ));
+
+    // 3. Non-ancestor sender fails closed.
+    let non_ancestor = [
+        mk_input(
+            "o1",
+            InputSource::System,
+            Some(Actor::Agent),
+            Some(other.clone()),
+            Some(CreationSource::Mcp),
+            None,
+        ),
+        started(&["o1"]),
+    ];
+    assert!(!run_inputs_authorized_in(
+        non_ancestor.iter(),
+        &run,
+        &ancestors
+    ));
+
+    // 4. Verified ancestor steer keeps authorization; untrusted in-flight or accepted steer fails closed!
+    let trusted_steer = [
+        mk_input(
+            "t1",
+            InputSource::System,
+            Some(Actor::Agent),
+            Some(mid.clone()),
+            Some(CreationSource::Mcp),
+            None,
+        ),
+        started(&["t1"]),
+        mk_input(
+            "s-ok",
+            InputSource::System,
+            Some(Actor::Agent),
+            Some(root.clone()),
+            Some(CreationSource::Mcp),
+            None,
+        ),
+        LogEvent::InputSteering(InputSteering {
+            input_id: InputId::new("s-ok"),
+            run_id: run.clone(),
+        }),
+        LogEvent::InputDelivered(InputDelivered {
+            input_id: InputId::new("s-ok"),
+            run_id: run.clone(),
+            delivered_as: DeliveredAs::Steer,
+            outcome: DeliveryOutcome::Accepted,
+        }),
+    ];
+    assert!(run_inputs_authorized_in(
+        trusted_steer.iter(),
+        &run,
+        &ancestors
+    ));
+
+    let untrusted_inflight_steer = [
+        mk_input(
+            "t1",
+            InputSource::System,
+            Some(Actor::Agent),
+            Some(mid.clone()),
+            Some(CreationSource::Mcp),
+            None,
+        ),
+        started(&["t1"]),
+        mk_input(
+            "s-bad",
+            InputSource::System,
+            Some(Actor::Agent),
+            Some(other.clone()),
+            Some(CreationSource::Mcp),
+            None,
+        ),
+        LogEvent::InputSteering(InputSteering {
+            input_id: InputId::new("s-bad"),
+            run_id: run.clone(),
+        }),
+    ];
+    assert!(!run_inputs_authorized_in(
+        untrusted_inflight_steer.iter(),
+        &run,
+        &ancestors
+    ));
+
+    // 5. Declined untrusted steer never entered the run, so it does not poison it.
+    let mut declined_steer = untrusted_inflight_steer.to_vec();
+    declined_steer.push(LogEvent::InputDelivered(InputDelivered {
+        input_id: InputId::new("s-bad"),
+        run_id: run.clone(),
+        delivered_as: DeliveredAs::Steer,
+        outcome: DeliveryOutcome::Declined,
+    }));
+    assert!(run_inputs_authorized_in(
+        declined_steer.iter(),
+        &run,
+        &ancestors
+    ));
+
+    // 6. Accepted untrusted steer permanently disqualifies the run.
+    let mut accepted_bad_steer = untrusted_inflight_steer.to_vec();
+    accepted_bad_steer.push(LogEvent::InputDelivered(InputDelivered {
+        input_id: InputId::new("s-bad"),
+        run_id: run.clone(),
+        delivered_as: DeliveredAs::Steer,
+        outcome: DeliveryOutcome::Accepted,
+    }));
+    assert!(!run_inputs_authorized_in(
+        accepted_bad_steer.iter(),
+        &run,
+        &ancestors
+    ));
+}
