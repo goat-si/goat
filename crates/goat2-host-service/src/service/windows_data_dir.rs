@@ -9,7 +9,7 @@
 //! same folder in another case. The description is only a hint: the adopted spelling then goes
 //! through the full ownership check, so a foreign task with a matching description is still refused.
 
-use super::task::{self, Runner};
+use super::task::Runner;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -93,6 +93,7 @@ pub fn adopt(runner: &dyn Runner, dir: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::task;
     use base64::Engine as _;
 
     fn described(dir: &str) -> String {
