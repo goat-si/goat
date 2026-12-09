@@ -233,11 +233,15 @@ Windows machine anyway, without a firewall prompt:
   advertised endpoints stay separate: the `addrs` record and phone candidates carry the Tailscale addresses the route
   covers, never the loopback backend. Protect existing, reject new: Pen reads `tailscale serve status --json` first, adds
   its route only to a port where Tailscale serves nothing, uses exactly its own forward as it is, and leaves anything
-  else on that port (another forward, HTTP or HTTPS, a web handler, a Funnel, a foreground serve) untouched, closes the
+  else on that port (another forward, HTTP or HTTPS, a web handler, a Funnel, a foreground serve, a Tailscale Service) untouched, closes the
   backend and reports `failed` with a `directError` that says so. The route Pen added is named in
   `tailscale-serve.json` before it is added and removed on a switch away from tailnet, at the end of the run, or at the
   next start (unless that start is in tailnet), each time only while Tailscale still holds exactly that route; a
   matching route the file does not name is the person's and is never removed. Every minute Pen reads the route again.
+  Ownership is per route: the file lists port and target, and a route named for another port (the port changed) is
+  removed or stays named on its own, never standing for the new port (review r1 P1). Reading and changing the serve
+  config are separate CLI calls, so a handler added in that one-call window can still be replaced (accepted, review r1
+  P2).
   The host now honors a `tailnet` setting on Windows (`desired`, `spawn_value`, `host_status.lanConnections.mode`).
 - **Code join through a relay** (option C, feature `join.code.relay/1`). An Add a machine lease now also opens Pen's
   code join rendezvous on every platform (Windows included, where the lease opens nothing else): the host sends
@@ -248,7 +252,7 @@ Windows machine anyway, without a firewall prompt:
   it opens client sockets to the rendezvous's nodeId on its relays, reads the node's nodeId and Noise key from the first
   message, and runs the unchanged code join session there: the same six-digit code from the handshake hash, the same
   accept on the joined machine and confirm on the new one, the same checks. The rendezvous admits `join-code` sessions
-  only. The label is no secret; whoever takes the rendezvous can only show a code that does not match the other screen
+  only, and every rendezvous socket counts as one source, so it holds at most one pre-hello place. The label is no secret; whoever takes the rendezvous can only show a code that does not match the other screen
   (the same exposure as `/v1/node` on the direct listener) or keep it busy. A relay that requires an entitlement refuses
   the rendezvous uplink of a machine without an account, so option C needs a relay both machines use without one (the
   build's allowlist relays today).

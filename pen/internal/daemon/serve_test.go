@@ -24,6 +24,8 @@ type fakeTailscale struct {
 	cfg    serveConfig
 	calls  []string
 	broken error
+	// fail answers a command that starts with one of its keys with that error, changing nothing.
+	fail map[string]error
 }
 
 func (f *fakeTailscale) run(_ context.Context, args ...string) ([]byte, error) {
@@ -33,6 +35,11 @@ func (f *fakeTailscale) run(_ context.Context, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, line)
 	if f.broken != nil {
 		return nil, f.broken
+	}
+	for prefix, err := range f.fail {
+		if strings.HasPrefix(line, prefix) {
+			return nil, err
+		}
 	}
 	switch {
 	case line == "serve status --json":
@@ -115,6 +122,14 @@ func windowsTailnetNode(t *testing.T, ctx context.Context, rs *relaytest.Server,
 func ownerFileExists(n *node) bool {
 	_, err := os.Stat(n.d.st.Path(serveOwnerFile))
 	return err == nil
+}
+
+// recordOwned writes serveOwnerFile naming routes, as an earlier run left it.
+func recordOwned(t *testing.T, st *state.Store, routes ...serveOwner) {
+	t.Helper()
+	if err := st.WriteJSON(serveOwnerFile, serveOwnedFile{Routes: routes}, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A user's own serve config on other ports (HTTPS on 443 with its web handler).
@@ -215,6 +230,8 @@ func TestWindowsTailnetNeverOverwritesAForeignServeHandler(t *testing.T) {
 		"web handler":       {Web: map[string]json.RawMessage{"win.tail1234.ts.net:47021": json.RawMessage(`{}`)}},
 		"funnel":            {AllowFunnel: map[string]bool{"win.tail1234.ts.net:47021": true}},
 		"foreground":        {Foreground: map[string]*serveConfig{"session1": {TCP: map[string]*serveTCPHandler{"47021": {TCPForward: "127.0.0.1:47021"}}}}},
+		"service tcp":       {Services: map[string]*serveServiceConfig{"svc:db": {TCP: map[string]*serveTCPHandler{"47021": {TCPForward: "127.0.0.1:5432"}}}}},
+		"service web":       {Services: map[string]*serveServiceConfig{"svc:web": {Web: map[string]json.RawMessage{"web.tail1234.ts.net:47021": json.RawMessage(`{}`)}}}},
 	}
 	for name, cfg := range foreign {
 		t.Run(name, func(t *testing.T) {
@@ -312,9 +329,7 @@ func TestWindowsServeRouteOfAnEarlierRun(t *testing.T) {
 		return serveConfig{TCP: map[string]*serveTCPHandler{"47021": {TCPForward: "127.0.0.1:47021"}}}
 	}
 	recorded := func(st *state.Store) {
-		if err := st.WriteJSON(serveOwnerFile, serveOwner{Port: 47021, Target: "127.0.0.1:47021"}, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		recordOwned(t, st, serveOwner{Port: 47021, Target: "127.0.0.1:47021"})
 	}
 	t.Run("off start removes it", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -392,5 +407,102 @@ func TestWindowsTailnetWithoutTailscaleServe(t *testing.T) {
 	}
 	if got := ts.took(); len(got) != 0 {
 		t.Fatalf("the watcher asked Tailscale again at once: %q", got)
+	}
+}
+
+// Review r1 P1: a route an earlier run added on another port (the direct port changed) that could not be removed
+// stays named for that port only. It never makes GOAT own a matching route the user made on the new port, and a
+// failed add on the new port never forgets it.
+func TestWindowsServeOwnershipIsPerPort(t *testing.T) {
+	old := serveOwner{Port: 4545, Target: "127.0.0.1:4545"}
+	oldRoute := func() map[string]*serveTCPHandler {
+		return map[string]*serveTCPHandler{"4545": {TCPForward: "127.0.0.1:4545"}}
+	}
+	t.Run("a user's route on the new port stays the user's", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		rs := relaytest.New()
+		defer rs.Close()
+		ts := &fakeTailscale{fail: map[string]error{"serve --tcp=4545 off": errors.New("another client is changing the serve config")}}
+		tcp := oldRoute()
+		tcp["47021"] = &serveTCPHandler{TCPForward: "127.0.0.1:47021"}
+		ts.set(serveConfig{TCP: tcp})
+		a, _ := windowsTailnetNode(t, ctx, rs, ts, func(st *state.Store) { recordOwned(t, st, old) }, nil)
+		directSetMode(t, ctx, a, DirectModeTailnet)
+		waitPublished(t, a, "100.101.1.2:47021,[fd7a:115c:a1e0::2]:47021")
+		if !a.d.ownsServe(old) || a.d.ownsServe(serveOwner{Port: 47021, Target: "127.0.0.1:47021"}) {
+			t.Fatalf("ownership after adopting: %+v", a.d.servesOwned())
+		}
+		directSetMode(t, ctx, a, DirectModeOff)
+		if _, present := ts.config().TCP["47021"]; !present {
+			t.Fatal("GOAT removed the user's route on the new port")
+		}
+		for _, call := range ts.took() {
+			if call == "serve --tcp=47021 off" {
+				t.Fatal("GOAT turned off the user's route")
+			}
+		}
+		if !a.d.ownsServe(old) {
+			t.Fatal("the old route GOAT could not remove is no longer named")
+		}
+	})
+	t.Run("a failed add keeps the old route named", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		rs := relaytest.New()
+		defer rs.Close()
+		ts := &fakeTailscale{fail: map[string]error{
+			"serve --tcp=4545 off": errors.New("timeout"),
+			"serve --bg":           errors.New("timeout"),
+		}}
+		ts.set(serveConfig{TCP: oldRoute()})
+		a, _ := windowsTailnetNode(t, ctx, rs, ts, func(st *state.Store) { recordOwned(t, st, old) }, nil)
+		if res := directSetMode(t, ctx, a, DirectModeTailnet); res.Direct != "failed" {
+			t.Fatalf("direct.set tailnet answered %+v", res)
+		}
+		if got := a.d.servesOwned(); len(got) != 1 || got[0] != old {
+			t.Fatalf("owned after a failed add: %+v, want only the old route", got)
+		}
+		// Once removal works, the old route goes and is forgotten.
+		ts.mu.Lock()
+		ts.fail = nil
+		ts.mu.Unlock()
+		directSetMode(t, ctx, a, DirectModeTailnet)
+		if _, present := ts.config().TCP["4545"]; present || a.d.ownsServe(old) {
+			t.Fatalf("the old route stayed: %+v, owned %+v", ts.config().TCP, a.d.servesOwned())
+		}
+		if !a.d.ownsServe(serveOwner{Port: 47021, Target: "127.0.0.1:47021"}) {
+			t.Fatal("the new route GOAT added is not named")
+		}
+	})
+	t.Run("a taken new port forgets nothing of the old route", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		rs := relaytest.New()
+		defer rs.Close()
+		ts := &fakeTailscale{fail: map[string]error{"serve --tcp=4545 off": errors.New("timeout")}}
+		tcp := oldRoute()
+		tcp["47021"] = &serveTCPHandler{HTTPS: true}
+		ts.set(serveConfig{TCP: tcp})
+		a, _ := windowsTailnetNode(t, ctx, rs, ts, func(st *state.Store) { recordOwned(t, st, old) }, nil)
+		directSetMode(t, ctx, a, DirectModeTailnet)
+		if !a.d.ownsServe(old) {
+			t.Fatal("refusing the new port forgot the old route")
+		}
+	})
+}
+
+// Rendezvous sockets share one source for the code join's per-source pre-hello cap; direct.serve/1 is listed only
+// where tailnet runs behind tailscale serve.
+func TestRendezvousSourceAndServeFeature(t *testing.T) {
+	if got := peerKeyOf(rendezvousConn{}); got != "rendezvous" {
+		t.Fatalf("rendezvous source %q", got)
+	}
+	if slices.Contains(statusFeatures(), DirectServeFeature) {
+		t.Fatal("direct.serve/1 listed off Windows")
+	}
+	asWindows(t)
+	if !slices.Contains(statusFeatures(), DirectServeFeature) || slices.Contains(Features, DirectServeFeature) {
+		t.Fatalf("Windows features %v", statusFeatures())
 	}
 }

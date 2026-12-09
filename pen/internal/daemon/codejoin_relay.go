@@ -253,6 +253,11 @@ type rendezvousConn struct {
 	run *rendezvousRun
 }
 
+// PeerKey is one source for every rendezvous socket: a relay names no peer address, so the code join's per-source
+// pre-hello cap (one) holds them all together, and whoever sits on the public rendezvous never holds more than one of
+// the pre-hello places the direct listener's joiners use.
+func (rendezvousConn) PeerKey() string { return "rendezvous" }
+
 // rendezvousInfo is the node's first message on a rendezvous socket.
 type rendezvousInfo struct {
 	T        string `json:"t"`

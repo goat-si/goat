@@ -353,4 +353,16 @@ fn both_machines_derive_the_same_rendezvous_label() {
         rendezvous_label(Some("a.b c.ts.net"), "100.64.0.1".parse().unwrap()),
         None
     );
+    assert_eq!(
+        rendezvous_label(
+            Some("win.box.tail1234.ts.net"),
+            "100.64.0.1".parse().unwrap()
+        ),
+        Some("tail1234.ts.net/100.64.0.1".into()),
+        "a dot in the machine's own name changes nothing"
+    );
+    assert_eq!(
+        rendezvous_label(Some("tail1234.ts.net"), "100.64.0.1".parse().unwrap()),
+        None
+    );
 }

@@ -122,7 +122,14 @@ pub fn outcome_of(line: &Value) -> CodeJoinResult {
 /// is reused across tailnets, so it never names a rendezvous by itself.
 pub fn rendezvous_label(magic_dns: Option<&str>, ipv4: Ipv4Addr) -> Option<String> {
     let name = magic_dns?.trim().trim_end_matches('.').to_ascii_lowercase();
-    let (_, suffix) = name.split_once('.')?;
+    // A ts.net tailnet's suffix is its last three labels, whatever dots the machine's own name holds; any other
+    // MagicDNS name is the machine's first label and the suffix.
+    let suffix = if name.ends_with(".ts.net") {
+        let labels: Vec<&str> = name.split('.').collect();
+        (labels.len() > 3).then(|| labels[labels.len() - 3..].join("."))?
+    } else {
+        name.split_once('.')?.1.to_owned()
+    };
     let ok = suffix.contains('.')
         && suffix.len() <= 200
         && suffix

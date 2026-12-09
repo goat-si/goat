@@ -331,7 +331,7 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		s.Direct, s.DirectError, s.DirectMode = d.directReport()
 		s.LANAdvice = d.currentLANAdvice()
 		s.Version = Version
-		s.Features = Features
+		s.Features = statusFeatures()
 		s.Owner = d.ownerStatus()
 		return s, nil
 	case "ls":

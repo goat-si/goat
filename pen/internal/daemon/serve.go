@@ -29,7 +29,7 @@ import (
 // knows it as its own on the next start; it is removed when the mode leaves tailnet and when the run ends, and only
 // while Tailscale still holds exactly that route.
 
-// serveOwnerFile names the route this node added (serveOwner), from just before it is added until it is gone.
+// serveOwnerFile names the routes this node added (serveOwnedFile), each from just before it is added until it is gone.
 const serveOwnerFile = "tailscale-serve.json"
 
 // serveCommandTimeout bounds one tailscale CLI call.
@@ -62,6 +62,14 @@ type serveConfig struct {
 	Web         map[string]json.RawMessage  `json:"Web,omitempty"`
 	AllowFunnel map[string]bool             `json:"AllowFunnel,omitempty"`
 	Foreground  map[string]*serveConfig     `json:"Foreground,omitempty"`
+	// Services are Tailscale Services this node hosts ("svc:<name>"), each with its own TCP and web handlers.
+	Services map[string]*serveServiceConfig `json:"Services,omitempty"`
+}
+
+// serveServiceConfig is one Tailscale Service's handlers (ipn.ServiceConfig).
+type serveServiceConfig struct {
+	TCP map[string]*serveTCPHandler `json:"TCP,omitempty"`
+	Web map[string]json.RawMessage  `json:"Web,omitempty"`
 }
 
 // servePort is what Tailscale serves on one port.
@@ -83,10 +91,24 @@ func hostPortOn(key string, port int) bool {
 }
 
 // portState is what c serves on port: free, exactly GOAT's forward to target, or taken by anything else (another
-// forward, TLS termination, HTTP or HTTPS, a web handler or Funnel on that port, or a foreground serve session).
+// forward, TLS termination, HTTP or HTTPS, a web handler or Funnel on that port, a foreground serve session, or a
+// Tailscale Service handler on that port).
 func (c *serveConfig) portState(port int, target string) servePort {
 	if c == nil {
 		return servePortFree
+	}
+	for _, svc := range c.Services {
+		if svc == nil {
+			continue
+		}
+		if _, ok := svc.TCP[strconv.Itoa(port)]; ok {
+			return servePortTaken
+		}
+		for key := range svc.Web {
+			if hostPortOn(key, port) {
+				return servePortTaken
+			}
+		}
 	}
 	for _, fg := range c.Foreground {
 		if fg.portState(port, "") != servePortFree {
@@ -211,17 +233,70 @@ func (d *Daemon) serveStatus(ctx context.Context) (*serveConfig, error) {
 	return &c, nil
 }
 
-func (d *Daemon) readServeOwner() *serveOwner {
-	var o serveOwner
-	found, err := d.st.ReadJSON(serveOwnerFile, &o)
-	if err != nil || !found || o.Port < 1 || o.Port > 65535 || o.Target == "" {
-		return nil
-	}
-	return &o
+// serveOwnedFile is the file's content: every route this node added and has not seen gone yet. Each entry is decided
+// on its own: an entry is never taken as the ownership of another port's route.
+type serveOwnedFile struct {
+	Routes []serveOwner `json:"routes"`
 }
 
-func (d *Daemon) forgetServeOwner() {
-	if err := os.Remove(d.st.Path(serveOwnerFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+// servesOwned are the routes serveOwnerFile names (none when it is missing or does not read).
+func (d *Daemon) servesOwned() []serveOwner {
+	var f serveOwnedFile
+	found, err := d.st.ReadJSON(serveOwnerFile, &f)
+	if err != nil || !found {
+		return nil
+	}
+	var out []serveOwner
+	for _, o := range f.Routes {
+		if o.Port >= 1 && o.Port <= 65535 && o.Target != "" {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// ownsServe reports whether serveOwnerFile names exactly o.
+func (d *Daemon) ownsServe(o serveOwner) bool {
+	for _, have := range d.servesOwned() {
+		if have == o {
+			return true
+		}
+	}
+	return false
+}
+
+// writeServesOwned stores routes, or removes the file when none is left.
+func (d *Daemon) writeServesOwned(routes []serveOwner) error {
+	if len(routes) == 0 {
+		if err := os.Remove(d.st.Path(serveOwnerFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return d.st.WriteJSON(serveOwnerFile, serveOwnedFile{Routes: routes}, 0o600)
+}
+
+// recordServeOwned adds o to serveOwnerFile (before the route is added).
+func (d *Daemon) recordServeOwned(o serveOwner) error {
+	routes := d.servesOwned()
+	for _, have := range routes {
+		if have == o {
+			return nil
+		}
+	}
+	return d.writeServesOwned(append(routes, o))
+}
+
+// forgetServeOwned removes o, and only o, from serveOwnerFile.
+func (d *Daemon) forgetServeOwned(o serveOwner) {
+	routes := d.servesOwned()
+	kept := routes[:0]
+	for _, have := range routes {
+		if have != o {
+			kept = append(kept, have)
+		}
+	}
+	if err := d.writeServesOwned(kept); err != nil {
 		d.opt.Logf("serve: %v", err)
 	}
 }
@@ -238,33 +313,34 @@ func errServeUnavailable(err error) error {
 
 // takeServeRoute puts GOAT's route in front of the loopback backend on port, under the protect-existing, reject-new
 // rule: a free port gets the route (named in serveOwnerFile first), exactly GOAT's route is used as it is (and owned
-// when serveOwnerFile names it), anything else is refused with errServeTaken and changes nothing in Tailscale.
+// only when serveOwnerFile names exactly that port and target), anything else is refused with errServeTaken and
+// changes nothing in Tailscale. Routes the file names for other ports (the port changed) are removed first, each on
+// its own terms; one that cannot be removed stays named for a later try.
 func (d *Daemon) takeServeRoute(ctx context.Context, port int) (*serveRoute, error) {
 	target := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port)).String()
-	if old := d.readServeOwner(); old != nil && (old.Port != port || old.Target != target) {
-		// A route this node added for another port (the port changed): removed while it is still exactly that.
-		d.dropServeOwned(ctx, old)
+	this := serveOwner{Port: port, Target: target}
+	for _, old := range d.servesOwned() {
+		if old != this {
+			d.dropServeOwned(ctx, old)
+		}
 	}
 	cfg, err := d.serveStatus(ctx)
 	if err != nil {
 		return nil, errServeUnavailable(err)
 	}
-	owner := d.readServeOwner()
 	switch cfg.portState(port, target) {
 	case servePortGOAT:
-		return &serveRoute{port: port, target: target, owned: owner != nil}, nil
+		return &serveRoute{port: port, target: target, owned: d.ownsServe(this)}, nil
 	case servePortTaken:
-		if owner != nil {
-			// The route this node added was replaced: it is someone else's now.
-			d.forgetServeOwner()
-		}
+		// A route this node added on this port was replaced: it is someone else's now.
+		d.forgetServeOwned(this)
 		return nil, errServeTaken(port)
 	}
-	if err := d.st.WriteJSON(serveOwnerFile, serveOwner{Port: port, Target: target}, 0o600); err != nil {
+	if err := d.recordServeOwned(this); err != nil {
 		return nil, fmt.Errorf("cannot record the tailscale serve route: %v", err)
 	}
 	if _, err := d.tailscale(ctx, "serve", "--bg", "--tcp="+strconv.Itoa(port), "tcp://"+target); err != nil {
-		d.settleServeOwner(ctx, port, target)
+		d.settleServeOwned(ctx, this)
 		return nil, errServeUnavailable(err)
 	}
 	cfg, err = d.serveStatus(ctx)
@@ -276,26 +352,26 @@ func (d *Daemon) takeServeRoute(ctx context.Context, port int) (*serveRoute, err
 		return &serveRoute{port: port, target: target, owned: true}, nil
 	case servePortTaken:
 		// Something else took the port between the read and the add: it is not this node's.
-		d.forgetServeOwner()
+		d.forgetServeOwned(this)
 		return nil, errServeTaken(port)
 	}
-	d.forgetServeOwner()
+	d.forgetServeOwned(this)
 	return nil, errServeUnavailable(errors.New("the route did not appear in tailscale serve status"))
 }
 
-// settleServeOwner keeps serveOwnerFile only while Tailscale holds exactly the route it names (an add that failed
-// may still have taken effect).
-func (d *Daemon) settleServeOwner(ctx context.Context, port int, target string) {
+// settleServeOwned keeps o named only while Tailscale holds exactly that route (an add that failed may still have
+// taken effect); when Tailscale cannot be read it stays named.
+func (d *Daemon) settleServeOwned(ctx context.Context, o serveOwner) {
 	cfg, err := d.serveStatus(ctx)
-	if err == nil && cfg.portState(port, target) != servePortGOAT {
-		d.forgetServeOwner()
+	if err == nil && cfg.portState(o.Port, o.Target) != servePortGOAT {
+		d.forgetServeOwned(o)
 	}
 }
 
-// dropServeOwned removes the route o names when Tailscale still holds exactly it, then forgets it; a route someone
-// changed since is left as it is and forgotten. When Tailscale cannot be read or the removal fails, the file stays,
-// so a later run tries again.
-func (d *Daemon) dropServeOwned(ctx context.Context, o *serveOwner) {
+// dropServeOwned removes the route o names when Tailscale still holds exactly it, then forgets o; a route someone
+// changed since is left as it is and forgotten. When Tailscale cannot be read or the removal fails, o stays named,
+// so a later pass tries again.
+func (d *Daemon) dropServeOwned(ctx context.Context, o serveOwner) {
 	cfg, err := d.serveStatus(ctx)
 	if err != nil {
 		d.opt.Logf("serve: cannot read tailscale serve status to remove port %d: %v", o.Port, err)
@@ -308,7 +384,7 @@ func (d *Daemon) dropServeOwned(ctx context.Context, o *serveOwner) {
 		}
 		d.opt.Logf("serve: removed the tailscale serve route on port %d", o.Port)
 	}
-	d.forgetServeOwner()
+	d.forgetServeOwned(o)
 }
 
 // releaseServeLocked ends the route in front of the backend: removed when this node added it. d.direct.op is held.
@@ -322,19 +398,21 @@ func (d *Daemon) releaseServeLocked() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*serveCommandTimeout)
 	defer cancel()
-	d.dropServeOwned(ctx, &serveOwner{Port: route.port, Target: route.target})
+	d.dropServeOwned(ctx, serveOwner{Port: route.port, Target: route.target})
 }
 
-// dropStaleServe removes a route an earlier run added and did not remove (it stopped first), at startup when the node
-// does not front its backend with one now.
+// dropStaleServe removes the routes an earlier run added and did not remove (it stopped first), at startup when the
+// node does not front its backend with one now.
 func (d *Daemon) dropStaleServe() {
-	o := d.readServeOwner()
-	if o == nil {
+	owned := d.servesOwned()
+	if len(owned) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*serveCommandTimeout)
 	defer cancel()
-	d.dropServeOwned(ctx, o)
+	for _, o := range owned {
+		d.dropServeOwned(ctx, o)
+	}
 }
 
 // reconcileServedLocked is tailnet mode on Windows: one loopback backend listener at the direct port, fronted by
@@ -408,7 +486,7 @@ func (d *Daemon) recheckServeLocked(ctx context.Context) bool {
 	}
 	d.opt.Logf("direct: the tailscale serve route on port %d changed outside GOAT", route.port)
 	if route.owned {
-		d.forgetServeOwner()
+		d.forgetServeOwned(serveOwner{Port: route.port, Target: route.target})
 	}
 	d.direct.mu.Lock()
 	d.direct.serve, d.direct.front = nil, nil
