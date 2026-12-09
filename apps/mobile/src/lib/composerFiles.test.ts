@@ -1,11 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@goat/contracts";
+import {
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+} from "@goat/contracts";
 import type { ImagePickerAsset } from "expo-image-picker";
 
 const mocks = vi.hoisted(() => ({
   documentUri: "file:///documents",
   pickFile: vi.fn(),
   pickMedia: vi.fn(),
+  requestCamera: vi.fn(),
+  launchCamera: vi.fn(),
+  device: { isDevice: true as boolean | null, osName: "iOS" as string | null },
   copy: vi.fn(),
   delete: vi.fn(),
   open: vi.fn(),
@@ -80,7 +86,19 @@ vi.mock("expo-file-system", () => {
   };
 });
 
-vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: mocks.pickMedia }));
+vi.mock("expo-image-picker", () => ({
+  launchImageLibraryAsync: mocks.pickMedia,
+  requestCameraPermissionsAsync: mocks.requestCamera,
+  launchCameraAsync: mocks.launchCamera,
+}));
+vi.mock("expo-device", () => ({
+  get isDevice() {
+    return mocks.device.isDevice;
+  },
+  get osName() {
+    return mocks.device.osName;
+  },
+}));
 vi.mock("expo-document-picker", () => ({ getDocumentAsync: mocks.pickFile }));
 vi.mock("expo-image-manipulator", () => ({
   SaveFormat: { JPEG: "jpeg", PNG: "png", WEBP: "webp" },
@@ -89,6 +107,7 @@ vi.mock("expo-image-manipulator", () => ({
 vi.mock("./uuid", () => ({ uuidv4: () => "attachment-id" }));
 
 import {
+  captureComposerPhoto,
   persistComposerAttachmentFile,
   isComposerImageAttachment,
   pickComposerFiles,
@@ -327,6 +346,176 @@ describe("composer file attachments", () => {
       await expect(pickComposerImages({ existingCount: 0 })).resolves.toEqual({
         images: [],
         error: "Failed to read 'photo.HEIC'.",
+      });
+    });
+
+    describe("camera capture", () => {
+      const capture: ImagePickerAsset = {
+        uri: "file:///cache/ImagePicker/capture.jpg",
+        type: "image",
+        fileName: "IMG_0042.JPG",
+        mimeType: "image/jpeg",
+        fileSize: 3 * 1024 * 1024,
+        width: 4032,
+        height: 3024,
+      };
+
+      beforeEach(() => {
+        mocks.requestCamera.mockReset();
+        mocks.launchCamera.mockReset();
+        mocks.device.isDevice = true;
+        mocks.device.osName = "iOS";
+        mocks.requestCamera.mockResolvedValue({ granted: true, status: "granted", canAskAgain: true });
+      });
+
+      it("asks for the camera, renders the shot to an upright JPEG and deletes the capture", async () => {
+        let handoffDuringCapture = false;
+        mocks.launchCamera.mockImplementation(async () => {
+          handoffDuringCapture = isForegroundHandoffActive();
+          return { canceled: false, assets: [capture] };
+        });
+
+        const result = await captureComposerPhoto({ existingCount: 0 });
+
+        expect(mocks.requestCamera).toHaveBeenCalledTimes(1);
+        expect(mocks.launchCamera).toHaveBeenCalledWith(
+          expect.objectContaining({ mediaTypes: ["images"], base64: false, exif: false }),
+        );
+        expect(handoffDuringCapture).toBe(true);
+        expect(isForegroundHandoffActive()).toBe(false);
+        // Even an under-limit JPEG is re-rendered: the render applies EXIF orientation and drops
+        // the capture's metadata, as HEIC library photos are.
+        expect(mocks.manipulate).toHaveBeenCalledWith(capture.uri);
+        expect(mocks.readBase64).not.toHaveBeenCalled();
+        expect(mocks.delete).toHaveBeenCalledWith(capture.uri);
+        expect(result).toEqual({
+          attachments: [
+            {
+              id: "attachment-id",
+              type: "image",
+              name: "IMG_0042.JPG",
+              mimeType: "image/jpeg",
+              sizeBytes: 4,
+              dataUrl: `data:image/jpeg;base64,${rendered.base64}`,
+              previewUri: rendered.uri,
+            },
+          ],
+          error: null,
+          refusal: null,
+        });
+      });
+
+      it("refuses with the Settings recovery when camera access is denied", async () => {
+        mocks.requestCamera.mockResolvedValue({
+          granted: false,
+          status: "denied",
+          canAskAgain: false,
+        });
+
+        await expect(captureComposerPhoto({ existingCount: 0 })).resolves.toEqual({
+          attachments: [],
+          error: null,
+          refusal: "permission-denied",
+        });
+        expect(mocks.launchCamera).not.toHaveBeenCalled();
+      });
+
+      it("is a clean no-op when the person cancels the camera", async () => {
+        mocks.launchCamera.mockResolvedValue({ canceled: true, assets: null });
+
+        await expect(captureComposerPhoto({ existingCount: 0 })).resolves.toEqual({
+          attachments: [],
+          error: null,
+          refusal: null,
+        });
+        expect(mocks.manipulate).not.toHaveBeenCalled();
+        expect(mocks.delete).not.toHaveBeenCalled();
+        expect(isForegroundHandoffActive()).toBe(false);
+      });
+
+      // UIImagePickerController raises a native exception for a camera source the Simulator lacks.
+      it("never opens the camera on the iOS Simulator", async () => {
+        mocks.device.isDevice = false;
+
+        await expect(captureComposerPhoto({ existingCount: 0 })).resolves.toEqual({
+          attachments: [],
+          error: null,
+          refusal: "camera-unavailable",
+        });
+        expect(mocks.requestCamera).not.toHaveBeenCalled();
+        expect(mocks.launchCamera).not.toHaveBeenCalled();
+      });
+
+      it("reports an Android device with no camera app as camera unavailable", async () => {
+        mocks.device.osName = "Android";
+        mocks.launchCamera.mockRejectedValue(
+          Object.assign(new Error("Failed to resolve activity to handle the intent"), {
+            code: "ERR_MISSING_ACTIVITY_TO_HANDLE_INTENT",
+          }),
+        );
+
+        await expect(captureComposerPhoto({ existingCount: 0 })).resolves.toEqual({
+          attachments: [],
+          error: null,
+          refusal: "camera-unavailable",
+        });
+        expect(isForegroundHandoffActive()).toBe(false);
+      });
+
+      it("reports any other camera failure as an error", async () => {
+        mocks.launchCamera.mockRejectedValue(new Error("Camera is in use"));
+
+        await expect(captureComposerPhoto({ existingCount: 0 })).resolves.toEqual({
+          attachments: [],
+          error: "Camera is in use",
+          refusal: null,
+        });
+      });
+
+      it("does not open the camera when the message has no attachment slots left", async () => {
+        await expect(
+          captureComposerPhoto({ existingCount: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }),
+        ).resolves.toEqual({
+          attachments: [],
+          error: `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} attachments per message.`,
+          refusal: null,
+        });
+        expect(mocks.requestCamera).not.toHaveBeenCalled();
+        expect(mocks.launchCamera).not.toHaveBeenCalled();
+      });
+
+      it("checks the rendered shot against the image limit and still deletes the capture", async () => {
+        native.saved = {
+          uri: rendered.uri,
+          base64:
+            rendered.base64.slice(0, 4) +
+            "A".repeat(Math.ceil(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES / 3) * 4),
+        };
+        mocks.launchCamera.mockResolvedValue({ canceled: false, assets: [capture] });
+
+        await expect(captureComposerPhoto({ existingCount: 0 })).resolves.toEqual({
+          attachments: [],
+          error: "'IMG_0042.JPG' exceeds the 10 MB attachment limit.",
+          refusal: null,
+        });
+        expect(mocks.delete).toHaveBeenCalledWith(capture.uri);
+      });
+
+      it("reports a shot the renderer cannot decode and deletes the capture", async () => {
+        mocks.manipulate.mockImplementation(() => ({
+          resize: () => {
+            throw new Error("unreachable");
+          },
+          renderAsync: () => Promise.reject(new Error("corrupt")),
+        }));
+        mocks.launchCamera.mockResolvedValue({ canceled: false, assets: [capture] });
+
+        await expect(captureComposerPhoto({ existingCount: 0 })).resolves.toEqual({
+          attachments: [],
+          error: "Failed to read 'IMG_0042.JPG'.",
+          refusal: null,
+        });
+        expect(mocks.delete).toHaveBeenCalledWith(capture.uri);
       });
     });
   });

@@ -365,6 +365,151 @@ async function loadImagePicker() {
   }
 }
 
+/** Re-renders a photo to a bounded, upright JPEG, the form HEIC and oversized picks take. */
+async function renderComposerPhoto(uri: string, name: string) {
+  const rendered = await renderPhoto(uri);
+  return {
+    base64: rendered.base64,
+    mimeType: "image/jpeg",
+    name: /\.jpe?g$/i.test(name) ? name : `${name.replace(/\.[^.]+$/, "")}.jpg`,
+    previewUri: rendered.uri,
+  };
+}
+
+/** The image attachment for read bytes, or the size-limit message when they do not fit. */
+function composerImageAttachment(
+  sourceName: string,
+  image: { base64: string; mimeType: string; name: string; previewUri: string },
+): DraftComposerImageAttachment | string {
+  const sizeBytes = estimateBase64ByteSize(image.base64);
+  if (sizeBytes <= 0 || sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+    return `'${sourceName}' exceeds the 10 MB attachment limit.`;
+  }
+  return {
+    id: uuidv4(),
+    type: "image",
+    name: image.name,
+    mimeType: image.mimeType,
+    sizeBytes,
+    dataUrl: `data:${image.mimeType};base64,${image.base64}`,
+    previewUri: image.previewUri,
+  };
+}
+
+/** Why the camera did not open: no access to it, or no camera to open. */
+export type ComposerCameraRefusal = "permission-denied" | "camera-unavailable";
+
+export interface ComposerCameraCaptureResult {
+  readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
+  readonly error: string | null;
+  readonly refusal: ComposerCameraRefusal | null;
+}
+
+// Android rejects the launch when no installed app handles the capture intent.
+const CAMERA_UNAVAILABLE_ERROR_CODES = new Set(["ERR_MISSING_ACTIVITY_TO_HANDLE_INTENT"]);
+
+async function isIosSimulator(): Promise<boolean> {
+  try {
+    const Device = await import("expo-device");
+    return Device.isDevice === false && (Device.osName === "iOS" || Device.osName === "iPadOS");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Takes one photo with the device camera for the message being written. The shot goes through the
+ * library's render (upright JPEG under the image limit) and the camera's own file is deleted.
+ */
+export async function captureComposerPhoto(input: {
+  readonly existingCount: number;
+}): Promise<ComposerCameraCaptureResult> {
+  if (PROVIDER_SEND_TURN_MAX_ATTACHMENTS - input.existingCount <= 0) {
+    return {
+      attachments: [],
+      error: `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} attachments per message.`,
+      refusal: null,
+    };
+  }
+  // UIImagePickerController raises an uncatchable native exception for the Simulator's missing camera.
+  if (await isIosSimulator()) {
+    return { attachments: [], error: null, refusal: "camera-unavailable" };
+  }
+  let imagePicker: Awaited<ReturnType<typeof loadImagePicker>>;
+  try {
+    imagePicker = await loadImagePicker();
+  } catch {
+    return { attachments: [], error: null, refusal: "camera-unavailable" };
+  }
+
+  let granted: boolean;
+  try {
+    granted = (await imagePicker.requestCameraPermissionsAsync()).granted;
+  } catch (error) {
+    return {
+      attachments: [],
+      error: error instanceof Error ? error.message : "Could not ask for camera access.",
+      refusal: null,
+    };
+  }
+  if (!granted) {
+    return { attachments: [], error: null, refusal: "permission-denied" };
+  }
+
+  // The camera sends the app to the background; guard against deferred restarts mid-capture.
+  const endHandoff = beginForegroundHandoff();
+  let result: Awaited<ReturnType<typeof imagePicker.launchCameraAsync>>;
+  try {
+    result = await imagePicker.launchCameraAsync({
+      mediaTypes: ["images"],
+      allowsEditing: false,
+      base64: false,
+      exif: false,
+      quality: 1,
+    });
+  } catch (error) {
+    const code = (error as { readonly code?: unknown } | null)?.code;
+    if (typeof code === "string" && CAMERA_UNAVAILABLE_ERROR_CODES.has(code)) {
+      return { attachments: [], error: null, refusal: "camera-unavailable" };
+    }
+    return {
+      attachments: [],
+      error: error instanceof Error ? error.message : "Could not open the camera.",
+      refusal: null,
+    };
+  } finally {
+    endHandoff();
+  }
+  const asset = result.canceled ? undefined : result.assets[0];
+  if (asset === undefined) {
+    return { attachments: [], error: null, refusal: null };
+  }
+
+  const name = asset.fileName?.trim() || "photo.jpg";
+  try {
+    // Always render, even an under-limit JPEG: it applies EXIF orientation and drops location data.
+    let image: Awaited<ReturnType<typeof renderComposerPhoto>>;
+    try {
+      image = await renderComposerPhoto(asset.uri, name);
+    } catch {
+      return { attachments: [], error: `Failed to read '${name}'.`, refusal: null };
+    }
+    const attachment = composerImageAttachment(name, image);
+    return typeof attachment === "string"
+      ? { attachments: [], error: attachment, refusal: null }
+      : { attachments: [attachment], error: null, refusal: null };
+  } finally {
+    // The capture is the camera's temporary file; the attachment holds its own bytes.
+    try {
+      const { File } = await import("expo-file-system");
+      const capture = new File(asset.uri);
+      if (capture.exists) capture.delete();
+    } catch (error) {
+      console.warn("[composer-images] could not remove the camera capture", error);
+    }
+  }
+}
+
 async function loadClipboard() {
   try {
     return await import("expo-clipboard");
@@ -511,34 +656,19 @@ export async function pickComposerMedia(input: {
           previewUri: fitted?.uri ?? asset.uri,
         };
       } else {
-        const rendered = await renderPhoto(asset.uri);
-        image = {
-          base64: rendered.base64,
-          mimeType: "image/jpeg",
-          name: /\.jpe?g$/i.test(name) ? name : `${name.replace(/\.[^.]+$/, "")}.jpg`,
-          previewUri: rendered.uri,
-        };
+        image = await renderComposerPhoto(asset.uri, name);
       }
     } catch {
       error = `Failed to read '${name}'.`;
       continue;
     }
 
-    const sizeBytes = estimateBase64ByteSize(image.base64);
-    if (sizeBytes <= 0 || sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
-      error = `'${name}' exceeds the 10 MB attachment limit.`;
+    const attachment = composerImageAttachment(name, image);
+    if (typeof attachment === "string") {
+      error = attachment;
       continue;
     }
-
-    attachments.push({
-      id: uuidv4(),
-      type: "image",
-      name: image.name,
-      mimeType: image.mimeType,
-      sizeBytes,
-      dataUrl: `data:${image.mimeType};base64,${image.base64}`,
-      previewUri: image.previewUri,
-    });
+    attachments.push(attachment);
   }
 
   return {
