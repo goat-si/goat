@@ -1,0 +1,222 @@
+// P3-09: a person taking the tab (any trusted Escape or click there flips the controller to human), a host Stop or a
+// passed deadline between an agent press and its release must let go of what the agent holds, as GOAT 1 does
+// (apps/server/src/preview/actionChannel.ts resetPressedInput: Input.cancelDragging, then mouseReleased at the press
+// point; actionClick.ts, pointerInput.ts dragBetween), and a refusal names the takeover instead of a lost lease.
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
+import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { serveRequest } from "./ScreenRelay.ts";
+
+const EPOCH = "0123456789abcdef0123456789abcdef";
+const THREAD = "goat2-local:thread-held-input";
+const reqId = (n: number) => `${EPOCH}.host0123456789abcdef-1:${n}`;
+const URL = "https://held.example.test/";
+
+type Sent = { readonly method: string; readonly params: Record<string, unknown> };
+
+function makeState(tabId: string, controller: DesktopPreviewTabState["controller"]): DesktopPreviewTabState {
+  return {
+    tabId,
+    webContentsId: 77,
+    navStatus: { kind: "Success", url: URL, title: "Held" },
+    canGoBack: false,
+    canGoForward: false,
+    zoomFactor: 1,
+    pictureInPicture: false,
+    colorScheme: "system",
+    audioMuted: false,
+    audible: false,
+    controller,
+    capturing: false,
+    updatedAt: "2026-12-09T00:00:00.000Z",
+  };
+}
+
+function observeSources() {
+  const strings = ["", "#document", "BODY", URL, "frame-1"];
+  return {
+    snapshot: {
+      strings,
+      documents: [
+        {
+          documentURL: 3,
+          frameId: 4,
+          nodes: { parentIndex: [-1, 0], nodeType: [9, 1], nodeName: [1, 2], backendNodeId: [1, 2], attributes: [[], []] },
+          layout: { nodeIndex: [], bounds: [], styles: [], text: [] },
+        },
+      ],
+    },
+    ax: [],
+    frameTree: { frame: { id: "frame-1", url: URL }, childFrames: [] },
+    title: "Held",
+    cookies: [],
+  };
+}
+
+/** One agent tab over a fake CDP session; `onSend` runs after each CDP call is recorded, before it answers. */
+function harness() {
+  const states = new Map<string, DesktopPreviewTabState>();
+  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  const sent: Sent[] = [];
+  let onSend: ((call: Sent) => void) | null = null;
+  let runtimeId = "";
+  const setState = (id: string, state: DesktopPreviewTabState) => {
+    states.set(id, state);
+    for (const l of [...subs]) l(id, state);
+  };
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "held-1",
+    renderer: {
+      open: ({ threadKey, tabId }) => {
+        runtimeId = runtimeTabIdFor(threadKey, tabId)!;
+        queueMicrotask(() => setState(runtimeId, makeState(runtimeId, "agent")));
+      },
+      close: () => undefined,
+    },
+    tabs: {
+      state: (id) => states.get(id) ?? null,
+      subscribe: (l) => (subs.add(l), () => subs.delete(l)),
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => observeSources(),
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        send: async (method: string, params?: Record<string, unknown>) => {
+          const call = { method, params: params ?? {} };
+          sent.push(call);
+          onSend?.(call);
+          return {};
+        },
+      }),
+    },
+  });
+  return {
+    port: ports.portFor(THREAD),
+    sent,
+    onSend: (fn: ((call: Sent) => void) | null) => (onSend = fn),
+    /** The person takes the tab, as a trusted Escape or click in it does. */
+    takeOver: () => setState(runtimeId, makeState(runtimeId, "human")),
+    destroy: () => ports.destroy(),
+  };
+}
+
+const isMouse = (type: string) => (c: Sent) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === type;
+const isKey = (type: string) => (c: Sent) => c.method === "Input.dispatchKeyEvent" && c.params["type"] === type;
+/** Lets the lease's fire-and-forget release reach the fake session. */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+async function openTab(h: ReturnType<typeof harness>) {
+  const opened = await serveRequest(h.port, reqId(1), { op: "open", url: URL }, 60_000, () => 0);
+  assert.equal(opened.kind, "ok");
+  return opened.tabRef!;
+}
+
+test("a takeover between an agent mouse press and its release lets go of the button at the press point", async () => {
+  const h = harness();
+  const tabRef = await openTab(h);
+  h.onSend((call) => {
+    if (isMouse("mousePressed")(call)) h.takeOver();
+  });
+  const clicked = await serveRequest(h.port, reqId(2), { op: "click", tabRef, target: { kind: "point", point: { x: 40, y: 30 } } }, 60_000, () => 0);
+  await settle();
+  // The press landed, so the outcome is unknown, never a refusal claiming nothing was sent.
+  assert.deepEqual(clicked, { kind: "unknown", reason: "lost_channel" });
+  const afterPress = h.sent.slice(h.sent.findIndex(isMouse("mousePressed")) + 1);
+  assert.deepEqual(
+    afterPress.filter((c) => c.method.startsWith("Input.")),
+    [
+      { method: "Input.cancelDragging", params: {} },
+      { method: "Input.dispatchMouseEvent", params: { type: "mouseReleased", x: 40, y: 30, button: "left", buttons: 0, clickCount: 1 } },
+    ],
+    "the held left button is released once, at the press point",
+  );
+  h.destroy();
+});
+
+test("a takeover between an agent keyDown and its keyUp releases the key", async () => {
+  const h = harness();
+  const tabRef = await openTab(h);
+  h.onSend((call) => {
+    if (isKey("keyDown")(call)) h.takeOver();
+  });
+  const pressed = await serveRequest(h.port, reqId(3), { op: "press_key", tabRef, key: "a" }, 60_000, () => 0);
+  await settle();
+  assert.deepEqual(pressed, { kind: "unknown", reason: "lost_channel" });
+  const ups = h.sent.filter(isKey("keyUp"));
+  assert.equal(ups.length, 1, "exactly one keyUp lets go of the key");
+  assert.deepEqual(ups[0]?.params, { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65 });
+  h.destroy();
+});
+
+test("a host Stop or passed deadline partway through a click releases the button it pressed", async () => {
+  const h = harness();
+  const tabRef = await openTab(h);
+  let clock = 0;
+  h.onSend((call) => {
+    if (isMouse("mousePressed")(call)) clock = 120_000;
+  });
+  const clicked = await serveRequest(h.port, reqId(4), { op: "click", tabRef, target: { kind: "point", point: { x: 12, y: 9 } } }, 60_000, () => clock);
+  await settle();
+  assert.equal(clicked.kind, "unknown");
+  const releases = h.sent.filter(isMouse("mouseReleased"));
+  assert.deepEqual(releases.map((c) => c.params), [{ type: "mouseReleased", x: 12, y: 9, button: "left", buttons: 0, clickCount: 1 }]);
+  assert.ok(h.sent.some((c) => c.method === "Input.cancelDragging"), "an active drag is cancelled first");
+  h.destroy();
+});
+
+test("a takeover partway through a pointer drag releases the button at the press point and sends no more moves", async () => {
+  const h = harness();
+  const tabRef = await openTab(h);
+  let moves = 0;
+  h.onSend((call) => {
+    if (isMouse("mouseMoved")(call) && call.params["buttons"] === 1 && ++moves === 2) h.takeOver();
+  });
+  const dragged = await serveRequest(
+    h.port,
+    reqId(5),
+    { op: "drag", tabRef, from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 210, y: 10 } }, html5: false },
+    60_000,
+    () => 0,
+  );
+  await settle();
+  assert.equal(dragged.kind, "unknown");
+  const tail = h.sent.slice(h.sent.findIndex((c) => isMouse("mouseMoved")(c) && c.params["buttons"] === 1) + 2);
+  assert.deepEqual(
+    tail.filter((c) => c.method.startsWith("Input.") && c.method !== "Input.setInterceptDrags"),
+    [
+      { method: "Input.cancelDragging", params: {} },
+      { method: "Input.dispatchMouseEvent", params: { type: "mouseReleased", x: 10, y: 10, button: "left", buttons: 0, clickCount: 1 } },
+    ],
+  );
+  h.destroy();
+});
+
+test("a completed click releases its button once and sends no extra reset", async () => {
+  const h = harness();
+  const tabRef = await openTab(h);
+  const clicked = await serveRequest(h.port, reqId(6), { op: "click", tabRef, target: { kind: "point", point: { x: 5, y: 6 } } }, 60_000, () => 0);
+  await settle();
+  assert.equal(clicked.kind, "ok");
+  assert.equal(h.sent.filter(isMouse("mouseReleased")).length, 1);
+  assert.equal(h.sent.filter((c) => c.method === "Input.cancelDragging").length, 0);
+  h.destroy();
+});
+
+test("a takeover that ends the lease before its first input is refused as user_in_control, not as a lost lease", async () => {
+  const h = harness();
+  const tabRef = await openTab(h);
+  h.onSend((call) => {
+    if (call.method === "Emulation.setFocusEmulationEnabled") h.takeOver();
+  });
+  const clicked = await serveRequest(h.port, reqId(7), { op: "click", tabRef, target: { kind: "point", point: { x: 5, y: 6 } } }, 60_000, () => 0);
+  await settle();
+  assert.deepEqual(clicked, { kind: "refused", reason: "user_in_control" });
+  assert.equal(h.sent.filter((c) => c.method.startsWith("Input.")).length, 0, "nothing reached the page");
+  h.destroy();
+});
+
