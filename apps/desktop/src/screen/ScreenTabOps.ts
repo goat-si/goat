@@ -10,6 +10,8 @@ import type {
 } from "../preview/automation/AutomationPort.ts";
 import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
+import { serveEmulateOp } from "./ScreenTabEmulate.ts";
+import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
   serveFetchOp,
@@ -71,6 +73,7 @@ export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "fill_secret",
   "fill_login",
   "fill_card",
+  "emulate",
 ]);
 
 export const READ_OPS: ReadonlySet<string> = new Set([
@@ -89,6 +92,9 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "read_page",
   "wait_for",
   "fetch",
+  "network",
+  "ws_frames",
+  "analyze",
 ]);
 
 export const KNOWN_OPS: ReadonlySet<string> = new Set([...EFFECTING_OPS, ...READ_OPS]);
@@ -922,6 +928,14 @@ export async function serveExtendedTabOp(input: {
       return serveHumanInputOp(input);
     case "fetch":
       return serveFetchOp(input);
+    case "emulate":
+      return serveEmulateOp(input);
+    case "network":
+      return serveNetworkOp(input);
+    case "ws_frames":
+      return serveWsFramesOp(input);
+    case "analyze":
+      return serveAnalyzeOp(input);
     case "fill_secret":
       return serveFillSecretOp(input);
     case "fill_login":

@@ -22,6 +22,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+mod inspect;
+pub use inspect::*;
+
 /// The only relay protocol version. 2 since stage 3: requests carry budgetMs and deadlineAtMs
 /// and ids name the host start; a version-1 peer is refused version_unsupported, never served.
 pub const SCREEN_RELAY_VERSION: u8 = 2;
@@ -1287,6 +1290,24 @@ pub enum ScreenTabRequest {
         tab_ref: ScreenTabRef,
         event: crate::LiveViewInputEvent,
     },
+    /// Emulate a viewport, color scheme, reduced motion or network conditions on the tab, or
+    /// clear them (reset). The desktop also clears them when the agent's hold on the tab ends.
+    Emulate {
+        tab_ref: ScreenTabRef,
+        emulation: ScreenTabEmulation,
+    },
+    /// Read the tab's recorded HTTP requests (redacted, bounded).
+    Network {
+        tab_ref: ScreenTabRef,
+        query: ScreenTabNetworkQuery,
+    },
+    /// Read the tab's recorded WebSocket frames (redacted, bounded).
+    WsFrames {
+        tab_ref: ScreenTabRef,
+        query: ScreenTabWsQuery,
+    },
+    /// One-call site analysis: timing, endpoints, failures, DOM counts, storage key names.
+    Analyze { tab_ref: ScreenTabRef },
     /// An op from a newer host, preserved unchanged. The desktop answers refused
     /// unsupported_op without doing anything.
     #[serde(untagged)]
@@ -1331,6 +1352,10 @@ const KNOWN_OPS: &[&str] = &[
     "human_take_control",
     "human_release_control",
     "human_input",
+    "emulate",
+    "network",
+    "ws_frames",
+    "analyze",
 ];
 
 /// An unrecognised op and its uninterpreted fields.
@@ -1688,6 +1713,10 @@ mod tests {
             json!({"op":"human_take_control","tabRef":tab()}),
             json!({"op":"human_release_control","tabRef":tab()}),
             json!({"op":"human_input","tabRef":tab(),"event":{"type":"probe","x":120,"y":240}}),
+            json!({"op":"emulate","tabRef":tab(),"emulation":{"viewport":{"width":390,"height":844},"colorScheme":"dark"}}),
+            json!({"op":"network","tabRef":tab(),"query":{"failedOnly":true}}),
+            json!({"op":"ws_frames","tabRef":tab(),"query":{"direction":"sent"}}),
+            json!({"op":"analyze","tabRef":tab()}),
         ];
         assert_eq!(ops.len(), KNOWN_OPS.len());
         for op in ops {

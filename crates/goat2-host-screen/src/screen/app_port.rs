@@ -946,6 +946,10 @@ mod tests {
             "tab_fill_login",
             "tab_fill_card",
             "tab_fill_one_time_code",
+            "tab_emulate",
+            "tab_network",
+            "tab_ws_frames",
+            "tab_analyze",
             "read_site_note",
             "write_site_note",
         ];
