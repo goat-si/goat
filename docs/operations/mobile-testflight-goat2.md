@@ -54,7 +54,7 @@ From the repository root:
 ```bash
 node scripts/mobile-testflight.ts                       # production: archive, verify, and upload
 node scripts/mobile-testflight.ts --variant preview     # preview variant: archive, verify, and upload
-node scripts/mobile-testflight.ts --simulator           # unsigned arm64 simulator Release build
+node scripts/mobile-testflight.ts --simulator           # ad hoc signed arm64 simulator Release build
 node scripts/mobile-testflight.ts --export-only         # signed IPA in apps/mobile/.testflight, no upload
 node scripts/mobile-testflight.ts --dry-run             # print prebuild and xcodebuild commands only
 node scripts/mobile-testflight.ts --build-number 42     # override the default build number
@@ -72,7 +72,7 @@ pnpm --filter @goat/mobile run ios:simulator-release
 Build 29945313 reached TestFlight with a Hermes crash on the splash screen (#4433, an
 `Intl.PluralRules` call in `apps/mobile/src/i18n/safeGT.ts`). Debug builds and Metro did not show
 it, because only the Release Hermes bundle ran that code path. Before every TestFlight upload, build the
-same head as an unsigned Release simulator app, boot it, and confirm it gets past the splash screen
+same head as an ad hoc signed Release simulator app, boot it, and confirm it gets past the splash screen
 into the live UI with 0 JS errors. If the gate fails, do not upload.
 
 ```bash
@@ -116,6 +116,13 @@ fi
 echo "simulator gate passed: $OUT/release.png"
 )
 ```
+
+The simulator build is signed ad hoc by Xcode (`CODE_SIGN_IDENTITY=-`, no team or profile), so the app's
+entitlements are linked into its executable's simulated entitlements section and Keychain flows (pairing,
+paired machines, Pen keys) work in the gate. The script stops the build unless `codesign --verify --deep --strict`
+accepts the app, it is signed ad hoc (not only linker-signed), and that section holds a `keychain-access-groups`
+entry for the variant's bundle id (#4772). Do not re-sign the app with `codesign --entitlements` afterwards: the
+simulator refuses to launch an app whose signature carries `keychain-access-groups`.
 
 The gate passes only when the block prints `simulator gate passed` and the screenshot shows the live
 app UI with the splash screen gone. Any failed step (build, app identity, boot, install, launch, a

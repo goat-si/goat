@@ -20,3 +20,12 @@ export function resolvePenPairingDeepLink(penParam: string | undefined): PenPair
   }
   return { valid: false };
 }
+
+/**
+ * One invite's identity whatever form it arrived in (`goat2://`, `goat://` or another accepted scheme, with
+ * surrounding spaces): its `pen` payload. Two submissions with the same key carry the same one-time invite.
+ */
+export function penPairingInviteKey(input: string): string {
+  const trimmed = input.trim();
+  return /^[a-z0-9-]+:\/\/pair\?pen=([A-Za-z0-9_-]+)$/.exec(trimmed)?.[1] ?? trimmed;
+}
