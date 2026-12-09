@@ -1,6 +1,9 @@
 // Process-group helpers for the host supervisor: probe, signal and kill the group (POSIX) or process tree (Windows)
 // a spawned host owns (split out of ./hostSupervisor.ts, which re-exports the public names). No Electron imports.
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { hostRecordPath, parseHostRecord } from "./hostAttach.ts";
+import { processIdentity } from "./hostOwnership.ts";
 
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -90,4 +93,60 @@ export async function killGroup(pgid: number, graceMs: number, killWaitMs = 2_00
   if (!alive()) return true;
   ops.signal(pgid, "SIGKILL");
   return waitUntil(() => !alive(), killWaitMs);
+}
+
+/** How endRecordedEngineGroups reaches processes; tests pass fakes. */
+export interface EngineGroupOps {
+  readonly platform: NodeJS.Platform;
+  readonly alive: (pgid: number) => boolean;
+  readonly identity: (pid: number) => Promise<string | null>;
+  readonly kill: (pgid: number) => void;
+}
+
+const platformEngineOps = (): EngineGroupOps => ({
+  platform: process.platform,
+  alive: (pgid) => groupAlive(pgid),
+  identity: processIdentity,
+  kill: (pgid) => signalGroup(pgid, "SIGKILL"),
+});
+
+/**
+ * SIGKILLs the engine process groups an ended host recorded in <dataDir>/host.json (engineGroups,
+ * crates/goat2-host-service host_process.rs GroupRecord). Engines (codex and the like) run in their own
+ * groups, so the host-group signal never reaches them: the host ends them itself in its shutdown and
+ * then removes host.json. A host.json still naming this host means its shutdown was cut short (the
+ * app's grace ran out, or it crashed), and those engines would run on until the next host start
+ * (server.rs kill_leftovers). Same rule as there: only a record of this very host (its pid), and only
+ * a group whose leader still has the recorded identity (start time + executable), so a reused group
+ * id is never signalled. POSIX only, as kill_leftovers. Resolves with the groups it signalled.
+ */
+export async function endRecordedEngineGroups(
+  dataDir: string | undefined,
+  hostPid: number,
+  log: (line: string) => void,
+  ops: EngineGroupOps = platformEngineOps(),
+): Promise<number[]> {
+  if (dataDir === undefined || ops.platform === "win32") return [];
+  let raw: unknown;
+  let text: string;
+  try {
+    text = readFileSync(hostRecordPath(dataDir), "utf8");
+    raw = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  if (parseHostRecord(text)?.pid !== hostPid) return [];
+  const groups = (raw as { engineGroups?: unknown }).engineGroups;
+  if (!Array.isArray(groups)) return [];
+  const ended: number[] = [];
+  for (const group of groups as Array<{ pgid?: unknown; identity?: unknown }>) {
+    const { pgid, identity } = group ?? {};
+    if (typeof pgid !== "number" || !Number.isSafeInteger(pgid) || pgid <= 1 || pgid === hostPid || pgid === process.pid) continue;
+    if (typeof identity !== "string" || identity === "" || !ops.alive(pgid)) continue;
+    if ((await ops.identity(pgid)) !== identity) continue;
+    ops.kill(pgid);
+    ended.push(pgid);
+  }
+  if (ended.length > 0) log(`ended engine groups ${ended.join(", ")} that host pid ${hostPid} left behind`);
+  return ended;
 }

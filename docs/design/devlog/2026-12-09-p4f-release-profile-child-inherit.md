@@ -52,3 +52,45 @@ Observed: two of the four new host tests in `child_model_inherit_tests.rs` faile
 ## Open Gaps
 - P2: stripped release binaries give symbol-less backtrace frames, and no dSYM/PDB is archived for symbolication.
 - P2: remote model switches carry no options (peer descriptors unknown here).
+
+## 2026-12-09 follow-up: audit of the remaining P4-F items
+Baseline `origin/goat2` 4d22122afc. Items 1 (release profile) and 3 (child inheritance) are the work above,
+already on `goat2`: root `Cargo.toml` `[profile.release]` has `lto = "thin"`, `strip = "symbols"`.
+
+### Zero-orphan quit (gap found, fixed)
+- Inferred from code: codex and other engines run in their own process groups
+  (`crates/goat2-engine-codex/src/process.rs` `process_group(0)`), so the desktop's SIGTERM/SIGKILL of the
+  host group (`apps/desktop/src/hostProcessGroup.ts` `killGroup`) never reaches them. The host ends them in
+  its own shutdown (`crates/goat2-host-core/src/core/host_lifecycle.rs`, `ENGINE_SHUTDOWN_BUDGET` 3 s, after
+  sequential steps such as the Pen stop with an 8 s budget), then removes `host.json`. When that shutdown is
+  cut short (the app's grace ran out and it SIGKILLed the host, or the host crashed), the engine groups recorded
+  in `host.json` `engineGroups` ran on until the next host start (`crates/goat2-host/src/server.rs`
+  `kill_leftovers`); in a crash-loop pause or after quit that could be hours.
+- Fix (desktop only, host-core untouched): `endRecordedEngineGroups` in `apps/desktop/src/hostProcessGroup.ts`
+  applies `kill_leftovers`' rule: only a `host.json` naming the ended host's pid, only groups whose leader still
+  has the recorded identity (start time + executable, `ps -o lstart= -o comm=` in C/UTC), SIGKILL, POSIX only.
+  `HostSupervisor.stop()` and `#endGroup` (crash recovery, hung host, restart) call it after the host group is gone.
+- Observed: the two new supervisor tests (quit after a shutdown that ran out of grace; crash recovery) failed
+  before the wiring (engine group alive) and pass after; the identity test proves a reused pgid and another
+  host's record are never signalled.
+- Empty-preview fast quit: inferred from code, already in place. `createMainQuit` caps browser and passkey close
+  at 2 s, and `PreviewManager.destroy` with no tabs skips the per-tab loop.
+
+### Git stat cost (no confirmed gap)
+All host git runs with `GIT_OPTIONAL_LOCKS=0` (`crates/goat2-host-worktree/src/worktree/git.rs`), so status
+never writes a refreshed index. The only lasting cost would be racily clean (size-smudged) entries. Observed on
+Linux: a fresh `git worktree add` of 4000 files had 0 smudged entries and `git status --porcelain=2` took about
+35 ms both before and after `git update-index --refresh`. Status is already single-flight
+(`crates/goat2-host-forge/src/forge/git_actions/status_singleflight_tests.rs`). No change made.
+NOT RUN: the same measurement on macOS APFS.
+
+### Dual-ASAR split (deferred)
+Not implemented: one `Resources/app.asar` (`apps/desktop/scripts/pack-app-asar.ts`) under the
+`OnlyLoadAppFromAsar` and embedded ASAR integrity fuses, with integrity stamped for that one key in Info.plist and
+the Windows exe resource (`windows-asar-integrity.ts`). A second archive needs integrity entries on both platforms
+and fuse review; it belongs in a dedicated packaging PR, not this slice.
+
+### Verification (follow-up)
+- `node --test apps/desktop/src/hostSupervisor.test.ts`: 32 passed, 2 failed (O1-01, O1-02 time out); the same
+  two fail on the unchanged baseline on this Linux host (observed with the change stashed).
+- NOT RUN: macOS quit with a live codex engine in the packaged Dev app.
