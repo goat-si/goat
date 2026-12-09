@@ -3782,7 +3782,11 @@ async fn an_unindexed_latest_run_whose_seal_is_pending_reads_as_waiting() {
             None,
         )
         .await;
-    assert_eq!(asked.state, DiffListState::WaitingForCheckpoint, "{asked:?}");
+    assert_eq!(
+        asked.state,
+        DiffListState::WaitingForCheckpoint,
+        "{asked:?}"
+    );
     fx.svc.pending.lock().unwrap().remove(&fx.thread);
     seal.abort();
     let gone = fx

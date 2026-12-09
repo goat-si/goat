@@ -1,6 +1,6 @@
 // GOAT 2 seam: Checkpoint rollback state, diff-panel revision epoch, thread turn-checkpoint
 // discovery, durable Undo hydration, fresh restoreSafety checks, and revert_checkpoint / undo RPC orchestration.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import type { HostClient } from "../../../host/client.ts";
 import { findThreadCard } from "../../../host/threadIdentity.ts";
@@ -724,8 +724,7 @@ export function useThreadCheckpoints(input: {
   readonly restoreSafety: CheckpointRestoreSafety | null;
 } {
   const { client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint } = input;
-  const running = useRef(input.running === true);
-  running.current = input.running === true;
+  const runIsLive = useEffectEvent(() => input.running === true);
   const cached = useCheckpointRollbackStore((state) => state.checkpointsByThread[threadId]);
   // Read again on reconnect and when the window comes back, without showing the list as loading then.
   const connectionOpen = useSyncExternalStore(client?.subscribe ?? noConnection, () => client?.getSnapshot().connection === "open");
@@ -773,7 +772,7 @@ export function useThreadCheckpoints(input: {
           applyDiffListCheckpoints(client, threadId, list, completedRunCount);
           refresh = true;
           // The ended turn's checkpoint is still being sealed: read again until it lands (turnDiffFromHost.ts).
-          if (list.state === "waiting_for_checkpoint" && !running.current) timer = setTimeout(read, 2000);
+          if (list.state === "waiting_for_checkpoint" && !runIsLive()) timer = setTimeout(read, 2000);
         },
         (err: unknown) => {
           if (cancelled) return;

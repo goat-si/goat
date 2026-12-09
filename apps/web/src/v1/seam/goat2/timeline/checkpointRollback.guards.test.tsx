@@ -725,7 +725,9 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     });
     await act(async () => {
       root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: card.id, lines, streaming: {}, cwd: "/repo", onOpenThread: vi.fn() }) }) }));
-      await new Promise((r) => setTimeout(r, 30));
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(useCheckpointRollbackStore.getState().checkpointsByThread[card.id]?.loaded).toBe(true));
     });
     expect(container.querySelector("[data-checkpoint-load-error]")).toBeNull();
     expect(container.textContent).not.toContain("Checkpoints didn't load");
