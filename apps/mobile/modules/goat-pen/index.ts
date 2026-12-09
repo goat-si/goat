@@ -29,6 +29,19 @@ export interface NodeOptions {
   timeoutMs: number;
 }
 export interface PairOptions extends NodeOptions { inviteSecret: string }
+export interface AccountPhoneAdmitOptions extends NodeOptions {
+  assertionJson: string;
+  deviceName: string;
+  platform: PushPlatform | "mobile";
+}
+export interface AccountPhoneAdmitResult {
+  requestId: string;
+  code: string;
+  machineName: string;
+  nodeId: string;
+  noisePub: string;
+  expiresAt: string;
+}
 /**
  * racer: a machine socket opened beside one it may replace (the foreground resume race). With the machine socket cap
  * enforced it may take one slot past MAX_ACTIVE_SOCKETS, never more; the slot frees when either socket closes.
@@ -235,6 +248,7 @@ interface NativePen {
   signPubFromKey(noiseKey: string): Promise<string>;
   cancelOpen(requestId: string): Promise<void>;
   pair(options: PairOptions): Promise<{pairingId: string; code: string; sas: string; handshakeHash: string}>;
+  requestAccountPhoneAdmit?(options: AccountPhoneAdmitOptions): Promise<string>;
   pairRequest(id: string, method: string, path: string, body: string, timeoutMs: number): Promise<{status: number; body: string}>;
   closePairing(id: string): Promise<void>;
   openSocket(options: NativeSocketOptions): Promise<string>;
@@ -1231,4 +1245,29 @@ export function sealSleepEnvelopeSigned(recipientPub: string, noiseKey: string, 
 export function stopSleepIngress(handleId: string): Promise<void> {
   if (!handleId) throw new TypeError("handleId is required");
   return native.stopSleepIngress(handleId);
+}
+
+/**
+ * Sends a mobile OAuth phone admission request over Pen kind 0x04 `account-phone` and returns
+ * the 6-digit SAS verification card awaiting 1-click approval on Desktop.
+ * Security invariant (T6): never admits the phone as a mesh member or `accountVerified` bypass.
+ */
+export async function requestAccountPhoneAdmit(
+  options: AccountPhoneAdmitOptions,
+): Promise<AccountPhoneAdmitResult> {
+  if (!native.requestAccountPhoneAdmit) {
+    throw new Error("account phone admission requires an updated native Pen bridge");
+  }
+  checkKey(options.noiseKey, 32);
+  checkKey(options.noisePub, 32);
+  if (!options.assertionJson.trim()) {
+    throw new TypeError("assertionJson is required");
+  }
+  const timeoutMs = checkTimeout(options.timeoutMs);
+  const raw = await native.requestAccountPhoneAdmit({
+    ...options,
+    service: options.service || "goat2",
+    timeoutMs,
+  });
+  return JSON.parse(raw) as AccountPhoneAdmitResult;
 }

@@ -308,6 +308,10 @@ func (d *Daemon) replaceMesh(store *mesh.Store, relays []string, name string) er
 			d.opt.Logf("replaceMesh clear pending: %v", err)
 		}
 	}
+	d.phoneAdmits.clearAll()
+	if err := d.clearAccountRoomKeyFile(); err != nil {
+		d.opt.Logf("replaceMesh clear account room key: %v", err)
+	}
 	d.relaysMu.Lock() // orders the change with relay recovery's learners (relayrecovery.go)
 	d.cfgMu.Lock()
 	changed := relays != nil && !slices.Equal(d.cfg.RelayList(), relays)

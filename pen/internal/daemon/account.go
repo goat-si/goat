@@ -1765,6 +1765,8 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	d.mu.Unlock()
 	acctErr := d.persistLocalAccountState(nil)
 	entErr := d.persistEntitlementToken(nil)
+	roomKeyErr := d.clearAccountRoomKeyFile()
+	d.phoneAdmits.clearAll()
 	d.setSignedOutMarker(true)
 	// Cancel and mark all live login flights and any background account-join worker BEFORE releasing
 	// acctSave or closing clients so no racing redeemDeviceCode or worker can clear account-signed-out
@@ -1773,7 +1775,7 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	d.cancelAccountJoinNonBlocking(true)
 	d.acctSave.Unlock()
 	d.closeAccountVerifiedClients()
-	persistErr := errors.Join(acctErr, entErr)
+	persistErr := errors.Join(acctErr, entErr, roomKeyErr)
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
 		if accountID == "" {
 			if v := d.view(); v != nil && v.Account != nil {
@@ -1992,6 +1994,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	d.acctSave.Unlock()
 	closedAcct := d.closeAllAccountSessions()
 	clearedPending, pendErr := d.pending.clearAll()
+	d.phoneAdmits.clearAll()
 	cancelledInvites, invErr := d.inviteBook().CancelAllLive(d.now())
 	clearedSvcInvites := d.clearServiceInvites()
 	if err := errors.Join(intentLoadErr, intentSaveErr, pendErr, invErr); err != nil {
@@ -2190,6 +2193,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
 	entFileErr := d.persistEntitlementToken(nil)
+	roomKeyErr := d.clearAccountRoomKeyFile()
 	var loginFileErr error
 	if d.st != nil {
 		if err := os.Remove(d.st.Path("login.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -2203,7 +2207,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	if intent.RemoteDeleted && acctFileErr == nil && entFileErr == nil {
 		intentRmErr = d.removeDeleteIntent()
 	}
-	if err := errors.Join(forgetErr, pendErr2, acctFileErr, entFileErr, loginFileErr, intentRmErr); err != nil {
+	if err := errors.Join(forgetErr, pendErr2, acctFileErr, entFileErr, roomKeyErr, loginFileErr, intentRmErr); err != nil {
 		recordErr(err)
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "clear_local_state",

@@ -1352,6 +1352,72 @@ impl Phones {
         Ok(())
     }
 
+    /// Admits a mobile OAuth phone after explicit Desktop approval (T6): writes the phone
+    /// durably into `<data_dir>/mesh/phones.json` with `PhoneTrustLevel::Owner` + standard owner
+    /// scopes (never `accountVerified`, never mesh voter/peer) and pushes `service.clients` to
+    /// Pen so the phone connects as an ordinary revocable listed client (`4401` on `remove`).
+    pub async fn admit_account_phone(
+        self: &Arc<Self>,
+        noise_pub: String,
+        name: String,
+        platform: String,
+    ) -> Result<String, AnswerError> {
+        if goat2_mesh::pen::decode_key32(&noise_pub).is_none() {
+            return Err(AnswerError::NotSaved);
+        }
+        let clean_name: String = name
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        let clean_name = if clean_name.is_empty() {
+            "Phone".to_owned()
+        } else {
+            clean_name
+        };
+        let clean_platform = match platform.trim().to_ascii_lowercase().as_str() {
+            "ios" => "ios".to_owned(),
+            "android" => "android".to_owned(),
+            _ => "mobile".to_owned(),
+        };
+
+        let _change = self.change.lock().await;
+        let previous = self.list.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let mut next: Vec<StoredPhone> = previous
+            .iter()
+            .filter(|p| p.noise_pub != noise_pub)
+            .cloned()
+            .collect();
+        if next.len() >= MAX_PHONES {
+            return Err(AnswerError::Full);
+        }
+        let id = random_id();
+        next.push(StoredPhone {
+            id: id.clone(),
+            noise_pub,
+            name: clean_name,
+            platform: clean_platform,
+            paired_at: rfc3339_ms(now_ms()),
+            last_seen_at: None,
+            trust_level: PhoneTrustLevel::Owner.into(),
+            scopes: default_owner_scopes(),
+            newer_fields: serde_json::Map::new(),
+        });
+        *self.list.lock().unwrap_or_else(|p| p.into_inner()) = next;
+        if let Err(e) = self.save() {
+            *self.list.lock().unwrap_or_else(|p| p.into_inner()) = previous;
+            tracing::warn!(%e, "approved OAuth phone could not be saved; not added");
+            return Err(AnswerError::NotSaved);
+        }
+        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.feed.send_replace(self.rows());
+        if !self.send().await {
+            self.resend_later();
+        }
+        Ok(id)
+    }
+
     fn save(&self) -> std::io::Result<()> {
         let path = match &self.store {
             Store::Memory => return Ok(()),

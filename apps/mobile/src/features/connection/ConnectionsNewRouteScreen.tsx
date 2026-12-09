@@ -51,6 +51,7 @@ import { splitEnvironmentSections } from "./environmentSections";
 import { buildPairingUrl, looksLikeGoat2Pairing, parsePairingUrl } from "./pairing";
 import { classifyPairingInput, penChannelForVariant } from "./pairingClipboard";
 import { PairingDiagnostics } from "./PairingDiagnostics";
+import { MobileAccountSignInCard } from "./MobileAccountSignInCard";
 import {
   formatPenChannelMismatch,
   formatPenPairingError,
@@ -900,7 +901,7 @@ export function ConnectionsNewRouteScreen({
                 onDone={handlePenDone}
               />
             ) : null}
-
+            <MobileAccountSignInCard disabled={isSubmitting || penPairingActive} />
             <View collapsable={false} className="gap-2">
               <PairingScanCard
                 disabled={isSubmitting || penPairingActive || !pairingReady}

@@ -243,6 +243,27 @@ class GoatPenModule : Module() {
         }
       }
     }
+    AsyncFunction("requestAccountPhoneAdmit") { options: Map<String, Any>, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val target = target(options)
+          val assertionJson = options["assertionJson"] as? String ?: error("missing assertionJson")
+          val deviceName = (options["deviceName"] as? String) ?: "Android"
+          val platform = (options["platform"] as? String) ?: "android"
+          val raw = Penbridge.requestAccountPhoneAdmit(
+            target.id,
+            target.node,
+            assertionJson,
+            deviceName,
+            platform,
+            target.timeout.toLong(),
+          )
+          promise.resolve(raw)
+        } catch (e: Exception) {
+          promise.reject(openCode(e), e.message, e)
+        }
+      }
+    }
     AsyncFunction("openSocket") { options: Map<String, Any>, promise: Promise ->
       val requestId = options["requestId"] as String
       val op = Penbridge.newOp()
