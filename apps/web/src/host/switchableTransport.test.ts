@@ -177,6 +177,29 @@ describe("SwitchableTransport", () => {
     expect(sendInputs(inner.sent, "c1")).toHaveLength(2);
   });
 
+  it("a held copy is not written again once a newer copy of the same message went out", () => {
+    class FlakySocket extends ManualTransport {
+      failWrites = false;
+      trySend(frame: ClientFrame): boolean {
+        if (this.failWrites || this.state !== "open") return false;
+        this.sent.push(frame);
+        return true;
+      }
+    }
+    const inner = new FlakySocket();
+    const transport = new SwitchableTransport(inner);
+    inner.emitState("open");
+    inner.failWrites = true;
+    transport.send(input("c1", "r1"));
+    expect(transport.heldCount).toBe(1);
+    inner.failWrites = false;
+    transport.send(input("c1", "r2"));
+    expect(transport.heldCount).toBe(0);
+    inner.emitState("closed");
+    inner.emitState("open");
+    expect(sendInputs(inner.sent, "c1").map((f) => (f as { reqId: string }).reqId)).toEqual(["r2"]);
+  });
+
   it("under HostClient a double submit of one outbox entry reaches the host once", async () => {
     const fake = new FakeHost(demoWorld(), { connect: "open", runStepMs: 5 });
     const transport = new SwitchableTransport(fake);

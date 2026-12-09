@@ -47,5 +47,13 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
   // prototype demo is a separate chunk (host/demoHost.ts) loaded first.
   const host = createHostFromLocation();
   if (host) mount(host);
-  else void import("./host/demoHost.ts").then(({ createDemoHost }) => mount(createDemoHost(new URLSearchParams(location.search), scene)));
+  else void import("./host/demoHost.ts").then(
+    ({ createDemoHost }) => mount(createDemoHost(new URLSearchParams(location.search), scene)),
+    // The demo chunk did not load: the root error screen says so (and reloads once for a stale chunk).
+    (error: unknown) => createRoot(rootEl).render(<RootErrorBoundary><Rethrow error={error} /></RootErrorBoundary>),
+  );
+}
+
+function Rethrow({ error }: { readonly error: unknown }): never {
+  throw error;
 }

@@ -1,5 +1,6 @@
 import { lazy } from "react";
 import { deferredSurface, preloadWhenIdle } from "./deferredSurface.ts";
+import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 // @v1/surfaces: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there). Also the typecheck
@@ -147,7 +148,8 @@ import { getClientSettings, useClientSettings } from "../hooks/useSettings.ts";
 
 // P4-C entry split: surfaces the first frame does not need load as their own chunks (deferredSurface.ts), each inside
 // its own Suspense; preloadDeferredSurfaces fetches them once the page is idle after the first frame.
-const ThreadRightPanel = deferredSurface(() => import("./rightPanel/V1ThreadRightPanel.tsx").then((m) => m.V1ThreadRightPanel));
+// The right panel mounts in every thread view: a chunk that failed to load shows in the panel, never in the thread.
+const ThreadRightPanel = deferredSurface(() => import("./rightPanel/V1ThreadRightPanel.tsx").then((m) => m.V1ThreadRightPanel), { failed: RightPanelLoadFailed });
 const FleetScreen = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetScreen));
 const FleetSidebar = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetSidebar));
 const InboxScreen = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxScreen));

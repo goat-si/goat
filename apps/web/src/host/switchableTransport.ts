@@ -101,9 +101,10 @@ export class SwitchableTransport implements Transport {
       recordSendTrace({ clientRequestId: id, stage: "transport_duplicate_dropped" });
       return;
     }
+    // A newer copy replaces a held one, written now or held: the older one is never written later as well.
+    this.held.delete(id);
     if (this.stateValue === "open" && this.write(frame)) return;
     // Held until the current generation opens; a second submit of the same message replaces the first (one send).
-    this.held.delete(id);
     this.held.set(id, frame);
     recordSendTrace({ clientRequestId: id, stage: "transport_held" });
   }
