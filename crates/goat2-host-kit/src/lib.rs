@@ -21,6 +21,7 @@ pub mod owner_log;
 #[cfg(windows)]
 pub use goat2_engine_api::owner_acl;
 pub mod power;
+pub mod presence;
 pub mod pressure;
 #[cfg(target_os = "linux")]
 pub mod pressure_events;
@@ -30,6 +31,7 @@ pub mod pressure_events;
 #[cfg(target_os = "macos")]
 #[path = "pressure_events_macos.rs"]
 pub mod pressure_events;
+pub mod push;
 pub mod settings;
 pub mod staging;
 pub mod stall;

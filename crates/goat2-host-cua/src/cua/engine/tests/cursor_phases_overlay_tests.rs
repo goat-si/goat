@@ -326,9 +326,9 @@ async fn desktop_cua_cursor_phases_handle_emergency_stop_pause_and_approval_wait
     .await
     .expect("press_key after resume");
 
-    // 3. Human-input pause followed by an input hides cursor with HumanInput.
+    // 3. An explicit person hold followed by an input hides the cursor.
     let now = now_ms();
-    engine.pause().human_input(now, &[(now, None)]);
+    engine.pause().hold_for_person(now);
     let err = engine
         .call(
             make_ctx(4, app_binding, app_ref.clone()),
@@ -511,11 +511,8 @@ async fn overlay_show_fires_on_bind_observe_screenshot_restore_and_input_with_cu
         .await
         .expect("click");
 
-    // 5. While CUA is paused, observe is refused at once and keeps the overlay hidden.
-    engine.pause().human_input(
-        now_ms(),
-        &[(now_ms(), Some(super::super::input_log::InputKind::Keyboard))],
-    );
+    // 5. An explicit hold refuses observe at once and keeps the overlay hidden.
+    engine.pause().hold_for_person(now_ms());
     let paused = engine
         .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
         .await

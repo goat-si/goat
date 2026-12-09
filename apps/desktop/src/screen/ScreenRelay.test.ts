@@ -756,57 +756,27 @@ test("BD-213 & diff observe: open/close/evaluate verification and observe({ sele
   });
 });
 
-test("B-P1-2: ScreenRelay routes list_popups and adopt_popup ops to AutomationPort", async () => {
-  const popupRef: AgentTabRef = { threadId: "env:t", tabId: "popup-1", generation: 1 };
-  const port = fakePort({
-    async listPopups(openerTabId) {
-      return {
-        popups: [
-          {
-            tabId: "popup-1",
-            url: "https://accounts.example.com/oauth",
-            title: "Sign in",
-            loading: false,
-            canGoBack: false,
-            canGoForward: false,
-            controller: "agent",
-            navPhase: "loaded",
-            surfaceGeneration: 1,
-            kept: false,
-            isPopup: true,
-            openerTabId: openerTabId ?? "tab-1",
-            adopted: false,
-            hidden: true,
-          },
-        ],
-      };
+test("6A-4: ScreenRelay refuses the removed list_popups and adopt_popup ops without touching the port", async () => {
+  // Popups are ordinary `<openerTabId>:popup:<n>` tabs reached through list_tabs / select_tab; the old popup RPCs were
+  // never in the host contract, so a request naming them is unsupported even when a port still has such methods.
+  const reached: string[] = [];
+  const legacy = {
+    async listPopups() {
+      reached.push("listPopups");
+      return { popups: [] };
     },
-    async adoptPopup(popupTabId) {
-      if (popupTabId !== "popup-1") {
-        return { kind: "refused", reason: "tab_closed", nothingSent: true, message: "missing" };
-      }
-      return { tabRef: popupRef, owner: "env:t", url: "https://accounts.example.com/oauth", title: "Sign in", adopted: true as const };
+    async adoptPopup() {
+      reached.push("adoptPopup");
+      return { kind: "refused", reason: "tab_closed", nothingSent: true, message: "legacy" };
     },
-  });
-
-  const listed = await serveRequest(
-    port.port,
-    `${EPOCH}.host0123456789abcdef-1:7`,
-    { op: "list_popups", openerTabId: "tab-1" },
-    10_000,
-    () => 0,
-  );
-  assert.equal(listed.kind, "ok");
-  assert.equal((listed.value as { popups: Array<{ tabId: string }> }).popups[0]?.tabId, "popup-1");
-
-  const adopted = await serveRequest(
-    port.port,
-    `${EPOCH}.host0123456789abcdef-1:8`,
-    { op: "adopt_popup", popupTabId: "popup-1" },
-    10_000,
-    () => 0,
-  );
-  assert.equal(adopted.kind, "ok");
-  assert.deepEqual(adopted.tabRef, popupRef);
-  assert.equal((adopted.value as { adopted: boolean }).adopted, true);
+  } as unknown as Partial<AutomationPort>;
+  const port = fakePort(legacy);
+  for (const [seq, request] of [
+    [7, { op: "list_popups", openerTabId: "tab-1" }],
+    [8, { op: "adopt_popup", popupTabId: "tab-1:popup:1" }],
+  ] as const) {
+    const outcome = await serveRequest(port.port, `${EPOCH}.host0123456789abcdef-1:${seq}`, request, 10_000, () => 0);
+    assert.deepEqual(outcome, { kind: "refused", reason: "unsupported_op" });
+  }
+  assert.deepEqual(reached, []);
 });

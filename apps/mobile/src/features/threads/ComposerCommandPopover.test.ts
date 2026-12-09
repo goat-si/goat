@@ -8,6 +8,12 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("expo-image", () => ({ Image: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/SurfaceUseIcons", () => ({
+  BrowserUseIcon: () => null,
+  ComputerUseIcon: () => null,
+  PhoneUseIcon: () => null,
+  SurfaceUseIcon: () => null,
+}));
 vi.mock("../../components/ui/AppText", () => ({ AppText: () => null }));
 vi.mock("../../components/ui/GlassSurface", () => ({ GlassSurface: () => null }));
 vi.mock("../../components/PierreEntryIcon", () => ({ PierreEntryIcon: () => null }));

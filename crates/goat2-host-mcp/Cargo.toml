@@ -20,18 +20,24 @@ test-support = []
 
 [dependencies]
 goat2-contracts.workspace = true
+goat2-engine-api.workspace = true
 goat2-host-assets.workspace = true
 goat2-host-engines.workspace = true
+goat2-host-gateway.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-mcp-catalog.workspace = true
 goat2-host-ports.workspace = true
 goat2-host-screen.workspace = true
+goat2-host-search.workspace = true
+goat2-host-secrets.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
+futures-util.workspace = true
 hmac.workspace = true
 libc.workspace = true
 rand.workspace = true
+reqwest.workspace = true
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -39,6 +45,7 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
@@ -53,3 +60,4 @@ jsonschema.workspace = true
 reqwest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true

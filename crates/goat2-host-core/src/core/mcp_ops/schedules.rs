@@ -208,22 +208,8 @@ impl Host {
         caller: &Caller,
         args: crate::mcp::schedule::ScheduleCreateArgs,
     ) -> SurfaceResult {
-        if let Err(msg) = crate::mcp::schedule::validate_create(&args) {
-            return err(ErrorCode::InvalidRequest, "invalid_params", msg);
-        }
-        if args.fresh_session == Some(true) {
-            return err(
-                ErrorCode::Unavailable,
-                "not_available",
-                "freshSession is not available yet; use bindToCurrentThread: false for a fresh thread per run",
-            );
-        }
-        if args.schedule.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook {
-            return err(
-                ErrorCode::Unavailable,
-                "not_available",
-                "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
-            );
+        if let Some(refused) = schedule_create_refusal(&args) {
+            return refused;
         }
         let _fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
             self,
@@ -279,6 +265,41 @@ impl Host {
             None
         };
 
+        let creator = match card.as_ref() {
+            Some(c) => (
+                Some(c.engine.model_selection.clone()),
+                Some(normalize_runtime_mode(&c.engine.runtime_mode)),
+                Some(c.resolved_cwd().to_owned()),
+            ),
+            None => (
+                None,
+                Some(goat2_contracts::RuntimeMode::ApprovalRequired),
+                None,
+            ),
+        };
+        match self.schedule_create_as(args, target_project_id, bound_thread_id, creator) {
+            Ok(view) => {
+                if caller.kind == ThreadKind::Bot {
+                    crate::bot::guards::schedule_created(self, &caller.run_id);
+                }
+                SurfaceResult::ok(view)
+            }
+            Err(e) => schedule_error_to_surface(e),
+        }
+    }
+
+    /// Stores a scheduled task of `project_id` whose runs use `creator` (model, runtime mode,
+    /// folder), bound to `bound_thread_id` or a fresh thread per run: the local `schedule.create`
+    /// and a full peer's ([Host::peer_schedule_write]) build the same request.
+    fn schedule_create_as(
+        &self,
+        args: crate::mcp::schedule::ScheduleCreateArgs,
+        project_id: String,
+        bound_thread_id: Option<String>,
+        creator: ScheduleCreator,
+    ) -> Result<goat2_host_ports::scheduled_tasks::TaskView, crate::scheduled_tasks::ScheduleError>
+    {
+        let (creator_model_selection, creator_runtime_mode, creator_cwd) = creator;
         let title = args
             .title
             .as_deref()
@@ -295,21 +316,8 @@ impl Host {
             .map(convert_notification_policy)
             .unwrap_or(crate::scheduled_tasks::StoredNotificationPolicy::AllRuns);
 
-        let (creator_model_selection, creator_runtime_mode, creator_cwd) = match card.as_ref() {
-            Some(c) => (
-                Some(c.engine.model_selection.clone()),
-                Some(normalize_runtime_mode(&c.engine.runtime_mode)),
-                Some(c.resolved_cwd().to_owned()),
-            ),
-            None => (
-                None,
-                Some(goat2_contracts::RuntimeMode::ApprovalRequired),
-                None,
-            ),
-        };
-
         let req = crate::scheduled_tasks::CreateTaskRequest {
-            project_id: target_project_id,
+            project_id,
             title,
             prompt: args.prompt,
             enabled: args.enabled.unwrap_or(true),
@@ -323,15 +331,7 @@ impl Host {
             creator_runtime_mode,
             creator_cwd,
         };
-        match self.inner.bot.scheduled_tasks().create_task(req) {
-            Ok(view) => {
-                if caller.kind == ThreadKind::Bot {
-                    crate::bot::guards::schedule_created(self, &caller.run_id);
-                }
-                SurfaceResult::ok(view)
-            }
-            Err(e) => schedule_error_to_surface(e),
-        }
+        self.inner.bot.scheduled_tasks().create_task(req)
     }
 
     /// The [McpHost::schedule_update] effect.
@@ -340,26 +340,8 @@ impl Host {
         caller: &Caller,
         args: crate::mcp::schedule::ScheduleUpdateArgs,
     ) -> SurfaceResult {
-        if let Err(msg) = crate::mcp::schedule::validate_update(&args) {
-            return err(ErrorCode::InvalidRequest, "invalid_params", msg);
-        }
-        if args.fresh_session == Some(true) {
-            return err(
-                ErrorCode::Unavailable,
-                "not_available",
-                "freshSession is not available yet; use bindToCurrentThread: false for a fresh thread per run",
-            );
-        }
-        if args
-            .schedule
-            .as_ref()
-            .is_some_and(|s| s.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook)
-        {
-            return err(
-                ErrorCode::Unavailable,
-                "not_available",
-                "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
-            );
+        if let Some(refused) = schedule_update_refusal(&args) {
+            return refused;
         }
         let mutates_execution = args.prompt.is_some()
             || args.schedule.is_some()
@@ -390,7 +372,23 @@ impl Host {
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
         let caller_mode = normalize_runtime_mode(&card.engine.runtime_mode);
+        self.schedule_update_as(
+            args,
+            Some(caller_project_id),
+            caller_mode,
+            Some(&caller.thread_id),
+        )
+    }
 
+    /// Changes a scheduled task for a caller in `caller_mode`: the local `schedule.update` (its
+    /// `project` and its thread to bind) or a full peer's (any project, nothing to bind).
+    fn schedule_update_as(
+        &self,
+        args: crate::mcp::schedule::ScheduleUpdateArgs,
+        project: Option<String>,
+        caller_mode: goat2_contracts::RuntimeMode,
+        bind_to: Option<&ThreadId>,
+    ) -> SurfaceResult {
         // Enforce privilege ceiling before modifying prompt, schedule, binding, or enabling:
         // a restricted thread must never escalate by editing a higher-privilege task.
         let existing = match self
@@ -409,7 +407,7 @@ impl Host {
             }
             Err(e) => return schedule_error_to_surface(e),
         };
-        if existing.project_id != caller_project_id {
+        if project.as_ref().is_some_and(|p| &existing.project_id != p) {
             return err(
                 ErrorCode::PermissionDenied,
                 "not_allowed",
@@ -419,6 +417,7 @@ impl Host {
                 ),
             );
         }
+        let caller_project_id = project.unwrap_or_else(|| existing.project_id.clone());
 
         let effective_mode = if let Some(bound_id) = existing.bound_thread_id.as_deref() {
             self.inner
@@ -461,10 +460,17 @@ impl Host {
             }
         };
 
-        let bound_thread_id = match args.bind_to_current_thread {
-            None => None,
-            Some(true) => Some(Some(caller.thread_id.as_str().to_owned())),
-            Some(false) => Some(None),
+        let bound_thread_id = match (args.bind_to_current_thread, bind_to) {
+            (None, _) => None,
+            (Some(true), Some(thread)) => Some(Some(thread.as_str().to_owned())),
+            (Some(true), None) => {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "bindToCurrentThread cannot be true on another machine: the calling thread is not there",
+                );
+            }
+            (Some(false), _) => Some(None),
         };
 
         // When unbinding to fresh-thread mode, never exceed the caller's or existing task's mode.
@@ -571,22 +577,162 @@ impl Host {
             .delete_task_with_wakes(&args.scheduled_task_id, Some(&caller_project_id));
         // The fence goes first: a purge asks the bound thread's actor, which may be this caller.
         drop(fenced);
+        self.schedule_deleted(&args.scheduled_task_id, deleted)
+            .await
+    }
+
+    /// The answer to a scheduled task's deletion; wakes its open runs' threads.
+    async fn schedule_deleted(
+        &self,
+        id: &str,
+        deleted: Result<
+            Option<crate::scheduled_tasks::runner::ScheduleWakes>,
+            crate::scheduled_tasks::ScheduleError,
+        >,
+    ) -> SurfaceResult {
         match deleted {
             Ok(Some(wakes)) => {
                 (self.inner.bot.scheduled_tasks())
-                    .purge_wakes(self, &args.scheduled_task_id, wakes)
+                    .purge_wakes(self, id, wakes)
                     .await;
-                SurfaceResult::ok(json!({
-                    "scheduledTaskId": args.scheduled_task_id,
-                    "deleted": true,
-                }))
+                SurfaceResult::ok(json!({ "scheduledTaskId": id, "deleted": true }))
             }
             Ok(None) => err(
                 ErrorCode::NotFound,
                 "scheduled_task_not_found",
-                format!("scheduled task '{}' not found", args.scheduled_task_id),
+                format!("scheduled task '{id}' not found"),
             ),
             Err(e) => schedule_error_to_surface(e),
+        }
+    }
+
+    /// A full peer's schedule read here (remote host MCP parity Slice 2): `schedule.list` of
+    /// `projectId` or of every project, `schedule.delivery_list` of any task, `scheduler.status`.
+    pub(crate) async fn peer_schedule_read(
+        &self,
+        path: &str,
+        args: serde_json::Value,
+    ) -> SurfaceResult {
+        use crate::mcp::schedule as s;
+        let tasks = self.inner.bot.scheduled_tasks();
+        match path {
+            "schedule.list" => match serde_json::from_value::<s::ScheduleListArgs>(args) {
+                Ok(a) => match s::validate_list(&a)
+                    .map(|()| tasks.list_tasks(a.project_id.as_deref().map(str::trim)))
+                {
+                    Ok(Ok(tasks)) => SurfaceResult::ok(json!({ "tasks": tasks })),
+                    Ok(Err(e)) => schedule_error_to_surface(e),
+                    Err(msg) => err(ErrorCode::InvalidRequest, "invalid_params", msg),
+                },
+                Err(e) => err(ErrorCode::InvalidRequest, "invalid_params", e.to_string()),
+            },
+            "schedule.delivery_list" => {
+                match serde_json::from_value::<s::ScheduleDeliveryListArgs>(args) {
+                    Ok(a) => match s::validate_delivery_list(&a)
+                        .map(|()| tasks.list_deliveries(&a.scheduled_task_id, None))
+                    {
+                        Ok(Ok(deliveries)) => {
+                            SurfaceResult::ok(json!({ "deliveries": deliveries }))
+                        }
+                        Ok(Err(e)) => schedule_error_to_surface(e),
+                        Err(msg) => err(ErrorCode::InvalidRequest, "invalid_params", msg),
+                    },
+                    Err(e) => err(ErrorCode::InvalidRequest, "invalid_params", e.to_string()),
+                }
+            }
+            // This machine's scheduler only: a peer's read never fans out to this machine's peers.
+            "scheduler.status" => match serde_json::from_value::<s::SchedulerStatusArgs>(args) {
+                Ok(a) => {
+                    let local = Some(true);
+                    s::execute_scheduler_status(self, s::SchedulerStatusArgs { local, ..a }).await
+                }
+                Err(e) => err(ErrorCode::InvalidRequest, "invalid_params", e.to_string()),
+            },
+            other => err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                format!("{other} is not a schedule read"),
+            ),
+        }
+    }
+
+    /// A full peer's schedule write here, its caller in runtime mode `ceiling` (remote host MCP
+    /// parity Slice 2). `schedule.create` needs a project of this machine: each run is a fresh
+    /// thread in its folder with its default model, at `ceiling` (what a `thread.launch` with
+    /// `host` runs under). `schedule.update` keeps the local privilege rule with `ceiling` as the
+    /// caller's mode; `schedule.delete` reaches any project, as a full peer reads them all.
+    pub(crate) async fn peer_schedule_write(
+        &self,
+        path: &str,
+        args: serde_json::Value,
+        ceiling: goat2_contracts::RuntimeMode,
+    ) -> SurfaceResult {
+        use crate::mcp::schedule as s;
+        let ceiling = normalize_runtime_mode(&ceiling);
+        let invalid =
+            |e: serde_json::Error| err(ErrorCode::InvalidRequest, "invalid_params", e.to_string());
+        match path {
+            "schedule.create" => {
+                let a: s::ScheduleCreateArgs = match serde_json::from_value(args) {
+                    Ok(a) => a,
+                    Err(e) => return invalid(e),
+                };
+                if let Some(refused) = schedule_create_refusal(&a) {
+                    return refused;
+                }
+                let id = a
+                    .project_id
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                let project = self
+                    .inner
+                    .forge
+                    .projects()
+                    .as_ref()
+                    .ok()
+                    .and_then(|p| p.get(&goat2_contracts::ProjectId::new(id.as_str()), false));
+                let Some(project) = project else {
+                    return err(
+                        ErrorCode::NotFound,
+                        "project_not_found",
+                        format!("project '{id}' not found"),
+                    );
+                };
+                let creator = (
+                    project.default_model_selection.clone(),
+                    Some(ceiling),
+                    Some(project.workspace_root.as_str().to_owned()),
+                );
+                match self.schedule_create_as(a, id, None, creator) {
+                    Ok(view) => SurfaceResult::ok(view),
+                    Err(e) => schedule_error_to_surface(e),
+                }
+            }
+            "schedule.update" => match serde_json::from_value::<s::ScheduleUpdateArgs>(args) {
+                Ok(a) => match schedule_update_refusal(&a) {
+                    Some(refused) => refused,
+                    None => self.schedule_update_as(a, None, ceiling, None),
+                },
+                Err(e) => invalid(e),
+            },
+            "schedule.delete" => match serde_json::from_value::<s::ScheduleDeleteArgs>(args) {
+                Ok(a) => match s::validate_delete(&a) {
+                    Ok(()) => {
+                        let deleted = (self.inner.bot.scheduled_tasks())
+                            .delete_task_with_wakes(&a.scheduled_task_id, None);
+                        self.schedule_deleted(&a.scheduled_task_id, deleted).await
+                    }
+                    Err(msg) => err(ErrorCode::InvalidRequest, "invalid_params", msg),
+                },
+                Err(e) => invalid(e),
+            },
+            other => err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                format!("{other} is not a schedule write"),
+            ),
         }
     }
 
@@ -649,4 +795,57 @@ impl Host {
             Err(e) => schedule_error_to_surface(e),
         }
     }
+}
+
+/// The model, runtime mode and folder a scheduled task's runs use.
+type ScheduleCreator = (
+    Option<goat2_contracts::ModelSelection>,
+    Option<goat2_contracts::RuntimeMode>,
+    Option<String>,
+);
+
+/// What `schedule.create` refuses before any gate, here and from another machine.
+fn schedule_create_refusal(
+    args: &crate::mcp::schedule::ScheduleCreateArgs,
+) -> Option<SurfaceResult> {
+    if let Err(msg) = crate::mcp::schedule::validate_create(args) {
+        return Some(err(ErrorCode::InvalidRequest, "invalid_params", msg));
+    }
+    if args.fresh_session == Some(true) {
+        return Some(err(
+            ErrorCode::Unavailable,
+            "not_available",
+            "freshSession is not available yet; use bindToCurrentThread: false for a fresh thread per run",
+        ));
+    }
+    (args.schedule.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook)
+        .then(webhook_unavailable)
+}
+
+/// What `schedule.update` refuses before any gate, here and from another machine.
+fn schedule_update_refusal(
+    args: &crate::mcp::schedule::ScheduleUpdateArgs,
+) -> Option<SurfaceResult> {
+    if let Err(msg) = crate::mcp::schedule::validate_update(args) {
+        return Some(err(ErrorCode::InvalidRequest, "invalid_params", msg));
+    }
+    if args.fresh_session == Some(true) {
+        return Some(err(
+            ErrorCode::Unavailable,
+            "not_available",
+            "freshSession is not available yet; use bindToCurrentThread: false for a fresh thread per run",
+        ));
+    }
+    args.schedule
+        .as_ref()
+        .is_some_and(|s| s.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook)
+        .then(webhook_unavailable)
+}
+
+fn webhook_unavailable() -> SurfaceResult {
+    err(
+        ErrorCode::Unavailable,
+        "not_available",
+        "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
+    )
 }

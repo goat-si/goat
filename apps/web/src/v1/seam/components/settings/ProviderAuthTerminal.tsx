@@ -2,7 +2,7 @@ import { HostErrorText } from "../../../../i18n/HostErrorText";
 import { useWebT, webT } from "../../../../i18n/index.ts";
 // Seam for v1 apps/web/src/components/settings/ProviderAuthTerminal.tsx (goat 916b5ccc1b2).
 import type { ProviderAuthResponse } from "@goat/contracts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { GhosttyTerminalSurface } from "../../../terminal/ghostty/surface";
 import { ensureLocalApi } from "../../../localApi";
 import { useStableCallback } from "../../../hooks/useStableCallback";
@@ -32,7 +32,7 @@ export default function ProviderAuthTerminal({
     written.current = offset;
   }, [surface, output, offset]);
   // A new callback ref would dispose the terminal when setSurface triggers a render.
-  const mountSurface = useCallback((element: HTMLDivElement | null) => {
+  const mountSurface = (element: HTMLDivElement | null) => {
     if (!element) return;
     let disposed = false;
     let created: GhosttyTerminalSurface | null = null;
@@ -67,7 +67,7 @@ export default function ProviderAuthTerminal({
       created?.dispose();
       setSurface(null);
     };
-  }, [respond]);
+  };
   return (
     <>
       <div

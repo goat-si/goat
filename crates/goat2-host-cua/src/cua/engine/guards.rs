@@ -99,10 +99,12 @@ pub(super) struct CallSpan {
     pub(super) pause: Arc<std::sync::Mutex<ScreenPause>>,
     pub(super) owner: String,
     pub(super) call: String,
+    pub(super) window_yield: Arc<super::window_yield::WindowYield>,
 }
 
 impl Drop for CallSpan {
     fn drop(&mut self) {
+        self.window_yield.end_open(&self.call);
         self.pause
             .lock()
             .unwrap_or_else(|e| e.into_inner())

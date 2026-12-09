@@ -472,6 +472,10 @@ struct ConfigureRequestBody {
     block_sensitive_apps: Option<bool>,
     #[serde(default)]
     project_agent_access: Option<std::collections::BTreeMap<String, Option<bool>>>,
+    /// Agents on other machines may use this machine's physical phones (local UI only: the remote
+    /// `device_settings` configure has no such field).
+    #[serde(default)]
+    remote_agent_physical_devices: Option<bool>,
 }
 
 async fn post_configure(
@@ -493,6 +497,14 @@ async fn post_configure(
         block_sensitive_apps: body.block_sensitive_apps,
         project_agent_access: body.project_agent_access,
     };
+    if let Some(allowed) = body.remote_agent_physical_devices
+        && let Err(err) = state
+            .service
+            .set_remote_agent_physical_devices(allowed)
+            .await
+    {
+        return device_error_response(&state.http_guard, &headers, err);
+    }
     if input.enabled == Some(false) {
         state.tickets.revoke_all();
         state.input_tickets.revoke_all();

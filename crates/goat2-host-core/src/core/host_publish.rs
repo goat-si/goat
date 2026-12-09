@@ -17,9 +17,16 @@ impl Host {
 
     pub(crate) fn ring_needs_you(&self, id: &ThreadId) {
         if let Some(doorbell) = self.inner.doorbell.get() {
+            let bot_id = self
+                .inner
+                .store
+                .card(id)
+                .and_then(|c| c.bot_id)
+                .map(|b| b.as_str().to_owned());
             doorbell.ring(crate::push::doorbell::DoorbellEvent {
                 kind: crate::push::sign::PushKind::NeedsYou,
                 thread_id: id.clone(),
+                bot_id,
             });
         }
     }
@@ -447,14 +454,16 @@ impl Host {
                     }
                     // Only direct-child turn requests are routed by the engine callback.
                     // Runless requests and launched threads have no such callback.
+                    // Usage limits are strip-only and never ring a needs-you push.
                     LogEvent::RequestOpened(request)
-                        if appended.card.parent.is_none()
-                            || request.item_id.as_ref().is_some_and(|item| {
-                                item.as_str()
-                                    .starts_with(actor::SESSION_REQUEST_ITEM_PREFIX)
-                            })
-                            || crate::bot::decisions::human_required(&request.kind)
-                            || request.kind == goat2_contracts::RequestKind::Resend =>
+                        if request.kind != goat2_contracts::RequestKind::UsageLimit
+                            && (appended.card.parent.is_none()
+                                || request.item_id.as_ref().is_some_and(|item| {
+                                    item.as_str()
+                                        .starts_with(actor::SESSION_REQUEST_ITEM_PREFIX)
+                                })
+                                || crate::bot::decisions::human_required(&request.kind)
+                                || request.kind == goat2_contracts::RequestKind::Resend) =>
                     {
                         Some(PushKind::NeedsYou)
                     }
@@ -464,6 +473,7 @@ impl Host {
                     doorbell.ring(DoorbellEvent {
                         kind,
                         thread_id: id.clone(),
+                        bot_id: appended.card.bot_id.as_ref().map(|b| b.as_str().to_owned()),
                     });
                 }
             }

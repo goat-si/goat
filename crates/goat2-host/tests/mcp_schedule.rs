@@ -1299,7 +1299,10 @@ async fn scheduler_status_reports_real_controller_state_and_honest_quotas() {
     let before = host
         .scheduler_status(
             &caller,
-            goat2_host::mcp::schedule::SchedulerStatusArgs { local: Some(true) },
+            goat2_host::mcp::schedule::SchedulerStatusArgs {
+                local: Some(true),
+                host: None,
+            },
         )
         .await;
     let before_json = serde_json::to_value(&before).unwrap();
@@ -1312,7 +1315,10 @@ async fn scheduler_status_reports_real_controller_state_and_honest_quotas() {
     let after_start = host
         .scheduler_status(
             &caller,
-            goat2_host::mcp::schedule::SchedulerStatusArgs { local: Some(true) },
+            goat2_host::mcp::schedule::SchedulerStatusArgs {
+                local: Some(true),
+                host: None,
+            },
         )
         .await;
     let after_json = serde_json::to_value(&after_start).unwrap();
@@ -1365,7 +1371,10 @@ async fn scheduler_status_reports_real_controller_state_and_honest_quotas() {
     let with_usage = host
         .scheduler_status(
             &caller,
-            goat2_host::mcp::schedule::SchedulerStatusArgs { local: Some(true) },
+            goat2_host::mcp::schedule::SchedulerStatusArgs {
+                local: Some(true),
+                host: None,
+            },
         )
         .await;
     let usage_json = serde_json::to_value(&with_usage).unwrap();

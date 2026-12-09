@@ -22,10 +22,12 @@ import type { CodexArtifactTemplate } from "@goat/shared/codexArtifactTemplates"
 import type { HostClient } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { emptyState } from "../../../../host/store.ts";
+import { V2EventTimelineRow } from "../../../components/chat/TimelineV2EventRow.tsx";
 import {
   TimelineRowCtx,
   type TimelineRowSharedState,
 } from "../../../components/chat/timelineRowContext.ts";
+import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
 import type { ChatFileAttachment } from "../../../types.ts";
 import { clearAssetUrlCache } from "../../assets/assetUrls.ts";
 import {
@@ -45,8 +47,9 @@ import {
 } from "../../components/chat/V2LifecycleRow.tsx";
 import { InlineAudioPreview } from "../../components/files/InlineAudioPreview.tsx";
 import { setGoat2Navigator } from "../../npm/tanstack-react-router.tsx";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { sanitizeMediaUrl } from "./assetUrl.ts";
-import { TimelineThreadContext, TimelineWorkspaceContext } from "./threadContext.ts";
+import { TimelineConversationLinkContext, TimelineThreadContext, TimelineWorkspaceContext } from "./threadContext.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -361,7 +364,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     expect(onOpenThread).toHaveBeenCalledWith(CHILD_THREAD_ID);
   });
 
-  it("renders EnvironmentSubagentAvatar, SubagentElapsed, ModelSwitchRow, and SubagentNotificationLink fallback", async () => {
+  it("renders EnvironmentSubagentAvatar, SubagentElapsed, ModelSwitchRow, and SubagentNotificationLink fallback", () => {
     const avatarHost = render(
       createElement(EnvironmentSubagentAvatar, {
         environmentId: ENV_ID,
@@ -428,11 +431,6 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     // Provider-native subagent (childThreadId === null) renders a clickable button that opens
     // the right-panel Agents tab focused directly on that native subagent's canonical key.
     cleanup?.();
-    const { selectThreadRightPanelState, useRightPanelStore } = await import("../../../rightPanelStore.ts");
-    const { rightPanelThreadRef } = await import("../rightPanel/V1ThreadRightPanel.tsx");
-    const { TimelineConversationLinkContext } = await import("./threadContext.ts");
-    const { V2EventTimelineRow } = await import("../../../components/chat/TimelineV2EventRow.tsx");
-    const { TimelineRowCtx } = await import("../../../components/chat/timelineRowContext.ts");
     useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
     const nativeItem = {
       ...baseTurnItem("sa-native", "running"),

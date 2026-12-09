@@ -73,7 +73,11 @@ import {
   hasComputerUseHistory,
 } from "@goat/client-runtime/work-log/computer-use";
 import { commandCodeText, ReplCodeText } from "./ReplCodeText";
-import { parseScreenCellEntry } from "./screenCellPresentation";
+import {
+  formatScreenCellInlineRow,
+  parseScreenCellEntry,
+  screenCellSurfaceKind,
+} from "./screenCellPresentation";
 import { threadComputerUseEntry } from "./threadComputerUseEntry";
 import type { ScreenCellLiveViewAction } from "./ThreadScreenCellCard";
 
@@ -157,9 +161,12 @@ function WorkLogIcon(props: {
       />
     );
   }
-  if (props.icon === "computer") {
+  if (props.icon === "computer" || props.icon === "browser" || props.icon === "device") {
     return (
       <BrowserAppIcon
+        surface={
+          props.icon === "browser" ? "browser" : props.icon === "device" ? "phone" : "computer"
+        }
         size={14}
         {...(colorClassName ? { colorClassName } : { color: props.color })}
       />
@@ -167,15 +174,7 @@ function WorkLogIcon(props: {
   }
   return (
     <SymbolView
-      name={
-        props.icon === "pull-request"
-          ? PullRequestGlyph.pullRequest
-          : props.icon === "browser"
-            ? { ios: "globe", android: "public" }
-            : props.icon === "device"
-              ? { ios: "iphone", android: "smartphone" }
-              : props.icon
-      }
+      name={props.icon === "pull-request" ? PullRequestGlyph.pullRequest : props.icon}
       size={14}
       weight="medium"
       {...(colorClassName ? { tintColorClassName: colorClassName } : { tintColor: props.color })}
@@ -1075,9 +1074,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
     );
   const toolPresentation = resolveWorkEntryToolPresentation(row.workEntry);
   const computerUse = computerUseRun(row.projectedItem.item);
+  const screenCellInline = screenCell ? formatScreenCellInlineRow(screenCell) : null;
+  const screenCellSurface = screenCell ? screenCellSurfaceKind(screenCell) : null;
   const previewText = relativizeWorkLabelPaths(
     row.groupStandIn?.label ??
-      screenCell?.title ??
+      screenCellInline?.primary ??
       computerUse?.summary ??
       workEntryRowLabel(row.workEntry, false, props.workspaceRoot),
     row.workEntry.changedFiles,
@@ -1086,11 +1087,14 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const answerPreview = row.workEntry.questionAnswer
     ? getQuestionAnswerPreview(row.workEntry.questionAnswer)
     : null;
-  const toolSummary = workEntryToolSummary(row.workEntry.structuredPayload);
+  const toolSummary =
+    screenCellInline !== null
+      ? screenCellInline.meta
+      : workEntryToolSummary(row.workEntry.structuredPayload);
   const accessiblePreview = [previewText, answerPreview, toolSummary].filter(Boolean).join(": ");
   const displayText = relativizeWorkLabelPaths(
     row.groupStandIn?.label ??
-      screenCell?.title ??
+      screenCellInline?.primary ??
       workEntryRowLabel(row.workEntry, expanded, props.workspaceRoot),
     row.workEntry.changedFiles,
     props.workspaceRoot,
@@ -1110,10 +1114,20 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       : null;
   const computerUseApp = computerUse ? computerUseAppName(computerUse.app, observedApp) : null;
   const toolIcon =
-    row.workEntry.toolIcon ??
-    row.workEntry.toolSource?.icon ??
-    (computerUse ? computerUseAppToolIcon(computerUse.app, observedApp) : undefined);
-  const icon = reasoning ? "brain" : (toolPresentation?.icon ?? workRowSymbolName(row.icon));
+    screenCellSurface !== null
+      ? undefined
+      : (row.workEntry.toolIcon ??
+        row.workEntry.toolSource?.icon ??
+        (computerUse ? computerUseAppToolIcon(computerUse.app, observedApp) : undefined));
+  const icon: WorkContentIcon = reasoning
+    ? "brain"
+    : screenCellSurface !== null
+      ? screenCellSurface === "browser"
+        ? "browser"
+        : screenCellSurface === "phone"
+          ? "device"
+          : "computer"
+      : (toolPresentation?.icon ?? workRowSymbolName(row.icon));
   const lineCounts = fileChangeLineCounts(row.projectedItem.item);
 
   return (

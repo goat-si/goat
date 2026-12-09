@@ -2,7 +2,9 @@
 //! `goat.json` reader (`projects/goat_file`), moved out of goat2-host (PART_HOT Wave 1b,
 //! `docs/structure/41_host_crates.md`). goat2-host re-exports them at `goat2_host::worktree` and
 //! `goat2_host::projects::goat_file`, and keeps the glue that needs the thread host there
-//! (`cleanup_run`, `inventory`, `remove_host`, `restore`, `wiring`).
+//! (`cleanup_run`, `handoff_person`, `inventory`, `remove_host`, `restore`, `wiring`). The
+//! host-free halves of that glue moved here in PART_HOT_W4 Wave A: `restore_core`, `cleanup_core`,
+//! `inventory_core` and `remove_core`, plus `managed_record` and `handoff_receipt` whole.
 //!
 //! The module keeps its folder (`src/worktree/`) so every moved file is a git rename.
 

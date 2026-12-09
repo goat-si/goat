@@ -16,11 +16,13 @@ import { memoryStorage } from "../../../../host/outbox.ts";
 import { ThreadMode } from "../../../../threads/ThreadMode.tsx";
 import { DEFAULT_UI } from "../../../../ui-state/uiState.ts";
 import { resetLaunchGroupSession } from "../../../components/sidebar/useLaunchGroups.ts";
-import { resetLaunchGroupShowMore } from "./launchGroupShowMore.ts";
+import { LAUNCH_GROUP_PAGE_COUNT, resetLaunchGroupShowMore } from "./launchGroupShowMore.ts";
 import { SIDEBAR_VIRTUALIZE_THRESHOLD } from "./ThreadSidebarVirtualList.tsx";
 
 const CHILD_COUNT = 288;
 const SHORT_LIST = 5;
+/** One "+N more" adds a page (PERF-P1-05), not every launched thread. */
+const AFTER_ONE_PAGE = SHORT_LIST + LAUNCH_GROUP_PAGE_COUNT;
 const VIEWPORT_HEIGHT = 600;
 /** Rounding slack for one layout pass; the bug moved the view by thousands of pixels. */
 const STEADY_PX = 2;
@@ -166,7 +168,7 @@ async function scrollTo(scroller: HTMLElement, top: number) {
 
 async function openShortList(host: HTMLElement) {
   if (toggleOf(host).getAttribute("aria-expanded") !== "true") await userEvent.click(toggleOf(host));
-  await vi.waitFor(() => expect(moreButton(host)?.textContent?.trim()).toBe("+" + (CHILD_COUNT - SHORT_LIST) + " more"));
+  await vi.waitFor(() => expect(moreButton(host)?.textContent?.trim()).toBe("+" + Math.min(CHILD_COUNT - SHORT_LIST, LAUNCH_GROUP_PAGE_COUNT) + " more"));
   expect(childRows(host)).toHaveLength(SHORT_LIST);
   await settle();
 }
@@ -190,7 +192,7 @@ async function expectShowMoreKeepsPlace(
   expect(inView(scroller, fifth)).toBe(true);
 
   await activate(moreButton(host)!);
-  await vi.waitFor(() => expect(childRows(host)).toHaveLength(CHILD_COUNT));
+  await vi.waitFor(() => expect(childRows(host)).toHaveLength(AFTER_ONE_PAGE));
   await settle();
 
   const fifthAfter = group(host).querySelector<HTMLElement>('ul[role=group] [data-sidebar-row="' + CSS.escape(fifthKey) + '"]')!;
@@ -254,7 +256,7 @@ for (const [label, rootCount] of [
     const { host, scroller } = await mountSidebar(rootCount);
     await openShortList(host);
     await userEvent.click(moreButton(host)!);
-    await vi.waitFor(() => expect(childRows(host)).toHaveLength(CHILD_COUNT));
+    await vi.waitFor(() => expect(childRows(host)).toHaveLength(AFTER_ONE_PAGE));
     await settle();
     // Parent's top above the viewport, toggle still visible.
     await scrollTo(scroller, scroller.scrollTop + topIn(scroller, toggleOf(host)) - 8);

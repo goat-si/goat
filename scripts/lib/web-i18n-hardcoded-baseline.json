@@ -1,13 +1,17 @@
 {
-  "apps/web/src/paper/parts.tsx": [
+  "apps/web/src/paper/parts/2R-1.tsx": [
     "Search",
     "Home",
     "Library",
-    "Routines",
+    "Routines"
+  ],
+  "apps/web/src/paper/parts/U8-1.tsx": [
     "Wicked is asleep.",
     "New work waits until it wakes.",
     "Wake Wicked",
-    "Use cc-02",
+    "Use cc-02"
+  ],
+  "apps/web/src/paper/parts/2PU-1.tsx": [
     "New bot",
     "New bot",
     "Shuffle",
@@ -18,8 +22,12 @@
     "Shape",
     "Color",
     "Cancel",
-    "Create bot",
-    "Working",
+    "Create bot"
+  ],
+  "apps/web/src/paper/parts/1NEM-1.tsx": [
+    "Working"
+  ],
+  "apps/web/src/paper/parts/1OXX-1.tsx": [
     "Queued"
   ],
   "apps/web/src/v1/seam/goat2/forge/PublishRepositoryDialog.tsx": [

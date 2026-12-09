@@ -121,3 +121,31 @@ pub fn bind_exclusive(port: u16) -> Result<(tokio::net::TcpListener, PortGuard),
         format!("bind 127.0.0.1:{port}: {err}")
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncReadExt;
+
+    /// fuck-powershell case tcp-tcb-survives-listener: a host that restarts right after it closed its connections
+    /// gets its port back. The server side closes first, so its end of the connection still lingers (FIN_WAIT_2 or
+    /// TIME_WAIT) when the new host binds.
+    #[tokio::test]
+    async fn the_port_binds_again_while_the_closed_connection_lingers() {
+        let (listener, guard) = super::bind_exclusive(0).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        drop(accepted);
+        assert_eq!(
+            client.read(&mut [0u8; 1]).await.unwrap(),
+            0,
+            "server closed first"
+        );
+        drop((client, listener, guard));
+        let (again, _guard) =
+            super::bind_exclusive(port).expect("the restarted host binds its port");
+        assert_eq!(again.local_addr().unwrap().port(), port);
+    }
+}

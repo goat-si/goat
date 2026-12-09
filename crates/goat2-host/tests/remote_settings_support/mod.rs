@@ -79,6 +79,11 @@ impl WsHost for BoundHost {
     fn watch_settings(&self) -> Option<watch::Receiver<HostSettings>> {
         WsHost::watch_settings(&self.host)
     }
+    /// Mac B enforces remote live access as the real host does (its `/mesh/rpc` hello then
+    /// advertises `live_access/1` and Remote Phone Use).
+    fn live_access(&self) -> Option<goat2_host_kit::live_access::LiveAccessFence> {
+        WsHost::live_access(&self.host)
+    }
     fn watch_providers(&self) -> watch::Receiver<ProviderList> {
         WsHost::watch_providers(&self.host)
     }

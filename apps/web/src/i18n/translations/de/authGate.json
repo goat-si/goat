@@ -1,4 +1,5 @@
 {
+  "authGate.browserOpenFailed": "GOAT 2 konnte deinen Browser nicht öffnen. Kopiere den Anmeldelink und öffne ihn in deinem Browser.",
   "authGate.checkLocalHost": "Host-Details",
   "authGate.codeExpired": "Code abgelaufen",
   "authGate.codeExpiredHint": "Dieser Bestätigungscode ist abgelaufen, bevor die Anmeldung abgeschlossen wurde. Erzeuge einen neuen Code.",

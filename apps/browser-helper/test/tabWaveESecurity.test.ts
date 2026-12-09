@@ -78,7 +78,7 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
     const cleanRef = reopened.outcome.tabRef!;
     const cleanPage = harness.pages[1]!;
 
-    cleanPage.evaluateHook = async () => ({ ok: true, value: { status: "ok", delivery: "complete", filledFields: ["username", "password"] } });
+    cleanPage.fillHook = () => ({ status: "ok", delivery: "complete", filledFields: ["username", "password"] });
     const filled = await manager.handleTabRequest({
       id: "sec-fill-login",
       threadKey: "env:t1",
@@ -172,7 +172,7 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
       threadKey: "env:t1",
       request: { op: "navigate", tabRef: cleanRef, url: "https://checkout.example/checkout" },
     });
-    cleanPage.evaluateHook = async () => ({ ok: true, value: { status: "ok", delivery: "complete", filledFields: ["number", "cvc"] } });
+    cleanPage.fillHook = () => ({ status: "ok", delivery: "complete", filledFields: ["number", "cvc"] });
     const cardFill = await manager.handleTabRequest({
       id: "sec-fill-card",
       threadKey: "env:t1",
@@ -425,7 +425,19 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
         assert.equal(fetchAfterCrossDoc.outcome.kind, "ok");
         assert.ok(String((fetchAfterCrossDoc.outcome.value as { text?: string }).text ?? "").includes("fresh-doc"));
 
-        // Re-fill on /login in a fresh context (since hc-eval-next tainted env:hc-fence on origin), verify fenced, then reload clears the fence cleanly.
+        // Going back to the filled history entry re-engages the fence (bfcache or not, the restored form may hold the value).
+        assert.equal(
+          (await manager.handleTabRequest({ id: "hc-back", threadKey: "env:hc-fence", request: { op: "history", tabRef, direction: "back" } })).outcome.kind,
+          "ok",
+        );
+        assert.deepEqual(
+          (await manager.handleTabRequest({ id: "hc-eval-back", threadKey: "env:hc-fence", request: { op: "evaluate", tabRef, expression: "document.getElementById('pw').value" } })).outcome,
+          { kind: "refused", reason: "redaction_refused" },
+          "evaluate must be fenced again after going back to the filled history entry",
+        );
+
+        // Re-fill on /login in a fresh context (since hc-eval-next tainted env:hc-fence on origin): a reload keeps the
+        // same history entry and stays fenced; a new entry clears it.
         const opened2 = await manager.handleTabRequest({
           id: "hc-open-2",
           threadKey: "env:hc-fence-reload",
@@ -445,13 +457,22 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
         );
         const reloaded = await manager.handleTabRequest({ id: "hc-reload", threadKey: "env:hc-fence-reload", request: { op: "reload", tabRef: tabRef2 } });
         assert.equal(reloaded.outcome.kind, "ok");
-        const evalPostReload = await manager.handleTabRequest({
-          id: "hc-eval-post-reload",
+        assert.deepEqual(
+          (await manager.handleTabRequest({ id: "hc-eval-post-reload", threadKey: "env:hc-fence-reload", request: { op: "evaluate", tabRef: tabRef2, expression: "document.title" } })).outcome,
+          { kind: "refused", reason: "redaction_refused" },
+          "a reload of the filled history entry must stay fenced",
+        );
+        assert.equal(
+          (await manager.handleTabRequest({ id: "hc-next-nav-2", threadKey: "env:hc-fence-reload", request: { op: "navigate", tabRef: tabRef2, url: `${origin}/next` } })).outcome.kind,
+          "ok",
+        );
+        const evalOnNewEntry = await manager.handleTabRequest({
+          id: "hc-eval-new-entry",
           threadKey: "env:hc-fence-reload",
-          request: { op: "evaluate", tabRef: tabRef2, expression: "document.title" },
+          request: { op: "evaluate", tabRef: tabRef2, expression: "document.getElementById('ok').textContent" },
         });
-        assert.equal(evalPostReload.outcome.kind, "ok");
-        assert.deepEqual(evalPostReload.outcome.value, { result: "Login" });
+        assert.equal(evalOnNewEntry.outcome.kind, "ok");
+        assert.deepEqual(evalOnNewEntry.outcome.value, { result: "fresh-doc" });
       } finally {
         await manager.shutdown();
         await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -599,7 +620,7 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
 
       // Same-origin Tab B MUST still be tainted -> fill_secret refused redaction_refused.
       const synthVal = ["sec", "wave9", "taint", "02"].join("-");
-      pageB.evaluateHook = async () => ({ ok: true, value: { status: "ok" } });
+      pageB.fillHook = () => ({ status: "ok" });
       const fillB = await manager.handleTabRequest({
         id: "w9-p02b-fill-b",
         threadKey: "env:w9-p02b",
@@ -608,7 +629,7 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
       assert.deepEqual(fillB.outcome, { kind: "refused", reason: "redaction_refused" });
 
       // Unrelated-origin Tab C MUST succeed.
-      pageC.evaluateHook = async () => ({ ok: true, value: { status: "ok" } });
+      pageC.fillHook = () => ({ status: "ok" });
       const fillC = await manager.handleTabRequest({
         id: "w9-p02b-fill-c",
         threadKey: "env:w9-p02b",
@@ -627,7 +648,7 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
       });
       assert.equal(openD.outcome.kind, "ok");
       const pageD = harness.pages[3]!;
-      pageD.evaluateHook = async () => ({ ok: true, value: { status: "ok" } });
+      pageD.fillHook = () => ({ status: "ok" });
       const fillD = await manager.handleTabRequest({
         id: "w9-p02b-fill-d",
         threadKey: "env:w9-p02b",
@@ -639,65 +660,53 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
     }
   });
 
-  it("Wave 9 P1-8 Part A: mid-fill same-origin navigation TOCTOU re-applies secret fence on post-fill loaderId", async () => {
-    const guards = new TabGuardStore();
-    guards.registerTab("tab-a", "env:w9-p18a");
-    guards.registerTab("tab-b", "env:w9-p18a");
-    const page = new FakePage();
-    page.currentUrl = "https://app.example/login";
-    let liveLoaderId = "loader-1";
-    page.sendCdp = async (method) => {
-      if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: liveLoaderId } } };
-      return {};
-    };
-    page.evaluateHook = async () => {
-      // Simulate same-origin cross-document navigation committing mid-fill before evaluateExpression settles.
-      liveLoaderId = "loader-2";
-      guards.onDocumentReplaced("tab-a", { beforeLoaderId: "loader-1", afterLoaderId: "loader-2", forceCrossDoc: true });
-      return { ok: true, value: { status: "ok" } };
-    };
-
+  it("Wave 9 P1-8 Part A: mid-fill same-origin navigation TOCTOU fences the tab fail-closed on every document it held", async () => {
+    const ctxFor = (guards: TabGuardStore, page: FakePage, requestId: string) => ({
+      tabId: "tab-a",
+      threadKey: "env:w9-p18a",
+      page,
+      guards,
+      requestId,
+      remainingMs: () => 5000,
+    });
     const synthVal = ["sec", "wave9", "toctou", "03"].join("-");
-    const outcome = await executeTabSecretFill(
-      {
-        tabId: "tab-a",
-        threadKey: "env:w9-p18a",
-        page,
-        guards,
-        requestId: "req-toctou-1",
-        remainingMs: () => 5000,
-      },
-      "fill_secret",
-      { origin: "https://app.example", value: synthVal },
-    );
-    assert.equal(outcome.kind, "ok");
-    assert.equal(guards.isSecretFenced("tab-a", "loader-2", "https://app.example"), true, "post-fill loaderId_2 must be fenced");
-    assert.equal(guards.isSecretFenced("tab-a", "loader-1", "https://app.example"), true, "pre-fill loaderId_1 must stay fenced");
-    assert.equal(guards.isSecretFenced("tab-b", "loader-b", "https://app.example"), true, "same-origin sibling must stay fenced");
-
-    // Also verify fail-closed fence rebind when evaluateExpression throws after mid-fill navigation.
-    guards.onDocumentReplaced("tab-a", { beforeLoaderId: "loader-2", afterLoaderId: "loader-3", forceCrossDoc: true });
-    liveLoaderId = "loader-3";
-    page.evaluateHook = async () => {
-      liveLoaderId = "loader-4";
-      guards.onDocumentReplaced("tab-a", { beforeLoaderId: "loader-3", afterLoaderId: "loader-4", forceCrossDoc: true });
-      throw new Error("cdp_aborted_mid_fill");
-    };
-    await assert.rejects(() =>
-      executeTabSecretFill(
-        {
-          tabId: "tab-a",
-          threadKey: "env:w9-p18a",
-          page,
-          guards,
-          requestId: "req-toctou-2",
-          remainingMs: () => 5000,
-        },
-        "fill_secret",
-        { origin: "https://app.example", value: synthVal },
-      ),
-    );
-    assert.equal(guards.isSecretFenced("tab-a", "loader-4", "https://app.example"), true, "thrown mid-fill nav must still fence loaderId_4");
+    {
+      const guards = new TabGuardStore();
+      guards.registerTab("tab-a", "env:w9-p18a");
+      guards.registerTab("tab-b", "env:w9-p18a");
+      const page = new FakePage();
+      await page.goto("https://app.example/login");
+      const preLoader = page.loaderId;
+      page.fillHook = async () => {
+        // A same-origin cross-document navigation commits while the in-page fill runs.
+        await page.goto("https://app.example/next");
+        guards.onDocumentReplaced("tab-a", { beforeLoaderId: preLoader, afterLoaderId: page.loaderId, forceCrossDoc: true });
+        return { status: "ok", delivery: "complete" };
+      };
+      const outcome = await executeTabSecretFill(ctxFor(guards, page, "req-toctou-1"), "fill_secret", { origin: "https://app.example", value: synthVal });
+      assert.equal(outcome.kind, "ok");
+      assert.equal(guards.isSecretFenced("tab-a", page.loaderId, "https://app.example", page.historyEntryId), true, "post-fill document must be fenced");
+      assert.equal(guards.isSecretFenced("tab-a", preLoader, "https://app.example"), true, "pre-fill document must stay fenced");
+      // The document changed mid-fill, so which one holds the value is unknown: the tab stays fenced on later documents.
+      guards.onDocumentReplaced("tab-a", { beforeLoaderId: page.loaderId, afterLoaderId: "loader-later", forceCrossDoc: true });
+      assert.equal(guards.isSecretFenced("tab-a", "loader-later", "https://app.example", 999), true, "mid-fill navigation must fail closed");
+      assert.equal(guards.isSecretFenced("tab-b", "loader-b", "https://app.example"), true, "same-origin sibling must stay fenced");
+      assert.equal(guards.isSecretFenced("tab-b", "loader-b", "https://other.example"), false, "an unrelated origin is not fenced");
+    }
+    {
+      // A CDP call that fails while the page may have run the fill settles as unknown and fences fail-closed.
+      const guards = new TabGuardStore();
+      guards.registerTab("tab-a", "env:w9-p18a");
+      const page = new FakePage();
+      await page.goto("https://app.example/login");
+      page.fillHook = () => {
+        throw new Error("cdp_aborted_mid_fill");
+      };
+      const outcome = await executeTabSecretFill(ctxFor(guards, page, "req-toctou-2"), "fill_secret", { origin: "https://app.example", value: synthVal });
+      assert.deepEqual(outcome, { kind: "unknown", reason: "lost_channel" });
+      guards.onDocumentReplaced("tab-a", { beforeLoaderId: page.loaderId, afterLoaderId: "loader-after-throw", forceCrossDoc: true });
+      assert.equal(guards.isSecretFenced("tab-a", "loader-after-throw", "https://app.example", 998), true, "an uncertain fill must fail closed");
+    }
   });
 
   it("Wave 9 P1-8 Part B: fill_login and fill_card honor target:{kind:'ref'} via DOM.resolveNode/Runtime.callFunctionOn instead of dropping to document", async () => {
@@ -790,7 +799,8 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
         credentials: { username: synthUser, password: synthPass },
       },
     );
-    assert.deepEqual(missingRefRes, { kind: "refused", reason: "field_mismatch" });
+    // Nothing was typed, so the refusal is one the host treats as nothing sent (it keeps a one-use ref).
+    assert.deepEqual(missingRefRes, { kind: "refused", reason: "stale_generation" });
     assert.equal(evalCalled, false);
   });
 

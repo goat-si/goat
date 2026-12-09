@@ -263,7 +263,11 @@ export function GoatBotComposer(props: {
               />
             </Animated.View>
             <View
-              className="min-w-0 shrink flex-row items-center"
+              className={
+                compactEditor.isWide
+                  ? "min-w-0 shrink flex-row items-center"
+                  : "shrink-0 flex-row items-center"
+              }
               style={
                 compactEditor.isWide ? { flex: 1, justifyContent: "space-between" } : undefined
               }

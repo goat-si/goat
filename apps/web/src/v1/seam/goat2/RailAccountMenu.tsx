@@ -13,6 +13,8 @@ import { t as webT, useWebT, type WebLocale, type WebTranslationKey } from "../.
 import { avatarInitial, useMachineIdentity } from "../../../identity/machineIdentity.ts";
 import { openIdentityEditor } from "../../../onboarding/identityEditorStore.ts";
 import {
+  BookOpenIcon,
+  BugIcon,
   InfoIcon,
   KeyboardIcon,
   LaptopIcon,
@@ -239,6 +241,10 @@ export interface RailAccountMenuProps {
   readonly onOpen: (path: string) => void;
   /** Opens the machine list (rail Machines / Fleet); the menu shows "Machines" only when set. */
   readonly onOpenMachines?: (() => void) | undefined;
+  /** Opens the built-in Help & Capabilities dialog; shown only when set. */
+  readonly onOpenHelp?: (() => void) | undefined;
+  /** Opens the in-app Report a Problem modal; shown only when set. */
+  readonly onOpenReportProblem?: (() => void) | undefined;
 }
 
 const THEME_OPTIONS: ReadonlyArray<{
@@ -269,6 +275,8 @@ export function RailAccountMenu({
   platform,
   onOpen,
   onOpenMachines,
+  onOpenHelp,
+  onOpenReportProblem,
 }: RailAccountMenuProps) {
   const translate = useWebT();
   const { theme, resolvedTheme, setAppearanceMode } = useTheme();
@@ -423,6 +431,30 @@ export function RailAccountMenu({
               <KeyboardIcon />
               <span>{translate("rail.account.actionShortcuts")}</span>
             </MenuItem>
+            {onOpenHelp ? (
+              <MenuItem
+                data-rail-account-action="help"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenHelp();
+                }}
+              >
+                <BookOpenIcon />
+                <span>{translate("rail.account.actionHelp")}</span>
+              </MenuItem>
+            ) : null}
+            {onOpenReportProblem ? (
+              <MenuItem
+                data-rail-account-action="report-problem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenReportProblem();
+                }}
+              >
+                <BugIcon />
+                <span>{translate("rail.account.actionReportProblem")}</span>
+              </MenuItem>
+            ) : null}
           </MenuGroup>
 
           <MenuSeparator />

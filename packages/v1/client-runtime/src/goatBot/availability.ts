@@ -17,6 +17,8 @@ import {
 export interface GoatBotEnvironmentInput {
   readonly environmentId: EnvironmentId;
   readonly connected: boolean;
+  /** Transport is actively connecting or reconnecting (not settled offline/error). */
+  readonly connecting?: boolean;
   readonly supportsChannelLedger: boolean;
   /** Answers `channel.getBotStatus`; older servers are paged with `listTasks`. */
   readonly supportsBotStatus?: boolean;

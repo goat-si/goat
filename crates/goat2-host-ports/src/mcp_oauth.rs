@@ -1,0 +1,50 @@
+//! The port between the local-UI MCP OAuth routes (goat2-host-ws) and the broker that runs the
+//! flows (goat2-host-mcp, W4-5). Both sit on layer 5 and cannot name each other; the facade wires
+//! the broker in as an `Arc<dyn McpOAuthApi>`.
+
+use async_trait::async_trait;
+use goat2_contracts::{
+    McpOAuthErrorCode, McpOAuthLoginRequest, McpOAuthLoginResponse, McpOAuthStatusResponse,
+};
+
+/// Query parameters of the loopback callback. `Debug` hides the state and the code.
+#[derive(Default, Clone, serde::Deserialize)]
+pub struct McpOAuthCallback {
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub iss: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl std::fmt::Debug for McpOAuthCallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpOAuthCallback")
+            .field("state", &self.state.as_ref().map(|_| "<redacted>"))
+            .field("code", &self.code.as_ref().map(|_| "<redacted>"))
+            .field("iss", &self.iss)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+/// What the MCP OAuth routes need from the broker.
+#[async_trait]
+pub trait McpOAuthApi: Send + Sync + 'static {
+    /// Every configured HTTP MCP server's sign-in state.
+    fn status(&self) -> McpOAuthStatusResponse;
+    /// Starts a sign-in; `redirect_uri` is this host's loopback callback.
+    async fn begin_login(
+        &self,
+        req: McpOAuthLoginRequest,
+        redirect_uri: &str,
+    ) -> Result<McpOAuthLoginResponse, McpOAuthErrorCode>;
+    /// Finishes a sign-in from the callback; returns the server name.
+    async fn complete_login(&self, callback: McpOAuthCallback)
+    -> Result<String, McpOAuthErrorCode>;
+    /// Signs out of a server.
+    async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode>;
+}

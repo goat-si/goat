@@ -673,13 +673,8 @@ impl Actor {
                     if session_caps.personal_vaults
                         && let Ok(store) = host.inner.mcp.mcp_servers()
                     {
-                        let resolved = store
-                            .resolve_for_driver_kind(
-                                &driver,
-                                &settings,
-                                Some(host.inner.secrets.secret_reader().as_ref()),
-                                host.inner.secrets.approval_values(),
-                            )
+                        let resolved = host
+                            .resolve_session_mcp_servers(store, &driver, &settings, &spec)
                             .await;
                         for skipped in &resolved.skipped {
                             match skipped.reason {
@@ -860,12 +855,10 @@ impl Actor {
                                     if caps.personal_vaults
                                         && let Ok(store) = host.inner.mcp.mcp_servers()
                                     {
-                                        let resolved = store
-                                            .resolve_for_driver_kind(
-                                                &driver,
-                                                &host.inner.settings.get(),
-                                                Some(host.inner.secrets.secret_reader().as_ref()),
-                                                host.inner.secrets.approval_values(),
+                                        let now = host.inner.settings.get();
+                                        let resolved = host
+                                            .resolve_session_mcp_servers(
+                                                store, &driver, &now, &spec,
                                             )
                                             .await;
                                         spec.external_mcp_servers = resolved.servers;

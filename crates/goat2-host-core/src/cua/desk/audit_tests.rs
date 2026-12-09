@@ -1,5 +1,37 @@
 // Included by desk/tests.rs: one mod tests, so test paths stay cua::desk::tests::*.
 
+/// #4146: the host's own `computer_use_disabled` diagnostic names Settings > Computer use and
+/// says only a person turns computer use on (agents can only turn it off).
+#[tokio::test]
+async fn disabled_diagnostic_says_only_a_person_turns_computer_use_on() {
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.inner
+        .settings
+        .update(|s| s.computer_use_enabled = false)
+        .unwrap();
+    let diag = host.screen_app_diagnostic(&ThreadId::new("t")).await;
+    assert_eq!(diag.code, "computer_use_disabled");
+    assert!(diag.message.contains("Settings > Computer use"), "{}", diag.message);
+    let next = diag.next_step.unwrap_or_default();
+    assert!(next.contains("Settings > Computer use"), "{next}");
+    assert!(next.contains("Only a person"), "{next}");
+    assert!(!next.contains("Turn on Computer Use"), "{next}");
+}
+
 #[tokio::test]
 async fn attach_with_unopenable_audit_fails_closed() {
     use crate::core::HostOptions;

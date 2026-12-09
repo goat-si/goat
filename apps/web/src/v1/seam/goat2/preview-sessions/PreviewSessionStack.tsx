@@ -1,15 +1,17 @@
 // Adapted from GOAT 1 PreviewSessionStack / AgentScreenCard @ aff016ec4486.
 import { type ReactElement, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import {
+  BrowserUseIcon,
+  ComputerUseIcon,
+  PhoneUseIcon,
+} from "../../../../components/icons/SurfaceUseIcons.tsx";
+import {
   ExternalLinkIcon,
-  GlobeIcon,
   MaximizeIcon,
   MinimizeIcon,
-  MonitorIcon,
   MousePointerClickIcon,
   PinIcon,
   RotateCcwIcon,
-  SmartphoneIcon,
   SquareIcon,
   XIcon,
 } from "../../../components/solar/index.tsx";
@@ -66,6 +68,7 @@ import {
   stopDesktopComputerUse,
   stopDeviceTarget,
 } from "./surfaceStopControls.ts";
+import { holdDesktopThread, releaseDesktopThread, useDesktopHolds } from "./desktopHolds.ts";
 
 export interface PreviewCard {
   readonly id: string;
@@ -136,8 +139,8 @@ function CardHeaderIcon({ card }: { readonly card: PreviewCard }) {
             : ({ _tag: "native-app-icon", app: { _tag: "display-name", displayName: ref.displayName } } as const);
   const minted = useAssetUrlState(GOAT2_ENVIRONMENT_ID, resource);
   const iconUrl = minted._tag === "Success" ? minted.url : null;
-  if (card.kind === "browser") return <GlobeIcon className="size-4" />;
-  if (card.kind === "device") return <SmartphoneIcon className="size-4" />;
+  if (card.kind === "browser") return <BrowserUseIcon className="size-4" />;
+  if (card.kind === "device") return <PhoneUseIcon className="size-4" />;
   if (iconUrl) {
     return (
       <span
@@ -148,7 +151,7 @@ function CardHeaderIcon({ card }: { readonly card: PreviewCard }) {
       />
     );
   }
-  return <MonitorIcon className="size-4" />;
+  return <ComputerUseIcon className="size-4" />;
 }
 
 function CardTooltip({
@@ -236,7 +239,7 @@ function DesktopSessionInfoButton({
             />
           }
         >
-          <MonitorIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <ComputerUseIcon aria-hidden="true" className="size-3.5 shrink-0" />
           {isRemote ? (
             <span
               aria-hidden="true"
@@ -335,6 +338,7 @@ const FROSTED_CIRCLE = `${FROSTED_BASE} size-6`;
 const FROSTED_PILL = `${FROSTED_BASE} h-6 gap-1 px-2 text-xs leading-none`;
 
 export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
+  const desktopHolds = useDesktopHolds((state) => state.held);
   const t = useWebT();
   const machineName = useLocalMachineName();
   const explicitTakeovers = useExplicitTakeoverTabs();
@@ -486,8 +490,10 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
           card.kind === "browser" &&
           card.status !== "stopped" &&
           isBrowserCardTakenOver(card, explicitTakeovers);
-        // This host's emergency stop pauses only its own desktop, never a card of another machine.
-        const desktopStopped = stopped && card.kind === "desktop" && !card.machine;
+        // This host's emergency stop pauses only its own desktop, never a card of another machine. A person's
+        // explicit Take over holds the app (SOFT_PAUSE) and reads the same: in your control, Resume hands back.
+        const desktopStopped =
+          card.kind === "desktop" && !card.machine && (stopped || Boolean(card.threadId && desktopHolds[card.threadId]));
         const devicePaused = isDevice && card.status === "paused";
         const status = desktopStopped || browserTakenOver || devicePaused ? "paused" : card.status;
         const statusLabel = t(desktopStopped || browserTakenOver ? "previewSessions.inControl" : `previewSessions.${status}`);
@@ -782,6 +788,8 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       );
       return;
     }
+    // An explicit Take over keeps the run alive (SOFT_PAUSE): the person holds this app until Resume hands it back.
+    if (!card.machine && card.threadId && holdDesktopThread(card.threadId, client, reportTakeOverError)) return;
     stopDesktopComputerUse(client, "Taken over by you", reportTakeOverError, card.machine);
   };
   const stopCard = (card: PreviewCard) => {
@@ -846,6 +854,11 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       return;
     }
     const targetThreadId = card?.threadId ?? threadId;
+    if (card?.kind === "desktop" && !card.machine && targetThreadId && useDesktopHolds.getState().held[targetThreadId]) {
+      releaseDesktopThread(targetThreadId, client, reportResumeError);
+      // An emergency stop that came on top of the hold still needs its own resume below.
+      if (!stopped) return;
+    }
     if (targetThreadId) {
       for (const tabId of explicitTakeoverTabIdsForThread(targetThreadId)) {
         noteExplicitBrowserTakeover(targetThreadId, tabId, false);

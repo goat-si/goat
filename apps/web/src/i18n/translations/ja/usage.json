@@ -1,5 +1,6 @@
 {
   "usage.fleet.exhaustedCount": "{count}件上限到達",
+  "usage.fleet.feedUnsupported": "このホストは他のマシンの上限を報告しません。表示するには、このマシンの GOAT を更新してください。",
   "usage.fleet.likelySameAccount": "同じアカウントの可能性",
   "usage.fleet.likelySameAccountDetail": "これらのマシンの制限は同じ秒にリセットされます。プロバイダーはアカウント名を返しません。",
   "usage.fleet.localAccount": "ローカルアカウント",

@@ -8,7 +8,7 @@ import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
 // resolved look; this file maps GOAT 2 data onto them.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { openThreadFindForId } from "@v1/surfaces";
+import { useThreadFindShortcut } from "./threadFindShortcut.ts";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
@@ -176,22 +176,15 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   useEffect(() => {
     const onFind = (event: Event) => setUi({ threadId: (event as CustomEvent<string>).detail });
     const onMarkUnread = (event: Event) => markUnreadRef.current((event as CustomEvent<string>).detail);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isImeComposingEvent(event)) return;
-      if (selected && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
-        event.preventDefault();
-        openThreadFindForId(selected.id);
-      }
-    };
     window.addEventListener("goat2-open-find-thread", onFind);
     window.addEventListener("goat2-mark-thread-unread", onMarkUnread);
-    window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("goat2-open-find-thread", onFind);
       window.removeEventListener("goat2-mark-thread-unread", onMarkUnread);
-      window.removeEventListener("keydown", onKey);
     };
-  }, [selected, setUi]);
+  }, [setUi]);
+  // Cmd+F / Ctrl+F: find in the open thread, keyed like its timeline (a remote thread's key carries its machine).
+  useThreadFindShortcut(selectedKey);
   const markRead = async (id: string): Promise<boolean> => {
     const wasManuallyUnread = isThreadManuallyUnread(id);
     clearThreadManualUnread(id);
@@ -625,7 +618,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
         <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread} onOpenThreadKey={openThreadKey}
           agentsCount={panelAgents.total}
-          agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={openAgent} />}
+          agentsSurface={ui.threadId === null ? undefined : (key, revision) => {
+            const threadId = ui.threadId;
+            return threadId === null ? null : <AgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={openAgent} />;
+          }}
           onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
           // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
           sideChat={sideChatAvailable ? (id: string) => (

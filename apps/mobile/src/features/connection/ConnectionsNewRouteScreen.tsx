@@ -15,8 +15,8 @@ import { AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 import { useAtomValue } from "@effect/atom-react";
 import { diagnosePairingFailure, type PairingDiagnosis } from "@goat/client-runtime/connection";
-import { useEffect, useRef, useState } from "react";
-import { Linking, Platform, Pressable, StyleSheet, View } from "react-native";
+import { useEffect, useRef, useState, type ComponentRef } from "react";
+import { Keyboard, Linking, Platform, Pressable, StyleSheet, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { cn } from "../../lib/cn";
@@ -180,6 +180,7 @@ export function ConnectionsNewRouteScreen({
   const attemptedAutoConnectRef = useRef<string | null>(null);
   const attemptedPenDeepLinkRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
+  const scrollViewRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const penAttemptRef = useRef(0);
   // The link of the Pen pairing that is running or has paired. Its invite is used once the computer answers, so
   // submitting the same link again (Connect, or the return key after a paste) must not dial it: on a relay-less
@@ -303,11 +304,19 @@ export function ConnectionsNewRouteScreen({
     setCompletionError(null);
   };
 
+  const revealPairingCardAtTop = () => {
+    Keyboard.dismiss();
+    scrollViewRef.current?.scrollTo?.({ y: 0, animated: true });
+  };
+
   const startPenPairing = async (payload: string) => {
     const trimmed = payload.trim();
     if (!trimmed) return;
     const invite = penPairingInviteKey(trimmed);
-    if (penHeldLinkRef.current === invite) return;
+    if (penHeldLinkRef.current === invite) {
+      revealPairingCardAtTop();
+      return;
+    }
     penHeldLinkRef.current = invite;
     const attempt = ++penAttemptRef.current;
     const isCurrent = () => mountedRef.current && penAttemptRef.current === attempt;
@@ -322,6 +331,7 @@ export function ConnectionsNewRouteScreen({
     setPenCodeVerificationInput("");
     setPenIdentityState("idle");
     setPenPairingView({ tag: "dialling", replacing: false });
+    revealPairingCardAtTop();
 
     try {
       const penController = await createMobilePenPairing((view) => {
@@ -463,6 +473,7 @@ export function ConnectionsNewRouteScreen({
     } else {
       setPenPairingView(null);
       setPenPairingError(gt("Paste a valid GOAT Pen pairing link (goat2://pair?pen=…)."));
+      revealPairingCardAtTop();
     }
   };
 
@@ -660,6 +671,7 @@ export function ConnectionsNewRouteScreen({
     } else {
       setPenPairingView(null);
       setPenPairingError(gt("Invalid pairing link. Scan the QR code again."));
+      revealPairingCardAtTop();
     }
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Dial once per routeIdentity for goat2://pair?pen= deep links.
   }, [pairingReady, routeIdentity, routePenDeepLink]);
@@ -691,6 +703,7 @@ export function ConnectionsNewRouteScreen({
         className="flex-1"
       >
         <ScrollView
+          ref={scrollViewRef}
           nestedScrollEnabled
           contentInsetAdjustmentBehavior="automatic"
           keyboardShouldPersistTaps="handled"
@@ -705,6 +718,18 @@ export function ConnectionsNewRouteScreen({
           }}
         >
         <View collapsable={false} className="gap-6.5">
+          {penPairingView !== null || penPairingError !== null ? (
+            <PairingViewCard
+              view={penPairingView}
+              error={penPairingError}
+              identityState={penIdentityState}
+              codeInput={penCodeVerificationInput}
+              onChangeCodeInput={setPenCodeVerificationInput}
+              onScanAgain={handlePenScanAgain}
+              onDone={handlePenDone}
+            />
+          ) : null}
+
           <View collapsable={false} className="gap-2">
             <PairingScanCard
               disabled={isSubmitting || penPairingActive || !pairingReady}
@@ -731,18 +756,6 @@ export function ConnectionsNewRouteScreen({
             </Text>
             <NoAccountPairingNotes />
           </View>
-
-          {penPairingView !== null || penPairingError !== null ? (
-            <PairingViewCard
-              view={penPairingView}
-              error={penPairingError}
-              identityState={penIdentityState}
-              codeInput={penCodeVerificationInput}
-              onChangeCodeInput={setPenCodeVerificationInput}
-              onScanAgain={handlePenScanAgain}
-              onDone={handlePenDone}
-            />
-          ) : null}
 
           <PairedPenMachinesSection
             machines={penMachines}

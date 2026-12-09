@@ -1,7 +1,7 @@
 [package]
 name = "goat2-host-worktree"
 version = "0.0.0"
-description = "GOAT 2 host: GOAT-managed git worktrees (worktree minus its glue files) and projects/goat_file, moved out of goat2-host (PART_HOT Wave 1b)."
+description = "GOAT 2 host: GOAT-managed git worktrees (worktree minus its host glue, with the glue's host-free halves) and projects/goat_file, moved out of goat2-host (PART_HOT Wave 1b, PART_HOT_W4 Wave A)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -24,6 +24,7 @@ goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-secret-redaction.workspace = true
 chrono.workspace = true
+futures-util.workspace = true
 rand.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
