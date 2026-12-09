@@ -93,7 +93,7 @@ pub enum ScriptOutcome {
 }
 
 #[cfg(unix)]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink and both timeouts are separate inputs
 pub async fn run_shell_script(
     shell: &Path,
     command: &str,
@@ -250,7 +250,7 @@ pub async fn run_shell_script(
 }
 
 #[cfg(not(unix))]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink and both timeouts are separate inputs
 pub async fn run_shell_script(
     _shell: &Path,
     _command: &str,

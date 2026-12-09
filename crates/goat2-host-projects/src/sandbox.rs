@@ -625,7 +625,7 @@ impl<C> PreparedSandboxedCommand<C> {
 
     /// On Windows, attach a spawned child process to a fail-closed Job Object matching `policy`.
     #[cfg(windows)]
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    #[allow(clippy::not_unsafe_ptr_arg_deref)] // reason: goat2_sandbox only passes the raw child HANDLE to the Job Object API
     pub fn apply_windows_job_to_child_handle(
         &self,
         process_handle: *mut std::ffi::c_void,

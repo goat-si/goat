@@ -456,7 +456,7 @@ impl ProjectScripts {
     /// and returns a [`TrackedScriptHandle`]. `since` is [Self::script_epochs] from before the
     /// caller checked the thread: a stop or delete of the thread since then (or a settlement, for a
     /// `stop_on_settle` script) refuses the start.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // reason: the thread, paths, command and settle flag are separate inputs of one spawn
     pub async fn spawn_tracked_script(
         &self,
         since: ScriptEpochs,
@@ -482,7 +482,7 @@ impl ProjectScripts {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // reason: the thread, paths, command and settle flag are separate inputs of one spawn
     pub async fn spawn_tracked_setup_script(
         &self,
         since: ScriptEpochs,
