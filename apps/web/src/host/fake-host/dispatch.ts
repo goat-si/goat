@@ -452,7 +452,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
     // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S),
     // locate_thread and workspace search (P3-F).
-    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "native_app_icon_url" || frame.type === "list_worktrees" || frame.type === "search_threads"
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "native_app_icon_url" || frame.type === "surface_icon_url" || frame.type === "list_worktrees" || frame.type === "search_threads"
       || frame.type === "locate_thread" || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });

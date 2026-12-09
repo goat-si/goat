@@ -379,6 +379,13 @@ impl FallbackTabPort {
     pub fn set_live_frames_signal(&self, signal: Arc<crate::screen::live_frames::LiveStateSignal>) {
         self.desktop.set_live_frames_signal(signal);
     }
+
+    pub fn set_surface_icon_store(&self, store: crate::screen::supervisor::SurfaceIconStoreFn) {
+        self.desktop.set_surface_icon_store(store.clone());
+        if let Some(helper) = &self.helper {
+            helper.set_surface_icon_store(store);
+        }
+    }
 }
 
 #[async_trait]
@@ -405,6 +412,16 @@ impl TabPort for FallbackTabPort {
 
     fn thread_key(&self, thread: &ThreadId) -> Option<ScreenRelayThreadKey> {
         self.desktop.thread_key(thread)
+    }
+
+    fn favicon_hash_for_tab(&self, thread: &ThreadId, tab_id: &str, url: &str) -> Option<String> {
+        self.desktop
+            .favicon_hash_for_tab(thread, tab_id, url)
+            .or_else(|| {
+                self.helper
+                    .as_deref()
+                    .and_then(|h| h.favicon_hash_for_tab(tab_id, url))
+            })
     }
 
     async fn send(

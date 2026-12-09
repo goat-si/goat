@@ -132,6 +132,20 @@ pub(super) fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
+    if object.get("t").and_then(Value::as_str) == Some("tabFavicon") {
+        if let (Some(tab_id), Some(origin), Some(data_url)) = (
+            object.get("tabId").and_then(Value::as_str),
+            object.get("origin").and_then(Value::as_str),
+            object.get("dataUrl").and_then(Value::as_str),
+        ) && !tab_id.is_empty()
+            && tab_id.len() <= 256
+            && data_url.len() <= goat2_contracts::screen_relay::MAX_SURFACE_FAVICON_DATA_URL_LEN
+            && let Some(owner) = generation.owner.upgrade()
+        {
+            BrowserHelperClient::record_tab_favicon_inner(&owner, tab_id, origin, data_url);
+        }
+        return true;
+    }
     let Some(wire_id) = object
         .get("id")
         .and_then(Value::as_u64)

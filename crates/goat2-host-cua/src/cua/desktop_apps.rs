@@ -546,6 +546,48 @@ pub fn enrich_desktop_app_icons(
     }
 }
 
+/// Enriches desktop `"app"` screen targets with bounded content-hash `icon_hash` references
+/// backed by `<dataDir>/cache/surface-icons/<sha256>.png` (reusing the zero-TCC native app icon
+/// extractor and disk cache so Web, Desktop, and Mobile display real app icons).
+pub fn enrich_screen_target_app_icons(
+    targets: &mut [goat2_contracts::ScreenTargetLabel],
+    assets: &crate::assets::AssetService,
+    home_dir: Option<&Path>,
+) {
+    for target in targets.iter_mut() {
+        if target.kind != "app" || target.icon_hash.is_some() {
+            continue;
+        }
+        let reference = target
+            .bundle_id
+            .as_deref()
+            .filter(|b| !b.trim().is_empty())
+            .map(|b| NativeAppIconRef::BundleId {
+                bundle_id: b.to_owned(),
+            })
+            .unwrap_or_else(|| NativeAppIconRef::DisplayName {
+                display_name: target.label.clone(),
+            });
+        let bundle_path = find_app_bundle_path(&reference, home_dir, None).or_else(|| {
+            target.bundle_id.as_ref().and_then(|_| {
+                find_app_bundle_path(
+                    &NativeAppIconRef::DisplayName {
+                        display_name: target.label.clone(),
+                    },
+                    home_dir,
+                    None,
+                )
+            })
+        });
+        if let Some(path) = bundle_path
+            && assets.is_app_bundle_path_allowed(&path)
+            && let Some(hash) = assets.surface_icon_hash_for_bundle(&path, true)
+        {
+            target.icon_hash = Some(hash);
+        }
+    }
+}
+
 /// Resolves a [NativeAppIconRef] (`app-path`, `bundle-id`, `app-id`, or `display-name`) to a
 /// candidate `.app` bundle path using zero-TCC cached discovery (never triggers OS prompts).
 pub fn find_app_bundle_path(

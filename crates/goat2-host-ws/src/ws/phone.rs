@@ -1367,7 +1367,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::GetThreadWorkspaceStatus { .. }
         | ClientFrame::ListScheduledTasks { .. }
         | ClientFrame::ListBotProposals { .. }
-        | ClientFrame::ListBotWork { .. } => PhoneFramePolicy::Scope("orchestration:read"),
+        | ClientFrame::ListBotWork { .. }
+        | ClientFrame::SurfaceIconUrl { .. } => PhoneFramePolicy::Scope("orchestration:read"),
 
         // A project script edit sets commands this machine runs: `settings:write` beside operate, as
         // GOAT 1 gates script settings (`requiredScopesForServerSettingsPatch`, contracts auth.ts).
@@ -1701,6 +1702,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ScreenTabReply { .. }
         | ClientFrame::PermissionGuideReply { .. }
         | ClientFrame::ScreenTabEvent { .. }
+        | ClientFrame::ScreenTabFavicon { .. }
         // - Phone pairing & management (local UI only; invites hold QR secrets)
         | ClientFrame::SubscribePhones { .. }
         | ClientFrame::CreatePhoneInvite { .. }

@@ -2,6 +2,7 @@ import { runPageNavWithAbort } from "./abortUtils.ts";
 import { isAllowedNavigationUrl } from "./egressPolicy.ts";
 import type { ScreenTabOutcome } from "./observation.ts";
 import { dispatchedOk, refused, type LiveTabHandle } from "./tabActions.ts";
+import { maybeEmitTabFavicon } from "./tabFavicon.ts";
 import { readMainFrameLoaderId } from "./tabGuards.ts";
 
 export interface TabNavigationOpInput {
@@ -47,6 +48,7 @@ export async function executeTabNavigationOp(input: TabNavigationOpInput): Promi
         tab.guards?.onDocumentReplaced(tab.ref.tabId, { beforeUrl, afterUrl: finalUrl, beforeLoaderId, afterLoaderId });
         tab.recordNavigation(finalUrl);
         tab.setNavState("loaded", finalUrl, title);
+        await maybeEmitTabFavicon(tab.ref.tabId, tab.page);
         return dispatchedOk(requestId);
       } catch {
         tab.setNavState("failed");

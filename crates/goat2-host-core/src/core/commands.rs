@@ -1798,6 +1798,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ArtifactRestore { .. }
         | Command::ArtifactRenderOpen { .. }
         | Command::NativeAppIconUrl { .. }
+        | Command::SurfaceIconUrl { .. }
         | Command::CreateProject { .. }
         | Command::CloneProject { .. }
         | Command::CancelProjectClone { .. }
@@ -1933,7 +1934,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::DesktopScreenAttach { .. }
         | Command::ScreenTabReply { .. }
         | Command::PermissionGuideReply { .. }
-        | Command::ScreenTabEvent { .. } => 10,
+        | Command::ScreenTabEvent { .. }
+        | Command::ScreenTabFavicon { .. } => 10,
         Command::MemoryListFiles { .. }
         | Command::MemoryReadFile { .. }
         | Command::MemoryWriteFile { .. }

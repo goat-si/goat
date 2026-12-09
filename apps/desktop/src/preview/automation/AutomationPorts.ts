@@ -931,6 +931,21 @@ export function createAutomationPorts(deps: {
         ends.add(end);
         return end;
       },
+      readTabFavicon(ref: AgentTabRef) {
+        if (disposed || ref.threadId !== threadKey) return null;
+        const state = deps.tabs.state(ref.tabId);
+        const fav = state?.favicon;
+        if (!state || !fav || !fav.dataUrl.startsWith("data:image/png;base64,") || fav.dataUrl.length > 12_288) return null;
+        const currentUrl = state.navStatus.kind === "Success" || state.navStatus.kind === "Loading" ? state.navStatus.url : "";
+        let currentOrigin: string | null = null;
+        try {
+          const parsed = new URL(currentUrl);
+          currentOrigin = parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : null;
+        } catch {
+          currentOrigin = null;
+        }
+        return currentOrigin !== null && fav.pageUrl === currentOrigin ? { origin: currentOrigin, dataUrl: fav.dataUrl } : null;
+      },
       dispose() {
         if (disposed) return;
         disposed = true;
