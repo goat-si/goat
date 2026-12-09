@@ -37,10 +37,10 @@ Observed before edits:
 
 - `L1_PRESSURE_THRESHOLD_PERMILLE = 800`, `PRESSURE_DREAM_SPACING = 3600 s`,
   pressure-mode demotion target `L1_PRESSURE_TARGET_PERMILLE = 700`.
-- `measure_shared_l1_pressure(root) -> Vec<L1Pressure>` reuses the prompt builder's own accounting:
-  `context::build_effective_prompt_preview` (shared scope, no bot) gives each slot's
-  `chars_used + truncated_chars` (filtered, pre-truncation: frontmatter, unverified files and unverified
-  lines already excluded) against `chars_budget`; the raw file byte size against
+- `measure_shared_l1_pressure(root) -> Vec<L1Pressure>` reuses the prompt builder's own filtering: a new
+  `context::shared_l1_slot_occupancy(root)` runs the same frontmatter / unverified-file / unverified-line
+  filter as `load_v2_slot` (one shared helper) and returns the filtered character count before
+  truncation (no suffix) against `chars_budget` (audit round 2 P2); the raw file byte size against
   `MEMORY_L1_FILE_MAX_BYTES` is a second, separate trigger. `permille = max(slot, bytes)`. Excluded slots
   (missing / unverified / empty) contribute only their byte pressure.
 - `pressure_spacing_ok(now, persisted_last, monotonic_since_last, spacing) -> bool`: true only when
@@ -52,9 +52,10 @@ Observed before edits:
 
 - **Serialized cursor updates (audit P1-1).** `DreamCursorStore::update(|c| ..)` takes a process-wide
   cursor lock around load-modify-save. `record_completed_session`, the pressure stamp and both dream
-  commit saves go through it. The normal commit merges into the latest cursor under the lock: it keeps
-  sessions counted while the run was in flight (`fresh.sessions - sessions_at_load`) and the newer
-  `last_pressure_dream_at`, instead of overwriting them with its stale snapshot.
+  commit saves go through it. The normal commit merges into the latest cursor under the lock: the final
+  session count is the run's own result (reset to 0 on progress or a drained backlog, preserved on a
+  stalled run) plus the sessions counted while it was in flight (`fresh.sessions - sessions_at_load`),
+  and the newer `last_pressure_dream_at` is kept (audit round 2 P1).
 - `DreamCursor.last_pressure_dream_at: Option<String>` (`serde(default)`, skipped when `None`).
 - `TransactionalDreamOptions.pressure_only: bool` (default `false`). In `dream/transaction.rs`, after
   the leader check and the single-flight `running` flag:
@@ -76,11 +77,16 @@ Observed before edits:
   `Ran(result)`): memory and dreaming enabled, measure, threshold, spacing, then run with
   `pressure_only`, `require_l1_approval` from settings. The monotonic admission instant is recorded only
   when a run was admitted.
-- **No lost triggers (audit P1-2).** `maybe_trigger_pressure_dream()` sets `pressure_pending = true`;
+- **No lost triggers (audit P1-2, round 2 P1).** Handoff: a trigger stores `pending = true`, then
+  spawns a worker only if `worker.compare_exchange(false, true)` succeeds. The worker drains
+  `while pending.swap(false)`, then stores `worker = false` and re-checks: if `pending` is set and it wins
+  `compare_exchange(false, true)` again it keeps going, so either the trigger or the worker always sees
+  the other. While a dream holds the slot the worker waits for idle without a time cap (2 s polls; it
+  exits only when the service is dropped). `maybe_trigger_pressure_dream()` sets `pressure_pending = true`;
   if no worker is running (`pressure_worker` flag) it spawns one through a `Weak` self reference
   (`Arc::new_cyclic`). The worker loops while `pressure_pending.swap(false)`; when the outcome is
   `already_running` (manual, scheduled or another dream holds the slot) it re-arms pending and waits
-  until the engine is idle (2 s polls, bounded at 1 h; the next event re-arms anyway), then re-checks.
+  for idle as above, then re-checks.
   Writes that land while a check runs set pending again, so they are re-evaluated after it.
 - No-op unless the transactional dream scheduler is started (production boot starts it; tests that do
   not start it see no background writes).
@@ -89,8 +95,8 @@ Observed before edits:
   approving a pending proposal may re-trigger a check, which spacing bounds.
 - **Approval interplay (audit P2-3):** a pressure run seeds from an existing pending `MEMORY.md`
   proposal exactly as a normal run does and replaces it only through the existing run-ID guard
-  (`transaction.rs` pending lock); tests cover a pressure run with a pending proposal and a dismissal
-  between stage and commit.
+  (`transaction.rs` pending lock); tests cover a pressure run with a pending proposal and both an approval and a
+  dismissal between stage and commit (neither may overwrite a newer proposal or skip archive checks).
 
 ### Unit 3: Tier 1 ranking (`dream/model_tier.rs`)
 
