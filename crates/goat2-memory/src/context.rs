@@ -386,7 +386,7 @@ fn load_v2_slot(
         }
     };
     let filtered = match filtered_slot_lines(&raw, filter) {
-        Ok(lines) => lines,
+        Ok(lines) => drop_repeated_lines(lines),
         Err(reason) => {
             return (
                 excluded_slot(slot_name, rel_path, chars_budget, reason),
@@ -426,6 +426,40 @@ fn filtered_slot_lines(raw: &str, filter: SlotFilter<'_>) -> Result<Vec<String>,
     Ok(filtered)
 }
 
+/// Keeps only the first copy of a repeated content line (bullet marker and runs of whitespace
+/// ignored), so a duplicated fact spends its slot budget once. Headings, lines inside fenced code
+/// and lines without any letter or digit (table rules, fences) always stay.
+fn drop_repeated_lines(lines: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut in_fence = false;
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            out.push(line);
+            continue;
+        }
+        if in_fence
+            || heading_level_and_title(trimmed).is_some()
+            || !trimmed.chars().any(char::is_alphanumeric)
+        {
+            out.push(line);
+            continue;
+        }
+        let content = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "))
+            .unwrap_or(trimmed);
+        let key = content.split_whitespace().collect::<Vec<_>>().join(" ");
+        if seen.insert(key) {
+            out.push(line);
+        }
+    }
+    out
+}
+
 /// Prompt-slot occupancy of one shared L1 file before truncation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct L1SlotOccupancy {
@@ -438,7 +472,9 @@ pub struct L1SlotOccupancy {
 }
 
 /// Occupancy of the shared `USER.md` and `MEMORY.md` prompt slots, measured with the same filter
-/// the prompt builder uses and before truncation. Missing or unreadable files are left out.
+/// the prompt builder uses, before truncation and before repeated lines are dropped (so on-disk
+/// duplicates still raise dream pressure until a dream removes them). Missing or unreadable files
+/// are left out.
 pub fn shared_l1_slot_occupancy(root: &Path) -> Vec<L1SlotOccupancy> {
     let slots: [(&'static str, usize, bool); 2] = [
         ("USER.md", MEMORY_USER_L1_MAX_CHARS, true),
@@ -896,5 +932,44 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, MemoryError::InvalidPath { .. }));
+    }
+
+    #[test]
+    fn repeated_slot_lines_are_injected_once_and_free_their_budget() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let filler = "- Prefers Rust for host code and concise answers in Korean.";
+        let mut user = String::from("# User\n\n## Current\n");
+        for _ in 0..60 {
+            user.push_str(filler);
+            user.push('\n');
+            user.push_str("-   Prefers Rust for host code and   concise answers in Korean.\n");
+        }
+        user.push_str("- TAIL_FACT: lives in Seoul.\n");
+        user.push_str("\n| a | b |\n|---|---|\n| 1 | 2 |\n\n| c | d |\n|---|---|\n| 3 | 4 |\n");
+        user.push_str("\n## History\n");
+        user.push_str(filler);
+        user.push_str("\n- Older history fact.\n");
+        write(root, "USER.md", &user);
+
+        let res = build_l1_context_v2(root, &L1ContextV2Options::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            res.rendered.matches("Prefers Rust for host code").count(),
+            1
+        );
+        assert!(res.rendered.contains("TAIL_FACT: lives in Seoul."));
+        assert!(res.rendered.contains("- Older history fact."));
+        assert_eq!(res.rendered.matches("|---|---|").count(), 2);
+        let user_slot = res.slots.iter().find(|s| s.slot == "user").unwrap();
+        assert_eq!(user_slot.truncated_chars, 0);
+
+        let occupancy = shared_l1_slot_occupancy(root);
+        let user_occ = occupancy.iter().find(|o| o.path == "USER.md").unwrap();
+        assert!(
+            user_occ.filtered_chars > user_occ.chars_budget,
+            "on-disk duplicates still count as pressure so a dream cleans them"
+        );
     }
 }

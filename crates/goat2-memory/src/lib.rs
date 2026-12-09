@@ -456,6 +456,48 @@ fn has_any_memory_files(root: &Path) -> Result<bool, MemoryError> {
     Ok(false)
 }
 
+/// Id of the single-bullet `<!-- mem:<id> ... -->` block whose text equals `text` (whitespace
+/// collapsed), so remembering a fact again updates that block instead of adding a copy.
+fn find_memory_id_for_text(existing: &str, text: &str) -> Option<String> {
+    let wanted = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if wanted.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = existing.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed
+            .strip_prefix("<!-- mem:")
+            .filter(|_| trimmed.ends_with("-->"))
+        else {
+            continue;
+        };
+        let id = rest
+            .trim_end_matches("-->")
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let body: Vec<&str> = lines[i + 1..]
+            .iter()
+            .map(|l| l.trim())
+            .take_while(|t| !t.is_empty() && !t.starts_with("<!-- mem:") && !t.starts_with('#'))
+            .collect();
+        let [only] = body.as_slice() else {
+            continue;
+        };
+        let Some(stored) = only.strip_prefix("- ") else {
+            continue;
+        };
+        if stored.split_whitespace().collect::<Vec<_>>().join(" ") == wanted {
+            return Some(id.to_owned());
+        }
+    }
+    None
+}
+
 fn upsert_memory_block(existing: &str, memory_id: &str, new_block: &str) -> (String, bool) {
     let lines: Vec<&str> = existing.lines().collect();
 
