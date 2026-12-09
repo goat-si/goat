@@ -20,9 +20,9 @@ pending, failed or not permitted, that coding came back to Threads.
   launcher, else side chat) reaches a bot's own thread or a card with `botWorkKind`.
 - Mobile: `packages/v1/client-runtime/src/goatBot/visibility.ts` `goatBotObservationThreadKeys` hides a thread when it
   is a bot's conversation, carries any `botWorkKind`, is GOAT 1's own bot work, was launched by a bot
-  (`isGoatBotLaunch`), or is listed by the bot's rows or Home; and every thread below one by subagent parent or by
-  any launch. A launcher with no environment is the thread's own machine. A promotion is the user taking the
-  thread as theirs: it is never hidden for its launch and the walk stops there.
+  (`isGoatBotLaunch`), or is listed by the bot's rows or Home; and every thread below one by subagent parent, by
+  any launch, or as a side chat of it. A launcher with no environment is the thread's own machine. A promotion is
+  the user taking the thread as theirs: it is never hidden for its launch and the walk stops there on every edge.
 - With the setting on nothing changes: bot work is listed, and the "Bots · N running" fold keeps the coding it shows
   out of the list.
 - Hidden bot work stays reachable: list search ignores the hidden set on both clients (mobile

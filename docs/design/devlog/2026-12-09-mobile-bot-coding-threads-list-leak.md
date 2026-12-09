@@ -58,6 +58,14 @@ coding thread stays out with the setting off and is listed with it on.
   (bot-launched threads hidden off Home's list now count as `exception`; "everything Home lists is hidden" unchanged),
   `goatBotHomeThreadHiding.test.tsx`, `useThreadListV2.test.tsx` (the hold test split per setting, as web's
   `BotCodingFold.test.tsx`) and `threadListV2.botVisibility.test.ts`.
+- C-gate review round 1 (Codex gpt-6.1-terra xhigh, FAIL):
+  - P1 fixed: the walk now takes web's side-chat step (`sideChatOf`, on the thread's own machine), so what a side
+    chat of bot work launches stays hidden. Red test "hides what a side chat of bot work launches" failed before.
+  - P2 fixed: a promotion ends the walk on every edge, the subagent parent too (it was implied by `isVisibleWork`
+    before this change). Red test "keeps a promoted subagent of bot work, and its children, the user's" failed before.
+  - P2 kept (fix forward): the command palette lists hidden bot threads by design (a search surface); threads
+    launched by bot coding now show there on their own instead of folded under that coding thread
+    (`packages/v1/client-runtime/src/state/launchFold.ts` `paletteListedThreads` groups only under shown parents).
 
 ## Verification Proofs
 - Red: `a83cc006c8` (tests only) on base `26f5ca3f7b`: `visibility.test.ts` 6 new cases fail; mobile

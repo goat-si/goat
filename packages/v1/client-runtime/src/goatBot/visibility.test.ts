@@ -683,3 +683,49 @@ describe("finished bot coding work stays out of lists", () => {
     expect(hidden(threads)).toEqual([]);
   });
 });
+
+// C-gate review: the walk takes web's side-chat step, and a promotion ends the walk on every edge.
+describe("bot work lineage through side chats and promotions", () => {
+  const session = (id: string): GoatBotVisibilityThread => {
+    const base = thread(id);
+    return { ...base, source: { ...base.source, botSession: true, botId: "main" } };
+  };
+  const coding = (id: string): GoatBotVisibilityThread => {
+    const base = thread(id, { launchedBy: "thr_main" });
+    return { ...base, source: { ...base.source, botWorkKind: "coding" } };
+  };
+  const sideChat = (id: string, of: string, environmentId = HOME): GoatBotVisibilityThread => ({
+    ...thread(id, { environmentId }),
+    sideChatOf: ThreadId.make(of),
+  });
+
+  it("hides what a side chat of bot work launches, as web walks a side chat to its main thread", () => {
+    const threads = [
+      session("thr_main"),
+      coding("coding"),
+      sideChat("side", "coding"),
+      thread("side-launch", { launchedBy: "side", via: "thread_launch" }),
+      // A side chat of a person's thread keeps its launches theirs.
+      thread("mine"),
+      sideChat("my-side", "mine"),
+      thread("my-side-launch", { launchedBy: "my-side", via: "thread_launch" }),
+      // Same main id on another machine: a side chat is on its main thread's machine.
+      sideChat("far-side", "coding", REMOTE),
+      thread("far-side-launch", { environmentId: REMOTE, launchedBy: "far-side", via: "thread_launch" }),
+    ];
+    expect(hidden(threads)).toEqual(
+      [key("thr_main"), key("coding"), key("side"), key("side-launch")].toSorted(),
+    );
+  });
+
+  it("keeps a promoted subagent of bot work, and its children, the user's", () => {
+    const base = thread("promoted-sub", { subagentOf: "coding", launchedBy: "coding", promoted: true });
+    const threads = [
+      session("thr_main"),
+      coding("coding"),
+      base,
+      thread("promoted-sub-child", { subagentOf: "promoted-sub" }),
+    ];
+    expect(hidden(threads)).toEqual([key("thr_main"), key("coding")].toSorted());
+  });
+});

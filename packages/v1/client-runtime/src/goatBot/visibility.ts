@@ -20,6 +20,8 @@ export interface GoatBotVisibilityThread {
     OrchestrationV2ThreadShell["lineage"],
     "parentThreadId" | "relationshipToParent"
   >;
+  /** The main thread of a side chat, on this thread's machine. */
+  readonly sideChatOf?: OrchestrationV2ThreadShell["sideChatOf"] | undefined;
   readonly source: {
     readonly launchedBy?:
       | Pick<
@@ -129,23 +131,28 @@ const isBotDispatchedWork = (thread: GoatBotVisibilityThread) =>
     isGoatBotLaunch(thread.source.launchedBy));
 
 /**
- * The threads this one hangs under: its subagent parent and the thread that launched it, by any
- * route (as web walks a card's launcher). A promotion is the user taking the thread as theirs, so
- * the walk stops there. A launcher on another machine names it; null is this thread's machine.
+ * The threads this one hangs under: its subagent parent, the thread that launched it by any route,
+ * and a side chat's main thread (web walks the same three, botCodingFold.ts upKey). A promotion is
+ * the user taking the thread as theirs, so the walk stops there on every edge. A launcher on
+ * another machine names it; null is this thread's machine.
  */
 function observedParents(thread: GoatBotVisibilityThread) {
   const parents: Array<{ readonly environmentId: EnvironmentId; readonly threadId: ThreadId }> = [];
+  const launcher = thread.source.launchedBy;
+  if (launcher?.kind === "promotion") return parents;
   const { parentThreadId, relationshipToParent } = thread.lineage;
   if (relationshipToParent === "subagent" && parentThreadId !== null) {
     parents.push({ environmentId: thread.environmentId, threadId: parentThreadId });
   }
-  const launcher = thread.source.launchedBy;
   // A task.create child or a launch on another host has no parent there, only this launch record.
   if (launcher?.kind === "launch") {
     parents.push({
       environmentId: launcher.environmentId ?? thread.environmentId,
       threadId: launcher.threadId,
     });
+  }
+  if (thread.sideChatOf != null) {
+    parents.push({ environmentId: thread.environmentId, threadId: thread.sideChatOf });
   }
   return parents;
 }
