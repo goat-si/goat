@@ -16,6 +16,7 @@ use super::{DesktopAppWindow, RunningAppInfo};
 const SHELL_HOSTS: &[&str] = &[
     "applicationframehost",
     "lockapp",
+    "pickerhost",
     "searchhost",
     "searchui",
     "shellexperiencehost",
@@ -218,14 +219,16 @@ mod ffi {
     /// The full image path of `pid` (limited query rights: works for other users' and
     /// elevated processes only where Windows allows it, and never prompts).
     pub fn image_path(pid: u32) -> Option<String> {
+        // The buffer is allocated before the handle is opened, so nothing can unwind between
+        // OpenProcess and CloseHandle.
+        let mut buf = vec![0u16; MAX_PATH_UNITS as usize];
+        let mut size = MAX_PATH_UNITS;
         // SAFETY: the handle is checked for null, used for one sized query and closed.
         unsafe {
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if process.is_null() {
                 return None;
             }
-            let mut buf = vec![0u16; MAX_PATH_UNITS as usize];
-            let mut size = MAX_PATH_UNITS;
             let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut size);
             CloseHandle(process);
             (ok != 0 && size > 0).then(|| String::from_utf16_lossy(&buf[..size as usize]))

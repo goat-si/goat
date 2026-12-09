@@ -158,6 +158,21 @@ fn joins_the_ansi_base_and_suffix_when_there_is_no_unicode_path() {
 }
 
 #[test]
+fn an_ansi_suffix_offset_of_zero_means_no_suffix() {
+    let mut bytes = build(&Lnk {
+        ansi_base: Some(r"C:\Windows\notepad.exe"),
+        ..Lnk::default()
+    });
+    // LinkInfo starts right after the header here; CommonPathSuffixOffset is at +0x18.
+    let at = HEADER_SIZE + 0x18;
+    bytes[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(
+        parse_lnk(&bytes, &env).map(|t| t.path).as_deref(),
+        Some(r"C:\Windows\notepad.exe")
+    );
+}
+
+#[test]
 fn prefers_the_expanded_environment_target_and_falls_back_when_a_variable_is_unknown() {
     let bytes = build(&Lnk {
         ansi_base: Some(r"C:\Windows\System32\notepad.exe"),

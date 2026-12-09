@@ -5,6 +5,12 @@ fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
+fn executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    write(path, "#!/bin/sh\n");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 fn env_for(home: &Path) -> XdgEnv {
     XdgEnv {
         home: Some(home.to_path_buf()),
@@ -12,7 +18,7 @@ fn env_for(home: &Path) -> XdgEnv {
         data_dirs: Some(OsString::from(home.join("sys").as_os_str())),
         locale: Some("ko_KR.UTF-8".into()),
         current_desktop: Some("ubuntu:GNOME".into()),
-        path: None,
+        path: Some(OsString::from(home.join("bin").as_os_str())),
     }
 }
 
@@ -131,6 +137,20 @@ fn scan_reads_visible_apps_localizes_and_lets_user_entries_hide_system_ones() {
         &sys.join("no-group.desktop"),
         "Name=Nothing\nExec=nothing\n",
     );
+    // Nothing on PATH runs it, or it starts through a launcher: no id could launch it.
+    write(
+        &sys.join("not-installed.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Missing\nExec=not-installed %U\n",
+    );
+    write(
+        &sys.join("org.gimp.GIMP.desktop"),
+        "[Desktop Entry]\nType=Application\nName=GIMP\nExec=/usr/bin/flatpak run org.gimp.GIMP\n",
+    );
+    let bin = home.join("bin");
+    executable(&bin.join("gnome-text-editor"));
+    executable(&bin.join("konqueror"));
+    // A file without the executable bit does not count.
+    write(&bin.join("not-installed"), "data\n");
 
     let env = env_for(home);
     let apps = scan_applications(&application_dirs(&env), &env);
@@ -138,7 +158,9 @@ fn scan_reads_visible_apps_localizes_and_lets_user_entries_hide_system_ones() {
         .iter()
         .map(|a| a.info.bundle_id.as_deref().unwrap())
         .collect();
-    assert_eq!(ids, vec!["kde4-konqbrowser", "org.gnome.TextEditor"]);
+    let editor_path = bin.join("gnome-text-editor").to_string_lossy().into_owned();
+    let konq_path = bin.join("konqueror").to_string_lossy().into_owned();
+    assert_eq!(ids, vec![konq_path.as_str(), editor_path.as_str()]);
 
     let editor = &apps[1];
     assert_eq!(editor.info.name, "텍스트 편집기");
@@ -148,12 +170,27 @@ fn scan_reads_visible_apps_localizes_and_lets_user_entries_hide_system_ones() {
             "텍스트 편집기",
             "Text Editor",
             "Editor",
-            "gnome-text-editor"
+            "gnome-text-editor",
+            "org.gnome.TextEditor"
         ]
     );
     assert_eq!(editor.program.as_deref(), Some("gnome-text-editor"));
     assert!(editor.info.path.ends_with("org.gnome.TextEditor.desktop"));
     assert_eq!(editor.info.last_used_at, None);
+}
+
+#[test]
+fn programs_resolve_to_absolute_executables_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    executable(&bin.join("tool"));
+    let path = Some(OsString::from(format!("relative:{}", bin.display())));
+    let tool = bin.join("tool").to_string_lossy().into_owned();
+    assert_eq!(resolve_program("tool", path.as_ref()), Some(tool.clone()));
+    assert_eq!(resolve_program(&tool, None), Some(tool));
+    assert_eq!(resolve_program("bin/tool", path.as_ref()), None);
+    assert_eq!(resolve_program("missing", path.as_ref()), None);
+    assert_eq!(resolve_program("tool", None), None);
 }
 
 #[cfg(unix)]

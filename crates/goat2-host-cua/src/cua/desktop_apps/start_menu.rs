@@ -128,10 +128,18 @@ fn link_info_local_path(info: &[u8]) -> Option<String> {
                 String::new()
             },
         ),
-        _ => (
-            ansi_z(info.get(read_u32(info, 0x10)? as usize..)?)?,
-            ansi_z(info.get(read_u32(info, 0x18)? as usize..)?).unwrap_or_default(),
-        ),
+        _ => {
+            // A suffix offset of 0 means no suffix (MS-SHLLINK 2.3), as on the Unicode side.
+            let suffix_off = read_u32(info, 0x18)? as usize;
+            (
+                ansi_z(info.get(read_u32(info, 0x10)? as usize..)?)?,
+                if suffix_off != 0 {
+                    ansi_z(info.get(suffix_off..)?).unwrap_or_default()
+                } else {
+                    String::new()
+                },
+            )
+        }
     };
     let joined = base + &suffix;
     (!joined.is_empty()).then_some(joined)

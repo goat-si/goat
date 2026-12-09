@@ -1,9 +1,14 @@
 //! Linux side of the zero-prompt `@` picker listing: installed apps from XDG desktop entries and
 //! running apps from this user's `/proc` entries.
 //!
-//! IDs follow goat-cu's Linux driver (`platform-linux/src/installed_apps.rs` at the pinned commit):
-//! the freedesktop desktop file id (`org.gnome.TextEditor`, `kde4-konqbrowser`), which its
-//! `launch_app` resolves by name, so an entry picked here is what `screen.app()` launches.
+//! An entry's id is the absolute path of the program its `Exec=` runs
+//! (`/usr/bin/gnome-text-editor`), resolved through `PATH`: the pinned driver authorizes a
+//! Linux launch only for an absolute path granted as an `executable` (`cua-driver-core`
+//! `session_manifest.rs` `authorize_launch`; its Linux `launch_app` ignores `bundle_id`), and
+//! the engine sends such an id as `launch_path`, so an entry picked here is one `screen.app()`
+//! can start. The freedesktop desktop file id (`org.gnome.TextEditor`) is kept as an alias.
+//! Entries whose program cannot be resolved, or that start through a launcher
+//! (`flatpak run ...`), are left out: no id would both pass the grant and start them.
 //!
 //! Nothing here talks to the display server: no window titles, no frontmost app. Linux has no
 //! permission prompt to avoid, so the scan only reads files.
@@ -312,6 +317,7 @@ impl DesktopEntry {
         {
             return None;
         }
+        let exec_path = launched_word(&argv).and_then(|w| resolve_program(w, env.path.as_ref()))?;
         let program = launched_program(&argv);
         let display = self
             .localized("Name", env.locale.as_deref())
@@ -322,6 +328,7 @@ impl DesktopEntry {
             Some(name.as_str()),
             self.get("GenericName"),
             program.as_deref(),
+            Some(id),
         ]
         .into_iter()
         .flatten()
@@ -333,7 +340,7 @@ impl DesktopEntry {
         Some(XdgApp {
             info: InstalledAppInfo {
                 name: display,
-                bundle_id: Some(id.to_owned()),
+                bundle_id: Some(exec_path),
                 path: path.to_string_lossy().into_owned(),
                 aliases,
                 last_used_at: None,
@@ -412,10 +419,10 @@ pub(super) fn exec_argv(exec: &str) -> Vec<String> {
     args
 }
 
-/// Basename of the program an `Exec=` argv starts, skipping `env` and its `VAR=value` /
-/// option words (`-u NAME` and `-C DIR` take a value); `None` when that program only launches
-/// others ([LAUNCHER_PROGRAMS]).
-pub(super) fn launched_program(argv: &[String]) -> Option<String> {
+/// The program word an `Exec=` argv starts, skipping `env` and its `VAR=value` / option words
+/// (`-u NAME` and `-C DIR` take a value); `None` when that program only launches others
+/// ([LAUNCHER_PROGRAMS]).
+fn launched_word(argv: &[String]) -> Option<&str> {
     let mut words = argv.iter().map(String::as_str);
     let mut first = words.next()?;
     if basename(first) == "env" {
@@ -429,7 +436,43 @@ pub(super) fn launched_program(argv: &[String]) -> Option<String> {
         };
     }
     let base = basename(first);
-    (!base.is_empty() && !LAUNCHER_PROGRAMS.contains(&base)).then(|| base.to_owned())
+    (!base.is_empty() && !LAUNCHER_PROGRAMS.contains(&base)).then_some(first)
+}
+
+/// Basename of the program an `Exec=` argv starts ([launched_word]).
+pub(super) fn launched_program(argv: &[String]) -> Option<String> {
+    launched_word(argv).map(|w| basename(w).to_owned())
+}
+
+/// The absolute path of an executable file: `word` itself when absolute, else the first
+/// absolute `PATH` folder holding it. A relative word with a `/` never resolves.
+pub(super) fn resolve_program(word: &str, path_var: Option<&OsString>) -> Option<String> {
+    if word.starts_with('/') {
+        return is_executable(Path::new(word)).then(|| word.to_owned());
+    }
+    if word.contains('/') {
+        return None;
+    }
+    goat2_engine_api::path_env::split_paths(path_var?)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(word))
+        .find(|candidate| is_executable(candidate))
+        .and_then(|found| found.to_str().map(str::to_owned))
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
 }
 
 fn basename(path: &str) -> &str {

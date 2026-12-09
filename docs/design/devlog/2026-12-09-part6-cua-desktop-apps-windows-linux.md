@@ -44,6 +44,30 @@ so `host_status.desktopApps` was false and the picker hidden; the live snapshot 
   through `PROTECTED_EXECUTABLES` and the name pattern (the bundle-id lists mirror Swift and
   stay unchanged).
 
+## C-Gate (Grok 4.7 xhigh, round 1 at `43d3a33878`): 0 P0, 1 P1, folded
+
+- P1: a Linux desktop file id could not be launched. The engine sends the approved id as
+  `bundle_id`; `launch_plan` turned it into `{"name": id}`, and the pinned driver
+  (`cua-driver-core/src/session_manifest.rs` `authorize_launch`) only authorizes a `name` /
+  `launch_path` that is an absolute path matching an `executable` grant, while its Linux
+  `launch_app` ignores `bundle_id`. This also failed for the driver's own `list_apps` ids.
+  Fixed two ways: a Linux entry's id is now the absolute program its `Exec=` runs (resolved
+  through `PATH`, executable bit checked; desktop file id kept as an alias; entries without
+  one, such as `flatpak run`, left out), and `launch_plan` sends an absolute-path id as
+  `launch_path` off macOS (`engine/launch.rs` admits a path id as an `executable` grant).
+- P2 folded: the engine passes `"windows"` while `launch_plan` expected v1's `"win32"`, so a
+  Windows `.exe` id went out as `name` through the AppsFolder lookup (4 s bound, 30 s
+  cooldown); `"windows"` now takes the Windows rules and the `.exe` goes out as `launch_path`.
+  An ANSI LinkInfo suffix offset of 0 (no suffix) appended header bytes to the path; now empty.
+  `PickerHost.exe` (seen in the Windows live run) joins the shell hosts; the image path buffer is
+  allocated before `OpenProcess`.
+- P2 not folded: shortcut arguments are not part of the id (two Chrome profile shortcuts list as
+  one Chrome row and launch without the profile flag); UWP apps, Linux window titles and the
+  Linux frontmost app are not listed. GOAT 1 took ids from the driver's `list_apps`
+  (`apps/desktop/src/cua/appCatalog.ts:45`) and kept its `launch_path`
+  (`apps/server/src/screenCode/DesktopLaunch.ts:63`); this host listing reads the OS directly
+  so it needs no running driver.
+
 Not listed: packaged (UWP) Windows apps (finding them needs WinRT PackageManager) and Linux
 window titles / frontmost app (needs the display server).
 
