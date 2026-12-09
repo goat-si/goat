@@ -1,0 +1,159 @@
+//! Cross-surface notification policy and client presence wire/disk contracts.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// Default desktop idle threshold (seconds) before the person is treated as away.
+pub const DEFAULT_AWAY_AFTER_SECS: u32 = 60;
+/// Minimum allowed `away_after_secs`.
+pub const MIN_AWAY_AFTER_SECS: u32 = 5;
+/// Maximum allowed `away_after_secs` (1 hour).
+pub const MAX_AWAY_AFTER_SECS: u32 = 3600;
+
+/// Default hold window (seconds) before escalating a `needs_you` ask to mobile when a desktop
+/// surface is actively focused.
+pub const DEFAULT_HELD_ESCALATION_SECS: u32 = 30;
+/// Maximum allowed `held_escalation_secs` (5 minutes).
+pub const MAX_HELD_ESCALATION_SECS: u32 = 300;
+
+/// When finished turns notify across surfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnCompleteNotificationMode {
+    /// Never notify for turn completions.
+    Off,
+    /// Notify when the person is unfocused or away from the thread (default).
+    #[default]
+    Unfocused,
+    /// Notify only for long-running turns (>= 60 s) when unfocused or away.
+    LongOnly,
+    /// Notify for finished turns on any thread not currently open on screen.
+    Always,
+}
+
+/// Optional wall-clock quiet hours window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct QuietHoursSettings {
+    /// Whether quiet hours suppression is active.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Start wall-clock time in 24-hour `HH:MM` format (for example `"22:00"`).
+    #[serde(default = "default_quiet_start")]
+    pub start: String,
+    /// End wall-clock time in 24-hour `HH:MM` format (for example `"08:00"`).
+    /// When `start == end`, quiet hours fail open (inactive).
+    #[serde(default = "default_quiet_end")]
+    pub end: String,
+    /// IANA timezone (for example `"America/New_York"`), `"UTC"`, `±HH:MM`, or `"local"` / `None`
+    /// for the host's local timezone. Invalid values fail open (inactive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub timezone: Option<String>,
+}
+
+fn default_quiet_start() -> String {
+    "22:00".to_owned()
+}
+
+fn default_quiet_end() -> String {
+    "08:00".to_owned()
+}
+
+impl Default for QuietHoursSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start: default_quiet_start(),
+            end: default_quiet_end(),
+            timezone: None,
+        }
+    }
+}
+
+impl QuietHoursSettings {
+    pub fn normalized(mut self) -> Self {
+        self.start = self.start.trim().to_owned();
+        self.end = self.end.trim().to_owned();
+        self.timezone = self
+            .timezone
+            .map(|tz| tz.trim().to_owned())
+            .filter(|tz| !tz.is_empty());
+        self
+    }
+}
+
+/// Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HostNotificationSettings {
+    /// Optional quiet hours window evaluated across host doorbell and desktop notifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub quiet_hours: Option<QuietHoursSettings>,
+    /// Policy for finished-turn notifications across desktop and mobile.
+    #[serde(default)]
+    pub turn_complete_mode: TurnCompleteNotificationMode,
+    /// Only send non-urgent mobile pushes when the person is away from desktop (default `true`).
+    #[serde(default = "default_true")]
+    pub phone_only_when_away: bool,
+    /// Seconds of desktop HID inactivity before treating the person as away (`5..=3600`).
+    #[serde(default = "default_away_after_secs")]
+    #[schemars(range(min = 5, max = 3600))]
+    pub away_after_secs: u32,
+    /// Seconds to hold a `needs_you` mobile push while a desktop window is actively focused
+    /// (`0..=300`, `0` disables holding).
+    #[serde(default = "default_held_escalation_secs")]
+    #[schemars(range(min = 0, max = 300))]
+    pub held_escalation_secs: u32,
+    /// When `true` (default), `needs_you` asks bypass quiet hours.
+    #[serde(default = "default_true")]
+    pub mute_exempt_needs_you: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_away_after_secs() -> u32 {
+    DEFAULT_AWAY_AFTER_SECS
+}
+
+fn default_held_escalation_secs() -> u32 {
+    DEFAULT_HELD_ESCALATION_SECS
+}
+
+impl Default for HostNotificationSettings {
+    fn default() -> Self {
+        Self {
+            quiet_hours: None,
+            turn_complete_mode: TurnCompleteNotificationMode::default(),
+            phone_only_when_away: true,
+            away_after_secs: DEFAULT_AWAY_AFTER_SECS,
+            held_escalation_secs: DEFAULT_HELD_ESCALATION_SECS,
+            mute_exempt_needs_you: true,
+        }
+    }
+}
+
+impl HostNotificationSettings {
+    pub fn normalized(mut self) -> Self {
+        self.quiet_hours = self.quiet_hours.map(QuietHoursSettings::normalized);
+        self.away_after_secs = self
+            .away_after_secs
+            .clamp(MIN_AWAY_AFTER_SECS, MAX_AWAY_AFTER_SECS);
+        self.held_escalation_secs = self.held_escalation_secs.min(MAX_HELD_ESCALATION_SECS);
+        self
+    }
+}
+
+/// Client surface category carried by `ClientFrame::SetClientPresence`.
+/// Paired phone sockets are always forced to `Mobile` on the host regardless of the frame value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientSurfaceKind {
+    Desktop,
+    Web,
+    Mobile,
+}

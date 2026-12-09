@@ -236,6 +236,8 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   // mod+shift+e (VS Code's Explorer focus) is composer.effort here.
   { key: "mod+alt+e", command: "files.toggleFocus", when: "fileViewFocus" },
   { key: "mod+shift+f", command: "projectSearch.toggle", when: "!terminalFocus" },
+  { key: "mod+,", command: "settings.open", when: "!terminalFocus" },
+  { key: "mod+shift+/", command: "shortcuts.help", when: "!terminalFocus" },
   { key: "mod+u", command: "usage.open", when: "!terminalFocus" },
   { key: "mod+shift+u", command: "workspace.nextNeedsAnswer", when: "!terminalFocus" },
   { key: "mod+alt+a", command: "theme.select", when: "!terminalFocus" },

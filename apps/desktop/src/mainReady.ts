@@ -9,6 +9,7 @@ import {
   safeInstallDesktopTray,
   syncWindowsStartMenuShortcutAumid,
 } from "./notifications/desktopPlatformIdentity.ts";
+import { MENU_ACTION_CHANNEL } from "./preview/channels.ts";
 import type { MainWindowContentsCommand, MainWindowZoomDirection } from "./window/DesktopApplicationMenu.ts";
 
 export function configurePreReadyDesktopIdentity(runtimeAppName: string, identity: DesktopChannelIdentity): void {
@@ -45,9 +46,13 @@ export function logDesktopStartup(input: {
   log(`forge helper: ${forgeHelperEntry ?? "none (forge providers are unavailable)"}`);
   log(`browser helper: ${browserHelperEntry ?? "none (headless browser helper is unavailable)"}`);
   log(`speech helper: ${speechHelperEntry ?? "none (local voice input is unavailable)"}`);
+  setDesktopAboutPanel(DISPLAY_NAME, versionLabel);
+}
+
+export function setDesktopAboutPanel(displayName: string, versionLabel: string): void {
   // v1 DesktopAppIdentity.configure: About shows the app version and the build commit.
   app.setAboutPanelOptions({
-    applicationName: DISPLAY_NAME,
+    applicationName: displayName,
     applicationVersion: app.getVersion(),
     version: versionLabel,
   });
@@ -172,6 +177,16 @@ export function desktopMenuActions(input: {
       : {}),
     zoomMain,
     runMainContentsCommand,
+    openSettings: () => {
+      activateTrayWindow();
+      const contents = mainWindow()?.webContents;
+      if (contents && !contents.isDestroyed()) contents.send(MENU_ACTION_CHANNEL, "open-settings");
+    },
+    openShortcutsHelp: () => {
+      activateTrayWindow();
+      const contents = mainWindow()?.webContents;
+      if (contents && !contents.isDestroyed()) contents.send(MENU_ACTION_CHANNEL, "open-shortcuts-help");
+    },
   };
   return applicationMenuActions;
 }

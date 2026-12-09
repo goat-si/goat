@@ -1,6 +1,6 @@
 //! Fleet control HTTP for the local UI (`/api/fleet/drain-state`, `cordon`, `uncordon`, `drain`,
-//! `complete-drain`, `hide`, `unhide`, `decommission`, `decommissions`) and the CORS helpers the host's HTTP routes share. Moved out of the
-//! goat2-host facade (#4438); drain mutations go fleet-wide through [crate::control::machine::set_machine_drain].
+//! `complete-drain`, `hide`, `unhide`, `home`, `home/step-down`, `decommission`, `decommissions`)
+//! and the CORS helpers the host's HTTP routes share. Moved out of the goat2-host facade (#4438).
 
 use axum::Router;
 use axum::routing::get;
@@ -70,8 +70,26 @@ struct FleetDrainMutationBody {
     node_id: String,
 }
 
-/// `POST /api/fleet/decommission` (#4437): the person's Fleet dialog. The UI token is the person, so there is no
-/// agent approval; a real run still needs `confirm` naming the machine.
+/// `POST /api/fleet/home`: promotes an eligible voting machine to Hub (Home).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FleetSetHomeBody {
+    node_id: String,
+    #[serde(default)]
+    confirm_switch: bool,
+    #[serde(default)]
+    confirm_takeover: bool,
+}
+
+/// `POST /api/fleet/home/step-down`: hands Hub (Home) leadership to another online voter.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FleetStepDownBody {
+    #[serde(default)]
+    target_node_id: Option<String>,
+}
+
+/// `POST /api/fleet/decommission` (#4437): the person's Fleet dialog.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FleetDecommissionBody {
@@ -92,6 +110,70 @@ fn fleet_auth_ok(headers: &axum::http::HeaderMap, ui_token: &str) -> bool {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .is_some_and(|given| goat2_host_kit::util::token_eq(given, ui_token))
+}
+
+fn json_err(
+    status: axum::http::StatusCode,
+    reason: &'static str,
+    message: &'static str,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    (
+        status,
+        axum::Json(json!({
+            "status": "error",
+            "error": { "code": "invalid_request", "reason": reason, "message": message, "retryable": false }
+        })),
+    )
+        .into_response()
+}
+
+fn hub_result_to_surface(
+    host: &Host,
+    res: Result<crate::control_plane::HubMutationOutcome, crate::control_plane::HubOpError>,
+) -> crate::api::SurfaceResult {
+    use crate::api::{ErrorCode, SurfaceError, SurfaceResult};
+    use crate::control_plane::HubOpErrorKind;
+    match res {
+        Ok(outcome) => {
+            host.notify_host_status();
+            SurfaceResult::ok(serde_json::to_value(outcome).unwrap_or_else(|_| json!({})))
+        }
+        Err(err) => {
+            let code = match err.kind {
+                HubOpErrorKind::InvalidRequest => ErrorCode::InvalidRequest,
+                HubOpErrorKind::NotFound => ErrorCode::NotFound,
+                HubOpErrorKind::FailedPrecondition => ErrorCode::FailedPrecondition,
+                HubOpErrorKind::Unavailable => ErrorCode::Unavailable,
+            };
+            SurfaceError {
+                code,
+                reason: err.reason.to_owned(),
+                message: err.message,
+                retryable: err.kind == HubOpErrorKind::Unavailable,
+                details: None,
+            }
+            .into()
+        }
+    }
+}
+
+fn fleet_snapshot_or_err(
+    host: &Host,
+) -> Result<goat2_contracts::FleetSnapshot, Box<crate::api::SurfaceResult>> {
+    match crate::api::WsHost::fleet(host) {
+        Some(Ok(snapshot)) => Ok(snapshot),
+        _ => Err(Box::new(
+            crate::api::SurfaceError {
+                code: crate::api::ErrorCode::Unavailable,
+                reason: "fleet_unavailable".to_owned(),
+                message: "Fleet snapshot is currently unavailable.".to_owned(),
+                retryable: true,
+                details: None,
+            }
+            .into(),
+        )),
+    }
 }
 
 fn surface_to_http(res: crate::api::SurfaceResult) -> axum::response::Response {
@@ -191,17 +273,19 @@ pub fn fleet_control_router(
         resp
     }
 
-    async fn handle_fleet_mutation<F>(
+    async fn handle_json_post<T, F>(
         state: &FleetControlState,
         headers: &HeaderMap,
         body: Body,
-        mutate: impl FnOnce(Host, String) -> F,
+        invalid_msg: &'static str,
+        mutate: impl FnOnce(Host, T) -> F,
     ) -> axum::response::Response
     where
+        T: serde::de::DeserializeOwned,
         F: std::future::Future<Output = crate::api::SurfaceResult>,
     {
-        // Authenticate BEFORE reading or parsing the request body so unauthenticated
-        // callers never trigger 400/415/422 parser errors or body buffering.
+        // Authenticate BEFORE reading or parsing the body so unauthenticated callers never trigger
+        // 400/415/422 parser errors or body buffering.
         let mut resp = if !fleet_auth_ok(headers, &state.ui_token) {
             StatusCode::UNAUTHORIZED.into_response()
         } else if headers
@@ -210,49 +294,21 @@ pub fn fleet_control_router(
             .and_then(|s| s.parse::<usize>().ok())
             .is_some_and(|len| len > FLEET_MUTATION_MAX_BODY_BYTES)
         {
-            (
+            json_err(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                axum::Json(json!({
-                    "status": "error",
-                    "error": {
-                        "code": "invalid_request",
-                        "reason": "payload_too_large",
-                        "message": "request body exceeds size limit",
-                        "retryable": false,
-                    }
-                })),
+                "payload_too_large",
+                "request body exceeds size limit",
             )
-                .into_response()
         } else {
             match axum::body::to_bytes(body, FLEET_MUTATION_MAX_BODY_BYTES).await {
-                Err(_) => (
+                Err(_) => json_err(
                     StatusCode::PAYLOAD_TOO_LARGE,
-                    axum::Json(json!({
-                        "status": "error",
-                        "error": {
-                            "code": "invalid_request",
-                            "reason": "payload_too_large",
-                            "message": "request body exceeds size limit",
-                            "retryable": false,
-                        }
-                    })),
-                )
-                    .into_response(),
-                Ok(bytes) => match serde_json::from_slice::<FleetDrainMutationBody>(&bytes) {
-                    Ok(parsed) => surface_to_http(mutate(state.host.clone(), parsed.node_id).await),
-                    Err(_) => (
-                        StatusCode::BAD_REQUEST,
-                        axum::Json(json!({
-                            "status": "error",
-                            "error": {
-                                "code": "invalid_request",
-                                "reason": "invalid_json",
-                                "message": "request body must be valid JSON",
-                                "retryable": false,
-                            }
-                        })),
-                    )
-                        .into_response(),
+                    "payload_too_large",
+                    "request body exceeds size limit",
+                ),
+                Ok(bytes) => match serde_json::from_slice::<T>(&bytes) {
+                    Ok(parsed) => surface_to_http(mutate(state.host.clone(), parsed).await),
+                    Err(_) => json_err(StatusCode::BAD_REQUEST, "invalid_json", invalid_msg),
                 },
             }
         };
@@ -261,82 +317,186 @@ pub fn fleet_control_router(
     }
 
     async fn post_cordon(
-        State(state): State<FleetControlState>,
-        headers: HeaderMap,
-        body: Body,
+        State(s): State<FleetControlState>,
+        h: HeaderMap,
+        b: Body,
     ) -> axum::response::Response {
-        // A bound remote machine cordons itself and every hub sees it (#4438).
-        handle_fleet_mutation(&state, &headers, body, |host, node_id| async move {
-            crate::control::machine::set_machine_drain(&host, &node_id, MachineDrainAction::Cordon)
+        handle_json_post::<FleetDrainMutationBody, _>(
+            &s,
+            &h,
+            b,
+            "request body must be valid JSON",
+            |host, p| async move {
+                crate::control::machine::set_machine_drain(
+                    &host,
+                    &p.node_id,
+                    MachineDrainAction::Cordon,
+                )
                 .await
-        })
+            },
+        )
         .await
     }
 
     async fn post_uncordon(
-        State(state): State<FleetControlState>,
-        headers: HeaderMap,
-        body: Body,
+        State(s): State<FleetControlState>,
+        h: HeaderMap,
+        b: Body,
     ) -> axum::response::Response {
-        handle_fleet_mutation(&state, &headers, body, |host, node_id| async move {
-            crate::control::machine::set_machine_drain(
-                &host,
-                &node_id,
-                MachineDrainAction::Uncordon,
-            )
-            .await
-        })
+        handle_json_post::<FleetDrainMutationBody, _>(
+            &s,
+            &h,
+            b,
+            "request body must be valid JSON",
+            |host, p| async move {
+                crate::control::machine::set_machine_drain(
+                    &host,
+                    &p.node_id,
+                    MachineDrainAction::Uncordon,
+                )
+                .await
+            },
+        )
         .await
     }
 
     async fn post_drain(
-        State(state): State<FleetControlState>,
-        headers: HeaderMap,
-        body: Body,
+        State(s): State<FleetControlState>,
+        h: HeaderMap,
+        b: Body,
     ) -> axum::response::Response {
-        handle_fleet_mutation(&state, &headers, body, |host, node_id| async move {
-            crate::control::machine::set_machine_drain(&host, &node_id, MachineDrainAction::Drain)
+        handle_json_post::<FleetDrainMutationBody, _>(
+            &s,
+            &h,
+            b,
+            "request body must be valid JSON",
+            |host, p| async move {
+                crate::control::machine::set_machine_drain(
+                    &host,
+                    &p.node_id,
+                    MachineDrainAction::Drain,
+                )
                 .await
-        })
+            },
+        )
         .await
     }
 
     async fn post_complete_drain(
-        State(state): State<FleetControlState>,
-        headers: HeaderMap,
-        body: Body,
+        State(s): State<FleetControlState>,
+        h: HeaderMap,
+        b: Body,
     ) -> axum::response::Response {
-        handle_fleet_mutation(&state, &headers, body, |host, node_id| async move {
-            crate::control::machine::set_machine_drain(
-                &host,
-                &node_id,
-                MachineDrainAction::CompleteDrain,
-            )
-            .await
-        })
+        handle_json_post::<FleetDrainMutationBody, _>(
+            &s,
+            &h,
+            b,
+            "request body must be valid JSON",
+            |host, p| async move {
+                crate::control::machine::set_machine_drain(
+                    &host,
+                    &p.node_id,
+                    MachineDrainAction::CompleteDrain,
+                )
+                .await
+            },
+        )
         .await
     }
 
-    /// Hide a bound machine from this hub's fleet views, or show it again (#4438).
     async fn post_hide(
-        State(state): State<FleetControlState>,
-        headers: HeaderMap,
-        body: Body,
+        State(s): State<FleetControlState>,
+        h: HeaderMap,
+        b: Body,
     ) -> axum::response::Response {
-        handle_fleet_mutation(&state, &headers, body, |host, node_id| async move {
-            crate::control::machine::set_machine_hidden(&host, &node_id, true)
-        })
+        handle_json_post::<FleetDrainMutationBody, _>(
+            &s,
+            &h,
+            b,
+            "request body must be valid JSON",
+            |host, p| async move {
+                crate::control::machine::set_machine_hidden(&host, &p.node_id, true)
+            },
+        )
         .await
     }
 
     async fn post_unhide(
-        State(state): State<FleetControlState>,
-        headers: HeaderMap,
-        body: Body,
+        State(s): State<FleetControlState>,
+        h: HeaderMap,
+        b: Body,
     ) -> axum::response::Response {
-        handle_fleet_mutation(&state, &headers, body, |host, node_id| async move {
-            crate::control::machine::set_machine_hidden(&host, &node_id, false)
-        })
+        handle_json_post::<FleetDrainMutationBody, _>(
+            &s,
+            &h,
+            b,
+            "request body must be valid JSON",
+            |host, p| async move {
+                crate::control::machine::set_machine_hidden(&host, &p.node_id, false)
+            },
+        )
+        .await
+    }
+
+    async fn post_set_home(
+        State(s): State<FleetControlState>,
+        h: HeaderMap,
+        b: Body,
+    ) -> axum::response::Response {
+        handle_json_post::<FleetSetHomeBody, _>(
+            &s,
+            &h,
+            b,
+            "request body must be a Hub change request",
+            |host, p| async move {
+                let snapshot = match fleet_snapshot_or_err(&host) {
+                    Ok(snap) => snap,
+                    Err(err) => return *err,
+                };
+                let res = host
+                    .control_plane()
+                    .set_hub_home(
+                        &snapshot,
+                        crate::control_plane::SetHubRequest {
+                            node_id: p.node_id,
+                            confirm_switch: p.confirm_switch,
+                            confirm_takeover: p.confirm_takeover,
+                        },
+                    )
+                    .await;
+                hub_result_to_surface(&host, res)
+            },
+        )
+        .await
+    }
+
+    async fn post_step_down_home(
+        State(s): State<FleetControlState>,
+        h: HeaderMap,
+        b: Body,
+    ) -> axum::response::Response {
+        handle_json_post::<FleetStepDownBody, _>(
+            &s,
+            &h,
+            b,
+            "request body must be a Hub step-down request",
+            |host, p| async move {
+                let snapshot = match fleet_snapshot_or_err(&host) {
+                    Ok(snap) => snap,
+                    Err(err) => return *err,
+                };
+                let res = host
+                    .control_plane()
+                    .step_down_hub_home(
+                        &snapshot,
+                        crate::control_plane::StepDownHubRequest {
+                            target_node_id: p.target_node_id,
+                        },
+                    )
+                    .await;
+                hub_result_to_surface(&host, res)
+            },
+        )
         .await
     }
 
@@ -359,47 +519,34 @@ pub fn fleet_control_router(
 
     /// Start, preview, resume or abort a machine decommission (#4437).
     async fn post_decommission(
-        State(state): State<FleetControlState>,
-        headers: HeaderMap,
-        body: Body,
+        State(s): State<FleetControlState>,
+        h: HeaderMap,
+        b: Body,
     ) -> axum::response::Response {
-        let mut resp = if !fleet_auth_ok(&headers, &state.ui_token) {
-            StatusCode::UNAUTHORIZED.into_response()
-        } else {
-            match axum::body::to_bytes(body, FLEET_MUTATION_MAX_BODY_BYTES).await {
-                Err(_) => (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    axum::Json(json!({"status": "error", "error": {"code": "invalid_request", "reason": "payload_too_large", "message": "request body exceeds size limit", "retryable": false}})),
+        handle_json_post::<FleetDecommissionBody, _>(
+            &s,
+            &h,
+            b,
+            "request body must be a decommission request",
+            |host, p| async move {
+                let mut res = crate::control::decommission::run_decommission(
+                    &host,
+                    crate::control::decommission::DecommissionRequest {
+                        node_id: p.node_id,
+                        options: p.options,
+                        dry_run: p.dry_run,
+                        confirm: p.confirm,
+                        abort: p.abort,
+                    },
                 )
-                    .into_response(),
-                Ok(bytes) => match serde_json::from_slice::<FleetDecommissionBody>(&bytes) {
-                    Ok(b) => {
-                        let mut res = crate::control::decommission::run_decommission(
-                            &state.host,
-                            crate::control::decommission::DecommissionRequest {
-                                node_id: b.node_id,
-                                options: b.options,
-                                dry_run: b.dry_run,
-                                confirm: b.confirm,
-                                abort: b.abort,
-                            },
-                        )
-                        .await;
-                        if let crate::api::SurfaceResult::Ok { ref mut value, .. } = res {
-                            crate::control::redact_host_value(&state.host, value);
-                        }
-                        surface_to_http(res)
-                    }
-                    Err(_) => (
-                        StatusCode::BAD_REQUEST,
-                        axum::Json(json!({"status": "error", "error": {"code": "invalid_request", "reason": "invalid_json", "message": "request body must be a decommission request", "retryable": false}})),
-                    )
-                        .into_response(),
-                },
-            }
-        };
-        attach_origin_cors(&state.http_guard, &headers, &mut resp);
-        resp
+                .await;
+                if let crate::api::SurfaceResult::Ok { ref mut value, .. } = res {
+                    crate::control::redact_host_value(&host, value);
+                }
+                res
+            },
+        )
+        .await
     }
 
     Router::new()
@@ -432,6 +579,14 @@ pub fn fleet_control_router(
         .route(
             "/api/fleet/unhide",
             post(post_unhide).options(preflight_post),
+        )
+        .route(
+            "/api/fleet/home",
+            post(post_set_home).options(preflight_post),
+        )
+        .route(
+            "/api/fleet/home/step-down",
+            post(post_step_down_home).options(preflight_post),
         )
         .with_state(FleetControlState {
             host,

@@ -1,4 +1,4 @@
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import type { PenMachine } from "../../connection/penMachines";
 import type { PairingView } from "../../connection/penPairing";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -6,6 +6,8 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
+import type { NotificationStatus } from "../../lib/useNotificationPermissionStatus";
+import { formatNotPairedReason } from "./pairingErrorCopy";
 
 export type PenIdentityState = "idle" | "identifying" | "completed" | "pending" | "refused";
 
@@ -14,8 +16,18 @@ export interface PairingViewCardProps {
   readonly error: string | null;
   readonly identityState?: PenIdentityState;
   readonly codeInput?: string;
+  /** Preserves the 6-digit SAS code while `checking` runs after a network switch or pause. */
+  readonly lastPairingCode?: string | null;
+  /** Live network-change or offline hint shown while pairing is active. */
+  readonly networkNotice?: string | null;
+  readonly isOffline?: boolean;
+  readonly notificationStatus?: NotificationStatus;
   readonly onChangeCodeInput?: (value: string) => void;
   readonly onScanAgain?: () => void;
+  readonly onCancelPairing?: () => void;
+  readonly onDiscardPending?: () => void;
+  readonly onOpenSettings?: () => void;
+  readonly onEnableNotifications?: () => void;
   readonly onDone?: () => void;
 }
 
@@ -83,7 +95,7 @@ function ActionButton(props: {
       disabled={props.disabled}
       onPress={props.onPress}
       className={cn(
-        "min-h-10 self-start rounded-full px-4 py-2 active:opacity-70",
+        "min-h-11 self-start items-center justify-center rounded-full px-4 py-2.5 active:opacity-70",
         primary ? "bg-foreground" : "bg-subtle-strong",
         props.disabled ? "opacity-50" : undefined,
       )}
@@ -102,7 +114,23 @@ function ActionButton(props: {
 
 export function PairingViewCard(props: PairingViewCardProps) {
   const gt = useSafeGT();
-  const { view, error, identityState, codeInput, onChangeCodeInput, onScanAgain, onDone } = props;
+  const {
+    view,
+    error,
+    identityState,
+    codeInput,
+    lastPairingCode,
+    networkNotice,
+    isOffline,
+    notificationStatus,
+    onChangeCodeInput,
+    onScanAgain,
+    onCancelPairing,
+    onDiscardPending,
+    onOpenSettings,
+    onEnableNotifications,
+    onDone,
+  } = props;
 
   if (view?.tag === "superseded") {
     return null;
@@ -137,22 +165,38 @@ export function PairingViewCard(props: PairingViewCardProps) {
   switch (view.tag) {
     case "dialling": {
       content = (
-        <View collapsable={false} className="flex-row items-center gap-3">
-          <AppActivityIndicator />
-          <Text className="min-w-0 flex-1 text-base text-foreground">
-            {view.replacing ? gt("Replacing existing phone key…") : gt("Connecting to machine…")}
-          </Text>
+        <View collapsable={false} className="gap-3">
+          <View collapsable={false} className="flex-row items-center gap-3">
+            <AppActivityIndicator />
+            <Text className="min-w-0 flex-1 text-base text-foreground">
+              {view.replacing ? gt("Replacing existing phone key…") : gt("Connecting to machine…")}
+            </Text>
+          </View>
+          {networkNotice ? (
+            <Text className="text-sm leading-normal text-foreground-muted">{networkNotice}</Text>
+          ) : null}
+          {onCancelPairing ? (
+            <ActionButton label={gt("Cancel")} onPress={onCancelPairing} />
+          ) : null}
         </View>
       );
       break;
     }
     case "requesting": {
       content = (
-        <View collapsable={false} className="flex-row items-center gap-3">
-          <AppActivityIndicator />
-          <Text className="min-w-0 flex-1 text-base text-foreground">
-            {gt("Sending pairing request…")}
-          </Text>
+        <View collapsable={false} className="gap-3">
+          <View collapsable={false} className="flex-row items-center gap-3">
+            <AppActivityIndicator />
+            <Text className="min-w-0 flex-1 text-base text-foreground">
+              {gt("Sending pairing request…")}
+            </Text>
+          </View>
+          {networkNotice ? (
+            <Text className="text-sm leading-normal text-foreground-muted">{networkNotice}</Text>
+          ) : null}
+          {onCancelPairing ? (
+            <ActionButton label={gt("Cancel")} onPress={onCancelPairing} />
+          ) : null}
         </View>
       );
       break;
@@ -171,6 +215,7 @@ export function PairingViewCard(props: PairingViewCardProps) {
             </Text>
             <Text
               selectable
+              tabular
               accessibilityLabel={gt("Verification code {code}", { code: formattedCode })}
               className="font-mono text-3xl font-goat-semibold tracking-widest text-foreground"
             >
@@ -180,6 +225,9 @@ export function PairingViewCard(props: PairingViewCardProps) {
               {gt("Confirm this 6-digit code matches GOAT Desktop, then approve on your computer.")}
             </Text>
           </View>
+          {networkNotice ? (
+            <Text className="text-sm leading-normal text-foreground-muted">{networkNotice}</Text>
+          ) : null}
           {onChangeCodeInput ? (
             <View collapsable={false} className="gap-2">
               <AppTextInput
@@ -191,53 +239,93 @@ export function PairingViewCard(props: PairingViewCardProps) {
                 onChangeText={(text) => onChangeCodeInput(text.replace(/\D/g, "").slice(0, 6))}
               />
               {hasSixDigits ? (
-                <View collapsable={false} className="flex-row items-center gap-2">
-                  <SymbolView
-                    name={codesMatch ? "checkmark.circle.fill" : "xmark.circle.fill"}
-                    size={18}
-                    tintColorClassName={
-                      codesMatch ? "accent-foreground" : "accent-danger-foreground"
-                    }
-                    type="monochrome"
-                  />
-                  <Text
-                    className={cn(
-                      "min-w-0 flex-1 text-sm leading-normal",
-                      codesMatch ? "text-foreground" : "text-danger-foreground",
-                    )}
-                  >
-                    {codesMatch
-                      ? gt("Codes match. Approve on GOAT Desktop.")
-                      : gt("Code does not match. Decline on GOAT Desktop.")}
-                  </Text>
+                <View
+                  collapsable={false}
+                  accessibilityLiveRegion="assertive"
+                  className="gap-2"
+                >
+                  <View collapsable={false} className="flex-row items-center gap-2">
+                    <SymbolView
+                      name={codesMatch ? "checkmark.circle.fill" : "xmark.circle.fill"}
+                      size={18}
+                      tintColorClassName={
+                        codesMatch ? "accent-foreground" : "accent-danger-foreground"
+                      }
+                      type="monochrome"
+                    />
+                    <Text
+                      className={cn(
+                        "min-w-0 flex-1 text-sm leading-normal",
+                        codesMatch ? "text-foreground" : "text-danger-foreground",
+                      )}
+                    >
+                      {codesMatch
+                        ? gt("Codes match. Approve on GOAT Desktop.")
+                        : gt("Code does not match. Decline on GOAT Desktop.")}
+                    </Text>
+                  </View>
+                  {!codesMatch && onCancelPairing ? (
+                    <ActionButton label={gt("Cancel pairing")} onPress={onCancelPairing} />
+                  ) : null}
                 </View>
               ) : null}
             </View>
+          ) : null}
+          {onCancelPairing && !(hasSixDigits && !codesMatch) ? (
+            <ActionButton label={gt("Cancel")} onPress={onCancelPairing} />
           ) : null}
         </View>
       );
       break;
     }
     case "checking": {
+      const preservedCode = lastPairingCode ? formatPairingCode(lastPairingCode) : null;
       content = (
-        <View collapsable={false} className="gap-2">
+        <View collapsable={false} className="gap-3">
           <View collapsable={false} className="flex-row items-center gap-3">
             <AppActivityIndicator />
             <Text className="min-w-0 flex-1 text-base font-goat-medium text-foreground">
               {gt("Checking pairing status…")}
             </Text>
           </View>
+          {preservedCode ? (
+            <View collapsable={false} className="gap-1">
+              <Text className="text-xs font-goat-medium text-foreground-muted">
+                {gt("Verification code")}
+              </Text>
+              <Text
+                selectable
+                tabular
+                accessibilityLabel={gt("Verification code {code}", { code: preservedCode })}
+                className="font-mono text-2xl font-goat-semibold tracking-widest text-foreground"
+              >
+                {preservedCode}
+              </Text>
+            </View>
+          ) : null}
           <Text className="text-sm leading-normal text-foreground-muted">
-            {gt(
-              "Verifying approval from GOAT Desktop. Keep your machine online while confirmation completes.",
-            )}
+            {networkNotice ??
+              gt(
+                "Verifying approval from GOAT Desktop. Keep your machine online while confirmation completes.",
+              )}
           </Text>
+          {onCancelPairing || onScanAgain ? (
+            <View collapsable={false} className="flex-row flex-wrap gap-2">
+              {onCancelPairing ? (
+                <ActionButton label={gt("Cancel pairing")} onPress={onCancelPairing} />
+              ) : null}
+              {onScanAgain ? <ActionButton label={gt("Scan again")} onPress={onScanAgain} /> : null}
+            </View>
+          ) : null}
         </View>
       );
       break;
     }
     case "paired": {
       const statusCopy = formatIdentityStatus(identityState, gt);
+      const notificationAction = onEnableNotifications ?? onOpenSettings;
+      const showNotificationRecovery =
+        notificationStatus === "disabled" && notificationAction !== undefined;
       content = (
         <View collapsable={false} className="gap-3">
           <View collapsable={false} className="flex-row items-start gap-3">
@@ -265,7 +353,26 @@ export function PairingViewCard(props: PairingViewCardProps) {
               ) : null}
             </View>
           </View>
-          <View collapsable={false} className="flex-row items-center gap-2">
+          {showNotificationRecovery ? (
+            <View
+              collapsable={false}
+              className="gap-2 rounded-2xl border border-border-subtle bg-card p-3"
+            >
+              <Text className="text-sm font-goat-medium text-foreground">
+                {gt("Notifications are off")}
+              </Text>
+              <Text className="text-sm leading-normal text-foreground-muted">
+                {gt(
+                  "Allow notifications so you know when an agent finishes or needs approval.",
+                )}
+              </Text>
+              <ActionButton
+                label={gt("Enable notifications")}
+                onPress={notificationAction}
+              />
+            </View>
+          ) : null}
+          <View collapsable={false} className="flex-row flex-wrap items-center gap-2">
             {onDone ? <ActionButton label={gt("Done")} onPress={onDone} tone="primary" /> : null}
             {identityState === "refused" && onScanAgain ? (
               <ActionButton label={gt("Scan again")} onPress={onScanAgain} />
@@ -300,6 +407,11 @@ export function PairingViewCard(props: PairingViewCardProps) {
       break;
     }
     case "not-paired": {
+      const formatted = formatNotPairedReason(
+        view.reason,
+        { isIos: Platform.OS === "ios", ...(isOffline !== undefined ? { isOffline } : {}) },
+        gt,
+      );
       content = (
         <View collapsable={false} className="gap-3">
           <View collapsable={false} className="flex-row items-start gap-3">
@@ -311,10 +423,17 @@ export function PairingViewCard(props: PairingViewCardProps) {
             />
             <View collapsable={false} className="min-w-0 flex-1 gap-1">
               <Text className="text-base font-goat-medium text-foreground">{gt("Not paired")}</Text>
-              <Text className="text-sm leading-normal text-foreground-muted">{view.reason}</Text>
+              <Text className="text-sm leading-normal text-foreground-muted">
+                {formatted.message}
+              </Text>
             </View>
           </View>
-          {onScanAgain ? <ActionButton label={gt("Scan again")} onPress={onScanAgain} /> : null}
+          <View collapsable={false} className="flex-row flex-wrap gap-2">
+            {formatted.showLocalNetworkSettings && onOpenSettings ? (
+              <ActionButton label={gt("Open Settings")} onPress={onOpenSettings} tone="primary" />
+            ) : null}
+            {onScanAgain ? <ActionButton label={gt("Scan again")} onPress={onScanAgain} /> : null}
+          </View>
         </View>
       );
       break;
@@ -338,7 +457,13 @@ export function PairingViewCard(props: PairingViewCardProps) {
               </Text>
             </View>
           </View>
-          {onScanAgain ? <ActionButton label={gt("Scan again")} onPress={onScanAgain} /> : null}
+          <View collapsable={false} className="flex-row flex-wrap gap-2">
+            {onDiscardPending ? (
+              <ActionButton label={gt("Discard and scan again")} onPress={onDiscardPending} />
+            ) : onScanAgain ? (
+              <ActionButton label={gt("Scan again")} onPress={onScanAgain} />
+            ) : null}
+          </View>
         </View>
       );
       break;
@@ -361,16 +486,21 @@ export function PairingViewCard(props: PairingViewCardProps) {
     }
     case "pending-unresolved": {
       content = (
-        <View collapsable={false} className="flex-row items-start gap-3">
-          <SymbolView
-            name="info.circle"
-            size={22}
-            tintColorClassName="accent-icon-muted"
-            type="monochrome"
-          />
-          <Text className="min-w-0 flex-1 text-sm leading-normal text-foreground-muted">
-            {gt("An earlier pairing attempt is still pending for this machine.")}
-          </Text>
+        <View collapsable={false} className="gap-3">
+          <View collapsable={false} className="flex-row items-start gap-3">
+            <SymbolView
+              name="info.circle"
+              size={22}
+              tintColorClassName="accent-icon-muted"
+              type="monochrome"
+            />
+            <Text className="min-w-0 flex-1 text-sm leading-normal text-foreground-muted">
+              {gt("An earlier pairing attempt is still pending for this machine.")}
+            </Text>
+          </View>
+          {onDiscardPending ? (
+            <ActionButton label={gt("Discard and scan again")} onPress={onDiscardPending} />
+          ) : null}
         </View>
       );
       break;
@@ -452,7 +582,6 @@ function formatMachineSubtitle(
       isRefused: false,
     };
   }
-  // A machine paired from a QR with no relay (no GOAT account) is dialled on its direct addresses only.
   const relaySuffix =
     machine.relays.length === 0
       ? gt("Tailscale or same network")

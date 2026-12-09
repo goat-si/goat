@@ -325,7 +325,11 @@ pub fn claim_of(state: &ToolState) -> Claim {
                 target_value
                     .get("path")
                     .and_then(Value::as_str)
-                    .map(str::to_owned)
+                    // The server routes goat_call to a tool by name too (goat_screen_run).
+                    .map(|path| match path {
+                        "goat_screen_run" => "screen.run".to_owned(),
+                        path => path.to_owned(),
+                    })
             })
             .flatten();
         let classified = if call.tool == "goat_call" {

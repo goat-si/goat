@@ -48,13 +48,24 @@ export interface EarlyAccessRedeemCardProps {
 }
 
 const EARLY_ACCESS_CODE_RE = /^GOAT-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+const UNICODE_DASH_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/gu;
+const EMBEDDED_EARLY_ACCESS_RE = /GOAT[-\s]*([A-Z0-9]{4})[-\s]*([A-Z0-9]{4})/;
 
 export function normalizeEarlyAccessCode(raw: string): string {
-  return raw.trim().toUpperCase();
+  const cleaned = raw.replace(UNICODE_DASH_RE, "-").trim().toUpperCase();
+  const embedded = EMBEDDED_EARLY_ACCESS_RE.exec(cleaned);
+  if (embedded) return `GOAT-${embedded[1]}-${embedded[2]}`;
+  return cleaned;
 }
 
 export function isValidEarlyAccessCode(raw: string): boolean {
   return EARLY_ACCESS_CODE_RE.test(normalizeEarlyAccessCode(raw));
+}
+
+export function formatEarlyAccessInputChange(raw: string): string {
+  const bounded = raw.slice(0, 256);
+  const normalized = normalizeEarlyAccessCode(bounded);
+  return EARLY_ACCESS_CODE_RE.test(normalized) ? normalized : bounded;
 }
 
 function isUnlockedStatus(summary: EarlyAccessSummary | null | undefined): boolean {
@@ -332,7 +343,7 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
               type="text"
               value={codeInput}
               onChange={(event) => {
-                setCodeInput(event.target.value.trim().toUpperCase().slice(0, 14));
+                setCodeInput(formatEarlyAccessInputChange(event.target.value));
                 if (errorMessage) setErrorMessage(null);
               }}
               placeholder={webT("settings.account.earlyAccessCodePlaceholder")}

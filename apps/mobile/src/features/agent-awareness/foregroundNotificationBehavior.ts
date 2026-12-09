@@ -19,11 +19,11 @@ const SUPPRESS: NotificationBehavior = {
 
 /**
  * Whether an alert that arrives while the app is open stays silent:
- * - A bot reply or needs_you for the exact thread the person is looking at (same machine and thread)
- *   is silenced.
+ * - A bot reply, turn completion/failure, or needs_you for the exact thread the person is looking at
+ *   (same machine and thread) is silenced.
  * - A needs_you is also silenced when the person is already viewing the Inbox (/decisions or Home
  *   Inbox tab), where waiting asks appear live.
- * - Replies or asks for other threads, or that do not name their machine, still show.
+ * - Replies, turn updates, or asks for other threads, or that do not name their machine, still show.
  */
 export function shouldSuppressForegroundAlert(input: {
   readonly appActive: boolean;

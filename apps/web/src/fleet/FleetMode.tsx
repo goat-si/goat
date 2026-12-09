@@ -15,6 +15,7 @@ import { useState } from "react";
 
 import { SETTINGS_ACCOUNT_PATH } from "../settings/AccountSettingsPage.tsx";
 import { MachinesSettingsMain, type MachinesSubpage } from "../settings/MachinesSettingsPage.tsx";
+import { resolveLiveFleetHubCallbacks } from "./fleetControlClient.ts";
 import { useWebT } from "../i18n/index.ts";
 import { Button, INK, LINE, text } from "../providers/ui.tsx";
 import { addMachineFleet, useAddMachine } from "./useAddMachine.tsx";
@@ -303,6 +304,8 @@ export function FleetMode(props: {
         <MachinesSettingsMain
           machineId={detailsState.machineId}
           subpage={detailsState.subpage}
+          onSetHome={resolveLiveFleetHubCallbacks()?.onSetHome}
+          onStepDown={resolveLiveFleetHubCallbacks()?.onStepDown}
           onSelect={(machineId) => setDetailsState({ open: true, machineId })}
           onSubpageChange={(subpage) => setDetailsState((prev) => ({ ...prev, subpage }))}
         />

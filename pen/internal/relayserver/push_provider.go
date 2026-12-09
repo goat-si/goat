@@ -11,9 +11,21 @@ import (
 
 // Push notification kinds a host may ring.
 const (
-	PushKindBotReply = "bot_reply"
-	PushKindNeedsYou = "needs_you"
+	PushKindBotReply      = "bot_reply"
+	PushKindNeedsYou      = "needs_you"
+	PushKindTurnCompleted = "turn_completed"
+	PushKindTurnFailed    = "turn_failed"
 )
+
+// ValidPushKind reports whether kind is a supported doorbell notification kind.
+func ValidPushKind(kind string) bool {
+	switch kind {
+	case PushKindBotReply, PushKindNeedsYou, PushKindTurnCompleted, PushKindTurnFailed:
+		return true
+	default:
+		return false
+	}
+}
 
 // Push device platforms and gateway environments (pen/mobile/push.go uses the same strings).
 const (

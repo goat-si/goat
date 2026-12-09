@@ -379,12 +379,14 @@ fn tailscale_programs() -> Vec<String> {
     out
 }
 
+/// This machine's observed `(self_ipv4, magic_dns)` pair.
+type SelfTailscale = (Option<String>, Option<String>);
+
 /// Process-wide non-blocking cache of this machine's last observed Tailscale IPv4 and MagicDNS name.
 /// Updated whenever [read_tailscale] runs (or explicitly via [record_self_tailscale]); read by peer
 /// status snapshots without ever spawning a subprocess or adding state to `host_core::Inner`.
-static SELF_TAILSCALE_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<Option<(Option<String>, Option<String>)>>,
-> = std::sync::OnceLock::new();
+static SELF_TAILSCALE_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<SelfTailscale>>> =
+    std::sync::OnceLock::new();
 
 /// Record this machine's observed Tailscale IPv4 and MagicDNS name in the process cache.
 pub fn record_self_tailscale(ipv4: Option<String>, dns_name: Option<String>) {
@@ -396,7 +398,7 @@ pub fn record_self_tailscale(ipv4: Option<String>, dns_name: Option<String>) {
 
 /// Non-blocking read of this machine's last observed `(self_ipv4, magic_dns)`. Returns `(None, None)`
 /// before any [read_tailscale] has run or when Tailscale is not running.
-pub fn cached_self_tailscale() -> (Option<String>, Option<String>) {
+pub fn cached_self_tailscale() -> SelfTailscale {
     let Some(slot) = SELF_TAILSCALE_CACHE.get() else {
         return (None, None);
     };

@@ -10,6 +10,8 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]host[\\/]demo(FleetMachines|FleetUsage|PullRequests|ManyThreads|MeshLoad|OwnerLoad|PerfSubagents|PerfThreads|Presets)\.ts$/,
   // ?fake= verification scenes' UI state: main.tsx imports it only when ?fake= is set.
   /[\\/]src[\\/]scenes\.ts$/,
+  // ?v1fixture CSS scoping fixture (e2e/v1fixture.spec.ts): main.tsx loads it through loadV1Fixture only for that address.
+  /[\\/]v1[\\/]seam[\\/]fixture[\\/]/,
   // Deferred v1 surfaces (v1/seam/goat2/surfaces.ts deferredSurface).
   /[\\/]v1[\\/]seam[\\/]goat2[\\/]rightPanel[\\/]V1ThreadRightPanel\.tsx$/,
   /[\\/]v1[\\/]seam[\\/]goat2[\\/]fleet[\\/]FleetScreen\.tsx$/,

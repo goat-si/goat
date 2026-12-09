@@ -42,4 +42,51 @@ describe("providerSanitize", () => {
     );
     expect(droppedProviderFieldsWarning("codex", [])).toBeNull();
   });
+
+  it("preserves valid videoInput capabilities and drops only malformed videoInput", () => {
+    const validDropped: DroppedProviderFields = [];
+    const valid = sanitizeProviderModel(
+      {
+        slug: "gemini-4-neon",
+        name: "Gemini 4 Neon",
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [],
+          videoInput: {
+            maxBytes: 20 * 1024 * 1024,
+            maxTotalBytes: 30 * 1024 * 1024,
+            mimeTypes: ["video/mp4", "video/webm"],
+          },
+        },
+      },
+      validDropped,
+    );
+    expect(valid?.capabilities?.videoInput).toEqual({
+      maxBytes: 20 * 1024 * 1024,
+      maxTotalBytes: 30 * 1024 * 1024,
+      mimeTypes: ["video/mp4", "video/webm"],
+    });
+    expect(validDropped).toEqual([]);
+
+    const malformedDropped: DroppedProviderFields = [];
+    const malformed = sanitizeProviderModel(
+      {
+        slug: "gemini-4-neon",
+        name: "Gemini 4 Neon",
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [],
+          videoInput: {
+            maxBytes: 0,
+            maxTotalBytes: 100,
+            mimeTypes: ["video/mp4"],
+          },
+        },
+      },
+      malformedDropped,
+    );
+    expect(malformed?.slug).toBe("gemini-4-neon");
+    expect(malformed?.capabilities?.videoInput).toBeUndefined();
+    expect(malformedDropped).toContain("models.capabilities.videoInput");
+  });
 });

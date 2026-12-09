@@ -39,6 +39,11 @@ describe("desktop boot bundle", async () => {
       "shell/externalLauncher.ts",
       "tray/DesktopTray.ts",
       "cliShim.ts",
+      // Reached only through the installed tray or renderer IPC (P4-A): the tray emergency stop, the tray menu payload
+      // parser and file drags.
+      "tray/stopComputerUse.ts",
+      "tray/trayMenuPayload.ts",
+      "shell/fileDrag.ts",
     ]) {
       assert.equal(boot.modules.has(lazy), false, lazy + " is in the boot chunk again");
     }

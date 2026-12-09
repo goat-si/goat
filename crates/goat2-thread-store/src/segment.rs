@@ -54,8 +54,14 @@ pub fn list(dir: &Path, remove_partials: bool) -> io::Result<Vec<Segment>> {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if name.starts_with(PREFIX) && name.ends_with(PARTIAL) {
-            if remove_partials {
-                fs::remove_file(entry.path())?;
+            if remove_partials && let Err(e) = fs::remove_file(entry.path()) {
+                // Skipped either way: a partial that another process holds without delete
+                // sharing (Windows os error 32 or 5: a scanner, an indexer, a backup tool) stays
+                // for the next start instead of making the thread's history unreadable
+                // (docs/design/windows-landmine-audit.md unlink-while-open-ebusy).
+                if !(cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))) {
+                    return Err(e);
+                }
             }
             continue;
         }
@@ -309,6 +315,34 @@ mod tests {
         assert_eq!(parse_name("goat.9-4.jsonl.zst"), None);
         assert_eq!(parse_name("goat.jsonl"), None);
         assert_eq!(parse_name("goat.1-4.jsonl.zst.partial"), None);
+    }
+
+    /// A leftover partial that another process holds without delete sharing (a scanner, an
+    /// indexer, a backup tool reading the file a crash left) cannot be deleted on Windows (os error
+    /// 32). It is skipped either way, so the listing goes on and the next start removes it; the
+    /// thread's history stays readable (docs/design/windows-landmine-audit.md
+    /// unlink-while-open-ebusy).
+    #[cfg(windows)]
+    #[test]
+    fn a_held_leftover_partial_does_not_fail_the_listing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(file_name(1, 9)), b"").unwrap();
+        let partial = dir.path().join(format!("{}{PARTIAL}", file_name(10, 20)));
+        fs::write(&partial, b"").unwrap();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE.
+        let reader = OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2)
+            .open(&partial)
+            .unwrap();
+        let listed = list(dir.path(), true).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].first, listed[0].last), (1, 9));
+        assert!(partial.exists(), "kept for the next start");
+        drop(reader);
+        assert_eq!(list(dir.path(), true).unwrap().len(), 1);
+        assert!(!partial.exists(), "removed once released");
     }
 
     #[test]

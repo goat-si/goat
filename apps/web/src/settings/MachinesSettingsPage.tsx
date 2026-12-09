@@ -4,6 +4,7 @@ import { localizeHostError } from "../i18n/hostErrors";
 // host-wired machine controls, capability-gated device pairing, and live diagnostics disclosure.
 import { useEffect, useRef, useState } from "react";
 import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
+import { summarizeFleetHub } from "@goat2/client";
 import { ProviderUpdatesAction, V1Boundary } from "@v1/surfaces";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { useFleetControlSync, type FleetControlSyncResult } from "../fleet/fleetControlClient.ts";
@@ -37,6 +38,13 @@ import {
   Row,
   mText,
 } from "./machines/MachineControls.tsx";
+import {
+  HubBadge,
+  HubRecoveryBanner,
+  HubRoleSection,
+  type SetHomeHandler,
+  type StepDownHandler,
+} from "./machines/HubRoleControls.tsx";
 import {
   FleetTopologySummaryCard,
   MachinesHomeSubpage,
@@ -273,6 +281,8 @@ function Detail({
   actions,
   scheduling,
   onOpenSubpage,
+  onSetHome,
+  onStepDown,
 }: {
   readonly machine: FleetMachine;
   readonly snapshot: FleetSnapshot | null;
@@ -282,8 +292,15 @@ function Detail({
   readonly actions: MachineActions;
   readonly scheduling: FleetControlSyncResult;
   readonly onOpenSubpage: (subpage: Exclude<MachinesSubpage, null>) => void;
+  readonly onSetHome?: SetHomeHandler | undefined;
+  readonly onStepDown?: StepDownHandler | undefined;
 }) {
   const webT = useWebT();
+  const hubOverview = summarizeFleetHub(snapshot, live);
+  const isCurrentHub =
+    !hubOverview.singleMachineQuiet &&
+    hubOverview.hubNodeId !== null &&
+    hubOverview.hubNodeId === machine.status.machine.nodeId;
   // Switched Off here: its sample and work are from before the switch, so none of them are drawn (as in Fleet, #4778).
   const switchedOff = fleetMachineState(machine.status) === "switched_off";
   const sample = switchedOff ? null : (machine.sample ?? null);
@@ -305,6 +322,12 @@ function Detail({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22, marginInline: "auto", maxWidth: 1180, width: "100%" }}>
       <FleetTopologySummaryCard snapshot={snapshot} live={live} onOpenSubpage={onOpenSubpage} />
+      <HubRecoveryBanner
+        snapshot={snapshot}
+        live={live}
+        onSetHome={onSetHome}
+        onOpenHomeSubpage={() => onOpenSubpage("home")}
+      />
       {relay?.deviceWarningBytes != null && shouldShowDeviceRelayWarning(relay, machine.status.machine.nodeId) ? <div data-machine-relay-warning="">{webT("relay.deviceWarning", { threshold: formatRelayBytes(relay.deviceWarningBytes) })}</div> : null}
 
       <div style={{ alignItems: "center", display: "flex", gap: 14 }}>
@@ -323,7 +346,10 @@ function Detail({
           <Laptop size={22} />
         </div>
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 3, minWidth: 0 }}>
-          <h1 style={{ margin: 0, ...mText(20, 26, INK, 600) }}>{machine.status.machine.name}</h1>
+          <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
+            <h1 style={{ margin: 0, ...mText(20, 26, INK, 600) }}>{machine.status.machine.name}</h1>
+            {isCurrentHub ? <HubBadge /> : null}
+          </div>
           <div style={{ alignItems: "center", display: "flex", gap: 6 }}>
             {dot === null ? null : (
               <div style={{ backgroundColor: dot, borderRadius: 999, flexShrink: 0, height: 7, width: 7 }} />
@@ -372,6 +398,14 @@ function Detail({
           unit={totalGiB === null ? undefined : webT("settings.machines.card.ofTotalGb", { total: totalGiB })}
         />
       </div>
+
+      <HubRoleSection
+        machine={machine}
+        snapshot={snapshot}
+        live={live}
+        onSetHome={onSetHome}
+        onStepDown={onStepDown}
+      />
 
       {held.length === 0 ? null : (
         <section aria-label={webT("settings.machines.securityAlerts")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -454,9 +488,11 @@ function MachineList(props: {
   const current = all[0] !== undefined && matches(all[0]) ? all[0] : null;
   const others = all.slice(1).filter(matches);
   const relay = readHostRelayMetadata(props.snapshot);
+  const hubOverview = summarizeFleetHub(props.snapshot, props.live);
 
   const row = (machine: FleetMachine, line: string) => {
     const id = machine.status.machine.nodeId;
+    const isHubRow = !hubOverview.singleMachineQuiet && hubOverview.hubNodeId === id;
     const held = heldAlerts(props.alerts, id).length > 0;
     const dot = held ? SECURITY_RED : dotOf(machine, props.live);
     const shown = held ? webT("settings.machines.claimedByUnknown", { line }) : line;
@@ -512,8 +548,11 @@ function MachineList(props: {
           )}
         </div>
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
-          <div style={{ ...mText(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {machine.status.machine.name}
+          <div style={{ alignItems: "center", display: "flex", gap: 6, minWidth: 0 }}>
+            <span style={{ ...mText(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {machine.status.machine.name}
+            </span>
+            {isHubRow ? <HubBadge compact /> : null}
           </div>
           <div
             style={{
@@ -717,8 +756,8 @@ export interface MachinesSettingsMainProps {
   readonly subpage?: MachinesSubpage | undefined;
   readonly hash?: string | undefined;
   readonly onSubpageChange?: ((subpage: MachinesSubpage) => void) | undefined;
-  readonly onSetHome?: ((machine: FleetMachine) => void) | undefined;
-  readonly onStepDown?: (() => void) | undefined;
+  readonly onSetHome?: SetHomeHandler | undefined;
+  readonly onStepDown?: StepDownHandler | undefined;
   readonly onOpenFleetControlCenter?: (() => void) | undefined;
   /** Narrow pages drill down (SettingsListDetail): back from a machine or subpage to the full-width list. */
   readonly onShowList?: (() => void) | undefined;
@@ -851,6 +890,8 @@ export function MachinesSettingsMain({
             actions={actions}
             scheduling={scheduling}
             onOpenSubpage={(next) => setSubpage(next)}
+            onSetHome={onSetHome}
+            onStepDown={onStepDown}
           />
         )}
       </div>

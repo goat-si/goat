@@ -50,6 +50,7 @@ import ns_nav from "./es/nav.json";
 import ns_newBot from "./es/newBot.json";
 import ns_newThread from "./es/newThread.json";
 import ns_onboarding from "./es/onboarding.json";
+import ns_onboardingDiag from "./es/onboardingDiag.json";
 import ns_outbox from "./es/outbox.json";
 import ns_passkeys from "./es/passkeys.json";
 import ns_planned from "./es/planned.json";
@@ -101,6 +102,8 @@ import ns_settings_snapshots from "./es/settings.snapshots.json";
 import ns_settings_sourceControl from "./es/settings.sourceControl.json";
 import ns_settings_storage from "./es/settings.storage.json";
 import ns_settings_voice from "./es/settings.voice.json";
+import ns_setupChecklist from "./es/setupChecklist.json";
+import ns_shortcuts from "./es/shortcuts.json";
 import ns_sideChat from "./es/sideChat.json";
 import ns_sidebar from "./es/sidebar.json";
 import ns_sidebarUndo from "./es/sidebarUndo.json";
@@ -174,6 +177,7 @@ const catalog = {
   ...ns_newBot,
   ...ns_newThread,
   ...ns_onboarding,
+  ...ns_onboardingDiag,
   ...ns_outbox,
   ...ns_passkeys,
   ...ns_planned,
@@ -225,6 +229,8 @@ const catalog = {
   ...ns_settings_sourceControl,
   ...ns_settings_storage,
   ...ns_settings_voice,
+  ...ns_setupChecklist,
+  ...ns_shortcuts,
   ...ns_sideChat,
   ...ns_sidebar,
   ...ns_sidebarUndo,

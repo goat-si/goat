@@ -183,6 +183,31 @@ pub(super) async fn native_app_icon_url(
     }
 }
 
+pub(super) async fn surface_icon_url(host: &Host, icon_hash: String) -> CommandReply {
+    let assets = host.inner.files.assets().clone();
+    let minted = tokio::task::spawn_blocking(move || assets.mint_surface_icon(&icon_hash))
+        .await
+        .map_err(|_| command_error(Reason::Internal, "surface icon lookup did not finish"))?;
+    match minted {
+        Ok(url) => Ok(CommandValue {
+            asset_url: Some(url),
+            ..CommandValue::default()
+        }),
+        Err(crate::assets::AssetError::InvalidId) => Err(command_error(
+            Reason::InvalidRequest,
+            "invalid surface icon hash",
+        )),
+        Err(crate::assets::AssetError::NotFound) => Err(command_error(
+            Reason::AttachmentNotFound,
+            "surface icon was not found",
+        )),
+        Err(_) => Err(command_error(
+            Reason::Internal,
+            "could not resolve surface icon",
+        )),
+    }
+}
+
 /// `handoff_take_over`: validates the thread, open request, and `Handoff` kind (failing closed),
 /// yields any active agent screen/cursor/device automation for the thread while keeping the open
 /// handoff request open until the person resolves it, and returns the structured takeover result.
@@ -385,18 +410,5 @@ impl Host {
 impl Host {
     pub fn set_machine_for_test(&self, machine: goat2_contracts::MachineRef) {
         let _ = self.inner.mesh.machine().set(Ok(machine));
-    }
-}
-
-/// How a code join command failed, as a command error.
-pub(super) fn code_join_error(e: crate::code_join::CodeJoinError) -> goat2_contracts::CommandError {
-    match e {
-        crate::code_join::CodeJoinError::Invalid(m) => command_error(Reason::InvalidRequest, m),
-        crate::code_join::CodeJoinError::Unavailable(m) => command_error(Reason::NotAvailable, m),
-        crate::code_join::CodeJoinError::Refused(r) => r.command_error(),
-        crate::code_join::CodeJoinError::UnknownJoin => command_error(
-            Reason::InvalidRequest,
-            "No code join with that id is waiting here (it ended or was abandoned).",
-        ),
     }
 }

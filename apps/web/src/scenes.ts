@@ -50,6 +50,10 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "auth-gate":
     case "auth-gate-device":
     case "auth-gate-waitlist":
+    case "auth-gate-mesh-pending":
+    case "auth-gate-mesh-waiting":
+    case "auth-gate-mesh-conflict":
+    case "account-join-dock":
       return base;
     case "fleet-unified":
       return { ...base, mode: "settings", settingsPath: "/settings/fleet", settingsSearch: { tab: "table" } };

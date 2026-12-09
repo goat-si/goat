@@ -43,6 +43,7 @@ import {
 } from "./SettingsRouteScreen.logic";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
+import { MobileSetupChecklistSection } from "./onboarding/MobileSetupChecklistSection";
 import { SettingsScreen } from "./components/SettingsScreen";
 import type { SettingsPageTarget } from "./components/settings-page-targets";
 import {
@@ -141,6 +142,7 @@ function LocalSettingsRouteScreen(props: { readonly visibility: SettingsSurfaceV
     <SettingsList
       visibility={props.visibility}
       connections={[
+        ...(props.visibility.showGoat2AccountRow ? [goat2AccountRow(gt)] : []),
         ...(props.visibility.showHubDevicesRow ? [hubDevicesRow(gt)] : []),
         machinesRow(gt, Object.keys(savedConnectionsById).length),
         ...(props.visibility.showNotificationsRow ? [notificationsRow(gt("Notifications"))] : []),
@@ -148,6 +150,15 @@ function LocalSettingsRouteScreen(props: { readonly visibility: SettingsSurfaceV
       ]}
     />
   );
+}
+
+function goat2AccountRow(gt: ReturnType<typeof useGT>): SettingsListRow {
+  return {
+    id: "SettingsAccount",
+    icon: "person.crop.circle",
+    label: gt("Account"),
+    target: "SettingsAccount",
+  };
 }
 
 function notificationsRow(label: string): SettingsListRow {
@@ -236,6 +247,9 @@ function SettingsList(props: {
             : Math.max(Math.max(insets.bottom, 18) + 18, workspace?.bottomClearance ?? 0),
         }}
       >
+        {query.trim().length === 0 ? (
+          <MobileSetupChecklistSection visibility={props.visibility} />
+        ) : null}
         {sections.length ? (
           sections.map((section) => (
             <SettingsSection key={section.title ?? "tabs"} title={section.title}>

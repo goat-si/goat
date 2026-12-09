@@ -31,6 +31,7 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
+import { storedHubIdAtom } from "../features/connection/hubEnvironment";
 import {
   defaultCoalescedCursorKvStore,
   registerAppBackgroundFlushHook,
@@ -684,12 +685,14 @@ function hotShellThreadTriggerPart(thread: OrchestrationV2ShellSnapshot["threads
 
 const hotShellPersistenceTriggerAtom = Atom.make((get): string => {
   const catalog = get(environmentCatalog.catalogValueAtom);
+  const storedHub = get(storedHubIdAtom);
   const focused = get(focusedMachineIdAtom);
   const liveIds = get(liveMachineIdsAtom);
   const drafts = get(composerDraftsAtom);
   const outbox = get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
   const parts: string[] = [
     `ready=${catalog.isReady ? 1 : 0}`,
+    `hub=${storedHub ?? ""}`,
     `focus=${focused ?? ""}`,
     `live=${liveIds.join(",")}`,
   ];

@@ -141,10 +141,12 @@ impl PushSigner for SeedSigner {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PushKind {
     BotReply,
     NeedsYou,
+    TurnCompleted,
+    TurnFailed,
 }
 
 impl PushKind {
@@ -152,6 +154,8 @@ impl PushKind {
         match self {
             Self::BotReply => "bot_reply",
             Self::NeedsYou => "needs_you",
+            Self::TurnCompleted => "turn_completed",
+            Self::TurnFailed => "turn_failed",
         }
     }
 }

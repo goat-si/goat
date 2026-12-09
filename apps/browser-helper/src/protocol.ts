@@ -4,7 +4,7 @@ export const PROTOCOL_VERSION = 1 as const;
 export const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_MAX_IN_FLIGHT = 64;
 
-export const PROTOCOL_METHODS = ["initialize", "probe", "tab_request", "cancel", "shutdown"] as const;
+export const PROTOCOL_METHODS = ["initialize", "probe", "tab_request", "set_policy", "cancel", "shutdown"] as const;
 export type ProtocolMethod = (typeof PROTOCOL_METHODS)[number];
 type DispatchedProtocolMethod = Exclude<ProtocolMethod, "cancel">;
 
@@ -117,6 +117,11 @@ export interface ProtocolHandlers {
     context?: ProtocolHandlerContext,
   ) => Promise<unknown> | unknown;
   readonly tab_request: (
+    params: Readonly<Record<string, unknown>>,
+    context?: ProtocolHandlerContext,
+  ) => Promise<unknown> | unknown;
+  /** Track 6A-2: installs the person's agent browser policy and closes the tabs it no longer allows. */
+  readonly set_policy: (
     params: Readonly<Record<string, unknown>>,
     context?: ProtocolHandlerContext,
   ) => Promise<unknown> | unknown;

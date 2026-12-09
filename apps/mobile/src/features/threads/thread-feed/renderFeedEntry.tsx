@@ -222,6 +222,8 @@ export function renderFeedEntry(
         lineCounts={entry.checkpointSummary ? undefined : entry.lineCounts}
         shimmer={entry.shimmer}
         thought={entry.thought}
+        detailRef={props.detailRef}
+        liveThoughtItem={entry.liveThoughtItem}
         trailing={
           entry.checkpointSummary ? (
             <TurnDiffStat
@@ -304,6 +306,7 @@ export function renderFeedEntry(
       continuesWorkLog={entry.continuesWorkLog}
       environmentId={props.environmentId}
       threadId={props.threadId}
+      detailRef={props.detailRef}
       workspaceRoot={props.workspaceRoot}
       anchorKey={entry.id}
       copiedRowId={props.copiedRowId}

@@ -25,10 +25,35 @@ export interface CloudEarlyAccessInfo {
   readonly monthlyCapBytes: number | null;
 }
 
+export type CloudAccountMeshJoinState =
+  | "joining"
+  | "joined"
+  | "pending_approval"
+  | "waiting_for_online_member"
+  | "conflict_non_solo"
+  | "refused"
+  | "expired";
+
+export interface CloudAccountMeshJoinInfo {
+  readonly state: CloudAccountMeshJoinState;
+  readonly meshId: string | null;
+  readonly targetMeshId: string | null;
+  readonly requestId: string | null;
+  readonly queuedBy: string | null;
+  readonly fingerprint: string | null;
+  readonly expiresAt: number | null;
+  readonly memberCount: number | null;
+  readonly reason: string | null;
+  readonly blocker: string | null;
+  readonly canRetry: boolean;
+  readonly requiresSignIn: boolean;
+  readonly registrationPending: boolean;
+}
+
 export interface CloudAccountStatusPayload {
   readonly authenticated: boolean;
   readonly authGateRequired: boolean;
-  readonly status: "anonymous" | "signed_in" | "error";
+  readonly status: "anonymous" | "signed_in" | "deleting" | "error";
   readonly loginUrl: string;
   readonly providers: {
     readonly google: CloudProviderAvailability;
@@ -36,6 +61,14 @@ export interface CloudAccountStatusPayload {
   };
   readonly account: CloudAccountInfo | null;
   readonly earlyAccess: CloudEarlyAccessInfo | null;
+  readonly meshJoin?: CloudAccountMeshJoinInfo | null;
+  readonly meshBound?: boolean;
+  readonly deletionPending?: boolean;
+  readonly pendingDeletionAccountId?: string | null;
+  readonly pendingDeletionEmail?: string | null;
+  readonly deletionHold?: boolean;
+  readonly activeRunsCount?: number | null;
+  readonly pushDevicesCount?: number;
 }
 
 export interface CloudLoginStartPayload {
@@ -66,7 +99,14 @@ export interface CloudAccountStoreSnapshot {
   readonly skippedLocal?: boolean;
 }
 
-export type AuthGateFakeScene = "auth-gate" | "auth-gate-device" | "auth-gate-waitlist" | "fleet-unified";
+export type AuthGateFakeScene =
+  | "auth-gate"
+  | "auth-gate-device"
+  | "auth-gate-waitlist"
+  | "auth-gate-mesh-pending"
+  | "auth-gate-mesh-waiting"
+  | "auth-gate-mesh-conflict"
+  | "fleet-unified";
 
 export const DEFAULT_LOGIN_URL = "https://auth.trygoat.ai";
 
@@ -119,6 +159,53 @@ export function parseEarlyAccessInfo(raw: unknown): CloudEarlyAccessInfo | null 
   };
 }
 
+export function isActiveMeshJoinState(state: CloudAccountMeshJoinState | null | undefined): boolean {
+  return state === "joining" || state === "pending_approval" || state === "waiting_for_online_member";
+}
+
+export function isBlockingMeshJoinState(state: CloudAccountMeshJoinState | null | undefined): boolean {
+  return (
+    state === "joining" ||
+    state === "pending_approval" ||
+    state === "waiting_for_online_member" ||
+    state === "conflict_non_solo" ||
+    state === "refused" ||
+    state === "expired"
+  );
+}
+
+export function parseMeshJoinInfo(raw: unknown): CloudAccountMeshJoinInfo | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const rawState = asString(rec.state);
+  if (
+    rawState !== "joining" &&
+    rawState !== "joined" &&
+    rawState !== "pending_approval" &&
+    rawState !== "waiting_for_online_member" &&
+    rawState !== "conflict_non_solo" &&
+    rawState !== "refused" &&
+    rawState !== "expired"
+  ) {
+    return null;
+  }
+  return {
+    state: rawState,
+    meshId: asString(rec.meshId),
+    targetMeshId: asString(rec.targetMeshId),
+    requestId: asString(rec.requestId),
+    queuedBy: asString(rec.queuedBy),
+    fingerprint: asString(rec.fingerprint),
+    expiresAt: asNullableNumber(rec.expiresAt),
+    memberCount: asNullableNumber(rec.memberCount),
+    reason: asString(rec.reason),
+    blocker: asString(rec.blocker),
+    canRetry: rec.canRetry === true,
+    requiresSignIn: rec.requiresSignIn === true,
+    registrationPending: rec.registrationPending === true,
+  };
+}
+
 export function parseCloudAccountStatus(raw: unknown): CloudAccountStatusPayload | null {
   const rec = asRecord(raw);
   if (!rec) return null;
@@ -135,10 +222,23 @@ export function parseCloudAccountStatus(raw: unknown): CloudAccountStatusPayload
     : null;
   const authenticated = rec.authenticated === true && account !== null && account.accountId.length > 0;
   const rawStatus = asString(rec.status);
-  const status: CloudAccountStatusPayload["status"] =
-    rawStatus === "signed_in" || authenticated ? "signed_in" : rawStatus === "error" ? "error" : "anonymous";
+  const deletionPending = rec.deletionPending === true || rawStatus === "deleting";
+  const status: CloudAccountStatusPayload["status"] = deletionPending
+    ? "deleting"
+    : rawStatus === "signed_in" || authenticated
+      ? "signed_in"
+      : rawStatus === "error"
+        ? "error"
+        : "anonymous";
+  const meshJoin = parseMeshJoinInfo(rec.meshJoin);
+  const meshBound = rec.meshBound === true;
+  const pendingDeletionAccountId = asString(rec.pendingDeletionAccountId);
+  const pendingDeletionEmail = asString(rec.pendingDeletionEmail);
+  const deletionHold = rec.deletionHold === true;
+  const activeRunsCount = asNullableNumber(rec.activeRunsCount);
+  const pushDevicesCount = asNullableNumber(rec.pushDevicesCount) ?? 0;
   return {
-    authenticated,
+    authenticated: deletionPending ? false : authenticated,
     authGateRequired: rec.authGateRequired === true,
     status,
     loginUrl: asString(rec.loginUrl) ?? DEFAULT_LOGIN_URL,
@@ -146,8 +246,16 @@ export function parseCloudAccountStatus(raw: unknown): CloudAccountStatusPayload
       google: providersRec?.google === "disabled" ? "disabled" : "enabled",
       github: providersRec?.github === "enabled" ? "enabled" : "disabled",
     },
-    account: authenticated ? account : null,
-    earlyAccess: authenticated ? parseEarlyAccessInfo(rec.earlyAccess) : null,
+    account: !deletionPending && authenticated ? account : null,
+    earlyAccess: !deletionPending && authenticated ? parseEarlyAccessInfo(rec.earlyAccess) : null,
+    ...(meshJoin ? { meshJoin } : {}),
+    meshBound,
+    deletionPending,
+    pendingDeletionAccountId: deletionPending ? pendingDeletionAccountId : null,
+    pendingDeletionEmail: deletionPending ? pendingDeletionEmail : null,
+    deletionHold,
+    activeRunsCount,
+    pushDevicesCount,
   };
 }
 
@@ -156,6 +264,9 @@ export function isAuthGateFakeScene(scene: string | null | undefined): scene is 
     scene === "auth-gate" ||
     scene === "auth-gate-device" ||
     scene === "auth-gate-waitlist" ||
+    scene === "auth-gate-mesh-pending" ||
+    scene === "auth-gate-mesh-waiting" ||
+    scene === "auth-gate-mesh-conflict" ||
     scene === "fleet-unified"
   );
 }
@@ -176,6 +287,11 @@ export function buildFakeAccountSnapshot(scene: AuthGateFakeScene, nowMs = Date.
           displayName: "Jun Kim",
           provider: "google",
         },
+        meshBound: true,
+        deletionPending: false,
+        deletionHold: false,
+        activeRunsCount: 0,
+        pushDevicesCount: 2,
         earlyAccess: {
           status: "earlyAccess",
           relayAllowed: true,
@@ -224,6 +340,82 @@ export function buildFakeAccountSnapshot(scene: AuthGateFakeScene, nowMs = Date.
           allowProxy: false,
           monthlyCapBytes: 0,
         },
+      },
+      error: null,
+      pendingLogin: null,
+      loginExpired: false,
+      loginError: null,
+      busyAction: null,
+      nowMs,
+      fakeMode: scene,
+      skippedLocal: false,
+    };
+  }
+  if (
+    scene === "auth-gate-mesh-pending" ||
+    scene === "auth-gate-mesh-waiting" ||
+    scene === "auth-gate-mesh-conflict"
+  ) {
+    const meshJoin: CloudAccountMeshJoinInfo =
+      scene === "auth-gate-mesh-pending"
+        ? {
+            state: "pending_approval",
+            meshId: null,
+            targetMeshId: "mesh_demo_home_001",
+            requestId: "8D65 E213",
+            queuedBy: "Mac Studio",
+            fingerprint: "8D65 E213 933E 02A1 9FE0 DB66 27B6 B56F D00D 487D",
+            expiresAt: nowMs + 23 * 60 * 60 * 1000,
+            memberCount: null,
+            reason: null,
+            blocker: null,
+            canRetry: false,
+            requiresSignIn: false,
+            registrationPending: false,
+          }
+        : scene === "auth-gate-mesh-waiting"
+          ? {
+              state: "waiting_for_online_member",
+              meshId: null,
+              targetMeshId: "mesh_demo_home_001",
+              requestId: null,
+              queuedBy: null,
+              fingerprint: null,
+              expiresAt: null,
+              memberCount: null,
+              reason: null,
+              blocker: null,
+              canRetry: true,
+              requiresSignIn: false,
+              registrationPending: false,
+            }
+          : {
+              state: "conflict_non_solo",
+              meshId: null,
+              targetMeshId: "mesh_demo_home_001",
+              requestId: null,
+              queuedBy: null,
+              fingerprint: null,
+              expiresAt: null,
+              memberCount: null,
+              reason:
+                "This machine already has paired devices or an active pairing session. Remove paired devices before joining another fleet.",
+              blocker: "paired_devices",
+              canRetry: false,
+              requiresSignIn: false,
+              registrationPending: false,
+            };
+    return {
+      phase: "ready",
+      data: {
+        authenticated: false,
+        authGateRequired: true,
+        status: "anonymous",
+        loginUrl: DEFAULT_LOGIN_URL,
+        providers: { google: "enabled", github: "disabled" },
+        account: null,
+        earlyAccess: null,
+        meshJoin,
       },
       error: null,
       pendingLogin: null,
@@ -297,6 +489,7 @@ export function toAccountSessionState(snap: CloudAccountStoreSnapshot): AccountS
       accountId: snap.data.account.accountId,
       displayName: snap.data.account.displayName || snap.data.account.email,
       email: snap.data.account.email,
+      provider: snap.data.account.provider,
       plan: { name: tierName },
     };
     return { status: "signed_in", profile };

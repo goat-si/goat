@@ -35,7 +35,9 @@ export type Goat2TurnDiffSummary = Omit<TurnDiffSummary, "checkpointTurnCount"> 
 function statusForHostTurn(hostTurn: TurnCheckpoint | undefined): TurnDiffSummary["status"] {
   if (hostTurn === undefined) return "stale";
   if (hostTurn.status === "error") return "error";
-  if (hostTurn.status === "missing") return "missing";
+  // A cancelled capture never ran to the end; running and pending captures have not landed yet.
+  if (hostTurn.status === "missing" || hostTurn.status === "cancelled") return "missing";
+  if (hostTurn.status === "running" || hostTurn.status === "pending") return "stale";
   return "ready";
 }
 
@@ -176,7 +178,10 @@ export function deriveTurnDiffSummaries(
   const summaries: Goat2TurnDiffSummary[] = [];
 
   for (const run of runs) {
-    const assistantMessageId = (run.outcome === "interrupted" ? fallbackAssistantIdByRun.get(run.runId) : assistantIdByRun.get(run.runId)) ?? null;
+    // v1 anchors every checkpoint on the run's last assistant message (threadCheckpoints.ts:52-63 @916b5ccc1b2). GOAT 2
+    // keeps the final answer for completed runs; a run that was stopped, failed or lost uses its last message of any phase.
+    const endedEarly = run.outcome !== null && run.outcome !== "completed";
+    const assistantMessageId = (endedEarly ? fallbackAssistantIdByRun.get(run.runId) : assistantIdByRun.get(run.runId)) ?? null;
     const fileMap = filesByRun.get(run.runId);
     const hasFiles = fileMap !== undefined && fileMap.size > 0;
     // A completed assistant item can be commentary while the run is still active.

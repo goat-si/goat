@@ -56,8 +56,8 @@ export declare function getThreadConfirmations(): {
   readonly confirmThreadArchive: boolean;
   readonly confirmThreadDelete: boolean;
 };
-/** ?v1fixture: CSS scoping and portal-root check (e2e/v1fixture.spec.ts). */
-export declare const V1Fixture: ComponentType;
+/** ?v1fixture: CSS scoping and portal-root check (e2e/v1fixture.spec.ts), loaded on demand (outside the entry chunk). */
+export declare function loadV1Fixture(): Promise<ComponentType>;
 /** Prepares the thread list's v1 shells for these cards ahead of its next draw (a hidden window does not render). */
 export declare function prepareThreadShells(cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>, all?: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>, localNodeId?: string | null): void;
 /** Optional identity block shown at the top of the compact rail account popover. */
@@ -218,7 +218,7 @@ export declare const NewThreadCanvas: ComponentType<{ readonly children: ReactNo
 /** The header's thread panel control for the new thread's details card (v1 PanelLayoutControls, thread panel only). */
 export declare const NewThreadDetailsToggle: ComponentType;
 export declare const V1StartedThreadDetailsProvider: ComponentType<{ readonly children: ReactNode }>;
-export declare const V1StartedThreadCanvas: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode; stamp?: ReactNode; readonly children: ReactNode }>;
+export declare const V1StartedThreadCanvas: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard | null; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode; stamp?: ReactNode; readonly children: ReactNode }>;
 export declare const V1ThreadDetailsPopover: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode }>;
 /** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
 export interface PersistedModelSelection {
@@ -393,6 +393,16 @@ export declare const DeveloperSettingsScreen: ComponentType<DeveloperSettingsScr
 
 /** Settings > Shortcuts (W6-W4): Verbatim GOAT 1 KeybindingsSettingsPanel backed by local custom overrides. */
 export declare const ShortcutsSettingsScreen: ComponentType;
+export declare const KeyboardShortcutsDialog: ComponentType<{
+  readonly open: boolean;
+  readonly onOpenChange?: ((open: boolean) => void) | undefined;
+  readonly onOpenSettings: () => void;
+  readonly platform?: string | undefined;
+}>;
+export declare function openShortcutsHelp(): void;
+export declare function closeShortcutsHelp(): void;
+export declare function toggleShortcutsHelp(): void;
+export declare function useShortcutsHelpOpen(): boolean;
 /** Resolves a keyboard event against the live merged keybindings (defaults + local custom overrides). */
 export declare function resolveKeybindingCommand(
   event: {

@@ -1,4 +1,5 @@
 import { mobileComposerDraftIsLocal } from "./composerLocalCommand";
+import { resolveModelVideoInput } from "@goat2/client";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { COMPOSER_ATTACHMENT_ENTERING } from "./composerVisualConstants";
 export { COMPOSER_COLLAPSED_CHROME } from "./composerVisualConstants";
@@ -206,6 +207,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       ) ?? null
     );
   })();
+  const activeVideoInput = resolveModelVideoInput(
+    selectedProviderStatus?.models,
+    currentModelSelection.model,
+  );
   const openDraftDocument = (attachment: ComposerDocumentAttachment) => {
     Keyboard.dismiss();
     navigation.navigate("ThreadAttachment", {
@@ -625,6 +630,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           <ComposerAttachmentStrip
             environmentId={props.environmentId}
             attachments={stripAttachments}
+            videoInput={activeVideoInput}
+            showVideoDeliveryHint={selectedProviderStatus !== null}
             onRemove={isSubmissionLocked ? () => undefined : props.onRemoveDraftImage}
             onPressPreview={isSubmissionLocked ? undefined : onPressPreview}
             onPressVideo={isSubmissionLocked ? undefined : onPressVideo}
@@ -748,6 +755,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 )}
                 onPickMedia={props.onPickDraftMedia}
                 onPickFiles={props.onPickDraftFiles}
+                onTakePhoto={props.onCaptureDraftPhoto}
               />
               <Animated.View
                 className="min-w-0 flex-1"
@@ -1011,6 +1019,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       )}
                       onPickMedia={props.onPickDraftMedia}
                       onPickFiles={props.onPickDraftFiles}
+                      onTakePhoto={props.onCaptureDraftPhoto}
                     />
                     {modelControl}
                   </View>

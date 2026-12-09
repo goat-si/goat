@@ -9,6 +9,9 @@ import type {
 } from "../src/pageAdapter.ts";
 import { TabManager } from "../src/tabManager.ts";
 
+/** The agent browser policy every protocol tab_request carries (Track 6A-2): access on, nothing blocked. */
+export const OPEN_POLICY = { generation: 0, agentAccess: true, blockedBrowserHosts: [] as string[] };
+
 /** One in-page fill call as the page received it: the target object, the function source and the typed arguments. */
 export interface FakeFillCall {
   readonly objectId: string;

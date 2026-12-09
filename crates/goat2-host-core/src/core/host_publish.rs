@@ -23,16 +23,22 @@ impl Host {
                 .card(id)
                 .and_then(|c| c.bot_id)
                 .map(|b| b.as_str().to_owned());
-            doorbell.ring(crate::push::doorbell::DoorbellEvent {
-                kind: crate::push::sign::PushKind::NeedsYou,
-                thread_id: id.clone(),
+            doorbell.ring(crate::push::doorbell::DoorbellEvent::new(
+                crate::push::sign::PushKind::NeedsYou,
+                id.clone(),
                 bot_id,
-            });
+            ));
         }
     }
 
     pub fn doorbell_gate(&self) -> crate::push::doorbell::HostOutputGate {
         crate::push::doorbell::HostOutputGate(Arc::downgrade(&self.inner))
+    }
+
+    pub(crate) fn cancel_doorbell_thread_read(&self, thread: &ThreadId) {
+        if let Some(doorbell) = self.inner.doorbell.get() {
+            doorbell.cancel_thread_read(thread);
+        }
     }
 
     pub(crate) fn append_replay(
@@ -445,12 +451,47 @@ impl Host {
         if ring && let Some(doorbell) = self.inner.doorbell.get() {
             use crate::push::{doorbell::DoorbellEvent, sign::PushKind};
             let bot = appended.card.kind == goat2_contracts::ThreadKind::Bot;
+            let bot_id = appended.card.bot_id.as_ref().map(|b| b.as_str().to_owned());
+            let thread_quiet_or_archived = appended.card.archived_at.is_some()
+                || appended.card.snoozed_until.as_deref().is_some_and(|until| {
+                    crate::thread_actions::rules::parse_ms(until)
+                        .is_some_and(|ms| ms > crate::thread_actions::rules::now_ms())
+                });
             for line in &appended.lines {
-                let kind = match &line.event {
+                match &line.event {
+                    LogEvent::RunStarted(_) => doorbell.note_run_started(id),
+                    LogEvent::RequestResolved(resolved) => {
+                        doorbell.cancel_request(id, resolved.request_id.as_str());
+                    }
                     LogEvent::UserNotified(n)
-                        if bot && n.kind == goat2_contracts::NotifyKind::Result =>
+                        if bot
+                            && !thread_quiet_or_archived
+                            && n.kind == goat2_contracts::NotifyKind::Result =>
                     {
-                        Some(PushKind::BotReply)
+                        doorbell.ring(DoorbellEvent::new(
+                            PushKind::BotReply,
+                            id.clone(),
+                            bot_id.clone(),
+                        ));
+                    }
+                    LogEvent::RunFinished(done)
+                        if !bot
+                            && appended.card.parent.is_none()
+                            && !thread_quiet_or_archived
+                            && matches!(
+                                done.outcome,
+                                goat2_contracts::RunOutcome::Completed
+                                    | goat2_contracts::RunOutcome::Failed
+                            ) =>
+                    {
+                        let kind = if done.outcome == goat2_contracts::RunOutcome::Failed {
+                            PushKind::TurnFailed
+                        } else {
+                            PushKind::TurnCompleted
+                        };
+                        let mut ev = DoorbellEvent::new(kind, id.clone(), bot_id.clone());
+                        ev.turn_duration_ms = doorbell.take_run_duration_ms(id);
+                        doorbell.ring(ev);
                     }
                     // Only direct-child turn requests are routed by the engine callback.
                     // Runless requests and launched threads have no such callback.
@@ -465,16 +506,12 @@ impl Host {
                                 || crate::bot::decisions::human_required(&request.kind)
                                 || request.kind == goat2_contracts::RequestKind::Resend) =>
                     {
-                        Some(PushKind::NeedsYou)
+                        let mut ev =
+                            DoorbellEvent::new(PushKind::NeedsYou, id.clone(), bot_id.clone());
+                        ev.request_id = Some(request.request_id.as_str().to_owned());
+                        doorbell.ring(ev);
                     }
-                    _ => None,
-                };
-                if let Some(kind) = kind {
-                    doorbell.ring(DoorbellEvent {
-                        kind,
-                        thread_id: id.clone(),
-                        bot_id: appended.card.bot_id.as_ref().map(|b| b.as_str().to_owned()),
-                    });
+                    _ => {}
                 }
             }
         }

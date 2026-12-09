@@ -4,4 +4,9 @@
  * Safe bound target display label for a `goat_screen_run` cell (GOAT 1 `ScreenTargetLabel`
  * parity): desktop app name + optional bundle id, or browser tab hostname + optional tab id.
  */
-export type ScreenTargetLabel = { kind: string, label: string, bundleId?: string, tabId?: string, };
+export type ScreenTargetLabel = { kind: string, label: string, bundleId?: string, tabId?: string,
+/**
+ * Optional 64-hex SHA-256 hash of a cached PNG icon on the host (minted via
+ * `surface_icon_url`, never raw base64 bytes).
+ */
+iconHash?: string, };

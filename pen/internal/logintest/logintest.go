@@ -57,6 +57,10 @@ type Server struct {
 	ForgetStatus atomic.Int32
 	// DeleteStatus, when set, overrides the HTTP status for DELETE /v1/account (e.g. 409 or 503).
 	DeleteStatus atomic.Int32
+	// OmitOfferedMesh, when true, omits the mesh field from /v1/device/token even when the account
+	// already has a registered mesh (modeling the race where another machine registers between token
+	// issuance and /v1/mesh/register).
+	OmitOfferedMesh bool
 
 	mu                  sync.Mutex
 	entitlement         string
@@ -462,10 +466,12 @@ func (s *Server) token(w http.ResponseWriter, r interface{ Read([]byte) (int, er
 	}
 	s.names[a.Hash()] = d.Name
 	var m *login.OfferedMesh
-	if e := s.registry[d.acct.CanonicalAccountID()]; e != nil {
-		m = &login.OfferedMesh{MeshID: e.meshID, Members: offered(e)}
-	} else if e := s.registry[d.acct.Sub]; e != nil {
-		m = &login.OfferedMesh{MeshID: e.meshID, Members: offered(e)}
+	if !s.OmitOfferedMesh {
+		if e := s.registry[d.acct.CanonicalAccountID()]; e != nil {
+			m = &login.OfferedMesh{MeshID: e.meshID, Members: offered(e)}
+		} else if e := s.registry[d.acct.Sub]; e != nil {
+			m = &login.OfferedMesh{MeshID: e.meshID, Members: offered(e)}
+		}
 	}
 	reply(w, http.StatusOK, login.Token{Assertion: a, Account: d.acct, LoginKey: keyOf(priv), Mesh: m, Entitlement: s.entitlement})
 }

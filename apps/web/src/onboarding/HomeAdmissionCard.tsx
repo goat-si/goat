@@ -23,6 +23,8 @@ export interface HomeAdmissionRequest {
   readonly platform: string;
   readonly source: DiscoveredPeerSource;
   readonly sasCode: string;
+  readonly accountEmail?: string | null;
+  readonly fingerprint?: string | null;
 }
 
 export interface HomeAdmissionCardProps {
@@ -47,7 +49,8 @@ export function HomeAdmissionCard({
       : request.source === "tailnet"
         ? webT("onboarding.j2.peerTailnetTag")
         : webT("onboarding.j2.peerAccountTag");
-  const formattedCode = formatSasCode(request.sasCode);
+  const formattedCode =
+    request.source === "account" ? request.sasCode : formatSasCode(request.sasCode);
 
   return (
     <section
@@ -64,7 +67,11 @@ export function HomeAdmissionCard({
         <h2 style={dockHeadingStyle}>
           {webT("onboarding.j4.title", { machineName: request.machineName })}
         </h2>
-        <p style={subtitleStyle}>{webT("onboarding.j4.subtitle")}</p>
+        <p style={subtitleStyle}>
+          {request.source === "account"
+            ? webT("onboarding.j4.accountSubtitle")
+            : webT("onboarding.j4.subtitle")}
+        </p>
       </header>
 
       <dl
@@ -94,6 +101,27 @@ export function HomeAdmissionCard({
               }}
             >
               {request.platform}
+            </dd>
+          </>
+        ) : null}
+
+        {request.accountEmail ? (
+          <>
+            <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
+              {webT("onboarding.j4.metaAccount")}
+            </dt>
+            <dd
+              style={{
+                margin: 0,
+                fontSize: 13,
+                lineHeight: "18px",
+                fontWeight: 500,
+                color: "var(--goat2-ink)",
+                textAlign: "right",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {request.accountEmail}
             </dd>
           </>
         ) : null}
@@ -138,6 +166,21 @@ export function HomeAdmissionCard({
         >
           {formattedCode}
         </output>
+        {request.fingerprint ? (
+          <div
+            data-admission-fingerprint="true"
+            style={{
+              fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+              fontSize: 11,
+              lineHeight: "15px",
+              color: "var(--goat2-faint)",
+              overflowWrap: "anywhere",
+              textAlign: "center",
+            }}
+          >
+            {request.fingerprint}
+          </div>
+        ) : null}
       </div>
 
       <div style={{ display: "flex", gap: 10 }}>

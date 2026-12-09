@@ -519,6 +519,9 @@ impl ClientFrame {
             | Self::NativeAppIconUrl {
                 client_request_id, ..
             }
+            | Self::SurfaceIconUrl {
+                client_request_id, ..
+            }
             | Self::WorkspaceGitStatus {
                 client_request_id, ..
             }
@@ -667,6 +670,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::CodeJoinAnswer {
+                client_request_id, ..
+            }
+            | Self::AccountJoinAnswer {
                 client_request_id, ..
             }
             | Self::MachineInviteCreate {

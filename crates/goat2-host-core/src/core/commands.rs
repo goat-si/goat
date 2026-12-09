@@ -1290,6 +1290,7 @@ async fn locked_admission<'a>(
             | Command::CodeJoinStart { .. }
             | Command::CodeJoinFinish { .. }
             | Command::CodeJoinAnswer { .. }
+            | Command::AccountJoinAnswer { .. }
             | Command::MachineJoinInvite { .. }
             // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
             // lan_lease changes the in-memory switch only (docs/design/pen-lan-off.md rule 4 B).
@@ -1798,6 +1799,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ArtifactRestore { .. }
         | Command::ArtifactRenderOpen { .. }
         | Command::NativeAppIconUrl { .. }
+        | Command::SurfaceIconUrl { .. }
         | Command::CreateProject { .. }
         | Command::CloneProject { .. }
         | Command::CancelProjectClone { .. }
@@ -1933,7 +1935,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::DesktopScreenAttach { .. }
         | Command::ScreenTabReply { .. }
         | Command::PermissionGuideReply { .. }
-        | Command::ScreenTabEvent { .. } => 10,
+        | Command::ScreenTabEvent { .. }
+        | Command::ScreenTabFavicon { .. } => 10,
         Command::MemoryListFiles { .. }
         | Command::MemoryReadFile { .. }
         | Command::MemoryWriteFile { .. }
@@ -1966,6 +1969,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CodeJoinStart { .. }
         | Command::CodeJoinFinish { .. }
         | Command::CodeJoinAnswer { .. }
+        | Command::AccountJoinAnswer { .. }
         | Command::MachineInviteCreate { .. }
         | Command::MachineJoinInvite { .. }
         | Command::LanLease { .. }
@@ -1979,7 +1983,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::DismissDevImportOffer { .. } => 13,
         Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }
-        | Command::WatchThreadPullRequest { .. } => 16,
+        | Command::WatchThreadPullRequest { .. }
+        | Command::SetClientPresence { .. } => 16,
     }
 }
 
@@ -2174,6 +2179,12 @@ impl WsHost for Host {
     fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
         let sched = self.inner.sched.clone();
         self.code_join_state()
+            .waiting(&self.inner.opts.data_dir, Arc::new(move || sched.touch()))
+    }
+    fn account_join_approvals(&self) -> Vec<goat2_contracts::AccountJoinApprovalRequest> {
+        let sched = self.inner.sched.clone();
+        self.code_join_state()
+            .account_joins()
             .waiting(&self.inner.opts.data_dir, Arc::new(move || sched.touch()))
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
@@ -2443,8 +2454,26 @@ impl WsHost for Host {
 
     fn disconnect_ui(&self, conn_id: u64) {
         self.artifact_render_disconnect(conn_id);
+        if self.inner.bot.presence().disconnect(conn_id)
+            && let Some(doorbell) = self.inner.doorbell.get()
+        {
+            doorbell.flush_held_on_away();
+        }
         if let Some(links) = self.inner.mesh.pen_links_expect() {
             links.disconnect_ui(conn_id);
+        }
+    }
+
+    fn update_presence(
+        &self,
+        conn_id: u64,
+        is_phone: bool,
+        update: goat2_host_kit::presence_registry::PresenceUpdate,
+    ) {
+        if self.inner.bot.presence().update(conn_id, is_phone, update)
+            && let Some(doorbell) = self.inner.doorbell.get()
+        {
+            doorbell.flush_held_on_away();
         }
     }
 

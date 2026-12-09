@@ -759,11 +759,18 @@ pub fn sanitize_screen_run_meta(
                 let tab_id = (t.kind == "tab")
                     .then(|| t.tab_id.as_deref().and_then(|id| ascii_tok(id, 128)))
                     .flatten();
+                let icon_hash = t
+                    .icon_hash
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|h| crate::tool_output_meta::is_valid_surface_icon_hash(h))
+                    .map(str::to_owned);
                 Some(ScreenTargetLabel {
                     kind: t.kind.clone(),
                     label,
                     bundle_id,
                     tab_id,
+                    icon_hash,
                     extra: std::collections::BTreeMap::new(),
                 })
             })
@@ -817,6 +824,7 @@ pub fn sanitize_screen_run_meta(
                         label,
                         bundle_id: None,
                         tab_id: None,
+                        icon_hash: None,
                         extra: Default::default(),
                     })
                 });
@@ -1128,7 +1136,11 @@ fn canonical_tool_token(raw: &str) -> Option<&str> {
         .get(..12)
         .filter(|prefix| prefix.eq_ignore_ascii_case("default_api:"))
         .map_or(inner, |_| &inner[12..]);
-    (!inner.is_empty()).then_some(inner)
+    // GOAT's MCP server also runs goat_call under its path and goat_<path> names.
+    match inner {
+        "surface.call" | "goat_surface_call" => Some("goat_call"),
+        _ => (!inner.is_empty()).then_some(inner),
+    }
 }
 
 fn is_prefixed_goat_id(id: &str, suffix: &str) -> bool {
@@ -1359,6 +1371,7 @@ fn is_dispatcher_identity(name: &str) -> bool {
             | "mcp__goat__goat_call"
             | "mcp_goat_goat_call"
     ) || is_prefixed_goat_id(name, "_goat_call")
+        || matches!(name, "surface.call" | "goat_surface_call")
 }
 
 /// True when any level of a (possibly nested) goat_call route names another tool or server: such a
@@ -1626,6 +1639,8 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
                 | "goat.goat_call"
                 | "goat:goat_call"
                 | "@goat/goat_call"
+                | "surface.call"
+                | "goat_surface_call"
         ) || is_prefixed_goat_id(id, "_goat_call")
     }
 
@@ -2402,6 +2417,11 @@ pub enum TurnItemBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         engine: Option<crate::screen::BrowserEngine>,
+        /// Why `engine` was picked and every engine tried before it (the engine pill's details).
+        /// Host-written from a fixed vocabulary: never a URL or page text. Absent on older rows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        engine_choice: Option<crate::screen::EngineChoice>,
         #[serde(with = "crate::serde_util::safe_u64")]
         #[ts(as = "u64")]
         #[schemars(with = "u64")]
@@ -2604,6 +2624,7 @@ mod screen_call_privacy_tests {
                 label: "example.com/private".into(),
                 bundle_id: Some("secret".into()),
                 tab_id: Some("secret/bad".into()),
+                icon_hash: None,
                 extra: Default::default(),
             }),
             shortcut: Some("secret text".into()),
@@ -2636,6 +2657,7 @@ mod screen_call_privacy_tests {
                     label: "naver.com".into(),
                     bundle_id: None,
                     tab_id: Some("tab-uuid-1".into()),
+                    icon_hash: Some("a".repeat(64)),
                     extra: Default::default(),
                 },
                 ScreenTargetLabel {
@@ -2643,6 +2665,7 @@ mod screen_call_privacy_tests {
                     label: "example.com".into(),
                     bundle_id: None,
                     tab_id: Some("https://secret.example/token".into()),
+                    icon_hash: Some("../bad-traversal".into()),
                     extra: Default::default(),
                 },
                 ScreenTargetLabel {
@@ -2650,6 +2673,7 @@ mod screen_call_privacy_tests {
                     label: "Notes".into(),
                     bundle_id: Some("com.apple.Notes".into()),
                     tab_id: Some("should-be-stripped".into()),
+                    icon_hash: Some("A".repeat(64)),
                     extra: Default::default(),
                 },
             ]),
@@ -2659,8 +2683,14 @@ mod screen_call_privacy_tests {
         let targets = sanitized.targets.unwrap();
         assert_eq!(targets.len(), 3);
         assert_eq!(targets[0].tab_id.as_deref(), Some("tab-uuid-1"));
+        assert_eq!(
+            targets[0].icon_hash.as_deref(),
+            Some("a".repeat(64).as_str())
+        );
         assert_eq!(targets[1].tab_id, None);
+        assert_eq!(targets[1].icon_hash, None);
         assert_eq!(targets[2].tab_id, None);
+        assert_eq!(targets[2].icon_hash, None);
     }
 
     #[test]
@@ -2672,6 +2702,7 @@ mod screen_call_privacy_tests {
                     label: "GOAT Dev iPhone · Settings".into(),
                     bundle_id: Some("com.apple.Preferences".into()),
                     tab_id: Some("should-strip".into()),
+                    icon_hash: None,
                     extra: Default::default(),
                 },
                 ScreenTargetLabel {
@@ -2679,6 +2710,7 @@ mod screen_call_privacy_tests {
                     label: "bad/path/device".into(),
                     bundle_id: None,
                     tab_id: None,
+                    icon_hash: None,
                     extra: Default::default(),
                 },
                 ScreenTargetLabel {
@@ -2686,6 +2718,7 @@ mod screen_call_privacy_tests {
                     label: "x".repeat(41),
                     bundle_id: None,
                     tab_id: None,
+                    icon_hash: None,
                     extra: Default::default(),
                 },
             ]),
@@ -2698,6 +2731,7 @@ mod screen_call_privacy_tests {
                         label: "GOAT Dev iPhone".into(),
                         bundle_id: None,
                         tab_id: None,
+                        icon_hash: None,
                         extra: Default::default(),
                     }),
                     shortcut: None,

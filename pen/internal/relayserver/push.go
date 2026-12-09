@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,11 +69,31 @@ const (
 
 // Fixed alert copy. Hosts cannot change it.
 const (
-	pushTitle         = "GOAT"
-	pushBodyBotReply  = "New bot reply"
-	pushBodyNeedsYou  = "Needs your attention"
-	pushCollapseReply = "goat-bot-reply"
+	pushTitle              = "GOAT"
+	pushBodyBotReply       = "New bot reply"
+	pushBodyNeedsYou       = "Needs your attention"
+	pushBodyTurnCompleted  = "Turn finished"
+	pushBodyTurnFailed     = "Turn failed"
+	pushCollapseReply      = "goat-bot-reply"
+	pushCollapseTurnPrefix = "goat-turn:"
 )
+
+// pushTurnCollapseID builds a deterministic per-thread collapse id that always fits within the
+// 64-byte APNs/FCM collapse id ceiling, hashing thread IDs longer than 54 bytes.
+func pushTurnCollapseID(threadID, eventID string) string {
+	if threadID != "" {
+		if len(pushCollapseTurnPrefix)+len(threadID) <= pushMaxCollapseID {
+			return pushCollapseTurnPrefix + threadID
+		}
+		sum := sha256.Sum256([]byte(threadID))
+		return pushCollapseTurnPrefix + hex.EncodeToString(sum[:16])
+	}
+	if len(eventID) <= pushMaxCollapseID {
+		return eventID
+	}
+	sum := sha256.Sum256([]byte(eventID))
+	return pushCollapseTurnPrefix + hex.EncodeToString(sum[:16])
+}
 
 // PushConfig configures a PushService. Zero values take the defaults above.
 type PushConfig struct {
@@ -730,9 +751,16 @@ func (p *PushService) message(n pushNotify) PushMessage {
 		BotID:         n.botID,
 		EnvironmentID: n.environmentID,
 	}
-	if n.kind == PushKindNeedsYou {
+	switch n.kind {
+	case PushKindNeedsYou:
 		m.Body = pushBodyNeedsYou
-	} else {
+	case PushKindTurnCompleted:
+		m.Body = pushBodyTurnCompleted
+		m.CollapseID = pushTurnCollapseID(n.threadID, n.eventID)
+	case PushKindTurnFailed:
+		m.Body = pushBodyTurnFailed
+		m.CollapseID = pushTurnCollapseID(n.threadID, n.eventID)
+	default:
 		m.Body = pushBodyBotReply
 		m.CollapseID = pushCollapseReply
 	}

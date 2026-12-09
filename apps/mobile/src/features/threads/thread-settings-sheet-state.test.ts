@@ -327,6 +327,7 @@ describe("thread settings sheet state", () => {
       onChangeDraftMessage: noop,
       onPickDraftMedia: async () => {},
       onPickDraftFiles: async () => {},
+      onCaptureDraftPhoto: async () => {},
       onNativePasteImages: async () => {},
       onNativePasteText: async () => {},
       onRemoveDraftImage: noop,

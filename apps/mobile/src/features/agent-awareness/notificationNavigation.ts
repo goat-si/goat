@@ -12,6 +12,7 @@ import { startMobileBotAttention } from "./goatBotLocalAlerts";
 import { useContext, useEffect, useLayoutEffect, useRef } from "react";
 import * as Notifications from "expo-notifications";
 import { mobileGoatBotHomeEnvironmentIdAtom } from "../../state/goatBotHomeEnvironment";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useLinkTo, type NavigationState } from "@react-navigation/native";
 import { AppState, Platform } from "react-native";
 
@@ -20,6 +21,7 @@ import { isHomeInboxTabActive } from "../workspace/connection-surface";
 import { setAndroidThreadOnScreen } from "./androidNotifications";
 import { type Doorbell, doorbellTapRoute } from "./doorbell";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
+import { buildMobilePresencePayload, sendMobileClientPresenceCommand } from "./mobilePresence";
 import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 import { notePushChannelsReady, startPenPushRegistration } from "./penPushRuntime";
@@ -40,6 +42,7 @@ export function useAgentNotificationNavigation(
   navigationState: NavigationState,
 ): void {
   const registry = useContext(RegistryContext);
+  const sendPresence = useAtomCommand(sendMobileClientPresenceCommand, { reportFailure: false });
   const activeTask = useRef(screenTask(navigationState));
   const linkTo = useLinkTo();
   const handledResponseIds = useRef(new Set<string>());
@@ -61,6 +64,30 @@ export function useAgentNotificationNavigation(
   }, [pathname, navigationState]);
 
   useEffect(() => {
+    const emitPresence = (appActive: boolean) => {
+      const onInboxScreen =
+        routeKindRef.current === "decisions" ||
+        (routeKindRef.current === "home" && isHomeInboxTabActive());
+      const catalog = registry.get(environmentCatalog.catalogValueAtom);
+      if (!catalog.isReady) return;
+      for (const environmentId of catalog.entries.keys()) {
+        const phase = registry.get(
+          environmentPresentations.presentationAtom(environmentId),
+        )?.connection.phase;
+        if (phase !== "connected") continue;
+        const payload = buildMobilePresencePayload({
+          environmentId,
+          appActive,
+          threadOnScreen: deepLinkOnScreen.current,
+          onInboxScreen,
+        });
+        void sendPresence({ environmentId, input: payload });
+      }
+    };
+    emitPresence(AppState.currentState === "active");
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      emitPresence(nextState === "active");
+    });
     Notifications.setNotificationHandler({
       handleNotification: (notification) => {
         const onInboxScreen =
@@ -77,9 +104,10 @@ export function useAgentNotificationNavigation(
       },
     });
     return () => {
+      appStateSub.remove();
       Notifications.setNotificationHandler(null);
     };
-  }, []);
+  }, [registry, sendPresence, pathname, navigationState]);
 
   useEffect(() => {
     const channels = ensureGoatPushChannels(Platform.OS, locale, Notifications).then((ok) => {

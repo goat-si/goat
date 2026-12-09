@@ -8,6 +8,8 @@ import {
   type ProtocolHandlers,
 } from "./protocol.ts";
 import { TabManager } from "./tabManager.ts";
+import { setTabFaviconEmitter } from "./tabFavicon.ts";
+import { agentPolicyRefusal, installAgentBrowserPolicy, parseAgentBrowserPolicy } from "./browserPolicy.ts";
 
 function optionalPositiveInt(value: unknown, name: string): number | undefined {
   if (value === undefined) return undefined;
@@ -76,7 +78,8 @@ export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
         protocol: PROTOCOL_VERSION,
         epoch: manager.epoch,
         browserAvailable: browser.available,
-        capabilities: ["headless_browser"],
+        // blocked_browser_hosts: tab_request carries and set_policy pushes the agent browser policy (Track 6A-2).
+        capabilities: ["headless_browser", "blocked_browser_hosts"],
         browser,
       };
     },
@@ -104,6 +107,12 @@ export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
       if (request === null || typeof request !== "object" || Array.isArray(request)) {
         throw new ProtocolError("bad_request", "tab_request requires a JSON object 'request'.");
       }
+      // Track 6A-2: no request runs without a valid policy; a missing or malformed one never replaces the installed one.
+      const policy = parseAgentBrowserPolicy(params["browserPolicy"]);
+      if (policy === null) {
+        throw new ProtocolError("bad_request", "tab_request requires a valid 'browserPolicy'.");
+      }
+      installAgentBrowserPolicy(policy);
       const budgetMs = optionalFiniteNumber(params["budgetMs"], "budgetMs");
       const deadlineAtMs = optionalFiniteNumber(params["deadlineAtMs"], "deadlineAtMs");
       const allowedUploadRoots = optionalStringArray(params["allowedUploadRoots"], "allowedUploadRoots");
@@ -117,6 +126,16 @@ export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
         ...(context?.signal ? { signal: context.signal } : {}),
         request: request as Readonly<Record<string, unknown>>,
       });
+    },
+
+    async set_policy(params) {
+      const policy = parseAgentBrowserPolicy(params);
+      if (policy === null) {
+        throw new ProtocolError("bad_request", "set_policy requires generation, agentAccess and blockedBrowserHosts.");
+      }
+      if (!installAgentBrowserPolicy(policy)) return { installed: false, closedTabs: 0 };
+      const closedTabs = await manager.closeTabsWhere((url) => agentPolicyRefusal(url, policy) !== null);
+      return { installed: true, closedTabs };
     },
 
     cancel(params) {
@@ -136,6 +155,9 @@ export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
 /** Starts the stdio NDJSON browser-helper daemon with bounded signal and EOF cleanup. */
 export function runMain(): void {
   const stdio = installStdioGuards();
+  setTabFaviconEmitter((frame) => {
+    stdio.writeFrame(JSON.stringify(frame));
+  });
   const manager = new TabManager();
   let exitScheduled = false;
 

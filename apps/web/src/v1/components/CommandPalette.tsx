@@ -59,6 +59,8 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented) return;
+      if (!event.metaKey && !event.ctrlKey && (event.isComposing || event.keyCode === 229)) return;
+      if (event.target instanceof Element && event.target.closest("[data-keybinding-capture]") !== null) return;
       const command = resolveShortcutCommand(event, keybindings, {
         context: {
           terminalFocus: isTerminalFocused(),

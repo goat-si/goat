@@ -417,15 +417,31 @@ impl Actor {
                                     self.goal_active = false;
                                     self.held_goal = Some(goal.clone());
                                     self.flush_goal();
-                                    self.owned.take_if(|o| {
+                                    // As on the active answer above: an unstarted hold goes
+                                    // silently, but a goal turn Codex started in the drain was
+                                    // announced (TurnStarted), so it finishes (TurnFinished) and is
+                                    // reported, or, still running, is reported (E-RACE).
+                                    if self.owned.as_ref().is_some_and(|o| {
                                         host_turn.as_deref() == Some(o.host_turn.as_str())
                                             && o.hold.is_some()
-                                    });
+                                    }) {
+                                        if self.owned.as_ref().is_some_and(|o| o.announced.get()) {
+                                            self.release_hold();
+                                        } else {
+                                            self.owned = None;
+                                        }
+                                    }
+                                    let adopted = self.owned.as_ref().is_some_and(|o| {
+                                        host_turn.as_deref() == Some(o.host_turn.as_str())
+                                    }) || self
+                                        .last_finished_host_turn
+                                        .as_deref()
+                                        .is_some_and(|t| host_turn.as_deref() == Some(t));
                                     let _ =
                                         reply.send(Ok(goat2_engine_api::EngineGoalControlResult {
                                             goal: redact_goal(&self.redact, goal),
                                             cleared: false,
-                                            resumed_turn_id: None,
+                                            resumed_turn_id: host_turn.filter(|_| adopted),
                                         }));
                                 } else {
                                     self.goal_active = false;

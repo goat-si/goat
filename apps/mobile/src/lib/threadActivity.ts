@@ -1576,6 +1576,14 @@ function appendToolGroupRows(
   const shimmer = activeTail && (active || latestActivity.status === "success");
   const singleActivity = activities.length === 1 ? latestActivity : null;
   const groupSummary = summarizeToolGroup(activities.map((activity) => activity.workEntry));
+  const liveThoughtActivity =
+    live && !expanded
+      ? activities.findLast(
+          (activity) =>
+            activity.projectedItem.item.type === "reasoning" &&
+            activity.projectedItem.item.streaming === true,
+        )
+      : undefined;
   const latestThought =
     live && !expanded
       ? activities.findLast(
@@ -1586,7 +1594,8 @@ function appendToolGroupRows(
       : undefined;
   const thought = latestThought ? compactWorkEntryText(liveThoughtLine(latestThought)) : "";
   const summary = live
-    ? (expanded || thought) && latestActivity.workEntry.itemType === "reasoning"
+    ? (expanded || thought || liveThoughtActivity !== undefined) &&
+      latestActivity.workEntry.itemType === "reasoning"
       ? latestActivity.lifecycleStatus === "inProgress"
         ? "Thinking"
         : "Thought"
@@ -1661,6 +1670,7 @@ function appendToolGroupRows(
     ...(summaryToolIcon ? { summaryToolIcon } : {}),
     ...(lineCounts ? { lineCounts } : {}),
     ...(thought ? { thought } : {}),
+    ...(liveThoughtActivity ? { liveThoughtItem: liveThoughtActivity.projectedItem } : {}),
     hasFailure: (() => {
       const lastToolLike = activities.findLast((activity) => activity.toolLike);
       return (

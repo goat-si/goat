@@ -430,6 +430,19 @@ macro_rules! client_frame_thread_edits_memory {
                 #[schemars(with = "u64")]
                 surface_generation: Option<u64>,
             },
+            /// Side-channel desktop relay frame reporting a captured PNG favicon for a bound tab
+            /// and page origin. Bounded to <= 12 KiB, redacted in `Debug`, live-only, and never
+            /// returned to screen cells or logged on turn items.
+            #[serde(deserialize_with = "closed_screen_tab_favicon")]
+            #[schemars(extend("additionalProperties" = false))]
+            ScreenTabFavicon {
+                thread_key: crate::screen_relay::ScreenRelayThreadKey,
+                #[schemars(length(min = 1, max = 256))]
+                tab_id: String,
+                #[schemars(length(min = 1, max = 512))]
+                origin: String,
+                data_url: crate::screen_relay::SurfaceFaviconDataUrl,
+            },
             /// Subscribe to live memory subsystem and Pen memory sync status snapshots.
             SubscribeMemory {
                 #[serde(deserialize_with = "client_frame_id")]

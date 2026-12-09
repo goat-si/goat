@@ -129,6 +129,23 @@ test('a listed runtime wait state is exempt once, in its own file, on the line t
   assert.deepEqual(placeholders(analyzeRustSource(cua, 'let _ = "Remote zoom is not available yet. Window bounds are not available yet for pointer input.";\n')), [1]);
   assert.deepEqual(placeholders(analyzePlaceholderSource('apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx', 'export const h = "Exports are not available yet"; // Its thread is not available yet\n')), [1]);
 });
+test('an Unshipped refusal counts at every use, and its message literals in goat2-host-ports do not', () => {
+  const placeholders = (findings: readonly { ratchet: string; line: number }[]) =>
+    findings.filter(x => x.ratchet === 'unwired-stub-placeholders').map(x => x.line);
+  const home = 'crates/goat2-host-ports/src/unshipped.rs';
+  const definition = 'pub enum Unshipped { StopCascade }\nimpl Unshipped {\n    pub const fn message(self) -> &\'static str {\n        match self { Self::StopCascade => "stopCascade is not available yet" }\n    }\n}\n';
+  assert.deepEqual(placeholders(analyzeRustSource(home, definition)), [], 'the one home of the texts is not counted twice');
+  assert.deepEqual(placeholders(analyzeRustSource(home, definition + 'const S: &str = "Remote zoom is not available yet";\n')), [7], 'a loose literal in the home still counts');
+  const uses = 'fn a() -> R { Unshipped::StopCascade.surface() }\nfn b() -> R {\n    goat2_host_ports::unshipped::Unshipped::Feed.surface()\n}\n';
+  assert.deepEqual(placeholders(analyzeRustSource('crates/a/src/lib.rs', uses)), [1, 3], 'each use is one refusal');
+  assert.deepEqual(placeholders(analyzeRustSource('crates/a/src/lib.rs', '// Unshipped::StopCascade\nlet s = "Unshipped::Feed";\nuse goat2_host_ports::unshipped::Unshipped;\n')), [], 'comments, strings and the bare type name do not count');
+  assert.deepEqual(placeholders(analyzeRustSource('crates/a/src/lib.rs', '#[cfg(test)]\nmod tests { fn t() { Unshipped::StopCascade.surface(); } }\n')), [], 'test code does not count');
+  assert.deepEqual(placeholders(analyzeRustSource('crates/a/tests/a.rs', uses)), []);
+  assert.deepEqual(placeholders(analyzeRustSource('crates/a/src/lib.rs', 'fn r() -> &str { Unshipped::REASON }\n')), [], 'the reason constant is not a refusal');
+  const imported = 'use goat2_host_ports::unshipped::Unshipped::{Feed, StopCascade};\nfn a() { Feed.surface(); }\nfn b() { Feed.message(); StopCascade.surface_error(); }\n';
+  assert.deepEqual(placeholders(analyzeRustSource('crates/a/src/lib.rs', imported)), [2, 3, 3], 'a variant import still counts every call');
+  assert.deepEqual(placeholders(analyzeRustSource('crates/a/src/lib.rs', 'use goat2_host_ports::unshipped::Unshipped;\nfn a() { Unshipped::Feed.surface(); }\nfn b() { Other.message(); }\n')), [2]);
+});
 test('a placeholder wait-state entry whose file or sentence is gone is a finding', () => {
   const files: Record<string, string> = {
     'crates/goat2-host-cua/src/cua/live_control.rs': 'fn b() { let _ = "Window bounds are not available yet for pointer input."; }\n',

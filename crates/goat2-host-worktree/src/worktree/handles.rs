@@ -98,7 +98,8 @@ pub async fn find_open_handles() -> OpenHandles {
     }
 }
 
-#[cfg(test)]
+// lsof output names POSIX paths, which are not absolute on Windows (no lsof there).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

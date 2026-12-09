@@ -851,9 +851,56 @@ describe("prepareTurnAttachments", () => {
         sourcePath: file.fileUri,
         method: "POST",
         headers: { "Content-Type": "application/pdf" },
+        lane: "default",
       }),
     );
     expect(onUploadProgress).toHaveBeenCalledWith(file.id, 1);
+  });
+
+  it("selects the video Pen upload lane for video attachments", async () => {
+    const penTarget = {
+      _tag: "Goat2PenConnectionTarget",
+      environmentId,
+      label: "Mac Studio",
+      nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      noisePub: "B".repeat(43),
+      relays: ["wss://relay.example"],
+      phoneKeyRef: "goat.pen.key.aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    };
+    const videoFile = {
+      id: "video-1",
+      type: "file" as const,
+      name: "demo.mp4",
+      mimeType: "video/mp4",
+      sizeBytes: 1024,
+      fileUri: "file:///documents/composer-attachments/demo.mp4",
+    };
+    mocks.readAtom.mockReturnValue(
+      Option.some({ target: penTarget, httpBaseUrl: "http://pen.invalid" }),
+    );
+    mocks.penUploadFile.mockReset().mockResolvedValue({
+      status: 200,
+      headers: {},
+      contentType: "application/json",
+      body: "{}",
+    });
+
+    const result = await prepareTurnAttachments({
+      environmentId,
+      attachments: [videoFile],
+    });
+
+    expect(result.status).toBe("ready");
+    expect(mocks.penUploadFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: penTarget,
+        path: "/api/attachments/upload/signed",
+        sourcePath: videoFile.fileUri,
+        method: "POST",
+        headers: { "Content-Type": "video/mp4" },
+        lane: "video",
+      }),
+    );
   });
 });
 

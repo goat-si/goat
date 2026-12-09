@@ -531,6 +531,56 @@
         }
       ]
     },
+    "EngineAttempt": {
+      "description": "GOAT 2: one engine tried while choosing, with why it was not used.",
+      "properties": {
+        "engine": {
+          "$ref": "#/$defs/BrowserEngine"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "engine",
+        "ok"
+      ],
+      "type": "object"
+    },
+    "EngineChoice": {
+      "description": "GOAT 2: the engine picked for a cell and every attempt before it. Shown on the control pill\nand the work row; the host never switches engines without recording it here.",
+      "properties": {
+        "attempts": {
+          "items": {
+            "$ref": "#/$defs/EngineAttempt"
+          },
+          "type": "array"
+        },
+        "device": {
+          "description": "The machine the engine runs on.",
+          "type": "string"
+        },
+        "engine": {
+          "$ref": "#/$defs/BrowserEngine"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "device",
+        "engine",
+        "reason",
+        "attempts"
+      ],
+      "type": "object"
+    },
     "FileChangeDetail": {
       "description": "v1 `OrchestrationV2FileChangeDetail`.",
       "properties": {
@@ -1287,6 +1337,10 @@
       "description": "Safe bound target display label for a `goat_screen_run` cell (GOAT 1 `ScreenTargetLabel`\nparity): desktop app name + optional bundle id, or browser tab hostname + optional tab id.",
       "properties": {
         "bundleId": {
+          "type": "string"
+        },
+        "iconHash": {
+          "description": "Optional 64-hex SHA-256 hash of a cached PNG icon on the host (minted via\n`surface_icon_url`, never raw base64 bytes).",
           "type": "string"
         },
         "kind": {
@@ -2348,6 +2402,17 @@
               "type": "null"
             }
           ]
+        },
+        "engineChoice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EngineChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why `engine` was picked and every engine tried before it (the engine pill's details).\nHost-written from a fixed vocabulary: never a URL or page text. Absent on older rows."
         },
         "images": {
           "items": {

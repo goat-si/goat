@@ -203,7 +203,7 @@ impl CuaAppEngine {
             let active_kill = self.active_kill.clone();
             let overlay_bridge = self.overlay_bridge.clone();
             let live_control_state = self.live_control_state.clone();
-            inner.monitor = crate::cua::human_input::InputMonitor::start(move |at, kind| {
+            inner.monitor = crate::cua::human_input::InputMonitor::start(move |at, kinds| {
                 // Keep `ORDINARY_INPUT_PAUSES == false` semantics intact when no desktop live-view
                 // takeover lease is held, while ALWAYS enforcing local human priority during takeover.
                 if !ORDINARY_INPUT_PAUSES && !live_control_state.has_any_lease() {
@@ -219,7 +219,7 @@ impl CuaAppEngine {
                     MonitoredHumanEvent {
                         now: now_ms(),
                         at,
-                        kind,
+                        kinds,
                     },
                 ) {
                     let mut bridge = overlay_bridge.lock().unwrap_or_else(|e| e.into_inner());

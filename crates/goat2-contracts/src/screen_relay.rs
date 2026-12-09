@@ -25,6 +25,45 @@ use ts_rs::TS;
 mod inspect;
 pub use inspect::*;
 
+/// Maximum wire length of a side-channel PNG favicon data URL sent from the desktop screen relay.
+pub const MAX_SURFACE_FAVICON_DATA_URL_LEN: usize = 12_288;
+
+/// Bounded PNG `data:image/png;base64,...` favicon sent over the desktop screen relay side channel.
+/// Custom `Debug` always redacts raw bytes so image payloads never enter trace/debug logs.
+#[derive(Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(transparent)]
+#[ts(type = "string")]
+pub struct SurfaceFaviconDataUrl(#[schemars(length(min = 23, max = 12288))] String);
+
+impl SurfaceFaviconDataUrl {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SurfaceFaviconDataUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "SurfaceFaviconDataUrl([redacted; {} bytes])",
+            self.0.len()
+        )
+    }
+}
+
+impl<'de> Deserialize<'de> for SurfaceFaviconDataUrl {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(d)?;
+        if raw.len() > MAX_SURFACE_FAVICON_DATA_URL_LEN
+            || !raw.starts_with("data:image/png;base64,")
+            || raw.len() <= "data:image/png;base64,".len()
+        {
+            return Err(serde::de::Error::custom("invalid surface favicon data url"));
+        }
+        Ok(Self(raw))
+    }
+}
+
 /// The only relay protocol version. 2 since stage 3: requests carry budgetMs and deadlineAtMs
 /// and ids name the host start; a version-1 peer is refused version_unsupported, never served.
 pub const SCREEN_RELAY_VERSION: u8 = 2;
@@ -1514,6 +1553,10 @@ crate::open_enum! {
         VersionUnsupported => "version_unsupported",
         NotAuthorized => "not_authorized",
         Expired => "expired",
+        /// The URL, or the page the tab is on, is a blocked browser host (Track 6A-2).
+        BlockedHost => "blocked_host",
+        /// Blocked browser hosts are set but the attached browser cannot enforce them (Track 6A-2).
+        BlockedHostsUnsupported => "blocked_hosts_unsupported",
     }
 }
 
@@ -1908,5 +1951,32 @@ mod tests {
             )
             .is_err()
         );
+    }
+}
+
+/// The person's agent browser policy (Track 6A-2), as the host sends it to the desktop relay and the headless
+/// browser-helper: on every tab request and on its own whenever it changes. Both browsers enforce it in their agent
+/// egress guards on every request an agent page makes (navigation, redirect, subresource, WebSocket, popup).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenBrowserPolicy {
+    /// Grows by one with each change within one host start; a browser ignores a policy older than the one it holds
+    /// (the floor resets when the desktop attaches or the helper starts).
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub generation: u64,
+    /// Agents may use browser tabs (HostSettings::enable_agent_browser_access and the browser skill). False: every
+    /// agent request is refused and agent tabs are closed.
+    pub agent_access: bool,
+    /// Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains.
+    #[schemars(length(max = 256))]
+    pub blocked_browser_hosts: Vec<String>,
+}
+
+impl ScreenBrowserPolicy {
+    /// Whether the policy restricts agents at all (an older browser that cannot enforce it must not keep agent tabs).
+    pub fn is_restrictive(&self) -> bool {
+        !self.agent_access || !self.blocked_browser_hosts.is_empty()
     }
 }

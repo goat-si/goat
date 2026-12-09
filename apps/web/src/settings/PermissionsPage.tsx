@@ -113,10 +113,12 @@ export function watchVisiblePermissions(
   const timer = win.setInterval(check, 1500);
   win.addEventListener("focus", check);
   doc.addEventListener("visibilitychange", check);
+  const unsubWake = (win as Window & { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop?.onSystemWake?.(check);
   return () => {
     win.clearInterval(timer);
     win.removeEventListener("focus", check);
     doc.removeEventListener("visibilitychange", check);
+    unsubWake?.();
   };
 }
 
@@ -137,6 +139,8 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
+  const [recheckNonce, setRecheckNonce] = useState(0);
+  const [rechecking, setRechecking] = useState(false);
   const grantsRef = useLatestRef(grants);
   const activeGuideRef = useRef<ActiveGuideState | null>(null);
   const pollEpochRef = useRef(0);
@@ -181,6 +185,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
         })
         .finally(() => {
           checking = false;
+          if (!disposed) setRechecking(false);
         });
     };
     const stop = watchVisiblePermissions(refresh, window, document, () => isActiveGuideWatching(activeGuideRef));
@@ -188,7 +193,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
       disposed = true;
       stop();
     };
-  }, [client, enabled]);
+  }, [client, enabled, recheckNonce]);
   const guideTarget = resolvePermissionGuideTarget(grants);
   const open = (pane: Pane) => {
     const openSettings = window.goat2Desktop?.openSystemSettings;
@@ -331,7 +336,28 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
   ];
   return <div data-settings-page="permissions" data-permissions-platform={platform} style={{ background: "var(--goat2-canvas, white)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
     <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 28px 48px" }}>
-      <h1 style={{ ...text(20, INK, 600), margin: "0 0 16px" }}>{t("settings.permissions.title")}</h1>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 16 }}>
+        <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{t("settings.permissions.title")}</h1>
+        {enabled ? (
+          <button
+            type="button"
+            data-permissions-recheck=""
+            disabled={rechecking}
+            onClick={() => {
+              setRechecking(true);
+              setRecheckNonce((n) => n + 1);
+            }}
+            style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: rechecking ? "default" : "pointer", opacity: rechecking ? 0.6 : 1, padding: "5px 10px", ...text(12, INK, 500) }}
+          >
+            {t("settings.permissions.recheck")}
+          </button>
+        ) : null}
+      </div>
+      {platform === "macos" && (grants?.accessibility === "missing" || grants?.screenRecording === "missing") ? (
+        <p data-permissions-mac-recovery="" style={{ ...text(12, MUTED), margin: "0 0 12px" }}>
+          {t("settings.permissions.macRecoveryHint")}
+        </p>
+      ) : null}
       {onOpenComputerUse && <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 14px", marginBottom: 14, background: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 10 }}>
         <div style={{ minWidth: 0 }}><div style={text(13, INK, 500)}>{t("settings.permissions.computerUseLink.title")}</div><div style={text(12, MUTED)}>{t("settings.permissions.computerUseLink.description")}</div></div>
         <button type="button" data-open-computer-use="" onClick={onOpenComputerUse} style={{ background: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}>{t("settings.permissions.computerUseLink.open")}</button>

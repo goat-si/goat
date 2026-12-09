@@ -19,8 +19,7 @@ export const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El 
 });
 
 export function railTrigger(original: P.El, trigger: P.El): P.El {
-  const { title: _title, ...rest } = original;
-  return mergeProps<"div">(trigger, { role: "button", tabIndex: 0, ...rest }) as P.El;
+  return mergeProps<"div">(trigger, { role: "button", tabIndex: 0, ...original }) as P.El;
 }
 
 /** A rail bot's badge: the open items waiting on the person in its session thread (docs/structure/71 §5, per request). */
@@ -39,6 +38,8 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
   const uiSettingsPath = ui.settingsPath;
   const meta: Record<Goat2RailDestinationId, {
     label: string;
+    /** The rail tooltip when it says more than the label (a shortcut, a waiting count). */
+    tooltip?: string;
     live: boolean;
     badgeCount?: number;
     icon: ReactNode;
@@ -58,6 +59,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
     },
     decisions: {
       label: webTForLocale("nav.inbox", undefined, locale),
+      ...(inbox.count > 0 ? { tooltip: webTForLocale("nav.inboxWaitingTitle", { count: inbox.count }, locale) } : {}),
       live: true,
       badgeCount: inbox.count,
       icon: (
@@ -76,9 +78,6 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
             () => setUi({ mode: "inbox" }),
             {
               "data-active": uiMode === "inbox",
-              title: inbox.count > 0
-                ? webTForLocale("nav.inboxWaitingTitle", { count: inbox.count }, locale)
-                : webTForLocale("nav.inbox", undefined, locale),
               ...(uiMode === "inbox" ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)} />
@@ -88,6 +87,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
     },
     usage: {
       label: webTForLocale("nav.usage", undefined, locale),
+      tooltip: webTForLocale("nav.usageShortcut", { shortcut: modShortcutLabel("U") }, locale),
       live: true,
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
@@ -105,7 +105,6 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
             () => setUi({ mode: "usage" }),
             {
               "data-active": uiMode === "usage",
-              title: webTForLocale("nav.usageShortcut", { shortcut: modShortcutLabel("U") }, locale),
               ...(uiMode === "usage" ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)}
@@ -175,7 +174,6 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
             () => setUi({ mode: "routines" }),
             {
               "data-active": uiMode === "routines",
-              title: webTForLocale("nav.routines", undefined, locale),
               ...(uiMode === "routines" ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)}
@@ -200,7 +198,6 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
             () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_FLEET_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })),
             {
               "data-active": uiMode === "settings" && uiSettingsPath === SETTINGS_FLEET_PATH,
-              title: webTForLocale("nav.fleet", undefined, locale),
               ...(uiMode === "settings" && uiSettingsPath === SETTINGS_FLEET_PATH ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)}

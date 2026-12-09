@@ -766,6 +766,34 @@ it("drops unsafe provider sign-in and documentation links on the phone like the 
   }
 });
 
+it("preserves model videoInput capabilities through v1 ServerProvider decoding", () => {
+  const videoInput = {
+    maxBytes: 20 * 1024 * 1024,
+    maxTotalBytes: 30 * 1024 * 1024,
+    mimeTypes: ["video/mp4", "video/quicktime", "video/webm", "video/x-msvideo"],
+  };
+  const decoded = toV1ServerProvider(
+    makeProviderEntry("antigravity", "acp", {
+      probe: {
+        ...makeProviderEntry("antigravity", "acp").probe,
+        models: [
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            isCustom: false,
+            aliases: ["antigravity-default"],
+            capabilities: {
+              optionDescriptors: [],
+              videoInput,
+            },
+          },
+        ],
+      },
+    }),
+  );
+  expect(decoded.models[0]?.capabilities?.videoInput).toEqual(videoInput);
+});
+
 it("emits an empty providerStatuses sentinel if subscribe_providers ends without emitting any frame", async () => {
   const { subscribeGoat2ProviderUpdates } = await import("./providersConfig.ts");
   const emptyWire = {

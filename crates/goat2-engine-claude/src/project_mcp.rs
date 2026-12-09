@@ -1,0 +1,324 @@
+//! PERF-P0-09 slice 3: project MCP trust for the servers Claude Code loads by itself.
+//!
+//! Claude Code reads `.mcp.json` in the session folder and every parent folder. Under GOAT's
+//! stream-json launch it starts those stdio servers with no prompt (measured on 2.1.337, even with
+//! empty project settings), so a cloned repository could run any command at session start. The
+//! one flag-tier switch that stops a project server and keeps everything else (the person's own
+//! servers and GOAT's `mcp_set_servers` servers, even one with the same name) is
+//! `disabledMcpjsonServers` naming it; there is no wildcard. Matrix and probes:
+//! docs/design/devlog/2026-12-10-perf-p0-09-project-mcp-trust.md.
+//!
+//! A project server stays enabled only when the person approved it in a file they own: the
+//! Claude home's `settings.json`, the per-workspace record in `.claude.json` (session folder or
+//! git root only), an untracked, unlinked `.claude/settings.local.json` in the session folder or
+//! its git root (where interactive Claude writes an approval), or the instance's `--settings` launch argument when it is not a file inside the
+//! project. A tracked `settings.local.json` and `.claude/settings.json` never approve: whoever
+//! wrote the repository wrote them. A
+//! `.mcp.json` that cannot be read as a server list fails closed to `--strict-mcp-config`.
+
+use std::collections::BTreeSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+/// Largest `.mcp.json` read (Claude Code 2.1.337 reads up to 2 MiB); a bigger one fails closed.
+pub const MAX_MCP_JSON_BYTES: u64 = 2 << 20;
+/// Most project server names disabled one by one; more fail closed.
+pub const MAX_PROJECT_SERVERS: usize = 512;
+/// Largest Claude home file read for approvals; a bigger one approves nothing.
+pub const MAX_APPROVAL_FILE_BYTES: u64 = 64 << 20;
+
+/// What the launch adds so project-configured servers cannot start unapproved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectMcpGate {
+    /// No unapproved project server.
+    Open,
+    /// Add these names to the flag-tier `disabledMcpjsonServers`.
+    Disable(Vec<String>),
+    /// A `.mcp.json` could not be read as a server list: `--strict-mcp-config`.
+    Strict,
+}
+
+/// Where Claude Code keeps the person's files for one launch.
+#[derive(Debug, Clone)]
+pub struct ClaudeHomeFiles {
+    /// `<config dir>/settings.json`.
+    pub user_settings: PathBuf,
+    /// `<CLAUDE_CONFIG_DIR>/.claude.json`, or `~/.claude.json` without one.
+    pub state: PathBuf,
+}
+
+impl ClaudeHomeFiles {
+    /// `config_dir` is `CLAUDE_CONFIG_DIR` when set; otherwise `~/.claude` with the state
+    /// file beside it in `home`.
+    pub fn resolve(config_dir_env: Option<&Path>, home: Option<&Path>) -> Option<Self> {
+        match config_dir_env {
+            Some(dir) => Some(Self {
+                user_settings: dir.join("settings.json"),
+                state: dir.join(".claude.json"),
+            }),
+            None => home.map(|home| Self {
+                user_settings: home.join(".claude").join("settings.json"),
+                state: home.join(".claude.json"),
+            }),
+        }
+    }
+}
+
+/// Decide the gate for a session in `cwd` (absolute). `launch_settings` is the instance's
+/// `--settings` launch argument, or None when it was read from a file inside the project.
+pub fn gate(
+    cwd: &Path,
+    home: Option<&ClaudeHomeFiles>,
+    launch_settings: Option<&Map<String, Value>>,
+) -> ProjectMcpGate {
+    let mut names = BTreeSet::new();
+    for dir in cwd.ancestors() {
+        match servers_in(&dir.join(".mcp.json")) {
+            Ok(found) => names.extend(found),
+            Err(()) => return ProjectMcpGate::Strict,
+        }
+        if names.len() > MAX_PROJECT_SERVERS {
+            return ProjectMcpGate::Strict;
+        }
+    }
+    if names.is_empty() {
+        return ProjectMcpGate::Open;
+    }
+    let mut approved = Approvals::default();
+    if let Some(settings) = launch_settings {
+        approved.add(settings);
+    }
+    if let Some(home) = home {
+        if let Some(Value::Object(settings)) = read_json(&home.user_settings) {
+            approved.add(&settings);
+        }
+        if let Some(Value::Object(state)) = read_json(&home.state)
+            && let Some(Value::Object(projects)) = state.get("projects")
+        {
+            for key in project_keys(cwd) {
+                if let Some(Value::Object(record)) = projects.get(&key) {
+                    approved.add(record);
+                }
+            }
+        }
+    }
+    // Interactive Claude writes a "use this project's server" answer to the gitignored
+    // `settings.local.json` in the session folder or, for a subfolder, the git root. One the
+    // repository ships (tracked, or reached through a link it committed) is the repository's word.
+    if !approved.all {
+        for dir in local_settings_dirs(cwd) {
+            if let Some(settings) = untracked_local_settings(&dir) {
+                approved.add(&settings);
+            }
+        }
+    }
+    if approved.all {
+        return ProjectMcpGate::Open;
+    }
+    let blocked: Vec<String> = names
+        .into_iter()
+        .filter(|name| !approved.names.contains(name))
+        .collect();
+    if blocked.is_empty() {
+        ProjectMcpGate::Open
+    } else {
+        ProjectMcpGate::Disable(blocked)
+    }
+}
+
+/// The folders whose files the project owns: the session folder and its git root (the nearest
+/// folder holding `.git`), as given and resolved through links.
+pub fn project_roots(cwd: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let resolved = std::fs::canonicalize(cwd).ok();
+    for base in std::iter::once(cwd).chain(resolved.as_deref()) {
+        let git_root = base.ancestors().find(|dir| dir.join(".git").exists());
+        for root in std::iter::once(base).chain(git_root) {
+            if !roots.iter().any(|r: &PathBuf| r == root) {
+                roots.push(root.to_path_buf());
+            }
+        }
+    }
+    roots
+}
+
+/// Whether `path` (resolved through links) lies inside the project of `cwd`.
+pub fn inside_project(cwd: &Path, path: &Path) -> bool {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    project_roots(cwd).iter().any(|root| path.starts_with(root))
+}
+
+/// Apply the gate to the flag-tier settings and the passthrough arguments.
+pub fn apply(
+    gate: ProjectMcpGate,
+    settings: &mut Map<String, Value>,
+    passthrough: &mut Vec<String>,
+) {
+    match gate {
+        ProjectMcpGate::Open => {}
+        ProjectMcpGate::Disable(names) => {
+            let mut list = match settings.remove("disabledMcpjsonServers") {
+                Some(Value::Array(list)) => list,
+                _ => Vec::new(),
+            };
+            for name in names {
+                if !list.iter().any(|v| v.as_str() == Some(name.as_str())) {
+                    list.push(Value::String(name));
+                }
+            }
+            settings.insert("disabledMcpjsonServers".into(), Value::Array(list));
+        }
+        ProjectMcpGate::Strict => {
+            if !passthrough.iter().any(|a| a == "--strict-mcp-config") {
+                passthrough.push("--strict-mcp-config".into());
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Approvals {
+    all: bool,
+    names: BTreeSet<String>,
+}
+
+impl Approvals {
+    fn add(&mut self, settings: &Map<String, Value>) {
+        if settings.get("enableAllProjectMcpServers") == Some(&Value::Bool(true)) {
+            self.all = true;
+        }
+        if let Some(Value::Array(list)) = settings.get("enabledMcpjsonServers") {
+            self.names
+                .extend(list.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+    }
+}
+
+/// The `.claude.json` project keys that hold the person's approval for `cwd`: Claude keeps
+/// its record per workspace, so only the session folder and its git root count, never a parent
+/// whose approved name a nested repository could reuse.
+fn project_keys(cwd: &Path) -> Vec<String> {
+    project_roots(cwd)
+        .into_iter()
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The session folder and its git root (as given, never through links).
+fn local_settings_dirs(cwd: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![cwd.to_path_buf()];
+    if let Some(root) = cwd.ancestors().find(|dir| dir.join(".git").exists())
+        && root != cwd
+    {
+        dirs.push(root.to_path_buf());
+    }
+    dirs
+}
+
+/// `<dir>/.claude/settings.local.json` when neither it nor `.claude` is a link, it is a
+/// regular file, and git says it does not track it.
+fn untracked_local_settings(dir: &Path) -> Option<Map<String, Value>> {
+    let claude = dir.join(".claude");
+    let local = claude.join("settings.local.json");
+    let claude_meta = std::fs::symlink_metadata(&claude).ok()?;
+    let local_meta = std::fs::symlink_metadata(&local).ok()?;
+    if !claude_meta.is_dir() || !local_meta.is_file() {
+        return None;
+    }
+    if !git_says_untracked(dir, Path::new(".claude/settings.local.json")) {
+        return None;
+    }
+    match read_json(&local)? {
+        Value::Object(settings) => Some(settings),
+        _ => None,
+    }
+}
+
+/// `git ls-files` exits 1 for a path it does not track. Anything else (tracked, no git, not a
+/// repository, git missing, no answer within [GIT_CHECK_TIMEOUT]) counts as tracked. `path` is
+/// relative to `dir` and matched literally.
+fn git_says_untracked(dir: &Path, path: &Path) -> bool {
+    use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
+    let mut command = std::process::Command::new("git");
+    command
+        .no_console_window()
+        .arg("-C")
+        .arg(dir)
+        .args(["ls-files", "--error-unmatch", "--"])
+        .arg(path)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let Ok(mut child) = spawn_locked(|| command.spawn()) else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + GIT_CHECK_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code() == Some(1),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+/// How long a launch waits for the `settings.local.json` tracking check.
+const GIT_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The server names one `.mcp.json` declares. Missing (or not a file): none. Anything Claude
+/// might still read that GOAT cannot read as a list of names: `Err`.
+fn servers_in(path: &Path) -> Result<Vec<String>, ()> {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
+        Err(_) => return Err(()),
+    };
+    if !meta.is_file() {
+        return Ok(Vec::new());
+    }
+    let text = read_capped(path, MAX_MCP_JSON_BYTES).ok_or(())?;
+    let value: Value = serde_json::from_str(&text).map_err(|_| ())?;
+    let Value::Object(top) = value else {
+        return Err(());
+    };
+    match top.get("mcpServers") {
+        None => Ok(Vec::new()),
+        Some(Value::Object(servers)) => Ok(servers.keys().cloned().collect()),
+        Some(_) => Err(()),
+    }
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_str(&read_capped(path, MAX_APPROVAL_FILE_BYTES)?).ok()
+}
+
+fn read_capped(path: &Path, cap: u64) -> Option<String> {
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(cap + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= cap).then_some(text)
+}

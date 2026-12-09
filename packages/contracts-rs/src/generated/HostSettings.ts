@@ -3,6 +3,7 @@ import type { AgentToolListing } from "./AgentToolListing.ts";
 import type { CursorNameLabel } from "./CursorNameLabel.ts";
 import type { DirectMode } from "./DirectMode.ts";
 import type { GoatBotAlerts } from "./GoatBotAlerts.ts";
+import type { HostNotificationSettings } from "./HostNotificationSettings.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
@@ -165,6 +166,13 @@ cuaStrictInputGuards?: boolean,
  */
 enableAgentBrowserAccess?: boolean,
 /**
+ * Hosts agent browser tabs may never reach, each blocking itself and its subdomains (v1 `blockedBrowserHosts`;
+ * [crate::blocked_browser_hosts]). A person's setting, enforced on every request in both the desktop and the
+ * headless browser egress guards. Read strictly: an entry that does not normalize, or more than 256, makes the
+ * settings file unreadable (agent browser access then stays off), never a silently shorter list.
+ */
+blockedBrowserHosts?: Array<string>,
+/**
  * Whether the agent cursor overlay is shown during screen automation (default true).
  */
 showAgentCursor?: boolean,
@@ -253,4 +261,8 @@ pullRequestWatchPolicy?: PullRequestWatchPolicy,
 /**
  * This settings feed's host accepts pullRequestWatchPolicy updates; never inferred for old peers.
  */
-pullRequestWatchPolicySupported?: boolean, };
+pullRequestWatchPolicySupported?: boolean,
+/**
+ * Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing).
+ */
+notifications?: HostNotificationSettings, };

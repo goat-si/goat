@@ -3,6 +3,7 @@ import { FilePreviewGallery, useFilePreviewGallery } from "./FilePreviewGallery"
 import { composerImageGallery } from "../lib/composerImageGallery";
 import { LEGACY_COMPOSER_PREVIEW_DIRECTORY } from "@goat/contracts/legacyT3Names";
 import { SymbolView } from "./ui/AppSymbol";
+import { classifyVideoDelivery, type VideoInputCapabilitiesLike } from "@goat2/client";
 import { imageMimeType } from "@goat/shared/image";
 import { videoMimeType } from "@goat/shared/video";
 import { useEffect, useMemo, useState } from "react";
@@ -41,6 +42,8 @@ export interface ComposerAttachmentStripProps {
   readonly imageSize?: number;
   readonly imageBorderRadius?: number;
   readonly removeButtonPlacement?: "overlay" | "gutter";
+  readonly videoInput?: VideoInputCapabilitiesLike | null;
+  readonly showVideoDeliveryHint?: boolean;
 }
 
 type ComposerAttachmentThumbnailProps = {
@@ -55,10 +58,21 @@ type ComposerAttachmentThumbnailProps = {
     sourceIdentifier: string,
   ) => void;
   readonly onPressDocument?: (attachment: DraftComposerFileAttachment) => void;
+  readonly videoInput?: VideoInputCapabilitiesLike | null;
+  readonly showVideoDeliveryHint?: boolean;
 };
 
 export function ComposerAttachmentThumbnail(props: ComposerAttachmentThumbnailProps) {
   const upload = useComposerAttachmentUploadState(props.environmentId, props.attachment.id);
+  const videoMime =
+    props.attachment.type === "file" ? videoMimeType(props.attachment) : null;
+  const videoDelivery =
+    props.showVideoDeliveryHint && !props.compact && videoMime !== null
+      ? classifyVideoDelivery(props.videoInput ?? null, {
+          mimeType: videoMime,
+          sizeBytes: props.attachment.sizeBytes,
+        })
+      : null;
   return (
     <View style={{ width: props.size, height: props.size }}>
       <ComposerAttachmentContent {...props} />
@@ -97,6 +111,15 @@ export function ComposerAttachmentThumbnail(props: ComposerAttachmentThumbnailPr
             </Text>
           ) : null}
         </Pressable>
+      ) : videoDelivery?.mode === "path-only" ? (
+        <View
+          pointerEvents="none"
+          className="absolute bottom-0.5 left-0.5 rounded-full bg-black/70 px-1.5 py-0.5"
+        >
+          <Text className="text-2xs text-white" numberOfLines={1}>
+            Path only
+          </Text>
+        </View>
       ) : null}
     </View>
   );
@@ -240,10 +263,13 @@ function ComposerAttachmentContent(props: ComposerAttachmentThumbnailProps) {
       />
     );
   }
-  const onPressVideo = props.onPressVideo;
-  if (onPressVideo && videoMimeType(attachment) !== null) {
+  if (videoMimeType(attachment) !== null) {
     return (
-      <ComposerVideoAttachment {...props} attachment={attachment} onPressVideo={onPressVideo} />
+      <ComposerVideoAttachment
+        {...props}
+        attachment={attachment}
+        onPressVideo={props.onPressVideo}
+      />
     );
   }
   return <ComposerFileAttachment {...props} attachment={attachment} />;
@@ -300,12 +326,12 @@ function ComposerVideoAttachment(props: {
   readonly size: number;
   readonly borderRadius: number;
   readonly compact?: boolean;
-  readonly onPressVideo: (
+  readonly onPressVideo?: (
     attachment: DraftComposerFileAttachment,
     sourceIdentifier: string,
   ) => void;
 }) {
-  const { attachment } = props;
+  const { attachment, onPressVideo } = props;
   const sourceIdentifier = `draft:${attachment.id}`;
   const style = { width: props.size, height: props.size, borderRadius: props.borderRadius };
   const actionsSource = useMemo<MediaActionsSource>(
@@ -324,7 +350,8 @@ function ComposerVideoAttachment(props: {
       sourceIdentifier={sourceIdentifier}
       thumbnailSource={attachment}
       compact={props.compact}
-      onPress={() => props.onPressVideo(attachment, sourceIdentifier)}
+      disabled={onPressVideo === undefined}
+      onPress={() => onPressVideo?.(attachment, sourceIdentifier)}
       actionsSource={actionsSource}
       style={style}
     />
@@ -368,6 +395,8 @@ export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
                 onPressPreview={props.onPressPreview}
                 onPressVideo={props.onPressVideo}
                 onPressDocument={props.onPressDocument}
+                videoInput={props.videoInput}
+                showVideoDeliveryHint={props.showVideoDeliveryHint}
               />
               <Pressable
                 accessibilityRole="button"

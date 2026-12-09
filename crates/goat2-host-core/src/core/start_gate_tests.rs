@@ -26,4 +26,9 @@ async fn late_start_gate_binding_preserves_stopping_run() {
     let runtime = host.runtime_of(&id).unwrap();
     assert_eq!(runtime.active_run.as_ref(), Some(&run));
     assert!(runtime.stopping, "late TurnStarted cleared Stop");
+    host.refuse_start_gate(&id, &run); // the engine then declines the start it announced
+    assert!(
+        host.runtime_of(&id).unwrap().active_run.is_none(),
+        "declined run stayed active"
+    );
 }

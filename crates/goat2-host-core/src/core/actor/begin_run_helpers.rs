@@ -124,7 +124,6 @@ impl Actor {
         card: &ThreadCard,
         run_id: &RunId,
         input_ids: &[InputId],
-        context_awareness: bool,
         inputs: &mut [crate::engine::EngineInput],
     ) -> TurnHandoff {
         let pending_handoff = if eligible {
@@ -136,8 +135,11 @@ impl Actor {
         } else {
             None
         };
-        let consolidate_bot_handoff =
-            card.kind == ThreadKind::Bot && self.brief_due.is_some() && pending_handoff.is_some();
+        // Only the full bot brief carries the handoff note; the restricted one has none.
+        let consolidate_bot_handoff = card.kind == ThreadKind::Bot
+            && self.brief_due.is_some()
+            && pending_handoff.is_some()
+            && crate::bot::capabilities::personal_memory_access(&self.host, &self.id);
         let mut bot_handoff_ctx: Option<crate::bot::brief::HandoffContext> = None;
         let mut fallback_handoff_prompt: Option<String> = None;
         let handoff_completed = if let Some(pending) = pending_handoff {
@@ -192,8 +194,7 @@ impl Actor {
                             covered_runs: ready.covered_run_ordinals,
                         });
                         fallback_handoff_prompt = ready.prompt_context.clone();
-                    } else if context_awareness && let Some(prompt_context) = &ready.prompt_context
-                    {
+                    } else if let Some(prompt_context) = &ready.prompt_context {
                         crate::core::handoff::prepend_handoff_context(prompt_context, inputs);
                     }
                     Some(crate::core::handoff::completed_handoff_item(

@@ -1549,6 +1549,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./TimelineUserMessageRow | LIFT | apps/web/src/components/chat/TimelineUserMessageRow.tsx |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./TimelineAssistantRows | LIFT | apps/web/src/components/chat/TimelineAssistantRows.tsx |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./TimelineV2EventRow | LIFT | apps/web/src/components/chat/TimelineV2EventRow.tsx |
+| apps/web/src/components/chat/MessagesTimeline.tsx | ../../seam/components/chat/RunEndChangedFilesRow | SEAM | apps/web/src/v1/seam/components/chat/RunEndChangedFilesRow.tsx |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./useTimelineEndPin | LIFT | apps/web/src/components/chat/useTimelineEndPin.ts |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./useTimelinePositionRestore | LIFT | apps/web/src/components/chat/useTimelinePositionRestore.ts |
 | apps/web/src/components/chat/MessagesTimeline.tsx | ./timelineViewport | LIFT | apps/web/src/components/chat/timelineViewport.ts |
@@ -1948,6 +1949,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./timelineRowContext | LIFT | apps/web/src/components/chat/timelineRowContext.ts |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./TimelineRowParts | LIFT | apps/web/src/components/chat/TimelineRowParts.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./UserMessageContextChips | BRIDGE | apps/web/src/components/chat/UserMessageContextChips.tsx |
+| apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../../seam/components/chat/RemoteReportsCard | SEAM | apps/web/src/v1/seam/components/chat/RemoteReportsCard.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./TimelineUserMessageRow.logic | LIFT | apps/web/src/components/chat/TimelineUserMessageRow.logic.ts |
 | apps/web/src/components/chat/TimelineV2EventRow.logic.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/chat/TimelineV2EventRow.logic.ts | ../../session-logic | LIFT | apps/web/src/session-logic.ts |
@@ -3899,6 +3901,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/settings/useCustomModelSaves.ts | ../../hooks/useStableCallback | LIFT | apps/web/src/hooks/useStableCallback.ts |
 | apps/web/src/components/settings/useKeybindingDisplayLabel.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/settings/useKeybindingDisplayLabel.ts | gt-react | EXTERNAL | gt-react |
+| apps/web/src/components/settings/useKeybindingDisplayLabel.ts | ../../seam/goat2/keybindingExtraLabels | SEAM | apps/web/src/v1/seam/goat2/keybindingExtraLabels.ts |
 | apps/web/src/components/settings/useKeybindingDisplayLabel.ts | ./KeybindingsSettings.logic | LIFT | apps/web/src/components/settings/KeybindingsSettings.logic.ts |
 | apps/web/src/components/sideChat/sideChat.logic.test.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/components/sideChat/sideChat.logic.test.ts | @goat/client-runtime/environment | BRIDGE | packages/client-runtime/src/environment/index.ts |
@@ -8292,6 +8295,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../../i18n/index.ts | GOAT2 | apps/web/src/i18n/index.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../environment.ts | SEAM | apps/web/src/v1/seam/goat2/environment.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../historySearch/historySearch.ts | SEAM | apps/web/src/v1/seam/goat2/historySearch/historySearch.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../shortcutsHelpStore.ts | SEAM | apps/web/src/v1/seam/goat2/shortcutsHelpStore.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteBrowse | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteBrowse.tsx |
