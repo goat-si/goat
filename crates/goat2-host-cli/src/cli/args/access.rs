@@ -1,4 +1,4 @@
-//! \`goat2 ssh\`, \`channel\` and \`auth\` argument parsing.
+//! `goat2 ssh`, `channel` and `auth` argument parsing.
 
 use super::*;
 

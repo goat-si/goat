@@ -1,4 +1,4 @@
-//! \`goat2 repl\` argument parsing.
+//! `goat2 repl` argument parsing.
 
 use super::*;
 

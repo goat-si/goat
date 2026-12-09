@@ -1,4 +1,4 @@
-//! \`goat2 connect\` argument parsing: invite, join, login, redeem, logout, leave and revoke.
+//! `goat2 connect` argument parsing: invite, join, login, redeem, logout, leave and revoke.
 
 use super::*;
 

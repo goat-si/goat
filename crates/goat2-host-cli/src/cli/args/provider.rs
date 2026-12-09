@@ -1,4 +1,4 @@
-//! \`goat2 settings\`, \`provider\`, \`machines\`, \`computer-use\` and \`usage\` argument parsing.
+//! `goat2 settings`, `provider`, `machines`, `computer-use` and `usage` argument parsing.
 
 use super::*;
 

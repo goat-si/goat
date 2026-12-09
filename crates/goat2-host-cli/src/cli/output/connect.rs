@@ -1,4 +1,4 @@
-//! Human rendering for \`goat2 connect\` results.
+//! Human rendering for `goat2 connect` results.
 
 use super::*;
 

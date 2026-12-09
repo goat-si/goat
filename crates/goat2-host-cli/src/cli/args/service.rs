@@ -1,4 +1,4 @@
-//! \`goat2 service\` and \`goat2 update\` argument parsing.
+//! `goat2 service` and `goat2 update` argument parsing.
 
 use super::*;
 

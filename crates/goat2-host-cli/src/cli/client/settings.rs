@@ -1,4 +1,4 @@
-//! Settings commands (\`goat2 settings get|set\`) and the settings update frame.
+//! Settings commands (`goat2 settings get|set`) and the settings update frame.
 
 use super::*;
 

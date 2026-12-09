@@ -1,4 +1,4 @@
-//! \`goat2 slot\` argument parsing and its value validators.
+//! `goat2 slot` argument parsing and its value validators.
 
 use super::*;
 

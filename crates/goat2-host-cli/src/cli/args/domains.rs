@@ -1,4 +1,4 @@
-//! \`goat2 config\`, \`mcp\`, \`bot\`, \`secret\` and \`schedule\` argument parsing.
+//! `goat2 config`, `mcp`, `bot`, `secret` and `schedule` argument parsing.
 
 use super::*;
 
