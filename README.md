@@ -182,6 +182,18 @@ pnpm --filter @goat2/web test        # Run web unit tests (Vitest)
 cargo test --workspace --locked      # Run all Rust workspace tests
 ```
 
+## Code signing policy
+
+Windows release files are moving to Authenticode signing. Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- Committers and reviewers: [lidge-jun](https://github.com/lidge-jun)
+- Approvers: [lidge-jun](https://github.com/lidge-jun)
+- Only files built from this repository's source by its GitHub Actions release workflow are signed (its own executables, the desktop app and the installer), each signing request after the manual approval of an approver; third-party files keep their upstream form.
+- Privacy: [https://trygoat.ai/privacy-policy/](https://trygoat.ai/privacy-policy/)
+- Verify a download in PowerShell with `Get-AuthenticodeSignature <file>` (a signed file reports `Valid`, signed by `CN=SignPath Foundation`).
+
+The full policy is in [docs/security/code-signing.md](docs/security/code-signing.md).
+
 ## Lineage & License
 
 GOAT 2 is the ground-up Rust-hosted successor to **GOAT 1** ([`dev` branch](https://github.com/goat-si/goat/tree/dev)), which began as a fork of [T3 Code](https://github.com/pingdotgg/t3code) by Ping. Selected UI and shared runtime modules lifted from GOAT 1 / T3 Code are tracked in [`docs/PROVENANCE.md`](./docs/PROVENANCE.md).

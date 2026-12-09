@@ -32,6 +32,8 @@
   "botHome.liveThinking": "Pensando",
   "botHome.liveWorking": "Trabalhando",
   "botHome.liveWrappingUp": "Finalizando",
+  "botHome.modelDock.switchedOffDetail": "Este bot responde nesta máquina. Ligue-a em Configurações > Máquinas para enviar sua mensagem.",
+  "botHome.modelDock.switchedOffTitle": "{machine} está desligada",
   "botHome.newDivider": "Nova",
   "botHome.newDividerLabel": "As novas mensagens começam aqui",
   "botHome.newMessagesMany": "{count} novas mensagens",

@@ -32,6 +32,8 @@
   "botHome.liveThinking": "Думает",
   "botHome.liveWorking": "Работает",
   "botHome.liveWrappingUp": "Завершает",
+  "botHome.modelDock.switchedOffDetail": "Этот бот отвечает на этом компьютере. Включите его в Настройки > Компьютеры, чтобы отправить сообщение.",
+  "botHome.modelDock.switchedOffTitle": "{machine} выключен",
   "botHome.newDivider": "Новое",
   "botHome.newDividerLabel": "Здесь начинаются новые сообщения",
   "botHome.newMessagesMany": "Новых сообщений: {count}",
