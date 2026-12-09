@@ -32,7 +32,7 @@ import { Face } from "../bot-home/Face.tsx";
 import { executeReturnToBotAction, sendComputerUseControl } from "../threads/ThreadMode.tsx";
 import { clearThreadManualUnread, isThreadManuallyUnread } from "../threads/useReadBaselines.ts";
 import { QueuedMessages } from "../threads/QueuedMessages.tsx";
-import { useThreadFindShortcut } from "../threads/threadFindShortcut.ts";
+import { botChatOwnsFind, useThreadFindShortcut } from "../threads/threadFindShortcut.ts";
 import { PressureHoldBanner } from "../threads/PressureHoldBanner.tsx";
 import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityContextForDraft, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, hasActiveComputerUseStrip, WorkspaceRestoreBanner, stopParentBackgroundWork, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1BotMarkdown, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { useAgents } from "../agents/useAgents.ts";
@@ -522,7 +522,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   // Worker threads are listed in the right panel (Tasks), not in the chat (owner 2026-11-30).
   const botThreadId = bot.threadId;
   // Cmd+F / Ctrl+F: find in the bot conversation, like a thread (owner 2026-12-10).
-  useThreadFindShortcut(botThreadId ?? null);
+  useThreadFindShortcut(botThreadId ?? null, botChatOwnsFind);
   const startingTurn = !fenced && (thread.starting.length > 0 || hasActiveOutbox);
   // Active Work pill: the bot's running workers, unless the composer's background-work banner (same inputs as
   // V1ThreadComposerBannerStack below) already lists them while the bot is idle: a running worker is a subagent task

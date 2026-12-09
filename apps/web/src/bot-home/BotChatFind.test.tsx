@@ -154,6 +154,23 @@ describe("Cmd+F in the GOAT Bot chat", () => {
     dialog.remove();
   });
 
+  it("leaves Cmd+F to a file view's text field and to the right panel", async () => {
+    await openChat("MacIntel");
+    for (const attr of ["data-file-browser-panel", "data-preview-panel-mode"]) {
+      const surface = document.createElement("div");
+      surface.setAttribute(attr, "inline");
+      const filter = document.createElement("input");
+      surface.appendChild(filter);
+      document.body.appendChild(surface);
+      filter.focus();
+      const event = press(filter, { metaKey: true });
+      await flush();
+      expect(event.defaultPrevented).toBe(false);
+      expect(findInput()).toBeNull();
+      surface.remove();
+    }
+  });
+
   it("offers Search history in the bot's find bar", async () => {
     const host = await openChat("MacIntel");
     press(host, { metaKey: true });

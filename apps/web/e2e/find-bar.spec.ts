@@ -111,6 +111,43 @@ test("Ctrl+F on macOS stays text editing in the composer", async ({ page }) => {
   await expect(page.getByRole("searchbox", { name: "Find in thread" })).toBeFocused();
 });
 
+test("Cmd+F in a side chat finds in the side chat, not its main thread", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await expect(page.locator('[data-timeline="t-billing"]')).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+Alt+KeyS");
+  const side = page.locator("[data-side-chat-surface]");
+  await expect(side.locator('[role="textbox"][aria-label="Message"]')).toBeFocused();
+  await page.keyboard.type("Where does the plover config live?");
+  await page.keyboard.press("Enter");
+  await expect(side).toContainText("Where does the plover config live?");
+  await side.locator('[role="textbox"][aria-label="Message"]').focus();
+  await page.keyboard.press(FIND);
+  const sideFind = side.getByRole("searchbox", { name: "Find in thread" });
+  await expect(sideFind).toBeFocused();
+  await sideFind.fill("plover");
+  await expect(side.locator("[data-thread-find-bar]")).toContainText(/1\/\d+/);
+  await expect(page.locator('[data-timeline="t-billing"] [data-thread-find-bar]')).toHaveCount(0);
+});
+
+test("Cmd+F in a bot's split thread finds in that thread, side by side and as a narrow takeover", async ({ page }) => {
+  for (const width of [1440, 700]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/?fake=2R-1");
+    await expect(page.locator('[data-bot-timeline="t-reviewer"]')).toBeVisible();
+    await page.getByRole("button", { name: "Split thread" }).click();
+    await page.getByRole("dialog", { name: "Split thread" }).locator("button").filter({ hasNotText: "×" }).first().click();
+    const pane = page.locator("[data-split-thread-pane]");
+    await expect(pane.getByRole("textbox", { name: "Message" })).toBeVisible();
+    if (width > 880) await pane.getByRole("textbox", { name: "Message" }).click();
+    await page.keyboard.press(FIND);
+    await expect(pane.getByRole("searchbox", { name: "Find in thread" })).toBeFocused();
+    await expect(page.locator('[data-bot-timeline="t-reviewer"] [data-thread-find-bar]')).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await pane.getByRole("button", { name: "Close split thread" }).click().catch(() => page.getByRole("button", { name: "Back", exact: true }).click());
+  }
+});
+
 /** Waits until the row and everything above it has finished fading in, so a screenshot shows it. */
 async function opaque(page: import("@playwright/test").Page, selector: string) {
   await page.waitForFunction((sel) => {
