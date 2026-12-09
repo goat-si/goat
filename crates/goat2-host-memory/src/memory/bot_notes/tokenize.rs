@@ -1,9 +1,8 @@
 //! CJK-aware tokenization for bot-notes search: script runs for Hangul, kana, ideographs and words.
 
-use unicode_normalization::UnicodeNormalization;
 use goat2_memory::search::strip_hangul_suffix;
-use unicode_general_category::GeneralCategory as Gc;
-use unicode_general_category::get_general_category;
+use unicode_general_category::{GeneralCategory as Gc, get_general_category};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScriptRun {

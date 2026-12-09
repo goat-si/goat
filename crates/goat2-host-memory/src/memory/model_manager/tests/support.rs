@@ -1,4 +1,5 @@
-//! Mock byte sources, fake inference backends and manifest builders shared by the model manager tests.
+//! Mock byte sources, fake inference backends and manifest builders shared by the model manager
+//! tests.
 
 use async_trait::async_trait;
 

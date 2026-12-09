@@ -3,11 +3,10 @@
 use std::collections::HashSet;
 
 use goat2_memory::semantic::BEKKO_MODEL_ID;
-use serde::Deserialize;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::http_guard::constant_time_eq;
 use super::{BEKKO_DEFAULT_REVISION, BEKKO_LICENSE, BekkoDownloadError, EMPTY_INPUT_SHA256};
+use crate::http_guard::constant_time_eq;
 
 /// One downloadable artifact within a [`BekkoModelManifest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,7 +116,11 @@ impl BekkoModelManifest {
     }
 }
 
-pub(super) fn validate_safe_token(value: &str, field: &str, max_len: usize) -> Result<(), BekkoDownloadError> {
+pub(super) fn validate_safe_token(
+    value: &str,
+    field: &str,
+    max_len: usize,
+) -> Result<(), BekkoDownloadError> {
     if value.is_empty() || value.len() > max_len {
         return Err(BekkoDownloadError::InvalidManifest(format!(
             "{field} must be 1..={max_len} characters"

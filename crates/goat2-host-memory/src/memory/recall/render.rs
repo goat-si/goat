@@ -5,8 +5,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use chrono::NaiveDate;
 use goat2_contracts::MemoryMatchKind;
-use goat2_contracts::limits::MEMORY_RECALL_MAX_CHARS;
-use goat2_contracts::limits::MEMORY_RECALL_MAX_HITS;
+use goat2_contracts::limits::{MEMORY_RECALL_MAX_CHARS, MEMORY_RECALL_MAX_HITS};
 use goat2_memory::io::sha256_hex;
 
 use super::enrich::evaluate_term_matches;

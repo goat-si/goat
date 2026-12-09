@@ -22,14 +22,12 @@ use goat2_memory::semantic::{BekkoInferenceBackend, BekkoOnnxConfig, BekkoOnnxEm
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-
-pub use self::download::{sha256_hex, verify_file_sha256};
 use self::download::{check_manifest_installed_sync, manifest_onnx_sha256};
-pub use self::manifest::{BekkoArtifactSpec, BekkoModelManifest};
+pub use self::download::{sha256_hex, verify_file_sha256};
 use self::manifest::validate_safe_token;
+pub use self::manifest::{BekkoArtifactSpec, BekkoModelManifest};
 use self::metered::detect_os_metered_network;
 pub use self::source::{BekkoByteSource, BekkoByteStream, ReqwestBekkoByteSource};
-
 
 /// Default pinned Hugging Face commit revision for `hotchpotch/bekko-embedding-v1-a8m`
 /// under `<data_dir>/models/bekko-embedding-v1-a8m/`.
@@ -807,7 +805,6 @@ impl BekkoModelManager {
             .model_dir
             .join(format!("{}.{sha12}.part", spec.filename)))
     }
-
 }
 
 mod download;

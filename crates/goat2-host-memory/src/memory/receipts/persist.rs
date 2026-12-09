@@ -1,17 +1,15 @@
-//! Disk persistence of turn memory receipts: lazy per-thread load, atomic save and load normalization.
+//! Disk persistence of turn memory receipts: lazy per-thread load, atomic save and load
+//! normalization.
 
 use std::collections::VecDeque;
 use std::fs;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use goat2_contracts::ThreadId;
-use goat2_contracts::TurnMemoryReceipt;
+use goat2_contracts::{ThreadId, TurnMemoryReceipt};
 use goat2_memory::MemoryError;
 use goat2_memory::io::atomic_write;
-use goat2_memory::paths::resolve_no_symlinks;
-use goat2_memory::paths::sanitize_slug;
+use goat2_memory::paths::{resolve_no_symlinks, sanitize_slug};
 
 use super::entries::{normalize_turn_id, push_entry_to_receipt};
 use super::{MAX_RECEIPT_TURNS_PER_THREAD, RECEIPTS_DIR, TurnMemoryReceiptStore};
@@ -27,7 +25,12 @@ impl TurnMemoryReceiptStore {
         let store = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
             if let Err(err) = store.save_thread_receipts(&memory_root, &thread_id) {
-                tracing::debug!(thread = %thread_id, %err, "failed to persist turn memory receipts");
+                tracing::debug!(
+                    target: "goat2_host_memory::memory::receipts",
+                    thread = %thread_id,
+                    %err,
+                    "failed to persist turn memory receipts"
+                );
             }
         });
     }
@@ -72,7 +75,12 @@ impl TurnMemoryReceiptStore {
         let loaded = match read_persisted_receipts(root, thread_id) {
             Ok(list) => list,
             Err(err) => {
-                tracing::debug!(thread = %thread_id, %err, "failed to lazy-load persisted turn receipts");
+                tracing::debug!(
+                    target: "goat2_host_memory::memory::receipts",
+                    thread = %thread_id,
+                    %err,
+                    "failed to lazy-load persisted turn receipts"
+                );
                 return;
             }
         };

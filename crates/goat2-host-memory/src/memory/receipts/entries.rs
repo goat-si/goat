@@ -1,13 +1,14 @@
 //! Receipt entry helpers: normalization, bounded strings, turn ids and same-memory merging.
 
-use goat2_contracts::MemoryFileKind;
-use goat2_contracts::TurnMemoryEntryKind;
-use goat2_contracts::TurnMemoryReceipt;
-use goat2_contracts::TurnMemoryReceiptEntry;
-use serde_json::Value;
-use serde_json::json;
+use goat2_contracts::{
+    MemoryFileKind, TurnMemoryEntryKind, TurnMemoryReceipt, TurnMemoryReceiptEntry,
+};
+use serde_json::{Value, json};
 
-use super::{DEFAULT_TURN_ID, MAX_RECEIPT_ENTRIES_PER_TURN, MAX_RECEIPT_EXCERPT_CHARS, MAX_RECEIPT_PATH_CHARS, MAX_RECEIPT_QUERY_CHARS, ThreadReceiptState};
+use super::{
+    DEFAULT_TURN_ID, MAX_RECEIPT_ENTRIES_PER_TURN, MAX_RECEIPT_EXCERPT_CHARS,
+    MAX_RECEIPT_PATH_CHARS, MAX_RECEIPT_QUERY_CHARS, ThreadReceiptState,
+};
 
 /// Wraps a [`TurnMemoryReceipt`] in the `{ "turnMemory": ... }` envelope consumed by the UI.
 pub fn to_turn_memory_envelope(receipt: &TurnMemoryReceipt) -> Value {
@@ -46,7 +47,10 @@ pub(super) fn normalize_turn_id(raw: &str) -> String {
     }
 }
 
-pub(super) fn resolve_turn_id_from_thread(thread: &ThreadReceiptState, explicit: Option<&str>) -> String {
+pub(super) fn resolve_turn_id_from_thread(
+    thread: &ThreadReceiptState,
+    explicit: Option<&str>,
+) -> String {
     if let Some(raw) = explicit {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {

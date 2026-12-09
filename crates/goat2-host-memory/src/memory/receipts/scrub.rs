@@ -1,13 +1,11 @@
-//! Forget scrubbing of retained receipts: drops forgotten excerpts and identifiers in memory and on disk.
+//! Forget scrubbing of retained receipts: drops forgotten excerpts and identifiers in memory and on
+//! disk.
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use goat2_contracts::ThreadId;
-use goat2_contracts::TurnMemoryEntryKind;
-use goat2_contracts::TurnMemoryReceipt;
+use goat2_contracts::{ThreadId, TurnMemoryEntryKind, TurnMemoryReceipt};
 use goat2_memory::io::atomic_write;
 use goat2_memory::paths::resolve_no_symlinks;
 

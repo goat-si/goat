@@ -3,16 +3,18 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use goat2_contracts::MemorySemanticState;
-use goat2_contracts::MemorySemanticStatus;
+use goat2_contracts::{MemorySemanticState, MemorySemanticStatus};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 
-use crate::http_guard::constant_time_eq;
 use super::manifest::{BekkoArtifactSpec, BekkoModelManifest, validate_sha256_hex};
 use super::source::classify_stream_io_error;
-use super::{BEKKO_NOTICE_TEXT, BekkoDownloadError, BekkoInstallOutcome, BekkoModelManager, STREAM_BUFFER_BYTES};
+use super::{
+    BEKKO_NOTICE_TEXT, BekkoDownloadError, BekkoInstallOutcome, BekkoModelManager,
+    STREAM_BUFFER_BYTES,
+};
+use crate::http_guard::constant_time_eq;
 
 impl BekkoModelManager {
     /// Signals cancellation to any in-flight `download()` call (leaving `.part` intact for resume).
@@ -513,7 +515,10 @@ pub(super) fn manifest_onnx_sha256(manifest: &BekkoModelManifest) -> Option<Stri
         .map(|a| a.sha256.clone())
 }
 
-pub(super) fn check_manifest_installed_sync(model_dir: &Path, manifest: &BekkoModelManifest) -> bool {
+pub(super) fn check_manifest_installed_sync(
+    model_dir: &Path,
+    manifest: &BekkoModelManifest,
+) -> bool {
     if manifest.validate().is_err() {
         return false;
     }

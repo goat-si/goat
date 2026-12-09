@@ -5,18 +5,20 @@ use std::path::Path;
 
 use goat2_contracts::limits::MEMORY_EPISODIC_SHARD_MAX_BYTES;
 use goat2_memory::MemoryError;
-use goat2_memory::forget::ForgetTombstone;
-use goat2_memory::forget::read_tombstones;
-use goat2_memory::io::atomic_write;
-use goat2_memory::io::safe_read_to_string;
-use goat2_memory::paths::FORGOTTEN_PATH;
-use goat2_memory::paths::resolve_no_symlinks;
-use goat2_memory::paths::sanitize_slug;
+use goat2_memory::forget::{ForgetTombstone, read_tombstones};
+use goat2_memory::io::{atomic_write, safe_read_to_string};
+use goat2_memory::paths::{FORGOTTEN_PATH, resolve_no_symlinks, sanitize_slug};
 
-use super::filters::{has_assistant_decision_signal, has_user_durable_signal, is_low_signal_chatter, is_raw_dump_line, is_whole_message_dump, normalize_dedupe_key, split_candidate_sentences, strip_fenced_code_blocks, strip_leading_bullet};
-use crate::memory::boilerplate::is_mostly_boilerplate;
-use crate::memory::boilerplate::strip_orchestration_boilerplate;
-use super::{ExtractedEpisodicEntry, compute_salted_shingles, neutralize_episodic_text, scan_for_secrets_and_pii};
+use super::filters::{
+    has_assistant_decision_signal, has_user_durable_signal, is_low_signal_chatter,
+    is_raw_dump_line, is_whole_message_dump, normalize_dedupe_key, split_candidate_sentences,
+    strip_fenced_code_blocks, strip_leading_bullet,
+};
+use super::{
+    ExtractedEpisodicEntry, compute_salted_shingles, neutralize_episodic_text,
+    scan_for_secrets_and_pii,
+};
+use crate::memory::boilerplate::{is_mostly_boilerplate, strip_orchestration_boilerplate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CandidateMode {

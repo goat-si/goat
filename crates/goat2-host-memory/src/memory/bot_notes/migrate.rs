@@ -1,19 +1,17 @@
 //! Lossless migration of legacy per-bot notes files into the unified Memory v2 bot notes.
 
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
 use goat2_memory::MemoryError;
-use goat2_memory::io::atomic_write;
-use goat2_memory::io::ensure_dir_no_symlinks;
+use goat2_memory::io::{atomic_write, ensure_dir_no_symlinks};
 use goat2_memory::paths::resolve_no_symlinks;
 
-use crate::bot::mcp::NOTES_LOCK;
-use crate::bot::notes;
 use super::index::map_memory_err;
 use super::{BotNotesError, validate_bot_id};
+use crate::bot::mcp::NOTES_LOCK;
+use crate::bot::notes;
 
 /// Outcome of migrating legacy `<data_dir>/bots/<bot_id>/MEMORY.md` into canonical
 /// `<data_dir>/memory/bots/<bot_id>/MEMORY.md`.
@@ -423,7 +421,12 @@ pub fn migrate_all_legacy_bot_notes(
             Ok(BotNotesMigrationOutcome::NoOp) => {}
             Ok(outcome) => outcomes.push((bot_id.to_owned(), outcome)),
             Err(err) => {
-                tracing::warn!(bot = %bot_id, %err, "skipped legacy bot-notes migration for bot");
+                tracing::warn!(
+                    target: "goat2_host_memory::memory::bot_notes",
+                    bot = %bot_id,
+                    %err,
+                    "skipped legacy bot-notes migration for bot"
+                );
             }
         }
     }

@@ -1,8 +1,9 @@
-//! Episodic text filters: dump and chatter detection, durable-signal cues, PII checks and bounded sanitizers.
+//! Episodic text filters: dump and chatter detection, durable-signal cues, PII checks and bounded
+//! sanitizers.
 
-use unicode_normalization::UnicodeNormalization;
 use std::collections::HashSet;
 use std::sync::LazyLock;
+use unicode_normalization::UnicodeNormalization;
 
 use regex::Regex;
 

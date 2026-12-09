@@ -2,24 +2,21 @@
 
 use rusqlite::OptionalExtension;
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::Mutex;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use goat2_contracts::ChannelListBotNotesResult;
-use goat2_contracts::MemoryMatchKind;
+use goat2_contracts::{ChannelListBotNotesResult, MemoryMatchKind};
 use goat2_memory::MemoryError;
-use rusqlite::Connection;
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use super::tokenize::tokenize_cjk_aware;
-use super::{AUTO_VACUUM_MIGRATION_MAX_BYTES, BotNotesError, SQLITE_BUSY_TIMEOUT_MS, SQLITE_WAL_AUTOCHECKPOINT_PAGES, bot_scope_key};
+use super::{
+    AUTO_VACUUM_MIGRATION_MAX_BYTES, BotNotesError, SQLITE_BUSY_TIMEOUT_MS,
+    SQLITE_WAL_AUTOCHECKPOINT_PAGES, bot_scope_key,
+};
 
 #[derive(Debug)]
 pub(super) struct IndexedNoteRow {
@@ -76,7 +73,10 @@ fn mark_legacy_auto_vacuum_attempted(db_path: &Path) -> bool {
     guard.insert(db_path.to_path_buf())
 }
 
-pub(super) fn configure_auto_vacuum(conn: &Connection, db_path: &Path) -> Result<(), rusqlite::Error> {
+pub(super) fn configure_auto_vacuum(
+    conn: &Connection,
+    db_path: &Path,
+) -> Result<(), rusqlite::Error> {
     let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
     let current: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
     if current == 2 {
@@ -99,6 +99,7 @@ pub(super) fn configure_auto_vacuum(conn: &Connection, db_path: &Path) -> Result
         conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
         if let Err(err) = migrate_res {
             tracing::warn!(
+                target: "goat2_host_memory::memory::bot_notes",
                 path = %db_path.display(),
                 error = %err,
                 "bot_notes legacy auto_vacuum VACUUM skipped; will retry on next restart"

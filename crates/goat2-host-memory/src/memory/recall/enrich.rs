@@ -1,14 +1,13 @@
-//! Enriches shared search hits from their memory pages: section lines, history and observed dates, term matching.
+//! Enriches shared search hits from their memory pages: section lines, history and observed dates,
+//! term matching.
 
 use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
 
 use chrono::NaiveDate;
-use goat2_contracts::MemoryFileKind;
-use goat2_contracts::MemoryMatchKind;
 use goat2_contracts::limits::MEMORY_PAGE_MAX_BYTES;
-use goat2_memory::io::parse_frontmatter;
-use goat2_memory::io::safe_read_to_string;
+use goat2_contracts::{MemoryFileKind, MemoryMatchKind};
+use goat2_memory::io::{parse_frontmatter, safe_read_to_string};
 use goat2_memory::paths::resolve_no_symlinks;
 
 use super::render::{

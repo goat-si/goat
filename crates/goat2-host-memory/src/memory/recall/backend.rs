@@ -1,17 +1,14 @@
-//! [`TurnRecallBackend`](super::TurnRecallBackend) for [`MemoryService`](super::MemoryService): hybrid shared search, bot search and the FTS fallback.
+//! [`TurnRecallBackend`](super::TurnRecallBackend) for [`MemoryService`](super::MemoryService):
+//! hybrid shared search, bot search and the FTS fallback.
 
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 
-use goat2_contracts::MemoryMatchKind;
-use goat2_contracts::MemorySearchHit;
-use goat2_contracts::MemorySearchResult;
-use goat2_contracts::ThreadId;
-use goat2_memory::MemoryError;
-use goat2_memory::SearchRequest;
+use goat2_contracts::{MemoryMatchKind, MemorySearchHit, MemorySearchResult, ThreadId};
 use goat2_memory::paths::sanitize_slug;
 use goat2_memory::search::HybridSearchV2Request;
+use goat2_memory::{MemoryError, SearchRequest};
 
 use super::enrich::enrich_shared_hit;
 use super::render::chunk_section_hash;
@@ -20,8 +17,7 @@ use super::{
     PRIMARY_SEARCH_TIME_BUDGET_MS, RecallScopeTag, RecallSearchHit, RecalledChunk,
     TurnRecallBackend, cosine_to_bps,
 };
-use crate::memory::bot_notes::BotNotesError;
-use crate::memory::bot_notes::bot_scope_key;
+use crate::memory::bot_notes::{BotNotesError, bot_scope_key};
 use crate::memory::service::MemoryService;
 
 impl TurnRecallBackend for MemoryService {

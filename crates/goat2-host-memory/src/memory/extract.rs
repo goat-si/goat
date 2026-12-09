@@ -28,8 +28,14 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::boilerplate::TurnOriginKind;
 
-use self::filters::{PII_KOREAN_PCCC_RE, PII_KOREAN_RRN_RE, cap_bullets_to_budget, has_luhn_payment_card, has_passport_pii, normalize_shingle_tokens, sanitize_tag_value, sanitize_touched_paths};
-use self::shard::{CandidateMode, append_entries_to_shard, collect_candidates, load_tombstone_index, resolve_shard_target};
+use self::filters::{
+    PII_KOREAN_PCCC_RE, PII_KOREAN_RRN_RE, cap_bullets_to_budget, has_luhn_payment_card,
+    has_passport_pii, normalize_shingle_tokens, sanitize_tag_value, sanitize_touched_paths,
+};
+use self::shard::{
+    CandidateMode, append_entries_to_shard, collect_candidates, load_tombstone_index,
+    resolve_shard_target,
+};
 
 /// Maximum prose length (in Unicode scalar values) per extracted episodic entry.
 pub const EPISODIC_ENTRY_MAX_CHARS: usize = 600;

@@ -11,14 +11,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use goat2_contracts::{
-    MemoryFileDocument, MemoryForgetResult, MemorySearchHit, ThreadId,
-    TurnMemoryEntryKind, TurnMemoryReceipt, TurnMemoryReceiptEntry,
+    MemoryFileDocument, MemoryForgetResult, MemorySearchHit, ThreadId, TurnMemoryEntryKind,
+    TurnMemoryReceipt, TurnMemoryReceiptEntry,
 };
 use goat2_memory::paths::resolve_no_symlinks;
 use serde_json::Value;
 
+use self::entries::{
+    clean_opt_str, file_kind_label, first_excerpt_line, normalize_turn_id, push_entry_to_receipt,
+    resolve_turn_id_from_thread,
+};
 pub use self::entries::{to_turn_memory_envelope, truncate_excerpt};
-use self::entries::{clean_opt_str, file_kind_label, first_excerpt_line, normalize_turn_id, push_entry_to_receipt, resolve_turn_id_from_thread};
 use self::persist::receipt_rel_path;
 
 /// Maximum number of provenance entries kept on a single turn receipt.
@@ -625,7 +628,6 @@ impl TurnMemoryReceiptStore {
             }
         }
     }
-
 }
 
 mod entries;

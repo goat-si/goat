@@ -1,9 +1,9 @@
-use super::*;
-use std::fs;
-use std::time::Duration;
 use super::index::configure_auto_vacuum;
 use super::migrate::migrate_legacy_bot_notes_checked;
+use super::*;
 use crate::bot::notes::NOTES_HEADER;
+use std::fs;
+use std::time::Duration;
 
 #[test]
 fn list_write_concurrency_size_secret_and_bot_id_validation() {

@@ -26,10 +26,15 @@ use thiserror::Error;
 use crate::bot::mcp::NOTES_LOCK;
 use crate::bot::notes::{self, NOTES_SCAN_BYTES, WriteError};
 
-use self::index::{is_corruption_error, load_bot_rows, maintain_sqlite, map_memory_err, match_kind_rank, open_and_init_db, query_fts_candidates, remove_sqlite_files, sync_bot_index_locked};
-pub use self::migrate::{BotNotesMigrationOutcome, migrate_all_legacy_bot_notes, migrate_legacy_bot_notes};
-pub use self::tokenize::tokenize_cjk_aware;
+use self::index::{
+    is_corruption_error, load_bot_rows, maintain_sqlite, map_memory_err, match_kind_rank,
+    open_and_init_db, query_fts_candidates, remove_sqlite_files, sync_bot_index_locked,
+};
+pub use self::migrate::{
+    BotNotesMigrationOutcome, migrate_all_legacy_bot_notes, migrate_legacy_bot_notes,
+};
 use self::tokenize::normalize_lower;
+pub use self::tokenize::tokenize_cjk_aware;
 
 /// Maximum allowed length for a bot identifier.
 pub const MAX_BOT_ID_LEN: usize = 128;

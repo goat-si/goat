@@ -16,7 +16,9 @@ pub(super) async fn run_metered_probe(cmd: &mut tokio::process::Command) -> Opti
 /// Spawns a metered-network probe under the spawn lock with the stdio `run_metered_probe` describes and
 /// kill_on_drop; None when it cannot start.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(super) fn spawn_metered_probe(cmd: &mut tokio::process::Command) -> Option<tokio::process::Child> {
+pub(super) fn spawn_metered_probe(
+    cmd: &mut tokio::process::Command,
+) -> Option<tokio::process::Child> {
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

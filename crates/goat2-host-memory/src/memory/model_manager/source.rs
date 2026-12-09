@@ -1,17 +1,13 @@
-//! Byte sources for model downloads: the stream type, the reqwest source and transport error classification.
+//! Byte sources for model downloads: the stream type, the reqwest source and transport error
+//! classification.
 
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::task::Context;
-use std::task::Poll;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::io::AsyncRead;
-use tokio::io::DuplexStream;
-use tokio::io::ReadBuf;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncWriteExt, DuplexStream, ReadBuf};
 
 use super::{BekkoDownloadError, DUPLEX_BRIDGE_CAPACITY_BYTES};
 
