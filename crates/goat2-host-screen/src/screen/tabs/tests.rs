@@ -3365,11 +3365,11 @@ async fn tab_fill_secret_validation_failure_does_not_burn_one_use_ref() {
     );
 }
 
-/// A desktop refusal of a plain `fillSecret` (nothing was typed: the person took the tab, the
-/// frame changed origin, the tab closed) leaves the one-use ref usable, as `fillLogin` already
-/// does; once a fill is sent, the ref is spent.
-#[tokio::test]
-async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
+/// Three plain `fillSecret` calls of one ref, the first refused by the desktop with `reason`;
+/// returns the cell's outcomes.
+async fn fill_secret_thrice_first_refused(
+    reason: goat2_contracts::screen_relay::ScreenTabRefusalReason,
+) -> Value {
     use crate::secrets::{
         FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
         system_clock,
@@ -3464,7 +3464,7 @@ async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
             // The first fill is refused before anything is typed; later ones land.
             if fills_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
                 Some(ScreenTabOutcome::Refused {
-                    reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::UserInControl,
+                    reason: reason.clone(),
                     receipt: None,
                 })
             } else {
@@ -3494,18 +3494,58 @@ async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
     )
     .await;
     assert_eq!(res.frame["status"], "completed", "{}", res.frame);
-    assert_eq!(
-        res.frame["value"],
-        json!([
-            ["user_in_control", true],
-            {"filled": true, "delivery": "complete"},
-            ["credential_unavailable", true]
-        ]),
-        "{}",
-        res.frame
-    );
-    assert_eq!(fills.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(fills.load(std::sync::atomic::Ordering::SeqCst) <= 2);
     assert!(!res.frame.to_string().contains("CANARY-REFUSED-PW-555"));
+    res.frame["value"].clone()
+}
+
+/// A desktop refusal that always comes before the page is touched (the person took the tab, the
+/// live or frame origin changed) leaves the one-use ref usable, as for a login; once a fill is
+/// sent, the ref is spent.
+#[tokio::test]
+async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
+    use goat2_contracts::screen_relay::ScreenTabRefusalReason as R;
+    for (reason, code) in [
+        (R::UserInControl, "user_in_control"),
+        (R::Unknown("origin_mismatch".into()), "origin_mismatch"),
+    ] {
+        assert_eq!(
+            fill_secret_thrice_first_refused(reason).await,
+            json!([
+                [code, true],
+                {"filled": true, "delivery": "complete"},
+                ["credential_unavailable", true]
+            ]),
+            "{code}"
+        );
+    }
+}
+
+/// A desktop refusal that can follow the value being set in the page (a throwing input listener
+/// reads as a field mismatch; DevTools, a closed page or a lost session after the call) spends the
+/// ref: the page may already hold the value.
+#[tokio::test]
+async fn tab_fill_secret_refused_after_the_page_may_hold_the_value_spends_the_ref() {
+    use goat2_contracts::screen_relay::ScreenTabRefusalReason as R;
+    for (reason, code) in [
+        (R::Unknown("field_mismatch".into()), "field_mismatch"),
+        (R::DevtoolsOpen, "devtools_open"),
+        (R::TabClosed, "tab_closed"),
+        (R::Unavailable, "unavailable"),
+    ] {
+        let out = fill_secret_thrice_first_refused(reason).await;
+        assert_eq!(out[0][0], json!(code), "{out}");
+        assert_eq!(
+            out[1],
+            json!(["credential_unavailable", true]),
+            "{code}: {out}"
+        );
+        assert_eq!(
+            out[2],
+            json!(["credential_unavailable", true]),
+            "{code}: {out}"
+        );
+    }
 }
 
 #[tokio::test]

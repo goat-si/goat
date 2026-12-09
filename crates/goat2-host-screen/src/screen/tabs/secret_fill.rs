@@ -34,6 +34,48 @@ pub(super) fn map_secret_error(err: &crate::secrets::SecretRequestError) -> Valu
     refused(code, &err.to_string(), next_step)
 }
 
+/// Refusals that always come before the page is touched: the host never sent the request, or the
+/// desktop refused it before setting any field (its live checks, the origin and taint fences, the
+/// deadline, the parameters, and the in-page frame-origin check that runs before the setter). Only
+/// these put a one-use ref back. Any other refusal (`field_mismatch`, `devtools_open`, `tab_closed`,
+/// `unavailable`, `disconnected`, an unknown code) can follow a field that already holds the value,
+/// so the ref is spent.
+const REFUSED_BEFORE_TYPING: &[&str] = &[
+    "not_sent",
+    "browser_unavailable",
+    "browser_not_installed",
+    "helper_unavailable",
+    "user_in_control",
+    "not_in_control",
+    "not_owner",
+    "lease_lost",
+    "stale_generation",
+    "origin_mismatch",
+    "expired",
+    "redaction_refused",
+    "redaction_history_lost",
+    "params_not_allowed",
+    "method_not_allowed",
+    "request_id_required",
+    "unsupported_op",
+    "version_unsupported",
+    "not_authorized",
+];
+
+/// The delivery a refused fill counts as: [crate::secrets::LoginDelivery::None] (the ref goes back)
+/// only for a refusal in [REFUSED_BEFORE_TYPING], otherwise uncertain (the ref is spent).
+pub(super) fn delivery_after_refusal(body: &Value) -> crate::secrets::LoginDelivery {
+    let code = body
+        .get("error")
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_str);
+    if code.is_some_and(|code| REFUSED_BEFORE_TYPING.contains(&code)) {
+        crate::secrets::LoginDelivery::None
+    } else {
+        crate::secrets::LoginDelivery::Uncertain
+    }
+}
+
 pub(super) fn parse_delivery(value: &Value) -> crate::secrets::LoginDelivery {
     match value.get("delivery").and_then(Value::as_str) {
         Some("none") => crate::secrets::LoginDelivery::None,
@@ -223,8 +265,9 @@ pub(super) async fn handle_secret_fill(
                         match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
                             Ok(ok) => Ok(parse_delivery(&ok.value)),
                             Err((err_body, false)) => {
+                                let delivery = delivery_after_refusal(&err_body);
                                 *refused_slot.lock().unwrap() = Some((err_body, false));
-                                Ok(crate::secrets::LoginDelivery::None)
+                                Ok(delivery)
                             }
                             Err(err) => Err(err),
                         }
@@ -270,8 +313,9 @@ pub(super) async fn handle_secret_fill(
                         match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
                             Ok(ok) => Ok(parse_delivery(&ok.value)),
                             Err((err_body, false)) => {
+                                let delivery = delivery_after_refusal(&err_body);
                                 *refused_slot.lock().unwrap() = Some((err_body, false));
-                                Ok(crate::secrets::LoginDelivery::None)
+                                Ok(delivery)
                             }
                             Err(err) => Err(err),
                         }
@@ -330,8 +374,9 @@ pub(super) async fn handle_secret_fill(
                         match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
                             Ok(ok) => Ok(parse_delivery(&ok.value)),
                             Err((err_body, false)) => {
+                                let delivery = delivery_after_refusal(&err_body);
                                 *refused_slot.lock().unwrap() = Some((err_body, false));
-                                Ok(crate::secrets::LoginDelivery::None)
+                                Ok(delivery)
                             }
                             Err(err) => Err(err),
                         }
@@ -378,8 +423,9 @@ pub(super) async fn handle_secret_fill(
                         match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
                             Ok(ok) => Ok(parse_delivery(&ok.value)),
                             Err((err_body, false)) => {
+                                let delivery = delivery_after_refusal(&err_body);
                                 *refused_slot.lock().unwrap() = Some((err_body, false));
-                                Ok(crate::secrets::LoginDelivery::None)
+                                Ok(delivery)
                             }
                             Err(err) => Err(err),
                         }

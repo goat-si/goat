@@ -1396,6 +1396,15 @@ impl SecretRequests {
         };
         // Only a regular file the first call wrote counts (never a link or a directory there).
         if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+            // A fill holding this ref decides it; the file is not handed out alongside it.
+            let held = matches!(
+                self.store.get(&name),
+                Ok(Some(bytes)) if serde_json::from_slice::<StoredSecret>(&bytes)
+                    .is_ok_and(|stored| stored.login_in_flight == Some(true))
+            );
+            if held {
+                return Err(Reason::RefUnavailable.into());
+            }
             return remove_stored(file);
         }
         // The stored value goes only after the file is complete, so a failed write can retry.
