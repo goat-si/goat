@@ -22,7 +22,7 @@ pub struct Fingerprint {
 // A Linux process name is parenthesized and may itself contain `)` and spaces. Fields after the
 // final closing parenthesis begin with field 3 (state); starttime is field 22.
 #[cfg(any(target_os = "linux", test))]
-pub fn parse_proc_start_id(stat: &str) -> Option<u64> {
+pub(crate) fn parse_proc_start_id(stat: &str) -> Option<u64> {
     let (_, fields) = stat.rsplit_once(')')?;
     fields.split_whitespace().nth(19)?.parse().ok()
 }
@@ -49,11 +49,11 @@ pub fn validate_text(text: &str) -> Result<(), &'static str> {
 }
 
 // Resolve symlinks in the nearest existing ancestor and normalize the remaining path.
-pub fn resolve_path(path: &Path) -> std::io::Result<std::path::PathBuf> {
+fn resolve_path(path: &Path) -> std::io::Result<std::path::PathBuf> {
     resolve_path_inner(path, 0)
 }
 
-pub fn resolve_path_inner(path: &Path, depth: usize) -> std::io::Result<std::path::PathBuf> {
+fn resolve_path_inner(path: &Path, depth: usize) -> std::io::Result<std::path::PathBuf> {
     use std::path::Component;
     if depth >= 40 {
         return Err(std::io::Error::other("too many symlinks"));
@@ -119,7 +119,7 @@ pub fn home_dir() -> Option<std::path::PathBuf> {
         .map(Into::into)
 }
 
-pub fn validate_file_path_with_home(
+fn validate_file_path_with_home(
     path: &Path,
     data_dir: &Path,
     home: &Path,
@@ -137,7 +137,7 @@ pub fn validate_file_path_with_home(
     Ok(())
 }
 
-pub fn denied_roots(data_dir: &Path, home: &Path) -> Result<Vec<std::path::PathBuf>, &'static str> {
+fn denied_roots(data_dir: &Path, home: &Path) -> Result<Vec<std::path::PathBuf>, &'static str> {
     let roots = [
         data_dir.join("secrets"),
         home.join(".ssh"),
@@ -154,12 +154,12 @@ pub fn denied_roots(data_dir: &Path, home: &Path) -> Result<Vec<std::path::PathB
 }
 
 #[cfg(not(windows))]
-pub fn path_is_under(path: &Path, root: &Path) -> bool {
+fn path_is_under(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
 
 #[cfg(windows)]
-pub fn path_is_under(path: &Path, root: &Path) -> bool {
+fn path_is_under(path: &Path, root: &Path) -> bool {
     let mut path = path.components();
     root.components().all(|root| {
         path.next().is_some_and(|part| {
@@ -171,7 +171,7 @@ pub fn path_is_under(path: &Path, root: &Path) -> bool {
 
 // The descriptor path is already resolved by the kernel. Do not canonicalize it again: an
 // attacker could replace a component between readlink/F_GETPATH and that second resolution.
-pub fn validate_opened_path(
+fn validate_opened_path(
     path: &Path,
     data_dir: &Path,
     home: &Path,
@@ -280,7 +280,7 @@ pub fn process_start(_pid: u32) -> std::io::Result<Option<u64>> {
     ))
 }
 
-pub fn fingerprint_opened(
+fn fingerprint_opened(
     mut file: fs::File,
     metadata: fs::Metadata,
     allow_nonregular: bool,
@@ -320,7 +320,7 @@ pub fn fingerprint_opened(
 }
 
 #[cfg(unix)]
-pub fn open_nonblocking(path: &Path) -> std::io::Result<fs::File> {
+fn open_nonblocking(path: &Path) -> std::io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     fs::OpenOptions::new()
         .read(true)
@@ -329,7 +329,7 @@ pub fn open_nonblocking(path: &Path) -> std::io::Result<fs::File> {
 }
 
 #[cfg(windows)]
-pub fn open_nonblocking(path: &Path) -> std::io::Result<fs::File> {
+fn open_nonblocking(path: &Path) -> std::io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -340,7 +340,7 @@ pub fn open_nonblocking(path: &Path) -> std::io::Result<fs::File> {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub fn open_nonblocking(_path: &Path) -> std::io::Result<fs::File> {
+fn open_nonblocking(_path: &Path) -> std::io::Result<fs::File> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "file waits are unsupported",
@@ -348,13 +348,13 @@ pub fn open_nonblocking(_path: &Path) -> std::io::Result<fs::File> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn opened_path(file: &fs::File) -> std::io::Result<std::path::PathBuf> {
+fn opened_path(file: &fs::File) -> std::io::Result<std::path::PathBuf> {
     use std::os::fd::AsRawFd;
     fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
 #[cfg(target_os = "macos")]
-pub fn opened_path(file: &fs::File) -> std::io::Result<std::path::PathBuf> {
+fn opened_path(file: &fs::File) -> std::io::Result<std::path::PathBuf> {
     use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
     let mut bytes = [0u8; libc::MAXPATHLEN as usize];
     // SAFETY: F_GETPATH writes at most MAXPATHLEN bytes to the provided buffer.
@@ -369,7 +369,7 @@ pub fn opened_path(file: &fs::File) -> std::io::Result<std::path::PathBuf> {
 }
 
 #[cfg(windows)]
-pub fn opened_path(file: &fs::File) -> std::io::Result<std::path::PathBuf> {
+fn opened_path(file: &fs::File) -> std::io::Result<std::path::PathBuf> {
     use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -396,14 +396,14 @@ pub fn opened_path(file: &fs::File) -> std::io::Result<std::path::PathBuf> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub fn opened_path(_file: &fs::File) -> std::io::Result<std::path::PathBuf> {
+fn opened_path(_file: &fs::File) -> std::io::Result<std::path::PathBuf> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "file waits are unsupported",
     ))
 }
 
-pub fn checked_open(
+fn checked_open(
     path: &Path,
     data_dir: &Path,
     home: &Path,
@@ -427,7 +427,7 @@ pub fn checked_open(
 }
 
 #[cfg(all(test, unix))]
-pub fn fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
+pub(crate) fn fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
     let file = open_nonblocking(path)?;
     let metadata = file.metadata()?;
     fingerprint_opened(file, metadata, false)
