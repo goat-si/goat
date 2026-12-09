@@ -11,7 +11,6 @@
 pub(crate) mod gate;
 pub(crate) mod quiet;
 pub mod runner;
-mod webhook_template;
 
 #[cfg(test)]
 mod cadence_tests;
