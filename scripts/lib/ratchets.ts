@@ -6,6 +6,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import ts from "typescript";
 import { windowsSpawnFindings } from "./ratchet-windows-spawns.ts";
+import { layersPython } from "./layers-python.ts";
 import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from "./ratchet-windows-sync.ts";
 
 import {
@@ -686,7 +687,7 @@ interface LayerReport {
 export function measureCrateLayers(repoRoot: string): { missing: RatchetFinding[]; violations: RatchetFinding[] } {
   let stdout: string;
   try {
-    stdout = NodeChildProcess.execFileSync("python3", ["scripts/check-layers.py", "--manifests", "--json"], {
+    stdout = NodeChildProcess.execFileSync(layersPython(), ["scripts/check-layers.py", "--manifests", "--json"], {
       cwd: repoRoot,
       encoding: "utf8",
     });
