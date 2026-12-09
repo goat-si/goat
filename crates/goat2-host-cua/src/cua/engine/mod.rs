@@ -587,8 +587,9 @@ pub struct CuaAppEngine {
     /// Host data dir for dynamic helper resolution & re-verification on every use;
     /// None in static unit tests constructed via [CuaAppEngine::new].
     data_dir: Option<std::path::PathBuf>,
-    launch: Option<DriverLaunch>,
-    probe: Option<DriverLaunch>,
+    /// The launch and probe resolved when the engine was made: a fallback beside the per-use
+    /// resolution of a real host, filled in by a background warm-up there (P4-B).
+    boot: Arc<std::sync::OnceLock<construct::BootLaunch>>,
     desk: Arc<dyn ApprovalDesk>,
     inner: Arc<tokio::sync::Mutex<Inner>>,
     ready: Arc<std::sync::Mutex<Option<(std::time::Instant, AppReadiness)>>>,

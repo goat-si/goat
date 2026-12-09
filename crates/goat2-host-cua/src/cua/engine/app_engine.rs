@@ -35,7 +35,7 @@ impl AppEngine for CuaAppEngine {
                 return ready.clone();
             }
             let (probe, _diagnostic) = self.resolve_probe().await;
-            let configured = probe.or_else(|| self.launch.clone());
+            let configured = probe.or_else(|| self.boot_launch());
             let exe = configured.as_ref().map(|c| c.executable.clone());
             let preflight = if exe.as_deref().is_some_and(is_valid_driver_executable) {
                 let exe_for_probe = exe.clone();
@@ -94,7 +94,7 @@ impl AppEngine for CuaAppEngine {
         // driver (an opt-in download, a --version check) but starts no session probe; that waits
         // for the gate below.
         let (probe, diagnostic) = self.resolve_probe().await;
-        if probe.is_none() && self.launch.is_none() {
+        if probe.is_none() && self.boot_launch().is_none() {
             // #4147: say why for this platform and install kind, with a next step that works.
             let cause = self.driver_missing_cause();
             if let Some(reason) = diagnostic
