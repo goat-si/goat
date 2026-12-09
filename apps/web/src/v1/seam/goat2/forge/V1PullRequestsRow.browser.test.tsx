@@ -59,10 +59,12 @@ function expectNoLayerStyles(actions: HTMLElement) {
   expect(style.transitionDuration.split(",").every((duration) => duration.trim() === "0s")).toBe(true);
   // Opaque background: full alpha, so nothing behind the pill has to show through it.
   const probe = document.createElement("canvas").getContext("2d")!;
+  // Start transparent so a color the canvas cannot parse reads as alpha 0 and fails.
+  probe.fillStyle = "rgba(0, 0, 0, 0)";
   probe.fillStyle = style.backgroundColor;
   probe.fillRect(0, 0, 1, 1);
   expect(probe.getImageData(0, 0, 1, 1).data[3]).toBe(255);
-  expect(actions.className).not.toMatch(/backdrop|will-change|transition/);
+  expect(actions.className).not.toMatch(/backdrop|will-change/);
 }
 
 function row(host: HTMLElement, number: number): HTMLElement {
