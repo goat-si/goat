@@ -75,7 +75,7 @@ If an element-resolution failure happens after the input already started, the br
   - `tainted_session`: session tainted by an earlier unverifiable action; call `await phone.observe()` to clear taint before acting.
   - `stale_reference` (`stale_snapshot`, `no_active_snapshot`, `element_not_found`): call `await phone.observe()` for fresh `@eN` refs.
   - `wait_auth_pending`: human authentication handoff is pending (Face ID / Touch ID / passcode); wait for the human to finish.
-  - `wait_auth_timeout` / `wait_auth_unverified` / `wait_auth_expired`: `phone.waitAuth()` ended without seeing the person authenticate (still locked, never locked, or the handoff ended); no input was sent and the handoff is closed. Ask the person again.
+  - `wait_auth_timeout` / `wait_auth_unverified` / `wait_auth_expired`: `phone.waitAuth()` ended without seeing the person authenticate (still locked, never locked, or the handoff ended); no input was sent (`effectStarted: true`: GOAT had released its input session) and the handoff is closed. Ask the person again.
   - `incoming_call_active`: incoming call overlay detected; wait until the call ends.
   - `no_secure_target_detected`: no secure field or keypad detected for `phone.fillSecret(...)`; observe a secure target first.
   - `device_not_found`: device disconnected or missing; check `device.list` and rebind `screen.phone()`.

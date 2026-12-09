@@ -4,9 +4,12 @@
 //! `wait_auth_pending` while it is open), releases GOAT's input session so the person can use the
 //! phone, and keeps the challenge's one-time resume token itself: the cell never sees it, so an
 //! agent cannot resume its own handoff. The host spends the token only after it watched the
-//! person do it: an observation showing the phone locked or on a secure screen, followed by one
-//! showing it unlocked, with no secure screen and no privacy curtain. A timeout, a cancelled cell
-//! or a dropped call withdraws the challenge, so the phone is never left blocked.
+//! person unlock the phone: two observations in a row showing the lock screen, then two in a row
+//! showing it unlocked, with no secure screen and no privacy curtain. A secure field alone (a
+//! password prompt in an unlocked app) is no evidence: the person may simply dismiss it. A timeout,
+//! a cancelled cell or a dropped call withdraws the challenge (the withdraw guard is armed before
+//! the release), and the challenge also expires on its own, so the phone is never left blocked.
+//! Once the release went out, every failure reports `effectStarted`: GOAT's input session is gone.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,18 +37,19 @@ const POLL_INTERVAL: Duration = Duration::from_millis(400);
 /// What one observation says about the authentication the host is waiting for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AuthView {
-    /// Locked, or a secure screen (passcode, password field) is up.
-    Blocked,
+    /// The lock screen (explicitly `locked: true`).
+    Locked,
     /// Explicitly unlocked, no secure screen and no privacy curtain.
     Clear,
-    /// Anything else: a failed or partial read proves nothing either way.
+    /// Anything else (a secure field on an unlocked phone, a failed or partial read) proves
+    /// nothing either way.
     Unknown,
 }
 
 fn auth_view(detail: &Value) -> AuthView {
     let flag = |key: &str| detail.get(key).and_then(Value::as_bool);
-    if flag("locked") == Some(true) || flag("secureScreenDetected") == Some(true) {
-        AuthView::Blocked
+    if flag("locked") == Some(true) {
+        AuthView::Locked
     } else if flag("locked") == Some(false)
         && flag("secureScreenDetected") == Some(false)
         && flag("privacyCurtainActive") == Some(false)
@@ -130,39 +134,42 @@ impl Goat2PhoneEngine {
         let started = tokio::time::Instant::now();
         let deadline = started + Duration::from_millis(timeout_ms);
         let target = Self::command_target(binding);
-        let issue = match self
-            .adapter
-            .begin_wait_auth_for(target.clone(), &reason, timeout_ms + CHALLENGE_GRACE_MS)
-            .await
-        {
-            Ok(issue) => issue,
-            Err(receipt) => {
-                return Err(map_receipt(receipt, true)
-                    .err()
-                    .unwrap_or_else(|| refusal("phone_refused")));
-            }
+        let receipt_error = |receipt| {
+            map_receipt(receipt, true)
+                .err()
+                .unwrap_or_else(|| refusal("phone_refused"))
         };
+        let issue = self
+            .adapter
+            .open_wait_auth(&binding.device_id, &reason, timeout_ms + CHALLENGE_GRACE_MS)
+            .await
+            .map_err(receipt_error)?;
         let handoff = OpenHandoff {
             adapter: Arc::clone(&self.adapter),
             device_id: binding.device_id.clone(),
             challenge_id: issue.challenge.challenge_id.clone(),
             open: true,
         };
-        let mut saw_blocked = false;
+        if let Err(receipt) = self.adapter.release_for_wait_auth(target.clone()).await {
+            handoff.withdraw().await;
+            return Err(receipt_error(receipt));
+        }
+        let mut watch = UnlockWatch::default();
         loop {
-            if let Ok(receipt) =
-                tokio::time::timeout_at(deadline, self.adapter.observe(target.clone())).await
-                && receipt.verdict == CommandVerdict::Confirmed
+            let view = match tokio::time::timeout_at(deadline, self.adapter.observe(target.clone()))
+                .await
             {
-                match auth_view(&receipt.detail) {
-                    AuthView::Blocked => saw_blocked = true,
-                    AuthView::Clear if saw_blocked => break,
-                    AuthView::Clear | AuthView::Unknown => {}
+                Ok(receipt) if receipt.verdict == CommandVerdict::Confirmed => {
+                    Some(auth_view(&receipt.detail))
                 }
+                _ => None,
+            };
+            if watch.feed(view) {
+                break;
             }
             if tokio::time::Instant::now() + POLL_INTERVAL >= deadline {
                 handoff.withdraw().await;
-                return Err(refusal(if saw_blocked {
+                return Err(released_refusal(if watch.saw_locked {
                     "wait_auth_timeout"
                 } else {
                     "wait_auth_unverified"
@@ -180,7 +187,7 @@ impl Goat2PhoneEngine {
             .await;
         if resumed.verdict != CommandVerdict::Confirmed {
             handoff.withdraw().await;
-            return Err(refusal("wait_auth_expired"));
+            return Err(released_refusal("wait_auth_expired"));
         }
         handoff.resumed();
         Ok(PhoneReply {
@@ -200,3 +207,57 @@ impl Goat2PhoneEngine {
 #[cfg(test)]
 #[path = "phone_engine_wait_auth_tests.rs"]
 mod tests;
+/// Consecutive observations needed to believe the lock screen, and then the unlocked screen.
+const FRAMES_TO_TRUST: u32 = 2;
+
+/// Tracks the person's unlock across observations: the lock screen seen twice in a row, later the
+/// unlocked screen seen twice in a row. One glitched frame either way proves nothing.
+#[derive(Debug, Default)]
+struct UnlockWatch {
+    locked_run: u32,
+    clear_run: u32,
+    saw_locked: bool,
+}
+
+impl UnlockWatch {
+    /// Feeds one observation (`None` for a failed read); true once the unlock is proven.
+    fn feed(&mut self, view: Option<AuthView>) -> bool {
+        match view {
+            Some(AuthView::Locked) => {
+                self.locked_run += 1;
+                self.clear_run = 0;
+                if self.locked_run >= FRAMES_TO_TRUST {
+                    self.saw_locked = true;
+                }
+            }
+            Some(AuthView::Clear) => {
+                self.locked_run = 0;
+                if self.saw_locked {
+                    self.clear_run += 1;
+                }
+            }
+            Some(AuthView::Unknown) | None => {
+                self.locked_run = 0;
+                self.clear_run = 0;
+            }
+        }
+        self.saw_locked && self.clear_run >= FRAMES_TO_TRUST
+    }
+}
+
+/// A refusal after GOAT released the phone's input session: no input was sent, but the session
+/// is gone, so the call reports `effectStarted` (never `nothingSent`).
+fn released_refusal(raw: &str) -> PhoneError {
+    let plain = refusal(raw);
+    let mut error = PhoneError::new(plain.code(), plain.message(), Effect::Started);
+    if let Some(next_step) = plain.next_step() {
+        error = error.with_next_step(next_step);
+    }
+    if let Some(raw_code) = plain.raw_code() {
+        error = error.with_raw_code(raw_code.clone());
+    }
+    if let Some(detail) = plain.detail() {
+        error = error.with_detail(detail.clone());
+    }
+    error
+}

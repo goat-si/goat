@@ -214,6 +214,63 @@ async fn sidecar_handoff_releases_hid_and_refuses_input_before_the_daemon() {
 }
 
 #[tokio::test]
+async fn a_local_handoff_whose_host_never_came_back_expires_on_its_own() {
+    let (adapter, _driver) = Goat2PhoneAdapter::with_mock_default();
+    let device = adapter.list_devices().await[0].device_id.clone();
+    let lease = adapter.claim_control(&device, "agent").await.unwrap();
+    let target = CommandTarget::with_epoch(&device, lease.control_epoch);
+    // Opened and then abandoned (a cancelled call dropped its token) with a 1 ms lifetime.
+    let _lost = adapter.open_wait_auth(&device, "Unlock", 1).await.unwrap();
+    // discipline-allow: test-fixed-sleep outlives a 1 ms challenge; no child process involved
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert!(adapter.pending_wait_auth(&device).await.unwrap().is_none());
+    assert_eq!(
+        adapter.act(target.clone(), home()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+    adapter
+        .begin_wait_auth_for(target, "again", 30_000)
+        .await
+        .expect("a new handoff opens");
+}
+
+#[tokio::test]
+async fn an_open_handoff_still_lets_a_touch_lift() {
+    let (adapter, _driver) = Goat2PhoneAdapter::with_mock_default();
+    let device = adapter.list_devices().await[0].device_id.clone();
+    let lease = adapter.claim_control(&device, "agent").await.unwrap();
+    let target = CommandTarget::with_epoch(&device, lease.control_epoch);
+    adapter
+        .begin_wait_auth_for(target, "Unlock", 30_000)
+        .await
+        .unwrap();
+    let begin = adapter
+        .send_live_input(
+            &device,
+            lease.control_epoch,
+            crate::LiveInputEvent::TouchBegin {
+                contact_id: 0,
+                x: 5.0,
+                y: 5.0,
+                edge: crate::DigitizerEdge::None,
+            },
+        )
+        .await;
+    assert!(begin.is_err(), "a new touch is refused during a handoff");
+    let lift = adapter
+        .send_live_input(
+            &device,
+            lease.control_epoch,
+            crate::LiveInputEvent::TouchCancel { contact_id: 0 },
+        )
+        .await;
+    assert!(
+        !matches!(&lift, Err(crate::PhoneError::ControlLocked(reason)) if reason.contains("authentication")),
+        "lifting a touch is not refused by the handoff: {lift:?}"
+    );
+}
+
+#[tokio::test]
 async fn sidecar_handoff_whose_release_is_lost_is_withdrawn_and_taints() {
     let (daemon, sock) = spawn_daemon(true);
     let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);

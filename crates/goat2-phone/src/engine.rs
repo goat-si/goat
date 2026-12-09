@@ -1248,7 +1248,12 @@ impl CommandEngine {
                         .to_owned(),
                 });
             }
-            if session.wait_auth.is_pending() {
+            // Lifting a finger stays allowed during a handoff, so a touch already down can end.
+            let lifts_touch = matches!(
+                event,
+                LiveInputEvent::TouchEnd { .. } | LiveInputEvent::TouchCancel { .. }
+            );
+            if session.wait_auth.is_pending() && !lifts_touch {
                 return Err(PhoneError::ControlLocked(
                     "human authentication handoff is pending".to_owned(),
                 ));

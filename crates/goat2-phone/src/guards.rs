@@ -1195,12 +1195,16 @@ impl WaitAuthController {
         Self::default()
     }
 
+    /// A challenge past its own `timeout_ms` no longer counts as pending, so a handoff whose host
+    /// never came back (a cancelled call that lost its token) cannot block the device forever.
     pub fn is_pending(&self) -> bool {
-        self.pending.is_some()
+        self.pending_challenge().is_some()
     }
 
     pub fn pending_challenge(&self) -> Option<&WaitAuthChallenge> {
-        self.pending.as_ref()
+        self.pending.as_ref().filter(|challenge| {
+            now_epoch_ms().saturating_sub(challenge.issued_at_ms) <= challenge.timeout_ms
+        })
     }
 
     /// Drops the pending challenge `challenge_id` without a resume (timed out or abandoned): its

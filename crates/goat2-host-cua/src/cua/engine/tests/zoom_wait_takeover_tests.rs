@@ -326,7 +326,8 @@ async fn wait_for_preserves_category_evidence_releases_inner_and_rebinds_after_a
     polled_past(seen).await;
     let lists_before = list_windows_calls();
     {
-        let mut inner = tokio::time::timeout(Duration::from_millis(250), engine.inner.lock())
+        // The wait runs 5 s; getting the lock well inside that proves it is free between ticks.
+        let mut inner = tokio::time::timeout(Duration::from_secs(2), engine.inner.lock())
             .await
             .expect("inner mutex must NOT be held across waitFor poll sleeps");
         inner.generation += 1;

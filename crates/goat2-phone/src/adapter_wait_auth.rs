@@ -40,14 +40,49 @@ impl Goat2PhoneAdapter {
         reason: &str,
         timeout_ms: u64,
     ) -> Result<WaitAuthIssue, CommandReceipt> {
+        let issue = self
+            .open_wait_auth(&target.device_id, reason, timeout_ms)
+            .await?;
         let device_id = target.device_id.clone();
+        let release = self.release_for_wait_auth(target).await;
+        if let Err(receipt) = release {
+            self.withdraw_wait_auth(&device_id, &issue.challenge.challenge_id)
+                .await;
+            return Err(receipt);
+        }
+        Ok(issue)
+    }
+
+    /// Releases the device's input session for an open handoff (step two of
+    /// [`Self::begin_wait_auth_for`]); `Err` carries the release's receipt when it was refused or
+    /// its outcome is unknown (an unknown release taints the session). The caller withdraws.
+    pub async fn release_for_wait_auth(&self, target: CommandTarget) -> Result<(), CommandReceipt> {
+        let release = self.act(target, PhoneCommand::ReleaseHid).await;
+        if release.verdict == CommandVerdict::Confirmed && release.effect == ActionEffect::Done {
+            Ok(())
+        } else {
+            Err(release)
+        }
+    }
+
+    /// Opens a `wait_auth` handoff on `device_id` without touching the device (step one of
+    /// [`Self::begin_wait_auth_for`]), so a caller can arm its own withdraw guard before the
+    /// release. Refused with `wait_auth_pending` while another handoff is open. The challenge
+    /// expires on its own after `timeout_ms`.
+    pub async fn open_wait_auth(
+        &self,
+        device_id: &str,
+        reason: &str,
+        timeout_ms: u64,
+    ) -> Result<WaitAuthIssue, CommandReceipt> {
+        let device_id = device_id.to_owned();
         let method = PhoneCommand::WaitAuth {
             reason: String::new(),
             timeout_ms,
         }
         .method_name();
         let pending = || refused("wait_auth_pending", json!({ "method": method }));
-        let issue = if self.use_sidecar_for(&device_id).await {
+        if self.use_sidecar_for(&device_id).await {
             self.note_sidecar_device(&device_id);
             let mut challenges = self
                 .sidecar_wait_auth
@@ -57,30 +92,21 @@ impl Goat2PhoneAdapter {
             if controller.is_pending() {
                 return Err(pending());
             }
-            controller.begin(&device_id, None, reason, timeout_ms)
+            Ok(controller.begin(&device_id, None, reason, timeout_ms))
         } else {
             match self
                 .engine
                 .try_begin_wait_auth(&device_id, reason, timeout_ms)
                 .await
             {
-                Ok(Some(issue)) => issue,
-                Ok(None) => return Err(pending()),
-                Err(err) => {
-                    return Err(refused(
-                        "device_not_found",
-                        json!({ "method": method, "reason": err.to_string() }),
-                    ));
-                }
+                Ok(Some(issue)) => Ok(issue),
+                Ok(None) => Err(pending()),
+                Err(err) => Err(refused(
+                    "device_not_found",
+                    json!({ "method": method, "reason": err.to_string() }),
+                )),
             }
-        };
-        let release = self.act(target, PhoneCommand::ReleaseHid).await;
-        if release.verdict == CommandVerdict::Confirmed && release.effect == ActionEffect::Done {
-            return Ok(issue);
         }
-        self.withdraw_wait_auth(&device_id, &issue.challenge.challenge_id)
-            .await;
-        Err(release)
     }
 
     /// Withdraws the pending handoff `challenge_id` on `device_id` without resuming it (timed out

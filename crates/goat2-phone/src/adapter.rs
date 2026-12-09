@@ -1465,7 +1465,11 @@ impl Goat2PhoneAdapter {
             });
         }
         if self.use_sidecar_for(device_id).await {
-            if self.sidecar_wait_auth_challenge(device_id).is_some() {
+            let lifts_touch = matches!(
+                event,
+                LiveInputEvent::TouchEnd { .. } | LiveInputEvent::TouchCancel { .. }
+            );
+            if !lifts_touch && self.sidecar_wait_auth_challenge(device_id).is_some() {
                 return Err(PhoneError::ControlLocked(
                     "human authentication handoff is pending".to_owned(),
                 ));

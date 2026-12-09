@@ -365,6 +365,22 @@ impl crate::cua::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
                 "The computer use driver restarted during waitFor and no longer lists this window; observe again.",
             )));
         }
+        // The rebind awaited the driver: the person may have stopped, locked or paused meanwhile.
+        if self.engine.is_emergency_stopped() {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
+        if self.engine.is_session_locked() {
+            return Err(Box::new(fail("screen_locked", "The screen is locked.")));
+        }
+        if self.engine.pause().is_paused() {
+            return Err(Box::new(fail(
+                "screen_paused",
+                "Paused, you used the screen.",
+            )));
+        }
         let session = host_cursor_session_for_generation(
             self.generation.load(std::sync::atomic::Ordering::Acquire),
         );

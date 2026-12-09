@@ -126,7 +126,9 @@ async fn a_phone_that_never_locks_is_unverified_and_the_handoff_closes() {
         .await
         .expect_err("an unlocked phone proves no authentication");
     assert_eq!(err.code(), "wait_auth_unverified");
-    assert!(err.nothing_sent());
+    // GOAT released its input session for the person: never reported as nothing sent.
+    assert_eq!(err.effect(), Effect::Started);
+    assert!(!err.nothing_sent());
     assert!(adapter.pending_wait_auth(DEVICE).await.unwrap().is_none());
     assert_eq!(
         home_verdict(&adapter, epoch).await.0,
@@ -146,7 +148,9 @@ async fn a_phone_still_locked_at_the_deadline_times_out_and_the_handoff_closes()
         .await
         .expect_err("still locked");
     assert_eq!(err.code(), "wait_auth_timeout");
-    assert!(err.nothing_sent());
+    // GOAT released its input session for the person: never reported as nothing sent.
+    assert_eq!(err.effect(), Effect::Started);
+    assert!(!err.nothing_sent());
     assert!(adapter.pending_wait_auth(DEVICE).await.unwrap().is_none());
 }
 
@@ -220,4 +224,94 @@ async fn refuses_bad_arguments_and_a_second_handoff_before_sending() {
             .map(|c| c.challenge_id),
         Some(issue.challenge.challenge_id)
     );
+}
+
+#[test]
+fn an_unlock_needs_two_locked_frames_then_two_clear_frames() {
+    use super::{AuthView, UnlockWatch};
+    let run = |views: &[Option<AuthView>]| {
+        let mut watch = UnlockWatch::default();
+        views.iter().any(|view| watch.feed(*view))
+    };
+    let (l, c, u) = (
+        Some(AuthView::Locked),
+        Some(AuthView::Clear),
+        Some(AuthView::Unknown),
+    );
+    assert!(run(&[l, l, c, c]));
+    assert!(
+        run(&[c, l, l, None, c, c]),
+        "a failed read between the runs is fine"
+    );
+    assert!(
+        !run(&[l, c, c, c]),
+        "one glitched locked frame is no lock screen"
+    );
+    assert!(!run(&[l, l, c, l, c]), "one clear frame is not an unlock");
+    assert!(
+        !run(&[l, l, c, u, c]),
+        "an unreadable frame breaks the clear run"
+    );
+    assert!(!run(&[c, c, c, c]), "an unlocked phone proves nothing");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dismissed_password_field_on_an_unlocked_phone_is_not_an_authentication() {
+    let (engine, adapter, driver, epoch) = setup(false).await;
+    let field = goat2_phone::ObservedElement {
+        element_ref: goat2_phone::ElementRef::new(
+            goat2_phone::SnapshotId::new("s").unwrap(),
+            "@e1",
+        )
+        .unwrap(),
+        role: "textField".to_owned(),
+        label: "Password".to_owned(),
+        value: None,
+        bounds: goat2_phone::BoundingBox {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            height: 40.0,
+        },
+        enabled: true,
+        is_secure: true,
+    };
+    driver.set_custom_elements(Some(vec![field]));
+    let call = {
+        let engine = Arc::clone(&engine);
+        tokio::spawn(async move {
+            engine
+                .call(
+                    ctx(epoch, Duration::from_secs(60)),
+                    PhoneMethod::PhoneWaitAuth,
+                    json!({ "reason": "Enter your password", "timeoutMs": 4_000 }),
+                )
+                .await
+        })
+    };
+    // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    driver.set_custom_elements(None);
+    let err = call
+        .await
+        .unwrap()
+        .expect_err("the field went away; nobody authenticated");
+    assert_eq!(err.code(), "wait_auth_unverified");
+    assert!(adapter.pending_wait_auth(DEVICE).await.unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_release_fails_unknown_and_closes_the_handoff() {
+    let (engine, adapter, driver, epoch) = setup(true).await;
+    driver.arm_release_hid_transport_fault();
+    let err = engine
+        .call(
+            ctx(epoch, Duration::from_secs(60)),
+            PhoneMethod::PhoneWaitAuth,
+            json!({ "reason": "Unlock" }),
+        )
+        .await
+        .expect_err("the release outcome is unknown");
+    assert_eq!(err.effect(), Effect::Unknown);
+    assert!(adapter.pending_wait_auth(DEVICE).await.unwrap().is_none());
 }

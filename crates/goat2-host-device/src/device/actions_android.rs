@@ -393,24 +393,38 @@ async fn shake_emulator(serial: &str) -> Result<(), DeviceError> {
             true,
         ));
     };
-    let set = |value: &str| {
-        let value = value.to_owned();
-        async move {
-            let args = ["emu", "sensor", "set", "acceleration", value.as_str()];
-            check_command_ok("shake", adb(serial, &args, "shake").await?)
+    // The pulses and the restore run on their own task: a caller that gives up mid-shake cannot
+    // stop the restore, so the emulator is never left tilted.
+    let serial = serial.to_owned();
+    tokio::spawn(async move {
+        let set = |value: String| {
+            let serial = serial.clone();
+            async move {
+                let args = ["emu", "sensor", "set", "acceleration", value.as_str()];
+                check_command_ok("shake", adb(&serial, &args, "shake").await?)
+            }
+        };
+        let mut shaken = Ok(());
+        for pulse in SHAKE_PULSES {
+            shaken = set(pulse.to_owned()).await;
+            if shaken.is_err() {
+                break;
+            }
+            tokio::time::sleep(SHAKE_PULSE_GAP).await;
         }
-    };
-    let mut shaken = Ok(());
-    for pulse in SHAKE_PULSES {
-        shaken = set(pulse).await;
-        if shaken.is_err() {
-            break;
-        }
-        tokio::time::sleep(SHAKE_PULSE_GAP).await;
-    }
-    // Restore even after a failed pulse: a stuck spike would leave the emulator tilted.
-    let restored = set(&restore).await;
-    shaken.and(restored)
+        // Restore even after a failed pulse: a stuck spike would leave the emulator tilted.
+        let restored = set(restore).await;
+        shaken.and(restored)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(DeviceError::operation_failed(
+            "shake",
+            "command_failed",
+            "Device shake failed: the shake task stopped before it finished.",
+            true,
+        ))
+    })
 }
 pub(crate) fn parse_foreground_app(raw: &str) -> Option<DeviceForegroundApp> {
     static RE: LazyLock<Regex> = LazyLock::new(|| {

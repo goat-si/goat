@@ -27,16 +27,21 @@ Base `origin/goat2` `fb44541de7`.
   sidecar challenge past its own timeout is dropped on the next check. `WaitAuthController::withdraw` records the
   token as used.
 - `phone.waitAuth(reason, { timeoutMs? })` (`crates/goat2-host-screen/src/screen/phone_engine_wait_auth.rs`): opens
-  the handoff, releases HID through `act` (an unknown release taints and fails), keeps the token on the host, and
-  resumes only after an observation showed locked or a secure screen followed by one explicitly unlocked with no
-  secure screen and no curtain. Timeout ends `wait_auth_timeout` (lock seen) or `wait_auth_unverified` (never
-  seen); a drop guard withdraws the handoff when the call is cancelled. Needs readiness and mutation access;
-  effecting (it releases the input session). The person completes it on the phone; no device-panel step.
+  the handoff (`open_wait_auth`), arms a drop guard that withdraws it, then releases HID through `act` (an unknown
+  release taints and fails). It keeps the token on the host and resumes only after the lock screen
+  (`locked: true`) on two observations in a row and later the phone unlocked, with no secure screen and no curtain,
+  on two in a row. A secure field on an unlocked phone is no evidence (review r1 P1: a dismissed password field
+  read as an authentication). Timeout ends `wait_auth_timeout` (lock seen) or `wait_auth_unverified` (not seen);
+  after the release every failure reports `effectStarted` (review r1 P1). Local challenges now expire after their
+  own timeout like sidecar ones, so a call cancelled before its guard existed cannot block a phone forever (review
+  r1 P1). Lifting a touch (TouchEnd, TouchCancel) stays allowed during a handoff. Needs readiness and mutation
+  access; effecting. The person completes it on the phone; no device-panel step.
 - Shake: iOS simulator `simctl spawn <udid> notifyutil -p com.apple.UIKit.SimulatorShake`; Android emulator
-  accelerometer pulses over the emulator console, restoring the reading it had; physical Android stays
+  accelerometer pulses over the emulator console, restoring the reading it had (pulses and restore run on their own task, so a
+  cancelled caller cannot skip the restore); physical Android stays
   `unsupported`. Device tools panel gets a Shake button for simulators and emulators.
 - app.waitFor item 4: rebind like v1 `boundRequest` (list the bound window on the new driver, adopt its
-  generation); a suspect transport still fails at once.
+  generation, then re-check stop, lock and pause); a suspect transport still fails at once.
 
 ## Active Branches/SHAs
 
@@ -49,6 +54,8 @@ Base `origin/goat2` `fb44541de7`.
 - Red-first: goat2-phone wait-auth tests do not build without the new adapter API; the prelude test fails on the
   old `prelude.js`; the shake vitest fails without the button; the waitFor rebind test fails on the old adapter
   (the wait stops after the generation bump).
+- Review r1 (codex xai/grok-4.7): 0 P0, 3 P1 (all fixed with tests), 2 P2 (shake restore fixed; adapter scope
+  recorded in Open Gaps), 1 P3 (stop/lock/pause re-check and test lock bound fixed).
 - Results of `cargo test`, clippy, fmt, vitest, typecheck, ratchets and the audit are in the READY report.
 
 NOT RUN: real iOS simulator or Android emulator shake and a real locked phone through `phone.waitAuth` (Linux lane
@@ -58,4 +65,7 @@ machine, no Xcode or emulator); macOS and Windows builds.
 
 1. The device panel does not yet show a `screen.phone()` waitAuth handoff (it shows the physical-iOS
    `wait-auth` route only); the person sees the lock screen on the phone itself.
-2. A local-engine challenge has no self-expiry; the host withdraws it on every exit path, including cancellation.
+2. The sidecar handoff lives on one `Goat2PhoneAdapter`; another adapter on the same daemon (the device backend)
+   does not see it (review r1 P2). An input already past the gate when the handoff opens still completes.
+3. The waitFor rebind keeps v1's window check but does not evict per-target caches; a wait reads none of them,
+   and clicks still fail `stale_reference` on the old generation (review r1 P3).
