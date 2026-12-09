@@ -1292,16 +1292,19 @@ func decodeEntitlementEarlyAccess(rawJWT string) *AccountEarlyAccess {
 // AccountID from delete_intent.json -> localAcct -> mesh.Account without silently overwriting a
 // canonical AccountID with a provider Sub.
 func (d *Daemon) AccountStatus() AccountStatus {
+	// Read mesh view, acctGen, localAcct, signedIn, and deletion/signout markers atomically under
+	// acctSave (lock order: acctSave -> meshMu -> mu) so AccountStatus never mixes two epochs.
+	d.acctSave.Lock()
 	v := d.view()
 	intent, hasIntent, _ := d.loadDeleteIntent()
-	d.acctSave.Lock()
 	acctGen := d.acctGen
-	d.acctSave.Unlock()
+	deleting := d.isAccountDeleting() || hasIntent
+	signedOutMarker := d.isSignedOutMarker()
+	signedIn := d.signedIn()
 	out := AccountStatus{
 		MeshID:   v.MeshID,
 		AcctGen:  acctGen,
-		Deleting: d.isAccountDeleting() || hasIntent,
-		Uplink:   d.uplinkState(),
+		Deleting: deleting,
 	}
 	if hasIntent && intent != nil {
 		if intent.AccountID != "" {
@@ -1344,7 +1347,9 @@ func (d *Daemon) AccountStatus() AccountStatus {
 	if out.Bound || out.AccountID != "" {
 		out.EarlyAccess = decodeEntitlementEarlyAccess(d.entitlementToken())
 	}
-	out.SignedIn = d.signedIn() && !out.Deleting && !d.isSignedOutMarker()
+	out.SignedIn = signedIn && !out.Deleting && !signedOutMarker
+	d.acctSave.Unlock()
+	out.Uplink = d.uplinkState()
 	out.MeshJoin = d.accountJoinStatus()
 	return out
 }

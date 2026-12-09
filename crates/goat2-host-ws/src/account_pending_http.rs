@@ -449,9 +449,18 @@ async fn post_phone_admit_action(
         attach_origin_cors(&state.http_guard, &headers, &mut r);
         return r;
     };
-    let approved_mesh_id = clean_str(pen_reply.get("meshId"), 128);
-    let approved_acct_gen = pen_reply.get("acctGen").and_then(Value::as_u64);
-    let approved_account_id = clean_str(pen_reply.get("accountId"), 128);
+    let (Some(approved_mesh_id), Some(approved_acct_gen), Some(approved_account_id)) = (
+        clean_str(pen_reply.get("meshId"), 128),
+        pen_reply.get("acctGen").and_then(Value::as_u64),
+        clean_str(pen_reply.get("accountId"), 128),
+    ) else {
+        let mut r = json_response(
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": "invalid_pen_reply", "message": "approved phone missing account or mesh epoch" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
     let device_name =
         clean_str(pen_reply.get("deviceName"), 64).unwrap_or_else(|| "Phone".to_owned());
     let platform = clean_str(pen_reply.get("platform"), 16).unwrap_or_else(|| "mobile".to_owned());
@@ -492,14 +501,10 @@ async fn post_phone_admit_action(
                     let post_gen = post_status.get("acctGen").and_then(Value::as_u64);
                     let post_acct = clean_str(post_status.get("accountId"), 128)
                         .or_else(|| clean_str(post_status.get("sub"), 128));
-                    let mesh_ok = expected_mesh
-                        .as_deref()
-                        .is_none_or(|m| post_mesh.as_deref() == Some(m));
-                    // Compare monotonic acctGen to prevent ABA (logout + same-account re-sign-in).
-                    let gen_ok = expected_gen.is_none_or(|g| post_gen == Some(g));
-                    let acct_ok = expected_acct
-                        .as_deref()
-                        .is_none_or(|a| post_acct.as_deref() == Some(a));
+                    let mesh_ok = post_mesh.as_deref() == Some(expected_mesh.as_str());
+                    // Compare monotonic acctGen strictly (fail closed) to prevent ABA logout+re-login.
+                    let gen_ok = post_gen == Some(expected_gen);
+                    let acct_ok = post_acct.as_deref() == Some(expected_acct.as_str());
                     post_signed_in && !post_deleting && mesh_ok && gen_ok && acct_ok
                 }
                 Err(_) => false,
@@ -800,7 +805,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let valid_noise_pub = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; // 32 zero bytes in base64url
         let client = RecordingClient::new(move |req| match req["op"].as_str() {
-            Some("account.status") => Ok(json!({ "signedIn": true, "deleting": false })),
+            Some("account.status") => Ok(json!({
+                "signedIn": true,
+                "deleting": false,
+                "meshId": "mesh_phone_1",
+                "acctGen": 7,
+                "accountId": "acct_phone_1"
+            })),
             Some("phone.account.pending") => Ok(json!({
                 "requests": [{
                     "id": "AbCdEfGhIjKlMnOp",
@@ -818,6 +829,9 @@ mod tests {
             Some("phone.account.answer") if req["accept"] == true => Ok(json!({
                 "id": "AbCdEfGhIjKlMnOp",
                 "state": "approved",
+                "meshId": "mesh_phone_1",
+                "acctGen": 7,
+                "accountId": "acct_phone_1",
                 "deviceName": "Jun's iPhone",
                 "platform": "ios",
                 "noisePub": valid_noise_pub,
@@ -903,14 +917,16 @@ mod tests {
                         "signedIn": true,
                         "deleting": false,
                         "meshId": "mesh_before",
+                        "acctGen": 3,
                         "accountId": "acct_1"
                     }))
                 } else {
-                    // Direct daemon logout or replaceMesh happened during the host persist window!
+                    // Direct daemon logout + re-login (ABA acctGen bump) or replaceMesh happened!
                     Ok(json!({
                         "signedIn": true,
                         "deleting": false,
-                        "meshId": "mesh_replaced",
+                        "meshId": "mesh_before",
+                        "acctGen": 4,
                         "accountId": "acct_1"
                     }))
                 }
@@ -919,6 +935,7 @@ mod tests {
                 "id": "AbCdEfGhIjKlMnOp",
                 "state": "approved",
                 "meshId": "mesh_before",
+                "acctGen": 3,
                 "accountId": "acct_1",
                 "deviceName": "Jun's iPhone",
                 "platform": "ios",

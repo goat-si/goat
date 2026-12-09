@@ -207,6 +207,43 @@ export function createMobileCloudSessionController(deps?: {
     pendingStopRetryCount = 0;
   };
 
+  const stopPendingRoomsOnly = async (): Promise<string | null> => {
+    if (pendingStopRoomIds.size === 0) {
+      clearPendingStopRetry();
+      return null;
+    }
+    const ids = [...pendingStopRoomIds];
+    let firstError: string | null = null;
+    let bridge: MobileAccountRoomBridge;
+    try {
+      bridge = await loadBridge();
+    } catch (err: unknown) {
+      schedulePendingRoomStopRetry();
+      return sanitizeMobileAuthError(err, "Failed to stop stale account room.");
+    }
+    for (const roomId of ids) {
+      // Never touch a live activeRoomId from stale-room retry cleanup!
+      if (roomId === activeRoomId) {
+        pendingStopRoomIds.delete(roomId);
+        continue;
+      }
+      try {
+        await bridge.stopAccountRoom(roomId);
+        pendingStopRoomIds.delete(roomId);
+      } catch (err: unknown) {
+        if (!firstError) {
+          firstError = sanitizeMobileAuthError(err, "Failed to stop stale account room.");
+        }
+      }
+    }
+    if (pendingStopRoomIds.size === 0) {
+      clearPendingStopRetry();
+    } else {
+      schedulePendingRoomStopRetry();
+    }
+    return firstError;
+  };
+
   const schedulePendingRoomStopRetry = () => {
     if (pendingStopRoomIds.size === 0 || pendingStopRetryTimer !== null || pendingStopRetryCount >= 5) {
       return;
@@ -215,11 +252,7 @@ export function createMobileCloudSessionController(deps?: {
     pendingStopRetryCount += 1;
     pendingStopRetryTimer = setTimeout(() => {
       pendingStopRetryTimer = null;
-      void stopAccountRoom().then((err) => {
-        if (err && pendingStopRoomIds.size > 0) {
-          schedulePendingRoomStopRetry();
-        }
-      });
+      void stopPendingRoomsOnly();
     }, delayMs);
   };
 

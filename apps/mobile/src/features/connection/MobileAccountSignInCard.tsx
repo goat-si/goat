@@ -303,6 +303,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
   };
 
   const handleSignOut = async () => {
+    signInFlowGenRef.current += 1;
     stopPolling();
     setCachedAssertionJson(null);
     await mobileCloudSession.signOut();

@@ -99,9 +99,11 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
     const environmentId = Schema.decodeUnknownSync(EnvironmentId)(identity.environmentId);
     if (!identity.label.trim()) throw new Error("Pen machine label is empty");
     if (isSessionCurrent && !isSessionCurrent()) return undefined;
+    let priorRecord: PenMachine | undefined;
     const completed = await write(async () => {
       if (isSessionCurrent && !isSessionCurrent()) return undefined;
       const existing = await read(machine.nodeId);
+      priorRecord = existing;
       const merged = { ...(existing ?? {}), ...machine };
       const { refusedAt: _refused, ...rest } = merged;
       const next: PenMachine = {
@@ -122,7 +124,17 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
       }
       return next;
     });
-    if (!completed || (isSessionCurrent && !isSessionCurrent())) return undefined;
+    if (!completed) return undefined;
+    if (isSessionCurrent && !isSessionCurrent()) {
+      await write(async () => {
+        if (!priorRecord) {
+          await items.remove(machine.nodeId);
+        } else {
+          await items.set(machine.nodeId, JSON.stringify(priorRecord));
+        }
+      });
+      return undefined;
+    }
     await register(targetOf(completed, environmentId, identity.label));
     return completed;
   };
