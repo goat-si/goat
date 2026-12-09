@@ -177,3 +177,6 @@ too) and `PhoneError::retry_after_ms`: a remote refusal now carries `retryAfterM
 After the merge: `cargo clippy --workspace --all-targets --locked -- -D warnings` clean; `cargo test -p goat2-host-screen --lib`
 379, `-p goat2-contracts --lib remote_phone` 5, `-p goat2-host-ports -p goat2-host-device` 452, `goat2-host` `remote_phone` 8,
 `remote_devices` 15, `remote_settings` 14, `seam_contracts` 4, `phone_live_view` 3, `phone_ws` 22: 0 failed.
+- `pnpm check:ratchets` on the final head: one FAIL, `file-lines-over-1000` 6 / 4 (authored TS/JS), which plain
+  origin/goat2 `3fa5fbeaa6` fails the same way (checked in a scratch checkout); this branch adds no TS/JS file over 1000 lines.
+  `host-core-src-lines` 163490 / 164019. `check-discipline` 0 findings, `v1-lift --check` 0 problems.
