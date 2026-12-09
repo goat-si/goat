@@ -831,11 +831,19 @@ impl Actor {
                 &trusted_record_slices,
             )
             .await;
+        let card_for_delegation = self.host.inner.store.card(&self.id);
         let pairs: Vec<_> = batch
             .iter()
             .zip(inputs.iter())
             .zip(resolved_remote_threads)
-            .map(|((q, eng), resolved)| (q.clone(), eng.clone(), resolved))
+            .map(|((q, eng), resolved)| {
+                let delegated_local_history = card_for_delegation.as_ref().is_some_and(|c| {
+                    crate::bot::capabilities::is_local_owner_delegated_worker_message(
+                        &self.host, c, q,
+                    )
+                });
+                (q.clone(), eng.clone(), resolved, delegated_local_history)
+            })
             .collect();
         let transformed = tokio::task::spawn_blocking(move || {
             let effective_cwd =
@@ -860,7 +868,7 @@ impl Actor {
             };
             pairs
                 .into_iter()
-                .map(|(q, mut eng, resolved_threads)| {
+                .map(|(q, mut eng, resolved_threads, delegated_local_history)| {
                     let (range, can_dispatch) = prepare_turn_source(&mut eng, &q.text);
                     let allow = is_trusted_context_input(&q);
                     let eligible: Vec<String> = goat2_engine_api::native_skill_mentions(&q.text)
@@ -889,6 +897,12 @@ impl Actor {
                     let mut added = String::new();
                     if !note.is_empty() {
                         added.push_str(&note);
+                        if delegated_local_history {
+                            added.push(' ');
+                            added.push_str(
+                                goat2_host_ports::bot::prompts::DELEGATED_LOCAL_HISTORY_SENDER_ADDENDUM,
+                            );
+                        }
                         added.push_str("\n\n");
                     }
                     if !skill_text.is_empty() {

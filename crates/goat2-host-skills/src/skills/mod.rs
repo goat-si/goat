@@ -342,28 +342,6 @@ impl GlobalSkills {
                     also_in: None,
                 });
             }
-            for &(slug, display_name, description) in builtin::EXTRA_NAMED_BUILT_IN_SKILLS {
-                if !seen_disk_slugs.insert(slug.to_owned()) {
-                    continue;
-                }
-                skills.push(GlobalSkillEntry {
-                    name: slug.to_owned(),
-                    path: format!("goat:builtin/{slug}"),
-                    scope: SkillSource::Builtin.as_str().to_owned(),
-                    enabled: !disabled_builtin.contains(slug),
-                    display_name: Some(display_name.to_owned()),
-                    description: Some(description.to_owned()),
-                    user_invocation_only: None,
-                    user_invocable: None,
-                    source: Some(SkillSource::Builtin),
-                    slug: Some(slug.to_owned()),
-                    realpath: None,
-                    content_hash: None,
-                    aliases: None,
-                    plugin_name: None,
-                    also_in: None,
-                });
-            }
         }
 
         GlobalSkillsInventory {
@@ -838,6 +816,11 @@ const NAMED_BUILT_IN_SKILL_META: &[(BuiltInSkillName, &str, &str)] = &[
         BuiltInSkillName::GoatDocs,
         "GOAT Docs",
         "Built in. On a turn whose message names $goat-docs, agents answer questions about GOAT from its user guides and cite them. Off keeps it out of the $ menu and out of turns.",
+    ),
+    (
+        BuiltInSkillName::PhoneUse,
+        "Phone Use",
+        "Built in. On a turn whose message names $phone-use, agents get GOAT's screen.phone() mobile automation, safety, and recovery guidance. Off keeps it out of the $ menu and out of turns.",
     ),
 ];
 

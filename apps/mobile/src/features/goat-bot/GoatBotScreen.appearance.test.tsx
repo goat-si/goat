@@ -175,7 +175,9 @@ it("disables the model control when the bot's model cannot change", async () => 
   };
   const main = await render(<GoatBotScreen visible />);
   const pill = () => main.container.querySelector('[aria-label="GOAT Bot model: gpt-6-luna"]');
-  expect(pill()?.textContent).toBe("gpt-6-luna");
+  // On a 1-line row, the model control stays compact icon-only (zero text flash) while keeping its accessible name.
+  expect(pill()).not.toBeNull();
+  expect(pill()?.textContent).toBe("");
   // A main model that cannot change does not open a menu.
   expect(pill()?.hasAttribute("disabled")).toBe(true);
   expect(pill()?.closest('[data-box="model-menu"]')).toBeNull();
@@ -199,7 +201,8 @@ it("disables the model control when the bot's model cannot change", async () => 
   } as unknown as import("@goat/contracts").BotProfile;
   const member = await render(<GoatBotScreen visible member={scout} />);
   const memberPill = member.container.querySelector('[aria-label="Scout model: claude-opus"]');
-  expect(memberPill?.textContent).toBe("claude-opus");
+  expect(memberPill).not.toBeNull();
+  expect(memberPill?.textContent).toBe("");
   expect(memberPill?.hasAttribute("disabled")).toBe(true);
   expect(memberPill?.closest('[data-box="model-menu"]')).toBeNull();
   await member.unmount();
@@ -608,8 +611,10 @@ it("keeps the mic and Send in the toolbar row beside the real model pill with a 
     const row = trailing?.parentElement;
     const pill = row?.querySelector('[aria-label="GOAT Bot model"]');
     const menu = pill?.parentElement;
-    expect(pill?.textContent).toContain("a-very-long-provider");
-    // The menu gives way in the row; GoatBotModelPill.test pins the capped, one-line name inside.
+    // On a 1-line row, the model control stays compact icon-only (never flashing a long raw slug).
+    expect(pill).not.toBeNull();
+    expect(pill?.textContent).toBe("");
+    // The menu wrapper still yields when expanded; GoatBotModelPill.test pins the capped, one-line name inside.
     expect(JSON.parse(menu?.getAttribute("data-style") ?? "null")).toMatchObject({
       flexShrink: 1,
       minWidth: 0,

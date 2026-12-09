@@ -16,10 +16,16 @@ export interface GoatBotKeptWork {
 }
 
 /**
- * The last answer read for this scope, kept while its computer is offline so the work it listed
- * stays readable. Nothing is fetched for it; callers close every control while offline.
+ * The last answer read for this scope, kept while its computer is offline or its reconnect read is
+ * still in flight so the work it listed stays readable without flashing empty. Nothing is fetched
+ * for it; settled failures or disabled reads return null.
  */
-export function useKeptWhileOffline<T>(data: T | null, scope: string, offline: boolean): T | null {
+export function useKeptWhileOffline<T>(
+  data: T | null,
+  scope: string,
+  offline: boolean,
+  pending = false,
+): T | null {
   const [kept, setKept] = useState<{ scope: string; signature: string; data: T } | null>(null);
   // Renders that did not change the answer (a streamed reply) do not serialize it again.
   const signature = useMemo(() => (data === null ? null : JSON.stringify(data)), [data]);
@@ -29,19 +35,21 @@ export function useKeptWhileOffline<T>(data: T | null, scope: string, offline: b
     (kept?.scope !== scope || kept.signature !== signature)
   )
     setKept({ scope, signature, data });
-  return data ?? (offline && kept?.scope === scope ? kept.data : null);
+  return data ?? ((offline || pending) && kept?.scope === scope ? kept.data : null);
 }
 
 /**
- * A work read kept per computer and bot while offline (see goatBotWorkListScope); with no read of
- * its own, the chat's kept list for the same scope, so Home lists whatever the chat left to it.
+ * A work read kept per computer and bot while offline or reconnecting (see goatBotWorkListScope);
+ * with no read of its own, the chat's kept list for the same scope, so Home lists whatever the
+ * chat left to it.
  */
 export function useKeptWork<T>(
   data: T | null,
   scope: string,
   offline: boolean,
   chat?: { readonly scope: string; readonly list: T } | null,
+  pending = false,
 ): T | null {
-  const kept = useKeptWhileOffline(data, scope, offline);
-  return kept ?? (offline && chat?.scope === scope ? chat.list : null);
+  const kept = useKeptWhileOffline(data, scope, offline, pending);
+  return kept ?? ((offline || pending) && chat?.scope === scope ? chat.list : null);
 }

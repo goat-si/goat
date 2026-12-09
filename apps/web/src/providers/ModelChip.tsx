@@ -7,7 +7,7 @@ import { HostErrorText } from "../i18n/HostErrorText";
 // tiers the model offers, and a row for each other option the model reports (v1 traits: selects, switches). A provider that needs you offers its sign-in in place of its list (principle 8: pickers pick;
 // the flow continues in Settings > Providers). The choice applies from the thread's next turn through change_thread
 // (docs/part2/provider-wire.md); a composer without a thread yet keeps it for start_thread.
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Slider as SliderPrimitive } from "@base-ui/react/slider";
 import { useClient } from "../host/HostProvider.tsx";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
@@ -58,11 +58,7 @@ function useQueuedModelChange(
 ) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Selection | null>(null);
-  const [queueDone, setQueueDone] = useState(0);
   const latest = useRef(0);
-  useEffect(() => {
-    if (pending && current && modelSelectionsEqual(pending, current) && !(queueKey && inflight.has(queueKey))) setPending(null);
-  }, [pending, current, queueKey, queueDone]);
   useEffect(() => {
     latest.current += 1;
     setPending(null);
@@ -87,10 +83,13 @@ function useQueuedModelChange(
     });
     inflight.set(queueKey, next);
     notifyInflight();
-    void next.finally(() => { if (inflight.get(queueKey) === next) inflight.delete(queueKey); notifyInflight(); setQueueDone((n) => n + 1); });
+    void next.finally(() => { if (inflight.get(queueKey) === next) inflight.delete(queueKey); notifyInflight(); });
   };
   // True while this thread's model change waits for the host: the composers hold the message, the chip says so.
   const applying = useModelChangePending(queueKey);
+  // The queued pick matches the card and nothing is still in flight: drop it during render (the pending hook above
+  // re-renders when inflight changes). Same committed state as the effect that used to clear it after paint.
+  if (pending && current && modelSelectionsEqual(pending, current) && !(queueKey && inflight.has(queueKey))) setPending(null);
   return { change, error, selection: pending ?? current ?? null, applying };
 }
 
@@ -713,10 +712,8 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
   // goat-si/goat#4257: the rail lists providers in the person's order from Settings > Providers (this machine's).
   const providerOrder = useProviderOrder({ scoped: false }).order;
   // Providers ruled out by a started thread's lock sort last and stay disabled with a clear reason.
-  const providers = useMemo(() => {
-    const added = addedProviders(entries, [], [], providerOrder).filter((e) => e.enabled);
-    return [...added.filter((e) => matchesProviderLock(e, locked)), ...added.filter((e) => !matchesProviderLock(e, locked))];
-  }, [entries, locked, providerOrder]);
+  const added = addedProviders(entries, [], [], providerOrder).filter((e) => e.enabled);
+  const providers = [...added.filter((e) => matchesProviderLock(e, locked)), ...added.filter((e) => !matchesProviderLock(e, locked))];
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   // Default to the currently selected model's provider, falling back to first unlocked provider or Favorites.

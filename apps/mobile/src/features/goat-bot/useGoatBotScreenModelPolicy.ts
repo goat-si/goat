@@ -51,12 +51,13 @@ export function useGoatBotScreenModelPolicy(input: {
     modelName: (s: PolicyModelSelection) => provider(s.instanceId)?.models.find((m) => m.slug === s.model)?.name || s.model,
     models: (id) => provider(id)?.models.map((m) => m.slug) ?? [],
   };
-  const away = member !== null && (session.availability === "offline" || session.availability === "connecting");
+  // Transient connecting uses the zero-shift horizontal sweep; the dock stays for real offline + refusals.
+  const away = member !== null && session.availability === "offline";
   const machineName = member !== null ? environments.find((e) => e.environmentId === member.environmentId)?.label ?? null : null;
   const { dock, holdsDraft } = useGoatBotModelDock({
     policy,
     threadId: session.threadId,
-    machine: away ? { name: machineName, state: session.availability === "offline" ? "offline" : "connecting" } : null,
+    machine: away ? { name: machineName, state: "offline" } : null,
     approvedFallbacks: backups.backups?.approvedFallbacks ?? [],
     catalog,
     locale,

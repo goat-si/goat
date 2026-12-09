@@ -54,7 +54,7 @@ if (!initMode) {
     console.error("check:ratchets: the scripts/lib tests failed (node --test scripts/lib/**/*.test.ts)");
     process.exit(1);
   }
-  // P5-16: the MCP catalog's generated allowlists, catalog.rs SOURCES and instructions.rs MCP_CATALOG_GROUPS must match the
+  // P5-16: the MCP catalog's generated allowlists, catalog.rs SOURCES and instructions_catalog.rs MCP_CATALOG_GROUPS must match the
   // catalog JSON (scripts/lib/mcp-catalog-codegen.ts); Repo Hygiene runs the same check on every push and PR.
   const catalogCodegen = NodeChildProcess.spawnSync(process.execPath, ["scripts/mcp-catalog-codegen.ts", "--check"], {
     cwd: repoRoot,

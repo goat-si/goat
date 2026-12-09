@@ -221,6 +221,13 @@ describe("code join without an account (Part 10 #2b)", () => {
     expect(container.querySelector('[data-peer-connect="100.64.0.21"]')).not.toBeNull();
   });
 
+  it("never shows the code-join gate or calls codeJoinStart on an account-bound solo machine", async () => {
+    const fake = newMac("joined", { ...officeMac, account: "account" });
+    const container = await mount(fake);
+    expect(container.querySelector('[data-onboarding-step="j2"]')).toBeNull();
+    expect(fake.codeJoinCalls).toEqual([]);
+  });
+
   it("the Home shows the waiting machine with its code and allows it", async () => {
     const fake = new FakeHost(demoWorld(), { now: () => NOW });
     fake.serveMachineIdentity({ ...officeMac, machineName: "studio", machines: 1 });

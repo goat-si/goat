@@ -715,12 +715,12 @@ export const prepareRecordingRedaction = async (input: {
         throw refuse("mask-failed", cause);
       });
       if (!tree?.frameTree) throw refuse("mask-failed", new Error("no frame tree"));
-      const addTree = (sessionId: string | undefined, node: FrameTreeNode, parentId: string | undefined) => {
-        upsertFrame(sessionId, node.frame.id, node.frame.parentId ?? parentId);
+      const addTree = (sessionId: string | undefined, node: FrameTreeNode, parentId: string | undefined): FrameRecord => {
+        const frame = upsertFrame(sessionId, node.frame.id, node.frame.parentId ?? parentId);
         for (const child of node.childFrames ?? []) addTree(sessionId, child, node.frame.id);
+        return frame;
       };
-      addTree(undefined, tree.frameTree, undefined);
-      const topFrame = frames.get(tree.frameTree.frame.id)!;
+      const topFrame = addTree(undefined, tree.frameTree, undefined);
       // The sheets' text comes from the helper itself, so the main-world hook builds the very same rules.
       try {
         await installIsolated(topFrame);

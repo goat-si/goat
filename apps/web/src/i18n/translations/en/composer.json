@@ -66,6 +66,8 @@
   "composer.noWorkspace": "No workspace",
   "composer.pastedTextOne": "Pasted text ({size} · {count} line)",
   "composer.pastedTextOther": "Pasted text ({size} · {count} lines)",
+  "composer.phone": "Phone",
+  "composer.phoneDescription": "See and operate a connected phone or simulator for this turn",
   "composer.pr.ariaLabel": "Mention pull request",
   "composer.pr.empty": "No pull requests found.",
   "composer.pr.emptyQuery": "No pull requests matching \"#{query}\".",

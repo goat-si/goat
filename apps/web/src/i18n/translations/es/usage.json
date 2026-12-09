@@ -1,5 +1,6 @@
 {
   "usage.fleet.exhaustedCount": "{count} límite alcanzado",
+  "usage.fleet.feedUnsupported": "Este host no informa los límites de otras máquinas. Actualiza GOAT en esta máquina para verlos.",
   "usage.fleet.likelySameAccount": "Probablemente la misma cuenta",
   "usage.fleet.likelySameAccountDetail": "Estas máquinas informan límites que se restablecen en el mismo segundo. El proveedor no indica la cuenta.",
   "usage.fleet.localAccount": "Cuenta local",

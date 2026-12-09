@@ -1941,6 +1941,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ~/textDirection | LIFT | apps/web/src/textDirection.ts |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../../timestampFormat | LIFT | apps/web/src/timestampFormat.ts |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./WorkflowOpeningBlock | BRIDGE | apps/web/src/components/chat/WorkflowOpeningBlock.tsx |
+| apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../../seam/components/chat/PrWatchEventRow | SEAM | apps/web/src/v1/seam/components/chat/PrWatchEventRow.tsx |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ./useTallEnoughToFold | LIFT | apps/web/src/components/chat/useTallEnoughToFold.ts |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../../state/checkpointPendingContext | BRIDGE | apps/web/src/state/checkpointPendingContext.ts |
 | apps/web/src/components/chat/TimelineUserMessageRow.tsx | ../../state/checkpointPendingContext | BRIDGE | apps/web/src/state/checkpointPendingContext.ts |
@@ -1980,6 +1981,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts | ./TimelineToolActivityIcon | LIFT | apps/web/src/components/chat/TimelineToolActivityIcon.tsx |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ../../goat2/timeline/toolRowDecorations | BRIDGE | apps/web/src/goat2/timeline/toolRowDecorations.ts |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ../../goat2/timeline/screenCellRow | BRIDGE | apps/web/src/goat2/timeline/screenCellRow.ts |
+| apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ../../seam/components/chat/ScreenRunInline | SEAM | apps/web/src/v1/seam/components/chat/ScreenRunInline.tsx |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ../../seam/goat2/worktree/setupRefusalContext | SEAM | apps/web/src/v1/seam/goat2/worktree/setupRefusalContext.tsx |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ./WorkLog | LIFT | apps/web/src/components/chat/WorkLog.tsx |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ./ScreenCellThumbnails | BRIDGE | apps/web/src/components/chat/ScreenCellThumbnails.tsx |

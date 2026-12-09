@@ -1,9 +1,17 @@
 import type { deriveGoatBotModelSettings } from "@goat/client-runtime/goatBot";
-import type { ModelSelection, ProviderDriverKind, ServerSettingsPatch } from "@goat/contracts";
+import {
+  PROVIDER_DISPLAY_NAMES,
+  ProviderDriverKind,
+  type ModelSelection,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@goat/contracts";
+import { formatModelSlugName } from "@goat/shared/model";
 
 import type { GoatBotNextModel } from "./deferredProviderSwitch";
 
 type GoatBotModelSettings = ReturnType<typeof deriveGoatBotModelSettings>;
+type ProviderInstances = ServerSettings["providerInstances"];
 
 const AUTOMATIC = "automatic";
 const SAME_AS_MAIN = "same";
@@ -15,6 +23,12 @@ export interface GoatBotModelMenuItem {
   readonly selected: boolean;
 }
 
+/** Format a raw model slug into a readable label before the provider catalog arrives. */
+function formatFallbackModelLabel(modelSlug: string): string {
+  const stripped = modelSlug.replace(/^(?:[^\s/]+\/)+(?=\S)/, "");
+  return formatModelSlugName(stripped);
+}
+
 /** The provider name a person knows for a selection: its ready choice's, else its provider entry's. */
 function providerLabelOf(state: GoatBotModelSettings, selection: ModelSelection): string {
   return (
@@ -24,9 +38,25 @@ function providerLabelOf(state: GoatBotModelSettings, selection: ModelSelection)
   );
 }
 
-/** The provider a selection runs on, for its icon; null when this machine does not list it. */
-function providerOf(state: GoatBotModelSettings, selection: ModelSelection): ProviderDriverKind | null {
-  return state.entries.find((entry) => entry.instanceId === selection.instanceId)?.driverKind ?? null;
+/**
+ * The provider a selection runs on, for its icon (display-only; never mutates the sent selection).
+ * Falls back to settings.providerInstances and built-in default instance IDs while providers load.
+ */
+function providerOf(
+  state: GoatBotModelSettings,
+  selection: ModelSelection,
+  providerInstances?: ProviderInstances,
+): ProviderDriverKind | null {
+  const fromEntry = state.entries.find((entry) => entry.instanceId === selection.instanceId)?.driverKind;
+  if (fromEntry !== undefined) return fromEntry;
+  const fromSettings = providerInstances?.[selection.instanceId]?.driver;
+  if (fromSettings !== undefined) return fromSettings;
+  const id = String(selection.instanceId);
+  if (id === "claude") return ProviderDriverKind.make("claudeAgent");
+  if (Object.prototype.hasOwnProperty.call(PROVIDER_DISPLAY_NAMES, id)) {
+    return ProviderDriverKind.make(id);
+  }
+  return null;
 }
 
 /** The main bot's chosen model for its next turn; null while it follows Automatic. */
@@ -37,12 +67,16 @@ function mainNextModel(state: GoatBotModelSettings): GoatBotNextModel | null {
 }
 
 /** The header menu: Automatic first, then every ready model, with the current one marked. */
-export function goatBotModelMenu(state: GoatBotModelSettings, botName = "GOAT Bot") {
+export function goatBotModelMenu(
+  state: GoatBotModelSettings,
+  botName = "GOAT Bot",
+  providerInstances?: ProviderInstances,
+) {
   const current = state.choices.find(
     (choice) =>
       choice.instanceId === state.selection.instanceId && choice.model === state.selection.model,
   );
-  const modelName = current?.label ?? state.selection.model;
+  const modelName = current?.label ?? formatFallbackModelLabel(state.selection.model);
   const items: GoatBotModelMenuItem[] = [
     {
       id: AUTOMATIC,
@@ -60,7 +94,7 @@ export function goatBotModelMenu(state: GoatBotModelSettings, botName = "GOAT Bo
   return {
     label: modelName,
     accessibilityLabel: `${botName} model: ${modelName}${state.separate ? "" : " (automatic)"}`,
-    provider: providerOf(state, state.selection),
+    provider: providerOf(state, state.selection, providerInstances),
     items,
     next: mainNextModel(state),
   };
@@ -92,12 +126,14 @@ export function goatBotMemberModelMenu(
   state: GoatBotModelSettings,
   member: { readonly name: string; readonly defaultModelSelection: ModelSelection | null },
   mainName: string,
+  providerInstances?: ProviderInstances,
 ) {
   const own = member.defaultModelSelection;
   const label =
     own === null
-      ? goatBotModelMenu(state, mainName).label
-      : (state.choices.find((choice) => sameModel(own, choice.selection))?.label ?? own.model);
+      ? goatBotModelMenu(state, mainName, providerInstances).label
+      : (state.choices.find((choice) => sameModel(own, choice.selection))?.label ??
+        formatFallbackModelLabel(own.model));
   const items: GoatBotModelMenuItem[] = [
     {
       id: SAME_AS_MAIN,
@@ -115,7 +151,7 @@ export function goatBotMemberModelMenu(
   return {
     label,
     accessibilityLabel: `${member.name} model: ${label}${own === null ? ` (same as ${mainName})` : ""}`,
-    provider: providerOf(state, own ?? state.selection),
+    provider: providerOf(state, own ?? state.selection, providerInstances),
     items,
     // A member on the main bot's model takes the main bot's own menu's next model (goatBotModelPillMenu): this
     // machine's settings do not hold the main bot's profile model on a GOAT 2 host.

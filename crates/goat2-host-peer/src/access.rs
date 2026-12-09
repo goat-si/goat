@@ -400,7 +400,14 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         | PeerRpcBody::UiArtifactRead { .. }
         // A provider install or sign-in on this machine for a person on another one: the same
         // trust as starting a thread here.
-        | PeerRpcBody::UiProviderFlow { .. } => PeerCapability::ControlThreads,
+        | PeerRpcBody::UiProviderFlow { .. }
+        // An agent driving this machine's desktop apps (`screen.app({ host })`): the trust of a person's
+        // live control from another machine, never a worker's; the owner also checks remoteLiveAccess.desktop.
+        | PeerRpcBody::RemoteApp { .. } => PeerCapability::ControlThreads,
+        // An agent driving this machine's simulator or emulator (`screen.phone({ host })`, S6):
+        // owner-trusted full peers only, never a worker, voter or phone; the handler also asks for
+        // remote dispatch and this machine's remote live access.
+        PeerRpcBody::PhoneCall { .. } => PeerCapability::ControlThreads,
         // Machine-scoped settings and provider configuration: owner-trusted full peers only.
         PeerRpcBody::UiSettings { .. } | PeerRpcBody::UiPatchProviderInstance { .. } => {
             PeerCapability::ManageSettings

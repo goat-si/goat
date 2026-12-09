@@ -120,12 +120,28 @@ export function unlockNotificationAudio() {
   }
 }
 
+const RESUME_TIMEOUT_MS = 250;
+
 export async function playNotificationSound(
   kind: "completion" | "input",
   shouldPlay: () => boolean,
 ) {
-  if (!audioContext || audioContext.state !== "running") return;
+  if (!audioContext) return;
   const context = audioContext;
+  if (context.state === "suspended") {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        context.resume().catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, RESUME_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  if (context.state !== "running") return;
   const url = kind === "completion" ? completionUrl : inputUrl;
   try {
     const decoded = await loadNotificationBuffer(context, url);

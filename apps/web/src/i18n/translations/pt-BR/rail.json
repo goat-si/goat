@@ -2,6 +2,8 @@
   "rail.account.aboutAria": "Sobre o GOAT ({build})",
   "rail.account.accountLinked": "Conta GOAT",
   "rail.account.actionAccount": "Conta",
+  "rail.account.actionHelp": "Ajuda e documentação",
+  "rail.account.actionReportProblem": "Relatar um problema",
   "rail.account.actionSettings": "Configurações",
   "rail.account.actionShortcuts": "Atalhos de teclado",
   "rail.account.editNames": "Editar nome do proprietário e da máquina",

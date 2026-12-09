@@ -37,9 +37,32 @@ describe("shouldSuppressForegroundAlert", () => {
     expect(shows({ v: 1, kind: "bot_reply", eventId: "e", botId: "main" })).toBe(false);
   });
 
-  it("never suppresses needs_you, even for the thread on screen", () => {
+  it("suppresses needs_you only when viewing the exact matching thread or Inbox while active", () => {
+    const needsYou = { ...botReply, kind: "needs_you" };
     expect(
-      shouldSuppressForegroundAlert({ appActive: true, threadOnScreen: VIEWING, data: { ...botReply, kind: "needs_you" } }),
+      shouldSuppressForegroundAlert({ appActive: true, threadOnScreen: VIEWING, data: needsYou }),
+    ).toBe(true);
+    expect(
+      shouldSuppressForegroundAlert({ appActive: true, threadOnScreen: null, onInboxScreen: true, data: needsYou }),
+    ).toBe(true);
+    // Different thread or missing environment still shows.
+    expect(
+      shouldSuppressForegroundAlert({
+        appActive: true,
+        threadOnScreen: VIEWING,
+        data: { ...needsYou, threadId: "thread-2" },
+      }),
+    ).toBe(false);
+    expect(
+      shouldSuppressForegroundAlert({
+        appActive: true,
+        threadOnScreen: VIEWING,
+        data: { v: 1, kind: "needs_you", eventId: "e" },
+      }),
+    ).toBe(false);
+    // Background app never suppresses even on Inbox.
+    expect(
+      shouldSuppressForegroundAlert({ appActive: false, threadOnScreen: null, onInboxScreen: true, data: needsYou }),
     ).toBe(false);
   });
 
@@ -57,16 +80,28 @@ describe("shouldSuppressForegroundAlert", () => {
 });
 
 describe("foregroundNotificationBehavior", () => {
-  it("hides banner, list and sound for a suppressed bot reply and shows them otherwise", () => {
+  it("hides banner, list and sound for a suppressed alert and shows them otherwise", () => {
     const same = foregroundNotificationBehavior(
       notificationWith({ v: 1, kind: "bot_reply", eventId: "e", environmentId: "env-1", threadId: "thread-1" }),
       VIEWING,
     );
     expect(same).toMatchObject({ shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false });
-    const needsYou = foregroundNotificationBehavior(
+    const sameNeedsYou = foregroundNotificationBehavior(
       notificationWith({ v: 1, kind: "needs_you", eventId: "e", environmentId: "env-1", threadId: "thread-1" }),
       VIEWING,
     );
-    expect(needsYou).toMatchObject({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true });
+    expect(sameNeedsYou).toMatchObject({ shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false });
+    const otherNeedsYou = foregroundNotificationBehavior(
+      notificationWith({ v: 1, kind: "needs_you", eventId: "e", environmentId: "env-1", threadId: "thread-2" }),
+      VIEWING,
+    );
+    expect(otherNeedsYou).toMatchObject({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true });
+    const inboxNeedsYou = foregroundNotificationBehavior(
+      notificationWith({ v: 1, kind: "needs_you", eventId: "e" }),
+      null,
+      true,
+      true,
+    );
+    expect(inboxNeedsYou).toMatchObject({ shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false });
   });
 });

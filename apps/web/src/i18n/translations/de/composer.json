@@ -66,6 +66,8 @@
   "composer.noWorkspace": "Kein Arbeitsbereich",
   "composer.pastedTextOne": "Eingefügter Text ({size} · {count} Zeile)",
   "composer.pastedTextOther": "Eingefügter Text ({size} · {count} Zeilen)",
+  "composer.phone": "Phone",
+  "composer.phoneDescription": "In diesem Zug ein verbundenes Gerät oder einen Simulator sehen und bedienen",
   "composer.pr.ariaLabel": "Pull Request erwähnen",
   "composer.pr.empty": "Keine Pull Requests gefunden.",
   "composer.pr.emptyQuery": "Keine Pull Requests für „#{query}“.",

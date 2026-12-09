@@ -602,21 +602,25 @@ async function customEntries(
           ),
       )
       .map(async (notice) => {
-        const noticeText = notice.generatedNotices
-          ? await generatedNoticeText(notice.generatedNotices, configDirectory)
-          : (
-              await Promise.all(
-                notice.noticeFiles!.map(async (noticeFile) => {
-                  const contents = (
-                    await NodeFSP.readFile(NodePath.resolve(configDirectory, noticeFile), "utf8")
-                  ).trim();
-                  if (contents.length === 0) {
-                    throw new Error(`Custom third-party notice "${notice.name}" is empty.`);
-                  }
-                  return contents;
-                }),
-              )
-            ).join("\n\n---\n\n");
+        const generated = notice.generatedNotices;
+        const files = notice.noticeFiles;
+        const noticeText = generated
+          ? await generatedNoticeText(generated, configDirectory)
+          : files
+            ? (
+                await Promise.all(
+                  files.map(async (noticeFile) => {
+                    const contents = (
+                      await NodeFSP.readFile(NodePath.resolve(configDirectory, noticeFile), "utf8")
+                    ).trim();
+                    if (contents.length === 0) {
+                      throw new Error(`Custom third-party notice "${notice.name}" is empty.`);
+                    }
+                    return contents;
+                  }),
+                )
+              ).join("\n\n---\n\n")
+            : await Promise.reject(new TypeError("Cannot read properties of undefined (reading 'map')"));
         if (noticeText.length === 0) {
           throw new Error(`Custom third-party notice "${notice.name}" is empty.`);
         }

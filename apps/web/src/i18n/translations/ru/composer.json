@@ -66,6 +66,8 @@
   "composer.noWorkspace": "Нет рабочей области",
   "composer.pastedTextOne": "Вставленный текст (строка {size} · {count})",
   "composer.pastedTextOther": "Вставленный текст (строки {size} · {count})",
+  "composer.phone": "Phone",
+  "composer.phoneDescription": "Просматривать и управлять подключённым устройством или симулятором в этом ходе",
   "composer.pr.ariaLabel": "Упомянуть пул-реквест",
   "composer.pr.empty": "Пул-реквесты не найдены.",
   "composer.pr.emptyQuery": "Нет пул-реквестов по запросу «#{query}».",

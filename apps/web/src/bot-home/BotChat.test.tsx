@@ -472,6 +472,9 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     act(() => deleteQueued!.click());
     expect(transport.sent.some((f) => f.type === "cancel_queued" && f.inputId === "in-2")).toBe(true);
 
+    // BotChat sends mark_read for its visible local bot thread so host unread state stays synced.
+    expect(transport.sent.some((f) => f.type === "mark_read" && f.threadId === "t-bot-1")).toBe(true);
+
     // Context usage ring receives live store.usage snapshot (20% used)
     const ringBtn = host.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
     expect(ringBtn?.getAttribute("aria-label")).toBe("Context window 20% used");
