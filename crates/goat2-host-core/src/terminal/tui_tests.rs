@@ -20,8 +20,8 @@ use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use crate::engine::{
     EngineError, EngineFactory, EngineHandle, ProviderTarget, SessionSpec, TerminalLaunch,
 };
+use crate::mcp::extra_dispatch::test_support::reopen_store;
 use crate::stall::StallRecorder;
-use crate::store::LaneAStore;
 
 struct TestFactory {
     engine: FakeEngine,
@@ -56,26 +56,6 @@ const PROVIDER_SECRET: &str = "synthetic-provider-secret";
 const UI_TOKEN: &str = "synthetic-host-ui-token";
 /// A credential in a launch argument (a Codex `-c` override, Claude's `--settings` env).
 const ARG_SECRET: &str = "SECRET_PROBE_123";
-
-/// Opens the data dir's store for a restarted host. These tests restart the host inside one
-/// runtime (a real restart is a new process). `Host::shutdown()` aborts the previous host's
-/// tasks without awaiting them, so its thread actors, the 500 ms card flusher and the memory
-/// sampler, each holding a host clone, can still hold its store, and the file lock, until the
-/// runtime drops them a few scheduler turns later. Wait for that, bounded, instead of failing
-/// with `Locked` (seen once under `cargo test --workspace` load). A holder that outlives the
-/// deadline would still fail.
-async fn open_store(root: &Path) -> LaneAStore {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match LaneAStore::open(root) {
-            Ok((store, _)) => return store,
-            Err(crate::store::StoreError::Locked) if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            Err(e) => panic!("open store: {e:?}"),
-        }
-    }
-}
 
 async fn host(
     root: &Path,
@@ -141,7 +121,7 @@ async fn host_with(
         engine: fake.clone(),
         tui,
     });
-    let store = open_store(root).await;
+    let store = reopen_store(root).await;
     let opts = HostOptions {
         collect_window: Duration::from_secs(3600),
         // Set before open: Host::open_with_factories hands out Weak<Inner> (memory labels), so

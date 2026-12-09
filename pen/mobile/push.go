@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
@@ -39,6 +40,26 @@ const (
 	maxPushRespBytes    = 64 << 10
 	maxPushErrBodyBytes = 512
 )
+
+// pushClock hands out the millisecond timestamps push requests sign. The relay takes a request for a device only
+// when its timestamp is later than the last one it took for that device, so two requests in the same millisecond
+// (a register and the unregister right after it) would refuse the second as stale. Each call is at least one
+// millisecond after the previous one; the relay's PushSkew (minutes) leaves room for that.
+var pushClock struct {
+	mu   sync.Mutex
+	last int64
+}
+
+func nextPushTsMs() int64 {
+	pushClock.mu.Lock()
+	defer pushClock.mu.Unlock()
+	ts := time.Now().UnixMilli()
+	if ts <= pushClock.last {
+		ts = pushClock.last + 1
+	}
+	pushClock.last = ts
+	return ts
+}
 
 func newPushHTTPClient(timeoutMs int) *http.Client {
 	return &http.Client{
@@ -191,7 +212,7 @@ func RegisterPushDeviceWithEntitlement(id *Identity, baseURL, accountID, deviceI
 		timeoutMs = 15000
 	}
 
-	tsMs := time.Now().UnixMilli()
+	tsMs := nextPushTsMs()
 	sig := ed25519.Sign(id.id.SignPriv, PushRegisterMessage(deviceID, accountID, platform, pushToken, environment, tsMs))
 	sigB64 := ident.B64.EncodeToString(sig)
 	signPubB64 := ident.B64.EncodeToString(id.id.SignPub)
@@ -288,7 +309,7 @@ func UnregisterPushDeviceWithEntitlement(id *Identity, baseURL, accountID, devic
 		timeoutMs = 15000
 	}
 
-	tsMs := time.Now().UnixMilli()
+	tsMs := nextPushTsMs()
 	sig := ed25519.Sign(id.id.SignPriv, PushUnregisterMessage(deviceID, accountID, tsMs))
 	sigB64 := ident.B64.EncodeToString(sig)
 	signPubB64 := ident.B64.EncodeToString(id.id.SignPub)
