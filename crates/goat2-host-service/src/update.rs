@@ -234,3 +234,7 @@ mod unmanaged_tests;
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "update/windows_tests.rs"]
+mod windows_tests;

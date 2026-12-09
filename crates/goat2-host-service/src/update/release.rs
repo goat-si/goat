@@ -540,7 +540,8 @@ pub(super) fn sibling_signature_if_present(path: &Path) -> Result<Option<PathBuf
 /// [stage_and_publish] for a build of `channel` with built-in ML-DSA-65 key `embedded`
 /// ([pq::resolve_trust]), compared against this process's build version and with the Ed25519 key
 /// looked up as a local build does.
-#[cfg(test)]
+// Its callers are the Unix-only update tests.
+#[cfg(all(test, unix))]
 pub(super) fn stage_and_publish_trusting(
     options: &Options,
     channel: Option<release_source::Channel>,

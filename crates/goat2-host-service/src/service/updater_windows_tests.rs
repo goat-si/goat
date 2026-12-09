@@ -3,7 +3,8 @@
 
 use super::*;
 
-const KEYRING: &str = r#"{"keys":[{"key_id":"k1","public_key":"MCowBQYDK2VwAyEAFLzv+wXrvx+EKAmcbKvFchCHrDM3iIkFmxHE0Nhud38="}]}"#;
+const KEYRING: &str =
+    r#"{"keys":[{"key_id":"k1","public_key":"FLzv+wXrvx+EKAmcbKvFchCHrDM3iIkFmxHE0Nhud38="}]}"#;
 
 fn icacls(args: &[&str]) {
     let status = std::process::Command::new("icacls")
