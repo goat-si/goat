@@ -28,7 +28,7 @@ pub(super) const NAMED_BUILT_IN_SKILL_META: &[(BuiltInSkillName, &str, &str)] = 
     ),
 ];
 
-/// Options for [GlobalSkills::list_unified].
+/// Options for [GlobalSkills::list_unified](super::GlobalSkills::list_unified).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SkillListOptions<'a> {
     pub disabled_global_skills: &'a [String],
