@@ -665,11 +665,12 @@ type PushNotifyResult struct {
 }
 
 type pushNotify struct {
-	account, eventID, kind string
-	targets                []string // nil: every device of the account
-	ttl                    time.Duration
-	badge                  *int
-	host                   string // raw signing key, for the per-host limit
+	account, eventID, kind         string
+	targets                        []string // nil: every device of the account
+	ttl                            time.Duration
+	badge                          *int
+	threadID, botID, environmentID string
+	host                           string // raw signing key, for the per-host limit
 }
 
 var (
@@ -719,7 +720,16 @@ func (p *PushService) markLocked(k [16]byte, now time.Time) {
 }
 
 func (p *PushService) message(n pushNotify) PushMessage {
-	m := PushMessage{Kind: n.kind, EventID: n.eventID, Title: pushTitle, Badge: n.badge, TTL: n.ttl}
+	m := PushMessage{
+		Kind:          n.kind,
+		EventID:       n.eventID,
+		Title:         pushTitle,
+		Badge:         n.badge,
+		TTL:           n.ttl,
+		ThreadID:      n.threadID,
+		BotID:         n.botID,
+		EnvironmentID: n.environmentID,
+	}
 	if n.kind == PushKindNeedsYou {
 		m.Body = pushBodyNeedsYou
 	} else {

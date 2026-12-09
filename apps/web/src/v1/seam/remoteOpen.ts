@@ -2,7 +2,6 @@
 // GOAT 2's host runs on this machine: opening resolves to local-exec when an environment is active,
 // and remote-capable editors reflect the live desktop editor discovery snapshot.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useMemo } from "react";
 import { EDITORS, type EditorId, type EnvironmentId } from "@goat/contracts";
 import { useDesktopAvailableEditors } from "./state/shell";
 import { useRemoteThreadMachine } from "./goat2/remote/RemoteSurfaceNotice";
@@ -55,10 +54,7 @@ export function useRemoteOpenState(_environmentId: EnvironmentId | null): Remote
 
 export function useRemoteCapableEditors(): ReadonlyArray<EditorId> {
   const { editors } = useDesktopAvailableEditors();
-  return useMemo(
-    () => editors.filter((editorId) => REMOTE_CAPABLE_EDITOR_IDS.has(editorId)),
-    [editors],
-  );
+  return editors.filter((editorId) => REMOTE_CAPABLE_EDITOR_IDS.has(editorId));
 }
 
 const ALLOWED_REMOTE_OPEN_SCHEMES = new Set<string>([

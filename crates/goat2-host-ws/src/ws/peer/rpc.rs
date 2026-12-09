@@ -251,6 +251,9 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         PeerRpcBody::UiProviderFlow { frame } => {
             goat2_host_peer::remote_settings::is_mutating_provider_flow_frame(frame)
         }
+        // Input to a phone here (a swipe, a key, taking control) runs to its end even when the
+        // asking stream closes, so no touch or key is left half sent; reads and waits are cut.
+        PeerRpcBody::PhoneCall { request, .. } => request.method.is_input(),
         PeerRpcBody::UiNewThreadOptions {}
         | PeerRpcBody::UiListRefs { .. }
         // Reads this machine's updates; an answer nobody waits for changes nothing.
@@ -279,6 +282,8 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         | PeerRpcBody::QueueRead { .. }
         | PeerRpcBody::QueueWrite { .. }
         | PeerRpcBody::ProjectRead { .. }
+        | PeerRpcBody::SurfaceRead { .. }
+        | PeerRpcBody::SurfaceWrite { .. }
         | PeerRpcBody::DecisionList { .. }
         | PeerRpcBody::DecisionRead { .. }
         | PeerRpcBody::DecisionAnswer { .. }

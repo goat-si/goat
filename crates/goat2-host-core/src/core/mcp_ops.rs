@@ -301,7 +301,7 @@ fn attachment_target(
     Ok(caller.thread_id.clone())
 }
 
-const SUMMARY_LINE_MAX_CHARS: usize = 160;
+use goat2_host_mcp::thread_search::SUMMARY_LINE_MAX_CHARS;
 /// Tries a reply inbox watch makes to read a thread log that fails (backing off 2, 4, 8 and 16 s)
 /// before it files a `failed` delivery saying the reply could not be followed.
 const INBOX_WATCH_ATTEMPTS: u32 = 5;
@@ -825,6 +825,15 @@ impl McpHost for Host {
         args: crate::api::ThreadTurnDiffArgs,
     ) -> SurfaceResult {
         self.mcp_thread_turn_diff(caller, args).await
+    }
+
+    async fn surface_remote(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: &serde_json::Value,
+    ) -> Option<SurfaceResult> {
+        crate::mcp::remote_dispatch::surface_with_host(self, caller, path, args).await
     }
 
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult {

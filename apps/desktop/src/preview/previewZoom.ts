@@ -11,12 +11,17 @@ const findZoomStep = (current: number): number => {
     (level) => Math.abs(level - current) < ZOOM_EPSILON || level > current,
   );
   if (index < 0) return ZOOM_LEVELS.length - 1;
-  return Math.abs(ZOOM_LEVELS[index]! - current) < ZOOM_EPSILON ? index : index - 1;
+  const level = ZOOM_LEVELS[index];
+  // findIndex only returns an in-range index; a hole compares as not equal and steps back.
+  if (level === undefined) return index - 1;
+  return Math.abs(level - current) < ZOOM_EPSILON ? index : index - 1;
 };
 
 export const normalizeZoomFactor = (value: number | undefined): number => {
   if (value === undefined || !Number.isFinite(value)) return DEFAULT_ZOOM_FACTOR;
-  let closest = ZOOM_LEVELS[0]!;
+  const initial = ZOOM_LEVELS[0];
+  if (initial === undefined) return DEFAULT_ZOOM_FACTOR;
+  let closest = initial;
   for (const level of ZOOM_LEVELS) {
     if (Math.abs(level - value) < Math.abs(closest - value)) closest = level;
   }

@@ -584,9 +584,26 @@ async fn issue_4436_readback_stays_fail_closed_on_missing_baseline_incomplete_tr
 /// read the window back once to decide between a clean refusal and an effect. When that readback
 /// already shows a change, the later `SuspectedNoop` tree confirmation must reuse it: a second
 /// whole-tree `get_window_state` only adds the wait of one more full read per refused action.
+/// The tree confirms the typed text only when the changed field holds it; any other change leaves
+/// the write unverifiable (it may have gone into another control), and never refused.
 #[cfg(unix)]
 #[tokio::test]
 async fn window_not_key_type_text_readback_is_reused_by_tree_confirmation() {
+    let (value, reads) = window_not_key_type_text_after_a_change("draft").await;
+    assert_eq!(value["category"], "confirmed", "{value}");
+    assert_eq!(reads, 1, "one post-action window read, reused for tree confirmation");
+
+    let (value, reads) = window_not_key_type_text_after_a_change("mutated").await;
+    assert_eq!(value["category"], "unverifiable", "{value}");
+    assert!(value.get("refusal").is_none(), "{value}");
+    assert_eq!(reads, 1);
+}
+
+/// Types "draft" into a field the fake driver reports as not taken (`window_not_key`), while the
+/// window read after the action shows `landed` in that field. Returns the reply and the number of
+/// window reads after the action.
+#[cfg(unix)]
+async fn window_not_key_type_text_after_a_change(landed: &str) -> (Value, usize) {
     let dir = tempfile::Builder::new()
         .prefix("cua-wnk-readback-")
         .tempdir_in("/tmp")
@@ -595,7 +612,7 @@ async fn window_not_key_type_text_readback_is_reused_by_tree_confirmation() {
     let extra = r#"
         if name == "get_window_state":
             count = sum(1 for line in open(LOG_PATH) if '"get_window_state"' in line)
-            text_val = "mutated" if count >= 2 else ""
+            text_val = "LANDED" if count >= 2 else ""
             send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
                 "pid":42,"window_id":7,"window_title":"Notes",
                 "window_bounds":{"x":0,"y":0,"width":800,"height":600},
@@ -614,8 +631,9 @@ async fn window_not_key_type_text_readback_is_reused_by_tree_confirmation() {
                 "keys_sent":False
             })})
             handled = True
-"#;
-    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+"#
+    .replace("LANDED", landed);
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
     let exe = write_fake_mcp_executable(dir.path(), "wnk-readback-driver", &script);
     let launch = DriverLaunch {
         executable: exe,
@@ -665,13 +683,7 @@ async fn window_not_key_type_text_readback_is_reused_by_tree_confirmation() {
         )
         .await
         .expect("type_text reply");
-    // The readback saw the change, so the tree confirms it; nothing is reported as refused.
-    assert_eq!(reply.value["category"], "confirmed", "{}", reply.value);
-    assert_eq!(
-        reads(&log) - reads_before,
-        1,
-        "one post-action window read, reused for tree confirmation"
-    );
+    (reply.value, reads(&log) - reads_before)
 }
 
 /// A background `app.menu` on a window that is not key refuses with `window_not_key`, and the live

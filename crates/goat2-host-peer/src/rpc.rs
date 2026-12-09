@@ -448,6 +448,16 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         log_category: Option<String>,
     },
+    /// Agent-origin `screen.phone({ host })` call on a phone of this peer
+    /// ([goat2_contracts::remote_phone::REMOTE_PHONE_CAPABILITY], S6 / 6C-3). The receiver needs
+    /// [crate::peer::PeerCapability::RemoteDispatch] and admits the call by its own
+    /// `remoteLiveAccess.devices`, physical phone rule and agent device access; `callerThreadId` keys
+    /// the caller's control lease there and grants nothing. The request type has no fill-secret
+    /// method (INV-4).
+    PhoneCall {
+        caller_thread_id: ThreadId,
+        request: goat2_contracts::remote_phone::RemotePhoneRequest,
+    },
     /// Agent-origin `thread.interrupt` of a thread on this peer (`MESH_CAP_REMOTE_STOP`): `runId`
     /// only (another run, or none, is left alone), or the active run when `runId` is absent. Who
     /// may is decided as for [Self::StopThread]; an absent `runId` or a `callerRuntimeMode` is sent
@@ -489,6 +499,24 @@ pub enum PeerRpcBody {
     /// here before the answer leaves. `args` are the path's MCP arguments without `host`.
     ProjectRead {
         caller_thread_id: ThreadId,
+        path: String,
+        args: Value,
+    },
+    /// Agent-origin read of a [crate::remote_surface] path with `host` (`thread.diff`,
+    /// `workspace.read`, `pull_request.checks`, `schedule.list`, ...), sent only to a peer
+    /// advertising the path's capability: `args` are the path's MCP arguments without `host`
+    /// (`machine` for `pull_request.list`). A thread-scoped path names its `threadId`, read for the
+    /// thread's launcher or any thread for a full peer; schedules are for full peers only.
+    SurfaceRead {
+        caller_thread_id: ThreadId,
+        path: String,
+        args: Value,
+    },
+    /// Agent-origin write of a [crate::remote_surface] path with `host` (`schedule.create`,
+    /// `.update`, `.delete`): for a full peer, never above `callerRuntimeMode`.
+    SurfaceWrite {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
         path: String,
         args: Value,
     },
@@ -590,8 +618,15 @@ impl PeerRpcBody {
             | Self::OrganizeThread { .. }
             // Edits, cancels, reorders, resumes, promotes or starts a thread's queued input there.
             | Self::QueueWrite { .. }
+            // Creates, changes or deletes a scheduled task there.
+            | Self::SurfaceWrite { .. }
             | Self::DecisionAnswer { .. }
             | Self::DeliverOriginReport { .. } => true,
+            // Input to the peer's phone or taking its control is a write. Reading, waiting, and
+            // stopping or giving it back are not: a fenced-out bot can still stop a phone it drove.
+            Self::PhoneCall { request, .. } => {
+                request.method.need() == Some(goat2_contracts::LiveAccessMode::Control)
+            }
             Self::ReadThread { .. }
             | Self::ReadThreadOptions { .. }
             | Self::ListThreads { .. }
@@ -600,6 +635,8 @@ impl PeerRpcBody {
             | Self::WaitThread { .. }
             | Self::QueueRead { .. }
             | Self::ProjectRead { .. }
+            // A thread's diff, workspace files, worktree or pull requests, or the schedules: reads.
+            | Self::SurfaceRead { .. }
             | Self::DecisionList { .. }
             | Self::DecisionRead { .. }
             // Reads this machine's diagnostics snapshot (no rescans for another machine): no write.

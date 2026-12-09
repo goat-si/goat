@@ -170,7 +170,10 @@ export const makeFakeCdp = (page: {
         if (expression.startsWith("(function captureRedactionPage")) return { result: { value: true } };
         const call = /^globalThis\["[^"]+"\]\.(\w+)\(\.\.\.(.*)\)$/su.exec(expression);
         if (!call) throw new Error(`unexpected expression ${expression.slice(0, 60)}`);
-        return { result: { value: helper(frame, call[1]!, JSON.parse(call[2]!) as unknown[]) } };
+        const method = call[1];
+        const argsJson = call[2];
+        if (method === undefined || argsJson === undefined) throw new Error(`unexpected expression ${expression.slice(0, 60)}`);
+        return { result: { value: helper(frame, method, JSON.parse(argsJson) as unknown[]) } };
       }
       case "DOM.getDocument": {
         const root =
@@ -189,17 +192,19 @@ export const makeFakeCdp = (page: {
       case "DOM.resolveNode":
         return { object: { objectId: `node-${String(params["backendNodeId"])}@${String(params["executionContextId"])}` } };
       case "Runtime.callFunctionOn": {
-        const [backendNodeId, contextId] = String(params["objectId"]).slice(5).split("@").map(Number);
+        const idParts = String(params["objectId"]).slice(5).split("@");
+        const backendNodeId = Number(idParts[0] ?? "");
+        const contextId = idParts[1] === undefined ? undefined : Number(idParts[1]);
         const declaration = String(params["functionDeclaration"]);
-        if (!Number.isFinite(contextId)) {
+        if (typeof contextId !== "number" || !Number.isFinite(contextId)) {
           // DOM.resolveNode without a context: the frame's main world.
           const kind = declaration.includes("recordingMainWorldHook") ? "install" : declaration.includes("Main\"]") ? "uninstall" : "other";
-          mainWorldCalls.push({ sessionId, backendNodeId: backendNodeId!, kind });
+          mainWorldCalls.push({ sessionId, backendNodeId, kind });
           return { result: { value: true } };
         }
-        const frame = contexts.get(contextId!);
+        const frame = contexts.get(contextId);
         const declared = /\.(\w+)\(this\)/u.exec(declaration)?.[1] ?? "?";
-        nodeCalls.push({ frameId: frame?.frameId ?? "?", method: declared, backendNodeId: backendNodeId! });
+        nodeCalls.push({ frameId: frame?.frameId ?? "?", method: declared, backendNodeId });
         helperCalls.push({ frameId: frame?.frameId ?? "?", method: declared, args: [backendNodeId] });
         // Like the page: a root is new (frame.adopt) once, then known; addRoot makes it known too.
         const rootKey = `${frame?.frameId}:${backendNodeId}`;

@@ -1,0 +1,57 @@
+# Supply-chain hygiene D1-D5: Actions SHA pins, cargo-xwin checksum, dead mobile deps, hc/ort inventory
+
+Branch `goat2_supply-chain-hygiene` from `origin/goat2` `fa78adffd9`.
+
+## Done
+
+- **Actions pins.** 64 floating `uses:` refs in `.github/workflows/ci.yml`, `.github/workflows/v1-packages.yml` and
+  `.github/actions/setup-cargo-xwin/action.yml` now name a 40-char commit SHA with a version comment. Each SHA is
+  the commit its floating tag pointed to on 2026-12-09 (`gh api repos/<r>/commits/<tag>`), and the exact version tag
+  at that commit comes from `git ls-remote --tags`:
+
+  | action | was | pinned to |
+  |---|---|---|
+  | actions/checkout | v4 | `11d5960a` v4.4.0 |
+  | actions/setup-node | v4 | `49933ea5` v4.4.0 |
+  | actions/setup-go | v5 | `40f1582b` v5.6.0 |
+  | actions/upload-artifact | v4 | `ea165f8d` v4.6.2 |
+  | actions/cache | v4 | `0057852b` v4.3.0 |
+  | pnpm/action-setup | v4 | `b906affc` v4.3.0 |
+  | Swatinem/rust-cache | v2 | `d1527c8f` v2.9.3 |
+  | dtolnay/rust-toolchain | master | `df2a88e9` (master tip, same pin goat2-release.yml already used) |
+
+  Each of the 13 distinct SHAs now in `.github/` returns 200 from `gh api repos/<r>/commits/<sha>`, and the
+  version comments on the pins that were already there match their tags.
+- **Ratchet.** `scripts/check-workflow-pins.py` (python3 only) fails on any `uses:` that is not `./local`,
+  `docker://...@sha256:`, or `owner/repo@<40 hex>` with a `# <version>` comment. Repo Hygiene runs it on
+  every PR and push.
+- **cargo-xwin.** Already verified: both install sites (`setup-cargo-xwin/action.yml`, `goat2-release.yml`)
+  download v0.24.2 over HTTPS-only curl and run `sha256sum -c` before extracting. A fresh download on 2026-12-09
+  hashes to the pinned `b17075336a26...337d`. No change needed.
+- **Mobile dead deps.** `@clerk/expo` (and `@clerk/expo-native-components`, `expo-auth-session`) and the
+  `goat-websocket` module were already removed by #4416 (`b919302ea7`). The package.json, pnpm-lock.yaml,
+  pnpm-workspace.yaml and patches have 0 matches. The two remaining mentions in `apps/mobile` are an
+  absence assertion (`app.config.test.ts:130`) and a comment (`SettingsRouteScreen.logic.ts:40`). Nothing to remove.
+
+## Inventory (no change)
+
+- **herdr-core `hc` 0.1.22**: pinned by version (`goat2-host-terminal` `HC_PINNED_VERSION`) and per-target SHA-256
+  (`scripts/release/release-types.ts` `GOAT2_HC_PINS`, `scripts/build-dev-app.sh` macos-aarch64, fail-closed for
+  unpinned targets). `fetch-server-runtime.ts` checks that the shipped version equals the host constant.
+- **ort 2.0.0-rc.15** (`crates/goat2-memory`, default feature `semantic-onnx`, `download-binaries`): the crate is
+  locked by its Cargo.lock checksum. Release server archives ship ONNX Runtime 1.31.1 from the NuGet package pinned with
+  SHA-256 (`GOAT2_ORT_NUGET_PIN`). The build-time `download-binaries` fetch is ort-sys's own; a sidecar or
+  load-dynamic split is out of scope for this hygiene slice.
+- **cua-driver-contract**: git dependency at rev `f03270e1`, `publish = false` upstream, so it cannot move to
+  crates.io. Left untouched (root `Cargo.toml` comment documents the path).
+
+## Verification (2026-12-09, head of this branch)
+
+- `python3 scripts/check-workflow-pins.py`: 8 files pinned; a scratch fixture with `@v4`, `@master`, a short SHA
+  and an uncommented quoted SHA fails with 4 findings, and its `./local` and pinned refs pass.
+- Every workflow and action file parses with `yaml.safe_load`; actionlint v1.7.11 (checksum-verified): 0 findings.
+- `pnpm check:ratchets` pass, `python3 scripts/v1-lift.py --check` 0 problems, `node scripts/check-discipline.ts`
+  0 findings.
+
+NOT RUN: apps/mobile typecheck, `hermesRuntimeSafety.test.ts` and unit tests (`apps/mobile/package.json` unchanged).
+NOT RUN: the workflows themselves on GitHub (fast CI on the PR covers Repo Hygiene).

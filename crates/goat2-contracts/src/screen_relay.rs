@@ -245,6 +245,9 @@ relay_text!(
     length(min = 1, max = 4096)
 );
 
+mod leapfrog;
+pub use leapfrog::*;
+
 relay_text!(
     /// Absolute path to the computer-use helper application bundle.
     #[derive(Debug)]
@@ -1308,6 +1311,89 @@ pub enum ScreenTabRequest {
     },
     /// One-call site analysis: timing, endpoints, failures, DOM counts, storage key names.
     Analyze { tab_ref: ScreenTabRef },
+    /// Open an agent tab in a named or in-memory browser profile. A separate op so an older
+    /// desktop answers unsupported_op instead of opening the page in the default profile.
+    OpenWithProfile {
+        url: ScreenRelayUrl,
+        profile: ScreenTabProfile,
+    },
+    /// Poll a read-only expression (V8 refuses side effects) until it is truthy.
+    WaitForFunction {
+        tab_ref: ScreenTabRef,
+        expression: ScreenRelayText,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabFunctionWaitMs")]
+        timeout_ms: Option<ScreenTabFunctionWaitMs>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabPollingMs")]
+        polling_ms: Option<ScreenTabPollingMs>,
+    },
+    /// Wait for a download the tab started (each download answers one wait).
+    WaitForDownload {
+        tab_ref: ScreenTabRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayShortText")]
+        filename: Option<ScreenRelayShortText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayShortText")]
+        url_includes: Option<ScreenRelayShortText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabDownloadWaitMs")]
+        timeout_ms: Option<ScreenTabDownloadWaitMs>,
+    },
+    /// Print the tab to a bounded PDF (fenced like a screenshot; refused on a page secret).
+    Pdf {
+        tab_ref: ScreenTabRef,
+        pdf: ScreenTabPdfOptions,
+    },
+    /// The tab's recorded HTTP requests as HAR 1.2, built from the redacted network record.
+    ExportHar {
+        tab_ref: ScreenTabRef,
+        query: ScreenTabHarQuery,
+    },
+    /// Intercept matching requests on the tab's own debugger session (fail-open; cleared when
+    /// the cell ends or the agent's hold ends).
+    Route {
+        tab_ref: ScreenTabRef,
+        route: ScreenTabRouteSpec,
+    },
+    /// Remove one route (by pattern) or every route of the tab, letting held requests go on.
+    Unroute {
+        tab_ref: ScreenTabRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabRoutePattern")]
+        pattern: Option<ScreenTabRoutePattern>,
+    },
     /// An op from a newer host, preserved unchanged. The desktop answers refused
     /// unsupported_op without doing anything.
     #[serde(untagged)]
@@ -1356,6 +1442,13 @@ const KNOWN_OPS: &[&str] = &[
     "network",
     "ws_frames",
     "analyze",
+    "open_with_profile",
+    "wait_for_function",
+    "wait_for_download",
+    "pdf",
+    "export_har",
+    "route",
+    "unroute",
 ];
 
 /// An unrecognised op and its uninterpreted fields.
@@ -1717,6 +1810,13 @@ mod tests {
             json!({"op":"network","tabRef":tab(),"query":{"failedOnly":true}}),
             json!({"op":"ws_frames","tabRef":tab(),"query":{"direction":"sent"}}),
             json!({"op":"analyze","tabRef":tab()}),
+            json!({"op":"open_with_profile","url":"u","profile":{"incognito":true}}),
+            json!({"op":"wait_for_function","tabRef":tab(),"expression":"window.ready","timeoutMs":5000,"pollingMs":100}),
+            json!({"op":"wait_for_download","tabRef":tab(),"filename":"report.csv"}),
+            json!({"op":"pdf","tabRef":tab(),"pdf":{"paper":"letter"}}),
+            json!({"op":"export_har","tabRef":tab(),"query":{"limit":50}}),
+            json!({"op":"route","tabRef":tab(),"route":{"pattern":"*/api/*","action":{"kind":"abort","errorReason":"blocked_by_client"}}}),
+            json!({"op":"unroute","tabRef":tab()}),
         ];
         assert_eq!(ops.len(), KNOWN_OPS.len());
         for op in ops {

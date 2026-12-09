@@ -4,10 +4,10 @@
     "name": "goat_worktree_status",
     "summary": "Inspect a thread's worktree binding, git state, and disk headroom",
     "description": "Read a thread's workspace root, bound worktree path, branch, HEAD commit, uncommitted dirty count, ahead/behind counts, and filesystem disk headroom. Omit threadId for the calling thread.",
-    "guide": "Call worktree.status before heavy git or build operations to verify the active checkout, dirty state, and available disk space. Use worktree.handoff to create and bind a managed worktree for this thread.",
+    "guide": "Call worktree.status before heavy git or build operations to verify the active checkout, dirty state, and available disk space. Use worktree.handoff to create and bind a managed worktree for this thread. With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "annotations": {
       "title": "Read thread worktree and disk status",
       "idempotentHint": true,
@@ -16,6 +16,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": {
           "type": "string",
           "minLength": 1
@@ -444,10 +445,10 @@
     "name": "goat_thread_diff",
     "summary": "Read structured file stats and bounded patch diff for a thread",
     "description": "Read changed file statistics and an optional byte-bounded unified patch for a thread's working tree or checkpoint turn range. Omit threadId for the calling thread.",
-    "guide": "Omit fromCheckpoint to inspect working-tree changes against HEAD (including untracked files; symlinks are never followed). Supply fromCheckpoint (and optional toCheckpoint) to compare saved turn checkpoints. Files list is capped at 500 entries (filesTruncated); maxPatchBytes defaults to 65536 (max 262144).",
+    "guide": "Omit fromCheckpoint to inspect working-tree changes against HEAD (including untracked files; symlinks are never followed). Supply fromCheckpoint (and optional toCheckpoint) to compare saved turn checkpoints. Files list is capped at 500 entries (filesTruncated); maxPatchBytes defaults to 65536 (max 262144). With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "annotations": {
       "title": "Read thread diff",
       "idempotentHint": true,
@@ -456,6 +457,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "threadId": {
           "type": "string",
           "minLength": 1

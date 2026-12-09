@@ -1428,13 +1428,14 @@ impl CellActions {
             Open | Navigate | Reload => self.open = true,
             Back | Forward | Click | RightClick | Hover | TypeText | PressKey | Scroll
             | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate | FillSecret
-            | FillLogin | FillCard | FillOneTimeCode | WriteSiteNote | Emulate => {
+            | FillLogin | FillCard | FillOneTimeCode | WriteSiteNote | Emulate | Route
+            | Unroute => {
                 self.input = true;
             }
             // Closing, reading, and managing tabs are not input of their own.
             Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
             | Claim | Keep | Status | ReadPage | Fetch | ReadSiteNote | Network | WsFrames
-            | Analyze => {}
+            | Analyze | WaitForFunction | Pdf | ExportHar => {}
         }
         let verb = match method {
             Open => "openTab",
@@ -1472,6 +1473,11 @@ impl CellActions {
             Network => "network",
             WsFrames => "wsFrames",
             Analyze => "analyze",
+            WaitForFunction => "waitForFunction",
+            Pdf => "pdf",
+            ExportHar => "exportHar",
+            Route => "route",
+            Unroute => "unroute",
             FillSecret => "fillSecret",
             FillLogin => "fillLogin",
             FillCard => "fillCard",
@@ -2271,12 +2277,22 @@ impl Supervisor {
                 child.kill().await;
                 // Emulation is cell-scoped, a stopped cell included; detached so a stop is never delayed.
                 let (port, thread, bindings) = (self.tab_port.clone(), ticket.thread_id.clone(), ticket.thread.bindings.clone());
-                tokio::spawn(async move { super::tabs::reset_cell_emulation(port.as_deref(), &thread, &bindings).await });
+                tokio::spawn(async move {
+                    super::tabs::reset_cell_routes(port.as_deref(), &thread, &bindings).await;
+                    super::tabs::reset_cell_emulation(port.as_deref(), &thread, &bindings).await
+                });
                 return Err(cancel_error());
             },
             result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
-        // Emulation is cell-scoped: clear it on every tab this cell emulated, however the cell ended.
+        // Routes and emulation are cell-scoped: clear them on every tab this cell touched, however
+        // the cell ended (routes first, so a held request is let go before anything else).
+        super::tabs::reset_cell_routes(
+            self.tab_port.as_deref(),
+            &ticket.thread_id,
+            &ticket.thread.bindings,
+        )
+        .await;
         super::tabs::reset_cell_emulation(
             self.tab_port.as_deref(),
             &ticket.thread_id,

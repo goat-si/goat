@@ -424,7 +424,12 @@ export function buildQuotaView(
       merged.push(section);
       return;
     }
-    const previous = merged[at]!;
+    const previous = merged[at];
+    if (previous === undefined) {
+      sectionAt.set(key, merged.length);
+      merged.push(section);
+      return;
+    }
     const fresher = readingTime(section) > readingTime(previous);
     const winner = fresher ? section : previous;
     const other = fresher ? previous : section;
@@ -440,7 +445,8 @@ export function buildQuotaView(
     if (key !== null) {
       const at = sectionAt.get(key);
       if (at !== undefined) {
-        const section = merged[at]!;
+        const section = merged[at];
+        if (section === undefined) return;
         merged[at] = { ...section, alsoVia: [...section.alsoVia, otherPathName(item, section.title)] };
         return;
       }

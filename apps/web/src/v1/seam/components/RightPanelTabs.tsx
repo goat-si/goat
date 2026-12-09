@@ -1,26 +1,20 @@
 // Right-panel tab strip and surface container for browser, terminal, diff, files, pull requests,
 // agents, and side-chat tabs (showing "Side N · <parent title>" tooltips, "Open as a full thread",
 // "New side chat", unread dots, and an optional bottom-left overlay slot for SpacesChip).
-import { useWebT, webT } from "../../../i18n/index";
-import { sideChatNumber } from "../goat2/sideChat/sideChatTabs";
+import { useWebT } from "../../../i18n/index";
 import { useSleepingBrowserTabIds } from "../goat2/browser/shownBrowserTabs";
-import {
-  LAUNCHER_SHORTCUT_BLOCKING_LAYERS,
-  useRightPanelNewShortcut,
-} from "../../components/useRightPanelNewShortcut";
+import { useRightPanelNewShortcut } from "../../components/useRightPanelNewShortcut";
 import type {
   ContextMenuItem,
   EnvironmentId,
   PreviewSessionSnapshot,
   ResolvedKeybindingsConfig,
 } from "@goat/contracts";
-import { getTerminalLabel } from "@goat/shared/terminalLabels";
 import {
   BrowserUseIcon as Globe2,
   PhoneUseIcon as Smartphone,
 } from "../../../components/icons/SurfaceUseIcons.tsx";
 import {
-  ChevronDownIcon as ChevronDown,
   ChevronLeftIcon as ChevronLeft,
   ChevronRightIcon as ChevronRight,
   FileDiffIcon as FileDiff,
@@ -33,8 +27,6 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
-  useEffect,
-  useEffectEvent,
   useId,
   useState,
 } from "react";
@@ -70,7 +62,7 @@ import {
   surfaceOffered,
   type RightPanelLauncherSurface,
 } from "../../components/rightPanelSurfaceAvailability";
-import { DisabledReasonTooltip, SurfaceMenuItem } from "../../components/RightPanelSurfaceMenuItem";
+import { SurfaceMenuItem } from "../../components/RightPanelSurfaceMenuItem";
 import { PreviewPanelShell, type PreviewPanelMode } from "../../components/preview/PreviewPanelShell";
 import { previewBridge } from "../../components/preview/previewBridge";
 import { dispatchPreviewAction } from "../../components/preview/previewActionBus";
@@ -85,7 +77,18 @@ import {
   tabAudioState,
 } from "../../components/RightPanelTab";
 import { usePanelTabLayout } from "../../components/usePanelTabLayout";
-import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
+import { RightPanelEmptyState } from "./RightPanelEmptyState";
+import {
+  previewTabIdOf,
+  shouldOpenDefaultBrowserProfileFromMenuClick,
+  surfaceShortcutActionForKey,
+  surfaceShortcutTargetsTypingContext,
+  surfaceTitle,
+  tabMuteMenuItem,
+  type TabContextMenuAction,
+} from "./rightPanelSurfaceMenu";
+
+export { surfaceShortcutActionForKey, surfaceShortcutTargetsTypingContext };
 
 export interface RightPanelTabsProps {
   mode: PreviewPanelMode;
@@ -149,369 +152,6 @@ export interface RightPanelTabsProps {
   unreadSurfaceIds?: ReadonlySet<string> | undefined;
   /** Optional non-tab-bar bottom slot inside the right-panel surface area (floating chip on browser tabs or docked status bar on non-browser tabs). */
   bottomOverlay?: ReactNode;
-}
-
-function shouldOpenDefaultBrowserProfileFromMenuClick(pointerType: string | undefined): boolean {
-  return pointerType !== "touch";
-}
-
-type TabContextMenuAction =
-  | "rename"
-  | "copy-path"
-  | "duplicate"
-  | "toggle-mute"
-  | "close"
-  | "close-others"
-  | "close-to-right"
-  | "close-all"
-  | "open-full-thread";
-
-function previewTabIdOf(
-  surface: RightPanelSurface,
-  sessions: Readonly<Record<string, PreviewSessionSnapshot>>,
-): string | null {
-  if (surface.kind !== "preview" || !surface.resourceId) return null;
-  return sessions[surface.resourceId]?.tabId ?? null;
-}
-
-/**
- * Stays disabled until desktop overlay state arrives: a server session id can
- * resolve while the preview manager's createTab is still in flight, and muting
- * then fails with a PreviewTabNotFoundError nothing surfaces to the user.
- */
-function tabMuteMenuItem(input: {
-  overlay: DesktopPreviewOverlay | null;
-  canResolveRuntimeTabId: boolean;
-}): { label: string; disabled: boolean } {
-  const muted = input.overlay?.audioMuted ?? false;
-  return {
-    label: muted ? webT("browser.preview.unmuteTab") : webT("browser.preview.muteTab"),
-    disabled: input.overlay === null || !input.canResolveRuntimeTabId,
-  };
-}
-
-type SurfaceShortcutEvent = Pick<
-  KeyboardEvent,
-  "altKey" | "ctrlKey" | "defaultPrevented" | "isComposing" | "key" | "metaKey"
-> &
-  Partial<Pick<KeyboardEvent, "code" | "getModifierState" | "keyCode">>;
-
-export function surfaceShortcutActionForKey<
-  const Action extends { available: boolean; shortcut: string },
->(actions: readonly Action[], event: SurfaceShortcutEvent): Action | null {
-  if (event.defaultPrevented || isImeComposingEvent(event)) return null;
-  if (event.metaKey || event.ctrlKey || event.altKey) return null;
-  const key = surfaceShortcutKey(event);
-  return (
-    actions.find((action) => action.available && action.shortcut.toLowerCase() === key) ?? null
-  );
-}
-
-/** Skip contenteditable=false islands to find their editable host, matching the composer typing guard. */
-export function surfaceShortcutTargetsTypingContext(
-  target: { closest(selectors: string): unknown } | null,
-): boolean {
-  return (
-    target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])') !=
-    null
-  );
-}
-
-function RightPanelEmptyState(props: {
-  onAddBrowser: () => void;
-  onAddBrowserInProfile: (profileId: string) => void;
-  browserProfiles: ReadonlyArray<{ readonly id: string; readonly name: string }>;
-  onAddTerminal: () => void;
-  onAddDiff: () => void;
-  onAddFiles: () => void;
-  onAddPullRequest: () => void;
-  onAddPullRequests: () => void;
-  onAddDevice: () => void;
-  browserAvailable: boolean;
-  terminalAvailable: boolean;
-  diffAvailable: boolean;
-  filesAvailable: boolean;
-  pullRequestAvailable: boolean;
-  pullRequestsAvailable: boolean;
-  deviceAvailable: boolean;
-  offeredSurfaces: ReadonlySet<RightPanelLauncherSurface> | undefined;
-}) {
-  const t = useWebT();
-  const [highlight, setHighlight] = useState(-1);
-
-  const allActions = [
-    {
-      label: t("settings.skillsMcp.builtin.browser.label"),
-      kind: "browser",
-      icon: Globe2,
-      shortcut: "B",
-      available: props.browserAvailable,
-      disabledReason: t("rightPanel.onlyDesktop"),
-      onClick: props.onAddBrowser,
-    },
-    {
-      label: t("settings.projects.symbol.terminal"),
-      kind: "terminal",
-      icon: TerminalSquare,
-      shortcut: "T",
-      available: props.terminalAvailable,
-      disabledReason: t("rightPanel.whenProject"),
-      onClick: props.onAddTerminal,
-    },
-    {
-      label: t("botSidebar.libraryFiles"),
-      kind: "files",
-      icon: Files,
-      shortcut: "F",
-      available: props.filesAvailable,
-      disabledReason: t("rightPanel.whenProject"),
-      onClick: props.onAddFiles,
-    },
-    {
-      label: t("settings.general.jump.diff"),
-      kind: "diff",
-      icon: FileDiff,
-      shortcut: "D",
-      available: props.diffAvailable,
-      disabledReason: t("rightPanel.gitRepos"),
-      onClick: props.onAddDiff,
-    },
-    {
-      label: t("rightPanel.pullRequest"),
-      kind: "pullRequest",
-      icon: PullRequestGlyph.pullRequest,
-      shortcut: "P",
-      available: props.pullRequestAvailable,
-      disabledReason: t("rightPanel.noBranchPr"),
-      onClick: props.onAddPullRequest,
-    },
-    {
-      label: t("threadPr.switcherAria"),
-      kind: "pullRequests",
-      icon: PullRequestGlyph.link,
-      shortcut: "L",
-      available: props.pullRequestsAvailable,
-      disabledReason: t("rightPanel.noLinkedPr"),
-      onClick: props.onAddPullRequests,
-    },
-    {
-      label: t("settings.memory.sync.columnDevice"),
-      kind: "device",
-      description: t("rightPanel.watchDevice"),
-      icon: Smartphone,
-      shortcut: "M",
-      available: props.deviceAvailable,
-      disabledReason: t("rightPanel.fromThread"),
-      onClick: props.onAddDevice,
-    },
-  ] as const;
-  const actions = allActions.filter((action) => surfaceOffered(props.offeredSurfaces, action.kind));
-
-  type SurfaceAction = (typeof allActions)[number];
-
-  const availableActions = actions.filter((action) => action.available);
-  const highlightIndex =
-    availableActions.length === 0 ? -1 : Math.min(highlight, availableActions.length - 1);
-
-  const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
-    const action = surfaceShortcutActionForKey(availableActions, event);
-    if (!action) return;
-    if (document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS)) return;
-    const target = event.composedPath()[0] ?? event.target;
-    if (target instanceof Element && surfaceShortcutTargetsTypingContext(target)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    action.onClick();
-  });
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => handleShortcut(event);
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
-  }, []);
-
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (availableActions.length === 0) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
-      event.preventDefault();
-      setHighlight((highlightIndex + 1) % availableActions.length);
-      return;
-    }
-    if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-      event.preventDefault();
-      setHighlight(
-        highlightIndex === -1
-          ? availableActions.length - 1
-          : (highlightIndex - 1 + availableActions.length) % availableActions.length,
-      );
-      return;
-    }
-    if (event.key === "Enter") {
-      if (event.target !== event.currentTarget) return;
-      const action = availableActions[highlightIndex];
-      if (!action) return;
-      event.preventDefault();
-      action.onClick();
-    }
-  };
-
-  const isHighlighted = (action: SurfaceAction) =>
-    highlightIndex !== -1 && availableActions[highlightIndex] === action;
-
-  const actionIcon = (action: SurfaceAction, iconClassName = "size-4") => {
-    const Icon = action.icon;
-    return (
-      <span className="relative inline-flex shrink-0">
-        <Icon className={iconClassName} />
-      </span>
-    );
-  };
-
-  return (
-    <div
-      data-workspace-focus-default
-      tabIndex={0}
-      onKeyDown={handleKeyDown}
-      aria-label={t("rightPanel.openSurface")}
-      data-surface-launcher-keys={availableActions.map((action) => action.shortcut).join("")}
-      className={cn(
-        "scrollbar-gutter-both flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 outline-none",
-        "pb-(--workspace-topbar-height)",
-      )}
-    >
-      <div className="w-full max-w-xs py-6">
-        <h3 className="mb-3 text-center font-medium text-foreground text-sm">{t("rightPanel.openSurface")}</h3>
-        <div className="flex flex-col gap-0.5">
-          {actions.map((action) =>
-            action.available ? (
-              <div
-                key={action.label}
-                className="group relative"
-                onMouseEnter={() => setHighlight(availableActions.indexOf(action))}
-                onMouseLeave={() =>
-                  setHighlight((current) =>
-                    current === availableActions.indexOf(action) ? -1 : current,
-                  )
-                }
-              >
-                <button
-                  type="button"
-                  onClick={action.onClick}
-                  className={cn(
-                    "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-2.5 text-left text-sm transition-colors group-hover:bg-accent/60",
-                    isHighlighted(action) && "bg-accent/60",
-                  )}
-                >
-                  {actionIcon(action, "size-4")}
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 truncate",
-                      action.kind === "browser" && props.browserProfiles.length > 1 && "pr-7",
-                    )}
-                  >
-                    {action.label}
-                  </span>
-                  <Kbd>{action.shortcut}</Kbd>
-                </button>
-                {action.kind === "browser" && props.browserProfiles.length > 1 ? (
-                  <Menu>
-                    <MenuTrigger
-                      render={
-                        <Button
-                          aria-label={t("rightPanel.browserProfile")}
-                          className="absolute top-1/2 right-8 -translate-y-1/2"
-                          size="icon-xs"
-                          variant="ghost-muted"
-                        />
-                      }
-                    >
-                      <ChevronDown className="size-3.5" />
-                    </MenuTrigger>
-                    <MenuPopup align="end" side="bottom" sideOffset={6} className="max-w-56">
-                      {props.browserProfiles.map((profile) => (
-                        <MenuItem
-                          key={profile.id}
-                          onClick={() => props.onAddBrowserInProfile(profile.id)}
-                        >
-                          <span className="min-w-0 truncate">{profile.name}</span>
-                        </MenuItem>
-                      ))}
-                    </MenuPopup>
-                  </Menu>
-                ) : null}
-              </div>
-            ) : (
-              <DisabledReasonTooltip
-                key={action.label}
-                reason={action.disabledReason}
-                trigger={
-                  <div
-                    tabIndex={0}
-                    aria-disabled="true"
-                    className="flex h-8 w-full cursor-default items-center gap-2.5 rounded-(--control-radius) px-2.5 text-left text-sm opacity-50"
-                  >
-                    {actionIcon(action, "size-4")}
-                    <span className="min-w-0 flex-1 truncate">{action.label}</span>
-                    <Kbd>{action.shortcut}</Kbd>
-                  </div>
-                }
-              />
-            ),
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function surfaceTitle(
-  surface: RightPanelSurface,
-  sessions: Readonly<Record<string, PreviewSessionSnapshot>>,
-  terminalLabelsById: ReadonlyMap<string, string>,
-  agentsCount: number,
-): string {
-  switch (surface.kind) {
-    case "agents":
-      return webT(agentsCount === 1 ? "rightPanel.agentsOne" : "rightPanel.agentsOther", { count: agentsCount });
-    case "diff":
-      return webT("settings.general.jump.diff");
-    case "files":
-      return webT("botSidebar.libraryFiles");
-    case "file":
-      return surface.relativePath.slice(
-        Math.max(surface.relativePath.lastIndexOf("/"), surface.relativePath.lastIndexOf("\\")) + 1,
-      );
-    case "terminal":
-      const customLabel = terminalLabelsById.get(surface.activeTerminalId);
-      if (customLabel !== undefined) return customLabel;
-      const fallback = getTerminalLabel(surface.activeTerminalId);
-      const terminalNumber = /^Terminal (\d+)$/.exec(fallback)?.[1];
-      return terminalNumber ? webT("rightPanel.terminalNumber", { number: terminalNumber }) : fallback;
-    case "pull-request":
-      return `#${surface.number}`;
-    case "pull-requests":
-      return webT("nav.pullRequests");
-    case "side-chat": {
-      const title = "title" in surface ? surface.title : undefined;
-      if (!title) return webT("sideChat.label");
-      const number = sideChatNumber(title);
-      return number === null ? title : webT("sideChat.numbered", { number });
-    }
-    case "device":
-      return surface.title ?? surface.target?.name ?? webT("settings.memory.sync.columnDevice");
-    case "artifact":
-      return surface.title || webT("artifacts.panel.tab");
-    case "preview": {
-      const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
-      if (!snapshot || snapshot.navStatus._tag === "Idle") return webT("settings.skillsMcp.builtin.browser.label");
-      if (snapshot.navStatus.title.trim().length > 0) return snapshot.navStatus.title;
-      try {
-        return new URL(snapshot.navStatus.url).host || webT("settings.skillsMcp.builtin.browser.label");
-      } catch {
-        return webT("settings.skillsMcp.builtin.browser.label");
-      }
-    }
-  }
 }
 
 // Module-level so React only runs this callback ref on mount and unmount;

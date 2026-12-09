@@ -2,7 +2,7 @@
 // Bridges GOAT 2's published main composer (threads/mainComposer.ts) into v1's ComposerHandleContext
 // so Files tree "Add to chat", AssistantSelectionToolbar quote-reply, and Reply-to-Response insert
 // directly into the active thread's composer and focus it.
-import { createContext, createElement, use, useMemo, type ReactNode } from "react";
+import { createContext, createElement, use, type ReactNode } from "react";
 import { useMainComposer, type MainComposerSend } from "../../threads/mainComposer.ts";
 
 export interface ComposerHandle {
@@ -135,11 +135,8 @@ export function createMainComposerHandle(
  */
 export function useThreadComposerHandleRef(threadId: string | null): ComposerHandleRef {
   const mainComposer = useMainComposer(threadId);
-  const handle = useMemo(
-    () => (mainComposer ? createMainComposerHandle(mainComposer) : null),
-    [mainComposer],
-  );
-  return useMemo<ComposerHandleRef>(() => ({ current: handle }), [handle]);
+  const handle = (mainComposer ? createMainComposerHandle(mainComposer) : null);
+  return ({ current: handle });
 }
 
 export function ThreadComposerHandleProvider(props: {

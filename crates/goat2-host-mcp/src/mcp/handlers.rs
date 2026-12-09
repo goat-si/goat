@@ -138,6 +138,11 @@ async fn run_handler(
     e: &Value,
 ) -> SurfaceResult {
     let host = service.host.as_ref();
+    // A remote surface path with `host` naming another machine runs there (devlog
+    // 2026-12-09-symmetric-remote-host-mcp-parity-slice2.md); its key and gates ran here already.
+    if let Some(remote) = host.surface_remote(caller, path, &args).await {
+        return remote;
+    }
     match path {
         "screen.run" => {
             let request = match serde_json::from_value::<goat2_contracts::ScreenRunRequest>(args) {

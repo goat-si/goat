@@ -164,9 +164,21 @@ export function withWorktreeCleanup(world: FakeWorld, requiresConfirmation = fal
   return { ...world, cleanupPreview: { requiresConfirmation } };
 }
 
+function billingThread(w: FakeWorld): FakeThread {
+  const thread = w.threads["t-billing"];
+  if (!thread) throw new Error("demo world is missing t-billing");
+  return thread;
+}
+
+function demoLineAt<T>(lines: readonly T[], index: number): T {
+  const line = index >= 0 ? lines[index] : undefined;
+  if (line === undefined) throw new Error(`demo world is missing line ${index}`);
+  return line;
+}
+
 /** 1OXX-1: a queued message behind the running turn. */
 export function withQueue(w: FakeWorld): FakeWorld {
-  const t = w.threads["t-billing"]!;
+  const t = billingThread(w);
   const n = t.lines.length;
   t.lines.push(line(n + 1, at(15, 40, 50), userIn("in-q1", "Also add a regression test for the sidebar key change")));
   return w;
@@ -175,7 +187,7 @@ export function withQueue(w: FakeWorld): FakeWorld {
 /** Verification scene "v1-rows" (lane F wp6): a compaction and a proposed plan in the running billing turn, so the v1
  * timeline's plan card and compaction row are checked end to end (e2e/v1rows.spec.ts). Not a Paper board. */
 export function withPlanAndCompaction(w: FakeWorld): FakeWorld {
-  const t = w.threads["t-billing"]!;
+  const t = billingThread(w);
   const B = "t-billing";
   const n = t.lines.length;
   t.lines.push(line(n + 1, at(15, 40, 52), { type: "item.completed", runId: "run-b2", engineLocator: null,
@@ -188,7 +200,7 @@ export function withPlanAndCompaction(w: FakeWorld): FakeWorld {
 /** Verification scene "v1-interrupted" (lane F): the billing thread's running turn ends as the host restart left it
  * (run.finished interrupted with the host's reason), checked in e2e/v1rows.spec.ts. Not a Paper board. */
 export function withInterruptedRun(w: FakeWorld): FakeWorld {
-  const t = w.threads["t-billing"]!;
+  const t = billingThread(w);
   const n = t.lines.length;
   t.lines.push(line(n + 1, at(15, 40, 51), { type: "run.finished", runId: "run-b2", outcome: "interrupted", reason: "The host restarted before the run finished." }));
   t.card = { ...t.card, status: "idle" };
@@ -199,7 +211,7 @@ export function withInterruptedRun(w: FakeWorld): FakeWorld {
  * search (commandActions) in place of the demo's stand-in "Explored" tool row, so v1's "Explored" summary and the
  * tool-call visibility modes are checked end to end (e2e/toolcalls.spec.ts). Not a Paper board. */
 export function withExploredReads(w: FakeWorld): FakeWorld {
-  const t = w.threads["t-billing"]!;
+  const t = billingThread(w);
   const B = "t-billing";
   const read = (path: string) => ({ type: "command_execution", input: "cat " + path, exitCode: 0, outputOmitted: true,
     commandActions: [{ type: "read", command: "cat " + path, name: path, path }] });
@@ -221,7 +233,7 @@ export function withExploredReads(w: FakeWorld): FakeWorld {
  * v1's timeline minimap (shown from 2 user messages, timelineMinimapGeometry.ts:2) is checked end to end
  * (e2e/minimap.spec.ts). Not a Paper board. */
 export function withMinimapTurns(w: FakeWorld): FakeWorld {
-  const t = w.threads["t-billing"]!;
+  const t = billingThread(w);
   const B = "t-billing";
   const runB2 = t.lines.findIndex((l) => l.type === "run.started" && l.runId === "run-b2");
   const turns = [
@@ -460,9 +472,9 @@ export const OMITTED_OUTPUT_LINES = Array.from({ length: 60 }, (_, i) => i === 5
 export const LIVE_OUTPUT_FIRST = "bun test v1.2\n  ok 1 sidebar keeps rows mounted\n";
 export const LIVE_OUTPUT_LATER = "  ok 2 sidebar switches threads quickly\n";
 export function withLiveCommand(w: FakeWorld): FakeWorld {
-  const t = w.threads["t-billing"]!;
+  const t = billingThread(w);
   const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b2-1");
-  const l = t.lines[i]!;
+  const l = demoLineAt(t.lines, i);
   if (l.type !== "item.completed") return w;
   t.lines.splice(i, 1);
   t.running = [{ item: { ...l.item, status: "running" }, output: LIVE_OUTPUT_FIRST, later: LIVE_OUTPUT_LATER }];
@@ -474,7 +486,7 @@ export function withLiveCommand(w: FakeWorld): FakeWorld {
  * row loading the page through create_asset_url into its sandboxed frame is checked end to end (e2e/htmlrender.spec.ts). */
 export const HTML_RENDER_PAGE = "<!doctype html><html><body><h1 id=t>Sidebar flicker report</h1><p>Rows keep their keys.</p></body></html>";
 export function withHtmlRender(w: FakeWorld): FakeWorld {
-  const t = w.threads["t-billing"]!;
+  const t = billingThread(w);
   const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-a");
   const at = (t.lines[i] as { at?: string }).at;
   const page = line(0, at ?? "2026-11-28T15:34:11Z", { type: "item.completed", runId: "run-b1", engineLocator: null,
@@ -492,7 +504,7 @@ export function withHtmlRender(w: FakeWorld): FakeWorld {
  * thread logged it before the host recovered pages: goat_call target input, output omitted, no outputMeta and no
  * engine locator, so get_turn_item refuses it (e2e/htmllost.spec.ts). */
 export function withLostHtmlRender(w: FakeWorld): FakeWorld {
-  const t = w.threads["t-billing"]!;
+  const t = billingThread(w);
   const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-a");
   const at = (t.lines[i] as { at?: string }).at ?? "2026-11-28T15:34:11Z";
   const lost = line(0, at, { type: "item.completed", runId: "run-b1", engineLocator: null,
@@ -628,9 +640,9 @@ export function withRichBlocks(w: FakeWorld): FakeWorld {
 }
 
 export function withOmittedOutput(w: FakeWorld): FakeWorld {
-  const t = w.threads["t-billing"]!;
+  const t = billingThread(w);
   const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-4");
-  const l = t.lines[i]!;
+  const l = demoLineAt(t.lines, i);
   if (l.type !== "item.completed") return w;
   const { output: _dropped, ...rest } = l.item as typeof l.item & { output?: string };
   const logged = { ...rest, outputOmitted: true } as unknown as typeof l.item;

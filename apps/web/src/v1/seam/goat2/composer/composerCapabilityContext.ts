@@ -87,29 +87,35 @@ function findClosedFencedCodeRanges(text: string): TextRange[] {
   const ranges: TextRange[] = [];
   let i = 0;
   while (i < lines.length) {
-    const line = lines[i]!;
+    const line = lines[i];
+    if (line === undefined) break;
     const openMatch = FENCE_OPENER_LINE.exec(line.content);
     if (openMatch) {
-      const fence = openMatch[1]!;
+      const fence = openMatch[1];
       const info = openMatch[2] ?? "";
       // CommonMark: backtick fence info strings may not contain backticks.
-      if (fence[0] !== "`" || !info.includes("`")) {
+      if (fence !== undefined && (fence[0] !== "`" || !info.includes("`"))) {
         let closeIdx = -1;
         for (let j = i + 1; j < lines.length; j += 1) {
-          const closeMatch = FENCE_CLOSER_LINE.exec(lines[j]!.content);
+          const closeLine = lines[j];
+          const closeMatch = closeLine === undefined ? null : FENCE_CLOSER_LINE.exec(closeLine.content);
+          const closer = closeMatch?.[1];
           if (
-            closeMatch &&
-            closeMatch[1]![0] === fence[0] &&
-            closeMatch[1]!.length >= fence.length
+            closer !== undefined &&
+            closer[0] === fence[0] &&
+            closer.length >= fence.length
           ) {
             closeIdx = j;
             break;
           }
         }
         if (closeIdx !== -1) {
-          ranges.push({ start: line.start, end: lines[closeIdx]!.end });
-          i = closeIdx + 1;
-          continue;
+          const closed = lines[closeIdx];
+          if (closed !== undefined) {
+            ranges.push({ start: line.start, end: closed.end });
+            i = closeIdx + 1;
+            continue;
+          }
         }
       }
     }

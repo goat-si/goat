@@ -6,7 +6,7 @@ import { v1Aliases } from "./src/v1Aliases.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const testOnly = (file: string) => {
-  const normalized = file.split("?")[0]!.replaceAll("\\", "/");
+  const normalized = (file.split("?")[0] ?? file).replaceAll("\\", "/");
   return /(?:^|\/)source-control-testing\//.test(normalized) ||
     /(?:^|\/)shared\/src\/testing\//.test(normalized) ||
     /\.(?:test|testkit|spec)\.[cm]?[jt]sx?$/.test(normalized) ||
@@ -19,7 +19,7 @@ function resolveV1(): Plugin {
     enforce: "pre",
     async resolveId(source, importer, options) {
       if (!importer) return null;
-      const from = importer.split("?")[0]!;
+      const from = importer.split("?")[0] ?? importer;
       const target = v1Aliases[source];
       if (source.startsWith("@goat/") && !target) {
         this.error(`Unmapped v1 package import ${source} in ${from}`);

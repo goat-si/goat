@@ -32,8 +32,8 @@ export function selectUsage(usage: ProviderWireUsage | null | undefined, modelId
   }
   const applicable = usage.windows.filter((w) => w.modelIds === undefined || w.modelIds.includes(modelId));
   if (applicable.length !== 1) return empty;
-  const w = applicable[0]!;
-  if (!Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100) return empty;
+  const w = applicable[0];
+  if (!w || !Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100) return empty;
   const resetsAt = validTime(w.resetsAt);
   const remainingPercent = 100 - w.usedPercent;
   return { state: "value", stale: empty.stale || (resetsAt !== null && Date.parse(resetsAt) <= now), checkedAt,

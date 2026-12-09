@@ -159,6 +159,7 @@ impl crate::core::Host {
             progress: output.results.progress,
             peer_warnings: Vec::new(),
             unavailable_hosts: Vec::new(),
+            local_only: false,
         })
     }
 

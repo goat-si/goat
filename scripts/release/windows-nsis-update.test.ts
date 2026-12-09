@@ -44,6 +44,7 @@ interface Disk {
   /** Top folders and the paths of the files in them, relative to the folder. */
   readonly folders: Map<string, Set<string>>;
   readonly registry: Map<string, string>;
+  readonly registryKeys: Map<string, Map<string, string>>;
   shortcut: boolean;
   /** Which uninstaller sits in a folder (keyed by the folder's file set, so it follows renames). */
   readonly uninstallers: WeakMap<Set<string>, UninstallerKind>;
@@ -101,7 +102,7 @@ function words(line: string): string[] {
 }
 
 function emptyDisk(): Disk {
-  return { folders: new Map(), registry: new Map(), shortcut: false, uninstallers: new WeakMap(), texts: new WeakMap(), links: new Map() };
+  return { folders: new Map(), registry: new Map(), registryKeys: new Map(), shortcut: false, uninstallers: new WeakMap(), texts: new WeakMap(), links: new Map() };
 }
 
 /** A path with any link in it replaced by the folder the link points to (what Windows opens). */
@@ -160,6 +161,7 @@ function runShippedUninstaller(disk: Disk, dir: string): void {
   const files = disk.folders.get(dir);
   for (const file of OLD_FILES) files?.delete(file);
   disk.registry.clear();
+  disk.registryKeys.clear();
   disk.shortcut = false;
 }
 
@@ -277,9 +279,11 @@ function run(
         case "Goto":
           pc = target(args[0] as string, pc);
           break;
-        case "ReadRegStr":
-          setVar(raw[0] as string, disk.registry.get(args[3] as string) ?? "");
+        case "ReadRegStr": {
+          const keyMap = disk.registryKeys.get(args[2] as string);
+          setVar(raw[0] as string, keyMap?.get(args[3] as string) ?? disk.registry.get(args[3] as string) ?? "");
           break;
+        }
         case "ExecWait": {
           const match = /^ExecWait '"(.+)\\Uninstall\.exe" \/S _\?=(.+)'$/u.exec(line);
           assert.ok(match, "only in-place uninstaller runs are expected: " + line);
@@ -468,12 +472,25 @@ function run(
           disk.shortcut = true;
           break;
         case "WriteRegStr":
-        case "WriteRegDWORD":
-          disk.registry.set(args[2] as string, args[3] as string);
+        case "WriteRegDWORD": {
+          const subkey = args[1] as string;
+          const name = args[2] as string;
+          const val = args[3] as string;
+          let keyMap = disk.registryKeys.get(subkey);
+          if (keyMap === undefined) {
+            keyMap = new Map();
+            disk.registryKeys.set(subkey, keyMap);
+          }
+          keyMap.set(name, val);
+          disk.registry.set(name, val);
           break;
-        case "DeleteRegKey":
-          disk.registry.clear();
+        }
+        case "DeleteRegKey": {
+          const subkey = args[1] as string;
+          disk.registryKeys.delete(subkey);
+          if (disk.registryKeys.size === 0) disk.registry.clear();
           break;
+        }
         default:
           assert.fail("unmodelled NSIS line: " + line);
       }
@@ -805,7 +822,18 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(run(disk, "Uninstall", DEFAULT_DIR), 0);
     assert.equal(disk.folders.has(DEFAULT_DIR), false);
     assert.equal(disk.registry.size, 0);
+    assert.equal(disk.registryKeys.size, 0);
     assert.equal(disk.shortcut, false);
+  });
+
+  it("registers the channel AppUserModelId key on install and removes it on uninstall", () => {
+    const disk = emptyDisk();
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    const aumidKey = "Software\\Classes\\AppUserModelId\\si.goat.goat2.nightly";
+    assert.equal(disk.registryKeys.get(aumidKey)?.get("DisplayName"), "GOAT 2 (Nightly)");
+    assert.equal(disk.registryKeys.get(aumidKey)?.get("IconUri"), `${DEFAULT_DIR}\\GOAT 2 (Nightly).exe`);
+    assert.equal(run(disk, "Uninstall", DEFAULT_DIR), 0);
+    assert.equal(disk.registryKeys.has(aumidKey), false);
   });
 });
 
