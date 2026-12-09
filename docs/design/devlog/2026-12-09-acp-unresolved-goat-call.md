@@ -169,3 +169,18 @@ Observed ACP shape of agy's lazy proxy: `name: "call_mcp_tool"`, `kind: "execute
   fixed in the same helper. Open P2: the alias check reads top-level `ToolName`/`tool_name`/`ServerName`
   even for an ordinary tool whose own arguments use those names with different values; such a call
   is refused with an honest reason rather than identified.
+
+## Final proof (HEAD of the PR branch)
+
+- cargo fmt --all --check: 0. cargo clippy -p goat2-contracts -p goat2-engine-acp -p goat2-host-ports
+  -p goat2-engine-claude --all-targets -D warnings: 0.
+- cargo test -p goat2-contracts: 0. cargo test -p goat2-host-ports: 0.
+- cargo test -p goat2-engine-acp -- --skip timeout_kills_grandchild_process_group: 0 (887 passed).
+  The skipped `agents::grok_sign_in::tests::timeout_kills_grandchild_process_group` (fake child, 400 ms
+  deadline, unbounded `rx.recv()`) is intermittent on this Mac: it passed alone on this HEAD and on
+  e27d98f8899, a2ba749c465, c49aab5b4fc, fd4538df65f, 4ba8bc7569a, and hung on other runs of the same
+  binaries. It does not touch any code this change edits.
+- cargo test -p goat2-engine-claude --no-fail-fast: 251 passed, 2 failed
+  (tests/skill_discovery.rs plugin discovery), which fail the same way on origin/goat2 on this Mac.
+- pnpm check:ratchets: 0. node scripts/check-discipline.ts origin/goat2 HEAD: 0 findings.
+- NOT RUN: live agy 1.5.27 session; full CI lane; older agy against eagerMcpServers.
