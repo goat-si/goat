@@ -51,6 +51,10 @@ that never happens again. They are not optional.
   `CARGO_INCREMENTAL=1` and never override `RUSTC_WRAPPER`.
 - Check after a fresh `cargo test`: `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` must print 0
   on a clean target; old bundles stay until each lane's one-time `cargo clean`.
+- Enforced: `scripts/dev-machine-check.sh` (run by `scripts/disk-preflight.sh`) refuses a machine whose
+  environment or cargo config turns dev debug info back on (`CARGO_PROFILE_DEV_DEBUG`, `profile.dev.debug`,
+  `-g`, `-C debuginfo` or `-C split-debuginfo=packed` in any build or target rustflags), and the preflight warns with the count and
+  size of leftover `.dSYM` bundles in the worktree's `target/` (it never deletes them).
 
 ### 2. Where builds may live (fixed folders, never `mktemp`)
 
