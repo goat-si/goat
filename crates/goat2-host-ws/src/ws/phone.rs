@@ -1670,6 +1670,10 @@ pub(super) fn deny_frame(
 }
 
 #[cfg(test)]
+#[path = "phone_scope_tests.rs"]
+mod scope_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;

@@ -60,6 +60,89 @@ fn legacy_phones_json_defaults_to_owner_standard_scopes_and_explicit_empty_stays
     assert_eq!(empty_trust, PhoneTrustLevel::Owner);
     assert!(empty_scopes.is_empty());
 }
+/// A phones.json written by a newer host can name a trust level this build does not know (backlog P2 "Preserve phone
+/// pairings when older hosts read newer trust levels"): the row loads and is shown, never authorized, and a save keeps
+/// it exactly as the newer host wrote it.
+#[tokio::test]
+async fn an_unknown_trust_level_row_survives_load_and_save_and_is_never_authorized() {
+    const C: &str = "cccccccccccccccccccccccccc";
+    const KEY_C: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
+    let future = serde_json::json!({
+        "id": B,
+        "noisePub": KEY_B,
+        "name": "Guest Phone",
+        "platform": "ios",
+        "pairedAt": "2026-12-01T09:00:00Z",
+        "trustLevel": "guest_preview",
+        "scopes": ["orchestration:read", "orchestration:operate"],
+        "guestExpiresAt": "2027-01-01T00:00:00Z"
+    });
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("mesh")).unwrap();
+    std::fs::write(
+        dir.path().join("mesh/phones.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "phones": [phone(A, KEY_A), future.clone(), phone(C, KEY_C)]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let phones = Arc::new(Phones::load(dir.path()));
+    // (a) both rows load: nothing moved aside, both listed for the owner to see and remove
+    assert!(!moved_aside_in(&dir.path().join("mesh")), "the file parsed");
+    let ids: Vec<String> = phones.rows().into_iter().map(|r| r.id).collect();
+    assert_eq!(ids, vec![A.to_owned(), B.to_owned(), C.to_owned()]);
+    assert_eq!(
+        phones.session_grant(A, KEY_A),
+        Some((PhoneTrustLevel::Owner, default_owner_scopes()))
+    );
+    assert!(phones.lists(A, KEY_A));
+
+    // (c) the unknown level is refused everywhere a grant is read (fail closed)
+    assert_eq!(phones.session_grant(B, KEY_B), None);
+    assert!(!phones.lists(B, KEY_B), "not admitted by the host");
+    assert!(
+        phones.connect(B, KEY_B).is_none(),
+        "no stream is marked connected"
+    );
+
+    // (b) a save (removing another phone) writes the unknown row back verbatim
+    phones
+        .remove(&[C.to_owned()])
+        .await
+        .expect("removed and saved");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("mesh/phones.json")).unwrap())
+            .unwrap();
+    let rows = saved["phones"].as_array().expect("phones array");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], serde_json::to_value(phone(A, KEY_A)).unwrap());
+    assert_eq!(rows[1], future, "the newer host's row is kept exactly");
+
+    // and a restart reads the saved file the same way
+    let reloaded = Phones::load(dir.path());
+    assert_eq!(reloaded.rows().len(), 2);
+    assert_eq!(reloaded.session_grant(B, KEY_B), None);
+    assert!(reloaded.lists(A, KEY_A));
+}
+
+/// A trust level that is not a string is a broken file, as before: moved aside, never guessed at.
+#[test]
+fn a_non_string_trust_level_still_makes_the_file_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut row = serde_json::to_value(phone(A, KEY_A)).unwrap();
+    row["trustLevel"] = serde_json::json!(7);
+    std::fs::create_dir_all(dir.path().join("mesh")).unwrap();
+    std::fs::write(
+        dir.path().join("mesh/phones.json"),
+        serde_json::to_vec(&serde_json::json!({ "phones": [row] })).unwrap(),
+    )
+    .unwrap();
+    let phones = Phones::load(dir.path());
+    assert!(phones.rows().is_empty());
+    assert!(moved_aside_in(&dir.path().join("mesh")));
+}
 
 fn seed(dir: &Path, phones: &[StoredPhone]) {
     std::fs::create_dir_all(dir.join("mesh")).unwrap();
