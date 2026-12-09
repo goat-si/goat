@@ -59,15 +59,38 @@ fn pid_info<T>(pid: libc::c_int, flavor: libc::c_int) -> Option<T> {
 }
 
 /// Whether `pid` has exited and waits for its parent to reap it (`ps -o stat=` starts with Z):
-/// the BSD info is answered for zombies too, with `p_stat` `SZOMB`. Unreadable: [reaped].
+/// `p_stat` of the `kinfo_proc` that `sysctl(KERN_PROC_PID)` answers, as adv_cmds `ps` reads it
+/// (`proc_pidinfo` refuses a zombie). Unreadable: [reaped].
 #[cfg(target_os = "macos")]
 pub(crate) fn zombie(pid: u32) -> Option<bool> {
-    match libc::c_int::try_from(pid)
-        .ok()
-        .and_then(|pid| pid_info::<libc::proc_bsdinfo>(pid, libc::PROC_PIDTBSDINFO))
-    {
-        Some(info) => Some(info.pbi_status == libc::SZOMB),
-        None => reaped(pid),
+    // libc has no Darwin `kinfo_proc`: its LP64 size, and `kp_proc.p_stat` after the 16-byte
+    // `p_un` union, `p_vmspace`, `p_sigacts` and `p_flag` (sys/sysctl.h, sys/proc.h).
+    const KINFO_PROC_SIZE: usize = 648;
+    const P_STAT_OFFSET: usize = 36;
+    let mut mib = [
+        libc::CTL_KERN,
+        libc::KERN_PROC,
+        libc::KERN_PROC_PID,
+        libc::c_int::try_from(pid).ok()?,
+    ];
+    let mut info = [0u8; KINFO_PROC_SIZE];
+    let mut size = info.len();
+    // SAFETY: sysctl writes at most `size` bytes into `info` and stores the length it wrote.
+    let got = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            4,
+            info.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    match (got, size) {
+        // No such process: it was reaped since the caller's probe.
+        (0, 0) => reaped(pid),
+        (0, KINFO_PROC_SIZE) => Some(u32::from(info[P_STAT_OFFSET]) == libc::SZOMB),
+        _ => None,
     }
 }
 
