@@ -24,6 +24,7 @@ import {
   ComputerUseStatusPill,
 } from "./ComputerUsePlatformReadinessCard.tsx";
 import { ComputerUseRemoteNoticeCard } from "./ComputerUseRemoteNoticeCard.tsx";
+import { RemoteLiveAccessCard } from "./RemoteLiveAccessCard.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { useScopedHostSettingsFeed } from "./scopedHostSettings.ts";
 import { SettingsScopeSentence } from "./settingsScope.tsx";
@@ -494,6 +495,19 @@ export function ComputerUseSettingsMain({
           scopeGeneration={scopeGeneration}
           savePatch={savePatch}
           onSettingsUpdated={setHostSettings}
+        />
+
+        {/* Remote live access (devices, desktop, browser: off, view or control); only needs update_settings. */}
+        <RemoteLiveAccessCard
+          key={scopeGeneration}
+          hostSettings={hostSettings}
+          settingsStatus={settingsStatus}
+          unavailableReason={unavailableReason}
+          isRemoteScope={isRemoteScope}
+          isAllEnvironments={isAllEnvironments}
+          machineLabel={targetLabel}
+          savePatch={savePatch}
+          onSaved={setHostSettings}
         />
 
         {remoteBlocked ? (

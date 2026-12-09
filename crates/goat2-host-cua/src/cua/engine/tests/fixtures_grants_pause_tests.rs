@@ -208,6 +208,16 @@ read line
     }
 }
 
+/// #4146: only a person turns computer use on, so no `computer_use_disabled` answer tells its
+/// reader (often an agent) to turn it on itself, and each one names Settings > Computer use.
+pub(crate) fn assert_person_only_disabled_copy(text: &str) {
+    assert!(text.contains("Settings > Computer use"), "{text}");
+    assert!(!text.contains("Settings > Permissions"), "{text}");
+    assert!(text.contains("Only a person"), "{text}");
+    assert!(!text.contains("Turn on Computer Use"), "{text}");
+    assert!(!text.contains("Turn it on"), "{text}");
+}
+
 #[tokio::test]
 async fn disabled_toggle_fails_closed_on_readiness_and_calls() {
     let desk = Arc::new(Desk::default());
@@ -220,19 +230,31 @@ async fn disabled_toggle_fails_closed_on_readiness_and_calls() {
     tx.send_modify(|s| s.computer_use_enabled = false);
     assert!(!engine.is_enabled());
     let c = ctx(None, None);
-    assert_eq!(
-        engine.readiness(&c.thread).await,
-        AppReadiness::NotReady {
-            code: "computer_use_disabled",
-            next_step: "Computer use is turned off in Settings > Permissions. Turn it on to let agents use desktop apps.",
-        }
-    );
+    let AppReadiness::NotReady { code, next_step } = engine.readiness(&c.thread).await else {
+        panic!("readiness must refuse while computer use is off");
+    };
+    assert_eq!(code, "computer_use_disabled");
+    assert_person_only_disabled_copy(next_step);
+    let diag = engine.availability_diagnostic(&c.thread).await;
+    assert_eq!(diag.code, "computer_use_disabled");
+    assert!(diag.message.contains("Settings > Computer use"), "{}", diag.message);
+    assert_person_only_disabled_copy(diag.next_step.as_deref().unwrap_or_default());
     let err = engine
         .call(c, AppMethod::ListApps, json!({}))
         .await
         .unwrap_err();
     assert_eq!(err.code(), "computer_use_disabled");
     assert_eq!(err.effect(), Effect::NotSent);
+    assert!(err.message().contains("Settings > Computer use"), "{}", err.message());
+    assert_person_only_disabled_copy(err.next_step().unwrap_or_default());
+    assert_eq!(
+        super::COMPUTER_USE_DISABLED_TEXT,
+        format!(
+            "{} {}",
+            super::COMPUTER_USE_DISABLED_MESSAGE,
+            super::COMPUTER_USE_DISABLED_NEXT_STEP
+        )
+    );
 }
 
 #[cfg(unix)]

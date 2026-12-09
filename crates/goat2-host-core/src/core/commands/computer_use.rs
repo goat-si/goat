@@ -348,10 +348,8 @@ impl Host {
                 available: false,
                 reason: crate::screen::app_port::AppAvailabilityReason::DisabledInSettings,
                 code: "computer_use_disabled".to_owned(),
-                message: "Computer use is turned off in Settings > Computer use.".to_owned(),
-                next_step: Some(
-                    "Turn on Computer Use in Settings > Computer use, then try again.".to_owned(),
-                ),
+                message: crate::cua::engine::COMPUTER_USE_DISABLED_MESSAGE.to_owned(),
+                next_step: Some(crate::cua::engine::COMPUTER_USE_DISABLED_NEXT_STEP.to_owned()),
             };
         }
         let Some(engine) = self.inner.opts.app_engine.as_ref() else {
