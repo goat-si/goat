@@ -6,13 +6,16 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import type { Goat2Wire } from "./threadRegistry.ts";
+import type { NotificationDismissedFrame } from "./wire.ts";
 
 export type {
   GoatBotAlerts,
   GoatBotAlertsKnown,
   HostNotificationSettings,
+  NotificationDismissReason,
   TurnCompleteNotificationMode,
 } from "@goat2/contracts-rs";
+export type { NotificationDismissedFrame };
 
 const DEFAULT_NOTIFICATION_SETTINGS: HostNotificationSettings = {
   turnCompleteMode: "unfocused",
@@ -26,6 +29,8 @@ export const GOAT2_NOTIFICATIONS_METHODS = {
   get: "goat2.notifications.get",
   update: "goat2.notifications.update",
   setPresence: "goat2.notifications.setPresence",
+  subscribeDismissals: "goat2.notifications.subscribeDismissals",
+  consumeDismissalsOverflow: "goat2.notifications.consumeDismissalsOverflow",
 } as const;
 
 export type Goat2NotificationSettingsReadResult =
@@ -190,4 +195,8 @@ export const registerGoat2NotificationsMethods = () => ({
     updateGoat2NotificationSettings(wire, (input ?? {}) as Goat2NotificationSettingsPatch),
   [GOAT2_NOTIFICATIONS_METHODS.setPresence]: (wire: Goat2Wire, input: unknown) =>
     sendGoat2ClientPresence(wire, input as Goat2MobilePresenceInput),
+  [GOAT2_NOTIFICATIONS_METHODS.subscribeDismissals]: (wire: Goat2Wire) =>
+    wire.notificationDismissals,
+  [GOAT2_NOTIFICATIONS_METHODS.consumeDismissalsOverflow]: (wire: Goat2Wire) =>
+    Effect.sync(() => wire.consumeNotificationDismissalsOverflow()),
 });

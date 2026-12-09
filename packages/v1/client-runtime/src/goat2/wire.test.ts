@@ -291,6 +291,74 @@ describe("phone wire", () => {
     })));
     expect(error).toMatchObject({ code: 4001, reason: "gone" });
   });
+  it("streams unsolicited notification_dismissed frames, buffers bounded early frames, and fails on wire close", async () => {
+    const received = await run(scoped((h, w) => Effect.gen(function* () {
+      yield* w.hello;
+      // Frame arriving right after presence before the dismissal stream attaches is retained up to cap.
+      h.push({
+        type: "notification_dismissed",
+        sequence: 1,
+        threadId: "thr-1",
+        reason: "thread_read",
+        threadOpenAsks: 0,
+        badgeCount: 2,
+      });
+      const fiber = yield* Effect.forkChild(
+        Stream.runCollect(w.notificationDismissals.pipe(Stream.take(2))),
+      );
+      yield* Effect.yieldNow;
+      h.push({
+        type: "notification_dismissed",
+        sequence: 2,
+        threadId: "thr-2",
+        requestId: "req-9",
+        reason: "request_resolved",
+        threadOpenAsks: 0,
+        badgeCount: 1,
+      });
+      return Array.from(yield* Fiber.join(fiber));
+    })));
+    expect(received).toEqual([
+      {
+        type: "notification_dismissed",
+        sequence: 1,
+        threadId: "thr-1",
+        reason: "thread_read",
+        threadOpenAsks: 0,
+        badgeCount: 2,
+      },
+      {
+        type: "notification_dismissed",
+        sequence: 2,
+        threadId: "thr-2",
+        requestId: "req-9",
+        reason: "request_resolved",
+        threadOpenAsks: 0,
+        badgeCount: 1,
+      },
+    ]);
+
+    const closeErr = await run(scoped((h, w) => Effect.gen(function* () {
+      yield* w.hello;
+      // Overflow the 32-frame early buffer before any subscriber attaches.
+      for (let seq = 1; seq <= 35; seq++) {
+        h.push({
+          type: "notification_dismissed",
+          sequence: seq,
+          threadId: `thr-${seq}`,
+          reason: "thread_read",
+          threadOpenAsks: 0,
+        });
+      }
+      expect(w.consumeNotificationDismissalsOverflow()).toBe(true);
+      expect(w.consumeNotificationDismissalsOverflow()).toBe(false);
+      const fiber = yield* Effect.forkChild(Effect.flip(Stream.runCollect(w.notificationDismissals)));
+      yield* Effect.yieldNow;
+      h.drop(4001, "closed");
+      return yield* Fiber.join(fiber);
+    })));
+    expect(closeErr).toMatchObject({ code: 4001, reason: "closed" });
+  });
   it("uses 90s default silence timeout, tracks awaitingReply, and dispatches thread_event_batch", async () => {
     expect(HOST_SILENCE_TIMEOUT_MS).toBe(90_000);
     const host = makeHostDouble({

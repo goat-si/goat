@@ -117,4 +117,51 @@ describe("foregroundNotificationBehavior", () => {
     );
     expect(inboxNeedsYou).toMatchObject({ shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false });
   });
+
+  it("unconditionally suppresses silent dismiss pushes on both FCM content.data and iOS APNs trigger.payload", () => {
+    const fcmDismiss = notificationWith({
+      v: "1",
+      kind: "dismiss",
+      eventId: "ev-fcm",
+      threadId: "thr-1",
+      environmentId: "env-1",
+      badge: "0",
+    });
+    expect(foregroundNotificationBehavior(fcmDismiss, null, true, false)).toEqual({
+      shouldShowBanner: false,
+      shouldShowList: false,
+      shouldPlaySound: false,
+      shouldSetBadge: false,
+    });
+    expect(foregroundNotificationBehavior(fcmDismiss, null, false, false)).toEqual({
+      shouldShowBanner: false,
+      shouldShowList: false,
+      shouldPlaySound: false,
+      shouldSetBadge: false,
+    });
+
+    const apnsDismiss = {
+      request: {
+        identifier: "apns-dismiss",
+        content: { badge: 1 },
+        trigger: {
+          type: "push",
+          payload: {
+            aps: { badge: 1 },
+            v: 1,
+            kind: "dismiss",
+            eventId: "ev-apns",
+            threadId: "thr-1",
+            environmentId: "env-1",
+          },
+        },
+      },
+    } as unknown as Notification;
+    expect(foregroundNotificationBehavior(apnsDismiss, null, true, false)).toEqual({
+      shouldShowBanner: false,
+      shouldShowList: false,
+      shouldPlaySound: false,
+      shouldSetBadge: false,
+    });
+  });
 });
