@@ -8,6 +8,7 @@ import { changedCardKeys, isPublishedReplacement } from "../../../../host/cardRe
 import { threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { screenCellImagesByToolItem } from "../timeline/screenCellThumbnails.tsx";
+import { type BrowserEngineInfo, browserEnginesByToolItem } from "../browser/browserEngineChoice.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
 import {
   type AgentBrowserSession,
@@ -284,6 +285,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
     const view = state.threads[key];
     if (!view) continue;
     const images = screenCellImagesByToolItem(view.lines);
+    const engines = browserEnginesByToolItem(view.lines);
     const latestImages = new Map<string, ScreenCellImageRef>();
     const openHandoff = deriveThread(view).openRequests.find((req) => req.kind === "handoff");
     const handoffReason = openHandoff
@@ -295,6 +297,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       tabId?: string,
       status: PreviewCard["status"] = "working",
       lingering = false,
+      engineInfo?: BrowserEngineInfo,
     ) => {
       if ((target.kind !== "app" && target.kind !== "tab") || !target.label) return;
       if (machine && target.kind !== "app") return;
@@ -376,6 +379,9 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
           ? "working"
           : status;
       const finalTabId = resolvedTabId ?? previous?.tabId;
+      // The engine of the latest finished cell on this tab; a running cell keeps the one it had.
+      const engine = target.kind === "tab" ? (engineInfo?.engine ?? previous?.engine) : undefined;
+      const engineChoice = target.kind === "tab" ? (engineInfo ? engineInfo.choice ?? undefined : previous?.engineChoice) : undefined;
       const isPopupTab = target.kind === "tab" && Boolean(finalTabId?.includes(":popup:"));
       const keepLive =
         target.kind === "app" || (lingering && Boolean(finalTabId))
@@ -395,6 +401,8 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         ...(finalTabId ? { tabId: finalTabId } : {}),
         ...(handoffReason ? { handoffReason } : {}),
         ...(machine ? { machine } : {}),
+        ...(engine ? { engine } : {}),
+        ...(engineChoice ? { engineChoice } : {}),
       });
     };
     for (const line of view.lines) {
@@ -447,7 +455,9 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         }
         // Completed cells retain a dimmed post-step preview ("stopped" unless waiting on handoff)
         // rather than falsely claiming the agent is still "working" on that surface.
-        if (Number.isFinite(age) && age >= 0 && age <= RECENT_MS) add(target, image, target.tabId, "stopped", age <= CELL_END_LINGER_MS);
+        if (Number.isFinite(age) && age >= 0 && age <= RECENT_MS) {
+          add(target, image, target.tabId, "stopped", age <= CELL_END_LINGER_MS, engines.get(item.id));
+        }
       }
     }
     const unresolvedRunningIds: string[] = [];

@@ -694,6 +694,7 @@ fn model_capabilities(model: &Value, default_level: Option<&str>) -> ModelCapabi
     }
     ModelCapabilities {
         option_descriptors: Some(descriptors),
+        video_input: None,
     }
 }
 

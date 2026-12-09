@@ -381,7 +381,7 @@ fn provider_diagnosis_command() -> Result<String, String> {
     powershell_command(&format!(
         r#"$env:Path=(Join-Path $env:LOCALAPPDATA 'goat2-host\bin')+';'+$env:Path
 foreach($n in @({clis})){{
-$c=Get-Command $n -CommandType Application,ExternalScript -ErrorAction SilentlyContinue|Select-Object -First 1
+$c=Get-Command $n -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1
 if(-not $c){{"PROVIDER`t$n`t0`t`t0`tnot installed";continue}}
 $q=$c.Source -replace "[`t`r`n]",' '
 $global:LASTEXITCODE=0

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { encodePairQr } from "../../../../packages/v1/pen-protocol/src/client/pairing";
 import { toBase64Url } from "../../../../packages/v1/pen-protocol/src/client/bytes";
-import { createPenPairing, pairingDevice, PenPairingBusyError, type PenPairingOptions } from "./penPairing";
+import { createPenPairing, pairingDevice, PenPairingBusyError, PenPairingDecodeError, type PenPairingOptions } from "./penPairing";
 
 const relay = "wss://relay.example";
 const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -382,5 +382,86 @@ it("rejects identity completion with PenPairingBusyError while a pairing runs, a
     await pairing;
     await s.client.completeMachineIdentity(nodeId, { environmentId: "env-1", label: "Mac" });
     expect(await s.client.machines.load(nodeId)).toMatchObject({ environmentId: "env-1", label: "Mac" });
+  });
+
+  it("throws PenPairingDecodeError with safe closed code and zero secret/payload leakage", async () => {
+    const s = setup([]);
+    const expiredQr = encodePairQr({
+      nodeId,
+      serverNoisePub: new Uint8Array(32).fill(1),
+      secret,
+      expiresAt: 1,
+      relays: [relay],
+    });
+    const secretB64 = toBase64Url(secret);
+    let caught: unknown;
+    try {
+      await s.client.pair(`goat2://pair?pen=${toBase64Url(expiredQr)}`);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PenPairingDecodeError);
+    expect((caught as PenPairingDecodeError).code).toBe("qr/expired");
+    expect((caught as Error).message).toBe("Pen pairing failed");
+    expect((caught as { cause?: unknown }).cause).toBeUndefined();
+    expect(String(caught)).not.toContain(secretB64);
+    expect(JSON.stringify(caught)).not.toContain(secretB64);
+  });
+
+  it("cancelActivePairing discards post-202 pending key, wakes checking immediately, rejects late 200, and releases pairingBusy", async () => {
+    vi.useFakeTimers();
+    let releasePoll!: (value: { status: number; body: string }) => void;
+    const pollStarted = new Promise<void>((resolve) => {
+      // resolved inside custom pairRequest
+      void resolve;
+    });
+    void pollStarted;
+    let pollArrived!: () => void;
+    const waitPoll = new Promise<void>((resolve) => { pollArrived = resolve; });
+    const s = setup([]);
+    s.native.pairRequest.mockImplementation(async (_id: string, method: string) => {
+      if (method === "POST") return { status: 202, body: "" };
+      pollArrived();
+      return await new Promise<{ status: number; body: string }>((resolve) => {
+        releasePoll = resolve;
+      });
+    });
+
+    const first = s.client.pair(qr);
+    await waitPoll;
+    expect(s.views.some((view) => view.tag === "code")).toBe(true);
+
+    // Start cancel with discardPending: true before resolving the poll with a late 200.
+    const cancelling = s.client.cancelActivePairing({ discardPending: true });
+    releasePoll({ status: 200, body: JSON.stringify(answer) });
+    await cancelling;
+    const firstView = await first;
+    expect(firstView).toEqual({ tag: "superseded" });
+    expect(s.targets).toHaveLength(0);
+    expect(await s.client.machines.load(nodeId)).toBeUndefined();
+
+    // Next pair() must succeed immediately (no PenPairingBusyError and no pending-unresolved).
+    s.native.pairRequest.mockImplementation(async (_id: string, method: string) => {
+      if (method === "POST") return { status: 202, body: "" };
+      return { status: 200, body: JSON.stringify(answer) };
+    });
+    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: answer.deviceId });
+  });
+
+  it("cancelActivePairing during checking() sleep exits immediately without waiting 30s", async () => {
+    vi.useFakeTimers();
+    let firstProbe!: () => void;
+    const probed = new Promise<void>((resolve) => { firstProbe = resolve; });
+    const s = setup([new Error("network drop")], async () => {
+      firstProbe();
+      throw refused();
+    });
+
+    const pending = s.client.pair(qr);
+    await probed;
+    // Now checking() is sleeping for 30s; cancelActivePairing must wake it and settle without advancing fake timers.
+    await s.client.cancelActivePairing({ discardPending: true });
+    expect(await pending).toEqual({ tag: "superseded" });
+    expect(await s.client.pairingNodeIds()).toEqual([]);
   });
 });

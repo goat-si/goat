@@ -22,6 +22,8 @@ pub(crate) struct ScreenState {
     screen_relay: Arc<crate::screen::relay::TabRelay>,
     /// Unified tab port: desktop relay when attached, headless `@goat2/browser-helper` fallback otherwise.
     tab_port: Arc<crate::screen::browser_helper::FallbackTabPort>,
+    /// The port screen cells use: routes each tab to Aside, Ego or GOAT browser (`tab_port`).
+    engine_router: Arc<crate::screen::engines::RoutingTabPort>,
     /// Live GOAT browser preview frames hub (`subscribe_preview_frames` with `surface: "browser"`).
     browser_preview_frames: Arc<crate::screen::live_frames::BrowserLiveFramesHub>,
     /// Simulator/emulator device service and serve-sim proxy hub.
@@ -51,7 +53,7 @@ struct EmergencyStopClock {
 impl ScreenState {
     #[expect(
         clippy::too_many_arguments,
-        reason = "takes the eleven locals Host::open builds for the screen fields, as Inner did"
+        reason = "takes the twelve locals Host::open builds for the screen fields, as Inner did"
     )]
     pub(super) fn new(
         screen: Arc<crate::screen::supervisor::Supervisor>,
@@ -60,6 +62,7 @@ impl ScreenState {
         sandbox_probe: Arc<crate::screen::win_sandbox::SandboxProbeState>,
         screen_relay: Arc<crate::screen::relay::TabRelay>,
         tab_port: Arc<crate::screen::browser_helper::FallbackTabPort>,
+        engine_router: Arc<crate::screen::engines::RoutingTabPort>,
         browser_preview_frames: Arc<crate::screen::live_frames::BrowserLiveFramesHub>,
         devices: Arc<crate::device::DeviceService>,
         cursor: Arc<crate::cursor::CursorHub>,
@@ -74,6 +77,7 @@ impl ScreenState {
             sandbox_probe,
             screen_relay,
             tab_port,
+            engine_router,
             browser_preview_frames,
             devices,
             cursor,
@@ -117,6 +121,11 @@ impl ScreenState {
     /// The unified tab port.
     pub(crate) fn tab_port(&self) -> &Arc<crate::screen::browser_helper::FallbackTabPort> {
         &self.tab_port
+    }
+
+    /// The engine router screen cells use.
+    pub(crate) fn engine_router(&self) -> &Arc<crate::screen::engines::RoutingTabPort> {
+        &self.engine_router
     }
 
     /// Live GOAT browser preview frames hub.

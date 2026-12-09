@@ -22,6 +22,9 @@ function withoutAdaptation(source: string): string {
     return s.replace(from, to);
   };
   let s = cut(source, "  useLayoutEffect,\n  useMemo,\n", "  useLayoutEffect,\n");
+  // Part 5 (2026-12-10): the changed-files card of a run that ended before any assistant text, under its end row.
+  s = cut(s, 'import { RunEndChangedFilesRow } from "../../seam/components/chat/RunEndChangedFilesRow";\n', "");
+  s = cut(s, '      {row.kind === "event" || row.kind === "work" ? <RunEndChangedFilesRow row={row} /> : null}\n', "");
   // ART-UX (owner 2026-12-08): the artifact chip row after a turn's answer (TurnArtifactCards.tsx).
   s = cut(s, 'import { TurnThreadCardsRow } from "./TurnThreadCards";\nimport { TurnArtifactCardsRow } from "../../seam/components/chat/TurnArtifactCards";\n', 'import { TurnThreadCardsRow } from "./TurnThreadCards";\n');
   s = cut(s, '                row.kind === "thread-cards" ||\n                row.kind === "artifact-cards" ||\n', '                row.kind === "thread-cards" ||\n');

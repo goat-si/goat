@@ -41,13 +41,16 @@ export function FirstRunIdentityGate({ onHome = () => {} }: { readonly onHome?: 
         position: "fixed",
         inset: 0,
         zIndex: 1000,
+        overflowY: "auto",
         display: "flex",
-        alignItems: "center",
+        alignItems: "flex-start",
         justifyContent: "center",
         padding: 24,
+        boxSizing: "border-box",
         backgroundColor: "var(--goat2-backdrop-scrim, rgba(16, 16, 18, 0.32))",
       }}
     >
+      <div style={{ margin: "auto", width: "100%", maxWidth: 480 }}>
       <OnboardingIdentity
         key={mode}
         identity={liveIdentity}
@@ -59,6 +62,7 @@ export function FirstRunIdentityGate({ onHome = () => {} }: { readonly onHome?: 
         }}
         onCancel={mode === "edit" ? () => setEditorOpen(false) : undefined}
       />
+      </div>
     </div>
   );
 }

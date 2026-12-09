@@ -11,6 +11,10 @@ import { useThreadHeaderOptions } from "./useThreadHeaderOptions";
 import { useWorkspaceBackNavigation } from "../workspace/useAndroidWorkspaceNavigation";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import type { SideChatHeaderAction } from "./useSideChatHeader";
+import { copyThreadShell } from "../../lib/copyThreadReference";
+import { useSafeGT } from "../../i18n/safeGT";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { openConversationFind } from "../conversation-find/conversationFindStore";
 
 export function ThreadHeader(
   props: Parameters<typeof useThreadHeaderOptions>[0] & {
@@ -27,6 +31,7 @@ export function ThreadHeader(
   },
 ) {
   const goBack = useWorkspaceBackNavigation();
+  const gt = useSafeGT();
   const { layout, panes, toggleAuxiliaryPane, composerKeyboardActive } =
     useAdaptiveWorkspaceLayout();
   const { onOpenTerminal, onMergeBack } = props.gitControls;
@@ -42,7 +47,27 @@ export function ThreadHeader(
     environmentId: EnvironmentId.make(props.gitControls.environmentId),
     threadId: ThreadId.make(props.gitControls.threadId),
   });
+  const environmentId = EnvironmentId.make(props.gitControls.environmentId);
+  const threadId = ThreadId.make(props.gitControls.threadId);
+  // Copy thread is first-class (owner 2026-12-10) and works on every thread: here, on a linked machine, behind a hub.
+  // It copies a thread chip; pasting it into a composer attaches the thread.
+  const copyThreadAction: ReadonlyArray<SideChatHeaderAction> = props.draft
+    ? []
+    : [
+        {
+          id: "copy-thread",
+          title: gt("Copy thread"),
+          onPress: () => void copyThreadShell({ environmentId, id: threadId, title: props.title }),
+        },
+        // Find in this conversation (Cmd+F on a keyboard); it reads only what the phone holds, so any thread has it.
+        {
+          id: "find-in-thread",
+          title: gt("Find in thread"),
+          onPress: () => openConversationFind(scopedThreadKey(environmentId, threadId)),
+        },
+      ];
   const historyActions = [
+    ...copyThreadAction,
     ...(props.sideChatActions ?? []),
     ...(props.draft || props.remoteManagementReason
       ? []
@@ -155,6 +180,7 @@ export function ThreadHeader(
           props.remoteManagementReason,
           historyActions.length,
           props.sideChatActions?.map((action) => action.title).join("\n"),
+          props.title,
           history.select,
           follow.select,
         ]}

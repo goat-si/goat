@@ -3,6 +3,7 @@
 //! and the owning machine: the runtime-mode ceiling one remote write runs under, and the decoding of
 //! a `PeerRpcBody::QueueRead`/`QueueWrite`/`ProjectRead` request's arguments. The handlers are host side.
 
+use crate::unshipped::Unshipped;
 use goat2_contracts::{RuntimeMode, ThreadId};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -278,7 +279,7 @@ fn remote_trigger(
         return Err("webhook schedules are not created or changed from another machine".into());
     }
     if fresh_session == Some(true) {
-        return Err("freshSession is not available yet".into());
+        return Err(Unshipped::FreshSessionRemote.message().to_owned());
     }
     Ok(())
 }

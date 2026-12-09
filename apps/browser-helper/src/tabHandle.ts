@@ -12,6 +12,7 @@ import {
 import type { PageDialogHandle, PageLike } from "./pageAdapter.ts";
 import { refused, type LiveTabHandle } from "./tabActions.ts";
 import { readDocIdentity, readNavigationHistory, type TabGuardStore } from "./tabGuards.ts";
+import { maybeEmitTabFavicon } from "./tabFavicon.ts";
 import { scrubPopupUrl } from "./tabPopups.ts";
 
 export interface ManagedTabRecord {
@@ -52,6 +53,7 @@ export async function buildManagedTabSummary(
       : await tab.page.title().catch(() => tab.lastTitle);
   tab.lastUrl = rawUrl;
   tab.lastTitle = rawTitle;
+  await maybeEmitTabFavicon(tab.tabId, tab.page);
   return {
     tabId: tab.tabId,
     url: tab.isPopup ? scrubPopupUrl(rawUrl) : redactUrl(rawUrl),

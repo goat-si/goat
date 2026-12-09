@@ -2,6 +2,7 @@
 //! for one MCP call; moved out of `mcp/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
 
 use super::*;
+use goat2_host_ports::unshipped::Unshipped;
 
 impl Service {
     pub(super) async fn call_inner(
@@ -970,20 +971,10 @@ impl Service {
                     return invalid(e, message);
                 }
                 if decoded.fresh_session == Some(true) {
-                    return SurfaceResult::err(
-                        ErrorCode::Unavailable,
-                        "not_available",
-                        "freshSession is not available yet; use bindToCurrentThread: false for a fresh thread per run",
-                        false,
-                    );
+                    return Unshipped::FreshSession.surface();
                 }
                 if decoded.schedule.kind == schedule::ScheduleTriggerKind::Webhook {
-                    return SurfaceResult::err(
-                        ErrorCode::Unavailable,
-                        "not_available",
-                        "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
-                        false,
-                    );
+                    return Unshipped::WebhookSchedule.surface();
                 }
             }
             "schedule.list" => {
@@ -1000,24 +991,14 @@ impl Service {
                     return invalid(e, message);
                 }
                 if decoded.fresh_session == Some(true) {
-                    return SurfaceResult::err(
-                        ErrorCode::Unavailable,
-                        "not_available",
-                        "freshSession is not available yet; use bindToCurrentThread: false for a fresh thread per run",
-                        false,
-                    );
+                    return Unshipped::FreshSession.surface();
                 }
                 if decoded
                     .schedule
                     .as_ref()
                     .is_some_and(|s| s.kind == schedule::ScheduleTriggerKind::Webhook)
                 {
-                    return SurfaceResult::err(
-                        ErrorCode::Unavailable,
-                        "not_available",
-                        "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
-                        false,
-                    );
+                    return Unshipped::WebhookSchedule.surface();
                 }
             }
             "schedule.delete" => {
@@ -1296,12 +1277,7 @@ impl Service {
                 decoded.source_point,
                 api::MergeBackSourcePoint::Checkpoint { .. }
             ) {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
-                    "not_available",
-                    "checkpoint fork is not available yet",
-                    false,
-                );
+                return Unshipped::CheckpointFork.surface();
             }
             if let Err(error) = self.host.authorize_thread_fork(&caller, &decoded).await {
                 return error.into();
@@ -1328,12 +1304,7 @@ impl Service {
                 decoded.source_point,
                 api::MergeBackSourcePoint::Checkpoint { .. }
             ) {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
-                    "not_available",
-                    "checkpoint merge-back is not available yet",
-                    false,
-                );
+                return Unshipped::CheckpointMergeBack.surface();
             }
             if let Err(error) = self
                 .host
@@ -1382,12 +1353,7 @@ impl Service {
                 return invalid(e, "invalid interrupt arguments".into());
             }
             if decoded.stop_cascade {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
-                    "not_available",
-                    "stopCascade is not available yet",
-                    false,
-                );
+                return Unshipped::StopCascade.surface();
             }
             if let Err(error) = self
                 .host
@@ -1462,12 +1428,7 @@ impl Service {
                 .as_ref()
                 .is_some_and(|t| t != &caller.thread_id)
             {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
-                    "not_available",
-                    "Attachments can be sent only to the calling thread; other threads are not available yet",
-                    false,
-                );
+                return Unshipped::CrossThreadAttachment.surface();
             }
             if let Err(error) = self
                 .host

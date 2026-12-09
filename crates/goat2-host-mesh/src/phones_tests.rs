@@ -1677,3 +1677,30 @@ fn write_atomic_replaces_the_file_and_reads_it_back() {
     write_atomic(&path, b"two").unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"two");
 }
+
+/// A reader holding phones.json without delete sharing (a scanner, an indexer, a backup tool) makes
+/// Windows refuse the rename over it with ERROR_ACCESS_DENIED; the write waits it out
+/// (docs/design/windows-landmine-audit.md atomic-rename-loses-to-scanner).
+#[cfg(windows)]
+#[test]
+fn write_atomic_waits_out_a_reader_without_delete_sharing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mesh").join("phones.json");
+    write_atomic(&path, b"one").unwrap();
+    // FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE.
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2)
+        .open(&path)
+        .unwrap();
+    let release = std::thread::spawn(move || {
+        // discipline-allow: test-fixed-sleep how long the stand-in reader holds the file; no fake child, nothing is read back after it
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(reader);
+    });
+    let written = write_atomic(&path, b"two");
+    release.join().unwrap();
+    written.unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"two");
+}

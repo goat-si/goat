@@ -98,8 +98,16 @@ function canonicalSelectionsToLegacyObject(
   return out;
 }
 
+export const VideoInputCapabilities = Schema.Struct({
+  maxBytes: Schema.Number,
+  maxTotalBytes: Schema.Number,
+  mimeTypes: Schema.Array(TrimmedNonEmptyString),
+});
+export type VideoInputCapabilities = typeof VideoInputCapabilities.Type;
+
 export const ModelCapabilities = Schema.Struct({
   optionDescriptors: Schema.optional(Schema.Array(ProviderOptionDescriptor)),
+  videoInput: Schema.optional(VideoInputCapabilities),
 });
 export type ModelCapabilities = typeof ModelCapabilities.Type;
 

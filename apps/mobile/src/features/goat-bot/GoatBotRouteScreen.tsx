@@ -51,7 +51,7 @@ export function GoatBotRouteScreen({
   const seen = focused && active;
   const { botRef, environments } = useMobileGoatBotHomeMode();
   const botId = route.params?.botId;
-  const { member, main, missing } = useMobileGoatBotMember(botId);
+  const { member, main, listedBots, missing } = useMobileGoatBotMember(botId);
   const taskId = route.params?.taskId;
   const mainChat = !taskId && botId === undefined;
   const preview = useMobileBotPreview(botRef);
@@ -161,6 +161,7 @@ export function GoatBotRouteScreen({
       seen={seen}
       member={member}
       main={main}
+      rosterBots={listedBots}
       templateRetry={
         !taskId && member?.templateSetup !== undefined ? (
           <MobileBotTemplateRetry

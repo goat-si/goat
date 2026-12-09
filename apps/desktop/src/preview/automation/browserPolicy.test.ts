@@ -1,0 +1,85 @@
+// Track 6A-2 security tests: the person's agent browser policy in the Electron agent egress guard (red first: without
+// the policy check in egressGuard.ts these fail).
+import { strict as assert } from "node:assert";
+import { afterEach, test } from "node:test";
+import {
+  agentBrowserPolicy,
+  installAgentBrowserPolicy,
+  isBlockedBrowserUrl,
+  parseAgentBrowserPolicy,
+  resetAgentBrowserPolicyFloor,
+} from "./browserPolicy.ts";
+import { checkAgentEgressUrl, checkAgentPopupOpenUrl, evaluateAgentWebRequest } from "./egressGuard.ts";
+
+const publicLookup = async () => [{ address: "93.184.216.34", family: 4 }];
+let generation = 0;
+const install = (agentAccess: boolean, blockedBrowserHosts: string[]) =>
+  installAgentBrowserPolicy({ generation: ++generation, agentAccess, blockedBrowserHosts });
+
+afterEach(() => {
+  install(true, []);
+});
+
+test("a blocked host and its subdomains are refused for navigation, redirects, subresources, WebSockets and popups", async () => {
+  assert.equal(checkAgentEgressUrl("https://example.com/").allowed, true);
+  install(true, ["example.com"]);
+  for (const url of ["https://example.com/", "https://WWW.example.com.:8443/a", "http://deep.api.example.com/x"]) {
+    assert.equal(checkAgentEgressUrl(url).allowed, false, url);
+  }
+  assert.equal(checkAgentEgressUrl("https://notexample.com/").allowed, true);
+  assert.equal(checkAgentEgressUrl("https://example.com.evil.net/").allowed, true);
+  const policy = { allowedLoopbackOrigin: null, currentUrl: "https://other.org/", lookup: publicLookup };
+  for (const details of [
+    { url: "https://cdn.example.com/a.js", resourceType: "script" },
+    { url: "wss://live.example.com/socket", resourceType: "webSocket" },
+    { url: "https://sub.example.com/frame", resourceType: "subFrame" },
+  ]) {
+    assert.equal((await evaluateAgentWebRequest(details, policy)).allowed, false, details.url);
+  }
+  const redirect = await evaluateAgentWebRequest(
+    { url: "https://example.com/landing", resourceType: "mainFrame" },
+    { ...policy, prevHopUrl: "https://other.org/go" },
+  );
+  assert.equal(redirect.allowed, false);
+  assert.equal(checkAgentPopupOpenUrl("https://login.example.com/").allowed, false);
+  assert.equal((await evaluateAgentWebRequest({ url: "https://other.org/a.png", resourceType: "image" }, policy)).allowed, true);
+});
+
+test("agent browser access off refuses every agent request, even to unlisted hosts", async () => {
+  install(false, []);
+  assert.equal(checkAgentEgressUrl("https://other.org/").allowed, false);
+  const verdict = await evaluateAgentWebRequest(
+    { url: "https://other.org/a.png", resourceType: "image" },
+    { allowedLoopbackOrigin: null, currentUrl: "https://other.org/", lookup: publicLookup },
+  );
+  assert.equal(verdict.allowed, false);
+});
+
+test("IP literals match exactly and blob: URLs are judged by their origin", () => {
+  assert.equal(isBlockedBrowserUrl("http://10.0.0.5:3000/", ["10.0.0.5"]), true);
+  assert.equal(isBlockedBrowserUrl("http://10.0.0.50/", ["10.0.0.5"]), false);
+  assert.equal(isBlockedBrowserUrl("http://[::1]:5173/", ["[::1]"]), true);
+  assert.equal(isBlockedBrowserUrl("blob:https://app.example.com/0b7e", ["example.com"]), true);
+  assert.equal(isBlockedBrowserUrl("data:text/html,hi", ["example.com"]), false);
+});
+
+test("a malformed or older policy never replaces the installed one; the floor resets per attach", () => {
+  install(true, ["example.com"]);
+  const installed = agentBrowserPolicy();
+  for (const bad of [
+    undefined,
+    null,
+    { generation: 99, agentAccess: true },
+    { generation: 99, agentAccess: true, blockedBrowserHosts: ["https://x.org"] },
+    { generation: 99, agentAccess: true, blockedBrowserHosts: ["Upper.COM"] },
+    { generation: -1, agentAccess: true, blockedBrowserHosts: [] },
+    { generation: 99, agentAccess: true, blockedBrowserHosts: [], extra: true },
+  ]) {
+    assert.equal(parseAgentBrowserPolicy(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(installAgentBrowserPolicy({ generation: installed.generation - 1, agentAccess: true, blockedBrowserHosts: [] }), false);
+  assert.deepEqual(agentBrowserPolicy(), installed);
+  resetAgentBrowserPolicyFloor();
+  assert.equal(installAgentBrowserPolicy({ generation: 0, agentAccess: true, blockedBrowserHosts: [] }), true);
+  generation = 0;
+});

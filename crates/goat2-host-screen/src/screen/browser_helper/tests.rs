@@ -430,6 +430,19 @@ fn fallback_availability_json_covers_all_states() {
         port_none.availability_json(),
         json!({"kind": "tab", "available": false, "reason": "helper_unavailable"})
     );
+
+    // Every reason the port reports is a known ScreenSurfaceAvailability reason in the contract.
+    for port in [&port_no_browser, &port_none] {
+        let parsed: goat2_contracts::ScreenSurfaceAvailability =
+            serde_json::from_value(port.availability_json()).expect("contract shape");
+        assert!(
+            parsed.reason.as_ref().is_some_and(|r| !matches!(
+                r,
+                goat2_contracts::ScreenSurfaceUnavailableReason::Unknown(_)
+            )),
+            "{parsed:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -683,4 +696,180 @@ async fn fallback_refuses_a_profile_tab_on_the_helper_before_spawning_it() {
     );
     assert!(!marker.exists(), "refused before touching the helper");
     port.shutdown().await;
+}
+
+// ---- Track 6A-2: the agent browser policy follows settings into both browsers ----
+
+type HeldFrames = Arc<std::sync::Mutex<Vec<goat2_contracts::subscribe::HostFrame>>>;
+
+fn policy_relay(blocked_hosts: bool) -> (Arc<TabRelay>, u64, HeldFrames) {
+    let relay = Arc::new(TabRelay::with_credential(new_credential()));
+    relay.set_environment("env".into());
+    let frames: HeldFrames = Arc::default();
+    let held = frames.clone();
+    let seq = relay.attach_with_caps(
+        goat2_contracts::screen_relay::ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef")
+            .unwrap(),
+        Arc::new(move |frame, _gate| {
+            held.lock().unwrap().push(frame);
+            true
+        }),
+        false,
+        blocked_hosts,
+    );
+    (relay, seq, frames)
+}
+
+async fn settle_policy() {
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(Duration::from_millis(30)).await;
+}
+
+/// Every settings change reaches a capable desktop at once with the next generation; a write that changes nothing
+/// sends nothing.
+#[tokio::test]
+async fn settings_changes_are_pushed_to_a_capable_desktop_with_growing_generations() {
+    let (relay, _, frames) = policy_relay(true);
+    let port = Arc::new(FallbackTabPort::new(relay, None));
+    let (tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
+    port.set_browser_policy(
+        Arc::new(crate::screen::browser_policy::SettingsBrowserPolicy::new(
+            rx.clone(),
+        )),
+        rx,
+    );
+    settle_policy().await;
+    tx.send_modify(|s| s.blocked_browser_hosts = vec!["example.com".to_owned()]);
+    settle_policy().await;
+    tx.send_modify(|s| s.memory_enabled = !s.memory_enabled);
+    settle_policy().await;
+    tx.send_modify(|s| s.enable_agent_browser_access = false);
+    settle_policy().await;
+    let pushed: Vec<(u64, bool, Vec<String>)> = frames
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|frame| match frame {
+            goat2_contracts::subscribe::HostFrame::ScreenBrowserPolicy { policy } => Some((
+                policy.generation,
+                policy.agent_access,
+                policy.blocked_browser_hosts.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let hosts = vec!["example.com".to_owned()];
+    assert_eq!(
+        pushed,
+        vec![
+            (0, true, vec![]),
+            (1, true, vec![]),
+            (2, true, hosts.clone()),
+            (3, false, hosts),
+        ],
+        "attach pushes the relay's initial policy, then one push per real change"
+    );
+}
+
+/// A desktop that cannot enforce the policy gets Close for every agent tab it has shown once the policy turns
+/// restrictive, and no other request.
+#[tokio::test]
+async fn an_incapable_desktop_has_its_agent_tabs_closed_when_the_policy_turns_restrictive() {
+    let (relay, seq, frames) = policy_relay(false);
+    let key = goat2_contracts::screen_relay::ScreenRelayThreadKey::new("env:t".to_owned()).unwrap();
+    let tab_ref = goat2_contracts::screen_relay::ScreenTabRef {
+        thread_id: goat2_contracts::ThreadId::new("env:t"),
+        tab_id: ScreenRelayTabId::new("tab-1").unwrap(),
+        generation: 1,
+    };
+    assert!(relay.event(
+        seq,
+        &key,
+        &tab_ref,
+        &goat2_contracts::screen_relay::ScreenTabEventKind::State,
+        None
+    ));
+    let port = Arc::new(FallbackTabPort::new(relay, None));
+    let (tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
+    port.set_browser_policy(
+        Arc::new(crate::screen::browser_policy::SettingsBrowserPolicy::new(
+            rx.clone(),
+        )),
+        rx,
+    );
+    settle_policy().await;
+    assert!(
+        frames.lock().unwrap().is_empty(),
+        "a permissive policy needs no teardown"
+    );
+    tx.send_modify(|s| s.blocked_browser_hosts = vec!["example.com".to_owned()]);
+    settle_policy().await;
+    let sent = frames.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(matches!(
+        &sent[0],
+        goat2_contracts::subscribe::HostFrame::ScreenTabRequest {
+            request: ScreenTabRequest::Close { tab_ref: closed },
+            ..
+        } if closed.tab_id.as_str() == "tab-1"
+    ));
+}
+
+/// An incapable desktop that attaches after the policy turned restrictive (a reconnect) also has its agent tabs closed:
+/// a missing attachment is never treated as enforced.
+#[tokio::test]
+async fn an_incapable_desktop_attaching_under_a_restrictive_policy_has_its_agent_tabs_closed() {
+    let (relay, seq, _frames) = policy_relay(false);
+    let key = goat2_contracts::screen_relay::ScreenRelayThreadKey::new("env:t".to_owned()).unwrap();
+    let tab_ref = goat2_contracts::screen_relay::ScreenTabRef {
+        thread_id: goat2_contracts::ThreadId::new("env:t"),
+        tab_id: ScreenRelayTabId::new("tab-2").unwrap(),
+        generation: 1,
+    };
+    assert!(relay.event(
+        seq,
+        &key,
+        &tab_ref,
+        &goat2_contracts::screen_relay::ScreenTabEventKind::State,
+        None
+    ));
+    relay.detach(seq);
+    let port = Arc::new(FallbackTabPort::new(relay.clone(), None));
+    let (_tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings {
+        blocked_browser_hosts: vec!["example.com".to_owned()],
+        ..Default::default()
+    });
+    port.set_browser_policy(
+        Arc::new(crate::screen::browser_policy::SettingsBrowserPolicy::new(
+            rx.clone(),
+        )),
+        rx,
+    );
+    settle_policy().await;
+    let again: HeldFrames = Arc::default();
+    let held = again.clone();
+    relay.attach_with_caps(
+        goat2_contracts::screen_relay::ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef")
+            .unwrap(),
+        Arc::new(move |frame, _gate| {
+            held.lock().unwrap().push(frame);
+            true
+        }),
+        false,
+        false,
+    );
+    settle_policy().await;
+    let sent = again.lock().unwrap().clone();
+    assert!(
+        sent.iter().any(|frame| matches!(
+            frame,
+            goat2_contracts::subscribe::HostFrame::ScreenTabRequest {
+                request: ScreenTabRequest::Close { tab_ref: closed },
+                ..
+            } if closed.tab_id.as_str() == "tab-2"
+        )),
+        "{sent:?}"
+    );
 }

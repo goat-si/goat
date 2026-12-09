@@ -1,5 +1,106 @@
 {
   "$defs": {
+    "AccountJoinAnswer": {
+      "additionalProperties": false,
+      "description": "Result of `account_join_answer`.",
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "minLength": 8,
+          "pattern": "^[0-9A-Fa-f ]{8,64}$",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/AccountJoinAnswerState"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ],
+      "type": "object"
+    },
+    "AccountJoinAnswerState": {
+      "description": "Outcome of `account_join_answer`.",
+      "oneOf": [
+        {
+          "const": "approved",
+          "description": "Request approved; the joining machine was admitted to the Pen 2 mesh.",
+          "type": "string"
+        },
+        {
+          "const": "denied",
+          "description": "Request denied; the joining machine's signing key is blocked for 24 hours.",
+          "type": "string"
+        },
+        {
+          "const": "absent",
+          "description": "No matching pending request remains (already answered or expired).",
+          "type": "string"
+        }
+      ]
+    },
+    "AccountJoinApprovalRequest": {
+      "additionalProperties": false,
+      "description": "A machine signed into the same GOAT account waiting for approval to join this locked Pen 2 mesh.",
+      "properties": {
+        "email": {
+          "description": "Signed-in account email verified in the assertion, if present.",
+          "maxLength": 254,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "description": "When the request expires if unanswered (RFC 3339, 24 hours after `requestedAt`).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "fingerprint": {
+          "description": "Full Noise public-key fingerprint shown on both machines for visual verification.",
+          "maxLength": 64,
+          "minLength": 8,
+          "pattern": "^[0-9A-Fa-f ]{8,64}$",
+          "type": "string"
+        },
+        "id": {
+          "description": "Short fingerprint ID (\"XXXX XXXX\", 9 chars) accepted by `account_join_answer.id`.",
+          "maxLength": 64,
+          "minLength": 8,
+          "pattern": "^[0-9A-Fa-f ]{8,64}$",
+          "type": "string"
+        },
+        "name": {
+          "description": "The joining machine's Pen name.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        },
+        "nodeId": {
+          "description": "The joining machine's Pen node id.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestedAt": {
+          "description": "When the request was queued (RFC 3339).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "fingerprint",
+        "name",
+        "nodeId",
+        "requestedAt",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
     "AcpRegistryDistribution": {
       "description": "v1 `AcpRegistryDistribution`.",
       "enum": [
@@ -2591,6 +2692,10 @@
             "boolean",
             "null"
           ]
+        },
+        "accountJoinAnswer": {
+          "$ref": "#/$defs/AccountJoinAnswer",
+          "description": "Result of `account_join_answer`."
         },
         "acpSessions": {
           "anyOf": [
@@ -5231,6 +5336,56 @@
         "id",
         "name",
         "inputs"
+      ],
+      "type": "object"
+    },
+    "EngineAttempt": {
+      "description": "GOAT 2: one engine tried while choosing, with why it was not used.",
+      "properties": {
+        "engine": {
+          "$ref": "#/$defs/BrowserEngine"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "engine",
+        "ok"
+      ],
+      "type": "object"
+    },
+    "EngineChoice": {
+      "description": "GOAT 2: the engine picked for a cell and every attempt before it. Shown on the control pill\nand the work row; the host never switches engines without recording it here.",
+      "properties": {
+        "attempts": {
+          "items": {
+            "$ref": "#/$defs/EngineAttempt"
+          },
+          "type": "array"
+        },
+        "device": {
+          "description": "The machine the engine runs on.",
+          "type": "string"
+        },
+        "engine": {
+          "$ref": "#/$defs/BrowserEngine"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "device",
+        "engine",
+        "reason",
+        "attempts"
       ],
       "type": "object"
     },
@@ -8383,6 +8538,54 @@
       ],
       "type": "object"
     },
+    "HostNotificationSettings": {
+      "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
+      "properties": {
+        "awayAfterSecs": {
+          "default": 60,
+          "description": "Seconds of desktop HID inactivity before treating the person as away (`5..=3600`).",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 5,
+          "type": "integer"
+        },
+        "heldEscalationSecs": {
+          "default": 30,
+          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding).",
+          "format": "uint32",
+          "maximum": 300,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "muteExemptNeedsYou": {
+          "default": true,
+          "description": "When `true` (default), `needs_you` asks bypass quiet hours.",
+          "type": "boolean"
+        },
+        "phoneOnlyWhenAway": {
+          "default": true,
+          "description": "Only send non-urgent mobile pushes when the person is away from desktop (default `true`).",
+          "type": "boolean"
+        },
+        "quietHours": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuietHoursSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional quiet hours window evaluated across host doorbell and desktop notifier."
+        },
+        "turnCompleteMode": {
+          "$ref": "#/$defs/TurnCompleteNotificationMode",
+          "default": "unfocused",
+          "description": "Policy for finished-turn notifications across desktop and mobile."
+        }
+      },
+      "type": "object"
+    },
     "HostPressure": {
       "properties": {
         "eventLoopDelayMs": {
@@ -8607,6 +8810,14 @@
           "description": "This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;\nv1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates\nitself. An OpenCodex Child follows its Home's switch.",
           "type": "boolean"
         },
+        "blockedBrowserHosts": {
+          "default": [],
+          "description": "Hosts agent browser tabs may never reach, each blocking itself and its subdomains (v1 `blockedBrowserHosts`;\n[crate::blocked_browser_hosts]). A person's setting, enforced on every request in both the desktop and the\nheadless browser egress guards. Read strictly: an entry that does not normalize, or more than 256, makes the\nsettings file unreadable (agent browser access then stays off), never a silently shorter list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "cliProxyEnabled": {
           "default": false,
           "description": "Whether the optional secondary CLI proxy is enabled on this host. Strictly isolated from\nOpenCodex, which remains primary and never receives CLI proxy env vars. Default false.",
@@ -8745,6 +8956,17 @@
           "default": true,
           "description": "Default for new worktrees whose strategy leaves `startFromOrigin` out (v1\n`newWorktreesStartFromOrigin`, packages/contracts/src/settings.ts:1307-1309 @916b5ccc1b2):\ntrue creates them from the remote-tracking base ref. Default true, so a settings.json\nwritten before this field reads as true. An older build that rewrites the file drops it,\nand it then reads back as true. A per-project override is not in this contract yet.",
           "type": "boolean"
+        },
+        "notifications": {
+          "$ref": "#/$defs/HostNotificationSettings",
+          "default": {
+            "awayAfterSecs": 60,
+            "heldEscalationSecs": 30,
+            "muteExemptNeedsYou": true,
+            "phoneOnlyWhenAway": true,
+            "turnCompleteMode": "unfocused"
+          },
+          "description": "Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing)."
         },
         "providerOrder": {
           "default": [],
@@ -13233,6 +13455,16 @@
           "type": [
             "array",
             "null"
+          ]
+        },
+        "videoInput": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VideoInputCapabilities"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -18551,6 +18783,34 @@
       ],
       "type": "object"
     },
+    "QuietHoursSettings": {
+      "description": "Optional wall-clock quiet hours window.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Whether quiet hours suppression is active.",
+          "type": "boolean"
+        },
+        "end": {
+          "default": "08:00",
+          "description": "End wall-clock time in 24-hour `HH:MM` format (for example `\"08:00\"`).\nWhen `start == end`, quiet hours fail open (inactive).",
+          "type": "string"
+        },
+        "start": {
+          "default": "22:00",
+          "description": "Start wall-clock time in 24-hour `HH:MM` format (for example `\"22:00\"`).",
+          "type": "string"
+        },
+        "timezone": {
+          "description": "IANA timezone (for example `\"America/New_York\"`), `\"UTC\"`, `±HH:MM`, or `\"local\"` / `None`\nfor the host's local timezone. Invalid values fail open (inactive).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "RemoteCardCursor": {
       "additionalProperties": false,
       "description": "Where the client stands in one remote machine's cards (R-D). Opaque to the client: the host numbers each\nmachine's cards in its own projection, so `cardSeq` keeps rising when that machine's store changes epoch\n(the host sends that as card_changed / card_removed), and `epoch` changes only when the host's\nprojection of the machine starts over (a host restart), which makes an older cursor unservable. So\nafter a host restart every `includeRemote` subscription gets one machine-scoped `cards_reset` per machine\non its next resubscribe (unless the host keeps its projection on disk): expected, not an error.",
@@ -19942,6 +20202,37 @@
       },
       "required": [
         "header"
+      ],
+      "type": "object"
+    },
+    "ScreenBrowserPolicy": {
+      "additionalProperties": false,
+      "description": "The person's agent browser policy (Track 6A-2), as the host sends it to the desktop relay and the headless\nbrowser-helper: on every tab request and on its own whenever it changes. Both browsers enforce it in their agent\negress guards on every request an agent page makes (navigation, redirect, subresource, WebSocket, popup).",
+      "properties": {
+        "agentAccess": {
+          "description": "Agents may use browser tabs (HostSettings::enable_agent_browser_access and the browser skill). False: every\nagent request is refused and agent tabs are closed.",
+          "type": "boolean"
+        },
+        "blockedBrowserHosts": {
+          "description": "Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "generation": {
+          "description": "Grows by one with each change within one host start; a browser ignores a policy older than the one it holds\n(the floor resets when the desktop attaches or the helper starts).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generation",
+        "agentAccess",
+        "blockedBrowserHosts"
       ],
       "type": "object"
     },
@@ -22313,6 +22604,10 @@
       "description": "Safe bound target display label for a `goat_screen_run` cell (GOAT 1 `ScreenTargetLabel`\nparity): desktop app name + optional bundle id, or browser tab hostname + optional tab id.",
       "properties": {
         "bundleId": {
+          "type": "string"
+        },
+        "iconHash": {
+          "description": "Optional 64-hex SHA-256 hash of a cached PNG icon on the host (minted via\n`surface_icon_url`, never raw base64 bytes).",
           "type": "string"
         },
         "kind": {
@@ -26714,6 +27009,31 @@
       ],
       "type": "object"
     },
+    "TurnCompleteNotificationMode": {
+      "description": "When finished turns notify across surfaces.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Never notify for turn completions.",
+          "type": "string"
+        },
+        {
+          "const": "unfocused",
+          "description": "Notify when the person is unfocused or away from the thread (default).",
+          "type": "string"
+        },
+        {
+          "const": "long_only",
+          "description": "Notify only for long-running turns (>= 60 s) when unfocused or away.",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "Notify for finished turns on any thread not currently open on screen.",
+          "type": "string"
+        }
+      ]
+    },
     "TurnItem": {
       "anyOf": [
         {
@@ -27515,6 +27835,17 @@
                   "type": "null"
                 }
               ]
+            },
+            "engineChoice": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EngineChoice"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Why `engine` was picked and every engine tried before it (the engine pill's details).\nHost-written from a fixed vocabulary: never a URL or page text. Absent on older rows."
             },
             "images": {
               "items": {
@@ -28451,6 +28782,38 @@
         "remote"
       ],
       "type": "string"
+    },
+    "VideoInputCapabilities": {
+      "description": "Native video input support advertised by a model on its active runtime.",
+      "properties": {
+        "maxBytes": {
+          "description": "Maximum raw byte size of one video attachment sent natively to the model.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxTotalBytes": {
+          "description": "Maximum cumulative inline media bytes per turn when video attachments are included.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mimeTypes": {
+          "description": "Canonical MIME types the runtime sends natively for this model.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "maxBytes",
+        "maxTotalBytes",
+        "mimeTypes"
+      ],
+      "type": "object"
     },
     "WebSearchResult": {
       "description": "v1 `OrchestrationV2WebSearchResult`.",
@@ -30164,6 +30527,14 @@
     {
       "description": "Whole, live, non-persisted host status snapshot.",
       "properties": {
+        "accountJoinApprovals": {
+          "description": "Machines signed into the same GOAT account waiting for approval on this locked Pen 2 mesh.\nLocal desktop UI only (stripped for non-local/phone subscribers). Omitted when none.",
+          "items": {
+            "$ref": "#/$defs/AccountJoinApprovalRequest"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
         "admission": {
           "$ref": "#/$defs/HostAdmission"
         },
@@ -31904,6 +32275,10 @@
     {
       "description": "Ask the attached desktop relay to act on a thread's tabs (P3-S; see\n[crate::screen_relay]). Sent only to the connection that attached with the relay\ncredential. Live only: never logged, never in replay or resync. threadKey comes from the\nscreen cell's run, never from cell input. budgetMs is the time the cell had left when the\nhost wrote the frame and deadlineAtMs that moment in Unix ms of the host's wall clock. The\ndesktop's deadline runs on its own monotonic clock from the frame's arrival: arrival plus\nthe smaller of budgetMs and the wall-clock time left to deadlineAtMs, so deadlineAtMs can\nonly shorten it and a later wall-clock step changes nothing; a wall clock that disagrees by\nmore than the budget (more time left than budgetMs) fails closed. Past the deadline the\ndesktop refuses (expired, nothing sent), checked before dispatch and again right before the\nbrowser or renderer acts, so nothing lands after the cell gave up.",
       "properties": {
+        "browserPolicy": {
+          "$ref": "#/$defs/ScreenBrowserPolicy",
+          "description": "The person's agent browser policy when the host wrote this frame (Track 6A-2). The desktop\ninstalls it before serving unless it already holds a newer generation; a frame whose policy is\nmissing or malformed is refused params_not_allowed and never replaces the installed policy."
+        },
         "budgetMs": {
           "format": "uint32",
           "maximum": 4294967295,
@@ -31936,7 +32311,25 @@
         "threadKey",
         "budgetMs",
         "deadlineAtMs",
-        "request"
+        "request",
+        "browserPolicy"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The person's agent browser policy changed, or a desktop just attached (Track 6A-2). Live only, never\nlogged or replayed; sent only to an attachment that listed \"blocked_browser_hosts\". The desktop\ninstalls it into its agent egress guard at once (a lower generation than the installed one is\nignored; the floor resets on each attach), then closes agent tabs the policy no longer allows. No reply.",
+      "properties": {
+        "policy": {
+          "$ref": "#/$defs/ScreenBrowserPolicy"
+        },
+        "type": {
+          "const": "screen_browser_policy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "policy"
       ],
       "type": "object"
     },

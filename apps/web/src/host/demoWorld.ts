@@ -538,7 +538,14 @@ export function withSurfaceUseChips(w: FakeWorld): FakeWorld {
           status: "completed",
           durationMs: 1240,
           actionCount: 2,
-          targets: [{ kind: "tab", label: "github.com", tabId: "tab-gh" }],
+          targets: [
+            {
+              kind: "tab",
+              label: "github.com",
+              tabId: "tab-gh",
+              iconHash: "d8fe6e1a7b6d7591dd05ee405d3e1d99156791578f03513f6bdfc938e63bbc43",
+            },
+          ],
           calls: [{ method: "navigate_tab", verb: "open", outcome: "confirmed", durationMs: 320 }],
         },
       },
@@ -559,7 +566,14 @@ export function withSurfaceUseChips(w: FakeWorld): FakeWorld {
           status: "completed",
           durationMs: 890,
           actionCount: 3,
-          targets: [{ kind: "app", label: "Notes", bundleId: "com.apple.Notes" }],
+          targets: [
+            {
+              kind: "app",
+              label: "Notes",
+              bundleId: "com.apple.Notes",
+              iconHash: "11a21a21cb89d372c3abb50c344cb04360c23498d12b792990d5b82f96f7a72b",
+            },
+          ],
           calls: [{ method: "click", verb: "click", outcome: "confirmed", durationMs: 95 }],
         },
       },

@@ -5,6 +5,11 @@ import { test } from "node:test";
 import type { AgentTabRef, AutomationEvent, AutomationPort, AutomationReceipt } from "../preview/automation/AutomationPort.ts";
 import { connectRelayWebSocket, createScreenRelay, eventFrame, serveRequest, type RelaySocket, type ScreenRelayDeps } from "./ScreenRelay.ts";
 import { packagedGuideAvailable } from "../permissions/guideController.ts";
+import { agentBrowserPolicy, installAgentBrowserPolicy, resetAgentBrowserPolicyFloor } from "../preview/automation/browserPolicy.ts";
+import { checkAgentEgressUrl } from "../preview/automation/egressGuard.ts";
+
+/** The agent browser policy every request carries (Track 6A-2): access on, nothing blocked. */
+const OPEN_POLICY = { generation: 0, agentAccess: true, blockedBrowserHosts: [] };
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
 const CREDENTIAL = "C".repeat(43);
@@ -140,7 +145,7 @@ test("only a packaged macOS app advertises the guide capability", () => {
     const h = harness(fakePort(), undefined, packagedGuideAvailable(platform, packaged));
     const socket = h.attach();
     const attach = socket.sent.find((f) => f.type === "desktop_screen_attach")!;
-    assert.deepEqual(attach.capabilities, expected ? ["permission_guide"] : undefined);
+    assert.deepEqual(attach.capabilities, expected ? ["blocked_browser_hosts", "permission_guide"] : ["blocked_browser_hosts"]);
     h.relay.stop();
   }
 });
@@ -232,7 +237,7 @@ test("attaches with the credential, epoch and version over the UI token header (
   const attach = socket.sent[1]!;
   assert.deepEqual(
     { ...attach, reqId: undefined },
-    { type: "desktop_screen_attach", reqId: undefined, version: 2, epoch: EPOCH, relayCredential: CREDENTIAL, machine: "mac" },
+    { type: "desktop_screen_attach", reqId: undefined, version: 2, epoch: EPOCH, relayCredential: CREDENTIAL, machine: "mac", capabilities: ["blocked_browser_hosts"] },
   );
   assert.equal(h.relay.attached, false);
   socket.receive({ type: "command_result", reqId: attach["reqId"], ok: true });
@@ -246,7 +251,7 @@ test("each op reaches the port with the host's request id, and replies map its a
   const h = harness();
   const socket = h.attach();
   const request = (op: Record<string, unknown>, id = ID) =>
-    socket.receive({ type: "screen_tab_request", id, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: op });
+    socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: op });
   request({ op: "open", url: "http://localhost:3000" });
   request({ op: "navigate", tabRef: REF, url: "http://localhost:3000/b" }, `${EPOCH}.host0123456789abcdef-1:2`);
   request({ op: "history", tabRef: REF, direction: "back" }, `${EPOCH}.host0123456789abcdef-1:3`);
@@ -292,7 +297,7 @@ test("a request past its budget is refused expired and never reaches the port", 
   // Through the relay: budgetMs 0 is expired too.
   const h = harness();
   const socket = h.attach();
-  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 0, deadlineAtMs: 6_000, request: { op: "open", url: "http://x.test" } });
+  socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: ID, threadKey: "env:t", budgetMs: 0, deadlineAtMs: 6_000, request: { op: "open", url: "http://x.test" } });
   await settle();
   assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "refused", reason: "expired" });
   assert.equal(h.port.calls.length, 0);
@@ -312,7 +317,7 @@ test("a throw after dispatch is unknown for effects and refused for reads", asyn
 test("state and lease_lost events go to the host only while attached", () => {
   const h = harness();
   const socket = h.attach();
-  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
   const state: AutomationEvent = {
     kind: "state",
     ref: REF,
@@ -335,7 +340,7 @@ test("owner metadata is never sent even when a host advertises support", () => {
   for (const supported of [false, true]) {
     const h = harness();
     const socket = h.attach(supported);
-    socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+    socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
     h.port.emit({ kind: "state", ref: REF, surfaceGeneration: 1, controller: "agent", title: "Example", url: "https://example.test/", nav: { phase: "loaded", canGoBack: false, canGoForward: false } } as unknown as AutomationEvent);
     const frame = socket.sent.findLast((item) => item.type === "screen_tab_event")!;
     assert.equal(frame.title, undefined);
@@ -351,7 +356,7 @@ test("a non-owner state update is not sent to the relay", () => {
 test("a lost connection disposes its ports and reconnects with backoff", () => {
   const h = harness();
   const socket = h.attach();
-  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
   assert.equal(h.port.listeners.size, 1);
   socket.onclose?.({});
   assert.equal(h.relay.attached, false);
@@ -387,7 +392,7 @@ test("a refused attach waits for the next host start: no retry loop, one log lin
 test("a frame read after the host's absolute deadline is expired even with budget left, and the id stays expired", async () => {
   const h = harness();
   const socket = h.attach();
-  const late = { type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: h.now() - 1, request: { op: "navigate", tabRef: REF, url: "http://x.test" } };
+  const late = { type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: h.now() - 1, request: { op: "navigate", tabRef: REF, url: "http://x.test" } };
   socket.receive(late);
   await settle();
   assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "refused", reason: "expired" });
@@ -402,8 +407,8 @@ test("a frame read after the host's absolute deadline is expired even with budge
 test("navigate and history carry the deadline down to the port", async () => {
   const h = harness();
   const socket = h.attach();
-  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 2_000, deadlineAtMs: 3_000, request: { op: "navigate", tabRef: REF, url: "http://x.test" } });
-  socket.receive({ type: "screen_tab_request", id: `${EPOCH}.host0123456789abcdef-1:2`, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: h.now() + 1_000, request: { op: "history", tabRef: REF, direction: "back" } });
+  socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: ID, threadKey: "env:t", budgetMs: 2_000, deadlineAtMs: 3_000, request: { op: "navigate", tabRef: REF, url: "http://x.test" } });
+  socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: `${EPOCH}.host0123456789abcdef-1:2`, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: h.now() + 1_000, request: { op: "history", tabRef: REF, direction: "back" } });
   await settle();
   assert.deepEqual(h.port.calls.find(([name]) => name === "navigate")![1][3], { deadlineAt: h.now() + 2_000 }, "arrival + budget when that is earlier");
   assert.deepEqual(h.port.calls.find(([name]) => name === "history")![1][3], { deadlineAt: h.now() + 1_000 }, "the host's deadline when that is earlier");
@@ -413,7 +418,7 @@ test("an overflowed subscription closes and reconnects before creating a fresh p
   const h = harness();
   const socket = h.attach();
   const observe = (n: number) =>
-    socket.receive({ type: "screen_tab_request", id: `${EPOCH}.host0123456789abcdef-1:${n}`, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+    socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: `${EPOCH}.host0123456789abcdef-1:${n}`, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
   observe(1);
   assert.equal(h.portsMade(), 1);
   h.port.emit({ kind: "overflow", dropped: 2 });
@@ -426,14 +431,14 @@ test("an overflowed subscription closes and reconnects before creating a fresh p
   next.onopen?.({});
   next.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true });
   next.receive({ type: "command_result", reqId: next.sent.at(-1)!["reqId"], ok: true });
-  next.receive({ type: "screen_tab_request", id: `${EPOCH}.host0123456789abcdef-1:2`, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  next.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: `${EPOCH}.host0123456789abcdef-1:2`, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
   assert.equal(h.portsMade(), 2, "the next request subscribes afresh");
 });
 
 test("overflow fences the host's ownership by closing the relay", async () => {
   const h = harness();
   const socket = h.attach();
-  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
   h.port.emit({ kind: "overflow", dropped: 1 });
   await settle();
   assert.equal(socket.closed, true);
@@ -442,7 +447,7 @@ test("overflow fences the host's ownership by closing the relay", async () => {
 test("a failed state send closes the relay so the host loses ownership evidence", async () => {
   const h = harness();
   const socket = h.attach();
-  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
   await settle();
   socket.send = () => { throw new Error("closed"); };
   h.port.emit({ kind: "state", ref: REF, surfaceGeneration: 1, controller: "human", nav: { phase: "idle", canGoBack: false, canGoForward: false } });
@@ -465,7 +470,7 @@ test("no capability, no credential: a host without host_status.screenRelay never
 test("a desktop clock behind the host's fails closed; the deadline runs on the monotonic clock from arrival", async () => {
   const h = harness();
   const socket = h.attach();
-  const frame = (id: string, at: number) => ({ type: "screen_tab_request", id, threadKey: "env:t", budgetMs: 1_000, deadlineAtMs: at, request: { op: "navigate", tabRef: REF, url: "http://x.test" } });
+  const frame = (id: string, at: number) => ({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id, threadKey: "env:t", budgetMs: 1_000, deadlineAtMs: at, request: { op: "navigate", tabRef: REF, url: "http://x.test" } });
   // This wall clock 10 s behind the host's: the host's deadline looks 11 s away with a 1 s budget.
   h.setWallOffset(-10_000);
   socket.receive(frame(ID, 1_000 + 1_000));
@@ -486,9 +491,9 @@ test("expired ids stay expired after the remembered set is trimmed (a floor per 
   const socket = h.attach();
   const idOf = (n: number) => `${EPOCH}.host0123456789abcdef-1:${n}`;
   for (let n = 1; n <= 4_097; n += 1)
-    socket.receive({ type: "screen_tab_request", id: idOf(n), threadKey: "env:t", budgetMs: 0, deadlineAtMs: 0, request: { op: "open", url: "http://x.test" } });
+    socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: idOf(n), threadKey: "env:t", budgetMs: 0, deadlineAtMs: 0, request: { op: "open", url: "http://x.test" } });
   await settle();
-  const replay = (id: string) => socket.receive({ type: "screen_tab_request", id, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: h.now() + 5_000, request: { op: "open", url: "http://x.test" } });
+  const replay = (id: string) => socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: h.now() + 5_000, request: { op: "open", url: "http://x.test" } });
   replay(idOf(1));
   await settle();
   assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "refused", reason: "expired" }, "the trimmed id is below the floor");
@@ -508,8 +513,8 @@ test("expired ids stay expired after the remembered set is trimmed (a floor per 
 test("open and close carry the deadline down to the port", async () => {
   const h = harness();
   const socket = h.attach();
-  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "open", url: "http://x.test" } });
-  socket.receive({ type: "screen_tab_request", id: `${EPOCH}.host0123456789abcdef-1:2`, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "close", tabRef: REF } });
+  socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "open", url: "http://x.test" } });
+  socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: `${EPOCH}.host0123456789abcdef-1:2`, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "close", tabRef: REF } });
   await settle();
   assert.equal((h.port.calls.find(([name]) => name === "open")![1][0] as { deadlineAt?: number }).deadlineAt, 6_000);
   assert.deepEqual(h.port.calls.find(([name]) => name === "close")![1][2], { deadlineAt: 6_000 });
@@ -520,7 +525,7 @@ test("requests before the attach is confirmed are refused, and stop closes every
   h.relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "t", credential: CREDENTIAL });
   const socket = h.sockets[0]!;
   socket.onopen?.({});
-  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "open", url: "http://x.test" } });
+  socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "open", url: "http://x.test" } });
   await settle();
   assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "refused", reason: "not_authorized" });
   assert.equal(h.port.calls.length, 0);
@@ -779,4 +784,135 @@ test("6A-4: ScreenRelay refuses the removed list_popups and adopt_popup ops with
     assert.deepEqual(outcome, { kind: "refused", reason: "unsupported_op" });
   }
   assert.deepEqual(reached, []);
+});
+
+test("Track 6A-2: a request without a valid browser policy is refused and never replaces the installed one", async () => {
+  const h = harness(fakePort());
+  const socket = h.attach();
+  const blocked = { generation: 5, agentAccess: true, blockedBrowserHosts: ["example.com"] };
+  socket.receive({ type: "screen_tab_request", browserPolicy: blocked, id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  await settle();
+  const missing = `${EPOCH}.host0123456789abcdef-1:2`;
+  socket.receive({ type: "screen_tab_request", id: missing, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  await settle();
+  assert.deepEqual(socket.sent.find((f) => f.type === "screen_tab_reply" && f.id === missing)?.outcome, { kind: "refused", reason: "params_not_allowed" });
+  const older = `${EPOCH}.host0123456789abcdef-1:3`;
+  socket.receive({ type: "screen_tab_request", browserPolicy: { generation: 4, agentAccess: true, blockedBrowserHosts: [] }, id: older, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  await settle();
+  assert.deepEqual(agentBrowserPolicy(), blocked, "an older generation never loosens the installed policy");
+  assert.equal(checkAgentEgressUrl("https://www.example.com/").allowed, false);
+  h.relay.stop();
+  resetAgentBrowserPolicyFloor();
+  installAgentBrowserPolicy(OPEN_POLICY);
+});
+
+test("Track 6A-2: a policy push applies at once and closes agent tabs it no longer allows", async () => {
+  const tabs = [
+    { tabId: "a", url: "https://news.example.com/", title: "A", loading: false },
+    { tabId: "b", url: "https://other.org/", title: "B", loading: false },
+  ];
+  const port = fakePort({
+    listTabs: async () => ({ tabs }),
+    selectTab: async (query: { tabId?: string }) => ({ tabRef: { ...REF, tabId: query.tabId ?? "" }, owner: "agent", url: "", title: "" }),
+  } as unknown as Partial<AutomationPort>);
+  const h = harness(port);
+  const socket = h.attach();
+  socket.receive({ type: "screen_tab_request", browserPolicy: { generation: 1, agentAccess: true, blockedBrowserHosts: [] }, id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  await settle();
+  socket.receive({ type: "screen_browser_policy", policy: { generation: 2, agentAccess: true, blockedBrowserHosts: ["example.com"] } });
+  assert.equal(checkAgentEgressUrl("https://news.example.com/").allowed, false, "installed before any tab is touched");
+  for (let i = 0; i < 5; i += 1) await settle();
+  const closed = port.calls.filter(([name]) => name === "close").map(([, args]) => (args[1] as AgentTabRef).tabId);
+  assert.deepEqual(closed, ["a"]);
+  socket.receive({ type: "screen_browser_policy", policy: { generation: 3, agentAccess: false, blockedBrowserHosts: ["example.com"] } });
+  for (let i = 0; i < 5; i += 1) await settle();
+  assert.deepEqual(port.calls.filter(([name]) => name === "close").map(([, args]) => (args[1] as AgentTabRef).tabId), ["a", "a", "b"]);
+  assert.equal(checkAgentEgressUrl("https://other.org/").allowed, false);
+  h.relay.stop();
+  resetAgentBrowserPolicyFloor();
+  installAgentBrowserPolicy(OPEN_POLICY);
+});
+
+test("ScreenRelay emits deduplicated screen_tab_favicon before screen_tab_reply and re-emits on origin change", async () => {
+  const pngA = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const pngB = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+  let current: { origin: string; dataUrl: string } | null = { origin: "https://github.com", dataUrl: pngA };
+  const port = fakePort({
+    readTabFavicon: () => current,
+  });
+  const h = harness(port);
+  const socket = h.attach();
+  socket.sent.length = 0;
+
+  // First ok request on origin A: emits screen_tab_favicon BEFORE screen_tab_reply.
+  socket.receive({
+    type: "screen_tab_request",
+    id: `${EPOCH}.host0123456789abcdef-1:10`,
+    threadKey: "env:t",
+    budgetMs: 5_000,
+    deadlineAtMs: 6_000,
+    request: { op: "observe", tabRef: REF },
+  });
+  await settle();
+  assert.equal(socket.sent.length, 2);
+  assert.deepEqual(socket.sent[0], {
+    type: "screen_tab_favicon",
+    threadKey: "env:t",
+    tabId: REF.tabId,
+    origin: "https://github.com",
+    dataUrl: pngA,
+  });
+  assert.equal(socket.sent[1]?.["type"], "screen_tab_reply");
+
+  // Second ok request on same (tabId, origin): deduplicated (only screen_tab_reply sent).
+  socket.sent.length = 0;
+  socket.receive({
+    type: "screen_tab_request",
+    id: `${EPOCH}.host0123456789abcdef-1:11`,
+    threadKey: "env:t",
+    budgetMs: 5_000,
+    deadlineAtMs: 6_000,
+    request: { op: "observe", tabRef: REF },
+  });
+  await settle();
+  assert.equal(socket.sent.length, 1);
+  assert.equal(socket.sent[0]?.["type"], "screen_tab_reply");
+
+  // Origin changes to subdomain: re-emits screen_tab_favicon before screen_tab_reply.
+  current = { origin: "https://gist.github.com", dataUrl: pngB };
+  socket.sent.length = 0;
+  socket.receive({
+    type: "screen_tab_request",
+    id: `${EPOCH}.host0123456789abcdef-1:12`,
+    threadKey: "env:t",
+    budgetMs: 5_000,
+    deadlineAtMs: 6_000,
+    request: { op: "observe", tabRef: REF },
+  });
+  await settle();
+  assert.equal(socket.sent.length, 2);
+  assert.deepEqual(socket.sent[0], {
+    type: "screen_tab_favicon",
+    threadKey: "env:t",
+    tabId: REF.tabId,
+    origin: "https://gist.github.com",
+    dataUrl: pngB,
+  });
+  assert.equal(socket.sent[1]?.["type"], "screen_tab_reply");
+
+  // Non-PNG or oversized dataUrl is never emitted.
+  current = { origin: "https://svg.example.com", dataUrl: "data:image/svg+xml;base64,PHN2Zy8+" };
+  socket.sent.length = 0;
+  socket.receive({
+    type: "screen_tab_request",
+    id: `${EPOCH}.host0123456789abcdef-1:13`,
+    threadKey: "env:t",
+    budgetMs: 5_000,
+    deadlineAtMs: 6_000,
+    request: { op: "observe", tabRef: REF },
+  });
+  await settle();
+  assert.equal(socket.sent.length, 1);
+  assert.equal(socket.sent[0]?.["type"], "screen_tab_reply");
+  h.relay.stop();
 });

@@ -613,6 +613,34 @@ impl AcpFlavor for Antigravity {
             self.accounts.notify(instance_id);
         }
     }
+    fn session_started_with_init(
+        &self,
+        setup: &SessionSetup,
+        resumed: bool,
+        init: &InitializeInfo,
+    ) {
+        self.accounts.session_started_with_capabilities(
+            &self.profile_key(),
+            setup,
+            resumed,
+            init.agent_version.as_deref(),
+            init.auth_logout,
+            init.prompt_embedded_context,
+        );
+    }
+    fn session_started_for_instance_with_init(
+        &self,
+        instance_id: &str,
+        setup: &SessionSetup,
+        resumed: bool,
+        init: &InitializeInfo,
+    ) {
+        let before = self.observed_account();
+        self.session_started_with_init(setup, resumed, init);
+        if !instance_id.is_empty() && self.observed_account() != before {
+            self.accounts.notify(instance_id);
+        }
+    }
     fn config_options_updated(&self, options: &[Value]) {
         self.accounts
             .config_options_updated(&self.profile_key(), options);

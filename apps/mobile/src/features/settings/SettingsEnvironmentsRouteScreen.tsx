@@ -15,6 +15,7 @@ import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { AndroidHeaderIconButton } from "../../components/ui/AndroidScreenHeader";
 import { ConnectionEnvironmentRow } from "../connection/ConnectionEnvironmentRow";
+import { OfflineHubRecoveryBanner } from "../connection/OfflineHubRecoveryBanner";
 import { PullRequestRoutingSettings } from "../connection/PullRequestRoutingSettings";
 import { splitEnvironmentSections } from "../connection/environmentSections";
 import {
@@ -27,6 +28,7 @@ import { MachinePill } from "../fleet/MachinePill";
 import { useFleetMachines } from "../fleet/useFleetMachines";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { OnboardingDiagnosticsBanner } from "../../components/ui/OnboardingDiagnosticsBanner";
 import { selectHubEnvironmentId } from "../connection/hubEnvironment";
 import { useStoredHubEnvironment } from "../connection/useStoredHubEnvironment";
 import { HubAccessNotice } from "./HubAccessNotice";
@@ -171,8 +173,20 @@ export function SettingsEnvironmentsRouteScreen() {
           />
         </Pressable>
         {savedHub.error ? (
-          <Text className="px-4 text-sm text-danger-foreground">{savedHub.error}</Text>
+          <OnboardingDiagnosticsBanner error={savedHub.error} stage="pairing" />
         ) : null}
+        {localEnvironments
+          .filter((env) => env.connectionState === "error" && env.connectionError)
+          .slice(0, 1)
+          .map((env) => (
+            <OnboardingDiagnosticsBanner
+              key={`diag-${env.environmentId}`}
+              error={env.connectionError}
+              stage="connection"
+              onRetry={() => onReconnectEnvironment(env.environmentId)}
+              context={{ machine: env.environmentLabel }}
+            />
+          ))}
         {hub ? (
           <HubAccessNotice
             environmentId={hub.environmentId}
@@ -182,20 +196,54 @@ export function SettingsEnvironmentsRouteScreen() {
         ) : null}
       </View>
       {localEnvironments.length > 1 ? (
-        <View className="mb-3 flex-row items-center justify-between gap-2 px-1">
-          <MachinePill
-            machineName={hub?.environmentLabel ?? null}
-            onlineCount={onlineLocalCount}
-            totalCount={fleetMachines.length}
-            needsYouCount={fleetCounts.needsYou}
-            onPress={() => setFleetSheetOpen(true)}
+        <View className="mb-3 gap-2">
+          <View
+            testID="mobile-hub-concept-card"
+            className="gap-1 rounded-[20px] bg-grouped-card px-4 py-3"
+          >
+            <View className="flex-row items-center gap-2">
+              <View className="rounded-full bg-foreground px-2 py-0.5">
+                <Text className="font-goat-semibold text-[11px] leading-tight text-screen">
+                  {gt("Hub")}
+                </Text>
+              </View>
+              <Text className="min-w-0 flex-1 font-goat-semibold text-sm text-foreground" numberOfLines={1}>
+                {hub?.environmentLabel ?? gt("No Hub selected")}
+              </Text>
+            </View>
+            <Text className="text-xs leading-snug text-foreground-muted">
+              {gt("Always-on primary machine that coordinates your fleet, mobile sync, and bots.")}
+            </Text>
+          </View>
+          <OfflineHubRecoveryBanner
+            catalogReady={catalogReady}
+            immediate
+            environments={localEnvironments.map((env) => ({
+              environmentId: env.environmentId,
+              label: env.environmentLabel,
+              connectionState: env.connectionState,
+              isEnabled: env.isEnabled,
+            }))}
+            preferredHubId={hubEnvironmentId}
+            onSwitchToMachine={openEnvironment}
+            onPromoteToHub={savedHub.setHubEnvironment}
+            onRetryHub={onReconnectEnvironment}
           />
-          <Text tabular className="text-xs text-foreground-muted">
-            {gt("{online}/{total} online", {
-              online: onlineLocalCount,
-              total: fleetMachines.length,
-            })}
-          </Text>
+          <View className="flex-row items-center justify-between gap-2 px-1">
+            <MachinePill
+              machineName={hub?.environmentLabel ?? null}
+              onlineCount={onlineLocalCount}
+              totalCount={fleetMachines.length}
+              needsYouCount={fleetCounts.needsYou}
+              onPress={() => setFleetSheetOpen(true)}
+            />
+            <Text tabular className="text-xs text-foreground-muted">
+              {gt("{online}/{total} online", {
+                online: onlineLocalCount,
+                total: fleetMachines.length,
+              })}
+            </Text>
+          </View>
         </View>
       ) : null}
     </View>
@@ -318,6 +366,7 @@ export function SettingsEnvironmentsRouteScreen() {
               <ConnectionEnvironmentRow
                 environment={item}
                 expanded={false}
+                isHub={localEnvironments.length >= 2 && item.environmentId === hubEnvironmentId}
                 onToggle={() => openEnvironment(item.environmentId)}
                 opensDetails
                 onReconnect={onReconnectEnvironment}
@@ -333,11 +382,15 @@ export function SettingsEnvironmentsRouteScreen() {
         open={fleetSheetOpen}
         machines={fleetMachines}
         selectedEnvironmentId={hubEnvironmentId}
+        hubEnvironmentId={hubEnvironmentId}
         pinnedIds={fleetUi.pinnedIds}
         recentIds={fleetUi.recentIds}
         onClose={() => setFleetSheetOpen(false)}
         onSelectMachine={(environmentId) => {
           if (environmentId !== null) openEnvironment(environmentId);
+        }}
+        onSetHub={(environmentId) => {
+          void savedHub.setHubEnvironment(environmentId);
         }}
         onTogglePin={togglePinFleetMachine}
         onPairMachine={() => navigation.navigate("SettingsEnvironmentNew")}

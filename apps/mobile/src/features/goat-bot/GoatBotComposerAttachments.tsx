@@ -1,5 +1,6 @@
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import {
+  captureComposerPhoto,
   convertPastedImagesToAttachments,
   discardPastedImages,
   pickComposerFiles,
@@ -8,8 +9,10 @@ import {
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
 import * as Dialog from "../../components/ui/Dialog";
 import type { EnvironmentId } from "@goat/contracts";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { releaseUnusedComposerAttachmentFiles } from "../../state/use-composer-drafts";
 import { ComposerAttachmentButton } from "../threads/ComposerAttachmentButton";
+import { showComposerCameraRefusal } from "../threads/composerCameraRefusal";
 
 async function pickAttachments(
   kind: "media" | "files",
@@ -62,7 +65,7 @@ export interface GoatBotAttachmentPickTarget {
 async function takeIn(
   target: GoatBotAttachmentPickTarget,
   failureTitle: string,
-  read: () => Promise<{
+  read: (lifetime: AbortSignal) => Promise<{
     readonly picked: ReadonlyArray<DraftComposerAttachment>;
     readonly error: string | null | undefined;
   }>,
@@ -71,7 +74,7 @@ async function takeIn(
   if (!signal || signal.aborted) return;
   // Until the files are read, a photo may still be converted: the box is not empty.
   target.onIntake?.(1);
-  await read()
+  await read(signal)
     .then(
       ({ picked, error }) => {
         if (signal.aborted) {
@@ -92,10 +95,19 @@ async function takeIn(
     });
 }
 
-/** Picks photos or files for the GOAT Bot message being written. */
-export function goatBotAttachmentPick(target: GoatBotAttachmentPickTarget) {
-  return (kind: "media" | "files") =>
-    takeIn(target, "Could not attach file", () =>
+/** Picks photos or files, or takes a photo, for the GOAT Bot message being written. */
+export function goatBotAttachmentPick(target: GoatBotAttachmentPickTarget, gt: SafeGTFn) {
+  return (kind: "media" | "files" | "camera") =>
+    kind === "camera"
+      ? takeIn(target, gt("Could not take photo"), async (lifetime) => {
+          const result = await captureComposerPhoto({ existingCount: target.existingCount });
+          // The chat the camera was opened from; a later chat's lifetime is not this one.
+          if (result.refusal !== null && !lifetime.aborted) {
+            showComposerCameraRefusal(gt, result.refusal);
+          }
+          return { picked: result.attachments, error: result.error };
+        })
+      : takeIn(target, "Could not attach file", () =>
       pickAttachments(kind, target.existingCount, target.maxUploadBytes ?? undefined),
     );
 }
@@ -120,17 +132,19 @@ export function goatBotAttachmentPaste(target: GoatBotAttachmentPickTarget) {
   };
 }
 
-/** Adds photos or files to the GOAT Bot message being written. */
+/** Adds photos, a camera shot or files to the GOAT Bot message being written. */
 export function GoatBotAttachButton(
   props: GoatBotAttachmentPickTarget & { readonly disabled: boolean },
 ) {
-  const pick = goatBotAttachmentPick(props);
+  const gt = useSafeGT();
+  const pick = goatBotAttachmentPick(props, gt);
   return (
     <ComposerAttachmentButton
       disabled={props.disabled}
       supportsFiles={props.maxUploadBytes !== null}
       onPickMedia={() => pick("media")}
       onPickFiles={() => pick("files")}
+      onTakePhoto={() => pick("camera")}
     />
   );
 }

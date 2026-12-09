@@ -34,15 +34,66 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
         status: "granted",
         canAskAgain: true,
       })),
+      getCameraPermission: vi.fn(async () => ({
+        granted: true,
+        status: "granted",
+        canAskAgain: true,
+      })),
       onBarcodeScanned: null as ((result: { data: string }) => void) | null,
       dismissKeyboard: vi.fn(),
       scrollTo: vi.fn(),
+      scrollToEnd: vi.fn(),
+      clipboardText: "",
+      isDevice: true,
+      appVariant: "production" as string | undefined,
+      notificationStatus: "enabled" as "checking" | "enabled" | "disabled" | "unsupported",
+      appStateListeners: new Set<(state: string) => void>(),
+      backHandlers: new Set<() => boolean>(),
+      beforeRemoveListeners: new Set<(event: { preventDefault: () => void; data: { action: unknown } }) => void>(),
+      openSettings: vi.fn(),
     },
   };
 });
 
+vi.mock("expo-clipboard", () => ({
+  getStringAsync: vi.fn(async () => harness.clipboardText),
+}));
+vi.mock("expo-constants", () => ({
+  default: {
+    get expoConfig() {
+      return { extra: { appVariant: harness.appVariant } };
+    },
+  },
+}));
+vi.mock("expo-device", () => ({
+  get isDevice() {
+    return harness.isDevice;
+  },
+}));
+vi.mock("../../lib/useNotificationPermissionStatus", () => ({
+  useNotificationPermissionStatus: () => [harness.notificationStatus, vi.fn()],
+}));
+vi.mock("../agent-awareness/notificationPermissions", () => ({
+  requestAgentNotificationPermission: {},
+}));
+vi.mock("../../lib/runtime", () => ({
+  runtime: { runPromise: vi.fn(async () => ({ type: "denied", canAskAgain: false })) },
+}));
+
 vi.mock("react-native", () => ({
   ActivityIndicator: () => <span data-testid="spinner">Loading</span>,
+  AppState: {
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      harness.appStateListeners.add(listener);
+      return { remove: () => harness.appStateListeners.delete(listener) };
+    },
+  },
+  BackHandler: {
+    addEventListener: (_event: string, listener: () => boolean) => {
+      harness.backHandlers.add(listener);
+      return { remove: () => harness.backHandlers.delete(listener) };
+    },
+  },
   View: Children,
   Pressable: ({
     children,
@@ -59,7 +110,7 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
-  Linking: { openSettings: vi.fn() },
+  Linking: { openSettings: (...args: unknown[]) => harness.openSettings(...args) },
   Keyboard: { dismiss: () => harness.dismissKeyboard() },
   Platform: { OS: "ios" },
   StyleSheet: { absoluteFill: {} },
@@ -78,7 +129,21 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ b
 vi.mock("@react-navigation/native", () => ({
   StackActions: { replace: vi.fn() },
   useIsFocused: () => true,
-  useNavigation: () => ({ canGoBack: () => true, setOptions: harness.setOptions }),
+  useNavigation: () => ({
+    canGoBack: () => true,
+    goBack: vi.fn(),
+    dispatch: vi.fn(),
+    setOptions: harness.setOptions,
+    addListener: (
+      event: string,
+      listener: (evt: { preventDefault: () => void; data: { action: unknown } }) => void,
+    ) => {
+      if (event === "beforeRemove") harness.beforeRemoveListeners.add(listener);
+      return () => {
+        if (event === "beforeRemove") harness.beforeRemoveListeners.delete(listener);
+      };
+    },
+  }),
   useRoute: () => ({ name: "ConnectionsNew" }),
 }));
 vi.mock("@effect/atom-react", async () => {
@@ -92,7 +157,11 @@ vi.mock("expo-camera", () => ({
     harness.onBarcodeScanned = props.onBarcodeScanned ?? null;
     return null;
   },
-  useCameraPermissions: () => [harness.cameraPermission, harness.requestCameraPermission],
+  useCameraPermissions: () => [
+    harness.cameraPermission,
+    harness.requestCameraPermission,
+    harness.getCameraPermission,
+  ],
 }));
 vi.mock("expo-haptics", () => ({
   notificationAsync: vi.fn(async () => {}),
@@ -108,9 +177,15 @@ vi.mock("../../components/ui/ScreenScrollView", async () => {
       ref,
     }: {
       children?: ReactNode;
-      ref?: import("react").Ref<{ scrollTo: (opts: { y: number; animated?: boolean }) => void }>;
+      ref?: import("react").Ref<{
+        scrollTo: (opts: { y: number; animated?: boolean }) => void;
+        scrollToEnd: (opts?: { animated?: boolean }) => void;
+      }>;
     }) => {
-      useImperativeHandle(ref, () => ({ scrollTo: harness.scrollTo }));
+      useImperativeHandle(ref, () => ({
+        scrollTo: harness.scrollTo,
+        scrollToEnd: harness.scrollToEnd,
+      }));
       return <>{children}</>;
     },
   };
@@ -211,6 +286,7 @@ vi.mock("../../connection/penPairingPlatform", () => ({
   PenPairingBusyError: MockPenPairingBusyError,
   createMobilePenPairing: (...args: unknown[]) => harness.createMobilePenPairing(...args),
   getMobilePenMachines: () => harness.getMobilePenMachines(),
+  subscribePenNetworkPath: vi.fn(() => () => undefined),
 }));
 
 import { ConnectionsNewRouteScreen } from "./ConnectionsNewRouteScreen";
@@ -232,6 +308,13 @@ function setup(params: Params = { intent: "change-hub" }, dev = false) {
   harness.remove.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   harness.cameraPermission = null;
   harness.onBarcodeScanned = null;
+  harness.clipboardText = "";
+  harness.isDevice = true;
+  harness.appVariant = "production";
+  harness.notificationStatus = "enabled";
+  harness.appStateListeners.clear();
+  harness.backHandlers.clear();
+  harness.beforeRemoveListeners.clear();
   harness.penMachinesList.mockReset().mockResolvedValue([]);
   harness.recoverMachineIdentities.mockReset().mockResolvedValue([]);
   harness.getMobilePenMachines.mockReset().mockResolvedValue({
@@ -763,7 +846,9 @@ it("shows refused and not-paired reasons and lets the user scan again", async ()
     await Promise.resolve();
   });
 
-  expect(screen.container.textContent).toContain("could not reach the server for pairing");
+  expect(screen.container.textContent).toContain(
+    "Could not reach the machine for pairing. Check that your phone is online and GOAT Desktop is awake, then try again.",
+  );
 });
 
 it("still triggers Pen pairing for legacy goat:// QR scans and pasted Pen links", async () => {
@@ -1074,4 +1159,136 @@ it("renders PairingViewCard above PairingScanCard for goat2://pair?pen= deep lin
   const errorText = screen.container.textContent ?? "";
   expect(errorText.indexOf("Pairing failed")).toBeGreaterThanOrEqual(0);
   expect(errorText.indexOf("Pairing failed")).toBeLessThan(errorText.indexOf("Scan QR code"));
+});
+
+it("renders simulator no-camera recovery with 1-tap Paste pairing link and never mounts CameraView", async () => {
+  using screen = setup({ intent: "hub" }, false);
+  const pairFn = vi.fn(async () => ({ tag: "paired" as const, deviceId: "phone-1" }));
+  harness.createMobilePenPairing.mockResolvedValue({
+    pair: pairFn,
+    identified: vi.fn(async () => "completed" as const),
+    cancelActivePairing: vi.fn(async () => undefined),
+    discardPending: vi.fn(async () => undefined),
+  });
+  harness.isDevice = false;
+  harness.cameraPermission = { granted: true, status: "granted", canAskAgain: true };
+  harness.clipboardText = '  “goat2://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-”  ';
+  screen.rerender({ intent: "hub" });
+
+  expect(harness.onBarcodeScanned).toBeNull();
+  expect(screen.container.textContent).toContain("Camera unavailable on this device");
+
+  const pasteButton = Array.from(screen.container.querySelectorAll("button")).find((el) =>
+    el.textContent?.includes("Paste pairing link"),
+  );
+  expect(pasteButton).toBeDefined();
+  await act(async () => {
+    pasteButton?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(pairFn).toHaveBeenCalledWith("goat2://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-");
+});
+
+it("rejects wrong-channel goat2-dev:// links on a production build and non-GOAT QRs before dialing", async () => {
+  using screen = setup({ intent: "hub" }, false);
+  harness.cameraPermission = { granted: true, status: "granted", canAskAgain: true };
+  harness.appVariant = "production";
+  screen.rerender({ intent: "hub" });
+
+  await act(async () => {
+    harness.onBarcodeScanned?.({ data: "goat2-dev://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-" });
+    await Promise.resolve();
+  });
+  expect(harness.createMobilePenPairing).not.toHaveBeenCalled();
+  expect(harness.connect).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain("GOAT 2 Dev");
+
+  // Non-GOAT Wi-Fi QR is rejected without calling hub connect.
+  harness.clipboardText = "WIFI:S:HomeNet;T:WPA;P:secret;;";
+  const pasteButton = Array.from(screen.container.querySelectorAll("button")).find((el) =>
+    el.textContent?.includes("Paste pairing link"),
+  );
+  await act(async () => {
+    pasteButton?.click();
+    await Promise.resolve();
+  });
+  expect(harness.connect).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain("Not a GOAT pairing code");
+
+  // Bare 6-digit SAS code pasted into clipboard explains the verification flow without dialing.
+  harness.clipboardText = "482 917";
+  await act(async () => {
+    pasteButton?.click();
+    await Promise.resolve();
+  });
+  expect(harness.connect).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain("6-digit verification code");
+});
+
+it("shows inline denied camera recovery with Open Settings and refreshes permission on AppState active", async () => {
+  using screen = setup({ intent: "hub" }, false);
+  harness.cameraPermission = { granted: false, status: "denied", canAskAgain: false };
+  screen.rerender({ intent: "hub" });
+
+  expect(screen.container.textContent).toContain("Camera access is turned off");
+  const openSettingsBtn = Array.from(screen.container.querySelectorAll("button")).find((el) =>
+    el.textContent?.includes("Open Settings"),
+  );
+  expect(openSettingsBtn).toBeDefined();
+  act(() => openSettingsBtn?.click());
+  expect(harness.openSettings).toHaveBeenCalledOnce();
+
+  harness.getCameraPermission.mockClear();
+  await act(async () => {
+    for (const listener of harness.appStateListeners) listener("active");
+    await Promise.resolve();
+  });
+  expect(harness.getCameraPermission).toHaveBeenCalledOnce();
+});
+
+it("prompts on beforeRemove during active Pen pairing and calls cancelActivePairing({ discardPending: true }) on confirm and unmount", async () => {
+  using screen = setup({ intent: "hub" }, false);
+  const cancelActivePairing = vi.fn(async () => undefined);
+  const pairDeferred = Promise.withResolvers<{ tag: "superseded" }>();
+  let emitView: ((view: { tag: string; [key: string]: unknown }) => void) | undefined;
+  harness.createMobilePenPairing.mockImplementationOnce(
+    async (show: (view: { tag: string; [key: string]: unknown }) => void) => {
+      emitView = show;
+      return {
+        pair: vi.fn(() => pairDeferred.promise),
+        identified: vi.fn(async () => undefined),
+        cancelActivePairing,
+        discardPending: vi.fn(async () => undefined),
+      };
+    },
+  );
+  await act(async () => {
+    screen.edit("Pen link", "goat2://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-");
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  act(() => emitView?.({ tag: "code", code: "482917" }));
+
+  const preventDefault = vi.fn();
+  await act(async () => {
+    for (const listener of harness.beforeRemoveListeners) {
+      listener({ preventDefault, data: { action: { type: "GO_BACK" } } });
+    }
+  });
+  expect(preventDefault).toHaveBeenCalledOnce();
+  expect(harness.alert).toHaveBeenCalledWith(
+    "Cancel pairing?",
+    expect.stringContaining("verification code"),
+    expect.any(Array),
+  );
+
+  // Confirming "Cancel pairing" calls cancelActivePairing({ discardPending: true }).
+  const buttons = harness.alert.mock.calls.at(-1)?.[2] as Array<{ text: string; onPress?: () => void }>;
+  const confirmCancel = buttons.find((btn) => btn.text === "Cancel pairing");
+  await act(async () => {
+    confirmCancel?.onPress?.();
+    await Promise.resolve();
+  });
+  expect(cancelActivePairing).toHaveBeenCalledWith({ discardPending: true });
 });

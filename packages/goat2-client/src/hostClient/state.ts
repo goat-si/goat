@@ -181,6 +181,8 @@ export abstract class HostClientState {
   protected browserOwnersReady = new Map<string, string | undefined>();
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   protected lastSettings: HostSettings | null = null;
+  protected clientPresenceSeq = 0;
+  protected lastClientPresence: Omit<FrameOf<ClientFrame, "set_client_presence">, "type" | "seq"> | null = null;
   /** Whether the connected host injects external MCP servers into engine sessions (W4-3 Slice 2). */
   protected lastExternalMcpInjectionEnabled = false;
   readonly outbox: Outbox;

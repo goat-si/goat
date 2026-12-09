@@ -337,6 +337,21 @@ macro_rules! client_frame_remote_access {
                 id: String,
                 accept: bool,
             },
+            /// Approve or deny a machine signed into the same GOAT account waiting in
+            /// `host_status.accountJoinApprovals` on a locked Pen 2 mesh. Local UI socket only.
+            #[serde(deserialize_with = "closed_account_join_answer")]
+            #[schemars(extend("additionalProperties" = false))]
+            AccountJoinAnswer {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 8, max = 64), regex(pattern = r"^[0-9A-Fa-f ]{8,64}$"))]
+                id: String,
+                accept: bool,
+            },
             /// Mint a single-use Pen 2 machine invite token so another computer can join this fleet over relays.
             /// Never cached for replay (the reply holds a secret token). Local UI socket only.
             #[serde(deserialize_with = "closed_machine_invite_create")]

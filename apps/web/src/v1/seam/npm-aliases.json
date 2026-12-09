@@ -8,6 +8,8 @@
   "@goat/shared/chartJson": "packages/v1/shared/src/chartJson.ts",
   "@goat/shared/vizChartRuntime": "packages/v1/shared/src/vizChartRuntime.ts",
   "@goat/client-runtime/clock": "apps/web/src/v1/seam/packages/client-runtime/src/clock.ts",
+  "@goat/client-runtime/remote-reports": "packages/v1/client-runtime/src/remoteReports.ts",
+  "@goat/client-runtime/thread-link-paste": "packages/v1/client-runtime/src/threadLinkPaste.ts",
   "@noble/hashes/sha2": "apps/web/src/v1/seam/npm/noble-hashes-sha2.ts",
   "@v1/hint-tooltip": "apps/web/src/v1/seam/goat2/HintTooltip.tsx",
   "@v1/solar": "apps/web/src/v1/seam/goat2/solarEntry.ts",

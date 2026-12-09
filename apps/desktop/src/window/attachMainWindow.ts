@@ -47,12 +47,16 @@ export function attachPreviewWebviews(
       getSessionByPartition(partition: string): unknown;
     };
     readonly installGuestContextMenu: Subsystems["installGuestContextMenu"];
-    readonly prepareWebview: (contents: Electron.WebContents) => void | Promise<void>;
+    readonly previewManager: {
+      setMainWindow(win: BrowserWindow): void;
+      prepareWebview(contents: Electron.WebContents): void | Promise<void>;
+    };
   },
 ): void {
-  const { log, browserSessions, guestPreload, installGuestContextMenu, prepareWebview } = deps;
+  const { log, browserSessions, guestPreload, installGuestContextMenu, previewManager } = deps;
   // v1 DesktopWindow.ts:465-490: only our browser partition may attach, and the guest always runs the app's own
   // preload, whatever the element asked for.
+  previewManager.setMainWindow(win);
   win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     if (
       typeof params.partition !== "string" ||
@@ -75,7 +79,7 @@ export function attachPreviewWebviews(
   // v1 DesktopWindow.ts:585-588.
   win.webContents.on("did-attach-webview", (_event, contents) => {
     installGuestContextMenu(win, contents, log);
-    void prepareWebview(contents);
+    void previewManager.prepareWebview(contents);
   });
 }
 

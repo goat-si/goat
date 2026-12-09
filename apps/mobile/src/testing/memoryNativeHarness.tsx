@@ -241,6 +241,7 @@ vi.mock("../state/entities", () => ({
   useThreadShells: () => [],
   useQuietThreadShells: () => [],
   useAssistantMessageText: () => null,
+  useReasoningText: () => null,
   useProject: () => null,
   useProjects: () => {
     React.useSyncExternalStore(

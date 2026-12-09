@@ -5,6 +5,7 @@
 //! verified sender enforcement, and health reporting.
 
 pub mod handle;
+pub mod hub_ops;
 pub mod status;
 pub mod transport;
 
@@ -27,6 +28,9 @@ pub use handle::{
     CONTROL_PLANE_TRANSPORT_ENV, ClusterPeerConfig, ControlPlaneConfig, ControlPlaneError,
     ControlPlaneHandle, ControlPlaneMode, ControlTransportMode, resolve_control_timings,
     timings_preset,
+};
+pub use hub_ops::{
+    HubMutationOutcome, HubOpError, HubOpErrorKind, SetHubRequest, StepDownHubRequest,
 };
 pub use status::{
     ControlPlaneHealth, ControlPlaneState, ControlTimingsPreset, RaftMemberView, RaftServiceHealth,

@@ -703,7 +703,10 @@ impl Store {
                             Ok(()) => {}
                             // The cache cannot be written through the gate now; the next flush
                             // retries. Reading the thread does not depend on it.
-                            Err(e) if is_refusal(&e) => slot.stale = true,
+                            Err(e) if is_refusal(&e) => {
+                                slot.stale = true;
+                                self.want_flush();
+                            }
                             Err(e) => return Err(e),
                         }
                     }

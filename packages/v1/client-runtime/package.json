@@ -675,6 +675,14 @@
       "types": "./src/threadReference.ts",
       "default": "./src/threadReference.ts"
     },
+    "./remote-reports": {
+      "types": "./src/remoteReports.ts",
+      "default": "./src/remoteReports.ts"
+    },
+    "./thread-link-paste": {
+      "types": "./src/threadLinkPaste.ts",
+      "default": "./src/threadLinkPaste.ts"
+    },
     "./pull-request-project-filter": {
       "types": "./src/pullRequestProjectFilter.ts",
       "default": "./src/pullRequestProjectFilter.ts"
@@ -818,6 +826,14 @@
     "./goat2/memory": {
       "types": "./src/goat2/memoryMethods.ts",
       "default": "./src/goat2/memoryMethods.ts"
+    },
+    "./goat2/history-search": {
+      "types": "./src/goat2/historySearchMethods.ts",
+      "default": "./src/goat2/historySearchMethods.ts"
+    },
+    "./goat2/notifications": {
+      "types": "./src/goat2/notificationsMethods.ts",
+      "default": "./src/goat2/notificationsMethods.ts"
     },
     "./goat2/phone-hello": {
       "types": "./src/goat2/phoneHello.ts",

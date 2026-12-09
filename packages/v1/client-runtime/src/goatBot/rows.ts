@@ -173,6 +173,8 @@ export type GoatBotRow =
   | {
       readonly kind: "user";
       readonly id: string;
+      /** The message's id (search hits name it; \`id\` is the turn item's). Absent on a row still sending. */
+      readonly messageId?: string;
       /** This client's key for a message it is still sending; null once the server row exists. */
       readonly sendKey: string | null;
       /**
@@ -197,6 +199,8 @@ export type GoatBotRow =
   | {
       readonly kind: "bot";
       readonly id: string;
+      /** The answer's message id (search hits name it); absent on rows that are not one assistant message. */
+      readonly messageId?: string;
       /**
        * The list key and live-visual scope a client draws this reply under: `run-reply:<runId>:<n>` for the run's n-th
        * reply, so the streaming assistant text and the `user-notified:<seq>` bubble that replaces it at the run's end
@@ -621,6 +625,7 @@ export function buildGoatBotTimeline(input: {
       committed.push({
         kind: "user",
         id: item.id,
+        messageId: item.messageId,
         sendKey: null,
         requestKey: presentation?.requestKey ?? null,
         text: item.text,
@@ -694,6 +699,7 @@ export function buildGoatBotTimeline(input: {
         kind: "bot",
         id: item.id,
         renderKey: item.runId ? `run-reply:${item.runId}:${replyIndex}` : item.id,
+        messageId: item.messageId,
         text: item.text,
         createdAt: itemCreatedAt(item),
         tone,

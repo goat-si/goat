@@ -16,8 +16,8 @@
 //! when a linked pull request of its thread from that branch merged (never a fresh zero-commit
 //! branch via `merge-base --is-ancestor`, which belongs to `worktree_unchanged`), and the commit and
 //! local-change checks still apply (P5-07); other GOAT homes on this machine keep what they bind
-//! (`other_homes`, checked in the plan and again before each move); `bytes` is the measured size
-//! (`disk_usage`); no terminal bindings yet.
+//! (`other_homes`, checked in the plan and again before each move, as are live terminals and the
+//! merged pull request); `bytes` is the measured size (`disk_usage`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -26,9 +26,8 @@ use std::sync::{Arc, Weak};
 
 use goat2_contracts::ThreadCard;
 use goat2_contracts::storage_cleanup::{
-    CleanupPath, CleanupPreviewResponse, StorageCleanupKind, StorageCleanupOutcome,
-    StorageCleanupReport, StorageCleanupReportEntry, StorageCleanupRun, StorageCleanupRunState,
-    StorageCleanupTrigger, WorktreeCleanupRules,
+    CleanupPreviewResponse, StorageCleanupOutcome, StorageCleanupReport, StorageCleanupReportEntry,
+    StorageCleanupRun, StorageCleanupRunState, StorageCleanupTrigger, WorktreeCleanupRules,
 };
 
 use futures_util::{StreamExt, stream};
@@ -632,24 +631,7 @@ async fn run_pass_inner(
             }
         }
         for d in decisions {
-            let entry =
-                |outcome: StorageCleanupOutcome, reason: String| StorageCleanupReportEntry {
-                    kind: StorageCleanupKind::Worktree,
-                    outcome,
-                    reason: text(reason),
-                    path: Some(CleanupPath(
-                        d.facts.entry.path.to_string_lossy().into_owned(),
-                    )),
-                    project_path: Some(CleanupPath(
-                        d.facts.entry.repository.to_string_lossy().into_owned(),
-                    )),
-                    thread_id: d.owner.as_ref().map(|c| c.id.clone()),
-                    thread_title: d.owner.as_ref().map(|c| text(c.title.clone())),
-                    bytes: None,
-                    files: None,
-                    snapshot_ref: None,
-                    planned: None,
-                };
+            let entry = |outcome: StorageCleanupOutcome, reason: String| d.entry(outcome, reason);
             let Some(reason) = d.remove.clone() else {
                 entries.push(entry(StorageCleanupOutcome::Kept, d.keep.clone()));
                 continue;
@@ -751,7 +733,8 @@ async fn run_pass_inner(
                         return Some("contains a project checkout".into());
                     }
                     let homes = other_homes::read_async(host.inner.opts.data_dir.clone()).await;
-                    if let Some(why) = homes.reason(&path) {
+                    let open = host.inner.files.terminals().open_terminals().await;
+                    if let Some(why) = homes.reason(&path).or_else(|| open.reason(&path)) {
                         return Some(why);
                     }
                     let live = live_threads(host);
@@ -775,6 +758,15 @@ async fn run_pass_inner(
                             None => return Some("a thread changed since check".into()),
                             Some(c) if c.pinned_at.is_some() => {
                                 return Some("thread is pinned".into());
+                            }
+                            Some(c)
+                                if d.merged_pr.is_some_and(|n| {
+                                    let branch = d.facts.entry.branch.as_deref();
+                                    let pr = host.forge().merged_pr_for_card(c, &path, branch);
+                                    pr.map(|pr| pr.number) != Some(n)
+                                }) =>
+                            {
+                                return Some("pull request changed since check".into());
                             }
                             Some(c)
                                 if d.owner.as_ref().is_some_and(|prev| {

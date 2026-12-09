@@ -38,6 +38,7 @@ import {
   type DraftComposerImageAttachment,
 } from "./composerImages";
 import { imageMimeType } from "@goat/shared/image";
+import { videoMimeType } from "@goat/shared/video";
 import { uuidv4 } from "./uuid";
 
 export type UploadedMobileAttachment =
@@ -273,6 +274,7 @@ async function uploadFileBytes(
         sourcePath: file.uri,
         method: "POST",
         headers: { "Content-Type": composerAttachmentWireMimeType(attachment) },
+        lane: videoMimeType(attachment) !== null ? "video" : "default",
         signal,
       });
       if (result.status < 200 || result.status >= 300) {

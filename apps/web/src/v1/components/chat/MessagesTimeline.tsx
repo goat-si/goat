@@ -129,6 +129,7 @@ import {
   McpAppTimelineRow,
 } from "./TimelineAssistantRows";
 import { V2EventTimelineRow } from "./TimelineV2EventRow";
+import { RunEndChangedFilesRow } from "../../seam/components/chat/RunEndChangedFilesRow";
 import { useTimelineEndPin } from "./useTimelineEndPin";
 import { startTimelinePositionRestore } from "./useTimelinePositionRestore";
 import {
@@ -1621,6 +1622,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "worktree-setup" ? <WorktreeSetupTimelineRow row={row} /> : null}
       {row.kind === "cloud-run" ? <CloudRunTimelineRow row={row} /> : null}
       {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
+      {row.kind === "event" || row.kind === "work" ? <RunEndChangedFilesRow row={row} /> : null}
       {row.kind === "thread-cards" ? <TurnThreadCardsRow row={row} /> : null}
       {row.kind === "artifact-cards" ? <TurnArtifactCardsRow row={row} /> : null}
     </div>

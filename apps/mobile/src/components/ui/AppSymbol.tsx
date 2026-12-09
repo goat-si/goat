@@ -314,6 +314,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   power: IconPower,
   minus: IconMinus,
   "slash.circle": IconBan,
+  smartphone: IconDeviceMobile,
   "qrcode.viewfinder": IconQrcode,
   "point.3.connected.trianglepath.dotted": IconNetwork,
   flowchart: IconSitemap,

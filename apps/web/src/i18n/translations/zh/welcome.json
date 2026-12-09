@@ -66,5 +66,6 @@
   "welcome.providers.setupAction": "设置",
   "welcome.providers.skip": "暂时跳过",
   "welcome.providers.title": "连接你的代理",
-  "welcome.providers.unknown": "状态未知"
+  "welcome.providers.unknown": "状态未知",
+  "welcome.providers.zeroConnectedHint": "尚未连接任何代理。你可以先跳过，随时在模型选择器或设置 › 提供商中安装或登录。"
 }
