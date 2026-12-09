@@ -18,8 +18,9 @@ export interface BrowserWarmLimits {
 
 /**
  * SB-09: warm idle guests give way first when memory runs short. Elevated keeps the most recent idle tab for half the
- * time; critical hibernates every idle background tab after 20 s. Protected, agent, unknown and new tabs stay warm at
- * every level (selectWarmBrowserTabIds keeps them outside the cap).
+ * time; critical keeps none (a known-idle background tab hibernates as soon as its show request is older than the
+ * request grace). Protected, agent, unknown and new tabs stay warm at every level (selectWarmBrowserTabIds keeps them
+ * outside the cap).
  */
 export function browserWarmLimits(memory: BrowserMemoryTone): BrowserWarmLimits {
   if (memory === "critical") return { softCap: 0, idleTtlMs: 20_000 };

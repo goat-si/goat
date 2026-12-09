@@ -1122,7 +1122,8 @@ async fn start_launched(
         late_stops: HashMap::new(),
         late_deferred: HashSet::new(),
         idle_deadline: None,
-        terminals: terminal_watch::TerminalWatch::new(terminal_recheck, true),
+        // A resumed thread that is still busy is asked once it is quiet.
+        terminals: terminal_watch::TerminalWatch::new(terminal_recheck, !opened_active),
         native_code_mode_reported: native_code_mode,
         start_hold: None,
         exited: false,

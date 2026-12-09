@@ -40,18 +40,19 @@ pub(super) enum Terminals {
     Gone,
 }
 
-/// v1's rule: only an older Codex without the method, a complete empty page or an unloaded thread
-/// means none. Any other answer (an error, no answer, a page GOAT cannot read, a page with more to
-/// come) counts as running, so nothing is stopped on a guess.
+/// v1's rule (codexThreadStatuses.ts terminalsRunning): only an older Codex without the method, an
+/// empty page or an unloaded thread (v1 CodexExitedCommandItems.ts: unloading ended its terminals)
+/// means none. Any other answer (an error, no answer, a page GOAT cannot read) counts as running,
+/// so nothing is stopped on a guess. An empty page means none whatever its cursor, as in v1, so a
+/// cursor that never ends cannot hold the process forever.
 pub(super) fn terminals(result: &Result<Value, CallError>) -> Terminals {
     match result {
         Ok(page) => {
-            let empty = page
+            if page
                 .get("data")
                 .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty);
-            let last = page.get("nextCursor").is_none_or(Value::is_null);
-            if empty && last {
+                .is_some_and(Vec::is_empty)
+            {
                 Terminals::None
             } else {
                 Terminals::Running
@@ -63,7 +64,7 @@ pub(super) fn terminals(result: &Result<Value, CallError>) -> Terminals {
                 && error
                     .message
                     .to_ascii_lowercase()
-                    .contains("thread not found") =>
+                    .starts_with("thread not found") =>
         {
             Terminals::Gone
         }
@@ -99,9 +100,18 @@ impl TerminalWatch {
 
     /// A native subagent thread of this process.
     pub(super) fn note_thread(&mut self, thread: &str) {
-        if self.threads.len() < MAX_THREADS || self.threads.contains(thread) {
-            self.threads.insert(thread.to_string());
+        if self.threads.len() < MAX_THREADS && self.threads.insert(thread.to_string()) {
+            // A thread first seen while quiet is asked at once.
+            self.note_activity();
         }
+    }
+
+    /// A turn or one of its items moved (in any thread of this process). It may have started a
+    /// terminal, and a list sent before it may be stale: ask again once quiet. Called for every
+    /// such notification, also those handled in a batch with no quiet check between them.
+    pub(super) fn note_activity(&mut self) {
+        self.checked = false;
+        self.in_flight = None;
     }
 
     /// The threads to ask now (with the generation the answer must carry). A busy driver is asked
@@ -113,7 +123,7 @@ impl TerminalWatch {
         now: Instant,
     ) -> Option<(u64, Vec<String>)> {
         if !quiet {
-            self.checked = false;
+            self.note_activity();
             return None;
         }
         if self.in_flight.is_some() || (self.checked && self.recheck_at.is_none_or(|at| now < at)) {
@@ -201,12 +211,18 @@ mod tests {
         assert_eq!(terminals(&page(dev, Value::Null)), Terminals::Running);
         assert_eq!(
             terminals(&page(json!([]), json!("more"))),
-            Terminals::Running
+            Terminals::None,
+            "an empty page is none whatever its cursor (v1)"
         );
         assert_eq!(terminals(&Ok(json!({}))), Terminals::Running);
         assert_eq!(
             terminals(&rpc(-32600, "invalid params")),
             Terminals::Running
+        );
+        assert_eq!(
+            terminals(&rpc(-32600, "bad request: thread not found in cache")),
+            Terminals::Running,
+            "only Codex's own thread-not-found answer drops a thread"
         );
         assert_eq!(terminals(&rpc(-32603, "internal")), Terminals::Running);
         assert_eq!(
@@ -305,11 +321,45 @@ mod tests {
         let (stale, _) = watch.due(true, "own", now).unwrap();
         assert_eq!(watch.due(false, "own", now), None);
         watch.answered(stale, &[("own".into(), Terminals::None)], now);
+        assert_eq!(watch.deadline(), None, "the stale answer was dropped");
         let (fresh, _) = watch
             .due(true, "own", now)
             .expect("asked again after the turn");
         assert_ne!(fresh, stale);
         watch.answered(stale, &[("own".into(), Terminals::None)], now);
         assert!(watch.holds(), "the fresh list is still out");
+    }
+
+    #[test]
+    fn turn_activity_handled_in_a_batch_still_asks_once_quiet() {
+        // C-Gate P1: a turn that starts and ends inside one batch of queued events is never seen
+        // busy by the loop; its notifications alone must make the next quiet check ask.
+        let now = Instant::now();
+        let mut watch = TerminalWatch::new(RECHECK, true);
+        assert_eq!(watch.due(true, "own", now), None);
+        watch.note_activity();
+        let (generation, _) = watch.due(true, "own", now).expect("asked after the batch");
+        watch.answered(generation, &[("own".into(), Terminals::Running)], now);
+        assert!(watch.holds());
+        // Activity while a list is out drops that list: its answer may predate a new terminal.
+        let (out, _) = watch.due(true, "own", now + RECHECK).unwrap();
+        watch.note_activity();
+        watch.answered(out, &[("own".into(), Terminals::None)], now + RECHECK);
+        assert!(
+            watch.holds(),
+            "the dropped answer did not clear the running terminal"
+        );
+        assert!(watch.due(true, "own", now + RECHECK).is_some());
+    }
+
+    #[test]
+    fn a_subagent_thread_first_seen_while_quiet_is_asked_at_once() {
+        let now = Instant::now();
+        let mut watch = TerminalWatch::new(RECHECK, true);
+        watch.note_thread("sub-a");
+        let (_, threads) = watch
+            .due(true, "own", now)
+            .expect("asked for the new thread");
+        assert_eq!(threads, vec!["own".to_string(), "sub-a".into()]);
     }
 }

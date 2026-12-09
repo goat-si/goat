@@ -444,12 +444,24 @@ impl Actor {
     }
 
     pub(super) async fn handle_inbound(&mut self, inbound: Inbound) {
-        // SB-04: every native subagent thread of this process is asked for background terminals.
-        if let Inbound::Notification(notification) = &inbound
-            && let Some(thread) = notification_thread(notification)
-            && thread != self.codex_thread
-        {
-            self.terminals.note_thread(thread);
+        // SB-04: every native subagent thread of this process is asked for background terminals,
+        // and any turn or item movement (in any thread) asks again once quiet: a turn that starts
+        // and ends inside one batch of events is never seen busy by the loop.
+        if let Inbound::Notification(notification) = &inbound {
+            if let Some(thread) = notification_thread(notification)
+                && thread != self.codex_thread
+            {
+                self.terminals.note_thread(thread);
+            }
+            if matches!(
+                notification,
+                Notification::TurnStarted(_)
+                    | Notification::TurnCompleted(_)
+                    | Notification::ItemStarted(_)
+                    | Notification::ItemCompleted(_)
+            ) {
+                self.terminals.note_activity();
+            }
         }
         match inbound {
             Inbound::Notification(notification) => self.on_notification(notification).await,

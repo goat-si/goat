@@ -2262,6 +2262,52 @@ async fn a_background_terminal_keeps_the_process_until_codex_lists_none() {
 }
 
 #[tokio::test]
+async fn a_resumed_busy_thread_that_ends_with_a_terminal_running_keeps_the_process() {
+    // C-Gate P1: the resume answers busy and the foreign turn ends (leaving a dev server on a
+    // PTY) before the driver's loop ever sees it busy. The driver still asks, and stays busy
+    // until Codex lists no terminal.
+    let (mut entries, thread) = busy_resume_prefix();
+    entries.push(emit(json!({"method": "item/completed", "params": {"threadId": thread, "turnId": "foreign-turn",
+        "item": {"type": "commandExecution", "id": "exec-1", "command": "pnpm dev", "status": "completed", "processId": "p-1"}}})));
+    entries.push(turn_completed(&thread, "foreign-turn", "completed"));
+    entries.push(thread_idle(&thread));
+    let dev = json!([{"command": "pnpm dev", "cwd": "/w", "itemId": "exec-1", "processId": "p-1"}]);
+    entries.extend(terminals_list(90, &thread, dev));
+    entries.extend(terminals_list(91, &thread, json!([])));
+    let t = synthetic("busy-resume-terminal", entries);
+    let scratch = GateScratch::new("resume-terminals");
+    let stdin_log = scratch.path("stdin.jsonl");
+    let h = start(&t, RuntimeMode::ApprovalRequired, Some(&thread), |o| {
+        o.idle_timeout = Some(Duration::from_secs(60));
+        o.terminal_recheck = Duration::from_millis(600);
+        log_child_stdin(o, &stdin_log);
+    })
+    .await;
+    let opened = std::time::Instant::now();
+    while opened.elapsed() < Duration::from_millis(400) {
+        assert!(
+            h.session.has_pending_background_work(),
+            "busy while the resumed turn's terminal may run"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let settled = std::time::Instant::now();
+    while h.session.has_pending_background_work() {
+        assert!(
+            settled.elapsed() < Duration::from_secs(10),
+            "quiet once Codex lists no terminal"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let lists = child_read(&stdin_log)
+        .into_iter()
+        .filter(|(method, _)| method == "thread/backgroundTerminals/list")
+        .count();
+    assert_eq!(lists, 2, "asked after the batch, then after the recheck");
+    finish(h).await;
+}
+
+#[tokio::test]
 async fn resume_onto_an_active_thread_lists_turns_and_adopts() {
     // v1 CodexTurnStartGuard.ts:58-73,113-116: a resume that reports the thread busy is checked
     // with thread/turns/list before steering into the running turn.

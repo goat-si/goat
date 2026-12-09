@@ -95,7 +95,11 @@ pub const IDLE_TTL_OVERRIDE_MAX: Duration =
 /// [IDLE_TTL_OVERRIDE_MAX]; no value or an unreadable one keeps `default`.
 pub fn idle_ttl_override(raw: Option<&str>, default: Duration) -> Duration {
     match raw.map(str::trim).and_then(|text| text.parse::<u64>().ok()) {
-        Some(secs) => Duration::from_secs(secs).clamp(IDLE_TTL_OVERRIDE_MIN, IDLE_TTL_OVERRIDE_MAX),
+        // Clamped as seconds first: a huge number must not overflow Duration.
+        Some(secs) => Duration::from_secs(secs.clamp(
+            IDLE_TTL_OVERRIDE_MIN.as_secs(),
+            IDLE_TTL_OVERRIDE_MAX.as_secs(),
+        )),
         None => default,
     }
 }
@@ -197,6 +201,11 @@ mod tests {
         assert_eq!(
             idle_ttl_override(Some("86400"), default),
             IDLE_TTL_OVERRIDE_MAX
+        );
+        assert_eq!(
+            idle_ttl_override(Some("18446744073709551615"), default),
+            IDLE_TTL_OVERRIDE_MAX,
+            "a huge number is clamped, not an overflow"
         );
         assert_eq!(IDLE_TTL_OVERRIDE_MIN, Duration::from_secs(5));
         assert_eq!(
