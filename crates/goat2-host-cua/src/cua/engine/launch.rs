@@ -266,10 +266,38 @@ impl CuaAppEngine {
             let bound = bound_map.get_mut(&key).expect("bound above");
             bound.apply_input_guard_policy(Some(strict_guards));
             let tracker = cell_trackers.entry(tracker_key).or_default();
+            tracker.clipboard.observe(self.pasteboard.change_count());
             let path =
                 validate_menu_input(args.as_object().unwrap_or(&empty), bound, Some(tracker))
                     .map_err(|e| app_error(&e))?;
             (path, bound.pid, bound.window_id)
+        };
+        let menu_args = args.as_object().unwrap_or(&empty);
+        let copies_clipboard =
+            crate::cua::desktop::guards::is_copy_action("invoke_menu", menu_args, None);
+        let pastes = strict_guards_active(inner, &key)
+            && crate::cua::desktop::guards::is_paste_action("invoke_menu", menu_args, None, None);
+        inner.clipboard_copy_before = None;
+        inner.clipboard_intent = if pastes {
+            // Admitted above only on the cell's own copy; the dispatch checks it once more.
+            let owned = inner
+                .cell_trackers
+                .get(&(ctx.thread.clone(), ctx.cell_id.clone()))
+                .and_then(|t| t.clipboard.owned());
+            let Some(owned) = owned else {
+                return Err(app_error(
+                    &crate::cua::desktop::guards::clipboard_paste_refusal(),
+                ));
+            };
+            Some(crate::cua::desktop::clipboard_owner::ClipboardIntent::Paste { owned })
+        } else if copies_clipboard {
+            inner
+                .cell_tracker_mut(&ctx.thread, &ctx.cell_id)
+                .clipboard
+                .revoke();
+            Some(crate::cua::desktop::clipboard_owner::ClipboardIntent::Copy)
+        } else {
+            None
         };
         // C2 (goat-cu #356): macOS windowless `invoke_menu` omits `window_id` when `window_id == 0`.
         let forwarded = if bound_window_id > 0 {
@@ -284,6 +312,19 @@ impl CuaAppEngine {
             InputDispatch::Envelope(envelope) => envelope,
             InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
         };
+        if copies_clipboard {
+            let before = inner.clipboard_copy_before.take().flatten();
+            let sent = driver_error(&reply, Some("invoke_menu"), None).is_none();
+            let after = if sent {
+                crate::cua::desktop::clipboard_owner::settle_copy(&*self.pasteboard, before).await
+            } else {
+                None
+            };
+            inner
+                .cell_tracker_mut(&ctx.thread, &ctx.cell_id)
+                .clipboard
+                .finish_copy(before, after);
+        }
         Ok(input_reply("invoke_menu", &reply, None))
     }
 
@@ -582,4 +623,12 @@ impl CuaAppEngine {
         }
         outcome
     }
+}
+
+/// True unless the bound window runs with strict input guards off (then paste needs no owner).
+fn strict_guards_active(inner: &Inner, key: &(ThreadId, String)) -> bool {
+    inner
+        .bound
+        .get(key)
+        .is_none_or(|b| b.strict_input_guards != Some(false))
 }

@@ -558,6 +558,8 @@ pub struct CellWindowTracker {
     seen: std::collections::HashMap<u64, Vec<(u64, Value)>>,
     targets: std::collections::HashMap<u64, std::collections::HashSet<String>>,
     armed: std::collections::HashMap<u64, SharedSheetTrigger>,
+    /// The cell's clipboard ownership: a paste is admitted only on this cell's own copy.
+    pub clipboard: super::clipboard_owner::CellClipboard,
 }
 impl CellWindowTracker {
     pub fn note_input(&mut self, pid: u64, target_id: &str) {

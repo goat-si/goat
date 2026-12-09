@@ -243,6 +243,8 @@ impl CuaAppEngine {
         app: &str,
         window_point: Option<(f64, f64)>,
     ) -> Result<Value, AppError> {
+        // Taken first so a call that stops before the driver leaves nothing for the next one.
+        let clipboard_intent = inner.clipboard_intent.take();
         let need = need_for(tool, &forwarded, Some(app));
         let now = now_ms();
         self.gate(inner, ctx, &need, now).await?;
@@ -412,10 +414,32 @@ impl CuaAppEngine {
         }
         let rpc_deadline =
             self.capped_input_rpc_deadline(tokio::time::Instant::now(), ctx.deadline, &forwarded);
+        // Same-cell paste: the clipboard must still hold the cell's own copy at the last moment
+        // before the driver posts the paste; a copy reads the counter it is measured against.
+        let copy_before = match clipboard_intent {
+            Some(crate::cua::desktop::clipboard_owner::ClipboardIntent::Paste { owned }) => {
+                if !crate::cua::desktop::clipboard_owner::paste_still_owned(
+                    owned,
+                    self.pasteboard.change_count(),
+                ) {
+                    return Err(app_error(
+                        &crate::cua::desktop::guards::clipboard_paste_refusal(),
+                    ));
+                }
+                None
+            }
+            Some(crate::cua::desktop::clipboard_owner::ClipboardIntent::Copy) => {
+                Some(self.pasteboard.change_count())
+            }
+            None => None,
+        };
         let mut reply = driver
             .call_envelope(tool, forwarded.clone(), rpc_deadline)
             .await;
         drop(span);
+        if copy_before.is_some() {
+            inner.clipboard_copy_before = copy_before;
+        }
         let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
         Self::record_driver_call_outcome_for_tool(inner, Some(tool), &reply.envelope);
         let mut driver_dropped = false;

@@ -450,6 +450,10 @@ struct Inner {
     /// Batch call keys `(thread, cell_id, call_id)` whose browser surface was already verified as
     /// native across all members during `preflight_batch` (`DF-410`).
     preflighted_browser_groups: HashSet<(ThreadId, String, u64)>,
+    /// What the next driver dispatch checks on the clipboard counter; `send_input_raw` takes it.
+    clipboard_intent: Option<crate::cua::desktop::clipboard_owner::ClipboardIntent>,
+    /// The counter read right before a copy was sent (`Some(None)` when it could not be read).
+    clipboard_copy_before: Option<Option<i64>>,
     observations: HashMap<ThreadId, ScreenObservations>,
     epoch: u64,
 }
@@ -660,6 +664,8 @@ pub struct CuaAppEngine {
     /// Through a helper, where `escape_tap_available` comes from: the running helper's overlay
     /// channel only, never a permission probe (NEW-P1-ESC).
     helper_escape_tap: Arc<callbacks::HelperEscapeTap>,
+    /// The system clipboard's change counter (same-cell paste ownership).
+    pasteboard: Arc<dyn crate::cua::desktop::clipboard_owner::PasteboardChangeCount>,
     /// Live broadcast of `CuaActivityState` for lifecycle status & NDJSON event stream.
     activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     /// Timeout waiting for fd 3 overlay hide `ack` before screenshot capture (default 250ms).

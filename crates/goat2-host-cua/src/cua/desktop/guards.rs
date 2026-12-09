@@ -439,6 +439,55 @@ pub fn is_paste_menu_item(element: Option<&GuardElement>) -> bool {
     })
 }
 
+pub fn is_copy_label(label: &str) -> bool {
+    ["copy", "cut", "복사", "오려두기", "잘라내기"]
+        .contains(&js_trim(label).to_lowercase().as_str())
+}
+
+pub fn is_copy_menu_item(element: Option<&GuardElement>) -> bool {
+    element.is_some_and(|e| {
+        bare_role(&e.role) == "menuitem" && (is_copy_label(&e.name) || is_copy_label(&e.raw_label))
+    })
+}
+
+/// A copy or cut the cell sends: `cmd`/`ctrl` + `c`/`x`, `ctrl+insert`, `shift+delete`, the
+/// Copy or Cut menu item, or an `invoke_menu` path ending in Copy or Cut. Its clipboard write is
+/// what makes the cell the clipboard's owner (see `clipboard_owner`).
+pub fn is_copy_action(
+    method: &str,
+    args: &Map<String, Value>,
+    element: Option<&GuardElement>,
+) -> bool {
+    if matches!(method, "click" | "press_key") && is_copy_menu_item(element) {
+        return true;
+    }
+    if method == "press_key" || method == "hotkey" {
+        let (key, modifiers) = resolve_key_press(args);
+        if ((key == "c" || key == "x") && (modifiers.contains("cmd") || modifiers.contains("ctrl")))
+            || (key == "insert" && modifiers.contains("ctrl"))
+            || ((key == "delete" || key == "forward_delete") && modifiers.contains("shift"))
+        {
+            return true;
+        }
+    }
+    method == "invoke_menu"
+        && args
+            .get("path")
+            .and_then(Value::as_array)
+            .and_then(|path| path.last())
+            .and_then(Value::as_str)
+            .is_some_and(is_copy_label)
+}
+
+/// The refusal every paste gets unless the cell owns the clipboard.
+pub fn clipboard_paste_refusal() -> crate::cua::screen_error::ScreenRunError {
+    const PASTE_MSG: &str = "Paste would insert the person's clipboard. Insert text with type(text, N); it restores the clipboard.";
+    let mut error = crate::cua::screen_error::fail("permission_denied", PASTE_MSG);
+    error.detail = Some("clipboard_paste_blocked".to_owned());
+    error.public_message = Some(PASTE_MSG);
+    error
+}
+
 /// v1 paste checks, in admission order; callers apply these only in strict mode.
 pub fn is_paste_action(
     method: &str,
@@ -597,6 +646,8 @@ pub struct GuardBound<'a> {
     pub window_bounds: Option<super::frames::Rect>,
     pub last_clicked_table_cell: Option<&'a Value>,
     pub strict_input_guards: Option<bool>,
+    /// True when the cell owns the clipboard (`clipboard_owner::CellClipboard::grants_paste`).
+    pub clipboard_owned_by_cell: bool,
 }
 
 pub struct GuardInput<'a> {
@@ -611,6 +662,9 @@ pub struct GuardInput<'a> {
     pub last_clicked_table_cell: Option<&'a Value>,
     pub drag_endpoints: Option<Vec<DragEndpointGuard<'a>>>,
     pub strict: Option<bool>,
+    /// A paste is admitted only when this cell's own copy wrote the clipboard and nothing else
+    /// has written it since; everything else keeps `clipboard_paste_blocked`.
+    pub clipboard_owned_by_cell: bool,
 }
 
 /// Error codes match the v1 drag endpoint resolver.
@@ -696,6 +750,7 @@ pub fn build_guard_input<'a>(
         last_clicked_table_cell: bound.last_clicked_table_cell,
         drag_endpoints: endpoints,
         strict: bound.strict_input_guards,
+        clipboard_owned_by_cell: bound.clipboard_owned_by_cell,
     })
 }
 
@@ -726,9 +781,26 @@ pub struct Admission {
     pub refused: Option<crate::cua::screen_error::ScreenRunError>,
     pub clicked_table_cell: Option<Value>,
     pub clear_clicked_table_cell: bool,
+    /// The admitted input copies or cuts: the dispatch settles clipboard ownership for the cell.
+    pub copies_clipboard: bool,
+    /// The admitted input pastes on the cell's clipboard ownership: the dispatch checks the
+    /// clipboard again right before sending it.
+    pub pastes_cell_clipboard: bool,
 }
 
 pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
+    let mut admission = admit_desktop_input_checks(input);
+    if admission.refused.is_none() {
+        admission.copies_clipboard = is_copy_action(input.method, input.args, input.element);
+        admission.pastes_cell_clipboard = input.strict != Some(false)
+            && input.clipboard_owned_by_cell
+            && (is_paste_menu_item(input.element)
+                || is_paste_action(input.method, input.args, None, None));
+    }
+    admission
+}
+
+fn admit_desktop_input_checks(input: &GuardInput<'_>) -> Admission {
     use crate::cua::screen_error::fail;
     let refuse = |code, detail: &'static str, public_message: &'static str, message: String| {
         let mut error = fail(code, message);
@@ -748,20 +820,19 @@ pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
         const MSG: &str = "Use setValue(target, text) to replace a field's whole value; type() inserts at the cursor.";
         return refuse("unsupported", "type_replace_unsupported", MSG, MSG.into());
     }
-    const PASTE_MSG: &str = "Paste would insert the person's clipboard. Insert text with type(text, N); it restores the clipboard.";
+    let paste_refused = || Admission {
+        refused: Some(clipboard_paste_refusal()),
+        ..Admission::default()
+    };
+    // A drag onto a Paste menu item is never a cell-owned paste.
     if guard
-        && (is_paste_menu_item(e)
+        && ((is_paste_menu_item(e) && !input.clipboard_owned_by_cell)
             || input
                 .drag_endpoints
                 .as_ref()
                 .is_some_and(|ends| ends.iter().any(|end| is_paste_menu_item(end.element))))
     {
-        return refuse(
-            "permission_denied",
-            "clipboard_paste_blocked",
-            PASTE_MSG,
-            PASTE_MSG.into(),
-        );
+        return paste_refused();
     }
     let bounds_error = |label: String| {
         format!(
@@ -788,13 +859,8 @@ pub fn admit_desktop_input(input: &GuardInput<'_>) -> Admission {
             }
         }
     }
-    if guard && is_paste_action(m, a, None, None) {
-        return refuse(
-            "permission_denied",
-            "clipboard_paste_blocked",
-            PASTE_MSG,
-            PASTE_MSG.into(),
-        );
+    if guard && !input.clipboard_owned_by_cell && is_paste_action(m, a, None, None) {
+        return paste_refused();
     }
     if guard
         && matches!(m, "click" | "right_click")
@@ -1026,6 +1092,7 @@ mod policy_tests {
                     window_bounds: None,
                     last_clicked_table_cell: None,
                     strict_input_guards: strict,
+                    clipboard_owned_by_cell: false,
                 };
                 let input = build_guard_input(method, &a, &bound, None, |_| None).unwrap();
                 assert_eq!(
@@ -1068,6 +1135,7 @@ mod policy_tests {
                     last_clicked_table_cell: if kind == 2 { Some(&cell) } else { None },
                     drag_endpoints: None,
                     strict,
+                    clipboard_owned_by_cell: false,
                 };
                 assert_eq!(
                     admit_desktop_input(&input).refused.is_some(),
@@ -1085,6 +1153,7 @@ mod policy_tests {
             window_bounds: None,
             last_clicked_table_cell: None,
             strict_input_guards: Some(false),
+            clipboard_owned_by_cell: false,
         };
         let input = build_guard_input("type_text", &a, &bound, None, |_| None).unwrap();
         assert_eq!(
@@ -1111,6 +1180,7 @@ mod policy_tests {
             last_clicked_table_cell: None,
             drag_endpoints: None,
             strict: None,
+            clipboard_owned_by_cell: false,
         };
         assert_eq!(
             admit_desktop_input(&input).refused.unwrap().code,
@@ -1179,6 +1249,7 @@ mod policy_tests {
                         last_clicked_table_cell: None,
                         drag_endpoints: None,
                         strict: None,
+                        clipboard_owned_by_cell: false,
                     },
                 ))
             },
@@ -1205,6 +1276,7 @@ mod policy_tests {
             window_bounds: None,
             last_clicked_table_cell: None,
             strict_input_guards: Some(false),
+            clipboard_owned_by_cell: false,
         };
         let drag = args(json!({"fromEnd":{"x":1},"toEnd":{"y":2}}));
         let input = build_guard_input("drag", &drag, &bound, None, |_| None).unwrap();
@@ -1388,6 +1460,7 @@ mod policy_tests {
                 window_bounds: None,
                 last_clicked_table_cell: None,
                 strict_input_guards: Some(true),
+                clipboard_owned_by_cell: false,
             };
             let input = build_guard_input("press_key", &a, &bound, None, |_| None).unwrap();
             let err = admit_desktop_input(&input)
@@ -1404,5 +1477,135 @@ mod policy_tests {
                 "must not block non-paste chord {chord}"
             );
         }
+    }
+
+    fn clipboard_admission(
+        method: &str,
+        a: &Map<String, Value>,
+        el: Option<&GuardElement>,
+        owned: bool,
+        strict: Option<bool>,
+    ) -> Admission {
+        let bound = GuardBound {
+            app_id: "TextEdit",
+            bundle_id: Some("com.apple.TextEdit"),
+            elements_by_token: None,
+            frames: None,
+            frames_basis: None,
+            window_bounds: None,
+            last_clicked_table_cell: None,
+            strict_input_guards: strict,
+            clipboard_owned_by_cell: owned,
+        };
+        let mut input = build_guard_input(method, a, &bound, None, |_| None).unwrap();
+        input.element = el;
+        admit_desktop_input(&input)
+    }
+
+    #[test]
+    fn paste_needs_the_cells_own_clipboard_on_every_path() {
+        let menu_item = element("AXMenuItem", "Paste");
+        let cases: [(&str, Map<String, Value>, Option<&GuardElement>); 5] = [
+            ("press_key", args(json!({"key": "cmd+v"})), None),
+            ("press_key", args(json!({"key": "ctrl+v"})), None),
+            ("press_key", args(json!({"key": "shift+insert"})), None),
+            (
+                "invoke_menu",
+                args(json!({"path": ["Edit", "Paste"]})),
+                None,
+            ),
+            ("click", args(json!({})), Some(&menu_item)),
+        ];
+        for (method, a, el) in &cases {
+            let refused = clipboard_admission(method, a, *el, false, Some(true));
+            let err = refused.refused.expect("unowned paste refused");
+            assert_eq!(
+                err.detail.as_deref(),
+                Some("clipboard_paste_blocked"),
+                "{method} {a:?}"
+            );
+            let owned = clipboard_admission(method, a, *el, true, Some(true));
+            assert!(
+                owned.refused.is_none(),
+                "owned paste admitted: {method} {a:?}"
+            );
+            assert!(
+                owned.pastes_cell_clipboard,
+                "dispatch must re-check: {method} {a:?}"
+            );
+            assert!(!owned.copies_clipboard);
+        }
+        // Strict guards off: paste was never guarded, so there is nothing to re-check.
+        let loose = clipboard_admission("press_key", &cases[0].1, None, false, Some(false));
+        assert!(loose.refused.is_none() && !loose.pastes_cell_clipboard);
+    }
+
+    #[test]
+    fn drag_onto_paste_menu_item_stays_refused_even_when_owned() {
+        let menu_item = element("AXMenuItem", "Paste");
+        let a = args(json!({}));
+        let input = GuardInput {
+            method: "drag",
+            args: &a,
+            app_id: "TextEdit",
+            bundle_id: None,
+            element_token: None,
+            element: None,
+            placed: None,
+            window_bounds: None,
+            last_clicked_table_cell: None,
+            drag_endpoints: Some(vec![DragEndpointGuard {
+                element_token: None,
+                element: Some(&menu_item),
+                placed: None,
+                aimed: false,
+            }]),
+            strict: Some(true),
+            clipboard_owned_by_cell: true,
+        };
+        let err = admit_desktop_input(&input).refused.expect("refused");
+        assert_eq!(err.detail.as_deref(), Some("clipboard_paste_blocked"));
+    }
+
+    #[test]
+    fn copy_and_cut_are_recognized_and_other_chords_are_not() {
+        let copy_item = element("AXMenuItem", "복사");
+        for (method, a, el) in [
+            ("press_key", args(json!({"key": "cmd+c"})), None),
+            ("press_key", args(json!({"key": "ctrl+x"})), None),
+            (
+                "press_key",
+                args(json!({"key": "c", "modifiers": ["cmd"]})),
+                None,
+            ),
+            ("press_key", args(json!({"key": "ctrl+insert"})), None),
+            ("invoke_menu", args(json!({"path": ["Edit", "Copy"]})), None),
+            (
+                "invoke_menu",
+                args(json!({"path": ["편집", "오려두기"]})),
+                None,
+            ),
+            ("click", args(json!({})), Some(&copy_item)),
+        ] {
+            assert!(is_copy_action(method, &a, el), "{method} {a:?}");
+            assert!(
+                clipboard_admission(method, &a, el, false, Some(true)).copies_clipboard,
+                "{method} {a:?}"
+            );
+        }
+        for (method, a) in [
+            ("press_key", args(json!({"key": "c"}))),
+            ("press_key", args(json!({"key": "cmd+v"}))),
+            ("press_key", args(json!({"key": "cmd+a"}))),
+            ("invoke_menu", args(json!({"path": ["Edit", "Copy Style"]}))),
+            ("type_text", args(json!({"text": "cmd+c"}))),
+        ] {
+            assert!(!is_copy_action(method, &a, None), "{method} {a:?}");
+        }
+        assert!(!is_copy_action(
+            "click",
+            &args(json!({})),
+            Some(&element("AXButton", "Copy"))
+        ));
     }
 }

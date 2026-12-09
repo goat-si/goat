@@ -67,6 +67,7 @@ pub fn validate_menu_input(
     bound: &mut BoundWindow,
     tracker: Option<&mut CellWindowTracker>,
 ) -> Result<Vec<String>, Box<ScreenRunError>> {
+    let clipboard_owned_by_cell = tracker.as_ref().is_some_and(|t| t.clipboard.grants_paste());
     let path = args
         .get("path")
         .and_then(Value::as_array)
@@ -99,6 +100,7 @@ pub fn validate_menu_input(
         window_bounds: None,
         last_clicked_table_cell: None,
         strict_input_guards: bound.strict_input_guards,
+        clipboard_owned_by_cell,
     };
     let input = build_guard_input("invoke_menu", args, &guard, None, |_| None)
         .expect("menu input has no drag endpoints");
@@ -560,6 +562,7 @@ pub fn guard_bound(bound: &BoundWindow) -> GuardBound<'_> {
         window_bounds: bound.window_bounds,
         last_clicked_table_cell: bound.last_clicked_table_cell.as_ref(),
         strict_input_guards: bound.strict_input_guards,
+        clipboard_owned_by_cell: false,
     }
 }
 
@@ -654,6 +657,7 @@ pub fn prepare_desktop_input(
     tracker: Option<&mut CellWindowTracker>,
     driver: DriverVersions<'_>,
 ) -> Result<PreparedInput, Box<ScreenRunError>> {
+    let clipboard_owned_by_cell = tracker.as_ref().is_some_and(|t| t.clipboard.grants_paste());
     if !INPUT_METHODS.contains(&method) {
         return Err(Box::new(fail("unsupported", OBSERVE_AND_RETRY)));
     }
@@ -744,7 +748,10 @@ pub fn prepare_desktop_input(
         None
     };
     let admission = {
-        let view = guard_bound(bound);
+        let view = GuardBound {
+            clipboard_owned_by_cell,
+            ..guard_bound(bound)
+        };
         let input = build_guard_input(method, args, &view, element_token.as_deref(), |el| {
             resolve_token(el, bound)
         })
