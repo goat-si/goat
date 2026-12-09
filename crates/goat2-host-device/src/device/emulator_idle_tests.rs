@@ -299,7 +299,10 @@ async fn new_hub_leases_wait_while_an_idle_emulator_stops() {
     let lease = tokio::spawn(async move {
         let _lease = svc.acquire_hub_lease().await;
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Single-threaded runtime: yielding lets the lease task run until it parks on the claim.
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
     assert!(
         !lease.is_finished(),
         "a preview must not open on a stopping emulator's hub"
