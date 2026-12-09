@@ -115,11 +115,16 @@ test('a listed runtime wait state is exempt once, in its own file, on the line t
   const hint = 'const h = canOpen ? "Opens this agent\'s thread" : "Its thread is not available yet";\nconst x = "Exports are not available yet";\n';
   assert.deepEqual(placeholders(analyzePlaceholderSource('apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx', hint)), [2]);
   assert.deepEqual(placeholders(analyzePlaceholderSource('apps/mobile/src/features/threads/Other.tsx', hint)), [1, 2]);
+  // The exemption covers only the match inside the listed sentence, in the text the detector reads: a comment or a
+  // stub earlier on the same line never borrows it.
+  assert.deepEqual(placeholders(analyzeRustSource(cua, 'let _ = "Remote zoom is not available yet"; // Window bounds are not available yet for pointer input.\n')), [1]);
+  assert.deepEqual(placeholders(analyzeRustSource(cua, 'let _ = "Remote zoom is not available yet. Window bounds are not available yet for pointer input.";\n')), [1]);
+  assert.deepEqual(placeholders(analyzePlaceholderSource('apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx', 'export const h = "Exports are not available yet"; // Its thread is not available yet\n')), [1]);
 });
 test('a placeholder wait-state entry whose file or sentence is gone is a finding', () => {
   const files: Record<string, string> = {
     'crates/goat2-host-cua/src/cua/live_control.rs': 'fn b() { let _ = "Window bounds are not available yet for pointer input."; }\n',
-    'apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx': 'const h = "Its thread has not started";\n',
+    'apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx': 'const h = "Exports are not available yet"; // Its thread is not available yet\n',
   };
   const stale = stalePlaceholderWaitStateFindings('.', file => files[file]).map(x => x.file);
   assert.deepEqual(stale, ['apps/mobile/src/features/agent-awareness/remoteRegistration.ts', 'apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx']);

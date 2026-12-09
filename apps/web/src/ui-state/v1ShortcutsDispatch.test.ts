@@ -116,6 +116,21 @@ it("blocks remote pin and settle shortcuts with an explanation", () => {
   expect(command).not.toHaveBeenCalled();
 });
 
+it("says a remote shortcut waits for host status, not for a newer GOAT 2, before this host has reported its flags", () => {
+  const { pinnedAt: _pinnedAt, ...base } = Object.values(demoWorld().threads)[0]!.card;
+  const card = { ...base, id: "remote", machine: { nodeId: "peer", name: "Mac Studio" }, kind: "user" as const, archivedAt: null, settledOverride: "active" as const };
+  const deps = makeDeps("threads");
+  const command = vi.fn();
+  const notifyError = vi.fn();
+  const client = { command, remoteThreadCommands: () => null } as never;
+  for (const [key, label] of [["p", "Pin thread"], ["s", "Mark done"]]) {
+    const event = makeEvent(key!, { metaKey: true, shiftKey: true });
+    expect(dispatchDailyShortcut(event, { ...deps, client, state: { ...deps.state, ui: { ...deps.state.ui, threadId: card.id }, cards: { [card.id]: card } }, notifyError })).toBe(true);
+    expect(notifyError).toHaveBeenCalledWith(`${label} on Mac Studio waits for GOAT 2 on this machine to report what it forwards`);
+  }
+  expect(command).not.toHaveBeenCalled();
+});
+
 it("with a host that forwards thread commands, remote pin and settle shortcuts name the remote thread by its machine", async () => {
   const { pinnedAt: _pinnedAt, ...base } = Object.values(demoWorld().threads)[0]!.card;
   const machine = { nodeId: "peer", name: "Mac Studio" };

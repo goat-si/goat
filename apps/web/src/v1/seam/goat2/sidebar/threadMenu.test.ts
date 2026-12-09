@@ -292,6 +292,11 @@ describe("the menu of a thread on another machine", () => {
   });
 
   it("Project settings stays disabled and does nothing: this machine has no settings page for another machine's project", () => {
+    const unknown = threadMenuItems(card({ machine, projectId: "proj-remote" }), NOW, { remoteThreadCommands: null, remoteSideChatFork: null }).items;
+    for (const id of ["pin", "rename", "fork"]) {
+      expect(byId(unknown, id)?.disabled, id).toBe(true);
+      expect(byId(unknown, id)?.detail, id).toBe(`${byId(unknown, id)?.label} on Mac Studio waits for GOAT 2 on this machine to report what it forwards`);
+    }
     const remote = card({ machine, projectId: "proj-remote" });
     const forwarding = { remoteThreadCommands: true, remoteSideChatFork: true };
     const { items, snoozePresets } = threadMenuItems(remote, NOW, forwarding);
