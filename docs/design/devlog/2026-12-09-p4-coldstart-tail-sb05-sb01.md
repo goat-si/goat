@@ -78,9 +78,11 @@ On the branch (observed, this Mac):
 - Failing first (commit `3db793b6ea`, tests only, sources at base): `src/test/entryIsolation.test.ts` fails with
   `main.tsx -> scenes.ts`; `apps/desktop/src/mainPostPaint.test.ts` fails 4 of 4. (`app/afterFirstPaint.test.ts` fails
   only because the module did not exist yet; it is not counted as a fail-before proof.)
-- `pnpm --filter @goat2/web build` on the final head: entry chunk `index-*.js` 10,122,357 -> 10,119,727 bytes (-2,630 B);
-  new chunk `scenes-*.js` 2,838 bytes; `demoHost-*.js` unchanged at 276,582 bytes. The large SB-05 cut
-  (11,291,357 -> 10,003,035) is #4700's.
+- `pnpm --filter @goat2/web build`: entry chunk `index-*.js` 10,122,357 -> 10,119,727 bytes (-2,630 B) against
+  `3676f7f336`; after merging `origin/goat2` `3d6e7d8203` (#4794 demo presets touched `main.tsx` and
+  `entryIsolation.ts`), 10,122,847 -> 10,120,212 bytes (-2,635 B, base built with the two files from `3d6e7d8203`).
+  New chunk `scenes-*.js` 2,838 bytes. The large SB-05 cut (11,291,357 -> 10,003,035) is #4700's.
+- Playwright on the merged head: `inspector`, `liveoutput`, `minimap` and #4794's `demo-presets` specs, 9 passed.
 - `node --test 'src/**/*.test.ts'` in apps/desktop on the final head: 1264 tests, 1263 pass, 0 fail, 1 skipped.
 - `pnpm --filter @goat2/web test`: on `00494c7308` 6189 pass, 1 skipped, 1 timeout (`timelineEmbeds.test.tsx`); on
   `2b0f8b47c4`, run while a reviewer and Playwright loaded the Mac, 6183 pass, 1 skipped, 7 failed in 4 files none of
