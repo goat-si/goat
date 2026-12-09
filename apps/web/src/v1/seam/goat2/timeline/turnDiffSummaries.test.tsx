@@ -96,6 +96,30 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     const done = projectGoat2Lines("t", [...lines, makeLine(4, t, { type: "run.finished", runId: "r", outcome: "completed" })]);
     expect(deriveTurnDiffSummaries(done.visibleTurnItems, done.runs)[0]?.assistantMessageId).toBe("final");
   });
+  it("keeps a stopped run's checkpoint when its edit was cut off by the stop", () => {
+    const t = "2026-11-30T00:00:00.000Z";
+    const lines: LogLine[] = [
+      makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
+      makeLine(2, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "comment", t, { type: "assistant_message", messageId: "comment", text: "Editing", phase: "commentary", streaming: false }) }),
+      makeLine(3, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "edit", t, { type: "file_change", fileName: "a.txt", status: "interrupted" }) }),
+      makeLine(4, t, { type: "run.finished", runId: "r", outcome: "interrupted" }),
+    ];
+    const stopped = projectGoat2Lines("t", lines);
+    const hostTurns = [
+      { turn: 0, runId: null, status: "ready", capturedAt: t },
+      { turn: 1, runId: "r", status: "ready", capturedAt: t, files: { count: 2, additions: 3, deletions: 1 } },
+    ] as never;
+    const [summary] = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(stopped.visibleTurnItems, stopped.runs, undefined, hostTurns));
+    expect(summary).toMatchObject({ runId: "r", checkpointTurnCount: 1, status: "ready", assistantMessageId: "comment", filesTotal: { count: 2, additions: 3, deletions: 1 } });
+    // The host's turn list for the run fills in the files the cut-off item did not report.
+    const resolved = turnDiffFromHost(summary!, {
+      state: "ready", scope: "turn", runId: "r", turn: 1,
+      files: [{ path: "a.txt", changeType: "modified", additions: 2, deletions: 1 }, { path: "b.txt", changeType: "added", additions: 1, deletions: 0 }],
+      totals: { count: 2, additions: 3, deletions: 1 }, turns: [],
+    } as never);
+    expect(resolved.files.map((file) => file.path)).toEqual(["a.txt", "b.txt"]);
+  });
+
 
   it("shares in-flight host reads and restores settled results synchronously on remount", async () => {
     const t = "2026-11-30T00:00:00.000Z";

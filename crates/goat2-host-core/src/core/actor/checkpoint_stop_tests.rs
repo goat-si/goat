@@ -413,3 +413,76 @@ async fn a_stopped_starts_checkpoint_does_nothing_after_shutdown() {
         "the stopped start's checkpoint archived a ref after shutdown returned"
     );
 }
+
+/// A run stopped after it edited the folder keeps those edits as its turn's checkpoint: the turn
+/// list shows it `ready` with its file count, and the turn scope for that run lists the edited
+/// file. Every run that reached the engine seals the folder when it ends, stopped or not (v1
+/// CheckpointCaptureService captures on every terminal turn status).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_stopped_after_editing_files_keeps_its_turn_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _fake, repo, tid, first_run) = thread_in_repo(dir.path()).await;
+    let cwd = repo.to_string_lossy().into_owned();
+    std::fs::write(repo.join("a.txt"), "edited before the stop\n").unwrap();
+    std::fs::write(repo.join("b.txt"), "new before the stop\n").unwrap();
+
+    let answered = stop_promptly(&host, &tid).await;
+    assert_eq!(answered.run_id.as_ref(), Some(&first_run));
+    until("the stopped run to finish", Duration::from_secs(5), || {
+        host.store()
+            .fold(&tid)
+            .is_some_and(|f| f.active_run_id.is_none())
+    })
+    .await;
+    assert_eq!(
+        host.store().fold(&tid).unwrap().last_run_outcome,
+        Some(RunOutcome::Interrupted)
+    );
+    // The seal commits the folder first and writes the turn's file totals after it.
+    let list = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let list = host
+                .inner
+                .forge
+                .checkpoints()
+                .diff_list(
+                    &tid,
+                    &cwd,
+                    &goat2_contracts::DiffScope::Turn,
+                    Some(&first_run),
+                    false,
+                    None,
+                )
+                .await;
+            if list
+                .turns
+                .iter()
+                .any(|t| t.run_id.as_ref() == Some(&first_run) && t.files.is_some())
+            {
+                return list;
+            }
+            // discipline-allow: test-fixed-sleep polling a condition with a bound
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the stopped run's checkpoint and its file totals");
+    assert_eq!(
+        list.state,
+        goat2_contracts::DiffListState::Ready,
+        "{list:?}"
+    );
+    assert_eq!(list.run_id.as_ref(), Some(&first_run));
+    assert_eq!(list.turn, Some(1));
+    let mut paths: Vec<&str> = list.files.iter().map(|f| f.path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["a.txt", "b.txt"], "{list:?}");
+    let turn = list
+        .turns
+        .iter()
+        .find(|t| t.run_id.as_ref() == Some(&first_run))
+        .expect("the stopped run's turn is listed");
+    assert_eq!((turn.turn, turn.status.as_str()), (1, "ready"));
+    assert_eq!(turn.files.map(|f| f.count), Some(2));
+    host.shutdown().await;
+}
