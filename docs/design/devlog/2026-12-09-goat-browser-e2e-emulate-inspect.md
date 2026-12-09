@@ -165,6 +165,8 @@ fallback.rs; screenCellRow titles. Viewport minimum is 100 px (contract), not 20
   - Red proofs: the old `redactPreview` fails the new preview cases; without the post-`select!` reset the stop test
     fails; with the old drop-before-clear the retry test fails. The detached cancel-branch reset has no
     deterministic test (a stop through `Supervisor::cancel` ends the cell on the normal path).
+  - C-Gate round 2 (final): every round-1 finding fixed, no new P0/P1.
+- D: PR opened against `goat2` (fast CI is the merge gate; merging is the landing desk's call).
 
 ## Verification (2026-12-09, lidge, Linux)
 
