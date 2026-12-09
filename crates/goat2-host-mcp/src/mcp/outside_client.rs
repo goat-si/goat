@@ -275,7 +275,7 @@ pub(crate) fn check_outside_client_policy(
         | "pull_request.activity"
         | "queue.list"
         | "queue.read" => SCOPE_ORCHESTRATION_READ,
-        "host.diagnostics" => SCOPE_DIAGNOSTICS_READ,
+        "host.diagnostics" | "storage.usage" => SCOPE_DIAGNOSTICS_READ,
         "memory.search" | "memory.read" | "memory.source" | "memory.status" => SCOPE_MEMORY_READ,
         "memory.edit" | "memory.remember" | "memory.forget" => SCOPE_MEMORY_WRITE,
         "workspace.list" | "workspace.read" | "workspace.search" => SCOPE_FILESYSTEM_READ,

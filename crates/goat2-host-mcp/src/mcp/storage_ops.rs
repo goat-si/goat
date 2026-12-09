@@ -16,9 +16,6 @@ use sha2::{Digest, Sha256};
 
 use crate::api::{self, Caller, ErrorCode, McpHost, SurfaceResult};
 
-/// Lines of paths the approval card lists before it summarizes the rest.
-const APPROVAL_LIST_LINES: usize = 20;
-
 fn unavailable() -> SurfaceResult {
     SurfaceResult::err(
         ErrorCode::Unavailable,
@@ -84,20 +81,26 @@ pub async fn usage(host: &dyn McpHost, args: api::StorageUsageArgs) -> SurfaceRe
     }
 }
 
-/// The approval scope of one deletion: the exact `(id, token)` pairs and the call's key, so an
-/// approval never covers other items, the same items after they changed, or another call.
+/// The approval scope of one deletion: the exact \`(id, token)\` pairs and the call's key, so an
+/// approval never covers other items, the same items after they changed, or another call. Every
+/// part is length-prefixed, so no key or item text can shift bytes from one part into another.
 fn approval_digest(items: &[StorageCleanSelection], key: &str) -> String {
-    let mut pairs: Vec<String> = items
+    fn put(hasher: &mut Sha256, part: &str) {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let mut pairs: Vec<(&str, &str)> = items
         .iter()
-        .map(|i| format!("{}\u{0}{}", i.id, i.token))
+        .map(|i| (i.id.as_str(), i.token.as_str()))
         .collect();
-    pairs.sort();
+    pairs.sort_unstable();
     let mut hasher = Sha256::new();
-    hasher.update(b"storage.clean:v1\n");
-    hasher.update(key.as_bytes());
-    for pair in pairs {
-        hasher.update(b"\n");
-        hasher.update(pair.as_bytes());
+    hasher.update(b"storage.clean:v2");
+    put(&mut hasher, key);
+    hasher.update((pairs.len() as u64).to_le_bytes());
+    for (id, token) in pairs {
+        put(&mut hasher, id);
+        put(&mut hasher, token);
     }
     hasher
         .finalize()
@@ -106,20 +109,19 @@ fn approval_digest(items: &[StorageCleanSelection], key: &str) -> String {
         .collect()
 }
 
-/// What the person is shown: every path and size the approval covers (the first
-/// [APPROVAL_LIST_LINES], then a count).
+/// What the person is shown: every path and size the approval covers (GOAT 1
+/// \`storageApprovalText\`, StorageConsent.ts @916b5ccc1b2).
 fn approval_plan(items: &[StorageUsageItem], bytes: u64) -> String {
     let noun = if items.len() == 1 { "file" } else { "files" };
     let mut lines = vec![format!(
         "{} rotated log {noun} ({bytes} bytes):",
         items.len()
     )];
-    for item in items.iter().take(APPROVAL_LIST_LINES) {
-        lines.push(format!("{} ({} bytes)", item.path, item.bytes));
-    }
-    if items.len() > APPROVAL_LIST_LINES {
-        lines.push(format!("and {} more", items.len() - APPROVAL_LIST_LINES));
-    }
+    lines.extend(
+        items
+            .iter()
+            .map(|item| format!("{} ({} bytes)", item.path, item.bytes)),
+    );
     lines.join("; ")
 }
 
@@ -272,6 +274,44 @@ mod tests {
         );
         assert_ne!(approval_digest(&a, "k1"), approval_digest(&a[..1], "k1"));
         assert!(!approval_digest(&a, "k|1").contains('|'));
+    }
+
+    /// Under plain joining these two calls give the same bytes (key "k\nx\0t" with one item, key
+    /// "k" with two): an approval of the first must not cover the second's extra file.
+    #[test]
+    fn approval_digest_never_lets_key_text_stand_for_an_item() {
+        let one = [item("y", "u")];
+        let two = [item("x", "t"), item("y", "u")];
+        assert_ne!(
+            approval_digest(&one, "k\nx\u{0}t"),
+            approval_digest(&two, "k")
+        );
+        assert_ne!(
+            approval_digest(&[item("a\u{0}b", "c")], "k"),
+            approval_digest(&[item("a", "b\u{0}c")], "k")
+        );
+    }
+
+    #[test]
+    fn approval_plan_lists_every_path() {
+        let items: Vec<StorageUsageItem> = (0..200)
+            .map(|n| StorageUsageItem {
+                id: format!("rotated_logs:logs/h.log.{n}"),
+                kind: goat2_host_diagnostics::StorageItemKind::RotatedLogs,
+                path: format!("/data/logs/h.log.{n}"),
+                label: String::new(),
+                bytes: 1,
+                file_count: 1,
+                state: goat2_host_diagnostics::StorageItemState::Removable,
+                selected: true,
+                reason: String::new(),
+                token: "t".into(),
+            })
+            .collect();
+        let plan = approval_plan(&items, 200);
+        for n in 0..200 {
+            assert!(plan.contains(&format!("/data/logs/h.log.{n} ")), "{n}");
+        }
     }
 
     #[test]

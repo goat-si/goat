@@ -1184,6 +1184,14 @@ fn storage_guard_skips_rotated_log_replaced_with_same_size_and_mtime() {
         fs::read_to_string(&rotated_path).unwrap(),
         "SWAPPED-FILE!\n"
     );
+    // The file caught by the move aside went back under its name; nothing is left aside.
+    let aside: Vec<_> = fs::read_dir(dir.path().join("logs"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".storage-"))
+        .collect();
+    assert!(aside.is_empty(), "{aside:?}");
 }
 
 /// A logs folder replaced by a link after approval never leads the deletion outside it.
