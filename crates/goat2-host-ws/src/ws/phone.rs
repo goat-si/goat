@@ -600,29 +600,41 @@ async fn require_phone_speech_scope(
     next.run(req).await
 }
 
+/// The listed owner phone [require_owner_phone_account_access] admitted: its Noise key and when it
+/// was paired here (the account room key route asks Pen with both).
+#[derive(Debug, Clone)]
+pub(crate) struct VerifiedOwnerPhone {
+    pub(crate) noise_pub: String,
+    pub(crate) paired_at: String,
+}
+
 /// Runs after [require_paired_phone] on the owner-paired mobile account management routes
-/// (`/api/account/{status,logout,unbind,delete}`).
+/// (`/api/account/{status,logout,unbind,delete,room-key}`).
 ///
 /// Uses [Phones::session_grant] directly (NEVER [client_session_grant]): an unlisted
 /// `account_verified` browser session is rejected with 403, and a listed pairing must have
 /// `PhoneTrustLevel::Owner` plus both `settings:write` and `orchestration:operate`.
 async fn require_owner_phone_account_access(
     State(auth): State<PhoneAuth>,
-    req: axum::extract::Request,
+    mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let allowed = req
-        .extensions()
-        .get::<ConnectInfo<PhoneAddr>>()
-        .and_then(|ConnectInfo(PhoneAddr(client))| {
-            auth.phones.session_grant(&client.id, &client.noise_pub)
-        })
-        .is_some_and(|(trust_level, scopes)| {
-            trust_level == goat2_contracts::PhoneTrustLevel::Owner
+    let verified = req.extensions().get::<ConnectInfo<PhoneAddr>>().and_then(
+        |ConnectInfo(PhoneAddr(client))| {
+            let (trust_level, scopes) = auth.phones.session_grant(&client.id, &client.noise_pub)?;
+            let owner = trust_level == goat2_contracts::PhoneTrustLevel::Owner
                 && scopes.iter().any(|s| s == "settings:write")
-                && scopes.iter().any(|s| s == "orchestration:operate")
-        });
-    if !allowed {
+                && scopes.iter().any(|s| s == "orchestration:operate");
+            owner.then(|| VerifiedOwnerPhone {
+                noise_pub: client.noise_pub.clone(),
+                paired_at: auth
+                    .phones
+                    .paired_at(&client.id, &client.noise_pub)
+                    .unwrap_or_default(),
+            })
+        },
+    );
+    let Some(verified) = verified else {
         return crate::account_http::json_response(
             StatusCode::FORBIDDEN,
             json!({
@@ -630,7 +642,8 @@ async fn require_owner_phone_account_access(
                 "message": "Account management requires a listed owner phone pairing with settings:write and orchestration:operate scopes."
             }),
         );
-    }
+    };
+    req.extensions_mut().insert(verified);
     next.run(req).await
 }
 

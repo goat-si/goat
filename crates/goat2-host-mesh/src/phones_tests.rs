@@ -1704,3 +1704,103 @@ fn write_atomic_waits_out_a_reader_without_delete_sharing() {
     written.unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"two");
 }
+
+/// Removed phones are journaled with their removal time for the mesh-wide account room key rotation before the
+/// list changes; the journal survives a restart, a Pen that is not there and a Pen without an account room
+/// (it answers rotated=false), and it is dropped only after Pen recorded the keys.
+#[tokio::test]
+async fn removed_phones_are_journaled_until_pen_rotates_the_account_room_key() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A), phone(B, KEY_B)]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    assert_eq!(
+        phones.paired_at(A, KEY_A).as_deref(),
+        Some("2026-11-30T09:00:00Z")
+    );
+    assert_eq!(phones.paired_at(A, KEY_B), None);
+    let before = now_ms();
+    phones.remove(&[A.into()]).await.unwrap();
+    let pending = phones.pending_room_revocations();
+    assert_eq!(pending.keys().collect::<Vec<_>>(), [KEY_A]);
+    let removed_at = pending[KEY_A];
+    assert!(
+        removed_at >= before && removed_at <= now_ms(),
+        "the removal time travels with the key"
+    );
+    // a restart (no Pen running here) keeps it
+    let restarted = Arc::new(Phones::load(dir.path()));
+    assert_eq!(restarted.pending_room_revocations(), pending);
+    // Pen refusing, or holding no account room yet, keeps it
+    assert!(
+        !restarted
+            .flush_room_revocations_with(|_| async { false })
+            .await
+    );
+    assert_eq!(restarted.pending_room_revocations(), pending);
+    // Pen recording it drops it, with the original removal time
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let took = {
+        let seen = seen.clone();
+        restarted
+            .flush_room_revocations_with(move |removed| {
+                seen.lock().unwrap().push(removed);
+                async { true }
+            })
+            .await
+    };
+    assert!(took);
+    assert_eq!(*seen.lock().unwrap(), [pending]);
+    assert!(restarted.pending_room_revocations().is_empty());
+    let journal = dir
+        .path()
+        .join("mesh")
+        .join(room_revocations::ROOM_REVOCATIONS_FILE);
+    assert!(!journal.exists());
+
+    // an unreadable journal is moved aside and never blocks a later removal
+    std::fs::write(&journal, b"{oops").unwrap();
+    restarted.remove(&[B.into()]).await.unwrap();
+    assert_eq!(
+        restarted
+            .pending_room_revocations()
+            .keys()
+            .collect::<Vec<_>>(),
+        [KEY_B]
+    );
+}
+
+/// A journal that cannot be written never holds a removal back: the phone is removed, the removal reports
+/// NotSaved, and the revocation stays pending in memory for Pen.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unwritable_journal_keeps_the_revocation_in_memory_and_reports_not_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A)]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    // a folder where the journal file goes: reading it fails, so writing it is never attempted over it
+    std::fs::create_dir_all(
+        dir.path()
+            .join("mesh")
+            .join(room_revocations::ROOM_REVOCATIONS_FILE),
+    )
+    .unwrap();
+    assert!(matches!(
+        phones.remove(&[A.into()]).await,
+        Err(RemoveError::NotSaved)
+    ));
+    assert!(phones.rows().is_empty(), "removed anyway");
+    let held = phones.room_unjournaled.lock().unwrap().clone();
+    assert_eq!(held.keys().collect::<Vec<_>>(), [KEY_A]);
+    assert!(
+        !phones
+            .flush_room_revocations_with(|_| async { false })
+            .await
+    );
+    assert!(
+        phones.room_unjournaled.lock().unwrap().contains_key(KEY_A),
+        "kept while Pen refuses"
+    );
+    // Pen takes it: dropped from memory (the unreadable journal path still reports the flush incomplete)
+    let _ = phones.flush_room_revocations_with(|_| async { true }).await;
+    assert!(phones.room_unjournaled.lock().unwrap().is_empty());
+}

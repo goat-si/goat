@@ -469,11 +469,11 @@ func explainedRefusal(err error) bool {
 var ControlServices = map[string]bool{"goat2": true, "goat2-raft": true}
 
 // ControlStream reports whether a session with payload is control: mesh sync, a join, an account
-// session, a pairing, a phone's ask for direct addresses or a control service. tcp and every other
+// session (and its phone admission and room key sync), a pairing, a phone's ask for direct addresses or a control service. tcp and every other
 // service are metered.
 func ControlStream(p session.Payload) bool {
 	switch p.Stream {
-	case "mesh", "join", "account", "service-pair", "addrs":
+	case "mesh", "join", "account", "account-phone", "account-room-key", "service-pair", "addrs":
 		return true
 	case "service":
 		return ControlServices[p.Name]

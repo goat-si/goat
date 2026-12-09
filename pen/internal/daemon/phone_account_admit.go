@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -29,8 +28,6 @@ const (
 
 	maxAccountPhoneSessions  = 4
 	phoneAccountAdmitMaxBody = 4096
-	accountRoomKeyFile       = "account-room-key.json"
-	accountRoomKeyBytes      = 32
 )
 
 // PhoneAccountAdmitView is the sanitized view broadcast on `phone.account.watch` and returned by
@@ -59,16 +56,6 @@ type PhoneAccountAdmitAnswer struct {
 	Platform   string `json:"platform,omitempty"`
 	NoisePub   string `json:"noisePub,omitempty"`
 	Email      string `json:"email,omitempty"`
-}
-
-// AccountRoomKeyResult is returned by local control op `account.room.key` so the host can
-// deliver the 32-byte E2EE `pen-account-room-v1` key strictly over an already-admitted listed
-// phone Noise_IK session (never via auth.trygoat.ai or the relay).
-type AccountRoomKeyResult struct {
-	AccountID string `json:"accountId"`
-	MeshID    string `json:"meshId"`
-	RoomKey   string `json:"roomKey"`
-	RelayURL  string `json:"relayUrl,omitempty"`
 }
 
 type phoneAdmitEntry struct {
@@ -468,100 +455,4 @@ func (d *Daemon) watchPhoneAccountAdmits(ctx context.Context, c net.Conn, fail f
 			return
 		}
 	}
-}
-
-type persistedAccountRoomKey struct {
-	AccountID string `json:"accountId"`
-	MeshID    string `json:"meshId"`
-	Key       string `json:"key"`
-}
-
-// ensureAccountRoomKey returns (or mints once per accountId+meshId) the 32-byte E2EE room key
-// for `pen-account-room-v1`. Always fenced under acctSave so logout, account deletion, and
-// replaceMesh can never race or reuse a key from a previous mesh (P1 #5).
-func (d *Daemon) ensureAccountRoomKey() (AccountRoomKeyResult, error) {
-	d.acctSave.Lock()
-	defer d.acctSave.Unlock()
-
-	if d.isAccountDeleting() {
-		return AccountRoomKeyResult{}, errors.New("account deletion is in progress")
-	}
-	v := d.view()
-	if v == nil || v.Account == nil {
-		return AccountRoomKeyResult{}, errors.New("mesh is not bound to an account")
-	}
-	accountID := strings.TrimSpace(v.Account.AccountID)
-	d.mu.Lock()
-	if d.localAcct == nil {
-		d.mu.Unlock()
-		return AccountRoomKeyResult{}, errors.New("not signed in")
-	}
-	if accountID == "" {
-		accountID = strings.TrimSpace(d.localAcct.AccountID)
-	}
-	meshID := v.MeshID
-	if accountID == "" || meshID == "" {
-		d.mu.Unlock()
-		return AccountRoomKeyResult{}, errors.New("account or mesh id unavailable")
-	}
-	var keyCopy []byte
-	if len(d.localAcct.RoomKey) == accountRoomKeyBytes {
-		keyCopy = append([]byte(nil), d.localAcct.RoomKey...)
-	}
-	d.mu.Unlock()
-
-	if len(keyCopy) != accountRoomKeyBytes {
-		if d.st != nil {
-			var stored persistedAccountRoomKey
-			if ok, err := d.st.ReadJSON(accountRoomKeyFile, &stored); err == nil && ok &&
-				stored.AccountID == accountID && stored.MeshID == meshID {
-				if dec, err := ident.B64.DecodeString(stored.Key); err == nil && len(dec) == accountRoomKeyBytes {
-					keyCopy = dec
-				}
-			}
-		}
-		if len(keyCopy) != accountRoomKeyBytes {
-			keyCopy = make([]byte, accountRoomKeyBytes)
-			if _, err := rand.Read(keyCopy); err != nil {
-				return AccountRoomKeyResult{}, err
-			}
-			if d.st != nil {
-				if err := d.st.WriteJSON(accountRoomKeyFile, persistedAccountRoomKey{
-					AccountID: accountID,
-					MeshID:    meshID,
-					Key:       ident.B64.EncodeToString(keyCopy),
-				}, 0o600); err != nil {
-					zeroSecretBytes(keyCopy)
-					return AccountRoomKeyResult{}, err
-				}
-			}
-		}
-		d.mu.Lock()
-		if d.localAcct == nil || d.isAccountDeleting() {
-			d.mu.Unlock()
-			zeroSecretBytes(keyCopy)
-			return AccountRoomKeyResult{}, errors.New("not signed in")
-		}
-		zeroSecretBytes(d.localAcct.RoomKey)
-		d.localAcct.RoomKey = append([]byte(nil), keyCopy...)
-		d.mu.Unlock()
-	}
-	defer zeroSecretBytes(keyCopy)
-
-	return AccountRoomKeyResult{
-		AccountID: accountID,
-		MeshID:    meshID,
-		RoomKey:   ident.B64.EncodeToString(keyCopy),
-		RelayURL:  d.relayURL(),
-	}, nil
-}
-
-func (d *Daemon) clearAccountRoomKeyFile() error {
-	if d.st == nil {
-		return nil
-	}
-	if err := os.Remove(d.st.Path(accountRoomKeyFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
 }

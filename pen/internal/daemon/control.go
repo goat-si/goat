@@ -71,6 +71,12 @@ type Request struct {
 	Reason string `json:"reason,omitempty"`
 	// NoisePub is op service.dial's member Noise key, with NodeID and Name (servicedial.go).
 	NoisePub string `json:"noisePub,omitempty"`
+	// CallerNoisePub and CallerPairedAt are op account.room.key's listed phone (the host checked the
+	// pairing) and its RFC 3339 pairing time; RevokePhones is op account.room.rotate's removed phones
+	// (Noise key -> removal time in ms).
+	CallerNoisePub string           `json:"callerNoisePub,omitempty"`
+	CallerPairedAt string           `json:"callerPairedAt,omitempty"`
+	RevokePhones   map[string]int64 `json:"revokePhones,omitempty"`
 }
 
 // LsMember is a member as ls reports it.
@@ -469,7 +475,9 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	case "phone.account.answer":
 		return d.answerPhoneAccountAdmit(req.ID, req.Accept)
 	case "account.room.key":
-		return d.ensureAccountRoomKey()
+		return d.AccountRoomKeyForPhone(ctx, req.CallerNoisePub, req.CallerPairedAt)
+	case "account.room.rotate":
+		return d.RotateAccountRoomKey(ctx, req.RevokePhones)
 	case "adopt":
 		if err := d.adopt(ctx); err != nil {
 			return nil, err

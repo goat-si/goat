@@ -728,7 +728,6 @@ type LocalAccountState struct {
 	Identities     []login.AccountIdentity `json:"account_identities,omitempty"`
 	PushDeviceIDs  []string                `json:"pushDeviceIds,omitempty"`
 	EntitlementRaw []byte                  `json:"-"`
-	RoomKey        []byte                  `json:"-"`
 }
 
 func zeroSecretBytes(b []byte) {
@@ -852,7 +851,6 @@ func (d *Daemon) syncLocalAccountFromBinding(acct *mesh.Account) {
 	d.localAcct = &next
 	snapshot := next
 	snapshot.EntitlementRaw = nil
-	snapshot.RoomKey = nil
 	d.mu.Unlock()
 	if err := d.persistLocalAccountState(&snapshot); err != nil {
 		d.opt.Logf("%s: %v", accountStateFile, err)
@@ -1110,9 +1108,6 @@ func (d *Daemon) setLocalAccountStateGuarded(ctx context.Context, st *LocalAccou
 		if st == nil || !sharesBytes(prev.EntitlementRaw, st.EntitlementRaw) {
 			zeroSecretBytes(prev.EntitlementRaw)
 		}
-		if st == nil || !sharesBytes(prev.RoomKey, st.RoomKey) {
-			zeroSecretBytes(prev.RoomKey)
-		}
 	}
 	var nextTok string
 	var entToPersist []byte
@@ -1136,7 +1131,6 @@ func (d *Daemon) setLocalAccountStateGuarded(ctx context.Context, st *LocalAccou
 		}
 		cp := next
 		cp.EntitlementRaw = nil
-		cp.RoomKey = nil
 		snapshot = &cp
 	}
 	d.mu.Unlock()
@@ -1769,7 +1763,6 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 		hadEnt = len(prev.EntitlementRaw) > 0
 		hadAccount = hadEnt || strings.TrimSpace(prev.AccountID) != ""
 		zeroSecretBytes(prev.EntitlementRaw)
-		zeroSecretBytes(prev.RoomKey)
 		prev.Identities = nil
 		prev.PushDeviceIDs = nil
 		d.localAcct = nil
@@ -1777,7 +1770,7 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	d.mu.Unlock()
 	acctErr := d.persistLocalAccountState(nil)
 	entErr := d.persistEntitlementToken(nil)
-	roomKeyErr := d.clearAccountRoomKeyFile()
+	roomKeyErr := d.roomKeys.clear()
 	d.phoneAdmits.clearAll()
 	d.setSignedOutMarker(true)
 	// Cancel and mark all live login flights and any background account-join worker BEFORE releasing
@@ -2195,7 +2188,6 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	d.mu.Lock()
 	if st := d.localAcct; st != nil {
 		zeroSecretBytes(st.EntitlementRaw)
-		zeroSecretBytes(st.RoomKey)
 		st.Identities = nil
 		st.PushDeviceIDs = nil
 		d.localAcct = nil
@@ -2205,7 +2197,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
 	entFileErr := d.persistEntitlementToken(nil)
-	roomKeyErr := d.clearAccountRoomKeyFile()
+	roomKeyErr := d.roomKeys.clear()
 	var loginFileErr error
 	if d.st != nil {
 		if err := os.Remove(d.st.Path("login.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -2382,7 +2374,6 @@ func (d *Daemon) pruneLocalPushDevices(deviceIDs []string) (accountID string, un
 				cp.Identities = slices.Clone(st.Identities)
 				cp.PushDeviceIDs = slices.Clone(st.PushDeviceIDs)
 				cp.EntitlementRaw = nil
-				cp.RoomKey = nil
 				snapshot = &cp
 			}
 		}

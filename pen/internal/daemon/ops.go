@@ -300,9 +300,9 @@ func (d *Daemon) replaceMesh(store *mesh.Store, relays []string, name string) er
 		return err
 	}
 	// Atomically fence mesh store replacement with phone admissions, acctGen, and the E2EE room key
-	// under acctSave BEFORE publishing the new store so concurrent ensureAccountRoomKey or
+	// under acctSave BEFORE publishing the new store so a concurrent room key commit (commitRoomKey) or
 	// serveAccountPhone can never observe the new mesh paired with an old mesh's room key or epoch.
-	// Lock order: acctSave -> meshMu -> mu (matches ensureAccountRoomKey / serveAccountPhone).
+	// Lock order: acctSave -> meshMu -> mu, and acctSave -> roomKeys.mu (commitRoomKey).
 	d.acctSave.Lock()
 	d.meshMu.Lock()
 	d.store = store
@@ -310,13 +310,7 @@ func (d *Daemon) replaceMesh(store *mesh.Store, relays []string, name string) er
 	d.meshMu.Unlock()
 	d.acctGen++
 	d.phoneAdmits.clearAll()
-	d.mu.Lock()
-	if d.localAcct != nil && len(d.localAcct.RoomKey) > 0 {
-		zeroSecretBytes(d.localAcct.RoomKey)
-		d.localAcct.RoomKey = nil
-	}
-	d.mu.Unlock()
-	if err := d.clearAccountRoomKeyFile(); err != nil {
+	if err := d.roomKeys.clear(); err != nil {
 		d.opt.Logf("replaceMesh clear account room key: %v", err)
 	}
 	d.acctSave.Unlock()

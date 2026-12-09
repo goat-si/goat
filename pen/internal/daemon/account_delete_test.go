@@ -83,8 +83,16 @@ func TestDeleteAccountCascadeSixStepsControlOpsAndKeyZeroing(t *testing.T) {
 		},
 		PushDeviceIDs:  []string{"iphone-1", "pixel-2"},
 		EntitlementRaw: entRaw,
-		RoomKey:        roomKey,
 	})
+	a.d.roomKeys.mu.Lock()
+	a.d.roomKeys.cur = &roomKeyState{
+		AccountID: "acct_01DELETE", MeshID: a.d.view().MeshID, Epoch: 1, CreatedBy: a.d.nodeID,
+		RevokedPhones: map[string]int64{}, RevokedMembers: map[string]bool{}, Key: roomKey,
+	}
+	if err := a.d.roomKeys.saveLocked(); err != nil {
+		t.Fatalf("seed account room key: %v", err)
+	}
+	a.d.roomKeys.mu.Unlock()
 
 	// Verify account_state.json was persisted with 0600 permissions and no secrets on disk.
 	rawAcctState, err := os.ReadFile(a.st.Path(accountStateFile))
@@ -203,6 +211,9 @@ func TestDeleteAccountCascadeSixStepsControlOpsAndKeyZeroing(t *testing.T) {
 		if b != 0 {
 			t.Fatalf("roomKey[%d] = 0x%02x, want 0", i, b)
 		}
+	}
+	if _, err := os.Stat(a.st.Path(accountRoomStateFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s still present after completion: %v", accountRoomStateFile, err)
 	}
 
 	// Verify account.status after deletion reflects clean unbound zero-relay state.
