@@ -305,20 +305,24 @@ interface StartedThreadDetailsProps {
   readonly agents?: ReactNode;
 }
 
-/** The started thread's real v1 canvas and persistent floating details card. */
-export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp }: StartedThreadDetailsProps & { readonly children: ReactNode; readonly stamp?: ReactNode }) {
+/**
+ * The started thread's real v1 canvas and persistent floating details card. card is null while the thread is opening
+ * (its card has not arrived): the children keep their slot, so the thread's composer is the same element before and
+ * after the card lands (P4-C frame 1); preview sessions and the details card wait for the card.
+ */
+export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp }: Omit<StartedThreadDetailsProps, "card"> & { readonly card: ThreadCard | null; readonly children: ReactNode; readonly stamp?: ReactNode }) {
   const { anchor, handle, presentation, onPresentationChange } = useStartedThreadDetails();
   const ref = startedThreadRef(threadId);
   const open = useRightPanelStore((state) => selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, ref, presentation));
   return <V1Boundary data-started-thread-canvas="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
     <ChatCanvas composerOverlayElement={null}>
-      <PreviewSessionStack threadId={threadId} onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} />
+      {card ? <PreviewSessionStack threadId={threadId} onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} /> : null}
       {children}
-      <ThreadDetailsCard threadRef={startedThreadRef(threadId)} anchor={anchor} handle={handle} onPresentationChange={onPresentationChange}>
+      {card ? <ThreadDetailsCard threadRef={startedThreadRef(threadId)} anchor={anchor} handle={handle} onPresentationChange={onPresentationChange}>
         {(density) => <ThreadDetailsCloseContext value={() => closeStartedThreadPopover(threadId)}>
           <Details card={card} threadId={threadId} agents={agents} density={density} stamp={stamp} />
         </ThreadDetailsCloseContext>}
-      </ThreadDetailsCard>
+      </ThreadDetailsCard> : null}
     </ChatCanvas>
   </V1Boundary>;
 }

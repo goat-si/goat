@@ -52,7 +52,6 @@ export const openExternalUrl: typeof Api.openExternalUrl = async (url) => {
 };
 import { safeHttpUrl } from "./safeHttpUrl.ts";
 import { V1Boundary as Boundary } from "../V1Boundary.tsx";
-import { V1Fixture as Fixture } from "../fixture/V1Fixture.tsx";
 import { setGoat2Location, setGoat2Navigator } from "../npm/tanstack-react-router";
 import { installProviderPort as installPort, type ProviderPort } from "./providerPort";
 import {
@@ -183,7 +182,8 @@ export const getThreadConfirmations: typeof Api.getThreadConfirmations = () => {
 export const V1ProviderSubagentRow: typeof Api.V1ProviderSubagentRow = ProviderSubagentRow;
 export const V1AgentProviderIcon: typeof Api.V1AgentProviderIcon = AgentProviderIcon;
 export const V1AgentTimeLabel: typeof Api.V1AgentTimeLabel = AgentTimeLabel;
-export const V1Fixture: typeof Api.V1Fixture = Fixture;
+// P4-C: the ?v1fixture test page is its own chunk, so the production entry never carries it (entryIsolation.ts).
+export const loadV1Fixture: typeof Api.loadV1Fixture = () => import("../fixture/V1Fixture.tsx").then((m) => m.V1Fixture);
 export const prepareThreadShells: typeof Api.prepareThreadShells = prepareShells;
 export const RailAccountMenu: typeof Api.RailAccountMenu = AccountMenu;
 export const ThreadHeaderBreadcrumb: typeof Api.ThreadHeaderBreadcrumb = HeaderBreadcrumb;
