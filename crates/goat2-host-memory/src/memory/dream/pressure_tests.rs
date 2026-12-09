@@ -393,6 +393,47 @@ async fn red_first_pressure_dream_memory_md_stages_approval_instead_of_writing()
     );
 }
 
+#[tokio::test]
+async fn pressure_demotion_spares_an_l1_file_whose_own_slot_is_not_pressured() {
+    let dir = TempDir::new().unwrap();
+    let svc = open_at(dir.path());
+    let root = svc.memory_root().to_path_buf();
+    fs::write(root.join("USER.md"), pressured_user_md()).unwrap();
+    // MEMORY.md: raw size above 80% of its 2,500-char slot only because of metadata comment
+    // lines; its filtered prompt occupancy is under half the slot.
+    let mut mem = String::from("# Global Operating Rules\n");
+    for i in 0..26 {
+        mem.push_str(&format!(
+            "<!-- dream:l1 observed:2026-06-01 -->\n- Rule {i:02}: keep builds reproducible always.\n"
+        ));
+    }
+    let raw = mem.chars().count();
+    assert!(raw > 2_000 && raw < MEMORY_RULES_L1_MAX_CHARS, "raw {raw}");
+    fs::write(root.join("MEMORY.md"), &mem).unwrap();
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        false,
+        false,
+    );
+    let res = ran(svc.run_pressure_dream_if_due(t0()).await.unwrap());
+    assert!(res.pending_l1_approval.is_none());
+    let live = svc
+        .read_file("MEMORY.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(live, mem, "MEMORY.md is not pressured: nothing demoted");
+    let user = svc
+        .read_file("USER.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(dup_count(&user), 1);
+}
+
 async fn race_pending_during_gate(replace: bool) {
     let dir = TempDir::new().unwrap();
     let svc = open_at(dir.path());

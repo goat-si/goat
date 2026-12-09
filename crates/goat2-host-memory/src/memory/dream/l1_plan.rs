@@ -574,6 +574,21 @@ pub(super) async fn stage_l1_and_archive_plans(
     let mut conflicts = Vec::new();
     let mut duplicates_pruned: u32 = 0;
     let mut demoted_l2_groups: BTreeMap<String, Vec<ParsedBullet>> = BTreeMap::new();
+    // A Pressure Dream tightens the demotion budget only for files whose own slot is pressured.
+    let pressured: BTreeSet<&'static str> = if opts.pressure_only {
+        let root = service.memory_root().to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            goat2_memory::l1_pressure::measure_shared_l1_pressure(&root)
+                .into_iter()
+                .filter(|p| p.is_over_threshold())
+                .map(|p| p.path)
+                .collect()
+        })
+        .await
+        .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?
+    } else {
+        BTreeSet::new()
+    };
 
     // 1. Consolidate USER.md (<= 2,000 chars).
     let user_base_doc = match service.read_file("USER.md".to_owned(), false).await {
@@ -593,7 +608,7 @@ pub(super) async fn stage_l1_and_archive_plans(
             &base_content,
             user_l1_candidates,
             tombstones,
-            opts.pressure_only,
+            pressured.contains("USER.md"),
         );
         duplicates_pruned = duplicates_pruned.saturating_add(l1_plan.duplicates_pruned);
         if l1_plan.budget_full {
@@ -696,7 +711,7 @@ pub(super) async fn stage_l1_and_archive_plans(
             &seed_content,
             &combined_candidates,
             tombstones,
-            opts.pressure_only,
+            pressured.contains("MEMORY.md"),
         );
         duplicates_pruned = duplicates_pruned.saturating_add(l1_plan.duplicates_pruned);
         if l1_plan.budget_full {
