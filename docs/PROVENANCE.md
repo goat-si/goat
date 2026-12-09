@@ -33,6 +33,12 @@ It also marks its hover meta line `data-user-message-meta` and that line's time 
 
 GOAT 1 `apps/web/src/components/sidebar/SidebarUpdatePill.tsx:264-298` and `useUpdateEverything.ts:133-166,209-216,447-451` @ `916b5ccc1b2` group connected environments and show update details by tab. GOAT 2 adapts the sidebar badge to count distinct discovered targets with selectable updates after the first probe round settles; tab counts remain rows. SSH targets without an answering `goat2-host status` in the login's configured/default data directory are reported unavailable and supply no update rows. Routes and target merging remain unchanged.
 
+## Bot work out of mobile thread lists (2026-12-09, follows web #4739)
+
+| GOAT 2 | GOAT 1 source @ `916b5ccc1b2` | How |
+| --- | --- | --- |
+| `packages/v1/client-runtime/src/goatBot/visibility.ts` `goatBotObservationThreadKeys` | `packages/client-runtime/src/goatBot/visibility.ts` (`isVisibleWork`, `observedParents`) | adapted: GOAT 1's walk stopped at coding a bot launched and at any non-delegated launch; GOAT 2 hides any bot-dispatched thread (any `botWorkKind`, a bot launch) and walks every launch, as web's `botWorkOwnerOf` does. Deliberate difference: `docs/parity/bot-work-list-visibility.md` |
+
 ## P7 bot work rows on the wire (lane goat2_p7_host_events S5, 2026-12-05)
 
 | GOAT 2 | GOAT 1 source @ `916b5ccc1b2` | How |

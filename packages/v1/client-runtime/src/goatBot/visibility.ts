@@ -116,18 +116,23 @@ const recordsLaunchFrom = (
   );
 };
 
-// Coding work a thread launched and threads the user promoted are people's work: the walk up
-// from a bot thread stops there, and their own children fold as they do today.
-const isVisibleWork = (thread: GoatBotVisibilityThread) => {
-  const launcher = thread.source.launchedBy;
-  return (
-    launcher?.kind === "promotion" ||
-    thread.source.botWorkKind === "coding" ||
-    (launcher?.kind === "launch" && launcher.via !== "delegate_task")
-  );
-};
+/**
+ * Whether the thread's own record says a bot dispatched it, whatever for (web #4739,
+ * apps/web/src/threads/botCodingFold.ts botWorkOwnerOf): any work kind the host recorded, coding
+ * and kinds this client does not know included, its own work by GOAT 1's record, or a launch a bot
+ * made. A thread the user promoted is theirs.
+ */
+const isBotDispatchedWork = (thread: GoatBotVisibilityThread) =>
+  thread.source.launchedBy?.kind !== "promotion" &&
+  (thread.source.botWorkKind !== undefined ||
+    isGoatBotOwnWork(thread) ||
+    isGoatBotLaunch(thread.source.launchedBy));
 
-/** The threads this one observes for: its subagent parent and the thread that delegated it. */
+/**
+ * The threads this one hangs under: its subagent parent and the thread that launched it, by any
+ * route (as web walks a card's launcher). A promotion is the user taking the thread as theirs, so
+ * the walk stops there. A launcher on another machine names it; null is this thread's machine.
+ */
 function observedParents(thread: GoatBotVisibilityThread) {
   const parents: Array<{ readonly environmentId: EnvironmentId; readonly threadId: ThreadId }> = [];
   const { parentThreadId, relationshipToParent } = thread.lineage;
@@ -135,8 +140,8 @@ function observedParents(thread: GoatBotVisibilityThread) {
     parents.push({ environmentId: thread.environmentId, threadId: parentThreadId });
   }
   const launcher = thread.source.launchedBy;
-  // A task.create child on another host has no parent there, only this launch record.
-  if (launcher?.kind === "launch" && launcher.via === "delegate_task") {
+  // A task.create child or a launch on another host has no parent there, only this launch record.
+  if (launcher?.kind === "launch") {
     parents.push({
       environmentId: launcher.environmentId ?? thread.environmentId,
       threadId: launcher.threadId,
@@ -146,9 +151,10 @@ function observedParents(thread: GoatBotVisibilityThread) {
 }
 
 /**
- * Scoped keys of the threads lists leave to GOAT Bot: its conversation threads, its own work by
- * the thread's record (see isGoatBotOwnWork), whatever its rows or Home list now, and every
- * subagent or delegated child below them. Search and Show GOAT Bot threads still reach them.
+ * Scoped keys of the threads lists leave to GOAT Bot: its conversation threads, everything a bot
+ * dispatched by the thread's record (see isBotDispatchedWork), coding work too, running or
+ * finished, whatever its rows or Home list now, and every subagent, delegated or launched thread
+ * below them. Search and Show GOAT Bot threads still reach them.
  */
 export function goatBotObservationThreadKeys(input: {
   readonly threads: ReadonlyArray<GoatBotVisibilityThread>;
@@ -185,13 +191,12 @@ export function goatBotObservationThreadKeys(input: {
     if (
       isGoatBotConversationThreadId(thread.id) ||
       thread.source.botSession === true ||
-      isGoatBotOwnWork(thread) ||
+      isBotDispatchedWork(thread) ||
       (isListed(key, thread) && thread.source.launchedBy?.kind !== "promotion")
     ) {
       seeds.add(key);
       continue;
     }
-    if (isVisibleWork(thread)) continue;
     for (const parent of observedParents(thread)) {
       const parentKey = keyOf(parent.environmentId, parent.threadId);
       // A conversation or worker parent not loaded here is known by its id; a loaded one decides

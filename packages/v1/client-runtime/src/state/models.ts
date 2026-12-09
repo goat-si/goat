@@ -456,7 +456,7 @@ export function formatWorkingDurationLabel(elapsedMs: number): string {
 
 /**
  * What a thread row says about where the thread came from: the outside agent a cloud run came
- * via, or GOAT Bot for coding it sent, which stays in lists beside people's threads.
+ * via, or GOAT Bot for work it sent, where a list shows it (search, or Show GOAT Bot threads on).
  */
 export function threadOriginLabel(
   source: Pick<EnvironmentThreadShell["source"], "externalLauncher" | "launchedBy">,

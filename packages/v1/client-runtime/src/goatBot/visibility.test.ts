@@ -116,11 +116,11 @@ const hidden = (
 const SESSION = "goat-bot-session:conversation";
 
 describe("goatBotObservationThreadKeys", () => {
-  it("hides GOAT 2 bot sessions and their subagents", () => {
+  it("hides GOAT 2 bot sessions, their subagents and their coding work", () => {
     const session = thread("thr_123");
     const coding = thread("coding", { subagentOf: "thr_123" });
     const threads = [{ ...session, source: { ...session.source, botSession: true } }, thread("child", { subagentOf: "thr_123" }), { ...coding, source: { ...coding.source, botWorkKind: "coding" } }, thread("person")];
-    expect(hidden(threads)).toEqual([key("thr_123"), key("child")].toSorted());
+    expect(hidden(threads)).toEqual([key("thr_123"), key("child"), key("coding")].toSorted());
   });
 
   it("hides session threads by their id prefix only", () => {
@@ -143,7 +143,7 @@ describe("goatBotObservationThreadKeys", () => {
     );
   });
 
-  it("hides a chore the bot launched once its rows list it, and keeps coding it launched visible", () => {
+  it("hides a chore and the coding the bot launched, with their subagents", () => {
     const threads = [
       thread(SESSION),
       thread("channel-child-work:chore", { launchedBy: SESSION, workKind: "chore" }),
@@ -156,7 +156,12 @@ describe("goatBotObservationThreadKeys", () => {
       launchRow("channel-child-work:coding", "coding"),
     ];
     expect(hidden(threads, rows)).toEqual(
-      [key(SESSION), key("channel-child-work:chore"), key("chore-subagent")].toSorted(),
+      [
+        key(SESSION),
+        key("channel-child-work:chore"),
+        key("chore-subagent"),
+        key("channel-child-work:coding"),
+      ].toSorted(),
     );
   });
 
@@ -172,7 +177,7 @@ describe("goatBotObservationThreadKeys", () => {
     expect(hidden(threads, [launchRow("channel-child-work:chore", "chore")])).toEqual(all);
   });
 
-  it("hides general work by the thread's own bot work kind and keeps coding visible", () => {
+  it("hides bot work by the thread's own kind, coding and kinds this client does not know included", () => {
     const withKind = (
       id: string,
       botWorkKind: string,
@@ -182,26 +187,33 @@ describe("goatBotObservationThreadKeys", () => {
       return { ...base, source: { ...base.source, botWorkKind } };
     };
     const threads = [
-      // A launch in a worktree with no launcher work kind stays people's work today.
       withKind("general-launch", "general", { launchedBy: SESSION, worktreePath: "/wt/general" }),
       thread("general-subagent", { subagentOf: "general-launch" }),
       withKind("coding-launch", "coding", { launchedBy: SESSION, worktreePath: "/wt/coding" }),
-      // A kind a newer host writes is neither coding nor general: today's rules decide.
+      // A kind a newer host writes still names a bot's work, as web reads it.
       withKind("newer-launch", "review", { launchedBy: SESSION, worktreePath: "/wt/newer" }),
       withKind("promoted-general", "general", { launchedBy: SESSION, promoted: true }),
     ];
-    expect(hidden(threads)).toEqual([key("general-launch"), key("general-subagent")].toSorted());
+    expect(hidden(threads)).toEqual(
+      [key("general-launch"), key("general-subagent"), key("coding-launch"), key("newer-launch")].toSorted(),
+    );
   });
 
-  it("regression: hides a bot launch recorded before work kinds when it ran outside a worktree", () => {
+  it("regression: hides a bot launch recorded before work kinds, in a worktree or not", () => {
     const threads = [
       thread("channel-child-work:old-chore", { launchedBy: SESSION }),
       thread("channel-child-work:old-coding", { launchedBy: SESSION, worktreePath: "/wt/old" }),
-      // Without the bot's admission id, nothing on the thread proves it was a chore.
       thread("old-launch", { launchedBy: SESSION }),
+      // A person's launch with the same shape stays theirs.
+      thread("person-launch", { launchedBy: "person", worktreePath: "/wt/person" }),
     ];
-    expect(hidden(threads)).toEqual([key("channel-child-work:old-chore")]);
-    expect(hidden(threads, [taskRow()])).toEqual([key("channel-child-work:old-chore")]);
+    const all = [
+      key("channel-child-work:old-chore"),
+      key("channel-child-work:old-coding"),
+      key("old-launch"),
+    ].toSorted();
+    expect(hidden(threads)).toEqual(all);
+    expect(hidden(threads, [taskRow()])).toEqual(all);
   });
 
   it("hides a task's worker by its id in every environment, with its subagents", () => {
@@ -248,7 +260,8 @@ describe("goatBotObservationThreadKeys", () => {
     const threads = [
       thread("channel-child-work:chore", {
         environmentId: REMOTE,
-        launchedBy: SESSION,
+        // A person's launch, so only the row could hide it.
+        launchedBy: "person",
         worktreePath: "/wt/chore",
       }),
     ];
@@ -296,7 +309,7 @@ describe("goatBotObservationThreadKeys", () => {
     expect(hidden(threads)).toEqual([key("remote-task", REMOTE)]);
   });
 
-  it("stops at coding work a session launched; its own children keep today's folding", () => {
+  it("hides coding work a session launched with everything below it", () => {
     const threads = [
       thread(SESSION),
       thread("worktree", { launchedBy: SESSION, via: "thread_launch" }),
@@ -304,7 +317,9 @@ describe("goatBotObservationThreadKeys", () => {
       thread("worktree-task", { launchedBy: "worktree", via: "delegate_task" }),
       thread("worktree-subagent", { subagentOf: "worktree" }),
     ];
-    expect(hidden(threads, [taskRow()])).toEqual([key(SESSION)]);
+    expect(hidden(threads, [taskRow()])).toEqual(
+      [key(SESSION), key("worktree"), key("ssh-work"), key("worktree-task"), key("worktree-subagent")].toSorted(),
+    );
   });
 
   it("stops at a thread the user promoted to top level, even when a row lists it", () => {
@@ -433,9 +448,11 @@ describe("GOAT Bot work on another machine", () => {
     }
   });
 
-  it("keeps coding and work the destination never classified visible, as an older GOAT drops it", () => {
-    expect(hiddenRemote([remoteChore("remote-chore", { workKind: null })])).toEqual([]);
-    expect(hiddenRemote([remoteChore("remote-chore", { workKind: "coding" })])).toEqual([]);
+  it("hides coding and work the destination never classified by the bot's launch record", () => {
+    expect(hiddenRemote([remoteChore("remote-chore", { workKind: null })])).toEqual([key("remote-chore", BOX)]);
+    expect(hiddenRemote([remoteChore("remote-chore", { workKind: "coding" })])).toEqual([key("remote-chore", BOX)]);
+    // A person's launch to another machine stays theirs.
+    expect(hiddenRemote([remoteChore("remote-chore", { workKind: null, launchedBy: "person" })])).toEqual([]);
   });
 
   it("keeps a promoted thread visible even though it was the bot's chore", () => {
@@ -445,8 +462,9 @@ describe("GOAT Bot work on another machine", () => {
   it("hides each environment's chore by its own record when the same id exists elsewhere", () => {
     const threads = [
       remoteChore(),
-      remoteChore("remote-chore", { environmentId: REMOTE, workKind: "coding" }),
-      thread("remote-chore", { launchedBy: WORKER }),
+      // Same id, a person's launches: their own records keep them listed.
+      remoteChore("remote-chore", { environmentId: REMOTE, workKind: null, launchedBy: "person" }),
+      thread("remote-chore", { launchedBy: "person" }),
     ];
     expect(hiddenRemote(threads)).toEqual([key("remote-chore", BOX)]);
   });
@@ -535,21 +553,29 @@ it("hides current Home links only with matching remote launcher provenance", () 
     [...goatBotObservationThreadKeys({ threads, homeWork: links })]
       .filter((value) => threads.some((t) => key(t.id, t.environmentId) === value))
       .toSorted();
+  // "wrong" names another launcher, so its Home link does not hide it. "missing" lacks the launcher's
+  // environment, so its link does not match either, but its record names a bot conversation: the bot's work.
   expect(visibleKeys(refs)).toEqual(
-    [key("worker"), key("coding"), key("remote-coding", REMOTE)].toSorted(),
+    [key("worker"), key("coding"), key("remote-coding", REMOTE), key("missing", REMOTE)].toSorted(),
   );
+  // Bot coding leaves by its own record without Home's link (web #4739).
   expect(visibleKeys(refs.filter((ref) => ref.threadId !== "remote-coding"))).toEqual(
-    [key("worker"), key("coding")].toSorted(),
+    [key("worker"), key("coding"), key("remote-coding", REMOTE), key("missing", REMOTE)].toSorted(),
   );
 });
 
-it("does not carry the bot observation closure across a delegated child's top-level launch", () => {
+it("carries the bot observation closure across a delegated child's top-level launch", () => {
   const threads = [
     thread(SESSION),
     thread("delegate", { launchedBy: SESSION, via: "delegate_task" }),
     thread("launch", { launchedBy: "delegate", via: "thread_launch" }),
+    thread("person"),
+    thread("person-launch", { launchedBy: "person", via: "thread_launch" }),
   ];
-  expect([...goatBotObservationThreadKeys({ threads, homeWork: [] })]).not.toContain(key("launch"));
+  // What a bot's delegated child launches is the bot's work, as web walks a card's launcher.
+  const keys = [...goatBotObservationThreadKeys({ threads, homeWork: [] })];
+  expect(keys).toContain(key("launch"));
+  expect(keys).not.toContain(key("person-launch"));
   expect([
     ...goatBotObservationThreadKeys({
       threads,

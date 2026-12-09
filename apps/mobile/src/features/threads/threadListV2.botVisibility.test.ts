@@ -56,7 +56,7 @@ describe("threadListV2 with GOAT Bot threads", () => {
     expect(build(new Set([`${environmentId}:coding-child`]))).toEqual([]);
     expect(build(new Set())).toEqual(["coding-child"]);
   });
-  it("hides GOAT 2 bot sessions and their general work when bot conversations are off", () => {
+  it("hides GOAT 2 bot sessions and their general and coding work when bot conversations are off", () => {
     const session = (id: string, botId: string) => {
       const base = makeThread(id);
       return { ...base, source: { ...base.source, botSession: true, botId } };
@@ -67,9 +67,9 @@ describe("threadListV2 with GOAT Bot threads", () => {
       makeThread("child", {}, { by: "thr_member", via: "delegate_task" }),
       makeThread("coding", {}, { by: "thr_member", via: "thread_launch" }), makeThread("mine")];
     const hidden = goatBotObservationThreadKeys({ threads });
-    expect([...hidden].sort()).toEqual(["environment-1:child", "environment-1:general", "environment-1:thr_main", "environment-1:thr_member"]);
+    expect([...hidden].sort()).toEqual(["environment-1:child", "environment-1:coding", "environment-1:general", "environment-1:thr_main", "environment-1:thr_member"]);
     const ids = (keys?: ReadonlySet<string>) => buildThreadListV2Items({ threads, environmentId: null, searchQuery: "", now: NOW, hiddenBotThreadKeys: keys }).items.map((item) => String(item.thread.id)).sort();
-    expect(ids(hidden)).toEqual(["coding", "mine"]);
+    expect(ids(hidden)).toEqual(["mine"]);
     expect(ids()).toContain("thr_main");
     expect(ids()).toContain("thr_member");
     expect(ids()).toContain("general");
@@ -94,15 +94,15 @@ describe("threadListV2 with GOAT Bot threads", () => {
       .items.map((item) => String(item.thread.id))
       .toSorted();
 
-  it("gives bot observation threads and task workers no row and keeps coding work", () => {
-    expect(listed("", hiddenBotThreadKeys)).toEqual(["coding", "mine"]);
+  it("gives bot observation threads, task workers and the bot's coding work no row", () => {
+    expect(listed("", hiddenBotThreadKeys)).toEqual(["mine"]);
   });
 
   it("still finds hidden bot threads in search", () => {
     expect(listed("observer", hiddenBotThreadKeys)).toEqual(["observer"]);
   });
 
-  it("hides a bot's general work while bot threads are off, lists it when shown, and keeps its coding listed", () => {
+  it("hides a bot's general and coding work while bot threads are off, and lists it when shown", () => {
     const withKind = (thread: EnvironmentThreadShell, botWorkKind: string): EnvironmentThreadShell => ({
       ...thread,
       source: { ...thread.source, botWorkKind },
@@ -130,8 +130,9 @@ describe("threadListV2 with GOAT Bot threads", () => {
         .toSorted();
     // Show GOAT Bot threads off: the list reads the observation keys.
     const off = goatBotObservationThreadKeys({ threads: withKinds });
-    expect(ids(off)).toEqual(["coding", "coding-kind", "mine"]);
+    expect(ids(off)).toEqual(["mine"]);
     expect(ids(off, "general-kind")).toEqual(["general-kind"]);
+    expect(ids(off, "coding-kind")).toEqual(["coding-kind"]);
     // Show GOAT Bot threads on: nothing is held back; launched work folds under its launcher's
     // row as today's coding launch does, general work included.
     expect(ids()).toEqual(["channel-worker:work", SESSION, "mine", "observer"]);
@@ -175,7 +176,7 @@ describe("threadListV2 with GOAT Bot threads", () => {
       })
         .items.map((item) => String(item.thread.id))
         .toSorted();
-    expect(ids("", keys)).toEqual(["coding", "mine"]);
+    expect(ids("", keys)).toEqual(["mine"]);
     expect(ids("")).toEqual(expect.arrayContaining(["channel-member-bot:member"]));
     expect(ids("chore", keys)).toEqual(["channel-child-work:chore"]);
     expect(ids("member", keys)).toEqual(["channel-member-bot:member"]);

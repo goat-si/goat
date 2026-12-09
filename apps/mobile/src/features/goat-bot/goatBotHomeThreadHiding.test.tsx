@@ -466,6 +466,9 @@ const hiddenWork = () => {
   const hidden = fx.registry.get(hiddenGoatBotThreadKeysAtom);
   return workKeys.filter((item) => hidden.has(item));
 };
+// Threads every Home state hides by their own launch record (web #4739: a bot's work, coding too, never comes back to
+// Threads while GOAT Bot threads are hidden; search still finds it). Home's rule decides the rest (the fw workers).
+const byRecord = [key("env", "w1"), key("env", "c1"), key("env", "k1"), key("far", "r1")];
 const hiddenSet = () => [...fx.registry.get(hiddenGoatBotThreadKeysAtom)].sort();
 const setList = (result: unknown, environmentId = "env", botId = "main") =>
   fx.registry.set(fx.answer("channel.listBotThreads", environmentId, botId), result as never);
@@ -621,9 +624,9 @@ async function renderHome() {
 it("hides Home's current links and recorded chores, and opens each link from Home", async () => {
   setup();
   // Home closed: Threads already leaves out the current list's worker, coding and remote work.
-  // No bot conversation is loaded here, so the whole hide set is work.
+  // No bot conversation is loaded here, so the whole hide set is work; B-mac's bot launches leave by their record.
   const hidden = [...fx.registry.get(hiddenGoatBotThreadKeysAtom)].sort();
-  expect(hidden).toEqual([...workKeys].sort());
+  expect(hidden).toEqual(sorted([...workKeys, ...farLinks]));
   await using screen = await renderHome();
   await screen.openLink("Ship the release", "Work thread: Ship the release");
   await screen.openLink("Ship the release", "GOAT thread: Patch web");
@@ -636,7 +639,9 @@ it("hides Home's current links and recorded chores, and opens each link from Hom
   await screen.openLink("Finished 6", "Work thread: Finished 6", true);
   // Every Home link, and nothing else, opened from Home; the unlisted chore is hidden by its record.
   const opened = fx.openThread.mock.calls.map(([thread]) => key(thread.environmentId, thread.id));
-  expect(opened.sort()).toEqual(hidden.filter((item) => item !== key("env", "k1")));
+  expect(opened.sort()).toEqual(
+    hidden.filter((item) => item !== key("env", "k1") && !farLinks.includes(item)),
+  );
   // Show work's child reads and a peek of a task left the hidden set as it was.
   expect(
     fx.reads.some((read) => read.startsWith("channel.listChildWork") && read.includes('"t1"')),
@@ -650,10 +655,11 @@ it("hides Home's current links and recorded chores, and opens each link from Hom
   expect(screen.button("GOAT thread: Tidy logs")).toBeDefined();
 });
 
-it("lists Home's work again when its list read fails or a destination disconnects, while Home keeps its rows", async () => {
+it("lists Home-only work again when its list read fails, keeps bot launches out, while Home keeps its rows", async () => {
   setup();
   fx.registry.set(fx.config("far"), null);
-  expect(hiddenWork()).not.toContain(key("far", "r1"));
+  // A disconnected destination's coding stays out by its own launch record.
+  expect(hiddenWork()).toContain(key("far", "r1"));
   expect(hiddenWork()).toContain(key("env", "c1"));
   fx.registry.set(fx.config("far"), configOf(far));
   expect(hiddenWork()).toContain(key("far", "r1"));
@@ -663,7 +669,7 @@ it("lists Home's work again when its list read fails or a destination disconnect
       previousSuccess: Option.some(listed(rows, [remote])),
     }),
   );
-  expect(hiddenWork()).toEqual([key("env", "k1")]);
+  expect(hiddenWork()).toEqual(byRecord);
   await using screen = await renderHome();
   expect(screen.button("Actions for Ship the release")).toBeDefined();
 });
@@ -671,31 +677,29 @@ it("lists Home's work again when its list read fails or a destination disconnect
 it("hides nothing from Home while its first list read is pending, offline, or not permitted", () => {
   setup();
   setList(AsyncResult.initial(true));
-  expect(hiddenWork()).toEqual([key("env", "k1")]);
+  expect(hiddenWork()).toEqual(byRecord);
   setList(listed(rows, [remote]));
-  expect(hiddenWork()).toContain(key("env", "c1"));
-  // Offline the bot is not eligible, so Home stops governing and the legacy rule decides.
+  expect(hiddenWork()).toEqual(workKeys);
+  // Offline the bot is not eligible, so Home stops governing and the legacy rule decides: its rows still name the
+  // workers, and every bot launch stays out by its record.
   fx.registry.set(
     fx.connection("env"),
     AsyncResult.success([{ phase: "disconnected" }, Option.none()]),
   );
-  expect(hiddenWork()).not.toContain(key("env", "c1"));
+  expect(hiddenWork()).toEqual(workKeys);
   fx.registry.set(fx.connection("env"), connected);
-  expect(hiddenWork()).toContain(key("env", "c1"));
+  expect(hiddenWork()).toEqual(workKeys);
   fx.registry.set(fx.permission("channel.listBotThreads"), false);
-  expect(hiddenWork()).not.toContain(key("env", "c1"));
+  // Not permitted, the legacy rule decides as offline does.
+  expect(hiddenWork()).toEqual(workKeys);
 });
 
 it("returns Threads to the legacy rule when either visibility capability is withdrawn", () => {
   for (const missing of ["goatBotTaskThreadsPaged", "goatBotTaskLookupSearch"]) {
     setup();
     fx.registry.set(fx.config("env"), configOf(env, { [missing]: false }));
-    // Legacy hides task workers and chores, and lists coding launches.
-    expect(hiddenWork(), missing).toEqual([
-      key("env", "w1"),
-      key("env", "k1"),
-      ...[1, 2, 3, 4, 5, 6].map((n) => key("env", "fw" + n)),
-    ]);
+    // Legacy hides task workers by the bot's rows and every bot launch by its record, coding too.
+    expect(hiddenWork(), missing).toEqual(workKeys);
     // Returned, Home's rule decides again.
     fx.registry.set(fx.config("env"), configOf(env));
     expect(hiddenWork(), missing).toEqual(workKeys);
@@ -704,20 +708,17 @@ it("returns Threads to the legacy rule when either visibility capability is with
 
 const envLinks = workKeys.filter((item) => item !== key("env", "k1"));
 const envHidden = [...envLinks, key("env", "k1")];
-const envLegacy = [
-  key("env", "w1"),
-  key("env", "k1"),
-  ...[1, 2, 3, 4, 5, 6].map((n) => key("env", "fw" + n)),
-];
+// Dev's rule hides the workers its rows name and, like Home's, every bot launch by its record.
+const envLegacy = workKeys;
 const farLinks = [key("far", "bw1"), key("far", "bc1")];
 const sorted = (keys: ReadonlyArray<string>) => [...keys].sort();
 
 it("keeps another computer's bot work on dev's rule while Home opens this one", () => {
   setup();
   setList(listed(farRows), "far");
-  // B-mac governs its own Home, but this device's Home is A-mac's: B-mac's coding thread stays in
-  // Threads and its worker stays hidden, as on dev.
-  expect(hiddenSet()).toEqual(sorted([...envHidden, key("far", "bw1")]));
+  // B-mac governs its own Home, but this device's Home is A-mac's: B-mac's worker stays hidden as on dev, and its
+  // coding thread leaves by its launch record.
+  expect(hiddenSet()).toEqual(sorted([...envHidden, ...farLinks]));
 });
 
 it("moves Home's rule to the computer Home opens, and each thread it hides opens from that Home", async () => {
@@ -741,10 +742,10 @@ it("governs no computer until preferences have loaded, then hides what the loade
     AsyncResult.failure(Cause.fail("storage unavailable")),
   ]) {
     fx.registry.set(fx.atoms.preferences as never, pending as never);
-    expect(hiddenSet()).toEqual(sorted(envLegacy));
+    expect(hiddenSet()).toEqual(sorted([...envLegacy, ...farLinks]));
   }
   saveBot(null);
-  expect(hiddenSet()).toEqual(sorted(envHidden));
+  expect(hiddenSet()).toEqual(sorted([...envHidden, ...farLinks]));
   await using screen = await renderHome();
   await screen.openLink("Ship the release", "GOAT thread: Patch web");
   expect(fx.openThread).toHaveBeenLastCalledWith({ environmentId: "env", id: "c1" });
@@ -758,7 +759,7 @@ it("hides a current task's thread and opens it from Home while the bot cannot ta
   // Without the bot's own commands the chat says this connection cannot message it.
   fx.registry.set(fx.permission("channel.ensureBot"), false);
   fx.registry.set(fx.permission("channel.ingest"), false);
-  expect(hiddenSet()).toEqual(sorted(envHidden));
+  expect(hiddenSet()).toEqual(sorted([...envHidden, ...farLinks]));
   await using screen = await renderHome();
   await screen.openLink("Ship the release", "GOAT thread: Patch web");
   expect(fx.openThread).toHaveBeenLastCalledWith({ environmentId: "env", id: "c1" });
@@ -787,10 +788,10 @@ function advertise(extra: object) {
 it("governs the selected computer only where Home can show its task list", async () => {
   setup();
   advertise({ goatBotTaskThreads: false });
-  // Without task lists, the chore still hides by its own launch record.
-  expect(hiddenSet()).toEqual([key("env", "k1")]);
+  // Without task lists, the bot's launches still hide by their own launch records.
+  expect(hiddenSet()).toEqual(sorted([...byRecord, ...farLinks]));
   advertise({});
-  expect(hiddenSet()).toEqual(sorted(envHidden));
+  expect(hiddenSet()).toEqual(sorted([...envHidden, ...farLinks]));
   await using screen = await renderHome();
   await screen.openLink("Ship the release", "GOAT thread: Patch web");
   expect(fx.openThread).toHaveBeenLastCalledWith({ environmentId: "env", id: "c1" });
@@ -836,7 +837,7 @@ it("governs no computer while no bot computer is selected", () => {
   setList(listed(farRows), "far");
   // The saved bot's computer is gone from this device.
   saveBot("gone");
-  expect(hiddenSet()).toEqual(sorted([...envLegacy, key("far", "bw1")]));
+  expect(hiddenSet()).toEqual(sorted([...envLegacy, ...farLinks]));
 });
 
 it("hides nothing while this device shows GOAT Bot threads", () => {
