@@ -4,11 +4,7 @@ import { Pressable } from "react-native";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
-
-const ATTACHMENT_MENU_ACTIONS: MenuAction[] = [
-  { id: "photos", title: "Photo Library", image: "photo" },
-  { id: "files", title: "Choose Files", image: "folder" },
-];
+import { useSafeGT } from "../../i18n/safeGT";
 
 export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
@@ -16,8 +12,17 @@ export function ComposerAttachmentButton(props: {
   readonly supportsFiles: boolean;
   readonly onPickMedia: () => Promise<void>;
   readonly onPickFiles: () => Promise<void>;
+  readonly onTakePhoto: () => Promise<void>;
 }) {
+  const gt = useSafeGT();
   const { scale } = useAndroidControlSizing();
+  const actions: MenuAction[] = [
+    { id: "photos", title: gt("Photo Library"), image: "photo" },
+    { id: "camera", title: gt("Take Photo"), image: "camera" },
+    ...(props.supportsFiles
+      ? [{ id: "files", title: gt("Choose Files"), image: "folder" } satisfies MenuAction]
+      : []),
+  ];
   const button = (
     <Pressable
       accessibilityLabel="Add attachment"
@@ -25,7 +30,6 @@ export function ComposerAttachmentButton(props: {
       accessibilityState={{ disabled: props.disabled }}
       className="size-[44px] shrink-0 items-center justify-center rounded-full active:opacity-70 disabled:opacity-50"
       disabled={props.disabled}
-      onPress={props.supportsFiles ? undefined : () => void props.onPickMedia()}
     >
       <SymbolView
         name="plus"
@@ -37,7 +41,7 @@ export function ComposerAttachmentButton(props: {
     </Pressable>
   );
 
-  if (props.disabled || !props.supportsFiles) {
+  if (props.disabled) {
     return button;
   }
 
@@ -46,10 +50,12 @@ export function ComposerAttachmentButton(props: {
       accessible
       accessibilityLabel="Add attachment"
       accessibilityRole="button"
-      actions={ATTACHMENT_MENU_ACTIONS}
+      actions={actions}
       onPressAction={({ nativeEvent }) => {
         if (nativeEvent.event === "photos") {
           void props.onPickMedia();
+        } else if (nativeEvent.event === "camera") {
+          void props.onTakePhoto();
         } else if (nativeEvent.event === "files") {
           void props.onPickFiles();
         }

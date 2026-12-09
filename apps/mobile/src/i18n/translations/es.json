@@ -2637,5 +2637,11 @@
   "df4988ea50804a5b": "Este teléfono solo llama a direcciones privadas, de Tailscale y de MagicDNS.",
   "48cc7c83bd902d2f": "Conexión directa",
   "b59a5f8d4e5008b9": "Modo directo de este ordenador",
-  "d0ac774a83d0c1e3": "Direcciones directas"
+  "d0ac774a83d0c1e3": "Direcciones directas",
+  "74fed222a72f86bc": "Fototeca",
+  "a21fcfe973803872": "Tomar foto",
+  "f47273372ba4ed5c": "Elegir archivos",
+  "dff5f171d2cdc1af": "No se pudo tomar la foto",
+  "81cca8276de014a2": "Cámara no disponible",
+  "f00d83e300350a9d": "Este dispositivo no tiene cámara para tomar fotos. Elige una de tu Fototeca."
 }

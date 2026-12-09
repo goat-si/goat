@@ -11,7 +11,13 @@ import { View } from "react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
-import { pickComposerFiles, pickComposerMedia } from "../../lib/composerImages";
+import {
+  captureComposerPhoto,
+  pickComposerFiles,
+  pickComposerMedia,
+} from "../../lib/composerImages";
+import { useSafeGT } from "../../i18n/safeGT";
+import { showComposerCameraRefusal } from "./composerCameraRefusal";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useNavigation } from "@react-navigation/native";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/FilePreviewModal";
@@ -39,6 +45,7 @@ export function QuestionAttachments(props: {
   onChangeText: (value: string) => void;
   onInputFocusChange?: ((focused: boolean) => void) | undefined;
 }) {
+  const gt = useSafeGT();
   const { selectedThread } = useThreadSelection();
   const navigation = useNavigation();
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
@@ -132,13 +139,15 @@ export function QuestionAttachments(props: {
     props.question.id,
   );
   const attachments = drafts[key]?.attachments ?? [];
-  const pick = async (kind: "media" | "files") => {
+  const pick = async (kind: "media" | "files" | "camera") => {
     const scope = pickerScope.current;
     changeQuestionAttachmentPreparation(key, 1);
     const picked = await settlePromise(async () => {
       const existingCount = appAtomRegistry.get(composerDraftsAtom)[key]?.attachments.length ?? 0;
+      const captured = kind === "camera" ? await captureComposerPhoto({ existingCount }) : null;
       const result =
-        kind === "files"
+        captured ??
+        (kind === "files"
           ? await pickComposerFiles({
               existingCount,
               maxBytes: capabilities?.fileAttachments?.maxUploadBytes,
@@ -146,7 +155,7 @@ export function QuestionAttachments(props: {
           : await pickComposerMedia({
               existingCount,
               maxVideoBytes: capabilities?.fileAttachments?.maxUploadBytes,
-            });
+            }));
       const picked = "files" in result ? result.files : result.attachments;
       // Resolution on another client clears the reservation while the picker is open.
       if (
@@ -156,9 +165,15 @@ export function QuestionAttachments(props: {
         await releaseUnusedComposerAttachmentFiles(picked);
         return;
       }
+      if (captured?.refusal) {
+        showComposerCameraRefusal(gt, captured.refusal);
+      }
       const rejected = append(key, picked);
       if (result.error || rejected > 0)
-        Dialog.alert("Could not attach file", result.error ?? "Too many attachments.");
+        Dialog.alert(
+          kind === "camera" ? gt("Could not take photo") : "Could not attach file",
+          result.error ?? "Too many attachments.",
+        );
     });
     changeQuestionAttachmentPreparation(key, -1);
     if (AsyncResult.isFailure(picked)) {
@@ -174,6 +189,7 @@ export function QuestionAttachments(props: {
           supportsFiles={Boolean(capabilities?.fileAttachments)}
           onPickMedia={() => pick("media")}
           onPickFiles={() => pick("files")}
+          onTakePhoto={() => pick("camera")}
         />
       ) : null}
       <ComposerAttachmentStrip

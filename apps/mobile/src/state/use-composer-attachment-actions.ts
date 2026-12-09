@@ -4,7 +4,10 @@ import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS, type ServerConfig } from "@goat/con
 import { clampFileAttachmentUploadBytes } from "@goat/client-runtime/state/attachments";
 import { nextPastedTextFileName } from "@goat/client-runtime/text-paste";
 import type { ComposerTextPaste } from "../components/ComposerEditor";
+import { showComposerCameraRefusal } from "../features/threads/composerCameraRefusal";
+import { useSafeGT } from "../i18n/safeGT";
 import {
+  captureComposerPhoto,
   convertPastedImagesToAttachments,
   createPastedTextComposerAttachment,
   pickComposerFiles,
@@ -26,6 +29,7 @@ export function useComposerAttachmentActions(props: {
   readonly serverConfig: ServerConfig | null | undefined;
   readonly locked?: boolean;
 }) {
+  const gt = useSafeGT();
   const reservedNames = useRef(new Map<string, Set<string>>());
   const capabilities = props.serverConfig?.environment.capabilities;
   const append = async (
@@ -97,6 +101,24 @@ export function useComposerAttachmentActions(props: {
       );
     });
   };
+  const onCaptureDraftPhoto = async () => {
+    const key = props.draftKey;
+    if (!key || props.locked) return;
+    const insertion = captureComposerDraftInsertion(key);
+    await withDraftOperation(key, async (signal) => {
+      const result = await captureComposerPhoto({
+        existingCount: countComposerDraftAttachmentsAfterSelection(key, insertion),
+      });
+      if (result.refusal !== null && !signal.aborted) {
+        showComposerCameraRefusal(gt, result.refusal);
+      }
+      report(
+        gt("Could not take photo"),
+        result.error,
+        await append(key, signal, result.attachments, insertion),
+      );
+    });
+  };
   const onNativePasteImages = async (uris: ReadonlyArray<string>) => {
     const key = props.draftKey;
     if (!key || props.locked || !uris.length) return;
@@ -150,5 +172,11 @@ export function useComposerAttachmentActions(props: {
       }
     });
   };
-  return { onPickDraftMedia, onPickDraftFiles, onNativePasteImages, onNativePasteText };
+  return {
+    onPickDraftMedia,
+    onPickDraftFiles,
+    onCaptureDraftPhoto,
+    onNativePasteImages,
+    onNativePasteText,
+  };
 }

@@ -748,6 +748,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 )}
                 onPickMedia={props.onPickDraftMedia}
                 onPickFiles={props.onPickDraftFiles}
+                onTakePhoto={props.onCaptureDraftPhoto}
               />
               <Animated.View
                 className="min-w-0 flex-1"
@@ -1011,6 +1012,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       )}
                       onPickMedia={props.onPickDraftMedia}
                       onPickFiles={props.onPickDraftFiles}
+                      onTakePhoto={props.onCaptureDraftPhoto}
                     />
                     {modelControl}
                   </View>
