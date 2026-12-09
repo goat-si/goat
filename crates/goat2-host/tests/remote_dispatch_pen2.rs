@@ -31,6 +31,8 @@ mod remote_mcp_c3a;
 mod reply_wait;
 #[path = "remote_dispatch_pen2/resend.rs"]
 mod resend;
+#[path = "remote_dispatch_pen2/run_wait.rs"]
+mod run_wait;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -4683,6 +4685,33 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     assert!(
         captured.lock().unwrap().is_none(),
         "a wait frame reached the old peer"
+    );
+
+    // A run wait (no reply arguments) is asked only of a peer that advertises
+    // remote_dispatch.wait_run/1: the old peer gets no frame and the caller a clear refusal.
+    let refused = surface_error(
+        peer_a
+            .host
+            .thread_wait(
+                &coord_caller,
+                goat2_host::api::ThreadWaitArgs {
+                    thread_id: ThreadId::new("thr_legacy_remote_1"),
+                    timeout_ms: Some(1_000),
+                    host: Some("peer-legacy".into()),
+                    run_id: None,
+                    until_delegated_work_settled: None,
+                    after_seq: None,
+                    input_id: None,
+                    return_reply: None,
+                },
+            )
+            .await,
+    );
+    assert_eq!(refused.reason, "remote_outdated", "{refused:?}");
+    assert!(refused.message.contains("update"), "{refused:?}");
+    assert!(
+        captured.lock().unwrap().is_none(),
+        "a run wait frame reached the old peer"
     );
 
     let stop = serde_json::from_value(serde_json::json!({

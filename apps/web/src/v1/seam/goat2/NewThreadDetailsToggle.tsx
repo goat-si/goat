@@ -9,7 +9,7 @@ import { V1Boundary } from "../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { GOAT2_NEW_THREAD_DRAFT_ID, useNewThreadDraft } from "./newThreadDraft";
 import { NEW_THREAD_DETAILS_HANDLE, newThreadDetailsAnchor, useNewThreadDetailsPresentation } from "./newThreadDetails";
-import { useThreadRightPanel } from "./rightPanel/V1ThreadRightPanel";
+import { useThreadRightPanel } from "./rightPanel/rightPanelControls.ts";
 import { useThreadTerminalDrawer } from "./V1ThreadTerminal";
 
 const DRAFT_REF = { environmentId: GOAT2_ENVIRONMENT_ID, threadId: GOAT2_NEW_THREAD_DRAFT_ID as ThreadId };

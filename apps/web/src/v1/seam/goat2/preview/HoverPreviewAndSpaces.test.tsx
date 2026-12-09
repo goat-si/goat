@@ -288,6 +288,61 @@ describe("SidebarThreadHoverPreview", () => {
 });
 
 describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
+  // P2 "Spaces chip compares the current thread by raw id": a local and a remote space with the same raw thread id are
+  // told apart by machine in the active state, in idle cleanup protection and in click navigation.
+  describe("a local and a remote space sharing a raw thread id", () => {
+    const peerRef = scopeThreadRef(EnvironmentId.make("peer"), ThreadId.make(THREAD_B));
+    const remoteKey = threadKey(THREAD_B, { nodeId: "peer" });
+    const openBoth = () => {
+      openGoat2BrowserTab(refB, "local-tab", "https://local.example.test/");
+      openGoat2BrowserTab(peerRef, "remote-tab", "https://remote.example.test/");
+      cleanups.push(() => removeGoat2BrowserTabs(scopedThreadKey(peerRef), ["remote-tab"]));
+    };
+    it("marks only the current machine's space active and keeps only it from idle cleanup", () => {
+      openBoth();
+      const nowMs = Date.parse("2026-12-02T12:00:00Z");
+      const old = "2026-01-01T00:00:00Z";
+      const base = {
+        browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey,
+        panelByThreadKey: useRightPanelStore.getState().byThreadKey,
+        thumbnailsByKey: {},
+        cards: { [THREAD_B]: { title: "Local", status: "idle" as const, updatedAt: old }, [remoteKey]: { title: "Remote", status: "idle" as const, updatedAt: old } },
+        nowMs,
+      };
+      for (const [current, active, idle] of [[THREAD_B, "goat2-local", "peer"], [remoteKey, "peer", "goat2-local"]] as const) {
+        const spaces = collectManageableSpaces({ ...base, currentThreadId: current });
+        expect(spaces.filter((space) => space.isActiveThread).map((space) => space.environmentId)).toEqual([active]);
+        expect(spaces.filter((space) => isIdleSpaceCloseEligible(space, nowMs)).map((space) => space.environmentId)).toEqual([idle]);
+        expect(collectActiveSpaces({ ...base, currentThreadId: current }).map((space) => space.environmentId)).toEqual([active]);
+      }
+    });
+    it("opens the clicked space's own machine thread", () => {
+      openBoth();
+      const now = new Date().toISOString();
+      const cards = {
+        [THREAD_B]: { title: "Local", status: "running", updatedAt: now },
+        [remoteKey]: { title: "Remote", status: "running", updatedAt: now },
+      } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
+      const jump = (currentThreadId: string, title: string) => {
+        const onOpenThread = vi.fn();
+        const host = document.createElement("div");
+        document.body.append(host);
+        const root = createRoot(host);
+        try {
+          act(() => root.render(<SpacesChip currentThreadId={currentThreadId} activeSurfaceKind="preview" cards={cards} onOpenThread={onOpenThread} />));
+          act(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")?.click());
+          const row = [...document.querySelectorAll<HTMLButtonElement>("[data-hover-preview-space-row]")].find((button) => button.textContent?.includes(title));
+          expect(row).toBeDefined();
+          act(() => row?.click());
+          return onOpenThread.mock.calls;
+        } finally { act(() => root.unmount()); host.remove(); }
+      };
+      expect(jump(THREAD_B, "Remote")).toEqual([[remoteKey]]);
+      expect(jump(THREAD_A, "Remote")).toEqual([[remoteKey]]);
+      expect(jump(remoteKey, "Local")).toEqual([[THREAD_B]]);
+      expect(jump(remoteKey, "Remote")).toEqual([]);
+    });
+  });
   it("keeps spaces from different environments with the same thread id distinct", () => {
     const remote = scopeThreadRef(EnvironmentId.make("peer"), ThreadId.make(THREAD_B));
     openGoat2BrowserTab(refB, "local-tab", "https://local.example.test/");

@@ -6,11 +6,12 @@
 import { useId, useState } from "react";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { useRightPanelStore } from "../../../rightPanelStore";
-import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { MergeBackControl } from "./MergeBackControl";
 import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../../../../host/threadIdentity.ts";
+import { useLocalNodeId } from "../../state/fleetSnapshot.ts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 
 type Translate = ReturnType<typeof useWebT>;
@@ -618,6 +619,8 @@ export function V1AgentsDetailsSection({
   };
   const webT = useWebT();
   const client = useOptionalHostClient();
+  // A remote launcher never resolves to a same-id local thread; one on this machine's own node does (P2 launcher row).
+  const localNodeId = useLocalNodeId();
   const providers = useProviderEntries();
   const projection = useAgents(client, threadId);
   const previousListId = useId();
@@ -688,7 +691,7 @@ export function V1AgentsDetailsSection({
   const parentCardKey = parentRef ? threadKey(parentRef.threadId, card.machine) : null;
   const parentCard = parentCardKey ? cards[parentCardKey] : undefined;
   const delegatedFrom = readDelegatedFrom(card);
-  const delegatedFromKey = delegatedFrom ? resolveLauncherOwnerKey(card, delegatedFrom, cards) : null;
+  const delegatedFromKey = delegatedFrom ? resolveLauncherOwnerKey(card, delegatedFrom, cards, localNodeId) : null;
   const delegatedFromCard = delegatedFromKey ? cards[delegatedFromKey] : undefined;
   const delegatedFromTitle =
     delegatedFromCard?.title ??
@@ -697,7 +700,7 @@ export function V1AgentsDetailsSection({
     delegatedFrom?.threadId ??
     "";
   const launchedBy = readLaunchedBy(card);
-  const launchedByKey = launchedBy ? resolveLauncherOwnerKey(card, launchedBy, cards) : null;
+  const launchedByKey = launchedBy ? resolveLauncherOwnerKey(card, launchedBy, cards, localNodeId) : null;
   const showLaunchedBy = launchedByKey !== null && launchedByKey !== parentCardKey;
   const launcherCard = launchedByKey ? cards[launchedByKey] : undefined;
   const launcherTitle =

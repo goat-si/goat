@@ -10,7 +10,7 @@ import '../../../../app.css'
 import '../../../index.css'
 import '../../v1-entry.css'
 import type { ServerProviderEntry } from '@goat2/contracts-rs'
-import { HostProvider, createHostFromLocation } from '../../../../host/HostProvider'
+import { HostProvider, loadHostFromLocation } from '../../../../host/HostProvider'
 import { item, line } from '../../../../host/fakeHost'
 import type { LogLine } from '../../../../host/wire'
 import { AgentsSurface } from '../../../../agents/AgentsSurface'
@@ -18,7 +18,7 @@ import type { AgentDetailData } from '../../../../agents/AgentDetail'
 import type { AgentEntry, AgentProjection } from '../../../../agents/model'
 import { V1Boundary } from '../../V1Boundary'
 
-const hostContext = createHostFromLocation()
+const hostContext = await loadHostFromLocation()
 const TASK = "Audit the right panel's Agents tab against GOAT 1 and list every visual difference."
 
 function entry(key: string, patch: Partial<AgentEntry> = {}): AgentEntry {

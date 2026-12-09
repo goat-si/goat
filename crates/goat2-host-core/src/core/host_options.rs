@@ -72,7 +72,13 @@ pub struct HostOptions {
     pub max_runs: Option<usize>,
     pub max_starts: usize,
     pub max_children: usize,
+    /// Part 4 P4-D: how long the focused thread keeps its idle, resumable engine
+    /// ([goat2_host_kit::idle_reclaim]); other threads keep it for [Self::idle_stop_unfocused].
     pub idle_stop: Duration,
+    /// Part 4 P4-D: idle time before an unfocused resumable engine stops (at most [Self::idle_stop]).
+    pub idle_stop_unfocused: Duration,
+    /// Part 4 P4-D: how long a thread actor stays after its idle engine stopped; None keeps it.
+    pub actor_idle_retention: Option<Duration>,
     /// How long a run waits on a retrying or silent model ([provider_wait::WaitBudgets]: GOAT 1's
     /// 10-minute retry budget and 15 minutes of silence after a connection retry; tests shorten
     /// them).
@@ -292,6 +298,8 @@ impl std::fmt::Debug for HostOptions {
             .field("max_starts", &self.max_starts)
             .field("max_children", &self.max_children)
             .field("idle_stop", &self.idle_stop)
+            .field("idle_stop_unfocused", &self.idle_stop_unfocused)
+            .field("actor_idle_retention", &self.actor_idle_retention)
             .field("title_deadline", &self.title_deadline)
             .field("collect_window", &self.collect_window)
             .field("child_coalesce", &self.child_coalesce)
@@ -355,7 +363,11 @@ impl HostOptions {
             max_runs: None,
             max_starts: MAX_CONCURRENT_STARTS,
             max_children: DEFAULT_MAX_CHILDREN_PER_PARENT,
-            idle_stop: Duration::from_secs(ENGINE_IDLE_STOP_SECS),
+            idle_stop: Duration::from_secs(ENGINE_IDLE_RECLAIM_FOCUSED_SECS),
+            idle_stop_unfocused: Duration::from_secs(ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS),
+            actor_idle_retention: Some(Duration::from_secs(
+                goat2_contracts::limits::ACTOR_IDLE_RETENTION_SECS,
+            )),
             provider_wait: provider_wait::WaitBudgets::default(),
             title_deadline: crate::thread_actions::title::TITLE_DEADLINE,
             collect_window: Duration::from_millis(COLLECT_WINDOW_MS),

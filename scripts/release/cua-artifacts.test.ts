@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { verifyCuaDriverFiles } from "./cua-artifacts.ts";
 import { packagePlatformRelease } from "./package-platform-release.ts";
-import { seedCrossPlatformRepo } from "./release-test-fixtures.ts";
+import { seedCrossPlatformRepo, TEST_BUILD_VERSION } from "./release-test-fixtures.ts";
 import { CUA_DRIVER_BUNDLE_PLATFORMS } from "./server-archive-layout.ts";
 import { GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, requiredServerArchiveEntries, serverCuaDriverEntries, type CommandRunner } from "./release-types.ts";
 import { buildMinimalElfBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
@@ -88,7 +88,7 @@ describe("packagePlatformRelease cua-driver pieces", () => {
       await assert.rejects(
         () => packagePlatformRelease({
           platform: "windows", arch: "arm64", channel: "stable", version: "1.0.0", sha: TEST_SHA,
-          binDir, outputDir: join(work, "out"), publicKeyFile: pubKeyFile, repoRoot, electronDist, serverRuntimeDir,
+          binDir, outputDir: join(work, "out"), publicKeyFile: pubKeyFile, repoRoot, electronDist, serverRuntimeDir, buildVersion: TEST_BUILD_VERSION,
         }, refuseCommands),
         /cua-driver-uia\.exe/u,
       );

@@ -40,6 +40,7 @@ impl Actor {
             if self.idle_deadline.is_none() {
                 self.arm_idle();
             }
+            self.publish_busy();
         }
     }
 
@@ -178,6 +179,12 @@ impl Actor {
             Some(idle) if self.is_quiet() => Some(Instant::now() + idle),
             _ => None,
         };
+    }
+
+    /// Part 4 P4-D: tells the host's idle reclaim whether this driver is quiet.
+    pub(super) fn publish_busy(&self) {
+        self.busy
+            .store(!self.is_quiet(), std::sync::atomic::Ordering::Release);
     }
 
     /// Nothing runs or waits. A native turn GOAT does not own keeps the process too: stopping

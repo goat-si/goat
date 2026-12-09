@@ -5,10 +5,10 @@ import "./app.css";
 import "./v1/index.css";
 import "./v1/seam/v1-entry.css";
 import "./popup/popupPolish.css";
-import { initializeAppearance, V1I18n, V1TooltipProvider } from "@v1/surfaces";
+import { initializeAppearance, preloadDeferredSurfaces, V1I18n, V1TooltipProvider } from "@v1/surfaces";
 import { App } from "./App.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
-import { HostProvider, createHostFromLocation } from "./host/HostProvider.tsx";
+import { HostProvider, createHostFromLocation, type HostContextValue } from "./host/HostProvider.tsx";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
 import { installOverlayScrollbars } from "./shell/overlayScrollbars.ts";
 import { UiStore } from "./ui-state/uiState.ts";
@@ -18,17 +18,12 @@ guardDomAgainstPageTranslation();
 initializeAppearance();
 installOverlayScrollbars();
 
-const host = createHostFromLocation();
-const scene = new URLSearchParams(location.search).get("fake");
-const ui = new UiStore(scene ? sceneUi(scene) : {}, scene ? null : host.client.getSnapshot().demo ? "goat2.demo.ui.v1" : "goat2.ui.v1");
-
-if (scene === "12P-1") host.client.sendMessage({ botId: "reviewer", threadId: "t-reviewer" }, "#7712: if the list comes back empty, keep the previous list", "followup");
-
 const rootEl = document.getElementById("root")!;
-if (new URLSearchParams(location.search).has("v1fixture")) {
-  // CSS scoping / portal fixture for e2e/v1fixture.spec.ts.
-  void import("@v1/surfaces").then(({ V1Fixture }) => createRoot(rootEl).render(<V1Fixture />));
-} else {
+const scene = new URLSearchParams(location.search).get("fake");
+
+function mount(host: HostContextValue) {
+  const ui = new UiStore(scene ? sceneUi(scene) : {}, scene ? null : host.client.getSnapshot().demo ? "goat2.demo.ui.v1" : "goat2.ui.v1");
+  if (scene === "12P-1") host.client.sendMessage({ botId: "reviewer", threadId: "t-reviewer" }, "#7712: if the list comes back empty, keep the previous list", "followup");
   createRoot(rootEl).render(
     <StrictMode>
       <RootErrorBoundary>
@@ -40,4 +35,25 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
       </RootErrorBoundary>
     </StrictMode>,
   );
+  // Deferred surfaces (Settings, Fleet, Inbox, the right panel) download after the first frame, not before it.
+  preloadDeferredSurfaces();
+}
+
+if (new URLSearchParams(location.search).has("v1fixture")) {
+  // CSS scoping / portal fixture for e2e/v1fixture.spec.ts.
+  void import("@v1/surfaces").then(({ V1Fixture }) => createRoot(rootEl).render(<V1Fixture />));
+} else {
+  // A real host (desktop, ?host=, hosted, or none) renders in this task; the fake host for ?fake= scenes and the
+  // prototype demo is a separate chunk (host/demoHost.ts) loaded first.
+  const host = createHostFromLocation();
+  if (host) mount(host);
+  else void import("./host/demoHost.ts").then(
+    ({ createDemoHost }) => mount(createDemoHost(new URLSearchParams(location.search), scene)),
+    // The demo chunk did not load: the root error screen says so (and reloads once for a stale chunk).
+    (error: unknown) => createRoot(rootEl).render(<RootErrorBoundary><Rethrow error={error} /></RootErrorBoundary>),
+  );
+}
+
+function Rethrow({ error }: { readonly error: unknown }): never {
+  throw error;
 }

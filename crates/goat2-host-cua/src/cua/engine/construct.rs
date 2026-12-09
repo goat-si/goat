@@ -629,19 +629,13 @@ impl CuaAppEngine {
             || self.boot_probe().is_some_and(|l| l.helper.is_some())
     }
 
-    /// Whether the host itself has a live global Input Monitoring / physical Esc hook.
-    /// On macOS this queries `CGPreflightListenEventAccess`; on non-macOS hosts it reflects
-    /// actual hook capability (`false` unless a cross-OS Esc hook reports availability) instead
-    /// of blindly returning `true` (`WL-106`/`WL-207`).
+    /// Whether the host process itself runs a native global panic-chord hook.
+    /// Bare Escape no longer stops Computer Use globally, and the host process does not install a
+    /// native panic-chord event tap on its own (only a chord-aware macOS helper reporting
+    /// `{"escapeTap": true, "panicChord": true}` does; otherwise the desktop shell owns the
+    /// non-conflicting panic shortcut).
     pub fn host_escape_tap_available() -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            crate::cua::permissions::input_monitoring_granted()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            false
-        }
+        false
     }
 
     /// The launch resolved when the engine was made (none yet while a deferred warm-up runs).

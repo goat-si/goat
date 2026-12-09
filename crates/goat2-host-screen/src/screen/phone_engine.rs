@@ -21,6 +21,8 @@ use super::{
 /// begin and end arrive back to back as a no-op; this matches a short human tap.
 pub(super) const PHONE_TAP_DWELL: std::time::Duration = std::time::Duration::from_millis(80);
 
+#[path = "phone_engine_wait_auth.rs"]
+mod wait_auth;
 #[path = "phone_engine_waits.rs"]
 mod waits;
 
@@ -926,6 +928,13 @@ impl PhoneEngine for Goat2PhoneEngine {
                 let binding = self.require_binding(&ctx)?;
                 self.handle_release_hid(binding).await
             }
+            PhoneMethod::PhoneWaitAuth => {
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.handle_wait_auth(&ctx, binding, &args).await
+            }
             PhoneMethod::PhoneEmergencyStop => {
                 let stop_all = match args.get("all") {
                     None | Some(Value::Null) => false,
@@ -1241,6 +1250,25 @@ fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str, &'static 
             "wait_auth_pending",
             "Human authentication handoff is pending on this phone.",
             "Complete human authentication before acting.",
+        ),
+        "wait_auth_timeout" => (
+            "wait_auth_timeout",
+            "The person did not finish unlocking or authenticating on the phone in time. GOAT sent no input and has closed the handoff.",
+            "Ask the person to unlock the phone, then call phone.waitAuth() again or phone.observe().",
+        ),
+        "wait_auth_unverified" => (
+            "wait_auth_unverified",
+            "The phone never showed a lock screen or secure prompt, so GOAT could not watch a person authenticate. GOAT sent no input and has closed the handoff.",
+            "Call phone.observe(); use phone.waitAuth() only while the phone is locked or shows a passcode or password prompt.",
+        ),
+        "wait_auth_expired"
+        | "wait_auth_not_pending"
+        | "wait_auth_invalid_token"
+        | "wait_auth_token_reused"
+        | "wait_auth_intent_mismatch" => (
+            "wait_auth_expired",
+            "The authentication handoff ended before GOAT could resume it. GOAT sent no input.",
+            "Call phone.observe() to check the phone, then call phone.waitAuth() again if it is still locked.",
         ),
         "incoming_call_active" => (
             "incoming_call_active",

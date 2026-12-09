@@ -150,6 +150,7 @@ function Goat2SidebarLaunchGroupImpl<T extends LaunchFoldThread>(
     <div data-launch-group={props.parentKey} onPointerDown={(event) => event.stopPropagation()}>
       <button
         type="button"
+        data-launch-group-control=""
         aria-expanded={props.expanded}
         aria-label={legend ? t("sidebar.launch.groupAriaWithLegend", { summary: text, legend }) : t("sidebar.launch.groupAria", { summary: text })}
         onClick={() => props.onToggle(props.parentKey)}
@@ -203,6 +204,7 @@ function Goat2SidebarLaunchGroupImpl<T extends LaunchFoldThread>(
             <li>
               <button
                 type="button"
+                data-launch-group-control=""
                 onClick={() => props.onShowAll(props.parentKey)}
                 className={cn(LINE_CLASS, "px-3")}
               >

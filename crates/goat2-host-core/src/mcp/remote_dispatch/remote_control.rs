@@ -204,9 +204,8 @@ pub async fn thread_send_remote(
 /// @916b5ccc1b2).
 pub(super) const REMOTE_WAIT_ANSWER_MARGIN: Duration = Duration::from_secs(60);
 
-/// Remote `thread.wait` in reply mode routed over Pen 2 (`MESH_CAP_REMOTE_WAIT_REPLY`): the peer
-/// that holds the thread follows its log and answers a `ThreadReplyWait`. An older peer is refused
-/// before anything is sent.
+/// Remote `thread.wait` over Pen 2, answered by the peer that holds the thread: a reply wait
+/// (`MESH_CAP_REMOTE_WAIT_REPLY`) or a run-end wait (`MESH_CAP_REMOTE_WAIT_RUN`), else refused unsent.
 pub async fn thread_wait_remote(
     host: &Host,
     caller: &Caller,
@@ -223,13 +222,18 @@ pub async fn thread_wait_remote(
             Ok(client) => client,
             Err(err) => return err,
         };
-    if !client.supports_wait_reply {
+    let missing = if args.reply_mode() {
+        (!client.supports_wait_reply).then_some("wait for a reply")
+    } else {
+        (!client.supports_wait_run).then_some("wait for a run to end")
+    };
+    if let Some(what) = missing {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "remote_outdated",
             format!(
-                "GOAT 2 on {} cannot wait for a reply yet: update it, or read the thread there with thread.read and host",
+                "GOAT 2 on {} cannot {what} yet: update it, or read the thread there with thread.read and host",
                 client.peer_name
             ),
             false,
@@ -250,7 +254,7 @@ pub async fn thread_wait_remote(
     let (_guard, promotion) = host.register_inflight_wait(
         &caller.thread_id,
         &caller.run_id,
-        crate::core::wait_promotion::InflightWaitKind::RemoteReply,
+        crate::core::wait_promotion::InflightWaitKind::Remote,
         None,
     );
     // Give up the run slot while the peer waits, as a local wait does.
@@ -302,6 +306,8 @@ pub async fn thread_wait_remote(
             if matches!(outcome, Some("replied" | "needs_human"))
                 || (outcome == Some("failed")
                     && result.get("runOutcome").and_then(|v| v.as_str()) == Some("failed"))
+                || (result.get("released").and_then(|v| v.as_str()) == Some("completed")
+                    && matches!(outcome, Some("completed" | "failed")))
             {
                 if let Some(obj) = result.as_object_mut() {
                     obj.insert("host".into(), json!(client.peer_name));

@@ -3,7 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 
 export type SendTraceEvent = {
   readonly requestDigest?: string;
-  readonly stage: "outbox_before_persist" | "outbox_after_persist" | "flush_gate" | "target_gate" | "target_fence" | "websocket_send" | "cards_reset";
+  readonly stage: "outbox_before_persist" | "outbox_after_persist" | "flush_gate" | "target_gate" | "target_fence" | "websocket_send" | "transport_held" | "transport_duplicate_dropped" | "cards_reset";
   readonly at: number;
   readonly monotonicMs: number;
   readonly connectionOpen?: boolean;

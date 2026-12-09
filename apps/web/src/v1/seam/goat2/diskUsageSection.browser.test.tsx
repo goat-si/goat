@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import { page } from "vitest/browser";
-import { createHostFromLocation, HostProvider } from "../../../host/HostProvider";
+import { HostProvider, loadHostFromLocation } from "../../../host/HostProvider";
 import { DiskUsageSection } from "../../../settings/storage/DiskUsageSection";
 import type { FakeHost } from "../../../host/fakeHost";
 import { installDiskUsagePort } from "./diskUsage";
@@ -15,7 +15,7 @@ for (const theme of ["light", "dark"] as const) {
     document.documentElement.style.colorScheme = theme;
     const previous = location.href;
     history.replaceState(null, "", "?fake=disk-usage");
-    const value = createHostFromLocation();
+    const value = await loadHostFromLocation();
     installDiskUsagePort({ watch: (cb) => value.client.watchHostStatus(cb) });
     const host = document.createElement("div");
     host.style.cssText = `width:800px;padding:24px;background:${theme === "dark" ? "#1a1a1a" : "#fff"}`;

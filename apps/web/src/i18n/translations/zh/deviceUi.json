@@ -162,6 +162,8 @@
   "deviceUi.tools.push.send": "发送",
   "deviceUi.tools.push.title": "推送通知",
   "deviceUi.tools.readingSettings": "读取设备设置...",
+  "deviceUi.tools.shake.action": "摇动设备",
+  "deviceUi.tools.shake.title": "摇动",
   "deviceUi.tools.simulator.title": "模拟器",
   "deviceUi.tools.textSize.default": "默认",
   "deviceUi.tools.textSize.extraLarge": "特大号",

@@ -81,7 +81,7 @@ import {
   subscribeMentionUsageStore,
 } from "../../../../composer/mentionUsageStore.ts";
 import { resolveHostThreadSearcher, usePaletteRemoteThreadSearch } from "../palette/search.ts";
-import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import {
   buildPullRequestItems,
   formatPullRequestEmptyMessage,

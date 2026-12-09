@@ -171,8 +171,10 @@ export {
 } from "./fleetCounters.ts";
 export {
   MachineInterestCoordinator,
+  foldMachineInterest,
   machineInterestSinkFromTransport,
   type ElevatedMachineInterest,
+  type FoldedMachineInterest,
   type MachineInterestCoordinatorOptions,
   type MachineInterestFrame,
   type MachineInterestHoldOptions,
@@ -364,3 +366,17 @@ export {
   type SubscribeFrame,
   type TerminalFrame,
 } from "./wire.ts";
+export {
+  MAX_INBOX_ITEMS,
+  MAX_INBOX_PARTS,
+  foldInboxSnapshot,
+  type InboxFrame,
+  type InboxPartial,
+  type InboxSnapshotStep,
+} from "./inboxSnapshot.ts";
+export {
+  UNSUPPORTED_COMMAND_MESSAGE,
+  namesRejectedCommand,
+  rejectedCommandType,
+  unsupportedCommandResult,
+} from "./unsupportedCommand.ts";

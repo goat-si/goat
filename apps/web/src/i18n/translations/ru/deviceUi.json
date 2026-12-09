@@ -162,6 +162,8 @@
   "deviceUi.tools.push.send": "Отправить",
   "deviceUi.tools.push.title": "Push-уведомление",
   "deviceUi.tools.readingSettings": "Чтение настроек устройства…",
+  "deviceUi.tools.shake.action": "Встряхнуть устройство",
+  "deviceUi.tools.shake.title": "Встряхивание",
   "deviceUi.tools.simulator.title": "Симулятор",
   "deviceUi.tools.textSize.default": "По умолчанию",
   "deviceUi.tools.textSize.extraLarge": "Очень большой",

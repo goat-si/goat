@@ -5,14 +5,14 @@ import { page, userEvent } from 'vitest/browser'
 import '../../../../app.css'
 import '../../../index.css'
 import '../../v1-entry.css'
-import { HostProvider, createHostFromLocation } from '../../../../host/HostProvider'
+import { HostProvider, loadHostFromLocation } from '../../../../host/HostProvider'
 import { item, line } from '../../../../host/fakeHost'
 import { AgentsSurface } from '../../../../agents/AgentsSurface'
 import type { AgentDetailData } from '../../../../agents/AgentDetail'
 import type { AgentEntry, AgentProjection } from '../../../../agents/model'
 import { V1Boundary } from '../../V1Boundary'
 
-const hostContext = createHostFromLocation()
+const hostContext = await loadHostFromLocation()
 const at = '2026-12-03T08:15:00.000Z'
 
 function makeEntries(): AgentEntry[] {

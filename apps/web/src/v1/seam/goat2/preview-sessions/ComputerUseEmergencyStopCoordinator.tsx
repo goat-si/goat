@@ -82,7 +82,7 @@ export function ComputerUseEmergencyStopCoordinator() {
     capture: true,
     onEmergencyStop: (source) => {
       if (source !== "keyboard") return;
-      if (desktopActive && client) run(() => client.stopComputerUse("Stopped with Esc"));
+      if (desktopActive && client) run(() => client.stopComputerUse("Stopped computer use"));
       for (const udid of physicalIds) run(() => devicePhysicalPause({ udid }, GOAT2_ENVIRONMENT_ID));
       for (const target of genericTargets) {
         run(() =>

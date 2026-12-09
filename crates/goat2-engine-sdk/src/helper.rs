@@ -1954,6 +1954,11 @@ impl EngineSession for HelperSession {
         i32::try_from(self.pgid).ok()
     }
 
+    /// Part 4 P4-D: a later helper is initialized with this session's id as `resume`.
+    fn is_resumable(&self) -> bool {
+        true
+    }
+
     async fn shutdown(&self) {
         let _ = self
             .client

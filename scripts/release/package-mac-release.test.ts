@@ -53,7 +53,7 @@ import {
 } from "./verify-binary-format.ts";
 import { verifyDesktopFuses } from "./desktop-fuses.ts";
 import { packDirectoryToAsar } from "../../apps/desktop/scripts/pack-app-asar.ts";
-import { seedCrossPlatformRepo } from "./release-test-fixtures.ts";
+import { seedCrossPlatformRepo, TEST_BUILD_VERSION } from "./release-test-fixtures.ts";
 
 const TEST_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const TEST_SHORT_SHA = "a1b2c3d4e5f6";
@@ -609,9 +609,11 @@ describe("packagePlatformRelease", () => {
       let sawRenamedExe = false;
       let sawPubKey = false;
       let removedDefaultAsar = false;
+      let buildInfo: Record<string, unknown> | null = null;
 
       const runner: CommandRunner = async (program, args) => {
         if (program === process.execPath && args[0]?.endsWith("pack-app-asar.ts")) {
+          buildInfo = JSON.parse(await readFile(join(args[1] ?? "", "build-info.json"), "utf8")) as Record<string, unknown>;
           packDirectoryToAsar(args[1] ?? "", args[2] ?? "");
           return { exitCode: 0, stdout: "packed", stderr: "" };
         }
@@ -665,6 +667,7 @@ describe("packagePlatformRelease", () => {
           publicKeyFile: pubKeyFile,
           repoRoot,
           electronDist,
+          buildVersion: TEST_BUILD_VERSION,
           serverRuntimeDir,
         },
         runner,
@@ -677,6 +680,21 @@ describe("packagePlatformRelease", () => {
       assert.equal(sawDesktopEntry, true);
       assert.equal(sawPubKey, true);
       assert.equal(removedDefaultAsar, true);
+      assert.deepEqual(buildInfo, {
+        commit: TEST_SHORT_SHA, sha: TEST_SHA, branch: "goat2", dirty: false, builtAt: (buildInfo as { builtAt?: unknown } | null)?.builtAt,
+        inspect: false, channel: "nightly", hostVersion: TEST_BUILD_VERSION,
+      });
+
+      // No build version, or one the bundled goat2-host was not built with: no desktop package.
+      const base = {
+        platform: "linux", arch: "x64", channel: "nightly", version: NIGHTLY_VERSION, sha: TEST_SHA, binDir, outputDir,
+        publicKeyFile: pubKeyFile, repoRoot, electronDist, serverRuntimeDir,
+      } as const;
+      await assert.rejects(() => packagePlatformRelease(base, runner), /needs --build-version/u);
+      await assert.rejects(
+        () => packagePlatformRelease({ ...base, buildVersion: "goat2-v9.9.9" }, runner),
+        /does not contain the build stamp goat2-v9\.9\.9/u,
+      );
     } finally {
       await rm(work, { recursive: true, force: true });
     }
@@ -738,6 +756,7 @@ describe("packagePlatformRelease", () => {
           publicKeyFile: pubKeyFile,
           repoRoot,
           electronDist,
+          buildVersion: TEST_BUILD_VERSION,
           serverRuntimeDir,
         },
         runner,
@@ -792,6 +811,7 @@ describe("packagePlatformRelease", () => {
               publicKeyFile: pubKeyFile,
               repoRoot,
               electronDist,
+              buildVersion: TEST_BUILD_VERSION,
               serverRuntimeDir,
             },
             runner,
@@ -819,6 +839,7 @@ describe("packagePlatformRelease", () => {
               publicKeyFile: pubKeyFile,
               repoRoot,
               electronDist,
+              buildVersion: TEST_BUILD_VERSION,
               serverRuntimeDir,
             },
             runner,
@@ -842,6 +863,7 @@ describe("packagePlatformRelease", () => {
               publicKeyFile: pubKeyFile,
               repoRoot,
               electronDist,
+              buildVersion: TEST_BUILD_VERSION,
               serverRuntimeDir,
             },
             runner,
@@ -865,6 +887,7 @@ describe("packagePlatformRelease", () => {
               publicKeyFile: pubKeyFile,
               repoRoot,
               electronDist,
+              buildVersion: TEST_BUILD_VERSION,
               serverRuntimeDir,
             },
             runner,
@@ -881,6 +904,15 @@ describe("packagePlatformRelease", () => {
       assert.equal(parsed.arch, "arm64");
       assert.equal(parsed.serverRuntimeDir, serverRuntimeDir);
       assert.equal(parsed.hostOnly, true);
+      assert.equal(parsed.buildVersion, undefined);
+      assert.equal(
+        parsePackagePlatformArgs([
+          "--platform", "linux", "--arch", "arm64", "--channel", "stable", "--version", "1.0.0", "--sha", TEST_SHA,
+          "--bin-dir", binDir, "--output-dir", outputDir, "--server-runtime-dir", serverRuntimeDir,
+          "--build-version", "goat2-v1.0.0",
+        ]).buildVersion,
+        "goat2-v1.0.0",
+      );
       assert.throws(
         () => parsePackagePlatformArgs([
           "--platform", "linux", "--arch", "arm64", "--channel", "stable",
@@ -913,7 +945,7 @@ describe("packagePlatformRelease", () => {
         };
         const options = {
           platform, arch: "x64", channel: "nightly", version: NIGHTLY_VERSION, sha: TEST_SHA, binDir,
-          outputDir: join(work, "out"), publicKeyFile: pubKeyFile, repoRoot, electronDist, serverRuntimeDir,
+          outputDir: join(work, "out"), publicKeyFile: pubKeyFile, repoRoot, electronDist, serverRuntimeDir, buildVersion: TEST_BUILD_VERSION,
         } as const;
         assert.ok((await packagePlatformRelease(options, runner)).desktopPackagePath !== null);
 

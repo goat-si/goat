@@ -17,8 +17,10 @@ import {
 } from "@goat/contracts";
 import {
   applyCardCursorCaughtUp,
+  foldInboxSnapshot,
   isStaleCardUpdate,
   removeRemoteFromCardCursor,
+  type InboxPartial,
 } from "@goat2/client";
 import type { CardCursor, DecisionItem, MachineRef, Project, ThreadCard } from "@goat2/contracts-rs";
 import { Effect, Exit, Queue, Stream } from "effect";
@@ -458,6 +460,7 @@ export function subscribeGoat2Shell(
               ? [...restoredBaseline.inbox]
               : [];
         let docks = dockOf(inbox, includeRemote);
+        let inboxPartial: InboxPartial | null = null;
         let lastCursor: CardCursor | null = subscribeAfter;
         let lastPersistedCursor: CardCursor | null | undefined = undefined;
         let readyProjects = false;
@@ -844,26 +847,36 @@ export function subscribeGoat2Shell(
               }
             } else if (signal.source === "inbox") {
               if (signal.frame.type !== "inbox") return;
-              if (live) flushPendingCards();
-              inbox = [...signal.frame.items];
-              readyInbox = true;
-              const nextDocks = dockOf(inbox, includeRemote);
-              const touched = new Set<string>();
-              for (const [key, request] of nextDocks) if (docks.get(key) !== request) touched.add(key);
-              for (const key of docks.keys()) if (!nextDocks.has(key)) touched.add(key);
-              docks = nextDocks;
-              if (live) {
-                const machineScope = makeRemoteMachineScope(cards, inbox, { hostNodeId: wire.hostNodeId, environmentId: envId });
-                const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId, machineScope.launchers);
-                for (const key of touched) {
-                  if (cards.has(key)) reproject(key, out, true, undefined, localActiveChildren, machineScope);
-                }
-                emit(out);
-                saveCursorStore();
+              // The web client's split-snapshot rules (@goat2/client inboxSnapshot.ts): a list shows only once whole.
+              const step = foldInboxSnapshot(inboxPartial, signal.frame);
+              if (step.kind === "partial") {
+                inboxPartial = step.partial;
                 return;
               }
-              if (exactResume && !wasReset) {
-                for (const key of touched) if (cards.has(key)) catchupDirtyCards.add(key);
+              inboxPartial = null;
+              readyInbox = true;
+              // A malformed list counts as a refused feed: the shell keeps the list it has.
+              if (step.kind === "complete") {
+                if (live) flushPendingCards();
+                inbox = [...step.items];
+                const nextDocks = dockOf(inbox, includeRemote);
+                const touched = new Set<string>();
+                for (const [key, request] of nextDocks) if (docks.get(key) !== request) touched.add(key);
+                for (const key of docks.keys()) if (!nextDocks.has(key)) touched.add(key);
+                docks = nextDocks;
+                if (live) {
+                  const machineScope = makeRemoteMachineScope(cards, inbox, { hostNodeId: wire.hostNodeId, environmentId: envId });
+                  const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId, machineScope.launchers);
+                  for (const key of touched) {
+                    if (cards.has(key)) reproject(key, out, true, undefined, localActiveChildren, machineScope);
+                  }
+                  emit(out);
+                  saveCursorStore();
+                  return;
+                }
+                if (exactResume && !wasReset) {
+                  for (const key of touched) if (cards.has(key)) catchupDirtyCards.add(key);
+                }
               }
             } else if ("frame" in signal) {
               const f = signal.frame;

@@ -229,6 +229,12 @@ struct Shared {
     /// Threads whose current session reports `is_exited() == true` (simulating a session that
     /// began recycling before `EngineEvent::Exited` reached the actor). Cleared on fresh start.
     exited_sessions: std::collections::HashSet<ThreadId>,
+    /// Threads whose sessions answer `is_resumable() == false` (default: every session resumes).
+    not_resumable: std::collections::HashSet<ThreadId>,
+    /// Threads whose sessions report process-bound background work still running.
+    background_work: std::collections::HashSet<ThreadId>,
+    /// How often each thread's sessions were asked is_resumable (the host's idle checks).
+    resumable_queries: HashMap<ThreadId, usize>,
     /// When set, answer_request fails with an error naming the key (as the Codex driver does).
     fail_answers: bool,
     /// What [EngineFactory::probe] answers; `None` = Unsupported (the trait default).
@@ -663,6 +669,36 @@ impl FakeEngine {
             .expect("fake")
             .exited_sessions
             .insert(thread_id.clone());
+    }
+
+    /// What this thread's sessions answer from is_resumable (default true), across starts.
+    pub fn set_resumable(&self, thread_id: &ThreadId, resumable: bool) {
+        let mut shared = self.shared.lock().expect("fake");
+        if resumable {
+            shared.not_resumable.remove(thread_id);
+        } else {
+            shared.not_resumable.insert(thread_id.clone());
+        }
+    }
+
+    /// What this thread's sessions answer from has_pending_background_work (default false).
+    pub fn set_background_work(&self, thread_id: &ThreadId, running: bool) {
+        let mut shared = self.shared.lock().expect("fake");
+        if running {
+            shared.background_work.insert(thread_id.clone());
+        } else {
+            shared.background_work.remove(thread_id);
+        }
+    }
+
+    /// How often this thread's sessions answered is_resumable (one per host idle check).
+    pub fn resumable_queries(&self, thread_id: &ThreadId) -> usize {
+        let shared = self.shared.lock().expect("fake");
+        shared
+            .resumable_queries
+            .get(thread_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// What this thread's live session answers from running_program until its next process
@@ -2130,6 +2166,20 @@ impl EngineSession for FakeSession {
             .expect("fake")
             .exited_sessions
             .contains(&self.thread_id)
+    }
+
+    fn is_resumable(&self) -> bool {
+        let mut shared = self.engine.shared.lock().expect("fake");
+        *shared
+            .resumable_queries
+            .entry(self.thread_id.clone())
+            .or_default() += 1;
+        !shared.not_resumable.contains(&self.thread_id)
+    }
+
+    fn has_pending_background_work(&self) -> bool {
+        let shared = self.engine.shared.lock().expect("fake");
+        shared.background_work.contains(&self.thread_id)
     }
 
     /// P0-01.8: recorded at once; then waits in [FakeEngine::hold_withdrawals] when set and answers

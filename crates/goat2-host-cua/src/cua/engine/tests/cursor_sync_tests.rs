@@ -384,13 +384,13 @@ async fn helper_fd3_person_stop_ignored_when_idle_and_triggers_when_active() {
                 active_sent = False
                 while not active_sent:
                     if not idle_sent and os.path.exists({idle_trigger:?}):
-                        os.write(overlay_fd(), b'{{"personStop":"person_esc"}}\n')
+                        os.write(overlay_fd(), b'{{"personStop":"person_panic_chord"}}\n')
                         with open({idle_ack:?}, "w") as af:
                             af.write("sent\n")
                             af.flush()
                         idle_sent = True
                     if not active_sent and os.path.exists({active_trigger:?}):
-                        os.write(overlay_fd(), b'{{"personStop":"person_esc"}}\n')
+                        os.write(overlay_fd(), b'{{"personStop":"person_panic_chord"}}\n')
                         with open({active_ack:?}, "w") as af:
                             af.write("sent\n")
                             af.flush()

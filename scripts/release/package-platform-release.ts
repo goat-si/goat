@@ -10,6 +10,7 @@ import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readHostCrateVersion, resolveHostVersion, serializeBuildInfo } from "../../apps/desktop/scripts/write-build-info.ts";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, ReleaseChannel, RuntimeManifest } from "./release-types.ts";
 import { assertDesktopFuses, fuseDesktopExecutable } from "./desktop-fuses.ts";
@@ -37,6 +38,11 @@ export interface PackagePlatformReleaseOptions {
   readonly electronDist?: string;
   readonly branch?: string;
   readonly builtAt?: string;
+  /**
+   * GOAT2_BUILD_VERSION the binaries in binDir were built with (the release tag). Required for the desktop package:
+   * build-info.json records it as hostVersion after finding it inside the bundled goat2-host.
+   */
+  readonly buildVersion?: string;
 }
 
 export interface PackagePlatformReleaseResult {
@@ -481,6 +487,9 @@ export async function packagePlatformRelease(
   const repoRoot = resolve(options.repoRoot ?? defaultRepoRoot);
   const builtAt = options.builtAt ?? new Date().toISOString();
   const branch = options.branch ?? "goat2";
+  if (options.hostOnly !== true && (options.buildVersion === undefined || options.buildVersion === "")) {
+    throw new Error("the desktop package needs --build-version (the GOAT2_BUILD_VERSION goat2-host was built with)");
+  }
 
   const defaultPubKey = join(repoRoot, "apps", "desktop", "resources", "release-public-key.pem");
   const pubKeySrc =
@@ -543,9 +552,17 @@ export async function packagePlatformRelease(
       `${JSON.stringify({ name: `goat2-${options.channel}`, productName: appName, version, type: "module", main: "dist/main.js" }, null, 2)}\n`,
       "utf8",
     );
+    // Cross-compiled: goat2-host cannot run here, so the tag it reports is found inside the binary (write-build-info.ts).
+    const hostVersion = resolveHostVersion(
+      join(binDir, platform === "windows" ? "goat2-host.exe" : "goat2-host"),
+      { buildVersion: options.buildVersion, buildCommit: sha, crateVersion: readHostCrateVersion(repoRoot) },
+      "scan",
+    );
     await writeFile(
       join(asarStage, "build-info.json"),
-      `${JSON.stringify({ commit: shortSha, sha, branch, dirty: false, builtAt, inspect: false, channel: options.channel }, null, 2)}\n`,
+      serializeBuildInfo({
+        commit: shortSha, sha, branch, dirty: false, builtAt, inspect: false, channel: options.channel, hostVersion,
+      }),
       "utf8",
     );
 
@@ -700,6 +717,7 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
   let repoRoot: string | undefined;
   let electronDist: string | undefined;
   let branch: string | undefined;
+  let buildVersion: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -720,6 +738,7 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
     else if (arg === "--repo-root") repoRoot = readRequiredArg(argv, ++i, "--repo-root");
     else if (arg === "--electron-dist") electronDist = readRequiredArg(argv, ++i, "--electron-dist");
     else if (arg === "--branch") branch = readRequiredArg(argv, ++i, "--branch");
+    else if (arg === "--build-version") buildVersion = readRequiredArg(argv, ++i, "--build-version");
     else throw new Error(`Unknown option: ${String(arg)}`);
   }
 
@@ -747,6 +766,7 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
     ...(repoRoot !== undefined ? { repoRoot } : {}),
     ...(electronDist !== undefined ? { electronDist } : {}),
     ...(branch !== undefined ? { branch } : {}),
+    ...(buildVersion !== undefined ? { buildVersion } : {}),
   };
 }
 

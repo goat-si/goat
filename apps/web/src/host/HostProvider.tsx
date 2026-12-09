@@ -1,32 +1,36 @@
-import { withManyThreads } from "./demoManyThreads.ts";
 // React access to the HostClient (useSyncExternalStore). Host choice: preload `window.goat2Host` or
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
-// prototype, the fake host in demo mode with a visible "Demo" tag.
+// prototype, the fake host in demo mode with a visible "Demo" tag. The fake host lives in ./demoHost.ts and is loaded
+// with a dynamic import only for those last two (loadHostFromLocation), so it stays out of the production entry chunk.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { desktopWakeups } from "./desktopWakeups.ts";
+import { desktopWakeups, type DesktopWakeup } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, type HostSnapshot, type MachineOpenState } from "./client.ts";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
+import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
+import { SwitchableTransport } from "./switchableTransport.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
 import { HostedPenTransport } from "../hosted/hostedPenTransport.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
-import { FakeHost } from "./fakeHost.ts";
-import { seedDemoArtifactFleet, seedDemoArtifacts } from "./fakeArtifacts.ts";
 import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
 import { keyMachine } from "./threadIdentity.ts";
-import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachineProviderEntries } from "./fakeProviders.ts";
-import { demoArtifactFleetSnapshot, demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
-import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage.ts";
-import { demoForgePullRequests } from "./demoPullRequests.ts";
-import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withRemoteProjectScripts, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
 
-export interface Goat2HostConfig { wsUrl: string | null; token: string; build?: { commit: string; branch: string; builtAt: string; dirty?: boolean } }
+export interface Goat2HostConfig {
+  wsUrl: string | null;
+  token: string | null;
+  build?: { commit: string; branch: string; builtAt: string; dirty?: boolean };
+  /** P4-A desktop preload: the current endpoint (empty until the local host is ready). Absent in older desktop builds. */
+  getHostEndpoint?: () => DesktopHostEndpoint;
+  /** P4-A desktop preload: every endpoint change (host ready, new server start, host gone); returns an unsubscribe. */
+  onHostEndpointChanged?: (listener: (endpoint: DesktopHostEndpoint) => void) => () => void;
+}
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
 
-export interface HostContextValue { transport?: WebSocketTransport; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null }
+/** `transport` is the woken one (desktop sleep/wake); `rawTransport` is what HostClient talks to. */
+export interface HostContextValue { transport?: Transport & { wake(reason: DesktopWakeup): void }; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null }
 const Ctx = createContext<HostContextValue | null>(null);
 
 let activeHostClient: HostClient | null = null;
@@ -36,20 +40,39 @@ export function getActiveHostClient(): HostClient | null {
   return activeHostClient;
 }
 
-export function createHostFromLocation(loc: Location = window.location): HostContextValue {
+/** The host this location names (desktop preload, `?host=`, the hosted origin, or none: offline), or null when it asks
+ * for the fake host (`?fake=<scene>`, or the browser prototype's demo), which loadHostFromLocation loads on demand. */
+export function createHostFromLocation(loc: Location = window.location): HostContextValue | null {
   const params = new URLSearchParams(loc.search);
   const injected = window.goat2Host;
   const urlToken = captureLocationAuthToken(loc);
   const hostParam = params.get("host");
+  if (injected && typeof injected.onHostEndpointChanged === "function") {
+    // Desktop (P4-A): the window loaded before the host was ready, or will see it start again; one transport binds to
+    // each endpoint the preload hands over, in place, with no reload. Until the first one it is "connecting" while the
+    // host starts and "closed" when it is down; the UI draws the last session's cache meanwhile. SwitchableTransport
+    // (P4-C) sits on top: a send_input made before the host is ready, or across a rebind, is held and written once
+    // when the new endpoint opens, and the "closed" the rebind reports clears what was in flight on the old one.
+    const endpoint = desktopHostEndpoint(injected) ?? { wsUrl: null, token: null };
+    const socket = new WebSocketTransport(endpoint.wsUrl, endpoint.token, {
+      waiting: endpoint.status === "down" ? "down" : "pending",
+      subscribeEndpoint: (listener) => subscribeDesktopHostEndpoint(listener, injected),
+    });
+    const transport = new SwitchableTransport(socket);
+    const client = new HostClient(transport, { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
+    return { client, transport, rawTransport: transport, now: () => new Date(), desktop: true, build: injected.build ?? null };
+  }
   if (injected && !injected.wsUrl) {
-    // Desktop before the host printed its start line: the shell reloads the window once it has a URL.
+    // An older desktop preload before the host printed its start line: that shell reloads the window once it has a URL.
     const client = new HostClient(new OfflineTransport(), { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
     return { client, now: () => new Date(), desktop: true, build: injected.build ?? null };
   }
   if (injected || hostParam) {
     const url = injected?.wsUrl ?? hostParam!;
     const token = injected ? injected.token : (urlToken ?? "");
-    const transport = new WebSocketTransport(url, token);
+    // SwitchableTransport: frames that never left are written once on open, duplicates in flight are dropped, and an
+    // endpoint switch (P4-A) replaces the socket under the same HostClient.
+    const transport = new SwitchableTransport(new WebSocketTransport(url, token));
     const client = new HostClient(transport, { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
     return { client, transport, rawTransport: transport, now: () => new Date(), desktop: injected !== undefined, build: injected?.build ?? null };
   }
@@ -71,71 +94,20 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
     const client = new HostClient(new OfflineTransport(), { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
     return { client, now: () => new Date(), desktop: false, build: null };
   }
-  const scene = fakeScene ?? "demo";
-  const world = scene === "worktree-restore" ? withWorktreeRestore(demoWorld()) : scene === "worktree-cleanup" || scene === "worktree-cleanup-confirm" ? withWorktreeCleanup(demoWorld(), scene === "worktree-cleanup-confirm") : scene === "many-threads" ? withManyThreads(demoWorld()) : scene === "1OXX-1" ? withQueue(demoWorld()) : scene === "v1-rows" ? withPlanAndCompaction(demoWorld()) : scene === "v1-interrupted" ? withInterruptedRun(demoWorld())
-    : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld())
-    : scene === "v1-rich-blocks" || scene === "v1-rich-blocks-bot" ? withRichBlocks(demoWorld())
-    : scene === "artifacts" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
-    : scene === "agents-native" ? withNativeSubagents(demoWorld())
-    : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())
-    : scene === "remote-project-scripts" ? withRemoteProjectScripts(demoWorld())
-    : scene === "remote-project-scripts-outdated" ? withRemoteProjectScripts(demoWorld(), "outdated")
-    : scene === "agents-running" ? withRunningSubagents(demoWorld()) : demoWorld();
-  // Scenes freeze the boards' clock so times read as on the boards; the prototype demo keeps real time.
-  const frozen = fakeScene !== null;
-  // Providers of Paper board 1PBB-2 (fakeProviders.ts); demo flows only, never a real provider.
-  const nowIso = () => (frozen ? DEMO_NOW : new Date()).toISOString();
-  world.providers = new FakeProviders(scene === "2LEV-2" ? firstRunProviderEntries(nowIso()) : scene === "new-machine" ? newMachineProviderEntries(nowIso()) : demoProviderEntries(nowIso()), undefined, { now: nowIso });
-  if (!world.projects && !world.projectsRefused && scene !== "12P-1" && scene !== "1N65-1") {
-    world.projects = demoLocalProjects();
-  }
-  if (!world.forgePullRequests && scene !== "12P-1" && scene !== "1N65-1") {
-    world.forgePullRequests = demoForgePullRequests(nowIso());
-  }
-  if (frozen && typeof window !== "undefined") (window as unknown as { __goat2FakeProviders?: FakeProviders }).__goat2FakeProviders = world.providers; // tests finish demo sign-ins
-  const latency = Number(params.get("latency") ?? 0) || 0; // verification only: slow host replies
-  const fake = new FakeHost(world, { connect: scene === "12P-1" || scene === "1N65-1" ? "never" : "open", latency, now: () => (frozen && scene !== "composer-attachments" ? DEMO_NOW : new Date()).toISOString() });
-  if (scene === "composer-attachments") fake.enableComposerAttachments();
-  if (scene === "disk-usage") fake.enableDiskUsageScene();
-  if (scene === "usage-fleet-offline") {
-    // P3-2: the host's fleet usage feed keeps an offline machine's last readings on the Usage page. Usage ages its
-    // readings by the real clock, so they are stamped from it too.
-    const readAt = new Date();
-    fake.showFleetSnapshot(demoFleetUsageSnapshot(readAt));
-    fake.serveFleetUsage(demoFleetUsageMachines(readAt));
-  }
-  if (scene === "artifacts-fleet") {
-    // ART-UX (e2e/artifacts.spec.ts): eight machines whose artifact lists arrive at different times, one never.
-    seedDemoArtifactFleet(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
-    fake.showFleetSnapshot(demoArtifactFleetSnapshot());
-  }
-  if (scene === "artifacts") {
-    // GOAT Artifacts P1-D (e2e/artifacts.spec.ts): the store on, a few artifacts here and one on Mac Studio.
-    seedDemoArtifacts(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
-    fake.showFleetSnapshot(demoFleetSnapshot());
-  }
-  if (scene === "worktree-inventory" || scene === "worktree-inventory-no-remove") fake.enableWorktreeInventoryScene(scene === "worktree-inventory");
-  // Checkpoint Restore/Undo and Fork in a new worktree on Mac Studio's thread (PR #4611 evidence): the host forwards them.
-  if (scene === "remote-checkpoints") {
-    fake.serveRemoteCheckpoints();
-    fake.showFleetSnapshot(demoFleetSnapshot());
-  }
-  if (scene === "memory" || scene === "memory-conflict" || scene === "memory-full" || scene === "memory-sync-degraded") fake.enableMemoryScene(scene);
-  if (scene === "machine-picker") {
-    // A fleet of several machines for the new thread's Run on picker (dev web build screenshots, e2e).
-    fake.showFleetSnapshot(demoFleetSnapshot());
-    world.machineOptions = demoMachineOptions(demoProviderEntries(nowIso()).filter((entry) => entry.enabled));
-    world.machineBrowse = demoMachineBrowse();
-    world.projects = demoLocalProjects();
-  }
-  if (frozen && typeof window !== "undefined") (window as unknown as { __goat2Fake?: FakeHost }).__goat2Fake = fake; // tests count frames
-  // 12P-1 is a cold start: the host is not up yet, the UI draws the last session's cache.
-  const cache = scene === "12P-1" || scene === "1N65-1" ? {
-    load: () => ({ cards: Object.fromEntries(Object.values(world.threads).map((t) => [t.card.id, t.card])), bots: Object.fromEntries(world.bots.map((b) => [b.botId, b])), lines: scene === "12P-1" ? { "t-reviewer": world.threads["t-reviewer"]!.lines } : {} }),
-    save: () => {},
-  } : null;
-  const client = new HostClient(fake, { outbox: frozen ? memoryStorage() : localStorageOutbox("goat2.demo.outbox.v1"), cache, demo: scene });
-  return { client, rawTransport: fake, now: frozen ? () => DEMO_NOW : () => new Date(), desktop: false, build: null };
+  return null;
+}
+
+/** The fake scene (`?fake=` value, or null for the prototype demo) when this location asks for the fake host. */
+function fakeSceneFromLocation(loc: Location): string | null {
+  return new URLSearchParams(loc.search).get("fake");
+}
+
+/** createHostFromLocation, else the fake host from ./demoHost.ts, imported only now. */
+export async function loadHostFromLocation(loc: Location = window.location): Promise<HostContextValue> {
+  const configured = createHostFromLocation(loc);
+  if (configured) return configured;
+  const { createDemoHost } = await import("./demoHost.ts");
+  return createDemoHost(new URLSearchParams(loc.search), fakeSceneFromLocation(loc));
 }
 
 export function HostProvider({ value, children }: { value: HostContextValue; children: ReactNode }) {

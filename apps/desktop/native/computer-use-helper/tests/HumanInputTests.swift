@@ -68,27 +68,47 @@ struct HumanInputTests {
         && PointerTap.report(.mouseMoved, userData: 0, at: 0.25) == 0.25
         && PointerTap.report(.leftMouseDown, userData: 42, at: 0.30) == 0.30)
 
+    let cmdShift: CGEventFlags = [.maskCommand, .maskShift]
+    let ctrlShift: CGEventFlags = [.maskControl, .maskShift]
+    let forceQuit: CGEventFlags = [.maskCommand, .maskAlternate]
+    let cmdAltShift: CGEventFlags = [.maskCommand, .maskAlternate, .maskShift]
     check("EscapeTap.escapeKeyCode matches macOS kVK_Escape (53)", EscapeTap.escapeKeyCode == 53)
-    check("physical Esc stops an active session", EscapeTap.shouldStop(type: .keyDown, keyCode: 53, userData: 0, active: true))
-    check("driver Esc does not stop", !EscapeTap.shouldStop(type: .keyDown, keyCode: 53, userData: PointerTap.driverEventUserData, active: true))
-    // NEW-P1-ESC: synthetic Escape posted by GOAT's own cua-driver PID without GOATCUA1 userData must NOT trip Emergency Stop,
-    // while physical human Esc (sourcePid == 0) and Esc from any unrelated process MUST still stop immediately.
+    check(
+      "bare unmodified physical Esc never stops an active session",
+      !EscapeTap.shouldStop(type: .keyDown, keyCode: 53, flags: [], userData: 0, active: true))
+    check(
+      "Cmd+Option+Esc (Force Quit) and Cmd+Option+Shift+Esc never stop",
+      !EscapeTap.shouldStop(type: .keyDown, keyCode: 53, flags: forceQuit, userData: 0, active: true)
+        && !EscapeTap.shouldStop(
+          type: .keyDown, keyCode: 53, flags: cmdAltShift, userData: 0, active: true))
+    check(
+      "Cmd+Shift+Esc and Ctrl+Shift+Esc stop an active session",
+      EscapeTap.shouldStop(type: .keyDown, keyCode: 53, flags: cmdShift, userData: 0, active: true)
+        && EscapeTap.shouldStop(
+          type: .keyDown, keyCode: 53, flags: ctrlShift, userData: 0, active: true))
+    check(
+      "driver panic chord does not stop",
+      !EscapeTap.shouldStop(
+        type: .keyDown, keyCode: 53, flags: cmdShift, userData: PointerTap.driverEventUserData,
+        active: true))
+    // Driver-PID synthetic chord without GOATCUA1 userData must NOT trip Emergency Stop,
+    // while human panic chord (sourcePid == 0) and unrelated process PID MUST still stop.
     let isDriverPid: (Int64) -> Bool = { $0 == 4242 }
     check(
-      "driver-PID synthetic Esc without GOATCUA1 userData does not stop",
+      "driver-PID synthetic panic chord without GOATCUA1 userData does not stop",
       !EscapeTap.shouldStop(
-        type: .keyDown, keyCode: 53, userData: 0, sourcePid: 4242, isDriverPid: isDriverPid,
-        active: true))
+        type: .keyDown, keyCode: 53, flags: cmdShift, userData: 0, sourcePid: 4242,
+        isDriverPid: isDriverPid, active: true))
     check(
-      "physical Esc (sourcePid 0) still stops even when driver PID filter is active",
+      "physical panic chord (sourcePid 0) still stops even when driver PID filter is active",
       EscapeTap.shouldStop(
-        type: .keyDown, keyCode: 53, userData: 0, sourcePid: 0, isDriverPid: isDriverPid,
-        active: true))
+        type: .keyDown, keyCode: 53, flags: cmdShift, userData: 0, sourcePid: 0,
+        isDriverPid: isDriverPid, active: true))
     check(
-      "Esc from an unrelated process PID still stops",
+      "panic chord from an unrelated process PID still stops",
       EscapeTap.shouldStop(
-        type: .keyDown, keyCode: 53, userData: 0, sourcePid: 9999, isDriverPid: isDriverPid,
-        active: true))
+        type: .keyDown, keyCode: 53, flags: ctrlShift, userData: 0, sourcePid: 9999,
+        isDriverPid: isDriverPid, active: true))
     check(
       "driver-PID synthetic pointer event without GOATCUA1 userData is also skipped",
       PointerTap.report(
@@ -97,9 +117,15 @@ struct HumanInputTests {
           .mouseMoved, userData: 0, sourcePid: 0, isDriverPid: isDriverPid, at: 0.4) == 0.4
         && PointerTap.report(
           .mouseMoved, userData: 0, sourcePid: 9999, isDriverPid: isDriverPid, at: 0.4) == 0.4)
-    check("other keys do not stop", !EscapeTap.shouldStop(type: .keyDown, keyCode: 0, userData: 0, active: true))
-    check("Esc without an active session does not stop", !EscapeTap.shouldStop(type: .keyDown, keyCode: 53, userData: 0, active: false))
-    check("Esc key up does not stop", !EscapeTap.shouldStop(type: .keyUp, keyCode: 53, userData: 0, active: true))
+    check(
+      "other keys with panic modifiers do not stop",
+      !EscapeTap.shouldStop(type: .keyDown, keyCode: 0, flags: cmdShift, userData: 0, active: true))
+    check(
+      "panic chord without an active session does not stop",
+      !EscapeTap.shouldStop(type: .keyDown, keyCode: 53, flags: cmdShift, userData: 0, active: false))
+    check(
+      "panic chord key up does not stop",
+      !EscapeTap.shouldStop(type: .keyUp, keyCode: 53, flags: cmdShift, userData: 0, active: true))
 
     // A listen-only tap makes macOS ask for Input Monitoring even when it watches only the pointer
     // (measured on macOS 27, docs/design/macos-first-run-update.md finding 6); polling never asks.
@@ -120,11 +146,11 @@ struct HumanInputTests {
       try? JSONSerialization.jsonObject(with: Data(EscapeTapReport.line(live: live).utf8))
     }
     check(
-      "the tap report is one JSON line the host reads as escapeTap",
+      "the tap report is one JSON line with escapeTap and panicChord:true",
       EscapeTapReport.line(live: true).hasSuffix("\n")
         && EscapeTapReport.line(live: true).filter { $0 == "\n" }.count == 1
-        && (reported(true) as? [String: Bool]) == ["escapeTap": true]
-        && (reported(false) as? [String: Bool]) == ["escapeTap": false])
+        && (reported(true) as? [String: Bool]) == ["escapeTap": true, "panicChord": true]
+        && (reported(false) as? [String: Bool]) == ["escapeTap": false, "panicChord": true])
     var made = EscapeTapLiveness(live: true)
     check("a tap the system turns back on changes nothing", made.reenabled(isEnabled: true) == nil)
     check(

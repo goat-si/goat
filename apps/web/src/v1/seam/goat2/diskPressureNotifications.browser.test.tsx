@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
 import type { FakeHost } from "../../../host/fakeHost";
-import { createHostFromLocation } from "../../../host/HostProvider";
+import { loadHostFromLocation } from "../../../host/HostProvider";
 import { hostProviderPort } from "../../../providers/hostProviderPort";
 import { DiskPressureNotificationCoordinator } from "../../components/DiskPressureNotificationCoordinator";
 import { toastManager } from "../../components/ui/toast";
@@ -27,7 +27,7 @@ for (const scene of ["disk-usage", "1NEM-1"] as const) {
     const add = vi.spyOn(toastManager, "add");
     const navigate = vi.fn();
     setV1Navigator(navigate);
-    const value = createHostFromLocation();
+    const value = await loadHostFromLocation();
     const fake = (window as Window & { __goat2Fake?: FakeHost }).__goat2Fake;
     if (!fake) throw new Error("Fake host not exposed for scene");
     if (scene === "disk-usage") fake.setDiskUsageSceneLevel("ok");
@@ -78,7 +78,7 @@ it("disk-usage: the warning and its button speak the chosen language", async () 
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const add = vi.spyOn(toastManager, "add");
   setV1Navigator(vi.fn());
-  const value = createHostFromLocation();
+  const value = await loadHostFromLocation();
   const fake = (window as Window & { __goat2Fake?: FakeHost }).__goat2Fake;
   if (!fake) throw new Error("Fake host not exposed for scene");
   fake.setDiskUsageSceneLevel("ok");

@@ -424,6 +424,10 @@ export declare function openCommandPalette(detail?: CommandPaletteBusDetail): vo
 
 /** Bootstraps the reactive theme store and live appearance CSS variables on document.documentElement. */
 export declare function initializeAppearance(): void;
+/** P4-C: fetch the deferred surfaces (Settings screens, Fleet, Inbox, the thread right panel) once the page is idle. */
+export declare function preloadDeferredSurfaces(): void;
+/** P4-C: resolves once every deferred surface renders without suspending (tests that render them synchronously). */
+export declare function loadDeferredSurfaces(): Promise<void>;
 /** Connects appearance palette and mode state to a live HostClient (with localStorage cache fallback). */
 export declare function connectAppearanceHost(client: import("../../../host/client.ts").HostClient): () => void;
 /** P6-K: Settings > Shortcuts saves to the host's keybindings file while host_status.keybindings is on. */
@@ -1427,6 +1431,8 @@ export declare function setGoat2InboxSource(source: {
     readonly unreadable?: import("@goat2/contracts-rs").InboxUnreadable;
     readonly unavailable?: string | null;
   } | null;
+  /** This machine's own node id (the fleet's local machine), null while the fleet is not known. */
+  readonly localNodeId?: string | null;
 } | null): void;
 /** A resolve_request body the inbox sends (the composer dock's bodies). */
 export type V1InboxResolve = { readonly threadId: string; readonly requestId: string } & (

@@ -1,0 +1,79 @@
+// Deferred surfaces (P4-C entry split): a v1 surface the first frame does not need (Settings screens, Fleet, Inbox, the
+// thread right panel) is its own chunk. Its component renders nothing until the chunk is there, then the surface; a
+// caller needs no Suspense boundary. preload() fetches the chunk ahead of use (preloadDeferredSurfaces after the first
+// frame); a component mounted after the chunk arrived renders the surface in its first render.
+//
+// A failed fetch (offline after the first frame, a deploy that replaced the chunk) is not cached: the next preload or
+// retry fetches again. Without a `failed` component the error is thrown in render, to the screen's error boundary, as a
+// lazy route's would be (Fleet, Inbox and Settings mount only on their own screen). A surface that mounts inside another
+// screen (the right panel, mounted by every thread view even when closed) passes `failed`, which renders in its place
+// with a retry, so a missing chunk never takes the screen around it down.
+import { createElement, useEffect, useState, type ComponentType } from "react";
+
+export interface DeferredSurface {
+  /** Fetch the chunk now; resolves once the component renders without waiting, rejects when the fetch failed. */
+  preload(): Promise<void>;
+}
+
+export interface DeferredSurfaceOptions<P> {
+  /** Rendered in place of the surface while its chunk failed to load; `retry` fetches it again. */
+  readonly failed?: ComponentType<P & { readonly retry: () => void }>;
+}
+
+interface DeferredView<P> {
+  readonly component: ComponentType<P> | null;
+  readonly error: unknown;
+  readonly attempt: number;
+}
+
+export function deferredSurface<P extends object>(
+  load: () => Promise<ComponentType<P>>,
+  options: DeferredSurfaceOptions<P> = {},
+): ComponentType<P> & DeferredSurface {
+  let loaded: ComponentType<P> | null = null;
+  let pending: Promise<void> | null = null;
+  const preload = (): Promise<void> => {
+    pending ??= load().then(
+      (component) => { loaded = component; },
+      (error: unknown) => {
+        pending = null;
+        throw error;
+      },
+    );
+    return pending;
+  };
+  const Failed = options.failed;
+  function Deferred(props: P) {
+    const [view, setView] = useState<DeferredView<P>>(() => ({ component: loaded, error: null, attempt: 0 }));
+    // ratchet-allow react-effect-hooks -- fetches the deferred chunk after mount and again on retry; the result is component state.
+    useEffect(() => {
+      if (view.component !== null || view.error !== null) return;
+      let live = true;
+      preload().then(
+        () => { if (live) setView((v) => ({ ...v, component: loaded })); },
+        (error: unknown) => { if (live) setView((v) => ({ ...v, error })); },
+      );
+      return () => { live = false; };
+    }, [view.component, view.error, view.attempt]);
+    if (view.component !== null) return createElement(view.component, props);
+    if (view.error !== null) {
+      if (!Failed) throw view.error;
+      return createElement(Failed, { ...props, retry: () => setView((v) => ({ component: null, error: null, attempt: v.attempt + 1 })) });
+    }
+    return null;
+  }
+  return Object.assign(Deferred, { preload });
+}
+
+/** Preload every surface in the background once the page is idle (after the first frame). */
+export function preloadWhenIdle(surfaces: ReadonlyArray<DeferredSurface>): void {
+  const run = () => {
+    for (const surface of surfaces) {
+      // A failed preload is fetched again when the surface mounts, which shows the error (deferredSurface above).
+      surface.preload().catch(() => undefined);
+    }
+  };
+  const idle = (globalThis as { requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number }).requestIdleCallback;
+  if (idle) idle(run, { timeout: 2_000 });
+  else setTimeout(run, 0);
+}

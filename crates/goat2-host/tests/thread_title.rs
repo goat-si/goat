@@ -993,6 +993,69 @@ async fn a_first_message_sent_after_an_empty_start_is_titled_once_in_its_own_app
     assert_eq!(text_calls(&t).len(), 1);
     assert!(card(&t, &id).title_regeneration.is_none());
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_trivial_first_message_takes_its_own_text_as_title_without_a_model_call() {
+    // Part 4 P4-D: "hi", "ok", "test" are not worth a background title call. The decision is
+    // written with the message, so the log right after the command is the proof.
+    let t = open(Duration::from_secs(10)).await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Release Plan", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    let requested = |id: &ThreadId| {
+        lines(&t, id).iter().any(|l| {
+            matches!(&l.event, goat2_contracts::LogEvent::ThreadChanged(c) if c.title_regeneration.is_some())
+        })
+    };
+    let started = start_untitled(&t, "trivial-start", "hi").await;
+    assert!(!requested(&started), "no title request for a greeting");
+    assert_eq!(card(&t, &started).title, "hi");
+    assert!(card(&t, &started).title_regeneration.is_none());
+
+    let empty = t
+        .host
+        .command(frame(serde_json::json!({
+            "type": "start_thread", "reqId": "r", "clientRequestId": "trivial-empty", "kind": "user",
+            "modelSelection": {"instanceId": "codex", "model": "test-model"}, "cwd": "/tmp"
+        })))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    t.host
+        .command(frame(serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "trivial-first", "threadId": empty,
+            "text": "  ok  test ", "mode": "followup"
+        })))
+        .await
+        .unwrap();
+    assert!(
+        !requested(&empty),
+        "no title request for an acknowledgement"
+    );
+    assert_eq!(
+        card(&t, &empty).title,
+        "ok test",
+        "the message itself is the title"
+    );
+    eventually("the runs finish", || {
+        card(&t, &started).latest_run_completed_at.is_some()
+            && card(&t, &empty).latest_run_completed_at.is_some()
+    })
+    .await;
+    assert!(
+        text_calls(&t).is_empty(),
+        "no model call for a trivial first message"
+    );
+
+    // A substantive first message still gets the model's title.
+    let asked = start_untitled(&t, "substantive", "plan the release").await;
+    assert!(requested(&asked));
+    eventually("titled", || card(&t, &asked).title == "Release Plan").await;
+    assert_eq!(text_calls(&t).len(), 1);
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_while_the_first_title_runs_keeps_the_message_and_ends_the_request_as_failed() {

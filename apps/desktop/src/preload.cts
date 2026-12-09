@@ -1,7 +1,10 @@
 // Hands the renderer what it needs to reach the host directly (owner contract 2026-11-28):
-// window.goat2Host = { wsUrl, token, build }. wsUrl is null until the host has printed its start line
-// (the window reloads once it has); all are null for a page main does not trust. build =
-// { commit, branch, builtAt, dirty } of this app, shown in the Dev top bar (owner 2026-11-28).
+// window.goat2Host = { wsUrl, token, build, getHostEndpoint, onHostEndpointChanged }. wsUrl and token are the endpoint
+// when the page loaded; null until the host is ready (the window loads at once and is never reloaded for the host,
+// P4-A). getHostEndpoint() answers the current {wsUrl, token} and onHostEndpointChanged(cb) tells of every change
+// (host ready, new server start, host gone), from main's goat2:host-endpoint-changed. All are null and nothing is
+// ever delivered for a page main does not trust. build = { commit, branch, builtAt, dirty } of this app, shown in the
+// Dev top bar (owner 2026-11-28).
 // window.goat2Desktop (P5-N notifications): the platform, revealWindow() for a notification click and
 // setNotificationBadge({count, image}) for the dock / taskbar badge (v1 desktopBridge.revealWindow / setNotificationBadge,
 // apps/desktop/src/preload.ts:155-156,196 @ 916b5ccc1b2). GOAT 2 never sets window.desktopBridge (lifted v1 code would
@@ -62,11 +65,60 @@ interface Goat2Build {
 const info = ipcRenderer.sendSync("goat2:host-info") as {
   wsUrl: string | null;
   token: string | null;
+  status?: unknown;
   build: Goat2Build | null;
 };
+interface Goat2HostEndpoint {
+  readonly wsUrl: string | null;
+  readonly token: string | null;
+  /** pending: the host is starting; ready: wsUrl and token are set; down: the host is not coming by itself. */
+  readonly status: "pending" | "ready" | "down";
+}
+const NO_ENDPOINT: Goat2HostEndpoint = Object.freeze({ wsUrl: null, token: null, status: "pending" });
+/** Main trusts this page: it answered goat2:host-info with a build. A refused page never holds an endpoint. */
+const hostTrusted = info.build !== null;
+const endpointOf = (value: unknown): Goat2HostEndpoint => {
+  if (typeof value !== "object" || value === null) return NO_ENDPOINT;
+  const { wsUrl, token, status } = value as { wsUrl?: unknown; token?: unknown; status?: unknown };
+  // Authenticated endpoint only: an address without its token is no endpoint.
+  if (typeof wsUrl === "string" && wsUrl.length > 0 && typeof token === "string" && token.length > 0) {
+    return Object.freeze({ wsUrl, token, status: "ready" });
+  }
+  return status === "down" ? Object.freeze({ wsUrl: null, token: null, status: "down" }) : NO_ENDPOINT;
+};
+let hostEndpoint: Goat2HostEndpoint = hostTrusted ? endpointOf(info) : NO_ENDPOINT;
+const hostEndpointListeners = new Set<(endpoint: Goat2HostEndpoint) => void>();
+if (hostTrusted) {
+  ipcRenderer.on("goat2:host-endpoint-changed", (_event: unknown, value: unknown) => {
+    const next = endpointOf(value);
+    if (next.wsUrl === hostEndpoint.wsUrl && next.token === hostEndpoint.token && next.status === hostEndpoint.status) return;
+    // An empty push (host gone, restarting) clears the cached endpoint at once.
+    hostEndpoint = next;
+    for (const listener of [...hostEndpointListeners]) {
+      try {
+        listener(next);
+      } catch {
+        // One listener's failure never keeps the endpoint from the others.
+      }
+    }
+  });
+}
 contextBridge.exposeInMainWorld(
   "goat2Host",
-  Object.freeze({ wsUrl: info.wsUrl, token: info.token, build: info.build === null ? null : Object.freeze({ ...info.build }) }),
+  Object.freeze({
+    wsUrl: hostEndpoint.wsUrl,
+    token: hostEndpoint.token,
+    build: info.build === null ? null : Object.freeze({ ...info.build }),
+    getHostEndpoint: (): Goat2HostEndpoint => hostEndpoint,
+    onHostEndpointChanged: (listener: unknown): (() => void) => {
+      if (typeof listener !== "function" || !hostTrusted) return () => undefined;
+      const wrapped = (endpoint: Goat2HostEndpoint) => (listener as (endpoint: Goat2HostEndpoint) => void)(endpoint);
+      hostEndpointListeners.add(wrapped);
+      return () => {
+        hostEndpointListeners.delete(wrapped);
+      };
+    },
+  }),
 );
 
 // v1 apps/desktop/src/ipc/channels.ts values; a sandboxed preload cannot import preview/channels.ts, so
