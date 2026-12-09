@@ -3023,6 +3023,7 @@ async fn run_core_command(program: &std::path::Path, action: &str) -> Result<(),
 /// Where `hc server start|restart` runs, and so where the core it starts (and every holder and
 /// terminal it starts later) lives.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 enum CorePlacement {
     /// A plain child of this host.
     Here,

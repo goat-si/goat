@@ -155,7 +155,10 @@ pub fn run(options: &Options) -> Result<String, String> {
             #[cfg(unix)]
             return switch_then_update(&bin, switch, update);
             #[cfg(not(unix))]
-            return update();
+            {
+                let mut update = update;
+                return update();
+            }
         },
     )?;
     if !restarted {
