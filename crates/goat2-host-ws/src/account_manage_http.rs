@@ -671,7 +671,127 @@ async fn phone_post_delete(
     handle_delete_core(&state, &headers, body).await
 }
 
-/// Owner-paired phone router for `/api/account/{status,logout,unbind,delete}` over Pen streams.
+/// Owner-paired Noise_IK-only route `GET /api/account/room-key`: provisions the mesh's channel- and
+/// epoch-scoped 32-byte E2EE account-room key strictly to authenticated, non-revoked owner phones.
+/// Never mounted on local TCP HTTP. `Cache-Control: no-store` enforced by `json_response`.
+async fn phone_get_room_key(
+    State(state): State<AccountHttpState>,
+    verified: Option<axum::Extension<crate::ws::phone::VerifiedOwnerPhoneNoisePub>>,
+) -> Response {
+    let Some(axum::Extension(crate::ws::phone::VerifiedOwnerPhoneNoisePub(caller_noise_pub))) =
+        verified
+    else {
+        let mut resp = json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": "owner_phone_pairing_required",
+                "message": "Account room key requires a verified owner phone Noise session."
+            }),
+        );
+        attach_no_store_headers(&mut resp);
+        return resp;
+    };
+    let mut resp = match state
+        .client
+        .call(
+            json!({
+                "op": "account.room.key",
+                "callerNoisePub": caller_noise_pub,
+            }),
+            PEN_STATUS_TIMEOUT,
+        )
+        .await
+    {
+        Ok(val) => {
+            let account_id = val
+                .get("accountId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let mesh_id = val
+                .get("meshId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let room_key = val
+                .get("roomKey")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let epoch = val.get("epoch").and_then(Value::as_u64).unwrap_or(0);
+            let channel = val
+                .get("channel")
+                .and_then(Value::as_str)
+                .unwrap_or("release");
+            let node_id = val.get("nodeId").and_then(Value::as_str).unwrap_or("");
+            let relay_urls: Vec<String> = val
+                .get("relayUrls")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            let members: Vec<Value> = val
+                .get("members")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|m| {
+                    let nid = clean_str(m.get("nodeId"), 64)?;
+                    let npub = clean_str(m.get("noisePub"), 64)?;
+                    let name = clean_str(m.get("name"), 128).unwrap_or_else(|| nid.clone());
+                    Some(json!({ "nodeId": nid, "noisePub": npub, "name": name }))
+                })
+                .collect();
+            if account_id.is_empty() || mesh_id.is_empty() || room_key.is_empty() || epoch == 0 {
+                json_response(
+                    StatusCode::BAD_GATEWAY,
+                    json!({
+                        "error": "room_key_unavailable",
+                        "message": "Account room key is not ready on this host."
+                    }),
+                )
+            } else {
+                json_response(
+                    StatusCode::OK,
+                    json!({
+                        "accountId": account_id,
+                        "meshId": mesh_id,
+                        "epoch": epoch,
+                        "roomKey": room_key,
+                        "relayUrls": relay_urls,
+                        "channel": channel,
+                        "nodeId": node_id,
+                        "members": members,
+                    }),
+                )
+            }
+        }
+        Err(super::PenAccountError::Refused(msg)) if msg.contains("phone_revoked") => {
+            json_response(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "error": "phone_revoked",
+                    "message": "This phone has been revoked from the account mesh."
+                }),
+            )
+        }
+        Err(super::PenAccountError::Refused(msg)) if msg.contains("revocation_sync_required") => {
+            json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "error": "revocation_sync_required",
+                    "message": "Mesh peer revocation state could not be verified; retry when peers are reachable."
+                }),
+            )
+        }
+        Err(err) => super::pen_error_response(err),
+    };
+    attach_no_store_headers(&mut resp);
+    resp
+}
+
+/// Owner-paired phone router for `/api/account/{status,logout,unbind,delete,room-key}` over Pen streams.
 /// Caller MUST wrap this router with `require_paired_phone` AND `require_owner_phone_account_access`.
 pub fn phone_account_router(data_dir: PathBuf, host: Option<Arc<dyn WsHost>>) -> Router {
     phone_account_router_with_client(
@@ -695,5 +815,6 @@ pub fn phone_account_router_with_client(
         .route("/api/account/logout", post(phone_post_logout))
         .route("/api/account/unbind", post(phone_post_unbind))
         .route("/api/account/delete", post(phone_post_delete))
+        .route("/api/account/room-key", get(phone_get_room_key))
         .with_state(state)
 }

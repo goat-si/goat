@@ -77,6 +77,35 @@ private final class AccountRoomBridgeListener: NSObject, PenbridgeAccountRoomLis
   }
 }
 
+private final class PhoneAdmissionBridgeListener: NSObject, PenbridgePhoneAdmissionListenerProtocol {
+  private weak var module: GoatPenModule?
+  private let admissionId: String
+
+  init(module: GoatPenModule, admissionId: String) {
+    self.module = module
+    self.admissionId = admissionId
+  }
+
+  func onQueued(_ queuedJSON: String?) {
+    module?.emitAccountRoomEvent("onPhoneAdmissionQueued", payload: ["admissionId": admissionId, "queuedJson": queuedJSON ?? "{}"])
+  }
+
+  func onAdmitted(_ admittedJSON: String?) {
+    module?.finishPhoneAdmission(admissionId)
+    module?.emitAccountRoomEvent("onPhoneAdmissionAdmitted", payload: ["admissionId": admissionId, "admittedJson": admittedJSON ?? "{}"])
+  }
+
+  func onDenied(_ reason: String?) {
+    module?.finishPhoneAdmission(admissionId)
+    module?.emitAccountRoomEvent("onPhoneAdmissionDenied", payload: ["admissionId": admissionId, "reason": reason ?? "admission_denied"])
+  }
+
+  func onError(_ code: String?) {
+    module?.finishPhoneAdmission(admissionId)
+    module?.emitAccountRoomEvent("onPhoneAdmissionError", payload: ["admissionId": admissionId, "code": code ?? "admission_failed"])
+  }
+}
+
 public class GoatPenModule: Module {
   private let lock = NSLock()
   private let ioQueue = DispatchQueue(label: "si.goat.mobile.pen.io", qos: .utility, attributes: .concurrent)
@@ -86,6 +115,7 @@ public class GoatPenModule: Module {
   private var pairings: [String: PenbridgePairing] = [:]
   private var opens: [String: PenbridgeOp] = [:]
   private var accountRooms: [String: PenbridgeAccountRoom] = [:]
+  private var phoneAdmissions: [String: PenbridgePhoneAdmission] = [:]
   private var sleepIngresses: [String: PenbridgeSleepIngress] = [:]
   private var mediaProxy: PenbridgeMediaProxy?
   private var destroyed = false
@@ -176,9 +206,15 @@ public class GoatPenModule: Module {
     return (identity, target, service, timeout)
   }
 
+  fileprivate func finishPhoneAdmission(_ admissionId: String) {
+    lock.lock()
+    phoneAdmissions.removeValue(forKey: admissionId)
+    lock.unlock()
+  }
+
   public func definition() -> ModuleDefinition {
     Name("GoatPen")
-    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged")
+    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged", "onPhoneAdmissionQueued", "onPhoneAdmissionAdmitted", "onPhoneAdmissionDenied", "onPhoneAdmissionError")
     OnCreate {
       // Caches is not backed up and may be purged by the system: the entries are only hints.
       if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
@@ -208,6 +244,69 @@ public class GoatPenModule: Module {
     }
     AsyncFunction("allowedRelays") { () -> [String] in
       MobileAllowedRelays().split(separator: "\n").map(String.init)
+    }
+    AsyncFunction("penChannel") { () -> String in
+      PenbridgeChannel()
+    }
+    AsyncFunction("normalizePenDeviceName") { (raw: String) -> String in
+      PenbridgeNormalizePenDeviceName(raw)
+    }
+    AsyncFunction("signDeviceStartProof") { (noiseKey: String, name: String) throws -> String in
+      let identity = try makeIdentity(decodeKey(noiseKey))
+      var error: NSError?
+      let proof = PenbridgeSignDeviceStartProof(identity, name, &error)
+      if let error { throw error }
+      return proof
+    }
+    AsyncFunction("signDevicePollProof") { (noiseKey: String, deviceCode: String) throws -> String in
+      let identity = try makeIdentity(decodeKey(noiseKey))
+      var error: NSError?
+      let proof = PenbridgeSignDevicePollProof(identity, deviceCode, &error)
+      if let error { throw error }
+      return proof
+    }
+    AsyncFunction("verifyLoginToken") { (noiseKey: String, loginUrl: String, provider: String, keysJson: String, tokenJson: String, nowUnixSec: Int64) throws -> String in
+      let identity = try makeIdentity(decodeKey(noiseKey))
+      var error: NSError?
+      let verified = PenbridgeVerifyLoginToken(identity, loginUrl, provider, keysJson, tokenJson, nowUnixSec, &error)
+      if let error { throw error }
+      return verified
+    }
+    AsyncFunction("requestPhoneAccountAdmission") { (options: [String: Any]) throws -> String in
+      guard let noiseKey = options["noiseKey"] as? String,
+        let nodeId = options["nodeId"] as? String,
+        let noisePub = options["noisePub"] as? String,
+        let relays = options["relays"] as? [String],
+        let assertionJson = options["assertionJson"] as? String,
+        let phoneName = options["phoneName"] as? String else { throw failed("missing phone admission options") }
+      let platform = (options["platform"] as? String) ?? "ios"
+      let appVersion = (options["appVersion"] as? String) ?? ""
+      let timeoutMs = try self.intOption(options, "timeoutMs", defaultValue: 300000)
+      let direct = (options["direct"] as? [String]) ?? []
+      let identity = try makeIdentity(decodeKey(noiseKey))
+      var nodeErr: NSError?
+      guard let target = PenbridgeNodeWithDirectHints(nodeId, noisePub, direct.joined(separator: "\n"), relays.joined(separator: "\n"), &nodeErr) else {
+        throw nodeErr ?? failed("invalid target node")
+      }
+      let admissionId = UUID().uuidString
+      let listener = PhoneAdmissionBridgeListener(module: self, admissionId: admissionId)
+      var error: NSError?
+      guard let adm = PenbridgeRequestPhoneAccountAdmission(identity, target, assertionJson, phoneName, platform, appVersion, timeoutMs, listener, &error) else {
+        throw error ?? failed("failed to start phone admission")
+      }
+      self.lock.lock()
+      let dead = self.destroyed
+      if !dead { self.phoneAdmissions[admissionId] = adm }
+      self.lock.unlock()
+      if dead {
+        adm.cancel()
+        throw failed("module destroyed")
+      }
+      return admissionId
+    }
+    AsyncFunction("cancelPhoneAccountAdmission") { (admissionId: String) in
+      self.lock.lock(); let adm = self.phoneAdmissions.removeValue(forKey: admissionId); self.lock.unlock()
+      adm?.cancel()
     }
     AsyncFunction("forgetDirectAddrs") { (nodeId: String) in
       PenbridgeForgetDirectAddrs(nodeId)
@@ -463,6 +562,31 @@ public class GoatPenModule: Module {
       var error: NSError?
       guard let room = PenbridgeSubscribeAccountRoom(identity, accountId, roomKey, relayUrl, entitlement, listener, &error) else {
         throw error ?? failed("failed to subscribe account room")
+      }
+      self.lock.lock()
+      let dead = self.destroyed
+      if !dead { self.accountRooms[roomId] = room }
+      self.lock.unlock()
+      if dead {
+        room.stop()
+        throw failed("module destroyed")
+      }
+      return roomId
+    }
+    AsyncFunction("subscribeChannelAccountRoom") { (options: [String: Any]) throws -> String in
+      guard let noiseKey = options["noiseKey"] as? String,
+        let accountId = options["accountId"] as? String,
+        let roomKeyStr = options["roomKey"] as? String,
+        let relayUrl = options["relayUrl"] as? String else { throw failed("missing account room options") }
+      let epoch = (options["epoch"] as? NSNumber)?.int64Value ?? 1
+      let entitlement = (options["entitlement"] as? String) ?? ""
+      let identity = try makeIdentity(decodeKey(noiseKey))
+      let roomKey = try decodeKey(roomKeyStr)
+      let roomId = UUID().uuidString
+      let listener = AccountRoomBridgeListener(module: self, roomId: roomId)
+      var error: NSError?
+      guard let room = PenbridgeSubscribeChannelAccountRoom(identity, accountId, roomKey, epoch, relayUrl, entitlement, listener, &error) else {
+        throw error ?? failed("failed to subscribe channel account room")
       }
       self.lock.lock()
       let dead = self.destroyed
@@ -777,6 +901,7 @@ public class GoatPenModule: Module {
       self.sendQueues.removeAll()
       let pairings = Array(self.pairings.values); self.pairings.removeAll()
       let rooms = Array(self.accountRooms.values); self.accountRooms.removeAll()
+      let admissions = Array(self.phoneAdmissions.values); self.phoneAdmissions.removeAll()
       let ingresses = Array(self.sleepIngresses.values); self.sleepIngresses.removeAll()
       let proxy = self.mediaProxy; self.mediaProxy = nil
       self.lock.unlock()
@@ -784,6 +909,7 @@ public class GoatPenModule: Module {
       self.networkPath.stop()
       self.batchQueue.async { self.batcher.reset() }
       for op in opens { op.cancel() }
+      for adm in admissions { adm.cancel() }
       self.ioQueue.async {
         for socket in sockets { try? socket.close(1001, reason: "module destroyed") }
         for stream in pairings { try? stream.close() }

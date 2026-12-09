@@ -12,7 +12,9 @@ import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useSafeGT } from "../../i18n/safeGT";
+import { runWithFinally } from "../../lib/asyncFinally";
 import { useEnvironments } from "../../state/environments";
+import { MobileAccountDiscoverySection } from "../cloud/MobileAccountDiscoverySection";
 import { isGoat2PenTarget } from "./SettingsRouteScreen.logic";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -82,14 +84,19 @@ export function SettingsAccountRouteScreen() {
     if (!primaryEnv || !target) return;
     setLoading(true);
     setError(null);
-    try {
-      const next = await fetchMobileAccountStatus(target);
-      cacheMobileAccountStatus(primaryEnv.environmentId, next);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : gt("Could not load account status."));
-    } finally {
-      setLoading(false);
-    }
+    await runWithFinally(
+      async () => {
+        try {
+          const next = await fetchMobileAccountStatus(target);
+          cacheMobileAccountStatus(primaryEnv.environmentId, next);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : gt("Could not load account status."));
+        }
+      },
+      () => {
+        setLoading(false);
+      },
+    );
   }, [gt, primaryEnv, target]);
 
   useFocusEffect(
@@ -190,6 +197,7 @@ export function SettingsAccountRouteScreen() {
         contentContainerClassName="gap-5 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 24 }}
       >
+        <MobileAccountDiscoverySection />
         {!primaryEnv ? (
           <View className="gap-2 rounded-2xl border border-border bg-card p-4">
             <Text className="font-goat-semibold text-base text-foreground">

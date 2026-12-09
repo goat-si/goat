@@ -11,6 +11,7 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
   return (
     !url.includes("expo-development-client") &&
     !url.includes("://expo-sharing") &&
+    !url.includes("://oauth/callback") &&
     !isSchemeOnlyUrl(url) &&
     (cloudConfigured || !CLOUD_ONLY_LINK_PATH.test(url.split(/[?#]/)[0] ?? ""))
   );

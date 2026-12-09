@@ -53,6 +53,12 @@ struct PendingActionBody {
     id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PhonePendingActionBody {
+    request_id: String,
+}
+
 pub(super) fn host_has_paired_phones_flag(data_dir: Option<&Path>) -> bool {
     data_dir.is_some_and(goat2_host_mesh::account_join::host_has_paired_phones)
 }
@@ -109,7 +115,19 @@ pub(super) fn extract_mesh_join(raw: &Value) -> Option<AccountMeshJoinPayload> {
 
 fn validate_pending_id(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || trimmed.starts_with("pa_")
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn validate_phone_pending_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !goat2_contracts::valid_phone_request_id(trimmed) {
         return None;
     }
     Some(trimmed.to_owned())
@@ -213,6 +231,350 @@ async fn post_pending_action(
             json!({
                 "id": id,
                 "state": if approve { "approved" } else { "denied" }
+            }),
+        ),
+        Err(err) => pen_error_response(err),
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+pub(super) async fn get_phone_pending(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+) -> Response {
+    if !auth_ok(&headers, &state.ui_token) {
+        let mut r = json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "unauthorized", "message": "missing or invalid bearer token" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    }
+    let mut response = match state
+        .client
+        .call(json!({ "op": "phone.account.pending" }), PEN_STATUS_TIMEOUT)
+        .await
+    {
+        Ok(val) => {
+            let requests = goat2_host_mesh::account_join::phone_requests_of(&val);
+            json_response(StatusCode::OK, json!({ "requests": requests }))
+        }
+        Err(err) => pen_error_response(err),
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+pub(super) async fn post_phone_pending_approve(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if !auth_ok(&headers, &state.ui_token) {
+        let mut r = json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "unauthorized", "message": "missing or invalid bearer token" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    }
+    let bytes = match read_bounded_body(&headers, body, MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(mut resp) => {
+            attach_origin_cors(&state.http_guard, &headers, &mut resp);
+            return *resp;
+        }
+    };
+    let parsed: PhonePendingActionBody = match serde_json::from_slice(&bytes) {
+        Ok(req) => req,
+        Err(_) => {
+            let mut resp = json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_json", "message": "request body must be valid JSON" }),
+            );
+            attach_origin_cors(&state.http_guard, &headers, &mut resp);
+            return resp;
+        }
+    };
+    let Some(request_id) = validate_phone_pending_id(&parsed.request_id) else {
+        let mut r = json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "invalid_request_id", "message": "valid phone request id is required" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
+
+    let _mutation_guard = state.mutation_lock.lock().await;
+
+    let Some(host) = state.host.as_ref() else {
+        let mut r = json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "phones_unavailable", "message": "Host phone store is not ready." }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
+    let Some(phones) = host.phones() else {
+        let mut r = json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "phones_unavailable", "message": "Host phone store is not ready." }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
+    let Some(this_machine) = host.this_machine() else {
+        let mut r = json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "host_identity_unavailable", "message": "Host machine identity is not ready." }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
+
+    // Step 1: Claim the waiting phone request in Pen (freezes request + persists phone_staged_block.json).
+    let claim = match state
+        .client
+        .call(
+            json!({ "op": "phone.account.claim", "requestId": request_id }),
+            PEN_MUTATION_TIMEOUT,
+        )
+        .await
+    {
+        Ok(val) => val,
+        Err(err) => {
+            let mut r = pen_error_response(err);
+            attach_origin_cors(&state.http_guard, &headers, &mut r);
+            return r;
+        }
+    };
+
+    let Some(expected_acct_gen) = claim.get("expectedAcctGen").and_then(Value::as_u64) else {
+        let mut r = json_response(
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": "invalid_claim_reply", "message": "Pen returned an incomplete claim reply." }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
+    let Some(noise_pub) = clean_str(claim.get("noisePub"), 64) else {
+        let mut r = json_response(
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": "invalid_claim_reply", "message": "Pen returned an incomplete claim reply." }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
+    let name = clean_str(claim.get("name"), 64).unwrap_or_else(|| "Phone".to_owned());
+    let platform = clean_str(claim.get("platform"), 24).unwrap_or_else(|| "mobile".to_owned());
+
+    // Step 2: Write phones.staged.json, persist phones.json, and synchronously await Pen's service.clients ACK.
+    let device_id = match phones
+        .stage_account_phone_sync(&request_id, &noise_pub, &name, &platform)
+        .await
+    {
+        Ok(id) => id,
+        Err(goat2_host_mesh::phones::StageAccountPhoneError::Full) => {
+            let _ = state
+                .client
+                .call(
+                    json!({
+                        "op": "phone.account.abort",
+                        "requestId": request_id,
+                        "noisePub": noise_pub,
+                        "reason": "full",
+                    }),
+                    PEN_MUTATION_TIMEOUT,
+                )
+                .await;
+            let mut r = json_response(
+                StatusCode::CONFLICT,
+                json!({ "error": "phones_full", "message": "This machine already has the maximum number of paired phones." }),
+            );
+            attach_origin_cors(&state.http_guard, &headers, &mut r);
+            return r;
+        }
+        Err(goat2_host_mesh::phones::StageAccountPhoneError::NotSaved) => {
+            let _ = state
+                .client
+                .call(
+                    json!({
+                        "op": "phone.account.abort",
+                        "requestId": request_id,
+                        "noisePub": noise_pub,
+                        "reason": "save_failed",
+                    }),
+                    PEN_MUTATION_TIMEOUT,
+                )
+                .await;
+            let mut r = json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "phone_save_failed", "message": "Could not persist paired phone list." }),
+            );
+            attach_origin_cors(&state.http_guard, &headers, &mut r);
+            return r;
+        }
+        Err(goat2_host_mesh::phones::StageAccountPhoneError::SyncFailed { rollback_confirmed }) => {
+            if rollback_confirmed {
+                let _ = state
+                    .client
+                    .call(
+                        json!({
+                            "op": "phone.account.abort",
+                            "requestId": request_id,
+                            "noisePub": noise_pub,
+                            "reason": "sync_failed",
+                        }),
+                        PEN_MUTATION_TIMEOUT,
+                    )
+                    .await;
+            }
+            let mut r = json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "error": "pen_sync_failed", "message": "Pen did not acknowledge the updated phone list." }),
+            );
+            attach_origin_cors(&state.http_guard, &headers, &mut r);
+            return r;
+        }
+    };
+
+    // Step 3: Atomic generation-fenced commit in Pen (unblocks KindSession 0x01 and replies admitted).
+    let commit_res = state
+        .client
+        .call(
+            json!({
+                "op": "phone.account.commit",
+                "requestId": request_id,
+                "expectedAcctGen": expected_acct_gen,
+                "deviceId": device_id,
+                "environmentId": this_machine.node_id,
+                "label": this_machine.name,
+            }),
+            PEN_MUTATION_TIMEOUT,
+        )
+        .await;
+
+    let mut response = match commit_res {
+        Ok(val) if val.get("committed").and_then(Value::as_bool) == Some(true) => {
+            phones.finalize_staged_account_phone(&request_id);
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "requestId": request_id,
+                    "deviceId": device_id,
+                    "state": "approved",
+                }),
+            )
+        }
+        Ok(val) => {
+            let reason = clean_str(val.get("reason"), 48)
+                .unwrap_or_else(|| "account_state_changed".to_owned());
+            let rollback_confirmed = phones
+                .rollback_staged_account_phone(&device_id, &noise_pub)
+                .await;
+            if rollback_confirmed {
+                let _ = state
+                    .client
+                    .call(
+                        json!({
+                            "op": "phone.account.abort",
+                            "requestId": request_id,
+                            "noisePub": noise_pub,
+                            "reason": reason,
+                        }),
+                        PEN_MUTATION_TIMEOUT,
+                    )
+                    .await;
+            }
+            json_response(
+                StatusCode::CONFLICT,
+                json!({
+                    "error": "approval_aborted",
+                    "reason": reason,
+                    "message": "Account state changed before approval could complete.",
+                }),
+            )
+        }
+        Err(err) => {
+            // Ambiguous commit outcome: fail closed, roll back phones.json + service.clients,
+            // and release Pen's staged fence ONLY after rollback is durably saved and ACKed.
+            let rollback_confirmed = phones
+                .rollback_staged_account_phone(&device_id, &noise_pub)
+                .await;
+            if rollback_confirmed {
+                let _ = state
+                    .client
+                    .call(
+                        json!({
+                            "op": "phone.account.abort",
+                            "requestId": request_id,
+                            "noisePub": noise_pub,
+                            "reason": "commit_failed",
+                        }),
+                        PEN_MUTATION_TIMEOUT,
+                    )
+                    .await;
+            }
+            pen_error_response(err)
+        }
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+pub(super) async fn post_phone_pending_deny(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if !auth_ok(&headers, &state.ui_token) {
+        let mut r = json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "unauthorized", "message": "missing or invalid bearer token" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    }
+    let bytes = match read_bounded_body(&headers, body, MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(mut resp) => {
+            attach_origin_cors(&state.http_guard, &headers, &mut resp);
+            return *resp;
+        }
+    };
+    let parsed: PhonePendingActionBody = match serde_json::from_slice(&bytes) {
+        Ok(req) => req,
+        Err(_) => {
+            let mut resp = json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_json", "message": "request body must be valid JSON" }),
+            );
+            attach_origin_cors(&state.http_guard, &headers, &mut resp);
+            return resp;
+        }
+    };
+    let Some(request_id) = validate_phone_pending_id(&parsed.request_id) else {
+        let mut r = json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "invalid_request_id", "message": "valid phone request id is required" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    };
+    let mut response = match state
+        .client
+        .call(
+            json!({ "op": "phone.account.deny", "requestId": request_id }),
+            PEN_MUTATION_TIMEOUT,
+        )
+        .await
+    {
+        Ok(_) => json_response(
+            StatusCode::OK,
+            json!({
+                "requestId": request_id,
+                "state": "denied",
             }),
         ),
         Err(err) => pen_error_response(err),
@@ -473,6 +835,95 @@ mod tests {
             .find(|c| c["op"] == "account.login.complete")
             .expect("account.login.complete call");
         assert_eq!(complete_call["hasHostPhones"], true);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn phone_pending_namespace_isolation_and_auth_checks() {
+        let req_id = "pa_0123456789abcdef0123456789abcdef";
+        let client = RecordingClient::new(move |req| match req["op"].as_str().unwrap_or("") {
+            "phone.account.pending" => Ok(json!({
+                "requests": [{
+                    "requestId": req_id,
+                    "sasCode": "482910",
+                    "fingerprint": "8D65 E213 933E 02A1 9FE0 DB66 27B6 B56F",
+                    "name": "Jun's iPhone",
+                    "platform": "ios",
+                    "email": "owner@trygoat.ai",
+                    "at": 1_770_000_000_000_i64,
+                    "expiresAt": 1_770_000_120_000_i64,
+                    "assertion": "eyJhbGciOiJFZERTQSJ9.secret.sig"
+                }]
+            })),
+            "phone.account.deny" => Ok(json!({ "ok": true })),
+            other => Err(PenAccountError::Refused(format!("unexpected op {other}"))),
+        });
+        let (base, handle) = spawn_test_server(client.clone(), None, "secret-ui-token").await;
+        let http = reqwest::Client::new();
+
+        // 401 without ui_token
+        assert_eq!(
+            http.get(format!("{base}/api/account/phone-pending"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
+
+        // Machine approve route MUST reject pa_* phone request IDs (400, never calls Pen).
+        let cross_resp = http
+            .post(format!("{base}/api/account/pending/approve"))
+            .bearer_auth("secret-ui-token")
+            .header("content-type", "application/json")
+            .body(format!(r#"{{"id":"{req_id}"}}"#))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cross_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // Phone deny route MUST reject non-pa_* machine IDs (400, never calls Pen).
+        let bad_phone_resp = http
+            .post(format!("{base}/api/account/phone-pending/deny"))
+            .bearer_auth("secret-ui-token")
+            .header("content-type", "application/json")
+            .body(r#"{"requestId":"8D65 E213"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_phone_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // Authenticated GET /api/account/phone-pending strips assertion and keeps SAS/name.
+        let list_resp = http
+            .get(format!("{base}/api/account/phone-pending"))
+            .bearer_auth("secret-ui-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(list_resp.status(), reqwest::StatusCode::OK);
+        let text = list_resp.text().await.unwrap();
+        assert!(!text.contains("eyJ"));
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["requests"][0]["requestId"], req_id);
+        assert_eq!(parsed["requests"][0]["sasCode"], "482910");
+
+        // Authenticated POST /api/account/phone-pending/deny forwards phone.account.deny.
+        let deny_resp = http
+            .post(format!("{base}/api/account/phone-pending/deny"))
+            .bearer_auth("secret-ui-token")
+            .header("content-type", "application/json")
+            .body(format!(r#"{{"requestId":"{req_id}"}}"#))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(deny_resp.status(), reqwest::StatusCode::OK);
+        let calls = client.calls.lock().unwrap();
+        assert!(calls.iter().all(|c| c["op"] != "account.approve"));
+        assert!(
+            calls
+                .iter()
+                .any(|c| c["op"] == "phone.account.deny" && c["requestId"] == req_id)
+        );
         handle.abort();
     }
 }

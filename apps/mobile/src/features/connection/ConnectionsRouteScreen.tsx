@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSafeGT } from "../../i18n/safeGT";
 import { AndroidScreenHeader } from "../../components/ui/AndroidScreenHeader";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
+import { MobileAccountDiscoverySection } from "../cloud/MobileAccountDiscoverySection";
 import { LocalEnvironmentList } from "./LocalEnvironmentList";
 import { useConnectHubEntryLabel } from "./useConnectHubEntryLabel";
 import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
@@ -68,16 +69,19 @@ export function ConnectionsRouteScreen() {
           paddingTop: 16,
         }}
       >
-        <LocalEnvironmentList
-          environments={connectedEnvironments}
-          expandedId={expandedId}
-          onToggle={handleToggle}
-          onReconnect={onReconnectEnvironment}
-          onRemove={onRemoveEnvironmentPress}
-          onSetEnabled={onSetEnvironmentEnabled}
-          onUpdate={onUpdateEnvironment}
-        />
-        <PullRequestRoutingSettings />
+        <View className="gap-5">
+          <MobileAccountDiscoverySection />
+          <LocalEnvironmentList
+            environments={connectedEnvironments}
+            expandedId={expandedId}
+            onToggle={handleToggle}
+            onReconnect={onReconnectEnvironment}
+            onRemove={onRemoveEnvironmentPress}
+            onSetEnabled={onSetEnvironmentEnabled}
+            onUpdate={onUpdateEnvironment}
+          />
+          <PullRequestRoutingSettings />
+        </View>
       </ScrollView>
     </View>
   );

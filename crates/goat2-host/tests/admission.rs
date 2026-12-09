@@ -1273,6 +1273,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         machine_invite: false,
         code_joins: Vec::new(),
         account_join_approvals: Vec::new(),
+        phone_account_approvals: Vec::new(),
         tailnet_peers: false,
         bot_tools: false,
         machine_identity: false,

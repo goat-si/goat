@@ -205,6 +205,33 @@ export async function cancelCloudAccountMeshJoin(
   }
 }
 
+export async function answerPhoneAccountPending(
+  config: FleetHostHttpConfig,
+  requestId: string,
+  accept: boolean,
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<{ readonly requestId: string; readonly state: "approved" | "denied"; readonly deviceId?: string }> {
+  const endpoint = accept ? "/api/account/phone-pending/approve" : "/api/account/phone-pending/deny";
+  const res = await fetchImpl(`${config.baseUrl}${endpoint}`, {
+    method: "POST",
+    cache: "no-store",
+    headers: authHeaders(config.token, true),
+    body: JSON.stringify({ requestId }),
+  });
+  if (!res.ok) {
+    const details = await readErrorDetails(res, `phone approval failed (${res.status})`);
+    throw new AccountHttpError(details.message, res.status, details.code);
+  }
+  const rec = asRecord(await res.json());
+  const state = rec?.state === "approved" ? "approved" : "denied";
+  const deviceId = asString(rec?.deviceId);
+  return {
+    requestId: asString(rec?.requestId) ?? requestId,
+    state,
+    ...(deviceId ? { deviceId } : {}),
+  };
+}
+
 export async function logoutCloudAccount(
   config: FleetHostHttpConfig,
   fetchImpl: FetchLike = globalThis.fetch,

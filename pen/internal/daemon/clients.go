@@ -156,7 +156,7 @@ func (d *Daemon) verifySameAccountClientAssertion(remote []byte, a *login.Assert
 // admitClient decides on a kind 0x01 service stream from a key that is not a member, before message 2.
 func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) (clientAdmission, error) {
 	key := ident.B64.EncodeToString(remote)
-	if p.Stream != "service" || !ValidServiceName(p.Name) || memberOrRevoked(d.view(), key) {
+	if p.Stream != "service" || !ValidServiceName(p.Name) || memberOrRevoked(d.view(), key) || d.isStagedPhoneBlocked(key) {
 		return clientAdmission{}, errNotAdmitted
 	}
 	d.svc.mu.Lock()

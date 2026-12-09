@@ -120,6 +120,28 @@ struct PhonesFile {
     phones: Vec<StoredPhone>,
 }
 
+/// Durable journal written BEFORE adding a staged mobile OAuth phone to `phones.json` and removed
+/// ONLY after Pen's atomic `phone.account.commit` succeeds (or after rollback is durably saved and
+/// ACKed by `service.clients`). On `Phones::load`, any leftover entry is purged from `phones.json`
+/// before registering with Pen so a crash never leaves an uncommitted phone trusted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StagedAccountPhoneFile {
+    request_id: String,
+    device_id: String,
+    noise_pub: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StageAccountPhoneError {
+    #[error("this machine lists the most phones it can")]
+    Full,
+    #[error("the phone list could not be saved")]
+    NotSaved,
+    #[error("the Pen node did not acknowledge the updated client list")]
+    SyncFailed { rollback_confirmed: bool },
+}
+
 enum Store {
     /// Tests: memory only, every write succeeds.
     Memory,
@@ -426,7 +448,7 @@ impl Phones {
         // a list written by an older build may be 0644: the phones' keys are owner-only from here on
         owner_only(&path);
         owner_only(&gen_path);
-        let (list, store) = match std::fs::read(&path) {
+        let (mut list, store) = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<PhonesFile>(&bytes) {
                 Ok(file)
                     if file.phones.len() <= MAX_PHONES && file.phones.iter().all(valid_stored) =>
@@ -484,6 +506,27 @@ impl Phones {
                 .unwrap_or(0),
             _ => 0,
         };
+        // Crash recovery for staged mobile OAuth phone admission: if phones.staged.json survived a
+        // crash before Step 3 (phone.account.commit) finished, purge that uncommitted phone from
+        // phones.json BEFORE registering service.clients with Pen.
+        let staged_path = dir.join("phones.staged.json");
+        if matches!(&store, Store::File { .. })
+            && let Ok(raw) = std::fs::read(&staged_path)
+            && let Ok(staged) = serde_json::from_slice::<StagedAccountPhoneFile>(&raw)
+        {
+            let before = list.len();
+            list.retain(|p| p.id != staged.device_id && p.noise_pub != staged.noise_pub);
+            if list.len() != before {
+                if let Ok(bytes) = serde_json::to_vec_pretty(&PhonesFile {
+                    phones: list.clone(),
+                }) && write_atomic(&dir.join("phones.json"), &bytes).is_ok()
+                {
+                    let _ = std::fs::remove_file(&staged_path);
+                }
+            } else {
+                let _ = std::fs::remove_file(&staged_path);
+            }
+        }
         let phones = Self::with(store, list, last_gen);
         phones
             .own_list
@@ -679,7 +722,9 @@ impl Phones {
             loop {
                 tokio::time::sleep(wait).await;
                 let _change = phones.change.lock().await;
-                if phones.send().await {
+                let sent = phones.send().await;
+                let rotated = phones.flush_pending_room_revocations().await;
+                if sent && rotated {
                     break;
                 }
                 wait = (wait * 2).min(std::time::Duration::from_secs(30));
@@ -692,7 +737,9 @@ impl Phones {
     pub async fn attach(self: &Arc<Self>, registration: Arc<Registration>) {
         let _change = self.change.lock().await;
         *self.registration.lock().unwrap_or_else(|p| p.into_inner()) = Some(registration);
-        if !self.send().await {
+        let sent = self.send().await;
+        let rotated = self.flush_pending_room_revocations().await;
+        if !sent || !rotated {
             self.resend_later();
         }
     }
@@ -795,13 +842,14 @@ impl Phones {
     /// (and the list is sent again until it does), then a save failure.
     pub async fn remove(self: &Arc<Self>, ids: &[String]) -> Result<(), RemoveError> {
         let _change = self.change.lock().await;
-        let removed = {
-            let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
-            let before = list.len();
-            list.retain(|p| !ids.contains(&p.id));
-            before != list.len()
+        let revoked_noise_pubs: Vec<String> = {
+            let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+            list.iter()
+                .filter(|p| ids.contains(&p.id))
+                .map(|p| p.noise_pub.clone())
+                .collect()
         };
-        if !removed {
+        if revoked_noise_pubs.is_empty() {
             // nothing left to drop here; still say so while the node has not taken the last list
             return if self.resending.load(std::sync::atomic::Ordering::SeqCst) {
                 Err(RemoveError::NotRevokedAtNode)
@@ -809,17 +857,246 @@ impl Phones {
                 Ok(())
             };
         }
+        // C-Gate R2 P1 #2: Persist durable revocation journal BEFORE mutating phones.json or
+        // sending service.clients so a crash after save can never lose the revoked key.
+        let journal_saved = self.append_pending_room_revocations(&revoked_noise_pubs);
+        {
+            let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+            list.retain(|p| !ids.contains(&p.id));
+        }
         self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
         self.feed.send_replace(self.rows());
         let at_node = self.send().await;
         let saved = self.save().map_err(|e| {
             tracing::warn!(%e, "removed phones could not be saved; they stay removed until a restart reads the old list");
         });
-        if !at_node {
+        let mut room_rotated = true;
+        let has_pen = self
+            .registration
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some();
+        if has_pen {
+            if !journal_saved {
+                room_rotated = self.rotate_room_keys_direct(&revoked_noise_pubs).await;
+            } else {
+                room_rotated = self.flush_pending_room_revocations().await;
+            }
+        }
+        if !at_node || !room_rotated {
             self.resend_later();
             return Err(RemoveError::NotRevokedAtNode);
         }
+        if !journal_saved {
+            return Err(RemoveError::NotSaved);
+        }
         saved.map_err(|()| RemoveError::NotSaved)
+    }
+
+    fn room_revocations_journal_path(&self) -> Option<PathBuf> {
+        match &self.store {
+            Store::File { phones, .. } => phones
+                .parent()
+                .map(|d| d.join("phones.room-revocations.json")),
+            Store::Memory | Store::Broken => None,
+        }
+    }
+
+    /// Reads the durable pending room-key revocations journal.
+    /// Returns `Ok(Vec::new())` ONLY on `NotFound`; propagates I/O or corruption errors so callers fail closed.
+    fn read_pending_room_revocations(&self) -> Result<Vec<String>, std::io::Error> {
+        let Some(path) = self.room_revocations_journal_path() else {
+            return Ok(Vec::new());
+        };
+        let raw = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        serde_json::from_slice::<Vec<String>>(&raw)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+
+    fn append_pending_room_revocations(&self, noise_pubs: &[String]) -> bool {
+        let Some(path) = self.room_revocations_journal_path() else {
+            return true;
+        };
+        let Ok(existing) = self.read_pending_room_revocations() else {
+            return false;
+        };
+        let mut set: std::collections::BTreeSet<String> = existing.into_iter().collect();
+        for p in noise_pubs {
+            if !p.is_empty() {
+                set.insert(p.clone());
+            }
+        }
+        let list: Vec<String> = set.into_iter().collect();
+        match serde_json::to_vec(&list) {
+            Ok(bytes) => write_atomic(&path, &bytes).is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    async fn rotate_room_keys_direct(&self, revoke_noise_pubs: &[String]) -> bool {
+        if revoke_noise_pubs.is_empty() {
+            return true;
+        }
+        let Store::File { phones, .. } = &self.store else {
+            return true;
+        };
+        let Some(data_dir) = phones.parent().and_then(Path::parent) else {
+            return true;
+        };
+        if !data_dir.join("pen").exists() {
+            return true;
+        }
+        let res = crate::identity::pen_request(
+            data_dir,
+            serde_json::json!({
+                "op": "account.room.rotate",
+                "revokeNoisePubs": revoke_noise_pubs,
+            }),
+        )
+        .await;
+        match res {
+            Ok(_) => true,
+            Err(crate::identity::IdentityError::Invalid(msg))
+                if msg.contains("not signed in") || msg.contains("unbound") =>
+            {
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Synchronously flushes any durably journaled phone revocations to Pen's `account.room.rotate`.
+    /// Fails closed (returns false) if reading the journal fails or Pen rejects/cannot be reached.
+    pub(crate) async fn flush_pending_room_revocations(&self) -> bool {
+        let Ok(pending) = self.read_pending_room_revocations() else {
+            return false;
+        };
+        if pending.is_empty() {
+            return true;
+        }
+        let cleared = self.rotate_room_keys_direct(&pending).await;
+        if cleared && let Some(path) = self.room_revocations_journal_path() {
+            let _ = std::fs::remove_file(path);
+        }
+        cleared
+    }
+
+    fn staged_journal_path(&self) -> Option<PathBuf> {
+        match &self.store {
+            Store::File { phones, .. } => phones.parent().map(|d| d.join("phones.staged.json")),
+            Store::Memory | Store::Broken => None,
+        }
+    }
+
+    /// Step 2 of the fail-closed staged commit protocol for mobile OAuth phone admission:
+    /// writes `phones.staged.json` BEFORE mutating `phones.json`, persists `phones.json` atomically,
+    /// and synchronously awaits Pen's `service.clients` ACK (while Pen's `phone_staged_block.json`
+    /// keeps the phone's Noise key blocked from `KindSession 0x01` until Step 3 `commit`).
+    /// On save or sync failure, rolls back `phones.json`, synchronously re-pushes the reverted list,
+    /// and retains `phones.staged.json` until rollback is durably saved and ACKed.
+    pub async fn stage_account_phone_sync(
+        self: &Arc<Self>,
+        request_id: &str,
+        noise_pub: &str,
+        name: &str,
+        platform: &str,
+    ) -> Result<String, StageAccountPhoneError> {
+        let _change = self.change.lock().await;
+        let previous = self.list.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let mut next: Vec<StoredPhone> = previous
+            .iter()
+            .filter(|p| p.noise_pub != noise_pub)
+            .cloned()
+            .collect();
+        if next.len() >= MAX_PHONES {
+            return Err(StageAccountPhoneError::Full);
+        }
+        let id = random_id();
+        if let Some(staged_path) = self.staged_journal_path() {
+            let entry = StagedAccountPhoneFile {
+                request_id: request_id.to_owned(),
+                device_id: id.clone(),
+                noise_pub: noise_pub.to_owned(),
+            };
+            let raw = serde_json::to_vec(&entry).map_err(|_| StageAccountPhoneError::NotSaved)?;
+            write_atomic(&staged_path, &raw).map_err(|_| StageAccountPhoneError::NotSaved)?;
+        }
+        next.push(StoredPhone {
+            id: id.clone(),
+            noise_pub: noise_pub.to_owned(),
+            name: name.to_owned(),
+            platform: platform.to_owned(),
+            paired_at: rfc3339_ms(now_ms()),
+            last_seen_at: None,
+            trust_level: PhoneTrustLevel::Owner.into(),
+            scopes: default_owner_scopes(),
+            newer_fields: serde_json::Map::new(),
+        });
+        *self.list.lock().unwrap_or_else(|p| p.into_inner()) = next;
+        if self.save().is_err() {
+            *self.list.lock().unwrap_or_else(|p| p.into_inner()) = previous;
+            if let Some(staged_path) = self.staged_journal_path() {
+                let _ = std::fs::remove_file(staged_path);
+            }
+            return Err(StageAccountPhoneError::NotSaved);
+        }
+        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.feed.send_replace(self.rows());
+        if !self.send().await {
+            // Fail closed: roll back phones.json and push the reverted list. Retain phones.staged.json
+            // until rollback is both durably saved and acknowledged by Pen.
+            *self.list.lock().unwrap_or_else(|p| p.into_inner()) = previous;
+            self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+            self.feed.send_replace(self.rows());
+            let saved_ok = self.save().is_ok();
+            let acked_ok = self.send().await;
+            let rollback_confirmed = saved_ok && acked_ok;
+            if rollback_confirmed && let Some(staged_path) = self.staged_journal_path() {
+                let _ = std::fs::remove_file(staged_path);
+            } else if !rollback_confirmed {
+                self.resend_later();
+            }
+            return Err(StageAccountPhoneError::SyncFailed { rollback_confirmed });
+        }
+        Ok(id)
+    }
+
+    /// Removes `phones.staged.json` after Step 3 (`phone.account.commit`) succeeded atomically.
+    pub fn finalize_staged_account_phone(&self, _request_id: &str) {
+        if let Some(staged_path) = self.staged_journal_path() {
+            let _ = std::fs::remove_file(staged_path);
+        }
+    }
+
+    /// Rolls back a staged phone after a logout/delete race aborted Step 3 (`phone.account.commit`).
+    /// Returns true only when `phones.json` was durably reverted AND `service.clients` ACKed.
+    pub async fn rollback_staged_account_phone(
+        self: &Arc<Self>,
+        device_id: &str,
+        noise_pub: &str,
+    ) -> bool {
+        let _change = self.change.lock().await;
+        {
+            let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+            list.retain(|p| p.id != device_id && p.noise_pub != noise_pub);
+        }
+        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+        self.feed.send_replace(self.rows());
+        let saved_ok = self.save().is_ok();
+        let acked_ok = self.send().await;
+        if saved_ok && acked_ok {
+            if let Some(staged_path) = self.staged_journal_path() {
+                let _ = std::fs::remove_file(staged_path);
+            }
+            true
+        } else {
+            self.resend_later();
+            false
+        }
     }
 
     /// Whether this host lists the phone now with a trust level it knows (slice 4 checks every phone

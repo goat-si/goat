@@ -473,7 +473,7 @@ var ControlServices = map[string]bool{"goat2": true, "goat2-raft": true}
 // service are metered.
 func ControlStream(p session.Payload) bool {
 	switch p.Stream {
-	case "mesh", "join", "account", "service-pair", "addrs":
+	case "mesh", "join", "account", "account-phone", "account-room-key", "service-pair", "addrs":
 		return true
 	case "service":
 		return ControlServices[p.Name]

@@ -19,6 +19,8 @@ import penbridge.MediaProxy
 import penbridge.Op
 import penbridge.Pairing
 import penbridge.Penbridge
+import penbridge.PhoneAdmission
+import penbridge.PhoneAdmissionListener
 import penbridge.SleepIngress
 import penbridge.Socket
 
@@ -58,6 +60,7 @@ class GoatPenModule : Module() {
   private val opens = mutableMapOf<String, Op>()
   private val accountRooms = mutableMapOf<String, AccountRoom>()
   private val sleepIngresses = mutableMapOf<String, SleepIngress>()
+  private val phoneAdmissions = mutableMapOf<String, PhoneAdmission>()
   private var mediaProxy: MediaProxy? = null
   private val readers = Executors.newCachedThreadPool()
   private val ioExecutor = Executors.newCachedThreadPool()
@@ -85,6 +88,7 @@ class GoatPenModule : Module() {
     val sockets: List<Socket>,
     val pairings: List<Pairing>,
     val rooms: List<AccountRoom>,
+    val admissions: List<PhoneAdmission>,
     val ingresses: List<SleepIngress>,
     val mediaProxy: MediaProxy?,
   )
@@ -167,7 +171,7 @@ class GoatPenModule : Module() {
   }
   override fun definition() = ModuleDefinition {
     Name("GoatPen")
-    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged")
+    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged", "onPhoneAdmissionQueued", "onPhoneAdmissionAdmitted", "onPhoneAdmissionDenied", "onPhoneAdmissionError")
     OnCreate {
       useDirectAddrCacheFile()
       lanDiscovery?.startIfUsedBefore()
@@ -181,6 +185,61 @@ class GoatPenModule : Module() {
     AsyncFunction("forgetNodeRelayWinner") { nodeId: String -> Penbridge.forgetNodeRelayWinner(nodeId) }
     AsyncFunction("socketPath") { id: String -> synchronized(lock) { sockets[id] }?.path() ?: "" }
     AsyncFunction("allowedRelays") { Mobile.allowedRelays().split("\n").filter { it.isNotEmpty() } }
+    AsyncFunction("penChannel") { Penbridge.channel() }
+    AsyncFunction("normalizePenDeviceName") { raw: String -> Penbridge.normalizePenDeviceName(raw) }
+    AsyncFunction("signDeviceStartProof") { noiseKey: String, name: String ->
+      Penbridge.signDeviceStartProof(makeIdentity(decode(noiseKey)), name)
+    }
+    AsyncFunction("signDevicePollProof") { noiseKey: String, deviceCode: String ->
+      Penbridge.signDevicePollProof(makeIdentity(decode(noiseKey)), deviceCode)
+    }
+    AsyncFunction("verifyLoginToken") { noiseKey: String, loginUrl: String, provider: String, keysJson: String, tokenJson: String, nowUnixSec: Long ->
+      Penbridge.verifyLoginToken(makeIdentity(decode(noiseKey)), loginUrl, provider, keysJson, tokenJson, nowUnixSec)
+    }
+    AsyncFunction("requestPhoneAccountAdmission") { options: Map<String, Any> ->
+      val identity = makeIdentity(decode(options["noiseKey"] as String))
+      val nodeId = options["nodeId"] as String
+      val noisePub = options["noisePub"] as String
+      val relays = (options["relays"] as List<*>).filterIsInstance<String>()
+      val direct = (options["direct"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+      val assertionJson = options["assertionJson"] as String
+      val phoneName = options["phoneName"] as String
+      val platform = (options["platform"] as? String) ?: "android"
+      val appVersion = (options["appVersion"] as? String) ?: ""
+      val timeoutMs = ((options["timeoutMs"] as? Number) ?: 300000).toLong()
+      val node = Penbridge.nodeWithDirectHints(nodeId, noisePub, direct.joinToString("\n"), relays.joinToString("\n"))
+      val admissionId = UUID.randomUUID().toString()
+      val listener = object : PhoneAdmissionListener {
+        override fun onQueued(queuedJSON: String?) {
+          emitAccountRoomEvent("onPhoneAdmissionQueued", mapOf("admissionId" to admissionId, "queuedJson" to (queuedJSON ?: "{}")))
+        }
+        override fun onAdmitted(admittedJSON: String?) {
+          synchronized(lock) { phoneAdmissions.remove(admissionId) }
+          emitAccountRoomEvent("onPhoneAdmissionAdmitted", mapOf("admissionId" to admissionId, "admittedJson" to (admittedJSON ?: "{}")))
+        }
+        override fun onDenied(reason: String?) {
+          synchronized(lock) { phoneAdmissions.remove(admissionId) }
+          emitAccountRoomEvent("onPhoneAdmissionDenied", mapOf("admissionId" to admissionId, "reason" to (reason ?: "admission_denied")))
+        }
+        override fun onError(code: String?) {
+          synchronized(lock) { phoneAdmissions.remove(admissionId) }
+          emitAccountRoomEvent("onPhoneAdmissionError", mapOf("admissionId" to admissionId, "code" to (code ?: "admission_failed")))
+        }
+      }
+      val adm = Penbridge.requestPhoneAccountAdmission(identity, node, assertionJson, phoneName, platform, appVersion, timeoutMs, listener)
+      synchronized(lock) {
+        if (destroyed) {
+          adm.cancel()
+          error("module destroyed")
+        }
+        phoneAdmissions[admissionId] = adm
+      }
+      admissionId
+    }
+    AsyncFunction("cancelPhoneAccountAdmission") { admissionId: String ->
+      synchronized(lock) { phoneAdmissions.remove(admissionId) }?.cancel()
+      Unit
+    }
     AsyncFunction("forgetDirectAddrs") { nodeId: String -> useDirectAddrCacheFile(); Penbridge.forgetDirectAddrs(nodeId) }
     AsyncFunction("clearDirectAddrs") { useDirectAddrCacheFile(); Penbridge.clearDirectAddrs() }
     AsyncFunction("newIdentity") {
@@ -408,6 +467,35 @@ class GoatPenModule : Module() {
         }
       }
       val room = Penbridge.subscribeAccountRoom(identity, accountId, roomKey, relayUrl, entitlement, listener)
+      synchronized(lock) {
+        if (destroyed) {
+          room.stop()
+          error("module destroyed")
+        }
+        accountRooms[roomId] = room
+      }
+      roomId
+    }
+    AsyncFunction("subscribeChannelAccountRoom") { options: Map<String, Any> ->
+      val identity = makeIdentity(decode(options["noiseKey"] as String))
+      val accountId = options["accountId"] as String
+      val roomKey = decode(options["roomKey"] as String)
+      val epoch = ((options["epoch"] as? Number) ?: 1).toLong()
+      val relayUrl = options["relayUrl"] as String
+      val entitlement = (options["entitlement"] as? String) ?: ""
+      val roomId = UUID.randomUUID().toString()
+      val listener = object : AccountRoomListener {
+        override fun onPresence(snapshotJSON: String?) {
+          emitAccountRoomEvent("onAccountRoomPresence", mapOf("roomId" to roomId, "snapshotJson" to (snapshotJSON ?: "{}")))
+        }
+        override fun onState(state: String?) {
+          emitAccountRoomEvent("onAccountRoomState", mapOf("roomId" to roomId, "state" to (state ?: "")))
+        }
+        override fun onError(message: String?) {
+          emitAccountRoomEvent("onAccountRoomError", mapOf("roomId" to roomId, "message" to (message ?: "")))
+        }
+      }
+      val room = Penbridge.subscribeChannelAccountRoom(identity, accountId, roomKey, epoch, relayUrl, entitlement, listener)
       synchronized(lock) {
         if (destroyed) {
           room.stop()
@@ -656,10 +744,11 @@ class GoatPenModule : Module() {
         opens.values.forEach { it.cancel() }
         opens.clear()
         sendExecutors.clear()
-        val result = DestroyTargets(sockets.values.toList(), pairings.values.toList(), accountRooms.values.toList(), sleepIngresses.values.toList(), mediaProxy)
+        val result = DestroyTargets(sockets.values.toList(), pairings.values.toList(), accountRooms.values.toList(), phoneAdmissions.values.toList(), sleepIngresses.values.toList(), mediaProxy)
         sockets.clear()
         pairings.clear()
         accountRooms.clear()
+        phoneAdmissions.clear()
         sleepIngresses.clear()
         mediaProxy = null
         result
@@ -672,6 +761,7 @@ class GoatPenModule : Module() {
         all.sockets.forEach { runCatching { it.close(1001, "module destroyed") } }
         all.pairings.forEach { runCatching { it.close() } }
         all.rooms.forEach { runCatching { it.stop() } }
+        all.admissions.forEach { runCatching { it.cancel() } }
         all.ingresses.forEach { runCatching { it.stop() } }
         all.mediaProxy?.let { runCatching { it.close() } }
       }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use goat2_contracts::{
     AccountJoinAnswer, AccountJoinAnswerState, AccountJoinApprovalRequest,
-    MAX_ACCOUNT_JOIN_APPROVALS,
+    MAX_ACCOUNT_JOIN_APPROVALS, MAX_PHONE_ACCOUNT_APPROVALS, PhoneAccountApprovalRequest,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -23,6 +23,8 @@ const WATCH_RETRY: Duration = Duration::from_secs(5);
 pub struct AccountJoins {
     waiting: Mutex<Vec<AccountJoinApprovalRequest>>,
     watcher: OnceLock<()>,
+    phone_waiting: Mutex<Vec<PhoneAccountApprovalRequest>>,
+    phone_watcher: OnceLock<()>,
 }
 
 /// Read-only, fail-closed check of `<data_dir>/mesh/phones.json`.
@@ -85,7 +87,87 @@ pub fn requests_of(line: &Value) -> Vec<AccountJoinApprovalRequest> {
         .collect()
 }
 
+/// Parses a Pen `{"t":"phone-account-pending","requests":[...]}` line into sanitized phone UI rows.
+pub fn phone_requests_of(line: &Value) -> Vec<PhoneAccountApprovalRequest> {
+    let mut out: Vec<(i64, PhoneAccountApprovalRequest)> = line
+        .get("requests")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let at_ms = r.get("at")?.as_i64()?;
+            let exp_ms = r.get("expiresAt")?.as_i64()?;
+            let at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at_ms)?;
+            let exp = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(exp_ms)?;
+            let mut obj = json!({
+                "requestId": r.get("requestId")?,
+                "sasCode": r.get("sasCode")?,
+                "fingerprint": r.get("fingerprint")?,
+                "name": r.get("name")?,
+                "platform": r.get("platform")?,
+                "requestedAt": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                "expiresAt": exp.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            });
+            if let Some(email) = r
+                .get("email")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                obj["email"] = json!(email);
+            }
+            let req = serde_json::from_value::<PhoneAccountApprovalRequest>(obj).ok()?;
+            Some((at_ms, req))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.request_id.cmp(&b.1.request_id)));
+    out.into_iter()
+        .take(MAX_PHONE_ACCOUNT_APPROVALS)
+        .map(|(_, r)| r)
+        .collect()
+}
+
 impl AccountJoins {
+    /// Current machines AND mobile phones waiting for account approval on this host; starts
+    /// following Pen's `pending.watch` and `phone.account.watch` streams on first call.
+    pub fn waiting_all(
+        self: &Arc<Self>,
+        data_dir: &Path,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> (
+        Vec<AccountJoinApprovalRequest>,
+        Vec<PhoneAccountApprovalRequest>,
+    ) {
+        let machines = self.waiting(data_dir, on_change.clone());
+        let phones = self.phone_waiting(data_dir, on_change);
+        (machines, phones)
+    }
+
+    /// Current mobile phones waiting for 1-click Desktop SAS approval on this host; starts
+    /// following Pen's `phone.account.watch` stream on first call.
+    pub fn phone_waiting(
+        self: &Arc<Self>,
+        data_dir: &Path,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> Vec<PhoneAccountApprovalRequest> {
+        if self.phone_watcher.set(()).is_ok() && tokio::runtime::Handle::try_current().is_ok() {
+            let this = Arc::downgrade(self);
+            let dir = data_dir.to_path_buf();
+            tokio::spawn(async move { watch_phones(this, dir, on_change).await });
+        }
+        self.phone_waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn set_phone_waiting(&self, next: Vec<PhoneAccountApprovalRequest>) -> bool {
+        let mut cur = self.phone_waiting.lock().unwrap_or_else(|p| p.into_inner());
+        if *cur == next {
+            return false;
+        }
+        *cur = next;
+        true
+    }
     /// Current machines waiting for account-join approval on this host; starts following Pen's
     /// `pending.watch` stream on first call.
     pub fn waiting(
@@ -120,6 +202,11 @@ impl AccountJoins {
         id: &str,
         accept: bool,
     ) -> Result<AccountJoinAnswer, CodeJoinError> {
+        if id.trim().starts_with("pa_") {
+            return Err(CodeJoinError::Invalid(
+                "phone admission requests cannot use machine account_join_answer".into(),
+            ));
+        }
         let op = if accept {
             "account.approve"
         } else {
@@ -201,6 +288,59 @@ async fn watch(
             return;
         };
         if this.set_waiting(Vec::new()) {
+            on_change();
+        }
+        drop(this);
+        tokio::time::sleep(WATCH_RETRY).await;
+    }
+}
+
+async fn watch_phones(
+    this: std::sync::Weak<AccountJoins>,
+    dir: PathBuf,
+    on_change: Arc<dyn Fn() + Send + Sync>,
+) {
+    loop {
+        let node = goat2_host_peer::pen::pen_node(&dir);
+        if let Ok(Ok(stream)) =
+            tokio::time::timeout(Duration::from_secs(5), goat2_mesh::pen::connect(&node)).await
+        {
+            let (read, mut write) = tokio::io::split(stream);
+            let mut reader = BufReader::new(read);
+            if write
+                .write_all(b"{\"op\":\"phone.account.watch\"}\n")
+                .await
+                .is_ok()
+            {
+                loop {
+                    let mut buf = Vec::new();
+                    match (&mut reader)
+                        .take(LINE_CAP)
+                        .read_until(b'\n', &mut buf)
+                        .await
+                    {
+                        Ok(n) if n > 0 => {}
+                        _ => break,
+                    }
+                    let Ok(line) = serde_json::from_slice::<Value>(&buf) else {
+                        break;
+                    };
+                    if line.get("t").and_then(Value::as_str) != Some("phone-account-pending") {
+                        break;
+                    }
+                    let Some(this) = this.upgrade() else {
+                        return;
+                    };
+                    if this.set_phone_waiting(phone_requests_of(&line)) {
+                        on_change();
+                    }
+                }
+            }
+        }
+        let Some(this) = this.upgrade() else {
+            return;
+        };
+        if this.set_phone_waiting(Vec::new()) {
             on_change();
         }
         drop(this);

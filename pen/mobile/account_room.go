@@ -21,22 +21,25 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/goat-si/goat/apps/pen/internal/accountroom"
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
 const (
-	accountRoomKeyLen          = 32
-	accountRoomChallengePrefix = "pen-account-room-v1"
-	accountRoomTagPrefix       = "pen-account-room-tag-v1\x00"
-	accountRoomAEADInfoPrefix  = "pen-account-room-presence-v1\x00"
-	accountRoomMaxPayload      = 64 << 10
-	accountRoomMinBackoff      = 250 * time.Millisecond
-	accountRoomMaxBackoff      = 15 * time.Second
-	accountRoomAuthTimeout     = 10 * time.Second
-	accountRoomMaxEarlyFrames  = 64
-	accountRoomMaxEarlyBytes   = 512 << 10
-	accountRoomMaxPresence     = 512
+	accountRoomKeyLen            = 32
+	accountRoomChallengePrefix   = "pen-account-room-v1"
+	accountRoomTagPrefix         = "pen-account-room-tag-v1\x00"
+	accountRoomAEADInfoPrefix    = "pen-account-room-presence-v1\x00"
+	accountRoomChannelInfoPrefix = "pen-account-room-channel-v1\x00"
+	accountRoomMaxPayload        = 64 << 10
+	accountRoomMaxMetaBytes      = 2048
+	accountRoomMinBackoff        = 250 * time.Millisecond
+	accountRoomMaxBackoff        = 15 * time.Second
+	accountRoomAuthTimeout       = 10 * time.Second
+	accountRoomMaxEarlyFrames    = 64
+	accountRoomMaxEarlyBytes     = 512 << 10
+	accountRoomMaxPresence       = 512
 )
 
 var (
@@ -133,6 +136,24 @@ func deriveAccountRoomTag(accountID string, roomKey []byte) []byte {
 
 func deriveAccountRoomKey(accountID string, roomKey []byte) ([]byte, error) {
 	return hkdf.Key(sha256.New, roomKey, []byte(accountID), accountRoomAEADInfoPrefix+accountID, 32)
+}
+
+// DeriveChannelEpochRoomKey derives a channel- and epoch-isolated 32-byte account-room key from
+// baseRoomKey using HKDF-SHA256 bound to state.Proto() ("goat2-pen" vs "goat2-dev-pen") and epoch.
+// This ensures dev and release builds (and revoked older epochs) never share a roomTag or AEAD key.
+func DeriveChannelEpochRoomKey(accountID string, baseRoomKey []byte, epoch int64) ([]byte, error) {
+	return accountroom.DeriveChannelEpochRoomKey(accountID, baseRoomKey, epoch)
+}
+
+// SubscribeChannelAccountRoom derives a channel- and epoch-isolated room key from baseRoomKey and
+// subscribes to the relay's E2EE account room. Never falls back to an un-scoped room key.
+func SubscribeChannelAccountRoom(id *Identity, accountID string, baseRoomKey []byte, epoch int64, relayURL, entitlement string, listener AccountRoomListener) (*AccountRoomSub, error) {
+	derived, err := DeriveChannelEpochRoomKey(accountID, baseRoomKey, epoch)
+	if err != nil {
+		return nil, err
+	}
+	defer zeroBytes(derived)
+	return SubscribeAccountRoomWithEntitlement(id, accountID, derived, relayURL, entitlement, listener)
 }
 
 func accountRoomChallengeMessage(origin, accountID string, challenge []byte) []byte {
@@ -405,8 +426,24 @@ func (s *AccountRoomSub) snapshotJSONLocked() string {
 
 // PublishPresence encrypts a presence update with roomKey and sends it over the active room socket.
 func (s *AccountRoomSub) PublishPresence(nodeID, name string, online bool, relay string) error {
+	return s.PublishPresenceWithMeta(nodeID, name, online, relay, "")
+}
+
+// PublishPresenceWithMeta encrypts a presence update with optional bounded JSON metadata (<= 2048 B)
+// and sends it over the active room socket.
+func (s *AccountRoomSub) PublishPresenceWithMeta(nodeID, name string, online bool, relay, metaJSON string) error {
 	if !ident.ValidNodeID(nodeID) {
 		return fmt.Errorf("mobile: invalid node id %q", nodeID)
+	}
+	metaTrimmed := strings.TrimSpace(metaJSON)
+	if len(metaTrimmed) > accountRoomMaxMetaBytes {
+		return errors.New("mobile: presence metadata exceeds size limit")
+	}
+	if metaTrimmed != "" {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(metaTrimmed), &obj); err != nil || obj == nil {
+			return errors.New("mobile: presence metadata must be a JSON object")
+		}
 	}
 	s.mu.Lock()
 	if s.stopped {
@@ -430,6 +467,7 @@ func (s *AccountRoomSub) PublishPresence(nodeID, name string, online bool, relay
 			Online:     online,
 			LastSeenMs: time.Now().UnixMilli(),
 			Relay:      relay,
+			MetaJSON:   metaTrimmed,
 		}},
 	}
 	plain, err := json.Marshal(msg)

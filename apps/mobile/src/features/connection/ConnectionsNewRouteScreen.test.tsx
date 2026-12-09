@@ -76,6 +76,9 @@ vi.mock("../../lib/useNotificationPermissionStatus", () => ({
 vi.mock("../agent-awareness/notificationPermissions", () => ({
   requestAgentNotificationPermission: {},
 }));
+vi.mock("../cloud/MobileAccountDiscoverySection", () => ({
+  MobileAccountDiscoverySection: () => null,
+}));
 vi.mock("../../lib/runtime", () => ({
   runtime: { runPromise: vi.fn(async () => ({ type: "denied", canAskAgain: false })) },
 }));

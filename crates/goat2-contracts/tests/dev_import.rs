@@ -138,6 +138,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         code_join: false,
         code_joins: Vec::new(),
         account_join_approvals: Vec::new(),
+        phone_account_approvals: Vec::new(),
         tailnet_peers: false,
         bot_tools: false,
         machine_identity: false,

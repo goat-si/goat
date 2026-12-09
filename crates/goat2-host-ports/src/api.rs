@@ -39,6 +39,13 @@ pub struct ArtifactUpdate {
     pub deleted: bool,
 }
 
+/// Separate typed approval lists served to the local Desktop UI on `host_status`:
+/// `(machine_account_joins, phone_account_admissions)`.
+pub type AccountApprovalLists = (
+    Vec<goat2_contracts::AccountJoinApprovalRequest>,
+    Vec<goat2_contracts::PhoneAccountApprovalRequest>,
+);
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
@@ -675,10 +682,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
         Vec::new()
     }
-    /// Machines waiting for owner approval to join this account's locked mesh: sent as
-    /// `host_status.accountJoinApprovals` to local desktop UI windows only (never phones).
-    fn account_join_approvals(&self) -> Vec<goat2_contracts::AccountJoinApprovalRequest> {
-        Vec::new()
+    /// Machines and mobile phones waiting for owner approval to join this account's Pen 2 mesh:
+    /// sent as `host_status.accountJoinApprovals` and `host_status.phoneAccountApprovals` to local
+    /// desktop UI windows only (never phones).
+    fn account_join_approvals(&self) -> AccountApprovalLists {
+        (Vec::new(), Vec::new())
     }
     /// This host answers `tailnet_peers_list`: sent as `host_status.tailnetPeers`.
     fn serves_tailnet_peers(&self) -> bool {

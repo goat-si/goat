@@ -209,6 +209,9 @@ var beforeAccountAdmit func()
 
 // approve admits a queued request (by full fingerprint, or an id one request matches).
 func (d *Daemon) approve(ctx context.Context, arg string) (ApproveResult, error) {
+	if strings.HasPrefix(strings.TrimSpace(arg), "pa_") {
+		return ApproveResult{}, errors.New("phone admission requests cannot be approved as mesh members")
+	}
 	if d.isAccountDeleting() {
 		return ApproveResult{}, errors.New("account deletion is in progress")
 	}
@@ -283,6 +286,9 @@ func (d *Daemon) approve(ctx context.Context, arg string) (ApproveResult, error)
 
 // deny drops a queued request and refuses its key for 24 hours.
 func (d *Daemon) deny(arg string) (Pending, error) {
+	if strings.HasPrefix(strings.TrimSpace(arg), "pa_") {
+		return Pending{}, errors.New("phone admission requests must use phone.account.deny")
+	}
 	p, err := d.pending.find(arg, d.now())
 	if err != nil {
 		return Pending{}, err
@@ -1749,6 +1755,7 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 		d.acctSave.Unlock()
 		return AccountLogoutResult{}, false, nil
 	}
+	d.acctGen++
 	gen := d.acctGen
 	d.mu.Lock()
 	if prev := d.localAcct; prev != nil {
@@ -1771,7 +1778,11 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	// or re-bind after sign-out. Non-blocking under acctSave to prevent deadlock.
 	d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
+	d.abortAllPhoneAdmits("signed_out")
 	d.acctSave.Unlock()
+	if d.roomKeys != nil {
+		d.roomKeys.clear()
+	}
 	d.closeAccountVerifiedClients()
 	persistErr := errors.Join(acctErr, entErr)
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
@@ -1987,9 +1998,14 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	}
 	intentSaveErr := d.saveDeleteIntent(intent)
 	d.acctSave.Lock()
+	d.acctGen++
 	d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
+	d.abortAllPhoneAdmits("deleted")
 	d.acctSave.Unlock()
+	if d.roomKeys != nil {
+		d.roomKeys.clear()
+	}
 	closedAcct := d.closeAllAccountSessions()
 	clearedPending, pendErr := d.pending.clearAll()
 	cancelledInvites, invErr := d.inviteBook().CancelAllLive(d.now())

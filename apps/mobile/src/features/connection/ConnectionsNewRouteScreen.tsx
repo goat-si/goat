@@ -37,10 +37,12 @@ import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useConnectionsReady } from "../../state/workspace";
 import { requestAgentNotificationPermission } from "../agent-awareness/notificationPermissions";
+import { MobileAccountDiscoverySection } from "../cloud/MobileAccountDiscoverySection";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { leaveSettingsPage } from "../settings/settings-navigation";
 import { workspaceHasColumns } from "../workspace/workspace-selection-store";
 import { confirmHubRemoval } from "./confirmHubRemoval";
+import { deriveCameraPermissionState, resolveConnectionsNewCopy } from "./connectionsNewHelpers";
 import {
   type ConnectHubIntent,
   finishHubPairing,
@@ -90,16 +92,6 @@ type ConnectionsNewRouteParams = {
 };
 
 type PenPairingController = Awaited<ReturnType<typeof createMobilePenPairing>>;
-
-function deriveCameraPermissionState(
-  permission: { readonly granted: boolean; readonly status?: string; readonly canAskAgain?: boolean } | null,
-): CameraPermissionState {
-  if (!permission) return "undetermined";
-  if (permission.granted) return "granted";
-  if (permission.status === "restricted") return "restricted";
-  if (permission.canAskAgain === false) return "denied";
-  return "undetermined";
-}
 
 export function ConnectionsNewRouteScreen({
   route,
@@ -153,32 +145,7 @@ export function ConnectionsNewRouteScreen({
     setOpenedIntent({ routeIdentity, intent: resolvedIntent });
   }
   const intent = routeIntent ?? resolvedIntent;
-  const copy =
-    intent === "hub"
-      ? {
-          title: gt("Pair a machine"),
-          scanHint: gt(
-            "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code.",
-          ),
-        }
-      : intent === "change-hub"
-        ? {
-            title: gt("Change machine"),
-            scanHint: gt(
-              "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code. Your current machine is removed from this phone after the new one connects.",
-            ),
-          }
-        : intent === "add-server"
-          ? {
-              title: gt("Pair another machine"),
-              scanHint: gt(
-                "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code.",
-              ),
-            }
-          : {
-              title: gt("Add route"),
-              scanHint: gt("Scan the code from goat pair or desktop Connections settings"),
-            };
+  const copy = resolveConnectionsNewCopy(intent, gt);
 
   const replaceEnvironmentId =
     params.replaceEnvironmentId ?? selectHubEnvironmentId(localEnvironments, savedHub.storedHubId);
@@ -189,7 +156,7 @@ export function ConnectionsNewRouteScreen({
   // Deep-link prefill exists for development automation only. Pen QR links (`goat2://pair?pen=…`)
   // are allowed in production because they require interactive 6-digit SAS confirmation on both devices.
   const routePairingUrl = __DEV__ ? (params.pairingUrl?.trim() ?? "") : "";
-  const routePenDeepLink = resolvePenPairingDeepLink(params.pen);
+  const routePenDeepLink = resolvePenPairingDeepLink(params.pen, currentPenChannel);
   const shouldAutoConnect =
     __DEV__ &&
     routePairingUrl.length > 0 &&
@@ -881,6 +848,8 @@ export function ConnectionsNewRouteScreen({
           }}
         >
           <View collapsable={false} className="gap-6.5">
+            <MobileAccountDiscoverySection />
+
             {penPairingView !== null || penPairingError !== null ? (
               <PairingViewCard
                 view={penPairingView}

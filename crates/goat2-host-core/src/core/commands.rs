@@ -2181,11 +2181,11 @@ impl WsHost for Host {
         self.code_join_state()
             .waiting(&self.inner.opts.data_dir, Arc::new(move || sched.touch()))
     }
-    fn account_join_approvals(&self) -> Vec<goat2_contracts::AccountJoinApprovalRequest> {
+    fn account_join_approvals(&self) -> crate::api::AccountApprovalLists {
         let sched = self.inner.sched.clone();
         self.code_join_state()
             .account_joins()
-            .waiting(&self.inner.opts.data_dir, Arc::new(move || sched.touch()))
+            .waiting_all(&self.inner.opts.data_dir, Arc::new(move || sched.touch()))
     }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.secrets.memory().clone())

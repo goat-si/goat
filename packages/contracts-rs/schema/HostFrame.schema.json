@@ -14097,6 +14097,76 @@
       ],
       "type": "object"
     },
+    "PhoneAccountApprovalRequest": {
+      "additionalProperties": false,
+      "description": "A mobile phone signed into the same GOAT account waiting for explicit 1-click Desktop approval\nwith matching 6-digit SAS code before being listed in `phones.json`. Strictly isolated from\nmachine mesh-member joins (`AccountJoinApprovalRequest`).",
+      "properties": {
+        "email": {
+          "description": "Signed-in account email verified in the assertion, if present.",
+          "maxLength": 254,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "description": "When the request expires if unanswered (RFC 3339).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "fingerprint": {
+          "description": "Full Noise public-key fingerprint shown on both devices for visual verification.",
+          "maxLength": 64,
+          "minLength": 8,
+          "pattern": "^[0-9A-Fa-f ]{8,64}$",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name of the phone requesting access.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        },
+        "platform": {
+          "description": "Sanitized phone platform (`ios`, `android`, or `mobile`).",
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[a-z0-9._-]{1,32}$",
+          "type": "string"
+        },
+        "requestId": {
+          "description": "Full 128-bit random request ID (`pa_<32 lowercase hex>`).",
+          "maxLength": 35,
+          "minLength": 35,
+          "pattern": "^pa_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "requestedAt": {
+          "description": "When the request was queued (RFC 3339).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "sasCode": {
+          "description": "Six-digit SAS verification code bound to the Noise_IK handshake hash.",
+          "maxLength": 6,
+          "minLength": 6,
+          "pattern": "^[0-9]{6}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "sasCode",
+        "fingerprint",
+        "name",
+        "platform",
+        "requestedAt",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
     "PhoneCapacity": {
       "additionalProperties": false,
       "description": "Present on host_status when this host serves phones (R-E's pairing controls stay Planned without it).",
@@ -30667,6 +30737,14 @@
         "machineInvite": {
           "description": "True when this host answers `machine_invite_create` and `machine_join_invite` (Pen 2 desktop-to-desktop\ninvite token pairing). Omitted when false, as a host before this field sends.",
           "type": "boolean"
+        },
+        "phoneAccountApprovals": {
+          "description": "Mobile phones signed into the same GOAT account waiting for explicit 1-click Desktop\nSAS approval before being listed in `phones.json`. Local desktop UI only (stripped for\nnon-local/phone subscribers). Omitted when none.",
+          "items": {
+            "$ref": "#/$defs/PhoneAccountApprovalRequest"
+          },
+          "maxItems": 16,
+          "type": "array"
         },
         "phones": {
           "$ref": "#/$defs/PhoneCapacity",

@@ -211,6 +211,69 @@ function accountEndpointUrl(path: string): string {
   return `http://${PEN_HTTP_HOST}${path}`;
 }
 
+export interface MobileAccountRoomKeyMember {
+  readonly nodeId: string;
+  readonly noisePub: string;
+  readonly name: string;
+}
+
+export interface MobileAccountRoomKeyResponse {
+  readonly accountId: string;
+  readonly meshId: string;
+  readonly epoch: number;
+  readonly roomKey: string;
+  readonly relayUrls: ReadonlyArray<string>;
+  readonly channel: "dev" | "release";
+  readonly nodeId: string;
+  /** Cryptographically authenticated mesh members from the approved desktop's signed Pen 2 mesh view. */
+  readonly members: ReadonlyArray<MobileAccountRoomKeyMember>;
+}
+
+export async function fetchMobileAccountRoomKey(
+  target: Goat2PenConnectionTarget,
+  fetchFn: PenFetchFn = penAwareFetch,
+): Promise<MobileAccountRoomKeyResponse> {
+  const res = await fetchFn(
+    accountEndpointUrl("/api/account/room-key"),
+    { method: "GET", headers: { "Cache-Control": "no-store" } },
+    globalThis.fetch,
+    { target },
+  );
+  const raw: unknown = await res.json().catch(() => null);
+  const rec = asRecord(raw);
+  if (!res.ok) {
+    const code = asString(rec?.error) ?? `http_${res.status}`;
+    const err = new Error(asString(rec?.message) ?? `Room key fetch failed (${res.status})`);
+    (err as Error & { code?: string; status?: number }).code = code;
+    (err as Error & { code?: string; status?: number }).status = res.status;
+    throw err;
+  }
+  const accountId = asString(rec?.accountId);
+  const meshId = asString(rec?.meshId);
+  const roomKey = asString(rec?.roomKey);
+  const epoch = asNum(rec?.epoch);
+  const channel = rec?.channel === "dev" ? "dev" : rec?.channel === "release" ? "release" : null;
+  const nodeId = asString(rec?.nodeId) ?? "";
+  const relayUrls = Array.isArray(rec?.relayUrls)
+    ? rec.relayUrls.filter((v): v is string => typeof v === "string" && v.length > 0)
+    : [];
+  const members: MobileAccountRoomKeyMember[] = [];
+  if (Array.isArray(rec?.members)) {
+    for (const item of rec.members) {
+      const m = asRecord(item);
+      const mid = asString(m?.nodeId);
+      const mpub = asString(m?.noisePub);
+      if (mid && mpub) {
+        members.push({ nodeId: mid, noisePub: mpub, name: asString(m?.name) ?? mid });
+      }
+    }
+  }
+  if (!accountId || !meshId || !roomKey || !epoch || epoch <= 0 || !channel) {
+    throw new Error("Malformed account room key response from host.");
+  }
+  return { accountId, meshId, epoch, roomKey, relayUrls, channel, nodeId, members };
+}
+
 export async function fetchMobileAccountStatus(
   target: Goat2PenConnectionTarget,
   fetchFn: PenFetchFn = penAwareFetch,

@@ -10,6 +10,7 @@ import type { EarlyAccessRedeemOutcome } from "../settings/EarlyAccessRedeemCard
 import { resetCloudAccountManageStore } from "./cloudAccountManage.ts";
 import {
   AccountHttpError,
+  answerPhoneAccountPending,
   cancelCloudAccountMeshJoin,
   completeCloudAccountLogin,
   fetchCloudAccountStatus,
@@ -867,6 +868,30 @@ export function getCloudAccountHttpBridge(): {
   readonly snapshot: CloudAccountStoreSnapshot;
 } {
   return { config: activeConfig(), fetchImpl: activeFetch(), snapshot: state };
+}
+
+/** Approve or deny a pending mobile OAuth phone admission via local UI HTTP route (`/api/account/phone-pending/*`). */
+export async function answerPhoneAccountApproval(
+  requestId: string,
+  accept: boolean,
+): Promise<{ readonly ok: true; readonly state: "approved" | "denied" } | { readonly ok: false; readonly error: string; readonly code: string | null }> {
+  const config = activeConfig();
+  if (!config) {
+    return { ok: false, error: "Local host endpoint unavailable.", code: "unavailable" };
+  }
+  try {
+    const res = await answerPhoneAccountPending(config, requestId, accept, activeFetch());
+    return { ok: true, state: res.state };
+  } catch (err) {
+    if (err instanceof AccountHttpError) {
+      return { ok: false, error: err.message, code: err.code };
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not answer phone admission request.",
+      code: null,
+    };
+  }
 }
 
 /** Apply an authoritative `AccountStatusPayload` returned by unbind/delete back into the reactive store. */

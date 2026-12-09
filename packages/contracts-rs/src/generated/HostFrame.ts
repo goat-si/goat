@@ -47,6 +47,7 @@ import type { MeshHello } from "./MeshHello.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
 import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
 import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
+import type { PhoneAccountApprovalRequest } from "./PhoneAccountApprovalRequest.ts";
 import type { PhoneCapacity } from "./PhoneCapacity.ts";
 import type { PhonePairingOutcome } from "./PhonePairingOutcome.ts";
 import type { PhonePushTarget } from "./PhonePushTarget.ts";
@@ -488,6 +489,12 @@ codeJoins?: Array<CodeJoinRequest>,
  * Local desktop UI only (stripped for non-local/phone subscribers). Omitted when none.
  */
 accountJoinApprovals?: Array<AccountJoinApprovalRequest>,
+/**
+ * Mobile phones signed into the same GOAT account waiting for explicit 1-click Desktop
+ * SAS approval before being listed in `phones.json`. Local desktop UI only (stripped for
+ * non-local/phone subscribers). Omitted when none.
+ */
+phoneAccountApprovals?: Array<PhoneAccountApprovalRequest>,
 /**
  * True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
  * work when they narrow). The bot Tools editor shows only then: an older host drops the

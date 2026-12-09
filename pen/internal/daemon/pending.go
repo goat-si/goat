@@ -189,6 +189,18 @@ func (b *pendingBook) clearAll() (int, error) {
 	return n, nil
 }
 
+// denyKey records a 24-hour deny cooldown for signPub without touching machine pending.list.
+func (b *pendingBook) denyKey(signPub string, now time.Time) error {
+	if signPub == "" {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pruneLocked(now)
+	b.denied[signPub] = now.Add(DenyTTL).UnixMilli()
+	return b.saveLocked()
+}
+
 // watchPending streams sanitized pending account join requests on the local control socket.
 func (d *Daemon) watchPending(ctx context.Context, c net.Conn, fail func(error)) {
 	b := d.pending

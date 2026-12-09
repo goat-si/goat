@@ -450,6 +450,18 @@ pub fn router_with_client_and_host(
             post(pending_http::post_pending_deny).options(preflight_post),
         )
         .route(
+            "/api/account/phone-pending",
+            get(pending_http::get_phone_pending).options(preflight_get),
+        )
+        .route(
+            "/api/account/phone-pending/approve",
+            post(pending_http::post_phone_pending_approve).options(preflight_post),
+        )
+        .route(
+            "/api/account/phone-pending/deny",
+            post(pending_http::post_phone_pending_deny).options(preflight_post),
+        )
+        .route(
             "/api/account/join/cancel",
             post(pending_http::post_join_cancel).options(preflight_post),
         )

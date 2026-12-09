@@ -71,6 +71,13 @@ type Request struct {
 	Reason string `json:"reason,omitempty"`
 	// NoisePub is op service.dial's member Noise key, with NodeID and Name (servicedial.go).
 	NoisePub string `json:"noisePub,omitempty"`
+	// Fields for dedicated mobile OAuth phone admission (phone_account_admit.go) and E2EE room keys (account_room_key.go).
+	RequestID       string   `json:"requestId,omitempty"`
+	ExpectedAcctGen uint64   `json:"expectedAcctGen,omitempty"`
+	DeviceID        string   `json:"deviceId,omitempty"`
+	EnvironmentID   string   `json:"environmentId,omitempty"`
+	CallerNoisePub  string   `json:"callerNoisePub,omitempty"`
+	RevokeNoisePubs []string `json:"revokeNoisePubs,omitempty"`
 }
 
 // LsMember is a member as ls reports it.
@@ -273,6 +280,9 @@ func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
 	case "pending.watch", "account.pending.watch":
 		d.watchPending(ctx, c, fail)
 		return
+	case "phone.account.watch":
+		d.watchPhoneAccountPending(ctx, c, fail)
+		return
 	case "join.code":
 		d.controlJoinCode(ctx, c, r, req, reply, fail)
 		return
@@ -461,6 +471,27 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		return map[string]any{"denied": sanitizePendingViews([]Pending{p})[0]}, nil
 	case "account.join.cancel":
 		return d.CancelAccountJoin(), nil
+	case "phone.account.pending":
+		return map[string]any{"requests": d.phoneAccountViews()}, nil
+	case "phone.account.claim":
+		return d.claimPhoneAccountAdmit(req.RequestID)
+	case "phone.account.commit":
+		return d.commitPhoneAccountAdmit(req.RequestID, req.ExpectedAcctGen, req.DeviceID, req.EnvironmentID, req.Label)
+	case "phone.account.abort":
+		if err := d.abortPhoneAccountAdmit(req.RequestID, req.NoisePub, req.Reason); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"aborted": true}, nil
+	case "phone.account.deny":
+		v, err := d.denyPhoneAccountAdmit(req.RequestID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"denied": v}, nil
+	case "account.room.key":
+		return d.AccountRoomKeyForPhone(ctx, req.CallerNoisePub)
+	case "account.room.rotate":
+		return d.RotateAccountRoomKey(ctx, req.RevokeNoisePubs)
 	case "adopt":
 		if err := d.adopt(ctx); err != nil {
 			return nil, err

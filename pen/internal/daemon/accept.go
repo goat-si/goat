@@ -61,7 +61,7 @@ func (d *Daemon) admit(kind byte, remote []byte, p session.Payload) ([]byte, err
 			if p.Port < 1 || p.Port > 65535 {
 				return nil, errNotAdmitted
 			}
-		case "mesh":
+		case "mesh", accountRoomKeyStreamName:
 		case "service":
 			if !ValidServiceName(p.Name) {
 				return nil, errNotAdmitted
@@ -80,7 +80,7 @@ func (d *Daemon) admit(kind byte, remote []byte, p session.Payload) ([]byte, err
 		}
 		return session.JoinPSK(inv.Secret, d.nodeID, d.id.NoisePub)
 	case session.KindAccount:
-		if p.Stream != "account" || !ident.ValidName(p.Name) {
+		if (p.Stream != "account" && p.Stream != phoneAccountStreamName) || !ident.ValidName(p.Name) {
 			return nil, errNotAdmitted
 		}
 		return nil, nil
@@ -201,7 +201,7 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 		return
 	}
 	switch sec.Payload.Stream {
-	case "tcp", "mesh", "service":
+	case "tcp", "mesh", "service", accountRoomKeyStreamName:
 		// The peer may have been revoked between message 1 and its confirmation.
 		l := &live{remote: ident.B64.EncodeToString(sec.RemoteStatic), sec: sec}
 		k, ok := d.register(l)
@@ -217,6 +217,8 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 			d.serveTCP(ctx, sec, relayOf(c))
 		case "service":
 			d.serveService(ctx, sec, relayOf(c))
+		case accountRoomKeyStreamName:
+			d.serveAccountRoomKey(ctx, sec)
 		default:
 			d.serveMesh(ctx, sec, l)
 		}
@@ -224,6 +226,8 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 		d.serveJoin(ctx, sec)
 	case "account":
 		d.serveAccount(ctx, sec, slot)
+	case phoneAccountStreamName:
+		d.servePhoneAccountAdmit(ctx, sec, slot)
 	default:
 		sec.Close(wire.CodeNotAdmitted)
 	}

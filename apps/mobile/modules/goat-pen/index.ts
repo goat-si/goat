@@ -1232,3 +1232,5 @@ export function stopSleepIngress(handleId: string): Promise<void> {
   if (!handleId) throw new TypeError("handleId is required");
   return native.stopSleepIngress(handleId);
 }
+
+export * from "./accountAuth";

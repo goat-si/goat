@@ -17,6 +17,12 @@ export interface PenMachine {
   deviceId?: string;
   environmentId?: string;
   label?: string;
+  /** Cloud account ID when paired via mobile OAuth auto-discovery; absent for QR-paired ("unlinked_qr") machines. */
+  accountId?: string;
+  /** Mesh ID when paired via mobile OAuth auto-discovery; absent for QR-paired machines. */
+  meshId?: string;
+  /** Set when the mobile OAuth account signed out and cleared this machine's key; requires re-admission on next sign-in. */
+  signedOutAt?: number;
   /** When the host refused this phone (4401) on an identity read: no longer listed; pair again or forget it. */
   refusedAt?: number;
 }

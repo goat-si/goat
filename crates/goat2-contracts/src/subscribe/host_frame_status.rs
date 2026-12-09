@@ -546,6 +546,17 @@ macro_rules! host_frame_status {
                 #[ts(optional, as = "Option<Vec<crate::AccountJoinApprovalRequest>>")]
                 #[schemars(length(max = 32))]
                 account_join_approvals: Vec<crate::AccountJoinApprovalRequest>,
+                /// Mobile phones signed into the same GOAT account waiting for explicit 1-click Desktop
+                /// SAS approval before being listed in `phones.json`. Local desktop UI only (stripped for
+                /// non-local/phone subscribers). Omitted when none.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Vec::is_empty",
+                    deserialize_with = "crate::account_join::phone_account_approvals"
+                )]
+                #[ts(optional, as = "Option<Vec<crate::PhoneAccountApprovalRequest>>")]
+                #[schemars(length(max = 16))]
+                phone_account_approvals: Vec<crate::PhoneAccountApprovalRequest>,
                 /// True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
                 /// work when they narrow). The bot Tools editor shows only then: an older host drops the
                 /// field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,

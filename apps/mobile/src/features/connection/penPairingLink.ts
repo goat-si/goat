@@ -8,13 +8,17 @@ export type PenPairingDeepLink =
  * Normalizes the `pen` query param from an OS Camera deep-link (`goat2://pair?pen=<payload>`)
  * into a canonical Pen pairing payload string, or flags an invalid non-empty param.
  */
-export function resolvePenPairingDeepLink(penParam: string | undefined): PenPairingDeepLink | null {
+export function resolvePenPairingDeepLink(
+  penParam: string | undefined,
+  channel: "dev" | "release" | null = "release",
+): PenPairingDeepLink | null {
   const trimmed = penParam?.trim() ?? "";
   if (trimmed.length === 0) return null;
   if (isPenPairingQrPayload(trimmed)) {
     return { valid: true, payload: trimmed };
   }
-  const reconstructed = `goat2://pair?pen=${trimmed}`;
+  const scheme = channel === "dev" ? "goat2-dev" : "goat2";
+  const reconstructed = `${scheme}://pair?pen=${trimmed}`;
   if (isPenPairingQrPayload(reconstructed)) {
     return { valid: true, payload: reconstructed };
   }

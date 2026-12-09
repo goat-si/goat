@@ -271,7 +271,7 @@ pub(super) async fn host_status(
         crate::api::HostStatusValue,
         Option<goat2_contracts::DevImportStatus>,
         Option<goat2_contracts::LanConnectionsStatus>,
-        Vec<goat2_contracts::AccountJoinApprovalRequest>,
+        crate::api::AccountApprovalLists,
     );
     let mut last: Option<HostStatusSnapshot> = None;
     loop {
@@ -281,11 +281,16 @@ pub(super) async fn host_status(
             // Connections on this network change on their own watch (lease, Pen's report): part of the compared value,
             // so that wake sends (slice 2b review r1).
             let lan_connections = host.lan_connections_status();
-            // Pending account-join requests belong to local desktop UI windows only (never phones).
-            let account_join_approvals = visible_account_join_approvals(local, host.as_ref());
-            let current = (value, dev_import, lan_connections, account_join_approvals);
+            // Pending account-join & phone-account requests belong to local desktop UI windows only (never phones).
+            let approvals = visible_account_join_approvals(local, host.as_ref());
+            let current = (value, dev_import, lan_connections, approvals);
             if last.as_ref() != Some(&current) {
-                let (value, dev_import, lan_connections, account_join_approvals) = &current;
+                let (
+                    value,
+                    dev_import,
+                    lan_connections,
+                    (account_join_approvals, phone_account_approvals),
+                ) = &current;
                 send(
                     &tx,
                     HostFrame::HostStatus {
@@ -423,6 +428,7 @@ pub(super) async fn host_status(
                         machine_invite: host.serves_machine_invite(),
                         code_joins: host.code_joins(),
                         account_join_approvals: account_join_approvals.clone(),
+                        phone_account_approvals: phone_account_approvals.clone(),
                         // lane goat2_p7_host_events S1: update_bot.tools is kept.
                         bot_tools: host.serves_bot_tools(),
                         // Part 10 first run and account menu: identity_read / identity_set.
@@ -698,11 +704,11 @@ pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_
 fn visible_account_join_approvals(
     local: bool,
     host: &dyn WsHost,
-) -> Vec<goat2_contracts::AccountJoinApprovalRequest> {
+) -> crate::api::AccountApprovalLists {
     if local {
         host.account_join_approvals()
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     }
 }
 
@@ -716,6 +722,7 @@ mod account_join_feed_tests {
         cards_tx: tokio::sync::broadcast::Sender<crate::api::CardUpdate>,
         thread_tx: tokio::sync::broadcast::Sender<crate::api::ThreadLive>,
         approvals: Vec<goat2_contracts::AccountJoinApprovalRequest>,
+        phone_approvals: Vec<goat2_contracts::PhoneAccountApprovalRequest>,
     }
 
     #[async_trait::async_trait]
@@ -763,8 +770,8 @@ mod account_join_feed_tests {
                 "stub",
             ))
         }
-        fn account_join_approvals(&self) -> Vec<goat2_contracts::AccountJoinApprovalRequest> {
-            self.approvals.clone()
+        fn account_join_approvals(&self) -> crate::api::AccountApprovalLists {
+            (self.approvals.clone(), self.phone_approvals.clone())
         }
     }
 
@@ -789,13 +796,31 @@ mod account_join_feed_tests {
                 "expiresAt": "2026-12-11T02:00:00Z"
             }))
             .unwrap();
+        let phone_req: goat2_contracts::PhoneAccountApprovalRequest =
+            serde_json::from_value(serde_json::json!({
+                "requestId": "pa_0123456789abcdef0123456789abcdef",
+                "sasCode": "482913",
+                "fingerprint": "8D65 E213 933E 02A1",
+                "name": "Jun's iPhone",
+                "platform": "ios",
+                "email": "owner@trygoat.ai",
+                "requestedAt": "2026-12-10T02:00:00Z",
+                "expiresAt": "2026-12-10T02:05:00Z"
+            }))
+            .unwrap();
         let host = ApprovalStubHost {
             store,
             cards_tx,
             thread_tx,
             approvals: vec![req.clone()],
+            phone_approvals: vec![phone_req.clone()],
         };
-        assert_eq!(visible_account_join_approvals(true, &host), vec![req]);
-        assert!(visible_account_join_approvals(false, &host).is_empty());
+        assert_eq!(
+            visible_account_join_approvals(true, &host),
+            (vec![req], vec![phone_req])
+        );
+        let (remote_machines, remote_phones) = visible_account_join_approvals(false, &host);
+        assert!(remote_machines.is_empty());
+        assert!(remote_phones.is_empty());
     }
 }

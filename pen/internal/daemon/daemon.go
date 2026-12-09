@@ -277,6 +277,12 @@ type Daemon struct {
 	invites *mesh.Invites
 	pending *pendingBook
 	forgets *forgetBook
+	// phoneAdmits holds dedicated mobile OAuth phone admission requests + durable staged-block fence
+	// (phone_account_admit.go), strictly isolated from machine joins in pending.
+	phoneAdmits *phoneAdmitBook
+	// roomKeys holds the mesh-replicated E2EE account-room key, phone/member revocation sets, and
+	// live encrypted presence publisher (account_room_key.go).
+	roomKeys *accountRoomKeyBook
 
 	// accept receives the sessions of every uplink; slots holds one uplink per relay.
 	accept chan relay.Conn
@@ -515,8 +521,17 @@ func New(opt Options) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
+	phoneAdmits, err := newPhoneAdmitBook(st)
+	if err != nil {
+		return nil, err
+	}
+	roomKeys, err := loadAccountRoomKeyBook(st)
+	if err != nil {
+		return nil, err
+	}
 	d := &Daemon{
 		opt: opt, st: st, id: id, nodeID: id.NodeID(), cfg: cfg, store: store, invites: invites, pending: pending, forgets: forgets,
+		phoneAdmits: phoneAdmits, roomKeys: roomKeys,
 		sessions: map[uint64]*live{}, watchers: map[chan []byte]struct{}{}, snapWatchers: map[chan []byte]struct{}{}, snapGen: 1,
 		seen:     map[string]seenInfo{},
 		versions: versions, inviteWait: map[string]chan joinOutcome{}, stopCh: make(chan struct{}), reach: make(chan struct{}, 1),
@@ -672,6 +687,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 func (d *Daemon) Stop() {
 	d.stopOnce.Do(func() {
 		d.cancelAccountJoinNonBlocking(false)
+		d.abortAllPhoneAdmits("expired")
+		if d.roomKeys != nil {
+			d.roomKeys.stopPublisher()
+		}
 		close(d.stopCh)
 	})
 }
@@ -1170,6 +1189,11 @@ func (d *Daemon) viewChanged() {
 	if old != nil && old.Account != nil && v.Account == nil {
 		if _, err := d.AccountLogout(); err != nil {
 			d.opt.Logf("clear unbound account: %v", err)
+		}
+	}
+	if old != nil && len(v.Revoked) > len(old.Revoked) {
+		if acctID, meshID, viewNow, ok := d.activeAccountAndMesh(); ok {
+			_ = d.ensureRoomKeyMemberRevocations(acctID, meshID, viewNow)
 		}
 	}
 	d.forgetRevoked(old, v)
