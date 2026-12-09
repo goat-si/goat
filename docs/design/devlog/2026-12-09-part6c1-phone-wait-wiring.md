@@ -54,7 +54,9 @@ NOT RUN: real device or simulator run of the new verbs; Windows and macOS builds
 
 ## Open Gaps
 
-1. waitAuth for agents: host token custody, a person-facing completion in the device panel, then the verb.
+1. waitAuth for agents: closed by `goat2_part6_close_phone_device_seams_waitfor` (devlog
+   `2026-12-09-part6-close-phone-device-seams-waitfor.md`): host token custody, and the person completes
+   it on the phone itself (the host watches the phone go from locked or secure to unlocked).
 2. Track 0 unwired-seam baseline: drop the Seam A keys for the five wired verbs once that audit lands.
 3. 6C-2 (other lane): atomic boot reservation after idle kill, instance-bound emulator kill, physical iOS
    device actions routed to simctl.

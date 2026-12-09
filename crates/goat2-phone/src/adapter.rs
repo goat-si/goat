@@ -799,8 +799,7 @@ impl Goat2PhoneAdapter {
         resume_token: &str,
         intent_digest: &str,
     ) -> CommandReceipt {
-        if let Some(receipt) =
-            self.resume_sidecar_wait_auth(device_id, resume_token, intent_digest)
+        if let Some(receipt) = self.resume_sidecar_wait_auth(device_id, resume_token, intent_digest)
         {
             return receipt;
         }

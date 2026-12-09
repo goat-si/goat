@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_phone::{CommandTarget, CommandVerdict, Goat2PhoneAdapter, MockPhoneDriver, PhoneCommand};
+use goat2_phone::{
+    CommandTarget, CommandVerdict, Goat2PhoneAdapter, MockPhoneDriver, PhoneCommand,
+};
 use serde_json::json;
 
 use crate::screen::phone_port::{
@@ -13,7 +15,14 @@ use crate::screen::phone_port::{
 
 const DEVICE: &str = "mock-ios-01";
 
-async fn setup(locked: bool) -> (Arc<Goat2PhoneEngine>, Arc<Goat2PhoneAdapter>, Arc<MockPhoneDriver>, u64) {
+async fn setup(
+    locked: bool,
+) -> (
+    Arc<Goat2PhoneEngine>,
+    Arc<Goat2PhoneAdapter>,
+    Arc<MockPhoneDriver>,
+    u64,
+) {
     let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
     driver.set_locked(locked);
     let adapter = Arc::new(adapter);
@@ -57,7 +66,10 @@ async fn home_verdict(adapter: &Goat2PhoneAdapter, epoch: u64) -> (CommandVerdic
 
 #[test]
 fn wait_auth_is_a_wired_effecting_method() {
-    assert_eq!(PhoneMethod::from_wire("phone_wait_auth"), Some(PhoneMethod::PhoneWaitAuth));
+    assert_eq!(
+        PhoneMethod::from_wire("phone_wait_auth"),
+        Some(PhoneMethod::PhoneWaitAuth)
+    );
     assert!(PhoneMethod::PhoneWaitAuth.is_effecting());
 }
 
@@ -79,7 +91,10 @@ async fn resumes_only_after_the_phone_goes_from_locked_to_unlocked() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(!call.is_finished(), "still locked: the handoff stays open");
     let pending = adapter.pending_wait_auth(DEVICE).await.unwrap();
-    assert!(pending.is_some(), "the handoff is open while the person authenticates");
+    assert!(
+        pending.is_some(),
+        "the handoff is open while the person authenticates"
+    );
     assert_eq!(
         home_verdict(&adapter, epoch).await.1.as_deref(),
         Some("wait_auth_pending"),
@@ -92,7 +107,10 @@ async fn resumes_only_after_the_phone_goes_from_locked_to_unlocked() {
     assert!(reply.value.get("resumeToken").is_none() && !reply.value.to_string().contains("wrt_"));
     assert_eq!(reply.effect, Effect::Started);
     assert!(adapter.pending_wait_auth(DEVICE).await.unwrap().is_none());
-    assert_eq!(home_verdict(&adapter, epoch).await.0, CommandVerdict::Confirmed);
+    assert_eq!(
+        home_verdict(&adapter, epoch).await.0,
+        CommandVerdict::Confirmed
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -109,7 +127,10 @@ async fn a_phone_that_never_locks_is_unverified_and_the_handoff_closes() {
     assert_eq!(err.code(), "wait_auth_unverified");
     assert!(err.nothing_sent());
     assert!(adapter.pending_wait_auth(DEVICE).await.unwrap().is_none());
-    assert_eq!(home_verdict(&adapter, epoch).await.0, CommandVerdict::Confirmed);
+    assert_eq!(
+        home_verdict(&adapter, epoch).await.0,
+        CommandVerdict::Confirmed
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -165,7 +186,11 @@ async fn refuses_bad_arguments_and_a_second_handoff_before_sending() {
         json!({ "reason": "ok", "timeoutMs": 120_001 }),
     ] {
         let err = engine
-            .call(ctx(epoch, Duration::from_secs(60)), PhoneMethod::PhoneWaitAuth, args.clone())
+            .call(
+                ctx(epoch, Duration::from_secs(60)),
+                PhoneMethod::PhoneWaitAuth,
+                args.clone(),
+            )
             .await
             .expect_err("invalid");
         assert_eq!(err.code(), "invalid_argument", "{args}");
@@ -186,7 +211,11 @@ async fn refuses_bad_arguments_and_a_second_handoff_before_sending() {
         .expect_err("one handoff at a time");
     assert_eq!(err.code(), "wait_auth_pending");
     assert_eq!(
-        adapter.pending_wait_auth(DEVICE).await.unwrap().map(|c| c.challenge_id),
+        adapter
+            .pending_wait_auth(DEVICE)
+            .await
+            .unwrap()
+            .map(|c| c.challenge_id),
         Some(issue.challenge.challenge_id)
     );
 }

@@ -375,18 +375,21 @@ pub async fn run_action(
         DeviceActionInput::Shake { device_id, .. } => {
             run_simctl(
                 device_id,
-                &["spawn", "notifyutil", "-p", "com.apple.UIKit.SimulatorShake"],
+                &[
+                    "spawn",
+                    "notifyutil",
+                    "-p",
+                    "com.apple.UIKit.SimulatorShake",
+                ],
                 "shake",
             )
             .await
         }
-        DeviceActionInput::SetOrientation { .. } => {
-            Err(DeviceError::action_unavailable(
-                input.action_type(),
-                DevicePlatform::Ios,
-                "unsupported",
-            ))
-        }
+        DeviceActionInput::SetOrientation { .. } => Err(DeviceError::action_unavailable(
+            input.action_type(),
+            DevicePlatform::Ios,
+            "unsupported",
+        )),
     }
 }
 

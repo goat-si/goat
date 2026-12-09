@@ -82,7 +82,11 @@ fn sent(daemon: &FakeDaemon) -> Vec<String> {
     daemon.seen.lock().unwrap().clone()
 }
 
-async fn resume(adapter: &Goat2PhoneAdapter, device: &str, issue: &WaitAuthIssue) -> CommandVerdict {
+async fn resume(
+    adapter: &Goat2PhoneAdapter,
+    device: &str,
+    issue: &WaitAuthIssue,
+) -> CommandVerdict {
     adapter
         .resume_wait_auth(
             device,
@@ -117,8 +121,14 @@ async fn local_handoff_blocks_input_until_its_token_resumes_it() {
         .resume_wait_auth(&device, "wrt_guess", &issue.challenge.intent_digest)
         .await;
     assert_eq!(wrong.verdict, CommandVerdict::Refused);
-    assert_eq!(resume(&adapter, &device, &issue).await, CommandVerdict::Confirmed);
-    assert_eq!(adapter.act(target, home()).await.verdict, CommandVerdict::Confirmed);
+    assert_eq!(
+        resume(&adapter, &device, &issue).await,
+        CommandVerdict::Confirmed
+    );
+    assert_eq!(
+        adapter.act(target, home()).await.verdict,
+        CommandVerdict::Confirmed
+    );
 }
 
 #[tokio::test]
@@ -133,10 +143,20 @@ async fn local_withdrawn_handoff_frees_input_and_its_token_is_dead() {
         .await
         .unwrap();
     assert!(!adapter.withdraw_wait_auth(&device, "wa_other").await);
-    assert!(adapter.withdraw_wait_auth(&device, &issue.challenge.challenge_id).await);
+    assert!(
+        adapter
+            .withdraw_wait_auth(&device, &issue.challenge.challenge_id)
+            .await
+    );
     assert!(adapter.pending_wait_auth(&device).await.unwrap().is_none());
-    assert_eq!(adapter.act(target, home()).await.verdict, CommandVerdict::Confirmed);
-    assert_eq!(resume(&adapter, &device, &issue).await, CommandVerdict::Refused);
+    assert_eq!(
+        adapter.act(target, home()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+    assert_eq!(
+        resume(&adapter, &device, &issue).await,
+        CommandVerdict::Refused
+    );
 }
 
 #[tokio::test]
@@ -151,7 +171,11 @@ async fn sidecar_handoff_releases_hid_and_refuses_input_before_the_daemon() {
         .expect("handoff opens");
     assert_eq!(sent(&daemon), vec!["act:release_hid"]);
     assert_eq!(
-        adapter.pending_wait_auth(DEVICE).await.unwrap().map(|c| c.challenge_id),
+        adapter
+            .pending_wait_auth(DEVICE)
+            .await
+            .unwrap()
+            .map(|c| c.challenge_id),
         Some(issue.challenge.challenge_id.clone())
     );
 
@@ -160,17 +184,32 @@ async fn sidecar_handoff_releases_hid_and_refuses_input_before_the_daemon() {
     let batch = adapter
         .act_batch(target.clone(), BatchActionRequest::new(vec![home()]))
         .await;
-    assert_eq!(batch.receipts[0].error_code.as_deref(), Some("wait_auth_pending"));
+    assert_eq!(
+        batch.receipts[0].error_code.as_deref(),
+        Some("wait_auth_pending")
+    );
     // A release stays allowed: it hands the phone to the person, it is not input.
     assert_eq!(
-        adapter.act(target.clone(), PhoneCommand::ReleaseHid).await.verdict,
+        adapter
+            .act(target.clone(), PhoneCommand::ReleaseHid)
+            .await
+            .verdict,
         CommandVerdict::Confirmed
     );
     assert_eq!(sent(&daemon), vec!["act:release_hid", "act:release_hid"]);
 
-    assert_eq!(resume(&adapter, DEVICE, &issue).await, CommandVerdict::Confirmed);
-    assert_eq!(resume(&adapter, DEVICE, &issue).await, CommandVerdict::Refused);
-    assert_eq!(adapter.act(target, home()).await.verdict, CommandVerdict::Confirmed);
+    assert_eq!(
+        resume(&adapter, DEVICE, &issue).await,
+        CommandVerdict::Confirmed
+    );
+    assert_eq!(
+        resume(&adapter, DEVICE, &issue).await,
+        CommandVerdict::Refused
+    );
+    assert_eq!(
+        adapter.act(target, home()).await.verdict,
+        CommandVerdict::Confirmed
+    );
     assert_eq!(sent(&daemon).last().map(String::as_str), Some("act:button"));
 }
 

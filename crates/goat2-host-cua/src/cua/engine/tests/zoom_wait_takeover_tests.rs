@@ -216,7 +216,7 @@ async fn opt_in_params_cached_zoom_and_stale_generation_coordinate_guard() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn wait_for_preserves_category_evidence_releases_inner_and_detects_generation_change() {
+async fn wait_for_preserves_category_evidence_releases_inner_and_rebinds_after_a_driver_restart() {
     let dir = tempfile::Builder::new()
         .prefix("cua-waitfor-")
         .tempdir_in("/tmp")
@@ -236,8 +236,15 @@ async fn wait_for_preserves_category_evidence_releases_inner_and_detects_generat
             elif label == "PollOnce":
                 status = "satisfied" if n < 3 else "unsatisfied"
                 send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"status":status})})
+            elif label == "Later":
+                status = "unsatisfied" if os.path.exists(LOG_PATH + ".ready") else "satisfied"
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"status":status})})
             else:
                 send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"status":"satisfied"})})
+            handled = True
+        elif name == "list_windows":
+            listed = [] if os.path.exists(LOG_PATH + ".gone") else [{"pid": 42, "window_id": 7, "title": "Doc", "layer": 0, "bounds": {"x": 0, "y": 0, "width": 400, "height": 300}}]
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"windows": listed})})
             handled = True
 "#;
     let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
@@ -275,30 +282,78 @@ async fn wait_for_preserves_category_evidence_releases_inner_and_detects_generat
     assert_eq!(instant.value["category"], "confirmed");
     assert_eq!(instant.value["evidence"], json!(["verify_state:satisfied"]));
 
-    // 2. Releases `inner` mutex between poll ticks (and fails fast when generation bumps).
-    let engine_for_wait = engine.clone();
-    let wait_task = tokio::spawn(async move {
-        engine_for_wait
-            .call(
-                bound_ctx(),
-                AppMethod::WaitFor,
-                json!({"gone": true, "name": "Slow", "timeoutMs": 3000}),
-            )
-            .await
-    });
-    // discipline-allow: test-fixed-sleep moved unchanged from cua/engine.rs
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    let locked = tokio::time::timeout(Duration::from_millis(250), engine.inner.lock())
-        .await
-        .expect("inner mutex must NOT be held across waitFor poll sleeps");
-    let mut inner = locked;
-    inner.generation += 1;
-    drop(inner);
+    let verify_calls = || {
+        std::fs::read_to_string(log.with_extension("jsonl.verify_count"))
+            .ok()
+            .and_then(|n| n.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let list_windows_calls = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("list_windows"))
+            .count()
+    };
+    let start_wait = |name: &'static str| {
+        let engine = engine.clone();
+        tokio::spawn(async move {
+            engine
+                .call(
+                    bound_ctx(),
+                    AppMethod::WaitFor,
+                    json!({"gone": true, "name": name, "timeoutMs": 5000}),
+                )
+                .await
+        })
+    };
+    // Waits (bounded) until the wait has polled at least once more, proving it started.
+    let polled_past = |seen: u64| async move {
+        for _ in 0..500 {
+            if verify_calls() > seen {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("waitFor never polled");
+    };
 
+    // 2. A gone wait polls; it releases `inner` between poll ticks; after a driver restart (generation bump) it rebinds
+    // through list_windows like v1 boundRequest and goes on while the window is still listed.
+    let seen = verify_calls();
+    let wait_task = start_wait("Later");
+    polled_past(seen).await;
+    let lists_before = list_windows_calls();
+    {
+        let mut inner = tokio::time::timeout(Duration::from_millis(250), engine.inner.lock())
+            .await
+            .expect("inner mutex must NOT be held across waitFor poll sleeps");
+        inner.generation += 1;
+    }
+    polled_past(verify_calls()).await;
+    std::fs::write(log.with_extension("jsonl.ready"), "1").unwrap();
+    let met = wait_task
+        .await
+        .expect("join")
+        .expect("waitFor goes on after rebinding to the restarted driver");
+    assert_eq!(met.value["met"], true);
+    assert_eq!(met.value["category"], "confirmed");
+    assert!(
+        list_windows_calls() > lists_before,
+        "the rebind asks the new driver for the bound window"
+    );
+
+    // 3. When the restarted driver no longer lists the bound window, the wait fails unsent.
+    std::fs::remove_file(log.with_extension("jsonl.ready")).unwrap();
+    let seen = verify_calls();
+    let wait_task = start_wait("Later");
+    polled_past(seen).await;
+    std::fs::write(log.with_extension("jsonl.gone"), "1").unwrap();
+    engine.inner.lock().await.generation += 1;
     let err = wait_task
         .await
         .expect("join")
-        .expect_err("waitFor must fail fast when connection_generation changes");
+        .expect_err("waitFor must fail when the restarted driver lost the window");
     assert_eq!(err.code(), "unavailable");
     assert!(err.nothing_sent());
 }

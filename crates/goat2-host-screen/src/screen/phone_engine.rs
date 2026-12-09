@@ -21,10 +21,10 @@ use super::{
 /// begin and end arrive back to back as a no-op; this matches a short human tap.
 pub(super) const PHONE_TAP_DWELL: std::time::Duration = std::time::Duration::from_millis(80);
 
-#[path = "phone_engine_waits.rs"]
-mod waits;
 #[path = "phone_engine_wait_auth.rs"]
 mod wait_auth;
+#[path = "phone_engine_waits.rs"]
+mod waits;
 
 /// Production Tier-1 [`PhoneEngine`] backed by [`Goat2PhoneAdapter`].
 pub struct Goat2PhoneEngine {
@@ -1261,8 +1261,11 @@ fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str, &'static 
             "The phone never showed a lock screen or secure prompt, so GOAT could not watch a person authenticate. GOAT sent no input and has closed the handoff.",
             "Call phone.observe(); use phone.waitAuth() only while the phone is locked or shows a passcode or password prompt.",
         ),
-        "wait_auth_expired" | "wait_auth_not_pending" | "wait_auth_invalid_token"
-        | "wait_auth_token_reused" | "wait_auth_intent_mismatch" => (
+        "wait_auth_expired"
+        | "wait_auth_not_pending"
+        | "wait_auth_invalid_token"
+        | "wait_auth_token_reused"
+        | "wait_auth_intent_mismatch" => (
             "wait_auth_expired",
             "The authentication handoff ended before GOAT could resume it. GOAT sent no input.",
             "Call phone.observe() to check the phone, then call phone.waitAuth() again if it is still locked.",

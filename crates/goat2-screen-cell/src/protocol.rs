@@ -3727,7 +3727,11 @@ mod tests {
             .filter_map(|entry| entry["method"].as_str())
             .collect();
         assert_eq!(methods, vec!["phone_bind", "phone_wait_auth"], "{out}");
-        assert_eq!(out["value"]["bad"], json!(vec!["invalid_argument:true"; 7]), "{out}");
+        assert_eq!(
+            out["value"]["bad"],
+            json!(vec!["invalid_argument:true"; 7]),
+            "{out}"
+        );
         assert_eq!(out["value"]["done"]["authenticated"], json!(true));
         assert!(
             out["value"]["caps"]

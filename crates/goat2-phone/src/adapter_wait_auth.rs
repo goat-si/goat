@@ -92,7 +92,11 @@ impl Goat2PhoneAdapter {
             .unwrap_or_else(|e| e.into_inner())
             .get_mut(device_id)
             .is_some_and(|controller| controller.withdraw(challenge_id));
-        withdrawn_here || self.engine.withdraw_wait_auth(device_id, challenge_id).await
+        withdrawn_here
+            || self
+                .engine
+                .withdraw_wait_auth(device_id, challenge_id)
+                .await
     }
 
     /// The handoff this adapter holds for a sidecar device, if one is open. A challenge past its
@@ -112,7 +116,11 @@ impl Goat2PhoneAdapter {
     }
 
     /// `wait_auth_pending` refusal for input to a sidecar device with an open handoff.
-    pub(super) fn sidecar_wait_auth_refusal(&self, device_id: &str, method: &str) -> Option<CommandReceipt> {
+    pub(super) fn sidecar_wait_auth_refusal(
+        &self,
+        device_id: &str,
+        method: &str,
+    ) -> Option<CommandReceipt> {
         self.sidecar_wait_auth_challenge(device_id).map(|_| {
             refused(
                 "wait_auth_pending",
@@ -138,33 +146,35 @@ impl Goat2PhoneAdapter {
             .unwrap_or_else(|e| e.into_inner());
         let controller = challenges.get_mut(device_id)?;
         let method = "phone.resumeAuth";
-        Some(match controller.verify_and_consume(resume_token, intent_digest) {
-            Ok(resumed) => CommandReceipt {
-                verdict: CommandVerdict::Confirmed,
-                effect: ActionEffect::Done,
-                snapshot_id: None,
-                error_code: None,
-                nothing_sent: false,
-                detail: json!({
-                    "method": method,
-                    "deviceId": device_id,
-                    "challengeId": resumed.challenge_id,
-                    "intentDigest": resumed.intent_digest,
-                    "resumedAtMs": resumed.resumed_at_ms,
-                }),
+        Some(
+            match controller.verify_and_consume(resume_token, intent_digest) {
+                Ok(resumed) => CommandReceipt {
+                    verdict: CommandVerdict::Confirmed,
+                    effect: ActionEffect::Done,
+                    snapshot_id: None,
+                    error_code: None,
+                    nothing_sent: false,
+                    detail: json!({
+                        "method": method,
+                        "deviceId": device_id,
+                        "challengeId": resumed.challenge_id,
+                        "intentDigest": resumed.intent_digest,
+                        "resumedAtMs": resumed.resumed_at_ms,
+                    }),
+                },
+                Err(rejection) => CommandReceipt {
+                    verdict: rejection.verdict(),
+                    effect: rejection.effect(),
+                    snapshot_id: None,
+                    error_code: Some(rejection.error_code().to_owned()),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": method,
+                        "deviceId": device_id,
+                        "rejection": rejection,
+                    }),
+                },
             },
-            Err(rejection) => CommandReceipt {
-                verdict: rejection.verdict(),
-                effect: rejection.effect(),
-                snapshot_id: None,
-                error_code: Some(rejection.error_code().to_owned()),
-                nothing_sent: true,
-                detail: json!({
-                    "method": method,
-                    "deviceId": device_id,
-                    "rejection": rejection,
-                }),
-            },
-        })
+        )
     }
 }
