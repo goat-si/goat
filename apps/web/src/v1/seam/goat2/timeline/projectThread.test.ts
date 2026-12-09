@@ -7,6 +7,7 @@ import { createForkHistoryProjection } from "./forkHistoryProjection.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../../session-logic.ts";
 import { deriveMessagesTimelineRows } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { deriveRevertTurnCountByUserMessageId } from "../../../sessionRevert.ts";
+import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 
 const T = "2026-11-28T01:00:00.000Z";
 const at = (s: number) => new Date(Date.parse(T) + s * 1000).toISOString();
@@ -334,6 +335,36 @@ describe("projectGoat2Thread", () => {
     const rows = deriveMessagesTimelineRows({ timelineEntries: entries, latestRun: { runId: "r1" as never, status: "interrupted", startedAt: at(2), completedAt: at(4) }, isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false });
     expect(rows.some((r) => r.kind === "working")).toBe(false);
     expect(rows.some((r) => r.kind === "event" && r.projectedItem.item.type === "run_interrupt_result")).toBe(true);
+  });
+
+  it("draws the changed files of a run that ended before any assistant text on its run-end row", () => {
+    const edit = (seq: number, runId: string) =>
+      line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, "e-" + runId, at(seq), { type: "file_change", fileName: "a.txt", status: "completed", additions: 1, deletions: 0 }) });
+    const rowsFor = (ending: LogLine[], outcome: "interrupted" | "failed") => {
+      const p = project([accepted(1, "i1", "edit it"), started(2, "r1", ["i1"]), edit(3, "r1"), ...ending,
+        line(9, at(9), { type: "run.finished", runId: "r1", outcome })]);
+      const hostTurns = [
+        { turn: 0, runId: null, status: "ready", capturedAt: at(1) },
+        { turn: 1, runId: "r1", status: "ready", capturedAt: at(9), files: { count: 1, additions: 1, deletions: 0 } },
+      ] as never;
+      const turnDiffSummaries = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(p.visibleTurnItems, p.runs, undefined, hostTurns));
+      const entries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: p.visibleTurnItems, optimisticMessages: [] });
+      return deriveMessagesTimelineRows({ timelineEntries: entries, latestRun: { runId: "r1" as never, status: outcome, startedAt: at(2), completedAt: at(9) }, isWorking: false, turnDiffSummaries, supportsConversationRollback: false });
+    };
+    const runEndCard = (rows: ReturnType<typeof rowsFor>) =>
+      rows.flatMap((r) => (r.kind === "event" && r.turnDiffSummary ? [r.turnDiffSummary.runId] : []));
+    const messageCard = (rows: ReturnType<typeof rowsFor>) =>
+      rows.flatMap((r) => (r.kind === "message" && r.assistantTurnDiffSummary ? [r.message.id] : []));
+
+    const stopped = rowsFor([], "interrupted");
+    expect(runEndCard(stopped)).toEqual(["r1"]);
+    expect(stopped.find((r) => r.kind === "event" && r.turnDiffSummary)).toMatchObject({ projectedItem: { item: { type: "run_interrupt_result" } } });
+    // A failed run's error sits in the work log; the card goes under that row.
+    expect(rowsFor([], "failed").flatMap((r) => (r.kind === "work" && r.turnDiffSummary ? [r.turnDiffSummary.runId] : []))).toEqual(["r1"]);
+    // With assistant text the card stays under that message, once.
+    const answered = rowsFor([answer(4, "r1", "a1", "Partly done.")], "interrupted");
+    expect(runEndCard(answered)).toEqual([]);
+    expect(messageCard(answered)).toEqual(["m-a1"]);
   });
 
   it("ends a failed run with an error item carrying the reason, unless the engine already reported one", () => {

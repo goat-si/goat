@@ -144,6 +144,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
     case "event":
       return (
         a.projectedItem === (b as typeof a).projectedItem &&
+        a.turnDiffSummary === (b as typeof a).turnDiffSummary &&
         Equal.equals(a.subagents, (b as typeof a).subagents)
       );
 
@@ -152,6 +153,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.isExpandedToolGroup === bw.isExpandedToolGroup &&
         a.displayLabel === bw.displayLabel &&
+        a.turnDiffSummary === bw.turnDiffSummary &&
         Equal.equals(a.groupedEntries, bw.groupedEntries)
       );
     }
