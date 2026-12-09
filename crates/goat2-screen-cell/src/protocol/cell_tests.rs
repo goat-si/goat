@@ -179,11 +179,13 @@ fn sleep_resolves_within_budget_clamps_to_deadline_and_rejects_invalid_args() {
     let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
     let mut input = Input::empty();
 
+    // discipline-allow: test-fixed-sleep moved unchanged from protocol.rs; guest sleep() under test
     // 1. Bounded sleep resolves cleanly via both global sleep() and screen.sleep().
     let frame = json!({
         "runId": "r1",
         "turnId": "t1",
         "cellId": "c-sleep-ok",
+        // discipline-allow: test-fixed-sleep moved unchanged from protocol.rs; guest sleep() under test
         "code": "await sleep(10); await screen.sleep(5); return { slept: true };",
         "deadlineMs": now_ms() + 2000
     });
@@ -203,6 +205,7 @@ fn sleep_resolves_within_budget_clamps_to_deadline_and_rejects_invalid_args() {
         "runId": "r1",
         "turnId": "t1",
         "cellId": "c-sleep-clamp",
+        // discipline-allow: test-fixed-sleep moved unchanged from protocol.rs; guest sleep() under test
         "code": "await sleep(30000); return 'clamped';",
         "deadlineMs": now_ms() + 150
     });
@@ -225,6 +228,7 @@ fn sleep_resolves_within_budget_clamps_to_deadline_and_rejects_invalid_args() {
         "runId": "r1",
         "turnId": "t1",
         "cellId": "c-sleep-bad",
+        // discipline-allow: test-fixed-sleep moved unchanged from protocol.rs; guest sleep() under test
         "code": "const codes = []; for (const arg of [-1, Number.NaN, '10']) { try { await sleep(arg); } catch (e) { codes.push(e.code); } } return codes;",
         "deadlineMs": now_ms() + 2000
     });
@@ -257,6 +261,7 @@ fn host_abort_wakes_active_sleep_immediately_and_clears_timers() {
         "runId": "r1",
         "turnId": "t1",
         "cellId": "c-sleep-abort",
+        // discipline-allow: test-fixed-sleep moved unchanged from protocol.rs; guest sleep() under test
         "code": "await sleep(30000); return 'never';",
         "deadlineMs": now_ms() + 30000
     });
