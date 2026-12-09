@@ -1,0 +1,138 @@
+# Symmetric remote host MCP parity, Slice 2 (owner directive 2026-12-09)
+
+Follows [Slice 1](./2026-12-09-symmetric-remote-host-mcp-parity.md) (#4797, merged as `4e1fe424ac`): MCP is open
+between trusted Pen 2 peers by default and a narrower peer role closes it. Slice 2 opens the next families so an
+agent inspects and manages another machine without SSH. Work class C4 (Pen 2 peer RPC, MCP authorization, a new
+wire capability). Base: `goat2` @ `4e1fe424ac`.
+
+## Status
+
+- P: this file. A: pending. B: pending. C: pending.
+
+## Audit (what each family does locally, and what a peer needs)
+
+| family | local handler | how it finds its target | remote rule |
+|---|---|---|---|
+| `thread.diff`, `thread.turn_diff` | part5 `handle_thread_diff`, `Host::mcp_thread_turn_diff` | `resolve_thread_target(caller, threadId)`: self, child or local launch | `threadId` required; launcher, or any thread for a full peer (`peer_readable_card`) |
+| `worktree.status` | part5 `handle_worktree_status` | same | same |
+| `workspace.list/read/search` | `Host::mcp_workspace_*` | `workspace_root(caller, threadId, projectId)`: caller card or `own_child` | `threadId` required, `projectId` refused on another machine |
+| `pull_request.read/checks/activity` | extra_dispatch `handle_pr_detail` | `resolve_thread_target` | `threadId` required, as above |
+| `pull_request.list` | extra_dispatch `handle_pr_list` | `resolve_thread_target` or the caller's own threads | `threadId` required; the machine is named by `machine`, because `host` on this path already means the forge host of `scope: "search"` (the Slice 1 matrix called it "remote (own route)"; that was the forge host) |
+| `schedule.list`, `schedule.delivery_list`, `scheduler.status` | `Host::schedule_*` | the calling thread's project | full peers only; `projectId` optional on another machine (absent: every project) |
+| `schedule.create/update/delete` | `Host::mcp_schedule_*` behind `fence_and_authorize_schedule_write` | the calling thread's card (project, mode, model, folder, binding) and its run fence | full peers only, writes under the caller's runtime mode (below) |
+| `terminal.*` | `Host::terminal_*` | handles of the calling thread's own terminals; no `threadId` | deferred (below) |
+
+Every read handler above uses the caller only to find its one target thread (self, child or launch) and reads
+nothing else from it: no run fence, no live-run check, no write. That lets the owning machine authorize the thread
+itself and then run the unchanged local read with that thread as the caller, so a peer's read and a local read
+answer the same shape from the same code.
+
+## Trust rules (unchanged from Slice 1)
+
+- Thread-scoped reads: the thread's launcher, or any thread for a full peer (`PeerRole::Peer`, `RemoteThreads`).
+  A `Worker` member reads only threads it launched; `Voter`/`Phone` get no agent operations; revoked gets nothing.
+- Machine-scoped schedules: full peers only (`RemoteThreads`); schedules are machine state, never a worker's launch.
+- Writes never above the caller's runtime mode; Plan-mode callers never write; an approval-required caller needs
+  its own person's approval on its own machine before the write leaves (the existing schedule gate asks it).
+- Answers are redacted on the owning machine (`redact_host_value`) and again on the calling machine.
+
+## Plan
+
+### Wire (`crates/goat2-host-peer`)
+
+- `remote_surface.rs` (new, pure): the path table. Each path names its capability, whether it is a write, and
+  whether it is thread- or machine-scoped:
+  - `MESH_CAP_REMOTE_DIFF` = `remote_dispatch.diff/1`: `thread.diff`, `thread.turn_diff`.
+  - `MESH_CAP_REMOTE_WORKSPACES` = `remote_dispatch.workspaces/1`: `workspace.list`, `workspace.read`,
+    `workspace.search`, `worktree.status`.
+  - `MESH_CAP_REMOTE_PULL_REQUESTS` = `remote_dispatch.pull_requests/1`: `pull_request.read`, `.checks`,
+    `.activity`, `.list`.
+  - `MESH_CAP_REMOTE_SCHEDULES` = `remote_dispatch.schedules/1`: `schedule.list`, `schedule.delivery_list`,
+    `scheduler.status` (reads), `schedule.create`, `schedule.update`, `schedule.delete` (writes).
+  All four join `MESH_CAPABILITIES`. A later slice adds a path by adding a capability, so an older peer is told
+  apart (`remote_outdated`, nothing sent).
+- `rpc.rs`: `SurfaceRead { callerThreadId, path, args }` and `SurfaceWrite { callerThreadId, callerRuntimeMode,
+  path, args }`; `args` are the MCP arguments without `host`/`machine`. `is_agent_write`: write true (brain fence).
+- `access.rs`: both need `RemoteDispatch` on the stream; the handler narrows (thread reads: launcher or
+  `RemoteThreads`; schedules: `RemoteThreads`). `goat2-host-ws` classifies them with the agent operations.
+
+### Shared decode (`crates/goat2-host-ports/src/remote_symmetry.rs`)
+
+`RemoteSurfaceCall::decode(path, args)`: decodes with the path's own `deny_unknown_fields` type; refuses an unknown
+path, a `host` or `machine` inside (a peer never forwards to a third machine), a missing `threadId` on a
+thread-scoped path, `projectId` on workspace paths, and `bindToCurrentThread: true` on schedule writes. The owning
+machine also refuses a read that arrives as a write or the reverse.
+
+### Arguments
+
+`host: Option<String>` (not serialized when absent) on `ThreadDiffArgs`, `WorktreeStatusArgs`, `ThreadTurnDiffArgs`,
+`WorkspaceListArgs`, `WorkspaceReadArgs`, `WorkspaceSearchArgs`, `PullRequestReadArgs`, `PullRequestChecksArgs`,
+`PullRequestActivityArgs`, `ScheduleCreateArgs`, `ScheduleListArgs`, `ScheduleUpdateArgs`, `ScheduleDeleteArgs`,
+`ScheduleDeliveryListArgs`, `SchedulerStatusArgs`; `machine: Option<String>` on `PullRequestListArgs`. A `host`
+naming this machine runs locally as before.
+
+### Calling machine
+
+- One hook at the top of `run_handler` (`crates/goat2-host-mcp/src/mcp/handlers.rs`), after decoding, the
+  caller-side gates, key reservation and the brain fence: `McpHost::surface_remote(caller, path, args)` (default
+  `None`). The host answers `None` unless the path is in the table and its `host` (`machine`) names a peer.
+- `surface_remote` (host-core, generic over the table; the Slice 1 `queue_remote` shape): live caller; a write
+  takes `remote_send_ceiling` and refuses Plan mode; handshake; a peer without the path's capability answers
+  `remote_outdated` with nothing sent; a write rechecks the caller (`recheck_caller`) and stamps its brain permit;
+  `host` is added to the answer, which is redacted here too. A write whose failure may have followed the send is
+  `unknown_outcome` (read `schedule.list` with `host` before trying again).
+- Schedule writes keep the pipeline's caller-side gate (`authorize_schedule_write`: live run, Plan refusal,
+  recursive-schedule block, person approval for an approval-required caller). With `host` set it runs without the
+  task id: the task lives on the other machine, which checks it; a `host` naming this machine reaches the local
+  handler, which runs the full gate with the id again.
+
+### Owning machine (`crates/goat2-host-core/src/mcp/remote_dispatch/peer_surface.rs`, new)
+
+- Thread-scoped reads: `peer_readable_card`, then the local handler with that thread as its caller
+  (`part5_ops::handle_host` for `thread.diff`/`worktree.status`, `extra_dispatch::handle_host` for
+  `pull_request.*`, `McpHost::workspace_*` and `thread_turn_diff`).
+- Schedule reads: full peer; `schedule.list` filters by `projectId` when given; `schedule.delivery_list` for any
+  project; `scheduler.status` as locally.
+- Schedule writes, full peer, under `callerRuntimeMode` (the ceiling):
+  - `create`: `projectId` required and known here; a fresh thread per run in that project's folder, with the
+    project's default model (or this machine's default) at the caller's runtime mode: the ceiling a
+    `thread.launch` with `host` already runs under.
+  - `update`: the task must exist; a change to what or when it runs (prompt, schedule, binding, enabling) is
+    refused (`not_allowed`) when the task's effective mode (its bound thread's mode, or its creator mode) is above
+    the ceiling, the local rule with the caller's mode; unbinding caps the creator mode at the lower of the two.
+  - `delete`: the task must exist (any project, as a full peer reads them all).
+  The request-building parts of `mcp_schedule_create`/`mcp_schedule_update` move into shared helpers so local and
+  remote build the same request.
+
+### Deferred: `terminal.*`
+
+Terminal tools act on the calling thread's own terminals: `terminal.open` takes no `threadId` and handles are the
+caller's. A remote route needs an ownership model (whose terminal a peer opens, how handles are scoped to a peer and
+its calling thread) and a raw input path under the caller's mode with an opt-out; that is its own reviewed change.
+Today a full peer reaches the same effect through `thread.send`/`task.create` with `host`, which run commands under
+the caller's mode on that machine.
+
+### Ratchet
+
+`host-core-src-lines` has 28 lines of room. `bot/fast_tier.rs` (pure, about 288 production lines, no crate imports)
+moves to `goat2-host-ports` with a one-line re-export; the wire table and decode live outside host-core.
+
+### Tests (red first)
+
+- `goat2-host-peer`: the variants' capability and write class, Voter/Phone refused; every table path has a
+  capability in `MESH_CAPABILITIES`.
+- `goat2-host-ports`: `RemoteSurfaceCall::decode` refusals.
+- `goat2-host-core` owning side: a full peer reads `thread.diff`/`worktree.status`/`workspace.read` of a thread
+  it did not launch, a worker is refused; schedules: full peer creates, lists, updates and deletes, a worker is
+  refused, an update above the ceiling is refused, `bindToCurrentThread` is refused.
+- `goat2-host-core` two hosts over `/mesh/rpc` (the Slice 1 `Loop` dialer): `workspace.read`, `thread.diff`,
+  `schedule.create`/`list`/`delete` end to end; a peer without the capability answers `remote_outdated` with
+  nothing sent.
+- `goat2-host-mcp`: registry field checks with `host` (`machine` for `pull_request.list`).
+
+### Gates (C)
+
+`cargo test` for goat2-host-peer, goat2-host-ports, goat2-host-core (remote_dispatch and touched modules),
+goat2-host-mcp, goat2-host-mcp-catalog, goat2-host-ws and the goat2-host `remote_dispatch_pen2` test;
+`cargo check --workspace --all-targets`; `cargo clippy -D warnings` and `cargo fmt --check`; `pnpm check:ratchets`;
+`node scripts/v1-lift.ts --check`; `scripts/check-discipline.ts`; C-Gate (xai/grok-4.7 xhigh), at most two rounds.
