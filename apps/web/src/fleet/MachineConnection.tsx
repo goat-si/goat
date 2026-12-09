@@ -45,8 +45,12 @@ export function MachineConnection({ status, live, send, store: suppliedStore, co
             : result.error?.message ?? t("app.hostRefused"),
       });
     }
-    catch { setError({ key, message: t("app.hostRefused") }); }
-    finally { store.set(key, false); }
+    catch {
+      // Inline cleanup as finally did, also when reporting the error throws (React Compiler cannot lower finally).
+      try { setError({ key, message: t("app.hostRefused") }); }
+      catch (reportError) { store.set(key, false); throw reportError; }
+    }
+    store.set(key, false);
   };
   if (!live) return null;
   const compactButtonStyle = compact

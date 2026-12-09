@@ -42,18 +42,15 @@ export function useThreadRunControls({ card, viewId, activeRunId, runningPrimary
     setStoppingHeldTurn(true);
     try {
       const r = await run({ type: "stop_held_turn", threadId: card.id, nativeTurnId, ...(card.machine ? { machine: card.machine } : {}) });
-      if (!mounted.current) return;
-      if (!r.ok) {
-        setError(r.error?.message || "Could not stop the Codex turn.");
-        return;
+      if (mounted.current) {
+        if (!r.ok) setError(r.error?.message || "Could not stop the Codex turn.");
+        else if (r.value?.stopHeldTurnOutcome === "none") setError("That Codex turn no longer holds this thread.");
       }
-      const outcome = r.value?.stopHeldTurnOutcome;
-      if (outcome === "none") {
-        setError("That Codex turn no longer holds this thread.");
-      }
-    } finally {
+    } catch (error) {
       if (mounted.current) setStoppingHeldTurn(false);
+      throw error;
     }
+    if (mounted.current) setStoppingHeldTurn(false);
   };
   const handleStopBackgroundWork = async () => {
     if (!card || stoppingBackgroundWork || running || fenced) return;
@@ -65,9 +62,11 @@ export function useThreadRunControls({ card, viewId, activeRunId, runningPrimary
         localNodeId,
         run,
       });
-    } finally {
+    } catch (error) {
       if (mounted.current) setStoppingBackgroundWork(false);
+      throw error;
     }
+    if (mounted.current) setStoppingBackgroundWork(false);
   };
   const handleGoalControl = async (action: import("@goat2/contracts-rs").GoalControlAction, failureMessage: string) => {
     if (!card || goalControlPending) return;
@@ -79,15 +78,12 @@ export function useThreadRunControls({ card, viewId, activeRunId, runningPrimary
         action,
         ...(card.machine ? { machine: card.machine } : {}),
       });
-      if (!mounted.current) return;
-      if (!r.ok) {
-        setError(r.error?.message || failureMessage);
-      } else {
-        setError(null);
-      }
-    } finally {
+      if (mounted.current) setError(r.ok ? null : r.error?.message || failureMessage);
+    } catch (error) {
       if (mounted.current) setGoalControlPending(false);
+      throw error;
     }
+    if (mounted.current) setGoalControlPending(false);
   };
   const hostRunStop =
     !fenced &&

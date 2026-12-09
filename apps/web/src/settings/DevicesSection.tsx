@@ -10,6 +10,7 @@ import type { CommandResult } from "../host/wire.ts";
 import { isAnonymousIdentity, useMachineIdentity } from "../identity/machineIdentity.ts";
 import { SECURITY_RED } from "../fleet/machineActions.tsx";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
+import { useLatestRef } from "../lib/useLatest.ts";
 import { readLanConnections, waitForLanListener } from "./machines/lanConnectionsStore.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
@@ -118,21 +119,23 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   const left = invite === null ? null : remaining(invite.expiresAt, now);
   useEffect(() => { if (invite !== null && (scanned || left === null)) setInvite(null); }, [invite, scanned, left]);
   // A QR still on screen and not yet scanned is cancelled on the host when the person presses Cancel or leaves the page.
-  const openInvite = useRef<string | null>(null);
-  openInvite.current = invite !== null && !scanned && left !== null ? invite.inviteId : null;
+  const openInviteRef = useLatestRef<string | null>(invite !== null && !scanned && left !== null ? invite.inviteId : null);
   const cancelInvite = useCallback(() => {
     // Leaving the page also abandons a wait for Pen's listener (the unmount cleanup below runs this).
     offerWait.current?.abort();
     offerWait.current = null;
-    const inviteId = openInvite.current;
-    openInvite.current = null;
+    const inviteId = openInviteRef.current;
+    openInviteRef.current = null;
     if (inviteId !== null) void client.command({ type: "cancel_phone_invite", inviteId });
-  }, [client]);
+  }, [client, openInviteRef]);
   useEffect(() => cancelInvite, [cancelInvite]);
   // How a pairing this view showed ended (accepted needs no line: the phone joins the list); older endings stay quiet.
   const shown = useRef(new Set<string>());
-  for (const pairing of feed.pairings) shown.current.add(pairing.pairingId);
   const lastEnd = feed.ended.at(-1);
+  // ratchet-allow react-effect-hooks -- records each pairing this view showed before the ending check below reads the set
+  useEffect(() => {
+    for (const pairing of feed.pairings) shown.current.add(pairing.pairingId);
+  }, [feed.pairings]);
   useEffect(() => {
     if (lastEnd !== undefined && shown.current.has(lastEnd.pairingId)) setNote(OUTCOME[lastEnd.outcome] ?? null);
   }, [lastEnd]);
