@@ -84,6 +84,30 @@ function replaceSummaryInList(
   return replaced ? next : [updated, ...next];
 }
 
+// Outside the component: React Compiler does not compile try/finally.
+async function unlinkPullRequest(
+  unlinking: boolean,
+  setUnlinking: (unlinking: boolean) => void,
+  linking: ReturnType<typeof usePullRequestLinking>,
+  threadId: string,
+  activeSummary: { readonly url: string },
+  setPopoverOpen: (open: boolean) => void,
+) {
+  if (unlinking) return;
+  setUnlinking(true);
+  let done = false;
+  try {
+    done = await linking.changeLink(
+      scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)),
+      activeSummary.url,
+      false,
+    );
+  } finally {
+    setUnlinking(false);
+  }
+  if (done) setPopoverOpen(false);
+}
+
 export function V1ThreadPrChip({
   threadId,
   cwd,
@@ -351,21 +375,7 @@ export function V1ThreadPrChip({
   };
 
   // v1 ThreadPullRequestsPanel.tsx "Unlink from thread" (@916b5ccc1b2): unlink the PR the popover shows.
-  const unlinkActive = async () => {
-    if (unlinking) return;
-    setUnlinking(true);
-    let done = false;
-    try {
-      done = await linking.changeLink(
-        scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)),
-        activeSummary.url,
-        false,
-      );
-    } finally {
-      setUnlinking(false);
-    }
-    if (done) setPopoverOpen(false);
-  };
+  const unlinkActive = () => unlinkPullRequest(unlinking, setUnlinking, linking, threadId, activeSummary, setPopoverOpen);
 
   const focusSwitcherAt = (index: number) => {
     const target = linkedPullRequests[index];

@@ -4,7 +4,7 @@ import { HostErrorText } from "../../../../i18n/HostErrorText";
 // safe host submission (answer_secret_request / decline fallback), input clearing on submit/unmount,
 // and compact resolved summaries when already answered.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type Dispatch, type FormEvent, type RefObject, type SetStateAction } from "react";
 import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
@@ -69,6 +69,68 @@ const RESOLVED_BADGE_KEYS: Readonly<Record<ResolvedOutcome, WebTranslationKey>> 
   declined: "secret.badge.declined",
   cancelled: "secret.badge.cancelled",
 };
+
+interface SecretSubmitContext {
+  readonly inFlightRef: RefObject<boolean>;
+  readonly disabled: boolean;
+  readonly onSubmit: SecretRequestCardProps["onSubmit"];
+  readonly onDecline: SecretRequestCardProps["onDecline"];
+  readonly sendViaHost: (answer: SecretRequestAnswer) => Promise<{ readonly ok: boolean } | undefined> | null;
+  readonly clearSensitiveInputs: () => void;
+  readonly t: ReturnType<typeof useWebT>;
+  readonly setSubmitting: Dispatch<SetStateAction<boolean>>;
+  readonly setError: Dispatch<SetStateAction<string | null>>;
+  readonly setLocalOutcome: Dispatch<SetStateAction<ResolvedOutcome | null>>;
+}
+
+// Outside the component: React Compiler does not compile try/finally.
+async function dispatchSecretSubmit(
+  { inFlightRef, disabled, onSubmit, onDecline, sendViaHost, clearSensitiveInputs, t, setSubmitting, setError, setLocalOutcome }: SecretSubmitContext,
+  answer: SecretRequestAnswer,
+) {
+  if (inFlightRef.current || disabled) return;
+  inFlightRef.current = true;
+  setSubmitting(true);
+  setError(null);
+  try {
+    if (answer.type === "decline") {
+      if (onDecline) {
+        await onDecline();
+      } else if (onSubmit) {
+        await onSubmit(answer);
+      } else {
+        const result = await sendViaHost(answer);
+        if (result && !result.ok) {
+          setError(t("secret.error.decline"));
+          return;
+        }
+      }
+      clearSensitiveInputs();
+      setLocalOutcome("declined");
+      return;
+    }
+
+    if (onSubmit) {
+      await onSubmit(answer);
+    } else {
+      const result = await sendViaHost(answer);
+      if (result && !result.ok) {
+        setError(t("secret.error.save"));
+        return;
+      }
+    }
+    clearSensitiveInputs();
+    setLocalOutcome("saved");
+  } catch {
+    // Never surface raw thrown error text here so a typed secret can never echo back into UI state.
+    setError(
+      answer.type === "decline" ? t("secret.error.decline") : t("secret.error.submit"),
+    );
+  } finally {
+    inFlightRef.current = false;
+    setSubmitting(false);
+  }
+}
 
 export function SecretRequestCard(props: SecretRequestCardProps) {
   return (
@@ -233,50 +295,8 @@ function SecretRequestCardContent({
     });
   };
 
-  const dispatchSubmit = async (answer: SecretRequestAnswer) => {
-    if (inFlightRef.current || disabled) return;
-    inFlightRef.current = true;
-    setSubmitting(true);
-    setError(null);
-    try {
-      if (answer.type === "decline") {
-        if (onDecline) {
-          await onDecline();
-        } else if (onSubmit) {
-          await onSubmit(answer);
-        } else {
-          const result = await sendViaHost(answer);
-          if (result && !result.ok) {
-            setError(t("secret.error.decline"));
-            return;
-          }
-        }
-        clearSensitiveInputs();
-        setLocalOutcome("declined");
-        return;
-      }
-
-      if (onSubmit) {
-        await onSubmit(answer);
-      } else {
-        const result = await sendViaHost(answer);
-        if (result && !result.ok) {
-          setError(t("secret.error.save"));
-          return;
-        }
-      }
-      clearSensitiveInputs();
-      setLocalOutcome("saved");
-    } catch {
-      // Never surface raw thrown error text here so a typed secret can never echo back into UI state.
-      setError(
-        answer.type === "decline" ? t("secret.error.decline") : t("secret.error.submit"),
-      );
-    } finally {
-      inFlightRef.current = false;
-      setSubmitting(false);
-    }
-  };
+  const dispatchSubmit = (answer: SecretRequestAnswer) =>
+    dispatchSecretSubmit({ inFlightRef, disabled, onSubmit, onDecline, sendViaHost, clearSensitiveInputs, t, setSubmitting, setError, setLocalOutcome }, answer);
 
   const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

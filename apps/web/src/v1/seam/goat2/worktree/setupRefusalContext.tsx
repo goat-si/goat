@@ -35,18 +35,26 @@ export function setupRefusalActions(
   };
 }
 
+// Outside the component: React Compiler does not compile try/finally.
+async function submitSetupRefusal(
+  action: () => Promise<void>,
+  busy: boolean,
+  setBusy: (busy: boolean) => void,
+  setError: (error: string | null) => void,
+) {
+  if (busy) return;
+  setBusy(true); setError(null);
+  try { await action(); } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+  finally { setBusy(false); }
+}
+
 export function SetupRefusalPrompt({ actions }: { readonly actions: SetupRefusalActions }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const approve = actions.approve ?? null;
   const skip = actions.skip;
   const cancel = actions.cancel;
-  const submit = async (action: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(true); setError(null);
-    try { await action(); } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
-    finally { setBusy(false); }
-  };
+  const submit = (action: () => Promise<void>) => submitSetupRefusal(action, busy, setBusy, setError);
   return <SetupRefusalCard {...actions.refusal} busy={busy} error={error} worktreePath={actions.worktreePath} branch={actions.branch}
     onApprove={approve ? () => void submit(approve) : null}
     onSkip={skip ? () => void submit(skip) : null} onCancel={cancel ? () => void submit(cancel) : null} />;

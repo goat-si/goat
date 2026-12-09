@@ -3,7 +3,7 @@ import { HostErrorText } from "../../../../i18n/HostErrorText";
 // Renders human handoff cards in the timeline or dock with status badges, inherited-thread provenance,
 // offline notices, and keyboard-accessible resolve/dismiss/withdraw controls.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useState } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { isHandoffPending, type EnvironmentId, type Handoff, type HandoffKind } from "@goat/contracts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
@@ -75,6 +75,73 @@ function outcomeToDisplayState(outcome: HandoffResolveAction): DisplayState {
   return "declined";
 }
 
+interface HandoffActionContext {
+  readonly handoff: Handoff;
+  readonly offline: boolean;
+  readonly onTakeOver: HandoffCardProps["onTakeOver"];
+  readonly onResolve: HandoffCardProps["onResolve"];
+  readonly client: ReturnType<typeof useOptionalHostClient>;
+  readonly t: ReturnType<typeof useWebT>;
+  readonly pendingAction: HandoffResolveAction | "take_over" | null;
+  readonly canAct: boolean;
+  readonly setPendingAction: Dispatch<SetStateAction<HandoffResolveAction | "take_over" | null>>;
+  readonly setError: Dispatch<SetStateAction<string | null>>;
+  readonly setFeedback: Dispatch<SetStateAction<string | null>>;
+  readonly setResolvedState: Dispatch<SetStateAction<DisplayState | null>>;
+}
+
+// The card's async handlers live outside the component: React Compiler does not compile try/finally.
+async function takeOverHandoff({ onTakeOver, pendingAction, offline, t, setPendingAction, setError, setFeedback }: HandoffActionContext) {
+  if (!onTakeOver || pendingAction !== null || offline) return;
+  setPendingAction("take_over");
+  setError(null);
+  setFeedback(null);
+  try {
+    await onTakeOver();
+    setFeedback(t("handoff.feedback.takenOver"));
+  } catch (err: unknown) {
+    setError(
+      err instanceof Error && err.message.trim() ? err.message : t("handoff.error.takeOver"),
+    );
+  } finally {
+    setPendingAction(null);
+  }
+}
+
+async function resolveHandoff(
+  { handoff, offline, onResolve, client, t, pendingAction, canAct, setPendingAction, setError, setFeedback, setResolvedState }: HandoffActionContext,
+  outcome: HandoffResolveAction,
+) {
+  if (pendingAction !== null || offline || !canAct) return;
+  setPendingAction(outcome);
+  setError(null);
+  setFeedback(null);
+  try {
+    if (onResolve) {
+      await onResolve(outcome);
+    } else if (client) {
+      const result = await client.command({
+        type: "resolve_request",
+        threadId: handoff.requestedBy.threadId,
+        requestId: handoff.handoffId,
+        outcome,
+      });
+      if (!result.ok) {
+        setError(result.error?.message || t("handoff.error.update"));
+        return;
+      }
+    }
+    setResolvedState(outcomeToDisplayState(outcome));
+    setFeedback(
+      outcome === "accept" ? t("handoff.feedback.completed") : t("handoff.feedback.dismissed"),
+    );
+  } catch (err: unknown) {
+    setError(err instanceof Error && err.message.trim() ? err.message : t("handoff.error.update"));
+  } finally {
+    setPendingAction(null);
+  }
+}
+
 export function HandoffCard(props: HandoffCardProps) {
   return (
     <HandoffCardContent
@@ -113,53 +180,9 @@ function HandoffCardContent({
       : (KIND_ICON[handoff.kind] ?? UserCheckIcon);
   const kindLabel = t(KIND_LABEL_KEY[handoff.kind] ?? "handoff.kind.default");
 
-  const handleTakeOver = async () => {
-    if (!onTakeOver || pendingAction !== null || offline) return;
-    setPendingAction("take_over");
-    setError(null);
-    setFeedback(null);
-    try {
-      await onTakeOver();
-      setFeedback(t("handoff.feedback.takenOver"));
-    } catch (err: unknown) {
-      setError(
-        err instanceof Error && err.message.trim() ? err.message : t("handoff.error.takeOver"),
-      );
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
-  const handleAction = async (outcome: HandoffResolveAction) => {
-    if (pendingAction !== null || offline || !canAct) return;
-    setPendingAction(outcome);
-    setError(null);
-    setFeedback(null);
-    try {
-      if (onResolve) {
-        await onResolve(outcome);
-      } else if (client) {
-        const result = await client.command({
-          type: "resolve_request",
-          threadId: handoff.requestedBy.threadId,
-          requestId: handoff.handoffId,
-          outcome,
-        });
-        if (!result.ok) {
-          setError(result.error?.message || t("handoff.error.update"));
-          return;
-        }
-      }
-      setResolvedState(outcomeToDisplayState(outcome));
-      setFeedback(
-        outcome === "accept" ? t("handoff.feedback.completed") : t("handoff.feedback.dismissed"),
-      );
-    } catch (err: unknown) {
-      setError(err instanceof Error && err.message.trim() ? err.message : t("handoff.error.update"));
-    } finally {
-      setPendingAction(null);
-    }
-  };
+  const action = { handoff, offline, onTakeOver, onResolve, client, t, pendingAction, canAct, setPendingAction, setError, setFeedback, setResolvedState };
+  const handleTakeOver = () => takeOverHandoff(action);
+  const handleAction = (outcome: HandoffResolveAction) => resolveHandoff(action, outcome);
 
   const apps = handoff.apps ?? [];
   const reasonText = handoff.reason.trim();

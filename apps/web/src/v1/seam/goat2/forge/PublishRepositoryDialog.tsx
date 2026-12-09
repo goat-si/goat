@@ -8,6 +8,28 @@ import { Dialog } from "../../../components/ui/dialog";
 import { Input } from "../../../components/ui/input";
 import { WizardPopup, WizardHeader, WizardSteps, WizardPanel, WizardFooter } from "../../../components/ui/wizard";
 
+// Outside the component: React Compiler does not compile try/finally.
+async function publishRepository(c: {
+  readonly port: ForgePort; readonly cwd: string; readonly threadId: string | null; readonly machine: MachineRef | undefined;
+  readonly account: string | null | undefined; readonly repository: string; readonly visibility: "private" | "public";
+  readonly remoteName: string; readonly protocol: "auto" | "ssh" | "https"; readonly pendingRef: { current: boolean };
+  readonly onPublished: () => void; readonly setPending: (pending: boolean) => void; readonly setAttempted: (attempted: boolean) => void;
+  readonly setAttemptAccount: (account: string | null) => void; readonly setRepository: (repository: string | null) => void;
+  readonly setError: (error: string | null) => void; readonly setResult: (result: PublishRepositoryResult | null) => void;
+  readonly setStep: (step: number) => void;
+}) {
+  const { port, cwd, threadId, machine, account, repository, visibility, remoteName, protocol, pendingRef, onPublished, setPending, setAttempted, setAttemptAccount, setRepository, setError, setResult, setStep } = c;
+  if (!port.publishRepository || pendingRef.current || !account) return;
+  const requestId = newId();
+  pendingRef.current = true;
+  setPending(true); setAttempted(true); setAttemptAccount(account); setRepository(repository); setError(null);
+  try {
+    const value = await port.publishRepository({ cwd, provider: "github", repository: repository.trim(), expectedAccount: account, visibility, remoteName: remoteName.trim() || "origin", protocol, ...(threadId ? { threadId } : { cwdOnlyIntent: "local_draft" as const }), ...(machine ? { machine } : {}) }, requestId);
+    setResult(value); setStep(2); onPublished();
+  } catch (cause) { setError(cause instanceof Error ? cause.message : "An error occurred."); onPublished(); }
+  finally { pendingRef.current = false; setPending(false); }
+}
+
 export function PublishRepositoryDialog({ open, onOpenChange, port, cwd, threadId, machine, onPublished, openLink, resume }: {
   open: boolean; onOpenChange: (open: boolean) => void; port: ForgePort; cwd: string;
   threadId: string | null; machine?: MachineRef; onPublished: () => void; openLink: (url: string) => Promise<void>; resume?: PendingRepositoryPublish;
@@ -46,18 +68,10 @@ export function PublishRepositoryDialog({ open, onOpenChange, port, cwd, threadI
     onOpenChange(next);
     if (!next) { setStep(0); setRepository(null); setVisibility("private"); setRemoteName("origin"); setProtocol("ssh"); setAdvanced(false); setResult(null); setError(null); setAttempted(false); setAttemptAccount(null); }
   };
-  const publish = async () => {
-    const account = attemptAccount ?? github?.publishAuth?.account;
-    if (!port.publishRepository || pendingRef.current || !account) return;
-    const requestId = newId();
-    pendingRef.current = true;
-    setPending(true); setAttempted(true); setAttemptAccount(account); setRepository(repository); setError(null);
-    try {
-      const value = await port.publishRepository({ cwd, provider: "github", repository: repository.trim(), expectedAccount: account, visibility, remoteName: remoteName.trim() || "origin", protocol, ...(threadId ? { threadId } : { cwdOnlyIntent: "local_draft" as const }), ...(machine ? { machine } : {}) }, requestId);
-      setResult(value); setStep(2); onPublished();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "An error occurred."); onPublished(); }
-    finally { pendingRef.current = false; setPending(false); }
-  };
+  const publish = () => publishRepository({
+    port, cwd, threadId, machine, account: attemptAccount ?? github?.publishAuth?.account, repository, visibility, remoteName, protocol,
+    pendingRef, onPublished, setPending, setAttempted, setAttemptAccount, setRepository, setError, setResult, setStep,
+  });
   return <Dialog open={open} onOpenChange={close}><WizardPopup>
     <WizardHeader title="Publish repository" description="Pick where to host it, then point us at a repo to push to.">
       <WizardSteps steps={["Provider", "Repository", "Summary"]} currentStep={step} summaries={["GitHub", result?.repository.nameWithOwner ?? null, null]} showSummaries isStepDisabled={(index) => index > step || step === 2} onStepChange={setStep} />

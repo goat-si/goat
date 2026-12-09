@@ -131,7 +131,6 @@ function TurnArtifactCard(props: {
   // oxlint-disable-next-line goat/react-effect-budget -- Tells the row which artifact this chip's kept output named, so one artifact keeps one chip.
   useEffect(() => {
     if (result !== null && keptId !== null) onResolved(target.key, keptId, keptVersion);
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- onResolved only sets the row's state.
   }, [result, keptId, keptVersion, target.key]);
   // Another chip of this turn shows the same artifact at a newer version: one chip per artifact.
   if (artifactId !== null && (props.winners.get(artifactId) ?? target.key) !== target.key) return null;

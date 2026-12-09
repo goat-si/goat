@@ -3,7 +3,7 @@ import { useLatestRef } from "../../../../lib/useLatest";
 // Lists apps granted Always allow in the current thread via `list_computer_use_apps`
 // and revokes individual grants via `revoke_computer_use_app`, gated strictly on
 // `host_status.computerUseApps`.
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import type { ComputerUseApp, RequestOpened, ThreadId } from "@goat2/contracts-rs";
 import {
   isRetryableComputerUseAppsError,
@@ -106,6 +106,93 @@ function focusHeadingIfWithinSection(section: HTMLElement | null) {
     heading.tabIndex = -1;
     heading.focus({ preventScroll: true });
   }
+}
+
+interface RevokeContext {
+  readonly threadId: ThreadId;
+  readonly client: HostClient;
+  readonly capabilityRef: { readonly current: boolean | null };
+  readonly inFlightRevokeByThreadRef: { readonly current: Set<string> };
+  readonly loadSeqRef: { current: number };
+  readonly mountedRef: { readonly current: boolean };
+  readonly activeThreadRef: { readonly current: ThreadId };
+  readonly lastAppsRef: { current: { readonly threadId: ThreadId; readonly apps: ReadonlyArray<ComputerUseApp> | null } };
+  readonly tRef: { readonly current: ReturnType<typeof useWebT> };
+  readonly setState: Dispatch<SetStateAction<ScopedAppsState | null>>;
+}
+
+// Outside the component: React Compiler does not compile try/finally. The revoke guard clears in the same microtask as before.
+async function revokeApp(
+  { threadId, client, capabilityRef, inFlightRevokeByThreadRef, loadSeqRef, mountedRef, activeThreadRef, lastAppsRef, tRef, setState }: RevokeContext,
+  app: string,
+) {
+  const targetThreadId = threadId;
+  if (capabilityRef.current !== true || inFlightRevokeByThreadRef.current.has(targetThreadId)) {
+    return;
+  }
+  const startedAtSeq = loadSeqRef.current;
+  inFlightRevokeByThreadRef.current.add(targetThreadId);
+  setState((prev) =>
+    prev !== null && prev.threadId === targetThreadId
+      ? { ...prev, revokingApp: app, revokeError: null }
+      : prev,
+  );
+  try {
+    const updated = await revokeComputerUseApp(
+      true,
+      targetThreadId,
+      app,
+      (body, id) => (id === undefined ? client.command(body) : client.command(body, id)),
+    );
+    if (
+      !mountedRef.current ||
+      activeThreadRef.current !== targetThreadId ||
+      capabilityRef.current !== true
+    ) {
+      return;
+    }
+    if (loadSeqRef.current !== startedAtSeq) {
+      setState((prev) =>
+        prev !== null && prev.threadId === targetThreadId && prev.revokingApp === app
+          ? { ...prev, revokingApp: null }
+          : prev,
+      );
+      return;
+    }
+    loadSeqRef.current += 1;
+    lastAppsRef.current = { threadId: targetThreadId, apps: updated.apps };
+    setState({
+      threadId: targetThreadId,
+      status: "ready",
+      phase: "blank",
+      apps: updated.apps,
+      retryableError: false,
+      manualRetry: false,
+      revokingApp: null,
+      revokeError: null,
+    });
+  } catch (err: unknown) {
+    if (!mountedRef.current || activeThreadRef.current !== targetThreadId) {
+      return;
+    }
+    if (loadSeqRef.current !== startedAtSeq) {
+      setState((prev) =>
+        prev !== null && prev.threadId === targetThreadId && prev.revokingApp === app
+          ? { ...prev, revokingApp: null }
+          : prev,
+      );
+      return;
+    }
+    const message = err instanceof Error ? err.message : tRef.current("computerUse.apps.revokeError");
+    setState((prev) =>
+      prev !== null && prev.threadId === targetThreadId
+        ? { ...prev, revokingApp: null, revokeError: message }
+        : prev,
+    );
+  } finally {
+    inFlightRevokeByThreadRef.current.delete(targetThreadId);
+  }
+
 }
 
 export function ComputerUseAppsSection({ threadId }: { readonly threadId: ThreadId }) {
@@ -633,74 +720,8 @@ export function ComputerUseAppsSection({ threadId }: { readonly threadId: Thread
     setReloadNonce((n) => n + 1);
   };
 
-  const handleRevoke = async (app: string) => {
-    const targetThreadId = threadId;
-    if (capabilityRef.current !== true || inFlightRevokeByThreadRef.current.has(targetThreadId)) {
-      return;
-    }
-    const startedAtSeq = loadSeqRef.current;
-    inFlightRevokeByThreadRef.current.add(targetThreadId);
-    setState((prev) =>
-      prev !== null && prev.threadId === targetThreadId
-        ? { ...prev, revokingApp: app, revokeError: null }
-        : prev,
-    );
-    try {
-      const updated = await revokeComputerUseApp(
-        true,
-        targetThreadId,
-        app,
-        (body, id) => (id === undefined ? client.command(body) : client.command(body, id)),
-      );
-      if (
-        !mountedRef.current ||
-        activeThreadRef.current !== targetThreadId ||
-        capabilityRef.current !== true
-      ) {
-        return;
-      }
-      if (loadSeqRef.current !== startedAtSeq) {
-        setState((prev) =>
-          prev !== null && prev.threadId === targetThreadId && prev.revokingApp === app
-            ? { ...prev, revokingApp: null }
-            : prev,
-        );
-        return;
-      }
-      loadSeqRef.current += 1;
-      lastAppsRef.current = { threadId: targetThreadId, apps: updated.apps };
-      setState({
-        threadId: targetThreadId,
-        status: "ready",
-        phase: "blank",
-        apps: updated.apps,
-        retryableError: false,
-        manualRetry: false,
-        revokingApp: null,
-        revokeError: null,
-      });
-    } catch (err: unknown) {
-      if (!mountedRef.current || activeThreadRef.current !== targetThreadId) {
-        return;
-      }
-      if (loadSeqRef.current !== startedAtSeq) {
-        setState((prev) =>
-          prev !== null && prev.threadId === targetThreadId && prev.revokingApp === app
-            ? { ...prev, revokingApp: null }
-            : prev,
-        );
-        return;
-      }
-      const message = err instanceof Error ? err.message : tRef.current("computerUse.apps.revokeError");
-      setState((prev) =>
-        prev !== null && prev.threadId === targetThreadId
-          ? { ...prev, revokingApp: null, revokeError: message }
-          : prev,
-      );
-    } finally {
-      inFlightRevokeByThreadRef.current.delete(targetThreadId);
-    }
-  };
+  const handleRevoke = (app: string) =>
+    revokeApp({ threadId, client, capabilityRef, inFlightRevokeByThreadRef, loadSeqRef, mountedRef, activeThreadRef, lastAppsRef, tRef, setState }, app);
 
   const cachedApps = activeState?.apps ?? null;
   const hasCachedApps = cachedApps !== null && cachedApps.length > 0;

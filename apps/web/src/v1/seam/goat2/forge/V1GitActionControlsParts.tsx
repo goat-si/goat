@@ -370,17 +370,25 @@ export function DefaultBranchActionDialog({
 }
 
 /** v1 GitActionsControl.tsx:759-778,928-941 @ 916b5ccc1b2. */
+// Outside the component: React Compiler does not compile try/finally.
+async function initializeGit(
+  { run, disabled, canWrite, pending, setPending, t }: {
+    readonly run: () => Promise<void>; readonly disabled: boolean; readonly canWrite: boolean; readonly pending: boolean;
+    readonly setPending: (pending: boolean) => void; readonly t: ReturnType<typeof useWebT>;
+  },
+) {
+  if (pending || disabled || !canWrite) return;
+  setPending(true);
+  try { await run(); }
+  catch (error) { toastManager.add(stackedThreadToast({ type: "error", title: t("forge.initFailed"), description: error instanceof Error ? error.message : t("settings.archived.errorGeneric") })); }
+  finally { setPending(false); }
+}
+
 export function InitializeGitRow({ run, disabled }: { readonly run: () => Promise<void>; readonly disabled: boolean }) {
   const t = useWebT();
   const canWrite = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthSourceControlWriteScope);
   const [pending, setPending] = useState(false);
-  const initialize = async () => {
-    if (pending || disabled || !canWrite) return;
-    setPending(true);
-    try { await run(); }
-    catch (error) { toastManager.add(stackedThreadToast({ type: "error", title: t("forge.initFailed"), description: error instanceof Error ? error.message : t("settings.archived.errorGeneric") })); }
-    finally { setPending(false); }
-  };
+  const initialize = () => initializeGit({ run, disabled, canWrite, pending, setPending, t });
   return <ThreadDetailsControl size="xs" variant="ghost" part="row" panel disabled={disabled || !canWrite || pending} onClick={() => { void initialize(); }}>
     <GitBranchPlusIcon className="size-3.5" aria-hidden />
     <span className={cn("ml-0.5", THREAD_DETAILS_PANEL_LABEL_CLASS)}>{pending ? t("forge.initializing") : t("forge.initializeGit")}</span>

@@ -304,6 +304,37 @@ function RemoteDeviceSettingsControls({ client, machine, label, projectTitles }:
   );
 }
 
+// Outside the component: React Compiler does not compile try/finally.
+async function toggleDeviceControl(
+  { source, canConfigure, canToggleControl, controlPending, setControlPending, setSaveError, refreshPhysical }: {
+    readonly source: DeviceSettingsSource;
+    readonly canConfigure: boolean;
+    readonly canToggleControl: (device: PhysicalDeviceRow) => boolean;
+    readonly controlPending: string | null;
+    readonly setControlPending: (id: string | null) => void;
+    readonly setSaveError: (error: string | null) => void;
+    readonly refreshPhysical: () => Promise<void>;
+  },
+  device: PhysicalDeviceRow,
+) {
+  const setAndroidControl = source.androidControlMode;
+  if (!canConfigure || !canToggleControl(device) || controlPending !== null) return;
+  if (device.platform === "android" && !setAndroidControl) return;
+  setControlPending(device.id);
+  setSaveError(null);
+  try {
+    if (device.platform === "android" && setAndroidControl) {
+      // The host publishes the new state itself; the device state stream carries it to the row.
+      const result = await setAndroidControl({ serial: device.id, allowControl: !device.allowControl });
+      if (!result.ok) setSaveError(result.error);
+    } else {
+      const result = await source.physicalControlMode({ udid: device.id, allowControl: !device.allowControl });
+      if (!result.ok) setSaveError(result.error);
+      else await refreshPhysical();
+    }
+  } finally { setControlPending(null); }
+}
+
 function DeviceSettingsControls({ projectTitles, source }: { readonly projectTitles: Props["projectTitles"]; readonly source: DeviceSettingsSource }) {
   const t = useWebT();
   const environmentId = GOAT2_ENVIRONMENT_ID;
@@ -378,24 +409,8 @@ function DeviceSettingsControls({ projectTitles, source }: { readonly projectTit
   const canToggleControl = (device: PhysicalDeviceRow) =>
     device.allowControl !== null && (device.platform === "ios" || source.androidControlMode !== undefined);
 
-  const toggleControl = async (device: PhysicalDeviceRow) => {
-    const setAndroidControl = source.androidControlMode;
-    if (!canConfigure || !canToggleControl(device) || controlPending !== null) return;
-    if (device.platform === "android" && !setAndroidControl) return;
-    setControlPending(device.id);
-    setSaveError(null);
-    try {
-      if (device.platform === "android" && setAndroidControl) {
-        // The host publishes the new state itself; the device state stream carries it to the row.
-        const result = await setAndroidControl({ serial: device.id, allowControl: !device.allowControl });
-        if (!result.ok) setSaveError(result.error);
-      } else {
-        const result = await source.physicalControlMode({ udid: device.id, allowControl: !device.allowControl });
-        if (!result.ok) setSaveError(result.error);
-        else await refreshPhysical();
-      }
-    } finally { setControlPending(null); }
-  };
+  const toggleControl = (device: PhysicalDeviceRow) =>
+    toggleDeviceControl({ source, canConfigure, canToggleControl, controlPending, setControlPending, setSaveError, refreshPhysical }, device);
 
   const refreshAll = () => {
     setPending("check");

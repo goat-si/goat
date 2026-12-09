@@ -1,10 +1,62 @@
 import { useSyncExternalStore } from "react";
 import { webT } from "../../../../i18n/index.ts";
 import { newId } from "../../../../host/client.ts";
+import { raise } from "../../../../lib/raise.ts";
 import type { ForgePort } from "./forgePort.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";
 import type { PullRequestActionWireInput, PullRequestCommentUpdateWireInput, PullRequestReactionWireInput, PullRequestReviewerRequestWireInput, PullRequestSubmitReviewWireInput, PullRequestThreadReplyWireInput, PullRequestThreadResolutionWireInput } from "@goat2/contracts-rs";
 import { discussionStore, withoutSubmittedDraft } from "./prDiscussionStore.ts";
+
+type DiscussionStore = ReturnType<typeof discussionStore>;
+type DiscussionState = ReturnType<DiscussionStore["get"]>;
+interface DiscussionActionContext {
+  readonly port: ForgePort;
+  readonly scope: PrActionScope;
+  readonly scopeKey: string;
+  readonly store: DiscussionStore;
+  readonly update: (change: (current: DiscussionState) => DiscussionState) => void;
+  readonly fail: (method: string, error: unknown) => void;
+  readonly begin: (method: string) => boolean;
+}
+
+// The discussion's async actions live outside the hook: React Compiler does not compile try/finally or a throw inside try.
+async function executeDiscussionAction(
+  { scopeKey, store, update, fail, begin }: DiscussionActionContext,
+  method: string,
+  run: (id: string) => Promise<void>,
+  draftKey?: string,
+): Promise<boolean> {
+  if (!begin(method)) return false;
+  const submitted = draftKey ? store.get(scopeKey).drafts[draftKey] : undefined;
+  try {
+    await run(newId());
+    if (draftKey) update((current) => withoutSubmittedDraft(current, draftKey, submitted));
+    return true;
+  } catch (error: unknown) { fail(method, error); return false; }
+  finally { update((current) => ({ ...current, pending: false })); }
+}
+
+async function commentOnPullRequest(
+  { port, scope, scopeKey, store, update, fail, begin }: DiscussionActionContext,
+  body: string,
+  action: "comment" | "close" | "reopen",
+): Promise<boolean> {
+  if (!port.commentPr || !begin("pull_request_comment")) return false;
+  const submitted = store.get(scopeKey).drafts.composer;
+  let posted = false;
+  try {
+    await port.commentPr({ ...scope, input: { body } }, newId());
+    posted = true;
+    update((current) => withoutSubmittedDraft(current, "composer", submitted));
+    if (action === "comment") return true;
+    if (!port.getPrCapabilities || !port.runPrAction || !port.supportsPrMethod?.("pull_request_run_action")) raise(new Error(webT("pullRequestPanel.commentedActionUnavailable")));
+    const fresh = await port.getPrCapabilities(scope);
+    if (!fresh.capabilities.actions.includes(action) || !fresh.viewerPermissions.actions.includes(action)) raise(new Error(webT("pullRequestPanel.commentedPermissionChanged")));
+    await port.runPrAction({ ...scope, input: { action } }, newId());
+    return true;
+  } catch (error: unknown) { fail(posted ? "pull_request_run_action" : "pull_request_comment", error); return posted; }
+  finally { update((current) => ({ ...current, pending: false })); }
+}
 
 export function usePrDiscussion(port: ForgePort, scope: PrActionScope, scopeKey: string) {
   const store = discussionStore(port);
@@ -25,33 +77,9 @@ export function usePrDiscussion(port: ForgePort, scope: PrActionScope, scopeKey:
     update((value) => ({ ...value, pending: true, message: null }));
     return true;
   };
-  const execute = async (method: string, run: (id: string) => Promise<void>, draftKey?: string): Promise<boolean> => {
-    if (!begin(method)) return false;
-    const submitted = draftKey ? store.get(scopeKey).drafts[draftKey] : undefined;
-    try {
-      await run(newId());
-      if (draftKey) update((current) => withoutSubmittedDraft(current, draftKey, submitted));
-      return true;
-    } catch (error: unknown) { fail(method, error); return false; }
-    finally { update((current) => ({ ...current, pending: false })); }
-  };
-  const comment = async (body: string, action: "comment" | "close" | "reopen"): Promise<boolean> => {
-    if (!port.commentPr || !begin("pull_request_comment")) return false;
-    const submitted = store.get(scopeKey).drafts.composer;
-    let posted = false;
-    try {
-      await port.commentPr({ ...scope, input: { body } }, newId());
-      posted = true;
-      update((current) => withoutSubmittedDraft(current, "composer", submitted));
-      if (action === "comment") return true;
-      if (!port.getPrCapabilities || !port.runPrAction || !port.supportsPrMethod?.("pull_request_run_action")) throw new Error(webT("pullRequestPanel.commentedActionUnavailable"));
-      const fresh = await port.getPrCapabilities(scope);
-      if (!fresh.capabilities.actions.includes(action) || !fresh.viewerPermissions.actions.includes(action)) throw new Error(webT("pullRequestPanel.commentedPermissionChanged"));
-      await port.runPrAction({ ...scope, input: { action } }, newId());
-      return true;
-    } catch (error: unknown) { fail(posted ? "pull_request_run_action" : "pull_request_comment", error); return posted; }
-    finally { update((current) => ({ ...current, pending: false })); }
-  };
+  const actions: DiscussionActionContext = { port, scope, scopeKey, store, update, fail, begin };
+  const execute = (method: string, run: (id: string) => Promise<void>, draftKey?: string) => executeDiscussionAction(actions, method, run, draftKey);
+  const comment = (body: string, action: "comment" | "close" | "reopen") => commentOnPullRequest(actions, body, action);
   return {
     comment, ...snapshot,
     draft: (key: string, fallback: string) => snapshot.drafts[key] ?? fallback,

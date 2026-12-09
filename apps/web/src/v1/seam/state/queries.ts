@@ -74,7 +74,6 @@ export function usePaginatedBranches(target: { readonly environmentId: Environme
     const generation = state.generation + 1;
     setState((s) => ({ key, base, pages: s.base === base ? s.pages : [], error: null, pending: true, nextPending: false, generation }));
     load(undefined, generation);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- restart paginated fetch only when query key changes
   }, [key]);
   const pages = state.base === base ? state.pages : [];
   const refs = new Map<string, VcsRef>();
@@ -284,7 +283,6 @@ export function useProjectPathSearch(
       cancelled = true;
       globalThis.clearTimeout(timer);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- restart debounced search only when normalized target, access, client, or refresh nonce changes
   }, [targetKey, canReadFiles, fileAccess.isPending, client, refreshNonce]);
 
   const settled =
