@@ -129,7 +129,7 @@ pub(crate) async fn make_host_with(
 }
 
 /// Makes `thread` an MCP caller with an active run.
-fn active(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
+pub(crate) fn active(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
     let run = RunId::new(format!("run-{thread}"));
     host.inner.runtime.lock().unwrap().insert(
         thread.clone(),

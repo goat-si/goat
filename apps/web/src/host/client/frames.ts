@@ -6,8 +6,8 @@ import { recordCardsReset } from "../sendTrace.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "../wire.ts";
 import type { HostFrame, LogLine } from "../wire.ts";
 import { sanitizeProviderEntries } from "../../providers/sanitize.ts";
-import { collectAcceptedClientRequestIds, foldInboxSnapshot, isStaleCardUpdate, namesRejectedCommand, orderFleetMachines, parseUsageLedgerCommandValue, parseUsageLedgerSnapshot, rejectedCommandType, unsupportedCommandResult } from "@goat2/client";
-import { NO_STORAGE_CLEANUP, type AgentCursorFrameEvent, THREAD_STREAM_FRAMES, type ComputerUseStateSnapshot, INITIAL_COMPUTER_USE_STATE } from "./shared.ts";
+import { attributeAnonymousRejection, collectAcceptedClientRequestIds, foldComputerUseState, foldInboxSnapshot, isStaleCardUpdate, orderFleetMachines, parseUsageLedgerCommandValue, parseUsageLedgerSnapshot, unsupportedCommandResult } from "@goat2/client";
+import { NO_STORAGE_CLEANUP, type AgentCursorFrameEvent, THREAD_STREAM_FRAMES, INITIAL_COMPUTER_USE_STATE } from "./shared.ts";
 import { HostClientConnection } from "./connection.ts";
 
 export abstract class HostClientFrames extends HostClientConnection {
@@ -39,87 +39,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       for (const [id, view] of Object.entries(this.snapshot.state.threads)) if (view.subId === frame.subId) this.clearBrowserOwners(id);
     }
     if (this.hostStatusFeed.onFrame(frame)) return;
-    if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined && this.clientSettingsReqIds.size > 0) {
-      const message = frame.message ?? "";
-      const rejectedType = rejectedCommandType(message);
-      const named = [...this.clientSettingsReqIds].find(([, type]) => rejectedType === type);
-      const sole = !rejectedType && this.pending.size === 1 ? this.clientSettingsReqIds.entries().next().value : undefined;
-      const target = named ?? sole;
-      if (target) {
-        const [reqId] = target;
-        this.clientSettingsReqIds.delete(reqId);
-        const resolve = this.pending.get(reqId);
-        this.pending.delete(reqId);
-        resolve?.(unsupportedCommandResult(reqId, message));
-        return;
-      }
-      // An anonymous error without a command name cannot be attributed while requests overlap.
-      if (!rejectedType) return;
-    }
-    if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined) {
-      const msg = typeof frame.message === "string" ? frame.message : "";
-      if (this.usageSubId !== null && msg.includes("subscribe_usage")) {
-        this.usageSubId = null;
-        this.set({ usageLedgerUnavailable: true });
-        return;
-      }
-      if (this.usagePending.size > 0 && (msg.includes("query_usage") || (this.forwardReadReqIds.size === 0 && this.appearanceReqIds.size === 0 && this.fleetUpdateReqIds.size === 0))) {
-        for (const [reqId, waiter] of [...this.usagePending]) {
-          this.usagePending.delete(reqId);
-          clearTimeout(waiter.timer);
-          waiter.resolve(null);
-        }
-        return;
-      }
-    }
-    if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined && this.appearanceReqIds.size > 0 && (this.clientSettingsReqIds.size === 0 || namesRejectedCommand(frame.message, ["read_appearance", "update_appearance"]))) {
-      for (const reqId of [...this.appearanceReqIds]) {
-        this.appearanceReqIds.delete(reqId);
-        const resolve = this.pending.get(reqId);
-        if (resolve) {
-          this.pending.delete(reqId);
-          resolve(unsupportedCommandResult(reqId, frame.message));
-        }
-      }
-      return;
-    }
-    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.fleetUpdateReqIds.size > 0) {
-      const lowerMessage = (frame.message ?? "").toLowerCase();
-      const matchedByCommand: string[] = [];
-      for (const [reqId, commandType] of this.fleetUpdateReqIds) {
-        if (lowerMessage.includes(commandType)) {
-          matchedByCommand.push(reqId);
-        }
-      }
-      const targetReqIds =
-        matchedByCommand.length > 0
-          ? matchedByCommand
-          : this.forwardReadReqIds.size === 0
-            ? [...this.fleetUpdateReqIds.keys()]
-            : [];
-      if (targetReqIds.length > 0) {
-        for (const reqId of targetReqIds) {
-          this.fleetUpdateReqIds.delete(reqId);
-          const resolve = this.pending.get(reqId);
-          if (resolve) {
-            this.pending.delete(reqId);
-            resolve(unsupportedCommandResult(reqId, frame.message));
-          }
-        }
-        return;
-      }
-    }
-    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.forwardReadReqIds.size > 0 && (this.clientSettingsReqIds.size === 0 || namesRejectedCommand(frame.message, ["rescan_global_skills", "list_desktop_apps"]))) {
-      for (const reqId of [...this.forwardReadReqIds]) {
-        this.forwardReadReqIds.delete(reqId);
-        const resolve = this.pending.get(reqId);
-        if (resolve) {
-          this.pending.delete(reqId);
-          resolve(unsupportedCommandResult(reqId, frame.message));
-        }
-      }
-      return;
-    }
+    if (frame.type === "error" && frame.reqId === undefined && frame.subId === undefined && this.onAnonymousRejection(frame.code, frame.message)) return;
     // Another machine's cleanup feed (its own subIds) first: the local branches below take every cleanup frame.
     if (this.remoteStorage.handleFrame(frame)) return;
     if (frame.type === "storage_cleanup_report") {
@@ -191,6 +111,49 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (this.cardDraft && !THREAD_STREAM_FRAMES.has(frame.type)) this.publishCards();
     this.applyFrame(frame);
+  }
+
+  /** An older host's refusal without reqId or subId: answers the waiting request it belongs to (rejectionAttribution.ts).
+   * True when the frame is handled (answered or dropped). */
+  private onAnonymousRejection(code: string, rawMessage: string | undefined): boolean {
+    const message = typeof rawMessage === "string" ? rawMessage : "";
+    const step = attributeAnonymousRejection({
+      code,
+      message,
+      pendingCount: this.pending.size,
+      clientSettings: this.clientSettingsReqIds,
+      usageSubscribed: this.usageSubId !== null,
+      usageQueries: this.usagePending.size,
+      appearance: this.appearanceReqIds,
+      fleetUpdates: this.fleetUpdateReqIds,
+      forwardReads: this.forwardReadReqIds,
+    });
+    switch (step.kind) {
+      case "none": return false;
+      case "drop": return true;
+      case "usageSubscription":
+        this.usageSubId = null;
+        this.set({ usageLedgerUnavailable: true });
+        return true;
+      case "usageQueries":
+        for (const [reqId, waiter] of [...this.usagePending]) {
+          this.usagePending.delete(reqId);
+          clearTimeout(waiter.timer);
+          waiter.resolve(null);
+        }
+        return true;
+      case "clientSettings":
+      case "unsupported": {
+        const group = step.kind === "clientSettings" ? this.clientSettingsReqIds : step.group === "appearance" ? this.appearanceReqIds : step.group === "fleetUpdates" ? this.fleetUpdateReqIds : this.forwardReadReqIds;
+        for (const reqId of step.kind === "clientSettings" ? [step.reqId] : step.reqIds) {
+          group.delete(reqId);
+          const resolve = this.pending.get(reqId);
+          this.pending.delete(reqId);
+          resolve?.(unsupportedCommandResult(reqId, message));
+        }
+        return true;
+      }
+    }
   }
 
   private applyFrame(frame: HostFrame) {
@@ -389,22 +352,10 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (frame.type === "computer_use_state") {
       const prev = this.snapshot.computerUseState ?? INITIAL_COMPUTER_USE_STATE;
-      const reason = typeof frame.reason === "string" && frame.reason.trim().length > 0 ? frame.reason : null;
-      const stoppedAt = typeof frame.stoppedAt === "number" && Number.isFinite(frame.stoppedAt) ? frame.stoppedAt : null;
-      const next: ComputerUseStateSnapshot = {
-        emergencyStopped: frame.emergencyStopped === true,
-        reason,
-        stoppedAt,
-      };
-      if (
-        prev.emergencyStopped !== next.emergencyStopped ||
-        prev.reason !== next.reason ||
-        prev.stoppedAt !== next.stoppedAt
-      ) {
-        this.set({ computerUseState: next });
-      }
-      if (!prev.emergencyStopped && next.emergencyStopped && typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("goat2:cua-emergency-stop", { detail: { reason } }));
+      const step = foldComputerUseState(prev, frame);
+      if (step.state !== prev) this.set({ computerUseState: step.state });
+      if (step.stoppedNow && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("goat2:cua-emergency-stop", { detail: { reason: step.state.reason } }));
       }
       return;
     }

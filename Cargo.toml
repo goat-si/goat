@@ -134,7 +134,7 @@ len_without_is_empty = "allow"
 # no .dSYM and still lets kache cache executables. Panic messages keep their file:line (track_caller);
 # backtrace frames show function names only. For a one-off run with file:line in backtraces:
 # CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p <crate>, then cargo clean -p <crate>.
-# Release builds are unchanged.
+# Release builds are set in [profile.release] below.
 [profile.dev]
 debug = false
 split-debuginfo = "unpacked"
@@ -152,3 +152,13 @@ debug = false
 # dev and test cells within the same cap as the shipped build on every OS.
 [profile.dev.package.rquickjs-sys]
 opt-level = 2
+
+# Shipped binaries (P4-F): thin LTO inlines across crates at a fraction of fat LTO's link time, and
+# strip = "symbols" drops the symbol table and debug info from goat2-host, goat2, goat2-acp-mcp-bridge and
+# goat2-screen-cell, so no .dSYM or .pdb is written either. A release panic still prints its message and
+# file:line:col (track_caller); backtrace frames show no function names. Dev and test builds above are
+# untouched, and benches inherit these settings. For a symbolized release run:
+# CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release.
+[profile.release]
+lto = "thin"
+strip = "symbols"

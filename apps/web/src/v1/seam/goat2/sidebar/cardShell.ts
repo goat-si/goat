@@ -178,12 +178,13 @@ function isActiveBackgroundChild(child: Goat2SidebarCard): boolean {
 
 const parentKeyOf = (environmentId: string, threadId: string) => `${environmentId}\u0000${threadId}`;
 
-/** Per cards map: the active children of each parent (by its environment and thread id), built in one pass. */
-const activeChildrenIndex = new WeakMap<object, Map<string, BackgroundChild[]>>();
+/** Per cards map: the active children of each parent (by its environment and thread id), built in one pass for one
+ * localNodeId (another one builds it again). */
+const activeChildrenIndex = new WeakMap<object, { readonly localNodeId: string | null | undefined; readonly index: Map<string, BackgroundChild[]> }>();
 
-function activeChildrenOf(cards: Readonly<Record<string, Goat2SidebarCard>>): Map<string, BackgroundChild[]> {
+function activeChildrenOf(cards: Readonly<Record<string, Goat2SidebarCard>>, localNodeId: string | null | undefined): Map<string, BackgroundChild[]> {
   const hit = activeChildrenIndex.get(cards);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined && hit.localNodeId === localNodeId) return hit.index;
   const index = new Map<string, BackgroundChild[]>();
   for (const child of Object.values(cards)) {
     if (!isActiveBackgroundChild(child)) continue;
@@ -196,7 +197,7 @@ function activeChildrenOf(cards: Readonly<Record<string, Goat2SidebarCard>>): Ma
       parentId = child.parent.threadId;
       direct = true;
     } else if (child.launchedBy?.via === "delegate_task") {
-      const launcher = resolveLauncher(child, cards);
+      const launcher = resolveLauncher(child, cards, localNodeId);
       if (launcher === null) continue;
       parentEnvId = launcher.environmentId ?? childEnvId;
       parentId = child.launchedBy.threadId;
@@ -214,7 +215,7 @@ function activeChildrenOf(cards: Readonly<Record<string, Goat2SidebarCard>>): Ma
     list.push({ id: child.id, title: child.title, direct, sameEnvironment: parentEnvId === childEnvId });
   }
   for (const list of index.values()) list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  activeChildrenIndex.set(cards, index);
+  activeChildrenIndex.set(cards, { localNodeId, index });
   return index;
 }
 
@@ -223,10 +224,11 @@ function activeChildrenOf(cards: Readonly<Record<string, Goat2SidebarCard>>): Ma
 function backgroundTasksOf(
   card: Goat2SidebarCard,
   cards: Readonly<Record<string, Goat2SidebarCard>>,
+  localNodeId: string | null | undefined,
 ): ReadonlyArray<Record<string, unknown>> {
   if (card.fenced !== undefined && card.fenced !== null) return [];
   if (card.status === "running" || card.status === "queued") return [];
-  const children = activeChildrenOf(cards).get(parentKeyOf(cardEnvironmentId(card), card.id)) ?? [];
+  const children = activeChildrenOf(cards, localNodeId).get(parentKeyOf(cardEnvironmentId(card), card.id)) ?? [];
   const tasks: Array<Record<string, unknown>> = children.map((child) => ({
     taskId: `goat2-child:${child.id}`,
     kind: "subagent",
@@ -268,6 +270,7 @@ interface ResolvedLauncher {
 function resolveLauncher(
   card: Goat2SidebarCard,
   cards: Readonly<Record<string, Goat2SidebarCard>>,
+  localNodeId: string | null | undefined,
 ): ResolvedLauncher | null {
   // Subagents (card.parent !== null) never emit launchedBy.
   if (card.parent !== null) return null;
@@ -287,7 +290,9 @@ function resolveLauncher(
   // on every machine: a launcher in this host's local cards (`machine == null`) is GOAT2_ENVIRONMENT_ID, a remote one
   // its machine's node id, even when the child's host named that machine by its Pen 2 node id (a third machine
   // viewing a launch between two others). An unplaceable launcher keeps the id the host sent, which names no row.
-  const owner = resolveLauncherOwnerNode(card, launcher, cards);
+  // With this machine's node id (localNodeId) a launcher named by another machine never resolves to a same-id local
+  // thread: it stays unplaced unless that machine's card is held.
+  const owner = resolveLauncherOwnerNode(card, launcher, cards, localNodeId);
   if (owner === undefined) return { environmentId: rawEnvId, threadTitle: undefined };
   if (owner === null) {
     const localCard = cards[launcher.threadId];
@@ -306,8 +311,9 @@ function resolveLauncher(
 function wireLaunchedBy(
   card: Goat2SidebarCard,
   cards: Readonly<Record<string, Goat2SidebarCard>>,
+  localNodeId: string | null | undefined,
 ): Record<string, unknown> | undefined {
-  const resolved = resolveLauncher(card, cards);
+  const resolved = resolveLauncher(card, cards, localNodeId);
   if (resolved === null) return undefined;
   const launcher = card.launchedBy!;
   const runId = nonEmptyTrimmed(launcher.runId);
@@ -323,15 +329,16 @@ function wireLaunchedBy(
   };
 }
 
-/** The v1 wire shell for a card (exported for tests). */
-export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): Record<string, unknown> {
-  return wireShellWith(card, cards, backgroundTasksOf(card, cards));
+/** The v1 wire shell for a card (exported for tests). localNodeId: as cardShell. */
+export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>, localNodeId?: string | null): Record<string, unknown> {
+  return wireShellWith(card, cards, backgroundTasksOf(card, cards, localNodeId), localNodeId);
 }
 
 function wireShellWith(
   card: Goat2SidebarCard,
   cards: Readonly<Record<string, Goat2SidebarCard>>,
   pendingBackgroundTasks: ReadonlyArray<Record<string, unknown>>,
+  localNodeId: string | null | undefined,
 ): Record<string, unknown> {
   const fenced = card.fenced !== undefined && card.fenced !== null;
   const failedStart = !fenced && isFailedStartHold(card);
@@ -349,7 +356,7 @@ function wireShellWith(
       : { id: `goat2-request:${card.id}`, kind: kind === "approval" ? "command" : "user_input", createdAt: card.needsYouAt ?? card.updatedAt, blocking: true };
   const opens = readLocalThreadOpens(card.id);
   const isSubagent = card.parent !== null;
-  const launchedBy = wireLaunchedBy(card, cards);
+  const launchedBy = wireLaunchedBy(card, cards, localNodeId);
   const forkedFromThreadId = nonEmptyTrimmed(card.forkedFrom?.threadId);
   const forkedFrom =
     forkedFromThreadId !== null && card.forkedFrom != null
@@ -528,15 +535,17 @@ export function effectiveWokeAt(
 }
 
 /** The v1 shell for a card, or null (logged once) when v1 cannot decode it. Cached per card object, and per thread by
- * its environmentId and the exact wire shell v1's schema would decode. */
-export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): Goat2EnvironmentThreadShell | null {
+ * its environmentId and the exact wire shell v1's schema would decode. localNodeId: this machine's node id
+ * (useLocalNodeId / readLocalNodeId); with it a launcher on another machine never resolves to a same-id local thread
+ * (its launch fold, title and background tasks). Omitted: the older inference (resolveLauncherOwnerNode). */
+export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>, localNodeId?: string | null): Goat2EnvironmentThreadShell | null {
   const envId = cardEnvironmentId(card);
-  const resolved = resolveLauncher(card, cards);
+  const resolved = resolveLauncher(card, cards, localNodeId);
   const launcherEnvId = resolved?.environmentId;
   const launcherTitle = resolved?.threadTitle;
   const root = rootOf(card, cards);
   const opens = readLocalThreadOpens(card.id);
-  const backgroundTasks = backgroundTasksOf(card, cards);
+  const backgroundTasks = backgroundTasksOf(card, cards, localNodeId);
   const background = backgroundTasksSignature(backgroundTasks);
   const hit = shellCache.get(card);
   if (
@@ -550,7 +559,7 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
   ) {
     return hit.shell;
   }
-  const wireShell = wireShellWith(card, cards, backgroundTasks);
+  const wireShell = wireShellWith(card, cards, backgroundTasks, localNodeId);
   const wire = JSON.stringify(wireShell);
   const lastSnoozeWakeAt = nonEmptyTrimmed(card.lastSnoozeWakeAt);
   const same = byId.get(card.id);
@@ -606,7 +615,7 @@ export function remoteEnvironmentHuesOf(cards: ReadonlyArray<Pick<Goat2SidebarCa
 }
 
 /** Turns these cards into v1 shells ahead of the list's next draw (a hidden window, mesh-30); cached as cardShell. all:
- * every card, for launchers' titles and roots (the cards themselves by default). */
-export function prepareThreadShells(cards: Readonly<Record<string, Goat2SidebarCard>>, all: Readonly<Record<string, Goat2SidebarCard>> = cards): void {
-  for (const card of Object.values(cards)) cardShell(card, all);
+ * every card, for launchers' titles and roots (the cards themselves by default); localNodeId as cardShell. */
+export function prepareThreadShells(cards: Readonly<Record<string, Goat2SidebarCard>>, all: Readonly<Record<string, Goat2SidebarCard>> = cards, localNodeId?: string | null): void {
+  for (const card of Object.values(cards)) cardShell(card, all, localNodeId);
 }

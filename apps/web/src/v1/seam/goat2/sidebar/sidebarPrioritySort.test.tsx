@@ -8,6 +8,7 @@ import { HostClient } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import { OfflineTransport } from "../../../../host/transport.ts";
+import { knowLocalNode } from "../../../../test/localFleet.ts";
 import * as SidebarLogic from "../../../components/Sidebar.logic.ts";
 import { V1I18n } from "../i18n.tsx";
 import { clearThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
@@ -84,6 +85,8 @@ function mountSidebar(
     cache: null,
     demo: null,
   });
+  // "origin-mac" is this machine: a remote launched child below names it as its launcher's machine.
+  knowLocalNode(hostClient, "origin-mac");
   const baseProps: ThreadSidebarListProps = {
     cards: initialProps.cards,
     activeThreadId: null,

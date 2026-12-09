@@ -146,6 +146,9 @@ describe("createDesktopUpdaterBackend on Windows", () => {
     // A helper waits for a host; a GOAT started meanwhile hands a newer setup.exe to a second helper (which waits on
     // the first one's lock); a third start must still keep both files.
     const w = await windowsBackend();
+    // configure() started this scaffold's own leftover sweep and dispose() does not stop it: let it finish before
+    // seeding the cache, or it can list a setup.exe written below before its handoff record exists and prune it.
+    await w.backend.sweepLeftovers();
     w.backend.dispose();
     const updatesDir = join(w.dir, "userData", "updates");
     const cache = join(updatesDir, "cache");

@@ -7,6 +7,7 @@ import type { ClientFrame, CommandError, DecisionItem, InboxUnreadable, MachineR
 import { backoffCeilingMs, type BackoffPolicy } from "./backoff.ts";
 import type { InboxPartial } from "./inboxSnapshot.ts";
 import type { TimerPort } from "./ports.ts";
+import { cleanupLostResult, cleanupRunFailedResult, failedCommandResult, isUnknownOutcome, pendingStartResult, uncertainMutationResult, uncertainStartMessage, uncertainStartResult } from "./commandAnswer.ts";
 import type { CommandResult, FrameOf } from "./wire.ts";
 
 /** The frames the feed layer sends itself (commands go through the caller's command port). */
@@ -40,14 +41,6 @@ function callWatcher<T>(link: FeedLink, label: string, cb: (value: T) => void, v
 export function unsubscribeFeed(link: FeedLink, subId: string | null): null {
   if (subId && link.isOpen()) link.send({ type: "unsubscribe", subId });
   return null;
-}
-
-export function isUnknownOutcome(result: CommandResult): boolean {
-  return !result.ok && (result.error?.code === "unknown_outcome" || result.error?.reason === "unknown_outcome");
-}
-
-function refusal(reqId: string, code: CommandError["code"], reason: string, message: string, retryable = false): CommandResult {
-  return { type: "command_result", reqId, ok: false, error: { code, reason, message, retryable } };
 }
 
 // Projects, project clones and fleet: one subscription however many watchers, the latest feed kept and replayed.
@@ -435,10 +428,8 @@ export async function untilStorageCleanupRunEnds(slot: StorageCleanupSlot, link:
   if (!result.ok || !run) return result;
   // A joined run may already have ended (its end is in the answer): that end is the outcome.
   const ended = run.state !== "running" ? run : await waitForStorageCleanupRun(slot, link, run);
-  if (ended === null) {
-    return refusal(result.reqId, "unknown_outcome", "no_answer", "Lost the connection while cleanup ran; it may still finish. Check before trying again.");
-  }
-  if (ended.error) return refusal(result.reqId, "internal", "cleanup_failed", ended.error, true);
+  if (ended === null) return cleanupLostResult(result.reqId);
+  if (ended.error) return cleanupRunFailedResult(result.reqId, ended.error);
   // Only the report that run made (it names the run) is its report; an older or newer one is not.
   const { storageCleanupReport: _accepted, ...value } = result.value ?? {};
   const report = slot.feed.report?.runId === ended.runId ? slot.feed.report : null;
@@ -475,9 +466,6 @@ export interface StartThreadSlot {
   readonly listeners: Set<() => void>;
 }
 
-const startMayHaveHappened = (id: string) =>
-  `This thread may have started. Check the sidebar for it. This draft cannot be started again, but you can start a different draft. Request key: ${id}`;
-
 /**
  * start_thread once per draft: the same draft joins the pending start, another draft is refused while one is pending,
  * and a draft whose start had an unknown outcome is refused for good (the wire does not identify a host process, so
@@ -490,22 +478,22 @@ export function startThreadOnce<B>(
   deps: { readonly command: (body: B, clientRequestId: string) => Promise<CommandResult>; readonly newId: () => string; readonly refusal: () => string | null },
 ): Promise<CommandResult> {
   const refused = deps.refusal();
-  if (refused) return Promise.resolve(refusal(deps.newId(), "failed_precondition", "remote_thread_context_unsupported", refused));
+  if (refused) {
+    return Promise.resolve(failedCommandResult(deps.newId(), { code: "failed_precondition", reason: "remote_thread_context_unsupported", message: refused, retryable: false }));
+  }
   const fingerprint = JSON.stringify(body);
   const attempt = slot.attempt;
   const uncertainId = slot.uncertain.get(fingerprint);
-  if (uncertainId) return Promise.resolve(refusal(deps.newId(), "unknown_outcome", "unknown_outcome", startMayHaveHappened(uncertainId)));
-  if (attempt && attempt.fingerprint !== fingerprint) {
-    return Promise.resolve(refusal(deps.newId(), "unknown_outcome", "unknown_outcome", "The previous thread start is still pending. Wait for its result before starting another."));
-  }
+  if (uncertainId) return Promise.resolve(uncertainStartResult(deps.newId(), uncertainId));
+  if (attempt && attempt.fingerprint !== fingerprint) return Promise.resolve(pendingStartResult(deps.newId()));
   if (attempt?.pending) return attempt.pending;
   const current: StartAttempt = { fingerprint, id: deps.newId(), pending: null };
   slot.attempt = current;
   const pending = deps.command(body, current.id).then((result) => {
     current.pending = null;
-    if (!result.ok && isUnknownOutcome(result)) {
+    if (isUnknownOutcome(result)) {
       slot.uncertain.set(fingerprint, current.id);
-      result = { ...result, error: { ...result.error!, code: "unknown_outcome", message: startMayHaveHappened(current.id), retryable: false } };
+      result = { ...result, error: { ...result.error!, code: "unknown_outcome", message: uncertainStartMessage(current.id), retryable: false } };
     }
     slot.attempt = null;
     for (const listener of slot.listeners) listener();
@@ -533,7 +521,7 @@ export function trackedMutationOnce<B>(
   const attempt = attempts.get(fingerprint) ?? { id: requestedId ?? deps.newId(), pending: null, uncertain: false };
   if (attempt.pending) return attempt.pending;
   if (attempt.uncertain) {
-    return Promise.resolve(refusal(deps.newId(), "unknown_outcome", "unknown_outcome", `The previous action may have completed. Check its state before trying again. Request key: ${attempt.id}`));
+    return Promise.resolve(uncertainMutationResult(deps.newId(), attempt.id));
   }
   attempts.set(fingerprint, attempt);
   const pending = deps.command(body, attempt.id).then((result) => {

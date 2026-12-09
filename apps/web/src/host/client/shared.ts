@@ -7,7 +7,8 @@ import type { AccessRefusal, ConnectionState } from "../transport.ts";
 import type { FrameOf, HostFrame, LogLine, TerminalCursor, TerminalFrame, ThreadId, UsageLedgerSnapshot } from "../wire.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { AgentCursorSnapshot, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, DecisionItem, InboxUnreadable, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineRef, Project, ThreadSearchResults, VcsListRefsResult } from "@goat2/contracts-rs";
-import type { BackoffPolicy } from "@goat2/client";
+import type { BackoffPolicy, ComputerUseStateSnapshot } from "@goat2/client";
+export { INITIAL_COMPUTER_USE_STATE, type ComputerUseStateSnapshot } from "@goat2/client";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
 /** The host's projects (subscribe_projects): the live list, or the host's refusal while its projects module is a lane. */
@@ -145,18 +146,6 @@ export interface CardWatcher {
   last: number;
   timer: ReturnType<typeof setTimeout> | null;
 }
-
-export interface ComputerUseStateSnapshot {
-  readonly emergencyStopped: boolean;
-  readonly reason: string | null;
-  readonly stoppedAt: number | null;
-}
-
-export const INITIAL_COMPUTER_USE_STATE: ComputerUseStateSnapshot = {
-  emergencyStopped: false,
-  reason: null,
-  stoppedAt: null,
-};
 
 export interface HostSnapshot {
   state: HostState;

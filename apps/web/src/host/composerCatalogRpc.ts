@@ -299,26 +299,6 @@ export function parseComputerUseTargets(value: unknown): ComputerUseTargets | nu
   };
 }
 
-export function isUnsupportedCommandError(error: CommandError | undefined): boolean {
-  if (!error) return false;
-  const code = error.code.toLowerCase();
-  const reason = error.reason.toLowerCase();
-  const msg = error.message.toLowerCase();
-  return (
-    code === "not_available" ||
-    code === "unknown_command" ||
-    code === "bad_frame" ||
-    reason === "not_available" ||
-    reason === "unknown_command" ||
-    reason === "unsupported" ||
-    reason === "bad_frame" ||
-    msg.includes("unknown variant") ||
-    msg.includes("unknown command") ||
-    msg.includes("not supported") ||
-    msg.includes("bad_frame")
-  );
-}
-
 /** Rich default demo/test skills catalog for `fakeHost.ts`. */
 export const DEFAULT_FAKE_COMPOSER_SKILLS: ReadonlyArray<ComposerSkillEntry> = [
   {

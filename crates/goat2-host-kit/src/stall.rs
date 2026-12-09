@@ -1,13 +1,15 @@
 //! Stall recorder (PRD runtime.md): `<dataDir>/logs/stalls.ndjson`, on from the first start.
 //!
-//! Two sources: a ticker that measures how late the async runtime wakes it (event-loop stalls),
-//! and [StallRecorder::time] around actor message handlers (blocking handlers). The total stalled
-//! time is also kept in memory so UI connections can leave host stalls out of "silent" checks.
+//! Two sources: a ticker that measures how late the async runtime wakes it (event-loop stalls)
+//! while the host has runs, and [StallRecorder::time] around actor message handlers (blocking
+//! handlers). The total stalled time is also kept in memory so UI connections can leave host
+//! stalls out of "silent" checks.
 
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -57,6 +59,8 @@ struct Inner {
     max_bytes: u64,
     /// The open log and how many bytes it holds.
     file: Mutex<Option<(fs::File, u64)>>,
+    /// Ticker wake-ups so far ([StallRecorder::ticks]).
+    ticks: AtomicU64,
 }
 
 impl StallRecorder {
@@ -77,6 +81,7 @@ impl StallRecorder {
                 recent: Mutex::new(VecDeque::new()),
                 max_bytes,
                 file: Mutex::new(Some((file, len))),
+                ticks: AtomicU64::new(0),
             }),
         })
     }
@@ -184,19 +189,34 @@ impl StallRecorder {
         out
     }
 
-    /// Spawn the event-loop ticker on the current runtime.
-    pub fn spawn_ticker(&self) -> tokio::task::JoinHandle<()> {
+    /// How many times the event-loop ticker woke up so far.
+    pub fn ticks(&self) -> u64 {
+        self.inner.ticks.load(Ordering::Relaxed)
+    }
+
+    /// Spawn the event-loop ticker on the current runtime. It ticks only while `active` (the
+    /// host's admitted runs) is above 0: an idle host never wakes for it (P4-B, 0 Hz idle). Host
+    /// pressure reads these stalls to admit runs, and the first run's admission needs none.
+    pub fn spawn_ticker_while(
+        &self,
+        mut active: tokio::sync::watch::Receiver<usize>,
+    ) -> tokio::task::JoinHandle<()> {
         let rec = self.clone();
         tokio::spawn(async move {
-            let mut expected = Instant::now() + TICK;
-            loop {
-                tokio::time::sleep_until(expected.into()).await;
-                let now = Instant::now();
-                let late = now.saturating_duration_since(expected);
-                if late >= STALL_THRESHOLD {
-                    rec.record("event_loop", late.as_millis() as u64, json!({}));
+            // Ends with the host: its sender is gone.
+            while active.wait_for(|runs| *runs > 0).await.is_ok() {
+                // The runtime's clock (the real one outside paused tests).
+                let mut expected = tokio::time::Instant::now() + TICK;
+                while *active.borrow_and_update() > 0 && active.has_changed().is_ok() {
+                    tokio::time::sleep_until(expected).await;
+                    rec.inner.ticks.fetch_add(1, Ordering::Relaxed);
+                    let now = tokio::time::Instant::now();
+                    let late = now.saturating_duration_since(expected);
+                    if late >= STALL_THRESHOLD {
+                        rec.record("event_loop", late.as_millis() as u64, json!({}));
+                    }
+                    expected = now + TICK;
                 }
-                expected = now + TICK;
             }
         })
     }
@@ -262,7 +282,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rec = StallRecorder::open(dir.path()).unwrap();
         let start = Instant::now();
-        let ticker = rec.spawn_ticker();
+        let (_runs, active) = tokio::sync::watch::channel(1usize);
+        let ticker = rec.spawn_ticker_while(active);
         tokio::time::sleep(Duration::from_millis(80)).await;
         // Block the only runtime thread.
         std::thread::sleep(Duration::from_millis(300));
@@ -285,6 +306,37 @@ mod tests {
             );
         }
         assert!(rec.stalled_ms_since(start) >= 150);
+    }
+
+    /// P4-B (d): an idle host (no admitted run) never wakes the ticker, so a runtime blocked
+    /// while idle records nothing; the ticker starts with the first run and stops after the last.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn an_idle_host_never_wakes_the_ticker() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        let (runs, active) = tokio::sync::watch::channel(0usize);
+        let ticker = rec.spawn_ticker_while(active);
+        // Paused time jumps straight to every timer the runtime has: a ticking ticker would wake
+        // 1200 times in this minute.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(rec.ticks(), 0, "idle: no ticker wake-ups");
+
+        runs.send_replace(1);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let busy = rec.ticks();
+        assert!(busy >= 19, "a run wakes the ticker every 50 ms: {busy}");
+
+        runs.send_replace(0);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let stopped = rec.ticks();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(rec.ticks(), stopped, "idle again: the ticker sleeps");
+        assert!(
+            stopped <= busy + 2,
+            "at most one tick after the last run: {stopped}"
+        );
+        ticker.abort();
+        assert!(!rec.path().exists() || fs::read_to_string(rec.path()).unwrap().is_empty());
     }
 
     #[test]

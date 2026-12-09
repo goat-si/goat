@@ -121,7 +121,7 @@ func (b *codeJoinBook) publish() {
 	}
 }
 func (d *Daemon) reserveCodeJoin(remote []byte, name string, c relay.Conn) (*codeJoinRequest, error) {
-	if relayOf(c) != relay.DirectLabel || !ident.ValidName(name) || d.isAccountDeleting() || d.joiningOut.Load() != 0 {
+	if !d.codeJoinPathOK(c) || !ident.ValidName(name) || d.isAccountDeleting() || d.joiningOut.Load() != 0 {
 		return nil, errNotAdmitted
 	}
 	v := d.view()
@@ -509,6 +509,51 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 		fail(err)
 		return
 	}
+	if req.Rendezvous != "" && !validRendezvousLabel(req.Rendezvous) {
+		fail(errors.New("invalid rendezvous"))
+		return
+	}
+	conn, nodeID, noise, path, err := d.codeJoinOpen(ctx, target, req.Rendezvous)
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer conn.Close(wire.CodeNormal)
+	sec, err := session.Initiate(ctx, conn, session.KindSession, nodeID, noise, d.id, nil, session.Payload{V: 1, Stream: "join-code", Name: name})
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer sec.Close(wire.CodeNormal)
+	lines := &mesh.Lines{L: sec}
+	if err = lines.Write(mesh.Msg{T: "hello", SignPub: ident.B64.EncodeToString(d.id.SignPub)}); err != nil {
+		fail(err)
+		return
+	}
+	reply(map[string]string{"t": "code", "code": session.PairCode(session.PairSAS(sec.HandshakeHash)), "node": nodeID, "path": path})
+	d.codeJoinWait(ctx, c, r, sec, lines, name, stillAlone, clear, reply, fail)
+}
+
+// codeJoinOpen opens the code join's link: the direct listener at target, else, when rendezvous names the other
+// machine's rendezvous, through a relay (codeJoinViaRelay). path is "direct" or "relay".
+func (d *Daemon) codeJoinOpen(ctx context.Context, target, rendezvous string) (relay.Conn, string, []byte, string, error) {
+	conn, nodeID, noise, err := d.codeJoinDirect(ctx, target)
+	if err == nil {
+		return conn, nodeID, noise, "direct", nil
+	}
+	if rendezvous == "" || ctx.Err() != nil {
+		return nil, "", nil, "", err
+	}
+	d.opt.Logf("code join: %s did not answer directly (%v); trying its rendezvous on the relays", target, err)
+	conn, nodeID, noise, rerr := d.codeJoinViaRelay(ctx, rendezvous)
+	if rerr != nil {
+		return nil, "", nil, "", fmt.Errorf("the other machine did not answer directly (%v) or through a relay (%v)", err, rerr)
+	}
+	return conn, nodeID, noise, "relay", nil
+}
+
+// codeJoinDirect reads /v1/node at target's direct listener (within 5 s) and opens a client socket there.
+func (d *Daemon) codeJoinDirect(ctx context.Context, target string) (relay.Conn, string, []byte, error) {
 	dialCtx := d.codeJoinDial
 	if dialCtx == nil {
 		baseDialer := &net.Dialer{Timeout: 5 * time.Second}
@@ -525,13 +570,11 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+target+"/v1/node", nil)
 	if err != nil {
-		fail(err)
-		return
+		return nil, "", nil, err
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		fail(err)
-		return
+		return nil, "", nil, err
 	}
 	defer resp.Body.Close()
 	var node struct {
@@ -540,32 +583,23 @@ func (d *Daemon) controlJoinCode(ctx context.Context, c net.Conn, r *bufio.Reade
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
 	if err != nil || len(raw) > 4096 || resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &node) != nil || !ident.ValidNodeID(node.Node) {
-		fail(errors.New("invalid node discovery response"))
-		return
+		return nil, "", nil, errors.New("invalid node discovery response")
 	}
 	noise, err := ident.DecodeKey(node.NoisePub)
 	if err != nil || ident.B64.EncodeToString(noise) != node.NoisePub {
-		fail(errors.New("invalid node discovery key"))
-		return
+		return nil, "", nil, errors.New("invalid node discovery key")
 	}
 	conn, err := relay.DialDirect(ctx, "ws://"+target, node.Node)
 	if err != nil {
-		fail(err)
-		return
+		return nil, "", nil, err
 	}
-	defer conn.Close(wire.CodeNormal)
-	sec, err := session.Initiate(ctx, conn, session.KindSession, node.Node, noise, d.id, nil, session.Payload{V: 1, Stream: "join-code", Name: name})
-	if err != nil {
-		fail(err)
-		return
-	}
-	defer sec.Close(wire.CodeNormal)
-	lines := &mesh.Lines{L: sec}
-	if err = lines.Write(mesh.Msg{T: "hello", SignPub: ident.B64.EncodeToString(d.id.SignPub)}); err != nil {
-		fail(err)
-		return
-	}
-	reply(map[string]string{"t": "code", "code": session.PairCode(session.PairSAS(sec.HandshakeHash)), "node": node.Node})
+	return conn, node.Node, noise, nil
+}
+
+// codeJoinWait is the joiner's side once the code went out: the person's confirm or cancel on the control
+// connection, the other machine's wait, refused or go, and after go the join itself.
+func (d *Daemon) codeJoinWait(ctx context.Context, c net.Conn, r *bufio.Reader, sec *session.Secure, lines *mesh.Lines, name string, stillAlone func() bool, clear func(), reply func(any), fail func(error)) {
+	var err error
 	readCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Unblock the control-socket reader goroutine if controlJoinCode exits before the client writes or closes.

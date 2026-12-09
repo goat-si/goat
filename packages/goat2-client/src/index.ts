@@ -12,12 +12,42 @@ export {
   type ReconnectBackoffOptions,
 } from "./backoff.ts";
 export { approvalRequestKind, type ApprovalRequestKind } from "./approvalKind.ts";
+export { askAnswer } from "./askAnswer.ts";
+export {
+  ATTENTION_PAGE_SIZE,
+  AttentionFeedController,
+  type AttentionBatch,
+  type AttentionWatcher,
+} from "./attentionFeed.ts";
+export {
+  ArtifactsFeedController,
+  EMPTY_ARTIFACTS_FEED,
+  artifactsScopeKey,
+  type ArtifactListRequest,
+  type ArtifactsFeed,
+  type ArtifactsScopeList,
+  type ArtifactsScopeStatus,
+  type HostStatusFeedEvent,
+  type HostStatusFeedSource,
+} from "./artifactsFeed.ts";
 export {
   BUILT_IN_SKILLS,
   isBuiltInSkillName,
   isMessageInvocableBuiltInSkill,
   type BuiltInSkillSpec,
 } from "./builtInSkills.ts";
+export {
+  BOT_RESULT_SEED_RANGES_KEPT,
+  USER_REQUEST_MESSAGE_ID_PREFIX,
+  botResultWatermarkSeed,
+  createBotNotifyDeduper,
+  createBotResultWatermarks,
+  normalizeBotBubbleText,
+  userMessageIdForRequest,
+  type BotNotifyDeduper,
+  type BotResultWatermarkSeed,
+  type BotResultWatermarks,
+} from "./botNotifyDedup.ts";
 export {
   GOAT2_PUSH_CAPABILITY,
   PHONE_PUSH_COALESCE_MS,
@@ -55,6 +85,28 @@ export {
   truncateCodePoints,
 } from "./composerContext.ts";
 export {
+  LOST_BEFORE_ANSWER,
+  connectionTransition,
+  detachWatches,
+  disconnectedCommandResult,
+  failPendingCommands,
+  foldFullSyncFrame,
+  freshThreadSubscriptions,
+  parseAccessRefusal,
+  resumeViewsAwaitingMachine,
+  reviseThreadViews,
+  settlePendingWaiters,
+  startCardsSubscription,
+  syncDeferredPanelWatches,
+  type ConnectionSnapshotFields,
+  type ConnectionTransition,
+  type FullSyncTracker,
+  type HostAccessRefusal,
+  type HostConnectionState,
+  type RemotePanelSupport,
+  type ResubscribableThreadView,
+} from "./connectionLifecycle.ts";
+export {
   createClientWatch,
   createOwnedFlags,
   type ClientWatch,
@@ -82,6 +134,23 @@ export {
   type ProjectedQuestionOption,
   type ProjectedUserInputQuestion,
 } from "./decisionProjection.ts";
+export {
+  FENCED_TEXT,
+  deriveThread,
+  presentFenced,
+  stoppedThread,
+  streamingEntries,
+  type DerivedThread,
+  type StartingInput,
+  type SteeringInput,
+  type TranscriptAsk,
+  type TranscriptBot,
+  type TranscriptChild,
+  type TranscriptEntry,
+  type TranscriptUser,
+  type TranscriptWork,
+  type WorkStep,
+} from "./deriveThread.ts";
 export { FAILED_START_SUMMARY, isFailedStartHold } from "./failedStart.ts";
 export {
   IDLE_MACHINE_OPEN,
@@ -90,7 +159,6 @@ export {
   clearInboxPartial,
   clearInboxResync,
   clearMachineOpen,
-  isUnknownOutcome,
   openMachineTracked,
   providerSubscriberCount,
   publishInboxFeed,
@@ -143,6 +211,25 @@ export {
   type UsageFeedSlot,
 } from "./feedCommands.ts";
 export {
+  FORGE_PANEL_COMMANDS,
+  createForgeCommands,
+  dispatchCommand,
+  issueWriteIsReadOnly,
+  panelCommandBody,
+  remoteGitStatusResult,
+  type CommandDispatchOptions,
+  type CommandDispatcher,
+  type CommandWaitOptions,
+  type ForgeCommandPort,
+  type ForgeCommands,
+  type ForgePanelCommandName,
+  type ForgePanelCommands,
+  type HostCommandBody,
+  type HostCommandInput,
+  type ThreadFields,
+  type ThreadTarget,
+} from "./forgeCommands.ts";
+export {
   acceptPhoneHello,
   createPhoneHandshake,
   parseInboundFrame,
@@ -154,6 +241,23 @@ export {
   type PhoneHelloRefusal,
   type RawHostFrame,
 } from "./handshake.ts";
+export {
+  apply,
+  appendStream as hostAppendStream,
+  clearEndedThreadTransient,
+  dropToolOutput,
+  emptyState,
+  emptyThread,
+  finishToolOutput,
+  isToolOutputFrame,
+  keepTail as hostKeepTail,
+  type ApplyResult,
+  type HostState,
+  type InheritedHistoryPage,
+  type InheritedHistoryState,
+  type ThreadView,
+  type ToolOutput as HostToolOutput,
+} from "./hostStore.ts";
 export {
   FLEET_SUMMARY_FIRST_FRAME_MS,
   VISIBLE_IDLE_MACHINES,
@@ -184,6 +288,12 @@ export {
   type FleetUsageState,
 } from "./fleetUsage.ts";
 export {
+  FleetUsageFeedController,
+  type FleetUsageFeed,
+  type HostStatusSource,
+  type HostStatusSourceEvent,
+} from "./fleetUsageFeed.ts";
+export {
   LIVE_HEADS_STALE_AFTER_MS,
   applyLiveHeadsFrame,
   createLiveHeadsState,
@@ -203,6 +313,7 @@ export {
   type LiveHeadsState,
   type MachineLiveHeads,
 } from "./liveHeads.ts";
+export { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 export {
   COUNTER_LIVE_MS,
   COUNTER_RECENT_MS,
@@ -242,6 +353,56 @@ export {
   type OpenMachineOnce,
 } from "./machineInterest.ts";
 export {
+  DEFAULT_MEMORY_SUBSCRIBE_TIMEOUT_MS,
+  MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
+  MEMORY_FOLDERS,
+  MEMORY_L1_FILES,
+  MemoryStatusFeedController,
+  buildMemoryCommandBody,
+  classifyMemoryCommandError,
+  execMemoryCommand,
+  isRecord,
+  memoryCancelDream,
+  memoryCompact,
+  memoryDreamNow,
+  memoryEffectivePrompt,
+  memoryForget,
+  memoryListFiles,
+  memoryListHistoryRuns,
+  memoryReadFile,
+  memoryRebuildIndex,
+  memoryRemoveFile,
+  memoryRevertRun,
+  memorySearch,
+  memorySemanticAction,
+  memorySyncNow,
+  memoryWriteFile,
+  optionalField,
+  pickField,
+  readBool,
+  readMemoryStatusDetail,
+  readNonEmptyString,
+  readString,
+  readStringArray,
+  runMemoryCommand,
+  updateBotMemoryIsolation,
+  updateMemorySettings,
+  watchMemoryStatus,
+  type MemoryBodyLike,
+  type MemoryClientLike,
+  type MemoryCommandBody,
+  type MemoryCommandErrorKind,
+  type MemoryCommandOutcome,
+  type MemoryConnectionState,
+  type MemoryDreamStage,
+  type MemoryFrameSource,
+  type MemorySemanticActionKind,
+  type MemoryStatusDetail,
+  type MemoryStatusFeed,
+  type MemoryStatusTransport,
+  type MemoryWriteFileOutcome,
+} from "./memoryFeed.ts";
+export {
   Outbox,
   collectAcceptedClientRequestIds,
   createStorageOutbox,
@@ -256,6 +417,15 @@ export {
   type ThreadConfirmationTracker,
   type ThreadConfirmationTrackerOptions,
 } from "./outbox.ts";
+export {
+  PHONE_PAIRING_OUTCOME_COPY,
+  PhonesFeedController,
+  phoneCommandMessage,
+  phonesFullMessage,
+  type PhonePairing,
+  type PhonePairingEnd,
+  type PhonesFeed,
+} from "./phonesFeed.ts";
 export type { HostTransportPort, StoragePort, TimerPort } from "./ports.ts";
 export { PLAN_MODE_ENABLED } from "./planMode.ts";
 export {
@@ -314,6 +484,12 @@ export {
   type RemoteHostCapabilities,
   type RemoteHostCapabilityFlag,
 } from "./remoteCaps.ts";
+export {
+  RemoteProjectsFeedController,
+  hostOutdatedMessage,
+  type MachineProjectsFeed,
+  type MachineProjectsState,
+} from "./remoteProjectsFeed.ts";
 export { safeHttpUrl } from "./safeHttpUrl.ts";
 export {
   DEFAULT_HOST_SETTINGS,
@@ -329,6 +505,30 @@ export {
   type SilenceWatchdog,
   type SilenceWatchdogOptions,
 } from "./silenceWatchdog.ts";
+export {
+  CACHE_CARDS_MAX,
+  CACHE_THREADS_MAX,
+  SNAPSHOT_CACHE_DEBOUNCE_MS,
+  SNAPSHOT_CACHE_IDLE_TIMEOUT_MS,
+  addCardWatcher,
+  buildSnapshotCachePayload,
+  createSnapshotCacheStore,
+  markCardWatchers,
+  shouldWakeAllCardWatchers,
+  stageCardWrite,
+  wakeCardWatcher,
+  type CacheableThreadView,
+  type CardDraft,
+  type CardWatchChanges,
+  type CardWatchClock,
+  type CardWatcherEntry,
+  type CardWatchPorts,
+  type IdlePort,
+  type SnapshotCacheLimits,
+  type SnapshotCachePayload,
+  type SnapshotCacheStore,
+  type SnapshotCacheStoreOptions,
+} from "./snapshotCache.ts";
 export { loadStoredJson, saveStoredJson } from "./storage.ts";
 export {
   applyChildReportedDraft,
@@ -359,6 +559,52 @@ export {
   type SubagentTimePort,
   type SubagentTurnItemStatus,
 } from "./subagents.ts";
+export {
+  THREAD_WRONG_FRAME_MESSAGE,
+  acquireThreadWatch,
+  attachmentUploadUrlAnswer,
+  attachmentUploadUrlCommand,
+  clearAllAgentCursors,
+  clearBrowserOwners,
+  clearThreadAgentCursors,
+  closeThreadView,
+  notifyThreadAgentCursor,
+  planReadOlder,
+  releaseThreadWatch,
+  requestHistoryPage,
+  requestVcs,
+  subscribeAgentCursor,
+  subscribeAgentCursorReset,
+  subscribeBrowserOwners,
+  subscribeThreadAgentCursor,
+  threadAgentCursor,
+  threadAgentCursors,
+  uploadHttpBase,
+  vcsAnswerValue,
+  vcsRequestFrame,
+  withThreadTarget,
+  type AgentCursorRegistry,
+  type AttachmentUploadUrlAnswer,
+  type BrowserOwnerEvent,
+  type BrowserOwnerFrame,
+  type BrowserOwnerRegistry,
+  type DesktopCursorSelector,
+  type HistoryPage,
+  type HistoryPagePorts,
+  type HistoryPageWaiter,
+  type InheritedCursor,
+  type OlderPageThread,
+  type ReadOlderPlan,
+  type ReadPageFrame,
+  type ThreadTarget,
+  type VcsAnswerFrame,
+  type VcsAnswerValue,
+  type VcsRequestFrame,
+  type VcsRequestInput,
+  type VcsRequestPorts,
+  type VcsRequestType,
+  type VcsWaiter,
+} from "./threadCommands.ts";
 export {
   FINISHED_OUTPUTS_KEPT,
   appendStream,
@@ -402,6 +648,25 @@ export {
 export { utf8ByteLength } from "./utf8.ts";
 export { parseUsageLedgerCommandValue, parseUsageLedgerSnapshot } from "./usageLedger.ts";
 export {
+  TERMINAL_INPUT_CHUNK_UNITS,
+  TERMINAL_INPUT_MAX_QUEUED_UNITS,
+  commandValueAnswer,
+  createWorkspaceCommands,
+  legacyWorktreeWriteBlocked,
+  searchThreadsBody,
+  splitTerminalInput,
+  writeTerminalInput,
+  type CommandAnswer,
+  type LegacyWorktreeRules,
+  type TerminalGridSize,
+  type TerminalInputFrame,
+  type TerminalInputPort,
+  type TerminalInputQueue,
+  type WorkspaceCommandPort,
+  type WorkspaceCommands,
+  type WorkspaceScope,
+} from "./workspaceCommands.ts";
+export {
   CLIENT_FRAME_MAX_BYTES,
   HOST_SILENCE_TIMEOUT_MS,
   HOST_TYPES,
@@ -441,3 +706,36 @@ export {
   rejectedCommandType,
   unsupportedCommandResult,
 } from "./unsupportedCommand.ts";
+export {
+  attributeAnonymousRejection,
+  type AnonymousRejectionContext,
+  type RejectionAttribution,
+  type RejectionGroup,
+} from "./rejectionAttribution.ts";
+export {
+  cleanupLostResult,
+  cleanupRunFailedResult,
+  commandTimeoutResult,
+  commandValueAnswer,
+  failedCommandResult,
+  isUnknownOutcome,
+  isUnsupportedCommandError,
+  noAnswerResult,
+  notConnectedResult,
+  parseAppearanceRead,
+  parseAppearanceUpdate,
+  parseErrorAnswer,
+  pendingStartResult,
+  refusedAnswer,
+  uncertainMutationResult,
+  uncertainStartMessage,
+  uncertainStartResult,
+  type RefusedAnswer,
+  type ValueAnswer,
+} from "./commandAnswer.ts";
+export {
+  INITIAL_COMPUTER_USE_STATE,
+  foldComputerUseState,
+  type ComputerUseStateFrame,
+  type ComputerUseStateSnapshot,
+} from "./computerUseState.ts";

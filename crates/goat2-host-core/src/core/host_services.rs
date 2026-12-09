@@ -433,7 +433,7 @@ impl Host {
         };
         let task = tokio::spawn(async move {
             const STRAY_SCAN_INTERVAL: Duration = Duration::from_secs(5 * 60);
-            let mut interval = tokio::time::interval(STRAY_SCAN_INTERVAL);
+            let mut interval = goat2_host_kit::util::interval_after(STRAY_SCAN_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;

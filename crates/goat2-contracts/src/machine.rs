@@ -844,6 +844,18 @@ pub struct FleetSnapshot {
     #[ts(optional, as = "Option<Vec<FleetAlert>>")]
     #[schemars(length(max = 256), extend("uniqueItems" = true))]
     pub alerts: Vec<FleetAlert>,
+    /// The replicated control record as this host sees it (P4-15): state, term, leader, Home, voters and quorum.
+    /// Absent while this host runs no control record (disabled or stopped); null is invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "crate::FleetControlPlane")]
+    pub control_plane: Option<crate::FleetControlPlane>,
+    /// The Home machine and the voters behind it, once the control record has set Home (P4-15). Absent otherwise;
+    /// null is invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "crate::FleetHome")]
+    pub home: Option<crate::FleetHome>,
 }
 impl<'de> Deserialize<'de> for FleetSnapshot {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -855,6 +867,10 @@ impl<'de> Deserialize<'de> for FleetSnapshot {
             relay: Option<FleetRelayUsage>,
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             alerts: Option<Vec<FleetAlert>>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            control_plane: Option<crate::FleetControlPlane>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            home: Option<crate::FleetHome>,
         }
         let r =
             Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid FleetSnapshot"))?;
@@ -866,6 +882,8 @@ impl<'de> Deserialize<'de> for FleetSnapshot {
             machines: r.machines,
             relay: r.relay,
             alerts,
+            control_plane: r.control_plane,
+            home: r.home,
         })
     }
 }

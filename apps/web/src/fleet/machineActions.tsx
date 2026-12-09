@@ -7,7 +7,7 @@ import { HostErrorText } from "../i18n/HostErrorText";
 // sends trust_machine; without one the recovery is "Forget device" on the replaced machine's own row (forget_machine).
 // Both ask first through the app-root ConfirmDialogHost (lane neon 8a5139c3d6). It is a security notice, so it is red
 // (v1 FleetConsole ALERT_DOT destructive), never needs-you blue (owner 2026-11-30).
-import { useCallback, useMemo, useSyncExternalStore, type CSSProperties } from "react";
+import { useSyncExternalStore, type CSSProperties } from "react";
 import { webT, useWebT } from "../i18n/index.ts";
 import type { FleetAlert, FleetSnapshot } from "@goat2/contracts-rs";
 import { confirmDialog } from "@v1/surfaces";
@@ -101,7 +101,7 @@ export function useMachineActions(): MachineActions {
   const client = useClient();
   const store = storeFor(client);
   const { pending, errors } = useSyncExternalStore(store.subscribe, store.get, store.get);
-  const run = useCallback((key: string, question: string, send: () => Promise<CommandResult>) => {
+  const run = (key: string, question: string, send: () => Promise<CommandResult>) => {
     void confirmDialog(question, { variant: "destructive" }).then(async (confirmed) => {
       // Asked twice (Fleet and Settings) while the first is in flight: the one request already covers it.
       if (!confirmed || store.get().pending.has(key)) return;
@@ -110,17 +110,17 @@ export function useMachineActions(): MachineActions {
       // Success needs no line: the next fleet snapshot drops the alert or shows the machine offline.
       store.update((s) => withError(withPending(s, key, false), key, message));
     });
-  }, [store]);
-  const trust = useCallback((alert: FleetAlert) => {
+  };
+  const trust = (alert: FleetAlert) => {
     const question = trustQuestion(alert);
     const holder = alert.holder;
     if (question === null || holder === undefined) return;
     run(alert.key, question, () => client.command({ type: "trust_machine", penNodeId: alert.machine.nodeId, deviceId: holder.nodeId }));
-  }, [client, run]);
-  const forget = useCallback((machine: { readonly nodeId: string; readonly name: string }) => {
+  };
+  const forget = (machine: { readonly nodeId: string; readonly name: string }) => {
     run(forgetKey(machine.nodeId), forgetQuestion(machine.name), () => client.command({ type: "forget_machine", nodeId: machine.nodeId }));
-  }, [client, run]);
-  return useMemo(() => ({ trust, forget, pending, errors }), [trust, forget, pending, errors]);
+  };
+  return { trust, forget, pending, errors };
 }
 
 const BUTTON: CSSProperties = {

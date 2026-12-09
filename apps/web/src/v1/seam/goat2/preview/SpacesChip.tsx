@@ -35,6 +35,7 @@ export interface SpacesChipProps {
   readonly activeSurfaceKind: string | null;
   readonly mode?: "inline" | "sheet" | undefined;
   readonly cards?: Readonly<Record<string, ThreadCard>> | undefined;
+  /** Opens the space's thread by its store key (spaceThreadKey), which the caller opens as it is. */
   readonly onOpenThread?: ((threadId: string) => void) | undefined;
 }
 

@@ -152,28 +152,12 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         {
             return crate::core::interaction_mode_escalation_denied_error("Remote task");
         }
-        let mut model_selection = if requested_model.is_some()
-            || requested_instance.is_some()
-            || requested_options.is_some()
-        {
-            Some(ModelSelection {
-                instance_id: goat2_contracts::ProviderInstanceId::new(
-                    requested_instance.unwrap_or_else(|| {
-                        caller_card
-                            .engine
-                            .model_selection
-                            .instance_id
-                            .as_str()
-                            .to_owned()
-                    }),
-                ),
-                model: requested_model
-                    .unwrap_or_else(|| caller_card.engine.model_selection.model.clone()),
-                options: requested_options,
-            })
-        } else {
-            None
-        };
+        let mut model_selection = crate::api::child_options::remote_child_selection(
+            &caller_card.engine.model_selection,
+            requested_instance,
+            requested_model,
+            requested_options,
+        );
         if caller_is_plan {
             let effective_runtime_mode = start_runtime_mode(
                 args.runtime_mode.clone(),
@@ -253,6 +237,10 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         {
             return refused;
         }
+        let model_selection = match SentLaunch::pinned(sent.as_ref(), host, model_selection) {
+            Ok(selection) => selection,
+            Err(refused) => return refused,
+        };
         let result = launch_on_remote_peer(
             host,
             caller,

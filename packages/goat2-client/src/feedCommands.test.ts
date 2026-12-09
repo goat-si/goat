@@ -5,7 +5,6 @@ import {
   NO_STORAGE_CLEANUP_FEED,
   armInboxPartialStall,
   clearMachineOpen,
-  isUnknownOutcome,
   openMachineTracked,
   publishInboxFeed,
   publishProviderFeed,
@@ -37,6 +36,7 @@ import {
   type StorageCleanupSlot,
   type UsageFeedSlot,
 } from "./feedCommands.ts";
+import { isUnknownOutcome } from "./commandAnswer.ts";
 import type { TimerPort } from "./ports.ts";
 import type { CommandResult } from "./wire.ts";
 

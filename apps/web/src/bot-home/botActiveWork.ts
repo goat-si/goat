@@ -5,6 +5,7 @@ import { workerThreads } from "../host/cardSelectors.ts";
 import { useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
+import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
 
 export interface BotActiveWorkItem {
   /** The worker's store key (what onOpenTask takes), never the bare card id. */
@@ -32,6 +33,7 @@ function sameItems(a: readonly BotActiveWorkItem[], b: readonly BotActiveWorkIte
 
 /** The bot's running workers; re-renders only when that list (keys or titles) changes. */
 export function useBotActiveWork(botThreadKey: string | null): readonly BotActiveWorkItem[] {
-  return useHostSelector((s) => (botThreadKey === null ? EMPTY : botActiveWorkItems(workerThreads(s.state, botThreadKey))), sameItems);
+  const localNodeId = useLocalNodeId(botThreadKey !== null);
+  return useHostSelector((s) => (botThreadKey === null ? EMPTY : botActiveWorkItems(workerThreads(s.state, botThreadKey, localNodeId))), sameItems);
 }
 

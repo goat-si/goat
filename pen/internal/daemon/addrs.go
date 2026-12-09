@@ -74,11 +74,12 @@ func tailscaleAddr(a IfaceAddr, v6 map[string]bool) bool {
 }
 
 // advertisedEndpoints is what this node's addrs record should hold: its Tailscale addresses and Options.DirectAddrs
-// that a backend listener serves (backendListeners), each with that listener's port, canonical and sorted, at most 8;
-// none when no listener runs. A wildcard listener serves every address; a listener bound to one IP (a tailnet
-// listener, a configured address) serves that IP only, so an address no listener serves is never advertised.
+// that a backend listener serves (backendListeners), or on Windows that the tailscale serve route in front of the
+// loopback backend covers (reachable, serve.go), each with that port, canonical and sorted, at most 8; none when
+// nothing serves. A wildcard listener serves every address; a listener bound to one IP (a tailnet listener, a
+// configured address) serves that IP only, so an address no listener serves is never advertised.
 func (d *Daemon) advertisedEndpoints() []string {
-	listeners := d.backendListeners()
+	listeners := d.reachable()
 	if len(listeners) == 0 {
 		return nil
 	}
