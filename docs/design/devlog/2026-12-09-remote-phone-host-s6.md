@@ -103,3 +103,20 @@ Round 1 **FAIL**, four P1s, all folded into the build (no second plan round; the
 P2s taken: B's Phone Use skill switch (`skill_disabled`) checked on the owner; caller thread id bounded (`[A-Za-z0-9_.-]`, 1-128) under the `peer:<node>:` prefix; the owner's refusal **text** never becomes a sender string (fixed table by code; only `^[a-z][a-z0-9_]{1,63}$` tokens are interned, capped at 256); `is_agent_write` = control-level methods only, so a fenced-out bot can still stop or release; the owner switch is a local-bearer setter (`set_remote_agent_physical_devices`), not a `DeviceConfigureInput` field.
 P2s recorded, not changed: INV-4 is a wire proof for **secrets** (no fill method, no handle/secret key on any method); `phone.type` / `pressKey` / `waitFor` text is keystrokes the model already has, not a vault channel. Pre-existing: a thread launched on B with `LaunchThread` (RemoteDispatch) drives B's phones as a local thread, outside `remoteLiveAccess`; this slice does not change that path.
 Invariant 5 of the device plan ("agents never reach take/release/input") is about the person live-view surfaces; this slice is the agent route, gated by the same owner level.
+
+## C-gate (codex `xai/grok-4.7` xhigh, thread `thr_965e371c0e13cda9a2c1fca67f270e68`)
+
+Round 1 **FAIL** on one P1; the reviewer confirmed all four A-gate folds in code. Fixed without a second round (repo
+rule: round 2 only after a P0/P1 and at most two; the fix is covered by new red tests below):
+
+| # | Sev | Finding | Fix |
+|---|---|---|---|
+| 1 | P1 | A `PhoneCall` could inject input under another holder's lease: the owner copied the peer's `controlEpoch`, the phone guards check the epoch number only, a missing epoch is adopted, and a view-level bind disclosed the lease epoch | Owner reads its own lease (`PhoneEngine::control_lease`, `Goat2PhoneEngine` from `adapter.lock_state`); tap, type, swipe, press, pressKey and openApp need the lease owned by `screen-cell:peer:<node>:<thread>` and run under **its** epoch (the request's is ignored); otherwise `control_not_held`, nothing sent. Another holder's `owner` / `controlEpoch` are stripped from bind `control` and describe `locks`. Tests: `input_needs_the_callers_own_lease_and_answers_never_leak_anothers` (epoch N, wrong epoch, none), two-host `input_under_another_holders_lease_never_reaches_the_phone` |
+| 2 | P2 | An error frame after the handler ran (`payload_too_large`) was reported `NotSent` | Only pre-run refusals (`not_allowed`, `bad_frame`, `invalid_request`, brain fence) are `NotSent`; any other error frame is "sent" (`Unknown` for non-read methods) |
+| 3 | P2 | Machine A's computer use emergency stop did not halt remote input | The transport refuses control-level calls before dialing while A's `computer_use_state.emergency_stopped` is set (`computer_use_emergency_stopped`, nothing sent), with or without a local phone engine |
+
+Admission order on the owner is now: early `admit` (accurate reason) -> device class -> own lease -> final `admit`
+immediately before the engine (no await between) -> engine.
+GOAT 1 (reviewer): `device.*` are `hostRoutable: false` (`packages/v1/contracts/src/agentSurface/entries/device.ts:15`);
+v1 also boots/attaches and closes a simulator per thread (`device.ts:48-90`). This slice drives an already booted
+simulator or emulator on the peer; remote `device.open` / `device.close` stay follow-up work.
