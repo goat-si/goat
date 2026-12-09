@@ -4,8 +4,8 @@
 // does not trust (another origin, a subframe) only ever gets the empty endpoint, so the token never leaves the app.
 
 /**
- * pending: the host is starting or restarting (the page shows "connecting"); ready: wsUrl and token are set; down: the
- * host is not coming by itself (blocked, stuck, crash loop, exited, quitting; the page shows "offline").
+ * pending: the host is about to start, starting or restarting (the page shows "connecting"); ready: wsUrl and token are
+ * set; down: the host is not coming by itself (blocked, stuck, crash loop, exited, quitting; the page shows "offline").
  */
 export type HostEndpointStatus = "pending" | "ready" | "down";
 
@@ -17,7 +17,9 @@ export interface HostEndpoint {
 
 export const NO_HOST_ENDPOINT: HostEndpoint = Object.freeze({ wsUrl: null, token: null, status: "pending" });
 const HOST_DOWN: HostEndpoint = Object.freeze({ wsUrl: null, token: null, status: "down" });
-const PENDING_PHASES = new Set(["starting", "restarting"]);
+// "stopped" is the supervisor's phase before its first start (the window loads while the start still waits for the
+// login shell and the passkey bridge) and after it stopped at quit.
+const PENDING_PHASES = new Set(["stopped", "starting", "restarting"]);
 
 /** The host state fields the endpoint depends on (HostSupervisor's HostState). */
 export interface HostEndpointState {

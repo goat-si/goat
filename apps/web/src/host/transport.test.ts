@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketTransport } from "./transport.ts";
 import { readSendTrace, sendTraceDigest } from "./sendTrace.ts";
+import { HostClient } from "./client.ts";
+import { memoryStorage } from "./outbox.ts";
 
 class FakeSocket {
   static OPEN = 1;
@@ -326,7 +328,8 @@ describe("WebSocketTransport endpoint handover without reload (P4-A)", () => {
 
     transport.close();
     expect(unsubscribed).toBe(true);
-    expect(states).toEqual(["connecting", "open", "connecting", "open"]);
+    // The restart reads as a disconnect ("closed") before the new connection, so the client's cleanup runs.
+    expect(states).toEqual(["connecting", "open", "closed", "connecting", "open"]);
   });
 
   it("drops the socket at once when the endpoint is cleared and tells a host that is down", () => {
@@ -334,8 +337,11 @@ describe("WebSocketTransport endpoint handover without reload (P4-A)", () => {
     vi.stubGlobal("WebSocket", FakeSocket);
     const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "");
     FakeSocket.instances[0]!.open();
+    const states: string[] = [];
+    transport.onState((state) => states.push(state));
     transport.setEndpoint(null, null, "pending");
     expect(transport.state).toBe("connecting");
+    expect(states).toEqual(["closed", "connecting"]);
     expect(FakeSocket.instances[0]!.readyState).toBe(3);
     transport.setEndpoint(null, null, "down");
     expect(transport.state).toBe("closed");
@@ -358,5 +364,21 @@ describe("WebSocketTransport endpoint handover without reload (P4-A)", () => {
     const auth = fetchMock.mock.calls.map(([, init]) => (init as RequestInit).headers as Record<string, string>);
     expect(auth.map((headers) => headers.Authorization)).toEqual(["Bearer token-one", "Bearer token-two"]);
     transport.close();
+  });
+});
+
+describe("HostClient on a desktop transport that rebinds (P4-A)", () => {
+  it("settles a retained command when the host restarts, instead of leaving it pending forever", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "");
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    FakeSocket.instances[0]!.open();
+    expect(client.getSnapshot().connection).toBe("open");
+    // delete_thread is retained while connected: only a disconnect settles it.
+    const result = client.command({ type: "delete_thread", clientRequestId: "c-1", threadId: "t-1" } as never);
+    transport.setEndpoint(null, null, "pending");
+    await expect(result).resolves.toMatchObject({ ok: false });
+    expect(client.getSnapshot().connection).toBe("connecting");
+    client.close();
   });
 });

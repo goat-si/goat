@@ -8,7 +8,7 @@ describe("host endpoint", () => {
 
   it("is the address and token of a ready host only", () => {
     assert.deepEqual(hostEndpointOf({ phase: "ready", announce, token: "t1" }), { wsUrl: announce.wsUrl, token: "t1", status: "ready" });
-    for (const phase of ["starting", "restarting"]) {
+    for (const phase of ["stopped", "starting", "restarting"]) {
       assert.equal(hostEndpointOf({ phase, announce, token: "t1" }), NO_HOST_ENDPOINT, phase);
     }
     for (const phase of ["blocked", "stuck", "crash-loop", "exited", "stopping"]) {

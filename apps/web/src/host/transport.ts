@@ -120,6 +120,9 @@ export class WebSocketTransport implements Transport {
       if (url === null) this.setWaitingState(waiting);
       return;
     }
+    // A live or opening connection to the old endpoint ends as a disconnect: listeners see "closed" first, so the
+    // client runs its disconnect cleanup (outbox, pending commands, watches) before it binds to the new host.
+    const hadConnection = this.ws !== null || this.ticketAbort !== null || this.state === "open";
     this.url = url;
     this.token = nextToken;
     this.connectGen++;
@@ -129,6 +132,7 @@ export class WebSocketTransport implements Transport {
     const ws = this.ws;
     this.ws = null;
     ws?.close();
+    if (hadConnection && this.state !== "closed") this.setState("closed");
     this.backoff.reset();
     if (url === null) {
       this.setWaitingState(waiting);

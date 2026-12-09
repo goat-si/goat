@@ -11,7 +11,7 @@ import {
   type VoicePreferences,
 } from "../voice/voicePreferences.ts";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
-import { desktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
+import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import {
   CARD_STYLE,
   CardHeader,
@@ -156,10 +156,27 @@ export function refreshSpeechStatus(fetchImpl: typeof fetch = fetch): Promise<vo
 export function resetSpeechStatusForTest(): void {
   statusSnapshot = { phase: "idle" };
   inFlightRefresh = null;
+  stopEndpointWatch?.();
+  stopEndpointWatch = null;
   notifyStatusListeners();
 }
 
+// The desktop window loads before the local host is ready and is not reloaded for it (P4-A): read the status again
+// whenever the host's endpoint changes, so an "offline" answer from before the host was up does not stay.
+let stopEndpointWatch: (() => void) | null = null;
+function watchHostEndpoint(): void {
+  if (stopEndpointWatch !== null) return;
+  stopEndpointWatch = subscribeDesktopHostEndpoint(() => {
+    if (statusListeners.size === 0) {
+      statusSnapshot = { phase: "idle" };
+      return;
+    }
+    void (inFlightRefresh ?? Promise.resolve()).then(() => refreshSpeechStatus());
+  });
+}
+
 function subscribeSpeechStatus(listener: () => void): () => void {
+  watchHostEndpoint();
   statusListeners.add(listener);
   if (statusSnapshot.phase === "idle" && inFlightRefresh === null) {
     void refreshSpeechStatus();
