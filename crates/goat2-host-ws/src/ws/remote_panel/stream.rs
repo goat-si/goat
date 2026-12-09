@@ -31,9 +31,10 @@ mod panel_stream;
 mod tests;
 mod unary;
 
+#[cfg(test)]
+pub(super) use self::panel_stream::is_terminal_stream_error;
 pub(super) use self::panel_stream::{
-    OpenPanelError, StreamKind, is_terminal_stream_error, open_panel_stream_detailed,
-    write_message, write_text,
+    OpenPanelError, StreamKind, open_panel_stream_detailed, write_message, write_text,
 };
 use self::panel_stream::{StreamCommands, extract_live_view_req_id, forward_panel_stream};
 pub(super) use self::unary::forward_unary;
