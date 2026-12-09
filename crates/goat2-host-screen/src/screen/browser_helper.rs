@@ -126,6 +126,7 @@ use self::client::*;
 pub use self::config::{BrowserHelperConfig, BrowserHelperReadiness};
 use self::discovery::*;
 pub use self::fallback::FallbackTabPort;
+pub(crate) use self::fallback::request_tab;
 use self::generation::*;
 use self::inner::*;
 use self::io::*;
