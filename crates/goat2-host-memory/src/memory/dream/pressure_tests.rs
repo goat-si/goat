@@ -466,6 +466,7 @@ async fn wait_for_stamp(svc: &MemoryService) -> Option<String> {
         {
             return Some(stamp);
         }
+        // discipline-allow: test-fixed-sleep bounded 10 s poll for the stamp, no child process
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     None
@@ -479,14 +480,9 @@ async fn red_first_pressure_trigger_needs_the_scheduler_and_retries_after_a_busy
 
     // Without the automatic dream scheduler, triggers are ignored.
     svc.maybe_trigger_pressure_dream();
-    tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
-        svc.dream_engine()
-            .cursor_store()
-            .load()
-            .unwrap()
-            .last_pressure_dream_at
-            .is_none()
+        !svc.pressure_trigger_armed(),
+        "no worker spawned, nothing pending"
     );
 
     let handle = svc.start_transactional_dream_scheduler(Duration::from_secs(3_600));
@@ -494,7 +490,12 @@ async fn red_first_pressure_trigger_needs_the_scheduler_and_retries_after_a_busy
     svc.dream_engine().running.store(true, Ordering::SeqCst);
     svc.maybe_trigger_pressure_dream();
     svc.maybe_trigger_pressure_dream();
+    // discipline-allow: test-fixed-sleep negative window: nothing may run while the slot is held, however slow the machine
     tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        svc.pressure_trigger_armed(),
+        "the coalesced request is kept"
+    );
     assert!(
         svc.dream_engine()
             .cursor_store()

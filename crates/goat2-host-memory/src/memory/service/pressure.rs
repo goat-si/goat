@@ -16,6 +16,12 @@ pub(super) fn is_shared_l1_path(path: &str) -> bool {
 }
 
 impl MemoryService {
+    /// Whether a Pressure Dream request is pending or a worker owns one (tests only).
+    #[cfg(test)]
+    pub(crate) fn pressure_trigger_armed(&self) -> bool {
+        self.pressure_pending.load(Ordering::SeqCst) || self.pressure_worker.load(Ordering::SeqCst)
+    }
+
     /// Runs a zero-LLM Pressure Dream when a shared L1 slot is at least 80% full, the 1-hour
     /// pressure spacing has passed and no other dream holds the slot. Skips report why.
     pub async fn run_pressure_dream_if_due(
