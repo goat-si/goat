@@ -323,6 +323,11 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "dev_import_report" => roundtrip::<DevImportReport>(value),
         "git_pull_request" => roundtrip::<GitPullRequest>(value),
         "git_pull_result" => roundtrip::<GitPullResult>(value),
+        "mcp_oauth_status_response" => roundtrip::<McpOAuthStatusResponse>(value),
+        "mcp_oauth_login_request" => roundtrip::<McpOAuthLoginRequest>(value),
+        "mcp_oauth_login_response" => roundtrip::<McpOAuthLoginResponse>(value),
+        "mcp_oauth_revoke_request" => roundtrip::<McpOAuthRevokeRequest>(value),
+        "mcp_oauth_error_body" => roundtrip::<McpOAuthErrorBody>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -615,6 +620,11 @@ fn schema(root: &str) -> Value {
         "dev_import_report" => s!(DevImportReport),
         "git_pull_request" => s!(GitPullRequest),
         "git_pull_result" => s!(GitPullResult),
+        "mcp_oauth_status_response" => s!(McpOAuthStatusResponse),
+        "mcp_oauth_login_request" => s!(McpOAuthLoginRequest),
+        "mcp_oauth_login_response" => s!(McpOAuthLoginResponse),
+        "mcp_oauth_revoke_request" => s!(McpOAuthRevokeRequest),
+        "mcp_oauth_error_body" => s!(McpOAuthErrorBody),
         _ => panic!("unknown root {root}"),
     }
 }
