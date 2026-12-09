@@ -111,7 +111,40 @@ listed under NOT RUN in this devlog and the PR.
 | goat2_fix_4763_windows_host_hardening | #4763 lane | this fix | see PR |
 
 ## Verification Proofs
-Pending (Build/Check phases).
+Plan audit round 2 (reject, 2 P1) folded during Build: Context's own host dataDir comparisons use Windows path
+equality (crates/goat2-host-service/src/service/windows.rs same_dir), and the spawn-time retry without breakaway
+re-checks the job (windows_detached.rs spawn_with_checked_fallback). C-gate review round 1 (codex gpt-6.1-terra
+xhigh, reject, 1 P1, 2 P2) fixed in eb3c40c1ba: fallback_verdict refuses any kill-on-close job once breakaway was
+actually refused; pick_spelling refuses two spellings even when one is exact; fold_windows_case is one-to-one.
+
+Red first (each failed on the base behaviour, then passed): a_non_ascii_task_reads_back_under_an_oem_console
+("invalid UTF-8 output"), rename_aside_reports_a_failed_restore, an_empty_folder_left_at_the_link_counts_as_absent,
+a_failed_first_install_removes_its_task_and_junction, uninstall_removes_the_stable_path_junction,
+a_placement_refusal_stops_nothing, a_host_reporting_another_case_of_the_data_dir_is_the_service,
+a_task_naming_the_exe_and_account_in_another_case_is_owned,
+a_closed_session_during_the_windows_activation_is_proven_by_its_receipt,
+the_installer_uses_literal_paths_the_raw_user_path_and_lock_retries, and the round-1 review regressions.
+
+Gates on the final head (macOS host):
+- cargo test -p goat2-host-service: 480 passed, 0 failed, 1 ignored (ignored before this change).
+- cargo clippy -p goat2-host -p goat2-host-service --all-targets -- -D warnings: clean.
+- cargo clippy -p goat2-host-service --all-targets --target x86_64-pc-windows-msvc -- -D warnings: clean (ring's C
+  build satisfied by scratch header stubs and an empty archiver; only the Rust is checked, nothing links).
+- cargo fmt --all --check, pnpm check:ratchets (rust-file-lines-over-1000 230/230), node scripts/check-discipline.ts
+  origin/goat2 HEAD (0 findings), python3 scripts/v1-lift.py --check (0 problems),
+  node --test scripts/release/fetch-server-runtime.test.ts (3 passed).
+
+NOT RUN: any Windows execution: the windows-only unit tests (windows_process, windows_system), Task Scheduler COM
+queries, QueryFullProcessImageNameW across an elevation boundary, job limit queries, Defender lock timing, junction
+rename, Win32_Process.Create surviving a Windows OpenSSH disconnect, and install-goat2-server.ps1 under Windows
+PowerShell 5.1 (no Windows build machine or pwsh in this lane). Windows-target check of goat2-host (sqlite and zstd C
+builds need a Windows sysroot; the PR's Fast Windows Rust check runs cargo xwin).
 
 ## Open Gaps
 - Windows PowerShell 5.1 MAX_PATH during archive extraction is unchanged (needs a Windows run to measure).
+- The stop wait still asks the Task Scheduler COM API for the EnginePID through PowerShell each poll; the old process
+  check now uses Win32.
+- Job limits are read for the job this process is in; limits of an enclosing job are not visible, which is why the
+  spawn-time retry refuses every kill-on-close job.
+- The remote powershell.exe in SSH commands is resolved by the remote DefaultShell (cmd.exe, PowerShell or Git Bash
+  expand environment variables differently), so it is not pinned to System32.
