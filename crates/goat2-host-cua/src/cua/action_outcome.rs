@@ -583,9 +583,50 @@ const REFUSAL_CODES: &[(&str, &str)] = &[
 
 /// v1 DriverToolResult.
 pub struct DriverToolResult<'a> {
+    /// The driver tool that answered, when the reader knows it. A value write (see
+    /// [VALUE_WRITE_TOOLS]) is confirmed only with read-back proof.
+    pub tool: Option<&'a str>,
     pub is_error: bool,
     pub text: &'a str,
     pub structured: &'a Value,
+}
+
+/// Driver tools whose `confirmed` says a value landed in a control. The pinned driver core
+/// publishes their `confirmed` only after it compared a fresh read of the value with the request
+/// (goat-cu `cua-driver-core` `action_record.rs`, `legacy_has_publishable_readback`), so the
+/// host asks for the same proof before it reports one as confirmed.
+pub const VALUE_WRITE_TOOLS: &[&str] = &["type_text", "type_text_chars", "set_value"];
+
+/// Evidence kinds that read the written value back (the driver contract's projected kinds).
+/// `window_change` is left out: a window that opened says nothing about the field's value.
+const VALUE_READBACK_EVIDENCE: &[&str] = &[
+    "value_readback",
+    "accessibility_readback",
+    "browser_readback",
+];
+
+pub fn is_value_write_tool(tool: Option<&str>) -> bool {
+    tool.is_some_and(|tool| VALUE_WRITE_TOOLS.contains(&tool))
+}
+
+/// Whether a driver's `confirmed` for a value write carries read-back proof: the legacy
+/// `verified: true` every pinned driver sends with a trusted read-back, or an `evidence` entry of a
+/// read-back kind. An explicit `verified: false` contradicts the claim and is never proof.
+pub fn value_write_proven(structured: &Value) -> bool {
+    match structured.get("verified") {
+        Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        _ => structured
+            .get("evidence")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| VALUE_READBACK_EVIDENCE.contains(&kind))
+                })
+            }),
+    }
 }
 
 /// value[key] as v1's field() reads it; a JSON null counts as absent for its ?? chains.
@@ -667,6 +708,18 @@ pub fn action_result_from_driver(result: &DriverToolResult<'_>) -> ActionResult 
                     Some(match detail {
                         Some(d) => format!("{d} (target focus was not confirmed)"),
                         None => "Target focus was not confirmed.".to_owned(),
+                    }),
+                );
+            }
+            // A value write the driver confirmed without reading the value back may not have
+            // landed (or landed somewhere else): it stays unverifiable, and nothing replays it.
+            if is_value_write_tool(result.tool) && !value_write_proven(result.structured) {
+                return sent(
+                    SentOutcome::Unverifiable,
+                    Dispatch::DispatchedUnknown,
+                    Some(match detail {
+                        Some(d) => format!("{d} (the driver did not read the value back)"),
+                        None => "The driver did not read the value back.".to_owned(),
                     }),
                 );
             }
@@ -763,6 +816,7 @@ mod tests {
     fn reads_driver_answers_like_v1() {
         let read = |is_error, text: &str, structured: Value| {
             action_result_from_driver(&DriverToolResult {
+                tool: None,
                 is_error,
                 text,
                 structured: &structured,
@@ -835,6 +889,62 @@ mod tests {
     }
 
     #[test]
+    fn a_value_write_needs_read_back_proof_to_read_as_confirmed() {
+        let read = |tool: Option<&str>, structured: Value| {
+            action_result_from_driver(&DriverToolResult {
+                tool,
+                is_error: false,
+                text: "",
+                structured: &structured,
+            })
+        };
+        for tool in VALUE_WRITE_TOOLS {
+            let bare = read(Some(tool), json!({"effect": "confirmed"}));
+            assert_eq!(
+                bare,
+                ActionResult::Sent {
+                    outcome: SentOutcome::Unverifiable,
+                    dispatch: Dispatch::DispatchedUnknown,
+                    detail: Some("The driver did not read the value back.".into())
+                },
+                "{tool}"
+            );
+            let safety = classify_computer_use_action_outcome(&bare, None);
+            assert_eq!(safety.code, "write_indeterminate");
+            assert!(safety.possible_commit);
+            assert!(!is_safe_to_auto_retry(&safety));
+            assert!(matches!(
+                read(Some(tool), json!({"effect": "confirmed", "verified": true})),
+                ActionResult::Sent {
+                    outcome: SentOutcome::Confirmed,
+                    dispatch: Dispatch::Verified,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                read(
+                    Some(tool),
+                    json!({"effect": "confirmed", "evidence": [{"kind": "value_readback"}]})
+                ),
+                ActionResult::Sent {
+                    outcome: SentOutcome::Confirmed,
+                    ..
+                }
+            ));
+        }
+        // A pointer or key action, or a reader that does not know the tool, reads as before.
+        for tool in [Some("click"), Some("press_key"), None] {
+            assert!(matches!(
+                read(tool, json!({"effect": "confirmed"})),
+                ActionResult::Sent {
+                    outcome: SentOutcome::Confirmed,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
     fn unknown_refusal_reasons_default_to_reobserve_not_terminal() {
         for unknown in ["futureReason", "unknownOperationalRefusal", "custom_code"] {
             assert_eq!(
@@ -865,6 +975,7 @@ mod tests {
     fn an_explicit_effect_outranks_a_refused_status() {
         let read = |structured: Value| {
             action_result_from_driver(&DriverToolResult {
+                tool: None,
                 is_error: true,
                 text: "Stopped (Esc).",
                 structured: &structured,
