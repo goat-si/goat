@@ -42,3 +42,6 @@ pub mod swap_exchange;
 pub mod thermal;
 pub mod title_prompt;
 pub mod util;
+pub mod wait_probe;
+#[cfg(test)]
+mod wait_probe_tests;

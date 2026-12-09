@@ -7,3 +7,6 @@ pub mod decisions;
 pub mod fast_tier;
 pub mod prompts;
 pub mod registry;
+pub mod waits;
+pub mod watchdog;
+pub mod work_ledger;
