@@ -159,9 +159,9 @@ fn link_key(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
 /// The bytes only this file owns (APFS clones share the rest), never through a link; `None` where
 /// the volume does not report it.
 ///
-/// A write whose blocks APFS has not allocated yet (delayed allocation, seconds at most) can report
-/// 0 here, like a clone whose blocks are all shared; nothing in the file's attributes tells the two
-/// apart, so such a file counts 0 until its data reaches the disk.
+/// A write whose blocks APFS has not allocated yet (delayed allocation, seconds at most) reports 0
+/// here with its blocks reserved, the same shape as a clone whose blocks are all shared; no reliable
+/// attribute tells the two apart, so such a file counts 0 until its data reaches the disk.
 #[cfg(target_os = "macos")]
 fn private_size(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
@@ -342,7 +342,10 @@ mod tests {
         std::fs::hard_link(root.join("a.bin"), root.join("b.bin")).unwrap();
         let two = measure(&root, &big()).unwrap();
         assert_eq!(two.files, 2, "{two:?}");
-        assert!(two.bytes < one.bytes + 512 * 1024, "{one:?} {two:?}");
+        assert!(
+            two.bytes >= one.bytes && two.bytes < one.bytes + 512 * 1024,
+            "{one:?} {two:?}"
+        );
     }
 
     #[test]
