@@ -1,49 +1,40 @@
-// HostClient layer 1: the published snapshot, card publishing and card watchers, change notification, the local cache write and the raw frame send.
+// HostClient layer 1: the published snapshot, card publishing and card watchers, change notification, the local cache write
+// and the raw frame send. The card draft, the card watcher clock and the cache payload live in @goat2/client snapshotCache.ts.
 import { publishCardRevision } from "../cardRevisions.ts";
 import { goat2PerfHook } from "../perfHook.ts";
-import { clearEndedThreadTransient, isEndedCardStatus, type HostState } from "../store.ts";
-import type { ClientFrame, LogLine, ThreadCard } from "../wire.ts";
-import { selectCachedCards, selectCachedThreads } from "@goat2/client";
-import { CACHE_LINES, type CardChanges, CARD_WATCH_INTERVAL_MS, CARD_PUBLISH_MS, CARD_PUBLISH_HIDDEN_MS, type CardWatcher, type HostSnapshot, TOOL_OUTPUT_BATCH_MS } from "./shared.ts";
+import { clearEndedThreadTransient, type HostState } from "../store.ts";
+import type { ClientFrame, ThreadCard } from "../wire.ts";
+import { addCardWatcher, buildSnapshotCachePayload, markCardWatchers, shouldWakeAllCardWatchers, stageCardWrite, type CardWatchClock, type CardWatchPorts } from "@goat2/client";
+import { CACHE_LINES, type CardChanges, CARD_WATCH_INTERVAL_MS, CARD_PUBLISH_MS, CARD_PUBLISH_HIDDEN_MS, type HostSnapshot, TOOL_OUTPUT_BATCH_MS } from "./shared.ts";
 import { CACHE_CARDS_MAX, CACHE_THREADS_MAX } from "./cache.ts";
 import { HostClientState } from "./state.ts";
 
+type Timer = ReturnType<typeof setTimeout>;
+/** The browser's clock, timers and microtasks, looked up on every call (tests swap in fake timers). */
+const BROWSER_CLOCK: CardWatchPorts<Timer> = { now: () => Date.now(), setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: (timer) => clearTimeout(timer), queueMicrotask: (run) => queueMicrotask(run) };
+
 export abstract class HostClientSnapshot extends HostClientState {
+  /** The card watchers and their shared clock (cardWakeAt) as @goat2/client's card watch helpers read them. */
+  private readonly cardClock: CardWatchClock<Timer> = ((client: HostClientSnapshot) => ({
+    get watchers() { return client.cardWatchers; },
+    get wakeAt() { return client.cardWakeAt; },
+    set wakeAt(at: number) { client.cardWakeAt = at; },
+  }))(this);
+
   protected clearThreadTransientNow(id: string, ended: ThreadCard) {
     const next = clearEndedThreadTransient(this.snapshot.state, id, ended);
     if (next !== this.snapshot.state) this.setState(next);
   }
   protected writeCard(id: string, card: ThreadCard | null) {
-    const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[id];
-    if (card === null && prev === undefined) return;
-    if (card !== null && prev === card) return;
-    const d = (this.cardDraft ??= {
-      cards: this.cardsShared ? { ...this.snapshot.state.cards } : this.snapshot.state.cards,
-      ids: new Set(),
-      clearEnded: new Map(),
-      orderChanged: false,
-    });
-    if (prev === undefined || card === null) d.orderChanged = true;
-    if (card) d.cards[id] = card;
-    else delete d.cards[id];
-    d.ids.add(id);
-    if (card && isEndedCardStatus(card.status)) {
-      if (!prev || !isEndedCardStatus(prev.status)) d.clearEnded.set(id, card);
-    } else {
-      const ended = d.clearEnded.get(id);
-      if (ended !== undefined) {
-        d.clearEnded.delete(id);
-        // The thread ended and then immediately became active again inside the same card batch:
-        // clear the ended run's stale transient state now before any new run frames arrive.
-        this.clearThreadTransientNow(id, ended);
-      }
-    }
+    const write = stageCardWrite(this.cardDraft, this.snapshot.state.cards, this.cardsShared, id, card);
+    if (!write) return;
+    this.cardDraft = write.draft;
+    // The thread ended and then immediately became active again inside the same card batch:
+    // clear the ended run's stale transient state now before any new run frames arrive.
+    if (write.reopened) this.clearThreadTransientNow(id, write.reopened);
     // Card watchers wake from the host frames themselves (see watchCards: no animation frame while hidden); they read
     // through getSnapshot, which publishes the draft first. The publish below then does not wake them again.
-    for (const w of this.cardWatchers) {
-      if (!w.all) w.ids.add(id);
-      this.wakeCardWatcher(w);
-    }
+    markCardWatchers(this.cardClock, id, BROWSER_CLOCK);
     if (this.cardPublishTimer !== null) return;
     const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
     this.cardPublishTimer = setTimeout(() => this.publishCards(), hidden ? CARD_PUBLISH_HIDDEN_MS : CARD_PUBLISH_MS);
@@ -88,63 +79,14 @@ export abstract class HostClientSnapshot extends HostClientState {
    * Wakes are coalesced: the first change after a quiet spell wakes the watcher at once, later ones at most once per
    * intervalMs (one timer), each with what changed since the last wake, so a reader can look at those cards only. Thread
    * lines (a streamed answer) never wake it unless the host also changed the thread's card. */
-  watchCards = (cb: (changes: CardChanges) => void, opts: { intervalMs?: number } = {}) => {
-    const w: CardWatcher = { cb, intervalMs: opts.intervalMs ?? CARD_WATCH_INTERVAL_MS, all: true, ids: new Set(), scheduled: false, last: -Infinity, timer: null };
-    this.cardWatchers.add(w);
-    this.wakeCardWatcher(w); // a first look at everything
-    return () => {
-      this.cardWatchers.delete(w);
-      if (w.timer !== null) clearTimeout(w.timer);
-    };
-  };
-  private runCardWatcher(w: CardWatcher) {
-    w.scheduled = false;
-    if (w.timer !== null) { clearTimeout(w.timer); w.timer = null; }
-    if (!this.cardWatchers.has(w)) return;
-    w.last = this.cardWakeAt = Date.now();
-    const changes: CardChanges = { all: w.all, ids: w.ids };
-    w.all = false;
-    w.ids = new Set();
-    w.cb(changes);
-  }
-  private wakeCardWatcher(w: CardWatcher) {
-    if (w.scheduled) return;
-    w.scheduled = true;
-    const run = () => {
-      if (!w.scheduled) return;
-      // Only a watcher on the shared clock pulls its peers: a first look, or a watcher stopped before it ran, never wakes
-      // the others early (review P2 on 3b043c9).
-      const pulls = w.last !== -Infinity && this.cardWatchers.has(w);
-      this.runCardWatcher(w);
-      if (!pulls) return;
-      // Watchers on the same interval that are waiting wake in this tick too (one read, one copy).
-      for (const o of this.cardWatchers) if (o !== w && o.scheduled && o.timer !== null && o.intervalMs === w.intervalMs) this.runCardWatcher(o);
-    };
-    // A watcher's first look is at once; after that it follows the shared clock. Never longer than one interval: a wall
-    // clock stepped back after the last wake must not hold the wake (review P3 on e7053fc).
-    const last = w.last === -Infinity ? -Infinity : Math.max(w.last, this.cardWakeAt);
-    const wait = Math.min(w.intervalMs, last + w.intervalMs - Date.now());
-    if (wait <= 0) queueMicrotask(run);
-    else w.timer = setTimeout(run, wait);
-  }
+  watchCards = (cb: (changes: CardChanges) => void, opts: { intervalMs?: number } = {}) =>
+    addCardWatcher(this.cardClock, cb, opts.intervalMs ?? CARD_WATCH_INTERVAL_MS, BROWSER_CLOCK);
 
   protected set(patch: Partial<HostSnapshot>) {
     const before = this.snapshot;
     this.snapshot = { ...this.snapshot, ...patch };
-    if (this.cardWatchers.size > 0) {
-      const a = before.state;
-      const b = this.snapshot.state;
-      const cards = a.cards !== b.cards;
-      const other =
-        a.bots !== b.bots || a.cardsCaughtUp !== b.cardsCaughtUp || a.cardsSubId !== b.cardsSubId || a.cardsResets !== b.cardsResets ||
-        a.machinesReplaying !== b.machinesReplaying ||
-        before.connection !== this.snapshot.connection || before.fromCache !== this.snapshot.fromCache;
-      if ((cards || other) && !(cards && !other && this.cardChangeIds !== undefined)) {
-        for (const w of this.cardWatchers) {
-          w.all = true;
-          this.wakeCardWatcher(w);
-        }
-      }
+    if (this.cardWatchers.size > 0 && shouldWakeAllCardWatchers(before, this.snapshot, this.cardChangeIds !== undefined)) {
+      markCardWatchers(this.cardClock, null, BROWSER_CLOCK);
     }
     // At most one wake-up per animation frame (perf budget: a streamed answer sends many deltas per frame).
     // getSnapshot always returns the latest state; only the listeners wait. Without requestAnimationFrame (tests),
@@ -182,27 +124,15 @@ export abstract class HostClientSnapshot extends HostClientState {
 
   protected override send(frame: ClientFrame) { this.transport.send(frame); }
 
-  /** P1-01.5 (GOAT 1 #3472): the host refused this device. What it showed (cards, Bot chats, roster previews) leaves the
-   * screen now and the cache, and the refusal is remembered until the host accepts this device (onState "open"). Like
-   * v1's refuseConnection (keptPerComputerStore.ts:170-178): purge what was kept and start the reads over. */
+  /** The local cache write. Nothing is kept while the host refuses this device (P1-01.5, GOAT 1 #3472: v1's
+   * refuseConnection, keptPerComputerStore.ts:170-178, purges what was kept and starts the reads over). Waiting, pinned
+   * and bot cards first, then running ones, then the newest (@goat2/client cardCache.ts). */
   protected saveCache() {
     if (!this.cache || this.snapshot.accessRefused) return;
-    const allCards = this.snapshot.state.cards;
-    // Waiting, pinned and bot cards first, then running ones, then the newest (@goat2/client cardCache.ts).
-    const cards = selectCachedCards(allCards, CACHE_CARDS_MAX);
+    const limits = { cards: CACHE_CARDS_MAX, threads: CACHE_THREADS_MAX, lines: CACHE_LINES };
+    const { payload, sharesCards } = buildSnapshotCachePayload(this.snapshot.state, limits);
     // The published map itself goes to the cache: a later card must copy it first.
-    if (cards === allCards) this.cardsShared = true;
-    const lines: Record<string, LogLine[]> = {};
-    const replayRules: Record<string, number> = {};
-    for (const t of selectCachedThreads(Object.values(this.snapshot.state.threads), allCards, CACHE_THREADS_MAX)) {
-      lines[t.threadId] = t.lines.slice(-CACHE_LINES);
-      if (t.replayRule !== undefined) replayRules[t.threadId] = t.replayRule;
-    }
-    this.cache.save({ cards, bots: this.snapshot.state.bots, lines, replayRules });
+    if (sharesCards) this.cardsShared = true;
+    this.cache.save(payload);
   }
-
-  /** Send subscribe_thread for this view: from its cursor, or without one when its kept lines cannot be trusted. A
-   * finished thread whose kept lines hold no input.accepted (kept under an older replay rule, or a cache tail cut inside
-   * a long turn) would open with its question missing (G28), so it starts again from the host's replay start. Returns
-   * the view to keep (emptied when it starts again). */
 }

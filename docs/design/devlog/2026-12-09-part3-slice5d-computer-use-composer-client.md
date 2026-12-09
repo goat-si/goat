@@ -37,3 +37,17 @@ Base: `origin/goat2` @ `a19890a0fb`. Branch: `goat2_part3_slice5d_cua_composer_n
   ranking, composer catalog feeds, unified mentions, context records, forge port): 12 files, 129 tests passed.
 - `pnpm check:ratchets`: exit 0, `goat2-client-impure-imports 0/0`.
 - `python3 scripts/v1-lift.py --check`: 0 problems.
+
+## Merge of origin/goat2 (2026-12-09, after #4718 and the slice 4/5 wave)
+
+- Dropped the web copy of `isUnsupportedCommandError` from `apps/web/src/host/composerCatalogRpc.ts`: slice 3 (#4718) moved it to
+  `@goat2/client` `commandAnswer.ts` and `apps/web/src/host/client/settings.ts` imports it from there.
+- Index conflict: kept both blocks (computer use exports, then slice 4F's `connectionLifecycle` exports).
+- `origin/goat2` @ `43455fc962` itself failed `@goat2/client` and `@goat2/web` typecheck and every web test that loads
+  `@goat2/client` (Rolldown: `Duplicated export 'commandValueAnswer'`): #4718 and #4726 each export a `commandValueAnswer`
+  (`commandAnswer.ts` `<T>(result, key, fallback)`, `workspaceCommands.ts` `<K extends keyof CommandValue>`), and `ThreadTarget`
+  came from both `forgeCommands.ts` and `threadCommands.ts`. The index now exports `commandValueAnswer` from `commandAnswer.ts` only
+  (what `settings.ts` calls) and `ThreadTarget` from `threadCommands.ts` only (same shape). No consumer took the dropped ones
+  through the index; their modules and tests still import them directly.
+- Re-verified on the merge: client tests 435/435; typecheck client, web, client-runtime exit 0; web vitest (the targeted files
+  above plus `src/host/client`) 24 files, 208 tests; ratchets exit 0 (impure 0/0); v1-lift 0 problems.

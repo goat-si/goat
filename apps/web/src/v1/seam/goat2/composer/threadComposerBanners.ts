@@ -24,6 +24,7 @@ import type { AgentEntry } from "../../../../agents/model.ts";
 import {
   matchesThreadParent,
   resolveParentScope,
+  resolveThreadOpenKey,
   threadKey,
   threadKeyParts,
 } from "../../../../host/threadIdentity.ts";
@@ -267,11 +268,27 @@ export function isDirectOrDelegatedChild(
   parentThreadId: string,
   cards: Readonly<Record<string, ThreadCard>>,
   parentCard?: ThreadCard | null,
+  localNodeId?: string | null,
 ): boolean {
   return matchesThreadParent(child, parentThreadId, cards, {
     parentCard,
     matchMode: "direct_or_delegated",
+    localNodeId,
   });
+}
+
+/**
+ * The store key an agent row opens (banners hand ThreadMode store keys, opened as they are): an app-owned agent's
+ * viewThreadId (its threadKey), else its raw childThreadId placed on the parent thread's machine first, as a thread id
+ * from that thread's surfaces resolves (resolveThreadOpenKey; a provider-native agent of a remote thread stays there).
+ */
+function agentThreadKey(
+  agent: Pick<AgentEntry, "viewThreadId" | "childThreadId">,
+  cards: Readonly<Record<string, ThreadCard>>,
+  parentNodeId: string | null,
+): string | undefined {
+  if (agent.viewThreadId) return agent.viewThreadId;
+  return agent.childThreadId ? resolveThreadOpenKey(cards, agent.childThreadId, parentNodeId).key : undefined;
 }
 
 /**
@@ -288,6 +305,8 @@ export function derivePendingBackgroundWorkTasks(input: {
   readonly runningItems?: Readonly<Record<string, TurnItem>> | null;
   readonly isParentRunning: boolean;
   readonly fenced: boolean;
+  /** This machine's node id (useLocalNodeId): a task another machine delegated never counts for a same-id thread here. */
+  readonly localNodeId?: string | null | undefined;
 }): ReadonlyArray<OrchestrationV2PendingBackgroundTask> {
   if (input.isParentRunning || input.fenced) return [];
 
@@ -301,6 +320,7 @@ export function derivePendingBackgroundWorkTasks(input: {
           input.parentThreadId,
           input.cards,
           input.parentCard,
+          input.localNodeId,
         ) && isActiveBackgroundChildCard(candidate),
     )
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
@@ -319,9 +339,10 @@ export function derivePendingBackgroundWorkTasks(input: {
   }
 
   if (input.agents) {
+    const parentNodeId = resolveParentScope(input.parentThreadId, input.cards, input.parentCard).nodeId;
     for (const agent of input.agents) {
       if (agent.lifecycle !== "running" && agent.lifecycle !== "queued") continue;
-      const agentChildId = agent.viewThreadId ?? agent.childThreadId;
+      const agentChildId = agentThreadKey(agent, input.cards, parentNodeId);
       if (agentChildId && seenChildIds.has(agentChildId)) continue;
       if (agent.childThreadId && seenChildIds.has(agent.childThreadId)) continue;
       const label = agent.title?.trim() || agent.task?.trim() || webT("chat.subagent");
@@ -407,11 +428,12 @@ export function deriveRemoteBackgroundStopCards(
   parentThreadId: string,
   cards: Readonly<Record<string, ThreadCard>>,
   parentCard?: ThreadCard | null,
+  localNodeId?: string | null,
 ): ReadonlyArray<ThreadCard> {
   const parentScope = resolveParentScope(parentThreadId, cards, parentCard);
   return Object.values(cards)
     .filter((child) => {
-      if (!isDirectOrDelegatedChild(child, parentThreadId, cards, parentCard)) return false;
+      if (!isDirectOrDelegatedChild(child, parentThreadId, cards, parentCard, localNodeId)) return false;
       if (!isActiveBackgroundChildCard(child)) return false;
       const sameMachineDirectWithRun =
         child.parent?.threadId === parentScope.rawId &&
@@ -425,6 +447,8 @@ export function deriveRemoteBackgroundStopCards(
 export async function stopParentBackgroundWork(input: {
   readonly parentCard: ThreadCard;
   readonly cards: Readonly<Record<string, ThreadCard>>;
+  /** This machine's node id: a task another machine delegated from a same-id thread is never stopped from here. */
+  readonly localNodeId?: string | null | undefined;
   readonly run: (
     frame:
       | { readonly type: "stop_agents"; readonly threadId: string; readonly targets: StopAgentTarget[]; readonly machine?: import("@goat2/contracts-rs").MachineRef }
@@ -433,7 +457,7 @@ export async function stopParentBackgroundWork(input: {
 }): Promise<void> {
   const parentKey = threadKey(input.parentCard.id, input.parentCard.machine);
   const sameMachineTargets = deriveStopAgentsTargetsForChildren(parentKey, input.cards, input.parentCard);
-  const otherChildren = deriveRemoteBackgroundStopCards(parentKey, input.cards, input.parentCard);
+  const otherChildren = deriveRemoteBackgroundStopCards(parentKey, input.cards, input.parentCard, input.localNodeId);
   if (sameMachineTargets.length === 0 && otherChildren.length === 0) {
     await input.run({
       type: "stop_thread",
@@ -473,10 +497,12 @@ function isChildOrLaunchedThread(
   parentThreadId: string,
   cards: Readonly<Record<string, ThreadCard>>,
   parentCard?: ThreadCard | null,
+  localNodeId?: string | null,
 ): boolean {
   return matchesThreadParent(card, parentThreadId, cards, {
     parentCard,
     matchMode: "any",
+    localNodeId,
   });
 }
 
@@ -498,13 +524,15 @@ export function deriveChildInputShells(input: {
   readonly cards: Readonly<Record<string, ThreadCard>>;
   readonly parentCard?: ThreadCard | null | undefined;
   readonly agents?: ReadonlyArray<Pick<AgentEntry, "childThreadId" | "viewThreadId" | "title" | "needsYou">>;
+  /** As derivePendingBackgroundWorkTasks. */
+  readonly localNodeId?: string | null | undefined;
 }): ReadonlyArray<ChildInputShellEntry> {
   const entriesByKey = new Map<string, ChildInputShellEntry>();
   const envId = EnvironmentId.make(GOAT2_ENVIRONMENT_ID);
   const matchingCards = Object.values(input.cards)
     .filter(
       (card) =>
-        isChildOrLaunchedThread(card, input.parentThreadId, input.cards, input.parentCard) &&
+        isChildOrLaunchedThread(card, input.parentThreadId, input.cards, input.parentCard, input.localNodeId) &&
         cardNeedsUserInput(card),
     )
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
@@ -520,9 +548,10 @@ export function deriveChildInputShells(input: {
   }
 
   if (input.agents) {
+    const parentNodeId = resolveParentScope(input.parentThreadId, input.cards, input.parentCard).nodeId;
     for (const agent of input.agents) {
       if (!agent.needsYou) continue;
-      const targetKey = agent.viewThreadId ?? agent.childThreadId;
+      const targetKey = agentThreadKey(agent, input.cards, parentNodeId);
       if (!targetKey || entriesByKey.has(targetKey)) continue;
       const card = input.cards[targetKey] ?? (agent.childThreadId ? input.cards[agent.childThreadId] : undefined);
       if (card && (card.archivedAt !== null || card.fenced !== undefined)) continue;

@@ -371,3 +371,25 @@ describe("threadComposerBanners pure derivations", () => {
     ).toBeNull();
   });
 });
+
+describe("banner rows hand ThreadMode store keys (opened as they are)", () => {
+  const peer = { nodeId: "peer-studio", name: "Studio" };
+  // A remote parent whose provider-native agent names its child by a raw id this machine also holds.
+  const remoteParent = makeCard("parent", { machine: peer });
+  const cards: Record<string, ThreadCard> = { [threadKey("parent", peer)]: remoteParent, "native-child": makeCard("native-child") };
+  const parentKey = threadKey("parent", peer);
+
+  it("places a native agent's raw child id on the remote parent's machine, never the same-id local thread", () => {
+    const shells = deriveChildInputShells({ parentThreadId: parentKey, cards, parentCard: remoteParent, agents: [{ childThreadId: "native-child", title: "Native", needsYou: true }] });
+    expect(shells.map((s) => String(s.id))).toEqual([threadKey("native-child", peer)]);
+    const tasks = derivePendingBackgroundWorkTasks({ parentThreadId: parentKey, cards, parentCard: remoteParent, isParentRunning: false, fenced: false,
+      agents: [{ key: "native:1", lifecycle: "running", childThreadId: "native-child", title: "Native", createdAt: null } as never] });
+    expect(tasks.map((task) => task.childThreadId)).toEqual([threadKey("native-child", peer)]);
+  });
+
+  it("keeps a local parent's agent child on this machine", () => {
+    const local = { parent: makeCard("parent"), "native-child": makeCard("native-child") };
+    const shells = deriveChildInputShells({ parentThreadId: "parent", cards: local, agents: [{ childThreadId: "native-child", title: "Native", needsYou: true }] });
+    expect(shells.map((s) => String(s.id))).toEqual(["native-child"]);
+  });
+});
