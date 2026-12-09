@@ -18,16 +18,37 @@ export function parseSafeExternalUrl(raw: unknown): string | null {
   }
 }
 
+/**
+ * Why a launch failed, safe for the app log: the URL's origin and the error's kind. The OS message is never logged: it can
+ * echo the URL or pieces of its query (sign-in state, codes) in any form.
+ */
+function describeFailure(safeUrl: string, error: unknown): string {
+  const origin = new URL(safeUrl).origin;
+  const code = (error as { code?: unknown } | null)?.code;
+  const kind =
+    typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)
+      ? code
+      : error instanceof Error && /^[A-Za-z]{1,64}$/.test(error.name)
+        ? error.name
+        : "non-error rejection";
+  return `${origin}: ${kind}`;
+}
+
 export async function openExternalUrlSafe(
   raw: unknown,
   openFn: (url: string) => Promise<void>,
+  onFailure?: (reason: string) => void,
 ): Promise<boolean> {
   const safeUrl = parseSafeExternalUrl(raw);
-  if (!safeUrl) return false;
+  if (!safeUrl) {
+    onFailure?.("refused an unsafe URL");
+    return false;
+  }
   try {
     await openFn(safeUrl);
     return true;
-  } catch {
+  } catch (error) {
+    onFailure?.(describeFailure(safeUrl, error));
     return false;
   }
 }
