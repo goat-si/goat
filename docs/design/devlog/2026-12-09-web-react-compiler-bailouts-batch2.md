@@ -86,6 +86,65 @@ Plan audit (codex gpt-6.1-terra xhigh): round 1 FAIL (cleanup reordering, mutabl
 round 2 FAIL (helper shifted cleanup by a microtask; coverage tied to existing tests). Both rounds' P1s are answered in
 the rules above; the C-gate review checks them on the diff.
 
+## Decisions (build)
+
+Result: 87 -> 45 bailouts. 42 functions compile now; every one was checked on its compiled output
+(`oxc-transform-react`, the compiler apps/web ships) for render-time reads of state outside React.
+
+Converted, by rule:
+
+- Handler with try/finally or a throw inside try moved verbatim to a module function (same microtask order):
+  HandoffCardContent, SecretRequestCardContent, ThreadAutomationsPanel, UserVideoAttachment, SidebarThreadUndoNotice,
+  RemoteWorktreeRemove, DeviceSettingsControls, PublishRepositoryDialog, InitializeGitRow, V1ThreadPrChip,
+  useGitHubPullRequestSearch, SetupRefusalPrompt, usePrDiscussion, usePrPeople, ComputerUseAppsSection, V1UsageScreen,
+  useHostStorageSettings (also refs), VoiceModelDialog (also a ref). A throw inside try that stays in a hook becomes
+  raise(error) (new apps/web/src/lib/raise.ts): the same value reaches the same catch.
+- Suppression comment above an effect removed, deps unchanged: FileChangeInlineDiff, TurnArtifactCard, Navigate,
+  usePaginatedBranches, useProjectPathSearch, useGoat2BranchRefs.
+- Manual memo deps read through locals: ProviderUpdatesTrigger (checkForUpdate is a closure, so calling it unbound is
+  the same call).
+- Names the compiler misread: V1ThreadDetailsPopover (anchorRef), useCommandPaletteDeleteBranchItem (VcsRef current
+  field), useDocumentVisible (default parameter moved into the body, same undefined rule), ScrollToEndButton
+  (destructured props), SidebarResizeHandle (destructured drag handlers; none uses this).
+- Latest-value refs written during render -> useLatestRef (apps/web/src/lib/useLatest.ts, owner 2026-12-08: written in
+  an insertion effect after commit, before any layout effect, passive effect or handler reads it): useHostSkillsMcpSettings,
+  useHostStorageSettings, VoiceModelDialog, InboxDetail, V1FilesSurface, SnoozePresetsRow. Each ref is read only from
+  handlers, effects or timers. A render React discards (a bail-out) no longer writes the ref; in these hooks such a render
+  recomputes the same primitives and the same state and prop objects, so readers see the same values.
+- Ref caches replaced by values the compiler caches on the same keys: useMachineOpenState (subscribe per client and
+  node), useLiveHostThread (per client), both checked in the compiled output, and useComposerTriggerState (lazy init
+  written as === null).
+- Module writes from render moved into module functions called at the same point: HostProvider
+  (publishActiveHostClient still runs on every render; the compiler does not cache a call whose result is unused,
+  checked on a probe), useHtmlRenderTheme (shared cache in cachedHtmlRenderTheme; its inputs are global settings, so
+  every instance passes the same inputs) and useDesktopAgentCursor (readDesktopCursor).
+- ExpandedImageDialog: the opener capture moved from render to a justified useInsertionEffect (runs at commit before
+  the dialog's layout effects move focus); a new browser test checks focus returns to the opener, on base and branch.
+- V1UsageScreen reads the time zone through useSyncExternalStore (React calls the getter on every render, as the plain
+  call ran), so the compiler cannot cache it for the life of the mount.
+- V1ThreadComposer builds its stateless drop handlers when a drag event arrives instead of during render.
+
+Kept listed, with the reason found (the compiled output caches the read on fewer inputs, or a test pinned a difference):
+
+- Clock read in render: SidebarOpenSubagent (formatRelativeTimeLabel defaults to Date.now()), WorktreeTableSection#Inventory
+  (storageRelativeTime), useComputerUseSessions, useSteerHandoff.
+- Module or external state read in render: MergeBackControl (uncertainMerges WeakMap; a probe shows the compiler caches
+  map.get(...) on its arguments), LocalGitActionsControl and PresentRightPanel (client.getSnapshot() in render),
+  useForkPaletteItems (port.cards(), client.remoteSideChatFork()), DeviceAuthModal (document.documentElement.lang in an
+  href), useComposerAttachmentUploads (readAttachmentUpload fallback), PrAssignees and PrMilestone (evicting module entry
+  cache), useViewedFiles (renders from a mutated entry), the assetUrls hooks, useReplyToResponseAvailable.
+- useThreadSearch: its memo feeds a set-state-during-render identity comparison; re-keying it risks a render loop.
+- ThreadFind: lastAttempt as state made ThreadFindFailure.test.tsx load a fourth time; reverted.
+- useComposerTriggers: with useLatestRef, useComposerPullRequestSource.test.ts ("looks up an exact number outside the
+  recent page") failed in the uncompiled unit project: a discarded render's fresh item objects are not in the committed
+  list selectItem checks with includes. It passed compiled; kept listed because CI runs the unit project uncompiled.
+- RailMorePopover: a ref read in a useState initializer is flagged even through a helper.
+- Unchanged by plan: pinned v1 lifts, palette split files, UpdateEverythingDialog, sidebar render caches, the remaining
+  composer, dock and timeline hooks with render-time scope or epoch refs.
+
+Ratchets: react-compiler-bailouts max 87 -> 45 (only this max changes); react-effect-hooks stays 194/194 (the one new
+insertion effect carries a justification comment, which the effect ratchet does not count).
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
