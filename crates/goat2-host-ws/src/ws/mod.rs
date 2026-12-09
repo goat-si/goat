@@ -1072,6 +1072,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
         app.host.clone(),
         tx.clone(),
         conn_id,
+        phone.is_none(),
     ));
     let preview_sub_counts: PreviewSubCounts = Arc::new(std::sync::Mutex::new(HashMap::new()));
     // This connection's desktop tab relay attachment, once it attached with the relay credential.

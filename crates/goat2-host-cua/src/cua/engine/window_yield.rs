@@ -148,6 +148,12 @@ impl WindowYield {
         gate
     }
 
+    /// Time left on the longest yield of any window (launching an app takes focus from all).
+    pub(super) fn any_yield_ms(&self) -> Option<u64> {
+        let now = self.now();
+        self.lock_board().any_yield_ms(now)
+    }
+
     /// A screenshot, window state or element listing finished. An observation taken while the
     /// person is still active does not count; the board decides.
     pub(super) fn mark_observed(&self, window_id: Option<u64>) {
@@ -200,6 +206,21 @@ impl CuaAppEngine {
         }
     }
 
+    /// Refuses an app launch, nothing sent, while a person is using any window: launching moves
+    /// focus away from whatever the person is typing into.
+    #[allow(clippy::result_large_err)] // reason: AppError is the crate-wide computer-use error type
+    pub(super) fn refuse_launch_during_yield(&self) -> Result<(), AppError> {
+        match self.window_yield.any_yield_ms() {
+            None => Ok(()),
+            Some(retry_after_ms) => Err(not_sent(
+                "screen_paused",
+                "A person is using the desktop.",
+                "Wait, then observe and launch the app again.",
+            )
+            .with_retry_after_ms(retry_after_ms)),
+        }
+    }
+
     /// Judges one observed event. An uncovered person event yields the driven window and hides
     /// the cursor overlay. It does not hard-pause the host.
     pub(super) fn ingest_person_input(&self, now: i64, at: i64, kind: Option<InputKind>) -> bool {
@@ -208,7 +229,7 @@ impl CuaAppEngine {
             return false;
         }
         self.window_yield.note_human(human_kind(kind));
-        self.live_control_state.revoke_all();
+        self.live_control_state.revoke_remote();
         self.pause_all_cursors(super::CursorHideReason::HumanInput);
         self.overlay_bridge
             .lock()

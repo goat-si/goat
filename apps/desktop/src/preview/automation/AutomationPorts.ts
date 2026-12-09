@@ -897,7 +897,7 @@ export function createAutomationPorts(deps: {
         onPopupClosed: (popup, record) => finalizeClosedTab(popup.tabId, record as AgentTab, syntheticPopupTabState(popup)),
       }, actions),
       humanTakeControl: liveControl.humanTakeControl, humanReleaseControl: liveControl.humanReleaseControl, humanInput: liveControl.humanInput,
-      verifyHumanEdits: (ref, node, frameId) => collabGuards.verifyHumanEdit(ref.tabId, node, async (expected) => actions.matchElementValue ? actions.matchElementValue(ref, node, expected, frameId) : refusal("unavailable", "Element value matching is not wired on this desktop build.")),
+      verifyHumanEdits: (ref, node, frameId, requestId) => collabGuards.verifyHumanEdit(ref.tabId, node, requestId, async (expected) => node !== null && actions.matchElementValue ? actions.matchElementValue(ref, node, expected, frameId) : refusal("unavailable", "Element value matching is not wired on this desktop build.")),
       noteAgentFieldWrite: (ref, node, value) => collabGuards.noteAgentFieldWrite(ref.tabId, node, value),
       async requestHandoff() { return notYet("requestHandoff()"); },
       receipt(requestId) { return threadLedger().get(requestId); },

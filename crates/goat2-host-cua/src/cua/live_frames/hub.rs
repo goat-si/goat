@@ -867,6 +867,25 @@ impl LiveFramesHub {
             .await
     }
 
+    /// [Self::take_control] for the person at this host: see
+    /// [crate::cua::live_control::DesktopLiveControl::take_control_local].
+    pub async fn take_control_local(
+        &self,
+        conn_id: u64,
+        alive: ControlAlive,
+        thread_id: &ThreadId,
+        on_revoked: ControlRevokedCallback,
+    ) -> Result<LiveViewControlState, LiveViewControlError> {
+        let Some(ctrl) = &self.control else {
+            return Err(LiveViewControlError::new(
+                "not_available",
+                "Desktop computer-use interactive takeover is not available on this host.",
+            ));
+        };
+        ctrl.take_control_local(conn_id, alive, thread_id, on_revoked)
+            .await
+    }
+
     pub async fn release_control(
         &self,
         conn_id: u64,

@@ -223,6 +223,15 @@ impl<K: Eq + Hash + Clone> CollabBoard<K> {
             .map_or(SurfaceCollabState::Continue, |clock| clock.state(now_ms))
     }
 
+    /// The longest yield still running on any surface, for actions that reach every surface at
+    /// once (launching an app takes focus from whatever window the person is using).
+    pub fn any_yield_ms(&self, now_ms: u64) -> Option<u64> {
+        self.clocks
+            .values()
+            .filter_map(|clock| clock.yield_remaining_ms(now_ms))
+            .max()
+    }
+
     /// Forgets one surface (it closed, or an emergency stop or explicit hand-back reset it).
     pub fn clear(&mut self, key: &K) {
         self.clocks.remove(key);
@@ -371,6 +380,7 @@ mod tests {
             CollabGate::Yield { .. }
         ));
         assert_eq!(board.gate(&"window-b".into(), 10), CollabGate::Continue);
+        assert_eq!(board.any_yield_ms(10), Some(2_990));
         assert!(board.mark_observed(&"window-a".into(), 3_000));
         assert!(board.clocks.is_empty());
         board.note_human_input("window-a".into(), 4_000, HumanInputKind::Tap);

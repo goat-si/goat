@@ -35,8 +35,13 @@ export interface AutomationCollabGuards {
   noteHumanEpisode(runtimeTabId: string): void;
   /** The agent's write to a field landed: `value` is what it holds now, `null` when unknown (typed text appends). */
   noteAgentFieldWrite(runtimeTabId: string, backendNodeId: number, value: string | null): void;
-  /** Refusal when a person changed the field since the agent last knew its value; null to go ahead. */
-  verifyHumanEdit(runtimeTabId: string, backendNodeId: number, match: FieldValueMatch): Promise<AutomationRefusal | null>;
+  /**
+   * Refusal when a person changed the field since the agent last knew its value; null to go ahead.
+   * `backendNodeId` null is a write without an element ref (typing at the focus, a point or a selector):
+   * after a person's episode the first such write is refused, since nothing can be compared. A refused
+   * request id stays refused when it is sent again; a new request id goes through.
+   */
+  verifyHumanEdit(runtimeTabId: string, backendNodeId: number | null, requestId: string, match: FieldValueMatch): Promise<AutomationRefusal | null>;
   latchUnknownEffect(runtimeTabId: string, requestId: string, method: string, at: number): void;
   clearUnknownEffect(runtimeTabId: string): void;
   hasUnknownEffect(runtimeTabId: string): boolean;
@@ -56,6 +61,23 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
   const known = new Map<string, Map<number, string>>();
   /** Per tab: field -> value frozen when a person started using the tab, still to be verified. */
   const frozen = new Map<string, Map<number, string>>();
+  /** Tabs where a person's episode left an unverifiable write pending (no element ref to compare). */
+  const unverified = new Set<string>();
+  /** Per tab: request ids already refused, so a resend of the same id is refused again. */
+  const refusedIds = new Map<string, Set<string>>();
+  const MAX_REFUSED_IDS = 64;
+  const editedRefusal = () =>
+    refusal(
+      "user_edited_field",
+      "The person may have changed this field since you last saw it; nothing was sent. Read it, target it by ref, then write again if it should still change: the next write goes through.",
+    );
+  const rememberRefused = (tabId: string, requestId: string) => {
+    let ids = refusedIds.get(tabId);
+    if (!ids) refusedIds.set(tabId, (ids = new Set()));
+    ids.add(requestId);
+    if (ids.size > MAX_REFUSED_IDS) ids.delete(ids.values().next().value as string);
+    return editedRefusal();
+  };
   const tabMap = (maps: Map<string, Map<number, string>>, tabId: string) => {
     let map = maps.get(tabId);
     if (!map) maps.set(tabId, (map = new Map()));
@@ -78,6 +100,7 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
       }
     },
     noteHumanEpisode(runtimeTabId) {
+      unverified.add(runtimeTabId);
       const values = known.get(runtimeTabId);
       if (!values?.size) return;
       const pending = tabMap(frozen, runtimeTabId);
@@ -85,11 +108,17 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
       for (const [node, value] of values) if (!pending.has(node)) pending.set(node, value);
     },
     noteAgentFieldWrite(runtimeTabId, backendNodeId, value) {
+      unverified.delete(runtimeTabId);
       frozen.get(runtimeTabId)?.delete(backendNodeId);
       if (value === null) known.get(runtimeTabId)?.delete(backendNodeId);
       else tabMap(known, runtimeTabId).set(backendNodeId, value);
     },
-    async verifyHumanEdit(runtimeTabId, backendNodeId, match) {
+    async verifyHumanEdit(runtimeTabId, backendNodeId, requestId, match) {
+      if (refusedIds.get(runtimeTabId)?.has(requestId)) return editedRefusal();
+      if (backendNodeId === null) {
+        if (!unverified.delete(runtimeTabId)) return null;
+        return rememberRefused(runtimeTabId, requestId);
+      }
       const pending = frozen.get(runtimeTabId);
       const expected = pending?.get(backendNodeId);
       if (pending === undefined || expected === undefined) return null;
@@ -105,10 +134,7 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
       pending.delete(backendNodeId);
       if (result.matches) return null;
       known.get(runtimeTabId)?.delete(backendNodeId);
-      return refusal(
-        "user_edited_field",
-        "The person changed this field since you last saw it; nothing was sent. Read the field, then write again if it should still change: the next write goes through.",
-      );
+      return rememberRefused(runtimeTabId, requestId);
     },
     latchUnknownEffect(runtimeTabId, requestId, method, at) {
       unknownEffects.set(runtimeTabId, { requestId, method, at });
@@ -143,12 +169,16 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
       unknownEffects.delete(runtimeTabId);
       known.delete(runtimeTabId);
       frozen.delete(runtimeTabId);
+      unverified.delete(runtimeTabId);
+      refusedIds.delete(runtimeTabId);
     },
     clearAll() {
       freshObserveRequired.clear();
       unknownEffects.clear();
       known.clear();
       frozen.clear();
+      unverified.clear();
+      refusedIds.clear();
     },
   };
 }

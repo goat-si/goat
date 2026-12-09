@@ -201,7 +201,7 @@ impl CuaAppEngine {
             };
             if noted {
                 // Privacy Rule 4: local desktop human input ALWAYS wins over remote live view.
-                live_control_state_hi.revoke_all();
+                live_control_state_hi.revoke_remote();
                 pause_all_cursors_with(
                     &cursor_phases_hi,
                     &active_cursor_targets_hi,

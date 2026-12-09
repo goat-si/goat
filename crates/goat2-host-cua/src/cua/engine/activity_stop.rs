@@ -298,7 +298,7 @@ pub(super) fn record_monitored_human_input(
     };
     if noted {
         // Privacy Rule 4: local desktop keyboard/pointer input ALWAYS wins over remote live view.
-        live_control_state.revoke_all();
+        live_control_state.revoke_remote();
         pause_all_cursors_with(
             cursor_phases,
             active_cursor_targets,

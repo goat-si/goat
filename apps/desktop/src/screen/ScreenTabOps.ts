@@ -537,7 +537,7 @@ export async function serveExtendedTabOp(input: {
       const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
       const verifyTarget = target?.kind === "ref" ? target.elementRef : undefined;
-      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget);
+      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget, id);
       if (edited) return edited;
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
@@ -687,7 +687,7 @@ export async function serveExtendedTabOp(input: {
       const text = request["text"];
       if (!target || typeof text !== "string") return refused("params_not_allowed");
       const verifyTarget = target.kind === "ref" ? target.elementRef : undefined;
-      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget);
+      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget, id);
       if (edited) return edited;
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
@@ -826,7 +826,7 @@ export async function serveExtendedTabOp(input: {
       }
       const node = await resolveTargetNode(port, tabRef, target);
       if ("kind" in node) return node;
-      const edited = await refuseIfHumanEdited(port, tabRef, node);
+      const edited = await refuseIfHumanEdited(port, tabRef, node, id);
       if (edited) return edited;
       const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
       const outcome = noteFieldWrite(port, tabRef, node, typeof value === "string" && label === undefined && values === undefined ? value : null, receiptToOutcome(

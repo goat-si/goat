@@ -81,7 +81,8 @@ pub(crate) fn classify(kind: HubSocketKind, msg: &AxumWsMsg) -> Option<bool> {
                 "touch" => {
                     (value.get("action").and_then(Value::as_str)? == "down").then_some(false)
                 }
-                "back" => Some(false),
+                // Hardware buttons the preview rail sends (stream.ts pressButton).
+                "back" | "home" | "recents" | "power" => Some(false),
                 "key" | "text" => Some(true),
                 _ => None,
             }
@@ -151,7 +152,10 @@ mod tests {
             classify(k, &android(r#"{"type":"touch","action":"up","x":1,"y":2}"#)),
             None
         );
-        assert_eq!(classify(k, &android(r#"{"type":"back"}"#)), Some(false));
+        for button in ["back", "home", "recents", "power"] {
+            let msg = android(&format!(r#"{{"type":"{button}"}}"#));
+            assert_eq!(classify(k, &msg), Some(false), "{button}");
+        }
         assert_eq!(
             classify(k, &android(r#"{"type":"key","keycode":66}"#)),
             Some(true)
@@ -166,22 +170,21 @@ mod tests {
 
     #[test]
     fn only_input_sockets_with_a_device_get_a_reporter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
+        let kind = |path: &str, device: Option<&str>| {
+            HubHumanInput::for_socket(service.clone(), path, device).map(|r| (r.kind, r.device_id))
+        };
         assert_eq!(
-            [
-                "/vendor/serve-sim/helper/ws",
-                "/vendor/serve-emu/ws",
-                "/api/devices/ws",
-            ]
-            .map(|path| match path {
-                "/vendor/serve-sim/helper/ws" => Some(HubSocketKind::IosSimulator),
-                "/vendor/serve-emu/ws" => Some(HubSocketKind::AndroidEmulator),
-                _ => None,
-            }),
-            [
-                Some(HubSocketKind::IosSimulator),
-                Some(HubSocketKind::AndroidEmulator),
-                None
-            ]
+            kind("/vendor/serve-sim/helper/ws", Some(" SIM-1 ")),
+            Some((HubSocketKind::IosSimulator, "SIM-1".to_owned()))
         );
+        assert_eq!(
+            kind("/vendor/serve-emu/ws", Some("emulator-5554")),
+            Some((HubSocketKind::AndroidEmulator, "emulator-5554".to_owned()))
+        );
+        assert_eq!(kind("/api/devices/ws", Some("SIM-1")), None);
+        assert_eq!(kind("/vendor/serve-sim/helper/ws", None), None);
+        assert_eq!(kind("/vendor/serve-sim/helper/ws", Some("  ")), None);
     }
 }

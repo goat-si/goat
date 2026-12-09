@@ -200,5 +200,15 @@ async fn human_input_yields_only_the_driven_window() {
         .await
         .expect("read of A during its yield");
     assert_yielded(&yield_click(&engine, 7).await.unwrap_err(), 750);
+    // Launching an app takes focus from every window: it waits for any running yield.
+    let launch = engine
+        .call(
+            yield_window_ctx(8),
+            AppMethod::LaunchApp,
+            json!({"bundle_id": "com.apple.TextEdit"}),
+        )
+        .await
+        .unwrap_err();
+    assert_yielded(&launch, 750);
 }
 

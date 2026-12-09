@@ -383,7 +383,7 @@ export interface AutomationPort {
   /** Checks whether a non-sensitive element's current value matches expectedValue without returning the value. */
   matchElementValue?(ref: AgentTabRef, backendNodeId: number, expectedValue: string, frameId?: string): Promise<{ readonly matches: boolean } | AutomationRefusal>;
   /** Compare-and-write before a field write: a refusal when a person changed the field (AutomationCollabGuards). */
-  verifyHumanEdits?(ref: AgentTabRef, backendNodeId: number, frameId?: string): Promise<AutomationRefusal | null>;
+  verifyHumanEdits?(ref: AgentTabRef, backendNodeId: number | null, frameId: string | undefined, requestId: string): Promise<AutomationRefusal | null>;
   noteAgentFieldWrite?(ref: AgentTabRef, backendNodeId: number, value: string | null): void;
   /** Lightweight, non-admitting state probe for post-action verification (hashes/booleans only, never enters DeliverySession). */
   actionProbe?(ref: AgentTabRef, options?: { readonly backendNodeId?: number; readonly frameId?: string; readonly readDialog?: boolean }): Promise<ActionProbeResult | AutomationRefusal>;

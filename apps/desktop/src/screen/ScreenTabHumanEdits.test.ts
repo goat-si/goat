@@ -8,7 +8,7 @@ const tabRef: AgentTabRef = { threadId: "env:t", tabId: "tab-1", generation: 1 }
 
 function guardedPort(touched: string[]): AutomationPort {
   const base: Partial<AutomationPort> = {
-    verifyHumanEdits: async (_ref, node) => (node === 7 ? refusal("user_edited_field", "edited") : null),
+    verifyHumanEdits: async (_ref, node) => (node === 7 || node === null ? refusal("user_edited_field", "edited") : null),
   };
   return new Proxy(base, {
     get(target, key) {
@@ -26,8 +26,10 @@ for (const [op, request] of [
   ["set_value", { target: { kind: "ref", elementRef: { backendNodeId: 7 } }, text: "agent" }],
   ["type_text", { target: { kind: "ref", elementRef: { backendNodeId: 7 } }, text: "agent" }],
   ["select", { target: { kind: "ref", elementRef: { backendNodeId: 7 } }, value: "b" }],
+  ["type_text", { text: "typed at the focus" }],
+  ["set_value", { target: { kind: "selector", selector: "#name" }, text: "agent" }],
 ] as const) {
-  test(`${op} on a field the person changed is refused with nothing sent`, async () => {
+  test(`${op} ${JSON.stringify(request).slice(0, 48)}: a field the person may have changed is refused with nothing sent`, async () => {
     const touched: string[] = [];
     const outcome = await serveExtendedTabOp({
       port: guardedPort(touched),

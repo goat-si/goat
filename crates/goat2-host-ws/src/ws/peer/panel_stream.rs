@@ -68,8 +68,12 @@ pub(super) async fn panel_stream_connection(
         conn_id: live_control_conn_id,
         alive: std::sync::Mutex::new(Arc::new(std::sync::atomic::AtomicBool::new(true))),
     };
-    let peer_live_view_queue =
-        crate::ws::LiveViewControlQueue::spawn(app.host.clone(), tx.clone(), live_control_conn_id);
+    let peer_live_view_queue = crate::ws::LiveViewControlQueue::spawn(
+        app.host.clone(),
+        tx.clone(),
+        live_control_conn_id,
+        false,
+    );
     // Active preview subscriptions on this peer stream, each holding a viewer slot under the same
     // per-connection and host-wide caps as the local UI socket (Part 6A-4). They enforce
     // Privacy Rule 5 on the receiving host for both browser and desktop live views: remote

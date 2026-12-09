@@ -66,6 +66,7 @@ import {
   stopDesktopComputerUse,
   stopDeviceTarget,
 } from "./surfaceStopControls.ts";
+import { holdDesktopThread, releaseDesktopThread, useDesktopHolds } from "./desktopHolds.ts";
 
 export interface PreviewCard {
   readonly id: string;
@@ -335,6 +336,7 @@ const FROSTED_CIRCLE = `${FROSTED_BASE} size-6`;
 const FROSTED_PILL = `${FROSTED_BASE} h-6 gap-1 px-2 text-xs leading-none`;
 
 export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
+  const desktopHolds = useDesktopHolds((state) => state.held);
   const t = useWebT();
   const machineName = useLocalMachineName();
   const explicitTakeovers = useExplicitTakeoverTabs();
@@ -486,8 +488,10 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
           card.kind === "browser" &&
           card.status !== "stopped" &&
           isBrowserCardTakenOver(card, explicitTakeovers);
-        // This host's emergency stop pauses only its own desktop, never a card of another machine.
-        const desktopStopped = stopped && card.kind === "desktop" && !card.machine;
+        // This host's emergency stop pauses only its own desktop, never a card of another machine. A person's
+        // explicit Take over holds the app (SOFT_PAUSE) and reads the same: in your control, Resume hands back.
+        const desktopStopped =
+          card.kind === "desktop" && !card.machine && (stopped || Boolean(card.threadId && desktopHolds[card.threadId]));
         const devicePaused = isDevice && card.status === "paused";
         const status = desktopStopped || browserTakenOver || devicePaused ? "paused" : card.status;
         const statusLabel = t(desktopStopped || browserTakenOver ? "previewSessions.inControl" : `previewSessions.${status}`);
@@ -782,6 +786,8 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       );
       return;
     }
+    // An explicit Take over keeps the run alive (SOFT_PAUSE): the person holds this app until Resume hands it back.
+    if (!card.machine && card.threadId && holdDesktopThread(card.threadId, client, reportTakeOverError)) return;
     stopDesktopComputerUse(client, "Taken over by you", reportTakeOverError, card.machine);
   };
   const stopCard = (card: PreviewCard) => {
@@ -846,6 +852,10 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       return;
     }
     const targetThreadId = card?.threadId ?? threadId;
+    if (card?.kind === "desktop" && !card.machine && targetThreadId && useDesktopHolds.getState().held[targetThreadId] && !stopped) {
+      releaseDesktopThread(targetThreadId, client, reportResumeError);
+      return;
+    }
     if (targetThreadId) {
       for (const tabId of explicitTakeoverTabIdsForThread(targetThreadId)) {
         noteExplicitBrowserTakeover(targetThreadId, tabId, false);
