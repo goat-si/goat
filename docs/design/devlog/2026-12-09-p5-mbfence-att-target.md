@@ -26,6 +26,9 @@ MB-FENCE (landed in `9b3d75ef66`, P5-K; the gap row was still marked open):
 - Residual (documented in the gap row): for a caller on another thread the check reads the published
   runtime; `finish_run` clears `active_run` before the end append
   (`crates/goat2-host-core/src/core/actor/finish.rs`).
+- Residual on the source: `merge_back` reads the source log once (epoch checked before and after) and
+  admits without the source's lock, so a source run that starts after that read does not refuse the
+  merge; the summary is still the completed point it selected.
 - Existing tests: `merge_back_caller_ends_after_admission_releases_receipt`,
   `merge_back_stopping_caller_releases_receipt` (`core/commands/dedupe_tests.rs`),
   `merge_back_to_child_refuses_ended_caller` (`crates/goat2-host/tests/mcp_fork.rs`), stale/incomplete
@@ -55,6 +58,14 @@ MCP-ATT-TARGET (open by design):
   `an_upload_prepared_over_mcp_reaches_the_engine`).
 - Mark MB-FENCE closed in `docs/structure/90_gaps.md`; MCP-ATT-TARGET stays open (a claim handoff
   between thread records is feature work, outside this surgical slice).
+- Review round 1 (Codex `gpt-6.1-terra` xhigh; the requested `xai/grok-4.7` run failed at once with the
+  provider's usage balance exhausted) on `6198542823`: FAIL with two P1s, both the residuals above.
+  Answered, no code change: (a) the caller check reads the published runtime under the target's slot
+  lock and `finish_run` clears it before the end append, so a merge admitted on a live read is
+  ordered before the run end; this window was reviewed and accepted with `9b3d75ef66`. (b) a source run
+  starting after the snapshot does not change the completed point merged and touches no worktree.
+  Closing either needs a second thread lock (forbidden lock order; deadlock when target == caller).
+  P3 (unfilled proofs) fixed below.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
