@@ -27,11 +27,17 @@ Baseline `origin/goat2` `fa78adffd9`. The machine's Nightly tag `f218e68581` con
 ## Decisions
 - `crates/goat2-host-service/src/service/auto_update.rs`: the round starts the server replacement with
   `tokio::task::spawn_blocking`, as the Update dialog's start already does (`fleet_updater/live_backend.rs`).
-- `crates/goat2-host-cua/src/cua/desktop/host.rs` `bound_app_list`: an app list over the return limit keeps every row
-  with its scalar fields (what the prelude reads: `pid`, `name`, `bundle_id`, `launch_path`, `running`, in-use
-  marks) and `window_count` for its `windows`. When that is still too big, it keeps the rows ranked running with a
-  window, then running, then the rest (driver order within a rank), as many as fit, with `truncated: true` and
-  `totalCount`. A list that fits is unchanged; window lists are unchanged.
+- `crates/goat2-host-cua/src/cua/desktop/host.rs` `bound_app_list`: an app list over the return limit (the cell's
+  17-byte `{"result":{"v":...}}` wrapper counted) is made smaller in steps, every row kept: scalar fields only with
+  `windows` as `window_count`; then only the fields the prelude reads, without the values it reads the same when absent
+  (`running: true`, a zero `window_count`); then also without a `launch_path` equal to `bundle_id`. Still over: a cut
+  that keeps every running row and drops apps that do not run (`truncated`, `totalCount`). When not even the running
+  rows fit, the rows that fit go under `items` with no `apps`, which the prelude reads as an incomplete list
+  (`target_missing`, nothing launched) and `screen.discover()` still shows. A list that fits is unchanged; window
+  lists are unchanged.
+- Review round 1 (Grok 4.7 xhigh, C-Gate, two P1): the bound ignored the cell's wrapper; a cut could drop a running
+  row, and `screen.app({ bundleId })` would then launch a second copy (GOAT 1 `DesktopWindows.ts` never returns a
+  partial list). Both fixed as above; tests red on `328c6fe64b`, green after.
 - Out of scope (boundary): `goat2-host-core` `control/decommission.rs` calls `start_finalizer` from async code too,
   which takes the same one-shot task path on a Windows service host. Follow-up.
 
@@ -42,3 +48,7 @@ Baseline `origin/goat2` `fa78adffd9`. The machine's Nightly tag `f218e68581` con
   Chrome at row 437, with and without holders), and
   `screen_app_finds_google_chrome_on_a_windows_pc_with_500_apps` (real cell prelude: the raw list is
   `reply_too_large`, the bounded list binds Chrome's window and launches nothing).
+- Red on `328c6fe64b`, green after: `a_cut_keeps_every_running_app_and_drops_only_apps_that_do_not_run`,
+  `running_apps_that_cannot_all_fit_are_listed_as_incomplete`,
+  `screen_app_launches_nothing_when_running_apps_cannot_all_be_listed`, and the 500-row test with the wrapper counted.
+- NOT RUN: Windows cross-compile (no Windows target on the Linux lane host); a live run on DESKTOP-7ITA50E.

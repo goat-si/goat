@@ -84,10 +84,26 @@ fn fits_return(value: &Value, return_bytes: usize) -> bool {
     serde_json::to_vec(value).is_ok_and(|b| b.len() <= return_bytes)
 }
 
-/// A list_apps row in its small form: the scalar fields screen.app() and discover read (pid,
-/// name, bundle_id, launch_path, running, the in-use marks) as they are, the row's `windows` (on a
-/// Windows PC most of the list's bytes) as `window_count` (list_windows lists the windows), and
-/// any other nested value left out.
+/// The bytes the cell adds around an app reply's value before it checks the return limit:
+/// `{"result":{"v":<value>}}` (goat2-host-screen `child/replies.rs` format_app_reply_response).
+const CELL_REPLY_WRAPPER_BYTES: usize = r#"{"result":{"v":}}"#.len();
+
+/// The fields of a list_apps row screen.app() reads (`prelude.js` __app), with the in-use marks
+/// and the window count.
+const PRELUDE_APP_KEYS: [&str; 8] = [
+    "pid",
+    "name",
+    "bundle_id",
+    "launch_path",
+    "running",
+    "window_count",
+    "inUse",
+    "holderThreadId",
+];
+
+/// A list_apps row in its small form: its scalar fields as they are, its `windows` (on a Windows
+/// PC most of the list's bytes) as `window_count` (list_windows lists the windows), any other
+/// nested value left out.
 fn compact_app_row(row: &Value) -> Value {
     let Some(rec) = row.as_object() else {
         return row.clone();
@@ -107,62 +123,117 @@ fn compact_app_row(row: &Value) -> Value {
     Value::Object(out)
 }
 
-/// Which rows a cut keeps first: a running app with a window (what screen.app() binds), then
-/// any running one, then the rest.
+/// A row in the smallest form screen.app() still reads the same: [PRELUDE_APP_KEYS] only, without
+/// the values the prelude reads the same when absent (`running: true`, it tests `!== false`; a
+/// zero `window_count`). `lean` also drops a `launch_path` equal to the row's `bundle_id` (on
+/// Windows both are the executable): a `screen.app({ path })` that then finds no row refuses,
+/// nothing launches.
+fn minimal_app_row(row: &Value, lean: bool) -> Value {
+    let Value::Object(rec) = compact_app_row(row) else {
+        return row.clone();
+    };
+    let bundle = rec.get("bundle_id").cloned();
+    let out: Map<String, Value> = rec
+        .into_iter()
+        .filter(|(key, value)| {
+            PRELUDE_APP_KEYS.contains(&key.as_str())
+                && !(key == "running" && value == &json!(true))
+                && !(key == "window_count" && value == &json!(0))
+                && !(lean && key == "launch_path" && Some(value) == bundle.as_ref())
+        })
+        .collect();
+    Value::Object(out)
+}
+
+/// Whether a row is a running process: screen.app() binds it and never launches it again.
+fn live_app(row: &Value) -> bool {
+    natural(row.get("pid")).is_some_and(|pid| pid > 0)
+        && row.get("running").and_then(Value::as_bool) != Some(false)
+}
+
+/// Which rows a cut keeps first: a running app with a window, then any running one, then the rest.
 fn app_rank(row: &Value) -> u8 {
-    let live = natural(row.get("pid")).is_some_and(|pid| pid > 0)
-        && row.get("running").and_then(Value::as_bool) != Some(false);
     let windowed = row
         .get("window_count")
         .and_then(Value::as_u64)
         .is_some_and(|n| n > 0);
-    match (live, windowed) {
+    match (live_app(row), windowed) {
         (true, true) => 0,
         (true, false) => 1,
         _ => 2,
     }
 }
 
-/// A list_apps answer over `return_bytes`, bounded instead of refused (DESKTOP-7ITA50E: a real
-/// Windows PC lists hundreds of processes, so screen.app() failed reply_too_large). Its rows in
-/// their small form ([compact_app_row]) when that fits; else the rows a cut keeps first
-/// ([app_rank], the driver's order within a rank), as many as fit, with `truncated` and
-/// `totalCount`. Deterministic for one list. None when not even an empty list fits.
-pub fn bound_app_list(listed: &Map<String, Value>, return_bytes: usize) -> Option<Value> {
-    let rows = listed.get(ListKey::Apps.as_str())?.as_array()?;
-    let compact: Vec<Value> = rows.iter().map(compact_app_row).collect();
-    let mut whole = listed.clone();
-    whole.insert(ListKey::Apps.as_str().into(), Value::Array(compact.clone()));
-    let whole = Value::Object(whole);
-    if fits_return(&whole, return_bytes) {
-        return Some(whole);
-    }
-    let mut ranked = compact;
-    ranked.sort_by_key(app_rank);
-    let cut = |n: usize| {
-        let mut next = listed.clone();
-        next.insert(
-            ListKey::Apps.as_str().into(),
-            Value::Array(ranked[..n].to_vec()),
-        );
-        next.insert("truncated".into(), json!(true));
-        next.insert("totalCount".into(), json!(rows.len()));
-        Value::Object(next)
-    };
-    // The largest prefix that fits: 0 fits, ranked.len() does not.
-    let (mut fits, mut over) = (0, ranked.len());
-    if !fits_return(&cut(0), return_bytes) {
+/// The largest `n` in `0..=len` with `fits(n)`, for a `fits` that holds up to some `n` and
+/// not after; None when not even 0 fits.
+fn largest_fitting(len: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
+    if !fits(0) {
         return None;
     }
-    while over - fits > 1 {
-        let mid = fits + (over - fits) / 2;
-        if fits_return(&cut(mid), return_bytes) {
-            fits = mid;
+    if fits(len) {
+        return Some(len);
+    }
+    let (mut yes, mut no) = (0, len);
+    while no - yes > 1 {
+        let mid = yes + (no - yes) / 2;
+        if fits(mid) {
+            yes = mid;
         } else {
-            over = mid;
+            no = mid;
         }
     }
-    Some(cut(fits))
+    Some(yes)
+}
+
+/// A list_apps answer over `return_bytes` (the cell's wrapper counted), bounded instead of refused
+/// (DESKTOP-7ITA50E: a real Windows PC lists hundreds of processes and screen.app() failed
+/// reply_too_large). Smallest change first, every row kept: [compact_app_row], then
+/// [minimal_app_row], then its lean form. Then a cut that keeps every running row (screen.app()
+/// launches an app no row lists as running, so a running row is never cut) and the other rows
+/// [app_rank] puts first, as many as fit, with `truncated` and `totalCount`. When not even the
+/// running rows fit, the rows that fit go under `items` with no `apps`: screen.app() reads that
+/// as an incomplete list and launches nothing, screen.discover() still shows them. Deterministic
+/// for one list. None when not even an empty list fits.
+pub fn bound_app_list(listed: &Map<String, Value>, return_bytes: usize) -> Option<Value> {
+    let key = ListKey::Apps.as_str();
+    let rows = listed.get(key)?.as_array()?;
+    let budget = return_bytes.saturating_sub(CELL_REPLY_WRAPPER_BYTES);
+    let answer = |under: &str, rows_out: &[Value], cut: bool| {
+        let mut next = listed.clone();
+        next.remove(key);
+        next.insert(under.into(), Value::Array(rows_out.to_vec()));
+        if cut {
+            next.insert("truncated".into(), json!(true));
+            next.insert("totalCount".into(), json!(rows.len()));
+        }
+        Value::Object(next)
+    };
+    let forms: [&dyn Fn(&Value) -> Value; 3] = [
+        &compact_app_row,
+        &|row| minimal_app_row(row, false),
+        &|row| minimal_app_row(row, true),
+    ];
+    let mut smallest = Vec::new();
+    for form in forms {
+        smallest = rows.iter().map(form).collect();
+        let whole = answer(key, &smallest, false);
+        if fits_return(&whole, budget) {
+            return Some(whole);
+        }
+    }
+    let mut ranked = smallest;
+    ranked.sort_by_key(app_rank);
+    let live = ranked.iter().filter(|row| live_app(row)).count();
+    let kept = largest_fitting(ranked.len(), |n| {
+        fits_return(&answer(key, &ranked[..n], true), budget)
+    })?;
+    if kept >= live {
+        return Some(answer(key, &ranked[..kept], true));
+    }
+    let shown = largest_fitting(ranked.len(), |n| {
+        fits_return(&answer("items", &ranked[..n], true), budget)
+    })?;
+    Some(answer("items", &ranked[..shown], true))
 }
 
 /// Whether marking a window list needs the app ids of its processes (one list_apps), which the
@@ -209,9 +280,10 @@ pub fn with_holders(
     let mut unknown = listed.clone();
     unknown.insert("holdersUnknown".into(), json!(true));
     let unknown = Value::Object(unknown);
-    // The answer as it is when it fits; an app list over the budget bounded.
+    // The answer as it is when it fits (the cell's wrapper counted); an app list over the budget
+    // bounded.
     let fitted = |value: &Value| {
-        if fits_return(value, return_bytes) {
+        if fits_return(value, return_bytes.saturating_sub(CELL_REPLY_WRAPPER_BYTES)) {
             Some(value.clone())
         } else if key == ListKey::Apps {
             bound_app_list(value.as_object()?, return_bytes)
