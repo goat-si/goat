@@ -4,6 +4,7 @@
 // is listed twice; Web and Mobile share this projection so both list the same rows in the same order.
 import type { FleetLiveHead, FleetLiveHeads, FleetMachine, MachineRef } from "@goat2/contracts-rs";
 import { threadKey } from "./threadIdentity.ts";
+import { fleetMachineOnline } from "./fleetMachineState.ts";
 import type { LiveHeadStatus } from "./liveHeads.ts";
 
 function isCount(value: unknown): value is number {
@@ -101,7 +102,8 @@ function rootOf(head: FleetLiveHead, byId: ReadonlyMap<string, FleetLiveHead>): 
 }
 
 /**
- * Every online, uncached peer's live heads not already shown by a full card, one row per thread tree: a subagent whose
+ * Every online (not switched off here), uncached peer's live heads not already shown by a full card, one row per thread
+ * tree: a subagent whose
  * parent is live on the same machine and not loaded folds into the parent's row (a request of the child lifts the row to
  * needs-you); loaded heads are left out before folding.
  * Ordered needs-you first, newest bucket first, then nodeId and threadId (code-unit order): the same input always yields
@@ -117,7 +119,7 @@ export function fleetLiveHeadRows(
   for (const machine of machines) {
     const ref = machine.status.machine;
     const nodeId = ref.nodeId;
-    if (nodeId === options.localNodeId || machine.status.state !== "online" || machine.cached === true) continue;
+    if (nodeId === options.localNodeId || !fleetMachineOnline(machine.status) || machine.cached === true) continue;
     if (options.skipNode?.(nodeId) === true) continue;
     // A head whose card or shell is loaded is shown by that row: it is dropped before folding, so a loaded child never
     // lists again under its parent's head, and a child under a loaded parent keeps its own row (and its request).

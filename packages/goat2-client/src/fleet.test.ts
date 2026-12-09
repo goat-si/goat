@@ -145,6 +145,15 @@ describe("fleet helpers", () => {
     expect(sameFleetMembers([machine("m1")], [machine("m1"), machine("m2")])).toBe(false);
   });
 
+  it("republishes when only a machine's switch here flips (#4778): presence stays online", () => {
+    const withSwitch = (enabled?: boolean): FleetMachine => {
+      const base = fleetMachineOfSummary(summary("m1"));
+      return { ...base, status: { ...base.status, ...(enabled !== undefined ? { enabled } : {}) } };
+    };
+    expect(sameFleetMembers([withSwitch(true)], [withSwitch(false)])).toBe(false);
+    expect(sameFleetMembers([withSwitch(true)], [withSwitch()])).toBe(true);
+  });
+
   // P0-A (subscribe_fleet_summary work drop): the compact summary's host counts become `work` so busy machines rank
   // first; with neither count on the wire `work` stays omitted (never a fabricated measured 0).
   it("carries the summary's running and waiting counts into work and omits work when both are unknown", () => {
