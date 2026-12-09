@@ -3,10 +3,9 @@
 //
 // The table mirrors the host: capability skills are delivered into a session when their gate holds
 // (crates/goat2-host-skills/src/skills/builtin.rs build_session_skills); named skills carry a
-// $-invocable body (named_built_in_skill_body). When C-1a widens BuiltInSkillName (code-mode,
-// phone-use, artifacts) the satisfies clause below stops compiling until each new name has an
-// entry; once C-1a generates builtInSkillSpecs.ts from the Rust table, this module re-exports it
-// with the same BuiltInSkillSpec shape.
+// $-invocable body (named_built_in_skill_body_by_name). BuiltInSkillName is generated from the
+// Rust enum behind BUILT_IN_SKILL_REGISTRY, so the satisfies clause below stops compiling until a
+// new built-in skill has an entry here.
 import type { BuiltInSkillName } from "@goat2/contracts-rs";
 
 export interface BuiltInSkillSpec {
@@ -23,6 +22,9 @@ const SPECS = {
   "screen-code": { capability: true, named: false },
   "goat-discipline": { capability: false, named: true },
   "goat-docs": { capability: false, named: true },
+  "code-mode": { capability: true, named: false },
+  "phone-use": { capability: true, named: true },
+  artifacts: { capability: true, named: false },
 } as const satisfies Record<BuiltInSkillName, Omit<BuiltInSkillSpec, "name">>;
 
 /** Every built-in skill in the Rust enum's order (crates/goat2-contracts/src/skills_mcp.rs). */

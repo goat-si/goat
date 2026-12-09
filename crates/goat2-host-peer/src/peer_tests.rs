@@ -34,6 +34,8 @@ fn peer_host_status_roundtrips_drain_state_and_relay_telemetry() {
         drain_state: Some(DrainState::Draining),
         auto_update: None,
         live_heads: Some(goat2_mesh::live_heads::LiveHeadTracker::new("dev-1", 7, 64).poke()),
+        tailscale_ipv4: Some("100.64.10.20".to_owned()),
+        tailscale_dns_name: Some("dev-1.tail1234.ts.net".to_owned()),
     };
 
     let raw = serde_json::to_value(&sample).unwrap();
@@ -55,15 +57,15 @@ fn peer_host_status_roundtrips_drain_state_and_relay_telemetry() {
     let decoded: PeerHostStatus = serde_json::from_value(raw).unwrap();
     assert_eq!(decoded, sample);
 
-    // An older peer sends no announcement; one this host cannot read is dropped, never the status.
+    // An older peer sends no announcement or tailscale identity; unknown/absent fields default cleanly.
     let mut old = serde_json::to_value(&sample).unwrap();
     old.as_object_mut().unwrap().remove("liveHeads");
-    assert_eq!(
-        serde_json::from_value::<PeerHostStatus>(old)
-            .unwrap()
-            .live_heads,
-        None
-    );
+    old.as_object_mut().unwrap().remove("tailscaleIpv4");
+    old.as_object_mut().unwrap().remove("tailscaleDnsName");
+    let old_decoded = serde_json::from_value::<PeerHostStatus>(old).unwrap();
+    assert_eq!(old_decoded.live_heads, None);
+    assert_eq!(old_decoded.tailscale_ipv4, None);
+    assert_eq!(old_decoded.tailscale_dns_name, None);
     let mut bad = serde_json::to_value(&sample).unwrap();
     bad["liveHeads"]["contentHash"] = json!("not-hex");
     let read: PeerHostStatus = serde_json::from_value(bad).unwrap();

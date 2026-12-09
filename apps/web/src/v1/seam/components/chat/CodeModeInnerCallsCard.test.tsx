@@ -293,7 +293,7 @@ describe("CodeModeInnerCallsCard", () => {
 });
 
 describe("ScreenRunMetaStrip & ScreenCellThumbnails composite seam", () => {
-  it("renders title, bound app/tab chips, action count, steps, duration, and error code without propagating clicks", () => {
+  it("renders nothing when collapsed and shows title, steps, and error code when expanded without propagating clicks", () => {
     const parentClick = vi.fn();
     const decorations = new Map<string, ToolRowDecoration>([
       [
@@ -314,8 +314,15 @@ describe("ScreenRunMetaStrip & ScreenCellThumbnails composite seam", () => {
       ],
     ]);
 
-    const { container } = mountWithDecorations(
+    const collapsed = mountWithDecorations(
       <ScreenCellThumbnails itemId="screen-1" />,
+      decorations,
+      parentClick,
+    );
+    expect(collapsed.container.querySelector("[data-screen-run-meta]")).toBeNull();
+
+    const { container } = mountWithDecorations(
+      <ScreenCellThumbnails itemId="screen-1" expanded />,
       decorations,
       parentClick,
     );
@@ -325,19 +332,9 @@ describe("ScreenRunMetaStrip & ScreenCellThumbnails composite seam", () => {
     expect(strip?.querySelector("[data-screen-run-title]")?.textContent).toBe(
       "Submit release checklist",
     );
-
-    const appChip = strip?.querySelector('[data-screen-target-kind="app"]');
-    expect(appChip?.textContent).toContain("Safari");
-    expect(appChip?.getAttribute("data-screen-target-bundle-id")).toBe("com.apple.Safari");
-
-    const tabChip = strip?.querySelector('[data-screen-target-kind="tab"]');
-    expect(tabChip?.textContent).toContain("github.com");
-
-    expect(strip?.querySelector("[data-screen-run-action-count]")?.textContent).toBe("3 actions");
     expect(
       [...(strip?.querySelectorAll("[data-screen-run-step]") ?? [])].map((el) => el.textContent),
     ).toEqual(["bindApp", "observe", "click"]);
-    expect(strip?.querySelector("[data-screen-run-duration]")?.textContent).toContain("640ms");
     expect(strip?.querySelector("[data-screen-run-error]")?.textContent).toBe("target_closed");
 
     act(() => {
@@ -351,7 +348,7 @@ describe("ScreenRunMetaStrip & ScreenCellThumbnails composite seam", () => {
       ["screen-empty", { screenRun: { title: "Screen tool" } }],
     ]);
     const { container } = mountWithDecorations(
-      <ScreenRunMetaStrip itemId="screen-empty" />,
+      <ScreenRunMetaStrip itemId="screen-empty" expanded />,
       decorations,
     );
     expect(container.innerHTML).toBe("");

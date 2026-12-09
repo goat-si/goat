@@ -51,6 +51,7 @@ export function useMobileGoatBotHomeMode() {
   }, [environments]);
   const selection = loadedMobileGoatBotSelection(result);
   const loaded = selection !== undefined;
+  const prefsLoading = AsyncResult.isInitial(result);
   const preferences = AsyncResult.isSuccess(result) ? result.value : null;
   const botRef = selection?.botRef ?? null;
   const pickedEnvironmentId = selection?.pickedEnvironmentId ?? null;
@@ -70,7 +71,7 @@ export function useMobileGoatBotHomeMode() {
     },
     [loaded, savePreferences],
   );
-  return { mode, known, loaded, botRef, pickedEnvironmentId, environments, home, setMode };
+  return { mode, known, loaded, prefsLoading, botRef, pickedEnvironmentId, environments, home, setMode };
 }
 
 export function useMobileGoatBotModeWithOfflineSummary(restoreOffline = true) {

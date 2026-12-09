@@ -267,7 +267,7 @@ function PinnedBotFace(
           accessibilityRole="button"
           accessibilityLabel={gt("Unpin {name}", { name: label })}
           onPress={props.onUnpin}
-          hitSlop={Platform.OS === "android" ? 6 : undefined}
+          hitSlop={6}
           className="mt-1 min-h-[36px] flex-row items-center gap-1 rounded-full border border-border bg-grouped-card px-2.5 py-1 active:opacity-75"
         >
           <MobileBotSvgIcon name="pin" size={14} colorClassName="accent-icon-muted" />

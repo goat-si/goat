@@ -112,9 +112,9 @@ pub(super) fn record_screen_call(
             Some("suspected_noop") => "suspected_noop",
             Some("refused") => "refused",
             Some("partial") => "partial",
-            Some("unverifiable") => "unverifiable",
+            Some("unverifiable") | Some("delivered") => "unverifiable",
             _ => {
-                if matches!(verb, "observe") {
+                if matches!(verb, "observe") || method.starts_with("phone_") {
                     "confirmed"
                 } else {
                     "unverifiable"

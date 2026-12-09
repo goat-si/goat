@@ -669,6 +669,12 @@ impl ClientFrame {
             | Self::CodeJoinAnswer {
                 client_request_id, ..
             }
+            | Self::MachineInviteCreate {
+                client_request_id, ..
+            }
+            | Self::MachineJoinInvite {
+                client_request_id, ..
+            }
             | Self::IdentityRead {
                 client_request_id, ..
             }

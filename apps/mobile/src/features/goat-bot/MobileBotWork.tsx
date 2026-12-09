@@ -87,6 +87,8 @@ export function MobileBotWork(props: {
   readonly taskCard?: ReactNode;
   /** The bot's face for the header chip Android draws above the chat. */
   readonly chipFace?: ReactNode;
+  /** Back action for Android's custom top bar when the screen can pop. */
+  readonly onBack?: (() => void) | undefined;
   readonly heroFace?: ReactNode;
   /** The home sheet's open state when the chat's header chip controls it. */
   readonly open?: boolean;
@@ -155,9 +157,8 @@ export function MobileBotWork(props: {
   // The sheet reaches the bottom of the screen; its last entry clears the home indicator.
   const gt = useSafeGT();
   const insets = useSafeAreaInsets();
-  const bottomInset = insets.bottom + 24;
-  // Android draws the sheet edge to edge, so Close starts below the status bar.
-  const sheetTop = Platform.OS === "android" ? { paddingTop: 16 + insets.top } : undefined;
+  // Android MobileSheetSafeArea already wraps in SafeAreaView (top + bottom insets).
+  const bottomInset = Platform.OS === "android" ? 24 : insets.bottom + 24;
   const selected = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
   const environmentId = selected?.environmentId ?? null;
   const { presentationById } = useEnvironments();
@@ -182,7 +183,7 @@ export function MobileBotWork(props: {
   const threadScope = JSON.stringify([environmentId, member?.threadId ?? home.botRef?.threadId]);
   const workScope = goatBotWorkListScope(environmentId, member?.botId ?? null);
   const offline = selected?.connected !== true;
-  const listData = useKeptWork(threads.data, workScope, offline, props.chatWork);
+  const listData = useKeptWork(threads.data, workScope, offline, props.chatWork, threads.isPending);
   const rows = listData?.rows ?? [];
   const [ownOpen, setOwnOpen] = useState(false);
   const open = props.open ?? ownOpen;
@@ -226,7 +227,7 @@ export function MobileBotWork(props: {
       ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} })
       : null,
   );
-  const childData = useKeptWork(children.data, workScope, offline);
+  const childData = useKeptWork(children.data, workScope, offline, undefined, children.isPending);
   const work = environmentId
     ? groupBotWork(homeRows, childData?.groups ?? [], environmentId, homeRemote)
     : { inProgress: [], done: [] };
@@ -375,7 +376,13 @@ export function MobileBotWork(props: {
       ? channelEnvironment.listChildWork({ environmentId, input: { taskIds: [...expanded] } })
       : null,
   );
-  const expandedData = useKeptWork(expandedChildren.data, workScope, offline);
+  const expandedData = useKeptWork(
+    expandedChildren.data,
+    workScope,
+    offline,
+    undefined,
+    expandedChildren.isPending,
+  );
   const detailWork =
     environmentId && expanded.length > 0
       ? groupBotWork(homeRows, expandedData?.groups ?? [], environmentId, homeRemote)
@@ -840,7 +847,12 @@ export function MobileBotWork(props: {
           card={props.taskCardInfo ?? null}
         />
       ) : props.sheetOnly ? null : Platform.OS === "android" ? (
-        <MobileBotHomeChip botName={botName} face={props.chipFace} onOpen={() => setOpen(true)} />
+        <MobileBotHomeChip
+          botName={botName}
+          face={props.chipFace}
+          onOpen={() => setOpen(true)}
+          onBack={props.onBack}
+        />
       ) : null}
       {actions.approvalTask && renderTaskApprovals?.(actions.approvalTask)}
       {olderHome ? (
@@ -880,7 +892,7 @@ export function MobileBotWork(props: {
         onRequestClose={Platform.OS === "android" ? goBack : closeSheet}
       >
         <MobileSheetSafeArea>
-          <View className="flex-1 bg-screen px-4 pt-4" style={sheetTop}>
+          <View className="flex-1 bg-screen px-4 pt-4">
           <View className="flex-row items-center justify-between">
             <Pressable
               accessibilityRole="button"
@@ -957,7 +969,13 @@ export function MobileBotWork(props: {
             importantForAccessibility={peekEntry ? "no-hide-descendants" : "auto"}
           />
           {peekEntry ? (
-            <View className="absolute inset-0 bg-screen px-4 pt-14">
+            <View
+              className={
+                Platform.OS === "android"
+                  ? "absolute inset-0 bg-screen px-4 pt-4"
+                  : "absolute inset-0 bg-screen px-4 pt-14"
+              }
+            >
               <MobileBotPeek
                 key={peekEntry.row.task.taskId}
                 entry={peekEntry}

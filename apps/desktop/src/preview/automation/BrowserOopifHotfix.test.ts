@@ -500,9 +500,9 @@ test("BD-210: adopted popup preserves isPopup/openerTabId/adopted metadata in li
   };
   registry.registerPopup(popupRecord);
 
-  // Adopt popup via adoptPopup
-  const adopted = await port.adoptPopup?.("popup-daum-1");
-  assert.ok(adopted && !("kind" in adopted));
+  // Adopt popup by binding it with selectTab({ tabId }).
+  const adopted = await port.selectTab({ tabId: "popup-daum-1" });
+  assert.ok(!("kind" in adopted));
 
   // 1. listTabs() MUST still preserve isPopup, openerTabId, adopted, hidden AFTER adopt!
   const afterAdoptList = await port.listTabs();

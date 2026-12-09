@@ -83,6 +83,12 @@ vi.mock("../../components/ui/AppText", () => ({
   ),
 }));
 
+vi.mock("../../components/ui/SurfaceUseIcons", () => ({
+  BrowserUseIcon: () => <span data-surface-icon="browser" />,
+  ComputerUseIcon: () => <span data-surface-icon="computer" />,
+  PhoneUseIcon: () => <span data-surface-icon="phone" />,
+  SurfaceUseIcon: (props: { surface: string }) => <span data-surface-icon={props.surface} />,
+}));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: (props: { name: string }) => <i data-symbol={props.name} />,
 }));

@@ -144,6 +144,84 @@ pub fn effective_thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSe
     thread_capabilities(host, thread_id).0
 }
 
+/// Returns true ONLY when `thread_id` is a local non-Slack worker whose direct parent exists
+/// locally (also non-Slack) and whose live capability walk proves `history && !external_boundary`.
+pub(crate) fn local_owner_worker_history_allowed(host: &Host, thread_id: &ThreadId) -> bool {
+    let Some(card) = host.inner.store.card(thread_id) else {
+        return false;
+    };
+    if card.kind != ThreadKind::Worker || card.id.as_str().starts_with("thr_slack_") {
+        return false;
+    }
+    let Some(parent) = card.parent.as_ref() else {
+        return false;
+    };
+    if parent.thread_id.as_str().starts_with("thr_slack_")
+        || host.inner.store.card(&parent.thread_id).is_none()
+    {
+        return false;
+    }
+    let (caps, external_boundary) = thread_capabilities(host, thread_id);
+    caps.history && !external_boundary
+}
+
+/// Strict host-derived predicate for appending the narrow direct-local-parent history addendum
+/// to a worker's incoming message. Allows `InputSource::System` ONLY inside the full conjunction
+/// (`ThreadKind::Worker` + `Actor::Agent` + direct local parent + non-Slack + `!remote-other` +
+/// live `thread_capabilities` returning `history && !external_boundary`), so schedules, guard
+/// nudges, Slack, remote peers, and non-parent peer agents always fail closed.
+pub(crate) fn is_local_owner_delegated_worker_message(
+    host: &Host,
+    card: &goat2_contracts::ThreadCard,
+    queued: &goat2_contracts::QueuedInput,
+) -> bool {
+    if card.kind != ThreadKind::Worker || card.id.as_str().starts_with("thr_slack_") {
+        return false;
+    }
+    if queued.created_by != Some(goat2_contracts::Actor::Agent) {
+        return false;
+    }
+    if matches!(queued.source, goat2_contracts::InputSource::Slack { .. }) {
+        return false;
+    }
+    let Some(parent) = card.parent.as_ref() else {
+        return false;
+    };
+    if queued.sender_thread_id.as_ref() != Some(&parent.thread_id) {
+        return false;
+    }
+    if parent.thread_id.as_str().starts_with("thr_slack_")
+        || host.inner.store.card(&parent.thread_id).is_none()
+    {
+        return false;
+    }
+    let last = host.inner.store.last_seq(&card.id).unwrap_or(0);
+    let Ok((lines, _)) = host
+        .inner
+        .store
+        .read_page(&card.id, last.saturating_add(1), 64)
+    else {
+        return false;
+    };
+    let Some(accepted) = lines.iter().rev().find_map(|line| match &line.event {
+        goat2_contracts::LogEvent::InputAccepted(input) if input.input_id == queued.input_id => {
+            Some(input)
+        }
+        _ => None,
+    }) else {
+        return false;
+    };
+    if accepted
+        .client_request_id
+        .starts_with(crate::core::actor::FOREIGN_PEER_SEND)
+        || matches!(accepted.from, goat2_contracts::InputSource::Slack { .. })
+    {
+        return false;
+    }
+    let (caps, external_boundary) = thread_capabilities(host, &card.id);
+    caps.history && !external_boundary
+}
+
 /// A bot may still use its own notes when shared account memory is isolated.
 pub(crate) fn personal_memory_access(host: &Host, thread_id: &ThreadId) -> bool {
     let Some(card) = host.inner.store.card(thread_id) else {
@@ -344,5 +422,246 @@ mod tests {
         bot.trust_origin = BotTrustOrigin::LocalOwner;
         bot.exclude_shared_memory = true;
         assert!(!effective_bot_capabilities(&bot).personal_memory);
+    }
+
+    #[tokio::test]
+    async fn delegated_local_worker_history_predicate_is_strictly_fail_closed() {
+        use super::{is_local_owner_delegated_worker_message, local_owner_worker_history_allowed};
+        use crate::bot::brief::{
+            DELEGATED_LOCAL_HISTORY_RULE, restricted_worker_prefix, worker_prefix_with_notes,
+        };
+        use crate::core::commands::NewThread;
+        use goat2_contracts::{
+            Actor, BotRole, CreationSource, EngineConfig, InputAccepted, InputId, InputMode,
+            InputSource, LogEvent, ModelSelection, ParentRef, QueuedInput, ThreadId, ThreadKind,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "t".into(),
+            dir.path().to_string_lossy().into_owned(),
+        );
+        let host = crate::core::Host::open(
+            opts,
+            std::sync::Arc::new(store),
+            std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        let main_bot = host
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == BotRole::Main)
+            .unwrap();
+        let parent_id = main_bot.session_thread_id.clone();
+
+        let make_worker = |id: &str, parent: ThreadId, ceiling: Option<Caps>| -> ThreadId {
+            let tid = ThreadId::new(id);
+            let nt = NewThread {
+                kind: ThreadKind::Worker,
+                bot_id: Some(main_bot.bot_id.clone()),
+                parent: Some(ParentRef {
+                    thread_id: parent,
+                    by_item_id: goat2_contracts::ItemId::new("it-1"),
+                }),
+                launched_by: None,
+                bot_work_kind: None,
+                side_chat_of: None,
+                project_id: None,
+                title: "worker".into(),
+                engine: EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5".into(),
+                        options: Default::default(),
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                    interaction_mode: None,
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                },
+            };
+            crate::core::commands::create_thread_with_workspace_and_capabilities(
+                &host,
+                Some(tid.clone()),
+                nt,
+                None,
+                ceiling,
+            )
+            .unwrap();
+            tid
+        };
+
+        let worker_id = make_worker("thr_local_worker_1", parent_id.clone(), None);
+        assert!(local_owner_worker_history_allowed(&host, &worker_id));
+
+        // worker_prefix_with_notes includes DELEGATED_LOCAL_HISTORY_RULE; restricted_worker_prefix NEVER does.
+        let (normal_prefix, _, _) =
+            worker_prefix_with_notes(&host, &main_bot, "export logs", &worker_id);
+        assert!(normal_prefix.contains(DELEGATED_LOCAL_HISTORY_RULE));
+        let (restricted_prefix, _) = restricted_worker_prefix(&main_bot, "export logs", &worker_id);
+        assert!(!restricted_prefix.contains(DELEGATED_LOCAL_HISTORY_RULE));
+
+        let accept = |tid: &ThreadId,
+                      input_id: &str,
+                      client_req_id: &str,
+                      source: InputSource,
+                      created_by: Option<Actor>,
+                      sender: Option<ThreadId>|
+         -> QueuedInput {
+            let iid = InputId::new(input_id);
+            host.append(
+                tid,
+                vec![LogEvent::InputAccepted(InputAccepted {
+                    input_id: iid.clone(),
+                    from: source.clone(),
+                    mode: InputMode::Followup,
+                    text: "export logs".into(),
+                    attachments: vec![],
+                    context_records: vec![],
+                    client_request_id: client_req_id.into(),
+                    created_by: created_by.clone(),
+                    sender_thread_id: sender.clone(),
+                    creation_source: Some(CreationSource::Mcp),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run: true,
+                    model_override: None,
+                })],
+            )
+            .unwrap();
+            QueuedInput {
+                input_id: iid,
+                text: "export logs".into(),
+                mode: InputMode::Followup,
+                source,
+                attachments: vec![],
+                context_records: vec![],
+                created_by,
+                sender_thread_id: sender,
+                creation_source: Some(CreationSource::Mcp),
+                model_override: None,
+            }
+        };
+
+        let worker_card = host.store().card(&worker_id).unwrap();
+
+        // 1. Direct local parent delegation (`InputSource::System + Actor::Agent + parent_id`): ALLOWED.
+        let ok_q = accept(
+            &worker_id,
+            "in-direct",
+            "task-create-1",
+            InputSource::System,
+            Some(Actor::Agent),
+            Some(parent_id.clone()),
+        );
+        assert!(is_local_owner_delegated_worker_message(
+            &host,
+            &worker_card,
+            &ok_q
+        ));
+
+        // 2. Schedule / guard nudge (`InputSource::System + created_by: None`): DENIED.
+        let sched_q = accept(
+            &worker_id,
+            "in-sched",
+            "sched-1",
+            InputSource::System,
+            None,
+            None,
+        );
+        assert!(!is_local_owner_delegated_worker_message(
+            &host,
+            &worker_card,
+            &sched_q
+        ));
+
+        // 3. Foreign peer send (`remote-other` client_request_id): DENIED.
+        let foreign_q = accept(
+            &worker_id,
+            "in-foreign",
+            "remote-other:peer-1",
+            InputSource::System,
+            Some(Actor::Agent),
+            Some(parent_id.clone()),
+        );
+        assert!(!is_local_owner_delegated_worker_message(
+            &host,
+            &worker_card,
+            &foreign_q
+        ));
+
+        // 4. Non-parent peer agent (`sender_thread_id != parent`): DENIED.
+        let peer_q = accept(
+            &worker_id,
+            "in-peer",
+            "send-peer-1",
+            InputSource::System,
+            Some(Actor::Agent),
+            Some(ThreadId::new("thr_other_peer")),
+        );
+        assert!(!is_local_owner_delegated_worker_message(
+            &host,
+            &worker_card,
+            &peer_q
+        ));
+
+        // 5. Slack input source: DENIED.
+        let slack_q = accept(
+            &worker_id,
+            "in-slack",
+            "slack-1",
+            InputSource::Slack {
+                connection_id: "c1".into(),
+                team_id: "t1".into(),
+                channel_id: "ch1".into(),
+                thread_ts: Some("1.0".into()),
+                message_ts: "1.0".into(),
+                user_id: "u1".into(),
+                reply_address: goat2_contracts::slack::ReplyAddress {
+                    channel_id: "ch1".into(),
+                    thread_ts: Some("1.0".into()),
+                    team_id: Some("t1".into()),
+                    reply_broadcast: false,
+                },
+            },
+            Some(Actor::Agent),
+            Some(parent_id.clone()),
+        );
+        assert!(!is_local_owner_delegated_worker_message(
+            &host,
+            &worker_card,
+            &slack_q
+        ));
+
+        // 6. Worker with history=false ceiling: DENIED.
+        let mut no_hist = Caps::PERSONAL_CAPABILITIES;
+        no_hist.history = false;
+        let restricted_worker = make_worker("thr_no_hist_worker", parent_id.clone(), Some(no_hist));
+        assert!(!local_owner_worker_history_allowed(
+            &host,
+            &restricted_worker
+        ));
+        let restricted_card = host.store().card(&restricted_worker).unwrap();
+        let no_hist_q = accept(
+            &restricted_worker,
+            "in-no-hist",
+            "task-create-2",
+            InputSource::System,
+            Some(Actor::Agent),
+            Some(parent_id),
+        );
+        assert!(!is_local_owner_delegated_worker_message(
+            &host,
+            &restricted_card,
+            &no_hist_q
+        ));
     }
 }

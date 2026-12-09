@@ -11,12 +11,14 @@ import type {
   ResolvedKeybindingsConfig,
 } from "@goat/contracts";
 import {
-  SmartphoneIcon as Smartphone,
+  BrowserUseIcon as Globe2,
+  PhoneUseIcon as Smartphone,
+} from "../../../components/icons/SurfaceUseIcons.tsx";
+import {
   ChevronLeftIcon as ChevronLeft,
   ChevronRightIcon as ChevronRight,
   FileDiffIcon as FileDiff,
   FilesIcon as Files,
-  GlobeIcon as Globe2,
   PlusIcon as Plus,
   MessagesSquareIcon,
   TerminalIcon as TerminalSquare,

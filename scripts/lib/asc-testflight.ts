@@ -20,6 +20,8 @@ const ASC_USER_ENV_KEYS = [
   "ASC_KEY_ID",
   "ASC_ISSUER_ID",
   "ASC_EXTERNAL_GROUP",
+  // Opts xcodebuild into the key on a headless Mac (scripts/lib/testflight-xcodebuild.ts).
+  "GOAT2_XCODEBUILD_USE_ASC_API_KEY",
 ] as const;
 
 const TERMINAL_BAD_EXTERNAL_STATES = new Set([

@@ -1,6 +1,7 @@
 import "./useMobileGoatBotSession.testHarness";
 import type { BotProfile } from "@goat/contracts";
 import { EnvironmentId } from "@goat/contracts";
+import { AsyncResult } from "effect/reactivity";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 import {
   bot,
@@ -258,4 +259,95 @@ it("a computer that refused this phone is named as refusing it, not left offline
   await render();
   expect(view.session.availability).toBe("offline");
   expect(view.session.refusedBy).toBe("env");
+});
+
+it("keeps availability connecting without flashing unsupported, offline, or permission during startup and reconnect, while preserving refusals and settled denials", async () => {
+  const a = EnvironmentId.make("env");
+  // 1. Cold start while preferences are loading: connecting, never unsupported.
+  harness.loaded = false;
+  harness.prefsLoading = true;
+  await render();
+  expect(view.session.availability).toBe("connecting");
+  // Failed preferences (loaded=false, prefsLoading=false): must NOT stay stuck in connecting.
+  harness.prefsLoading = false;
+  await render();
+  expect(view.session.availability).toBe("unsupported");
+
+  // 2. Actively connecting/reconnecting transport: connecting (not offline), unless refused.
+  harness.loaded = true;
+  harness.botRef = bot(a);
+  harness.environments = [{ ...environment("env", false), connecting: true }];
+  await render();
+  expect(view.session.availability).toBe("connecting");
+
+  // A refused computer stays refused/offline even while connecting is set.
+  harness.environments = [{ ...environment("env", false), connecting: true, refused: true }];
+  await render();
+  expect(view.session.availability).toBe("offline");
+  expect(view.session.refusedBy).toBe("env");
+
+  // 3. Connected while sessionStateAtom is still Initial (phone_hello in flight): connecting, never permission flash.
+  harness.environments = [environment("env", true)];
+  harness.permitted = false;
+  harness.sessionState = AsyncResult.initial(true);
+  await render();
+  expect(view.session.availability).toBe("connecting");
+
+  // Once sessionState settles without permission, genuine permission denial reports immediately.
+  harness.sessionState = AsyncResult.success({ scopes: [] });
+  await render();
+  expect(view.session.availability).toBe("permission");
+
+  // Task-scoped refusal stays immediate permission even when sessionState is Initial.
+  harness.supportsTaskThreads = true;
+  harness.permitted = true;
+  harness.taskScopedIngest = false;
+  harness.sessionState = AsyncResult.initial(true);
+  view.taskId = "task-1" as never;
+  await render();
+  expect(view.session.availability).toBe("permission");
+  view.taskId = undefined;
+  harness.taskScopedIngest = true;
+  harness.sessionState = AsyncResult.success({ scopes: ["orchestration.operate"] });
+
+  // 4. historySyncing is true only when cached rows are already visible and live catch-up is synchronizing.
+  harness.items = conversation({ environmentId: "env", threadId: "worker-1" });
+  harness.historyStatus = "synchronizing";
+  await render();
+  expect(view.session.historySyncing).toBe(true);
+  harness.historyStatus = "live";
+  await render();
+  expect(view.session.historySyncing).toBe(false);
+  harness.historyStatus = "cached";
+  await render();
+  expect(view.session.historySyncing).toBe(false);
+  await botSessions.disposeMobileGoatBotEnvironment(a);
+});
+
+it("keeps keptWork across offline -> connected while listBotThreads is pending, and drops on settled empty/failure", async () => {
+  const a = EnvironmentId.make("env");
+  harness.supportsTaskThreads = true;
+  harness.botRef = bot(a);
+  harness.environments = [environment("env", true)];
+  harness.lists = { "env/main": ["task-1"] };
+  await render();
+  expect(view.session.keptWork?.list.rows).toHaveLength(1);
+
+  // Drop offline: keptWork stays.
+  harness.environments = [environment("env", false)];
+  await render();
+  expect(view.session.keptWork?.list.rows).toHaveLength(1);
+
+  // Reconnect while listBotThreads is in-flight (no data yet, listPending=true): keptWork stays.
+  harness.lists = {};
+  harness.listPending = true;
+  harness.environments = [environment("env", true)];
+  await render();
+  expect(view.session.keptWork?.list.rows).toHaveLength(1);
+
+  // Settled failure/disabled (listPending=false, no data): keptWork drops to null.
+  harness.listPending = false;
+  await render();
+  expect(view.session.keptWork).toBeNull();
+  await botSessions.disposeMobileGoatBotEnvironment(a);
 });

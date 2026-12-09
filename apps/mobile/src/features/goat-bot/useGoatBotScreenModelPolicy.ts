@@ -4,7 +4,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { PolicyModelSelection } from "@goat/client-runtime/goat2/bot-model-policy";
 import type { BotProfile, EnvironmentId } from "@goat/contracts";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { useEnvironments } from "../../state/environments";
@@ -45,18 +45,22 @@ export function useGoatBotScreenModelPolicy(input: {
   const { environments } = useEnvironments();
   const providers = (environmentId !== null ? providersByEnvironment.get(environmentId) : undefined) ?? NO_PROVIDERS;
   const backups = useMobileBotBackups(policy.facts.refusal !== null ? environmentId : null, member?.botId ?? "main");
-  const provider = (id: string) => providers.find((p) => p.instanceId === id);
-  const catalog: ProviderCatalog = {
-    name: (id) => provider(id)?.displayName?.trim() || id,
-    modelName: (s: PolicyModelSelection) => provider(s.instanceId)?.models.find((m) => m.slug === s.model)?.name || s.model,
-    models: (id) => provider(id)?.models.map((m) => m.slug) ?? [],
-  };
-  const away = member !== null && (session.availability === "offline" || session.availability === "connecting");
+  const catalog = useMemo<ProviderCatalog>(() => {
+    const provider = (id: string) => providers.find((p) => p.instanceId === id);
+    return {
+      name: (id) => provider(id)?.displayName?.trim() || id,
+      modelName: (s: PolicyModelSelection) =>
+        provider(s.instanceId)?.models.find((m) => m.slug === s.model)?.name || s.model,
+      models: (id) => provider(id)?.models.map((m) => m.slug) ?? [],
+    };
+  }, [providers]);
+  // Transient connecting uses the zero-shift horizontal sweep; the dock stays for real offline + refusals.
+  const away = member !== null && session.availability === "offline";
   const machineName = member !== null ? environments.find((e) => e.environmentId === member.environmentId)?.label ?? null : null;
   const { dock, holdsDraft } = useGoatBotModelDock({
     policy,
     threadId: session.threadId,
-    machine: away ? { name: machineName, state: session.availability === "offline" ? "offline" : "connecting" } : null,
+    machine: away ? { name: machineName, state: "offline" } : null,
     approvedFallbacks: backups.backups?.approvedFallbacks ?? [],
     catalog,
     locale,
@@ -66,5 +70,9 @@ export function useGoatBotScreenModelPolicy(input: {
     },
     onOpenBotSettings: input.onOpenBotSettings,
   });
-  return { dock, holdsDraft, replacesBanner: away, captions: goatBotReplyCaptions(policy.facts, catalog, locale), locale };
+  const captions = useMemo(
+    () => goatBotReplyCaptions(policy.facts, catalog, locale),
+    [policy.facts, catalog, locale],
+  );
+  return { dock, holdsDraft, replacesBanner: away, captions, locale };
 }

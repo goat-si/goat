@@ -13,10 +13,11 @@ export const HISTORY_PAGE_SIZE = 30;
 export const HISTORY_HITS_PER_THREAD = 5;
 export const HISTORY_CONTEXT_MESSAGES = 1;
 
-/** The thread the dialog opened from (null: none open) and its project. */
+/** The thread the dialog opened from (null: none open), its project, and the words it opens on (the find bar's query). */
 export interface HistoryTarget {
   readonly threadId: string | null;
   readonly projectId: string | null;
+  readonly query?: string;
 }
 
 /** The search_threads fields one tab sends. */
