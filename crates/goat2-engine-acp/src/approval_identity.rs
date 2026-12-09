@@ -166,7 +166,8 @@ pub struct Claim {
     /// [UNRESOLVED_GOAT_CALL_REASON], whatever identity another source names.
     pub unresolved: bool,
     /// The input names its server or tool in two fields that disagree
-    /// ([crate::mcp_tool::identity_aliases_conflict]). Always refused.
+    /// ([crate::mcp_tool::call_identity_conflict], judged before and after flavor normalization).
+    /// Always refused.
     pub alias_conflict: bool,
 }
 
@@ -314,10 +315,7 @@ pub fn claim_of(state: &ToolState) -> Claim {
     let mut claim = Claim {
         screen: state.is_screen || state.is_code_run,
         unresolved: state.is_unresolved_goat_call,
-        alias_conflict: state
-            .raw_input
-            .as_ref()
-            .is_some_and(crate::mcp_tool::identity_aliases_conflict),
+        alias_conflict: crate::mcp_tool::call_identity_conflict(state),
         ..Claim::default()
     };
     if let Some(call) = mcp_call(state) {
@@ -386,7 +384,12 @@ pub fn claim_of(state: &ToolState) -> Claim {
 pub fn claim_of_payload(payload: &Value, normalize: impl FnOnce(ToolState) -> ToolState) -> Claim {
     let mut state = ToolState::default();
     state.merge(payload);
-    claim_of(&normalize(state))
+    // A flavor may rebuild the input (Grok's use_tool split): judge the aliases as the agent sent
+    // them too.
+    let sent_conflict = crate::mcp_tool::call_identity_conflict(&state);
+    let mut claim = claim_of(&normalize(state));
+    claim.alias_conflict |= sent_conflict;
+    claim
 }
 
 struct Recorded {
@@ -502,7 +505,9 @@ impl CallRecords {
             }
         }
         entry.state.merge(&Value::Object(relevant));
-        let claim = claim_of(&normalize(entry.state.clone()));
+        let sent_conflict = crate::mcp_tool::call_identity_conflict(&entry.state);
+        let mut claim = claim_of(&normalize(entry.state.clone()));
+        claim.alias_conflict |= sent_conflict;
         entry.screen |= claim.screen;
         entry.unresolved |= claim.unresolved;
         entry.alias_conflict |= claim.alias_conflict;
@@ -1422,5 +1427,65 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn identity_conflicts_hidden_by_normalization_or_split_across_meta_are_refused() {
+        // C-gate round 3: Grok's use_tool split rebuilds the input from tool_name, so the
+        // conflict is judged on the input as sent.
+        let grok = json!({"toolCallId":"c1", "title":"use_tool",
+            "_meta":{"x.ai/tool":{"name":"use_tool"}},
+            "rawInput":{"tool_name":"goat__goat_run", "ToolName":"goat_screen_run",
+                "tool_input":{"code":"x"}}});
+        let normalize = |state| {
+            let mut state = state;
+            crate::agents::grok_tools::normalize_tool_call_state(&mut state);
+            state
+        };
+        let permission = claim_of_payload(&grok, normalize);
+        assert!(permission.alias_conflict, "{permission:?}");
+        assert_eq!(
+            resolve(Some("c1"), &permission, None, None),
+            Resolution::Refused(ALIAS_CONFLICT_REASON)
+        );
+        let mut records = CallRecords::default();
+        let mut update = grok.clone();
+        update["sessionUpdate"] = json!("tool_call");
+        records.observe("s", &update, normalize);
+        let view = records.view("s", "c1").expect("recorded");
+        assert_eq!(
+            resolve(
+                Some("c1"),
+                &payload(json!({"toolCallId":"c1"})),
+                Some(&view),
+                None
+            ),
+            Resolution::Refused(ALIAS_CONFLICT_REASON)
+        );
+        // _meta and rawInput naming different tools or servers.
+        for call in [
+            json!({"toolCallId":"c1", "title":"MCP Tool goat_run",
+                "_meta":{"serverId":"goat", "toolName":"mcp__goat__goat_screen_run"},
+                "rawInput":{"ServerName":"goat", "ToolName":"goat_run", "Arguments":{"code":"x"}}}),
+            json!({"toolCallId":"c1", "title":"MCP Tool goat_run",
+                "_meta":{"serverId":"other", "toolName":"goat_run"},
+                "rawInput":{"ServerName":"goat", "ToolName":"goat_run", "Arguments":{"code":"x"}}}),
+        ] {
+            let claim = payload(call.clone());
+            assert_eq!(
+                resolve(Some("c1"), &claim, None, None),
+                Resolution::Refused(ALIAS_CONFLICT_REASON),
+                "{call}"
+            );
+        }
+        // Agreement across _meta and rawInput, and a tool's own `server` argument, are fine.
+        let agreeing = payload(json!({"toolCallId":"c1", "title":"MCP Tool goat_run",
+            "_meta":{"serverId":"goat", "toolName":"mcp__goat__goat_run"},
+            "rawInput":{"ServerName":"goat", "ToolName":"goat_run", "Arguments":{"code":"x"}}}));
+        assert!(!agreeing.alias_conflict, "{agreeing:?}");
+        let qwen = payload(json!({"toolCallId":"c1", "title":"mcp__other__deploy",
+            "_meta":{"serverId":"other", "toolName":"mcp__other__deploy"},
+            "rawInput":{"server":"prod", "tool":"kubectl"}}));
+        assert!(!qwen.alias_conflict, "{qwen:?}");
     }
 }

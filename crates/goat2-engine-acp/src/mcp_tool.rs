@@ -328,6 +328,42 @@ pub fn identity_aliases_conflict(raw_input: &Value) -> bool {
     disagree(&["server", "ServerName"]) || disagree(tool_keys)
 }
 
+/// [identity_aliases_conflict] for a whole call: also true when `_meta` (`serverId`, `toolName`)
+/// names another server or tool than `rawInput` (`ServerName`, or `server` in a marked wrapper,
+/// and `ToolName`). Compared only
+/// where both sides name it; `toolName` may carry the `mcp__<server>__` / `mcp::<server>::` prefix.
+pub fn call_identity_conflict(state: &ToolState) -> bool {
+    let Some(raw_input) = state.raw_input.as_ref().filter(|v| v.is_object()) else {
+        return false;
+    };
+    if identity_aliases_conflict(raw_input) {
+        return true;
+    }
+    let meta = state.meta.as_ref().and_then(Value::as_object);
+    let meta_text = |key: &str| trimmed(meta.and_then(|m| m.get(key)));
+    let raw_text = |key: &str| trimmed(raw_input.get(key));
+    // `server` is a wrapper field only where `_meta` says the input is a wrapper; elsewhere it may be
+    // the tool's own argument.
+    let wrapper = meta.and_then(|m| m.get("is_mcp_tool_call")) == Some(&Value::Bool(true));
+    let raw_server =
+        raw_text("ServerName").or_else(|| wrapper.then(|| raw_text("server")).flatten());
+    let meta_server = meta_text("serverId");
+    if let (Some(raw), Some(meta)) = (raw_server, meta_server)
+        && !raw.eq_ignore_ascii_case(meta)
+    {
+        return true;
+    }
+    if let (Some(raw_tool), Some(meta_tool)) = (raw_text("ToolName"), meta_text("toolName")) {
+        let server = meta_server.or(raw_server).unwrap_or_default();
+        let meta_tool = [format!("mcp__{server}__"), format!("mcp::{server}::")]
+            .iter()
+            .find_map(|prefix| meta_tool.strip_prefix(prefix.as_str()))
+            .unwrap_or(meta_tool);
+        return meta_tool != raw_tool;
+    }
+    false
+}
+
 fn strip_ascii_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     text.get(..prefix.len())
         .filter(|head| head.eq_ignore_ascii_case(prefix))
@@ -340,7 +376,7 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
     let raw_input = state.raw_input.as_ref().filter(|v| v.is_object());
     // One input naming two servers or two tools is no one MCP call (C-gate review): reading one
     // alias would let it pass as whichever tool that alias names.
-    if raw_input.is_some_and(identity_aliases_conflict) {
+    if call_identity_conflict(state) {
         return None;
     }
     let meta = state.meta.as_ref().filter(|v| v.is_object());
