@@ -35,8 +35,9 @@ Rewrite rules:
   (new `apps/web/src/lib/renderPhase.ts`, rule 1): render-time ref caches and writes (scope epochs, latest-value refs
   read in render), clock reads (passed as `nowMs`), module caches (`uncertainMerges`, PR people/milestone entry caches),
   client snapshot and host flag reads, forge port capability calls (`supports*()`, which read mutable sets while the
-  port keeps one identity) and `document.documentElement.lang`. The closure holds only those reads and writes, and
-  returns values whose identity changes when their contents do (a mutable entry is copied to a fresh object).
+  port keeps one identity) and `document.documentElement.lang`. The closure holds only those reads and writes. A
+  render-time cache keeps its identity: the closure returns the cached value itself (useThreadSearch, the sidebar
+  caches, useListProps' held props); only useViewedFiles, whose entry is mutated in place, reads a copy of its fields.
   This keeps exactly the uncompiled reads, so a discarded render behaves as before (batch 2's `useLatestRef` attempt
   failed a test on that point).
 - **try/finally** moves into a module function. Where the cleanup is a guard another queued microtask could read
@@ -66,8 +67,62 @@ for every touched component in the `unit` and `unit-compiled` projects and the b
 exists. New unit tests for the two helpers and a compiled-path test that pins the per-render semantics
 (a render-time read changes without a prop change and the compiled component shows it).
 
+## Decisions (build)
+
+Result: 45 -> 0 bailouts; `react-compiler-bailouts` max 45 -> 0, `manual-memo-hooks` max 144 -> 126 (the current count); `react-effect-hooks` stays 194/194. Every converted function was checked on its compiled output
+(probe on `oxc-transform-react` 0.152.0).
+
+- try/finally, statement for statement in a module function (same microtask): DevicePanel, DeviceWorkspace,
+  PullRequestComposer, SidebarOpenSubagent, WorktreeTableSection#Inventory, MergeBackControl, useForkPaletteItems,
+  useViewedFiles, V1ThreadTimelineBody (fork guard, `timelineHelpers.tsx`), UpdateEverythingDialog
+  (`fleetUpdateRequests.ts`: a check's answer inside the try, an apply's answer after the finally, as before),
+  useV1RequestDock (`requestDockRequests.ts`, A-Gate P1), ComposerPromptEditor (synchronous `whileSyncingExternal`).
+- try/finally through `runThenCleanup` (cleanup one microtask later): DeviceAuthModal (state resets; the scan effect's
+  local guard is checked by a 10 s interval), LocalGitActionsControl (`actionBusy` is checked by click handlers only),
+  usePrActions (`busy` checked by user actions), ComposerVoiceControl `transcribeRecording` (clears the controller only
+  when it is still the same one). A-Gate P2 accepted: React schedules these non-event updates as a task, so no render
+  lands in the one-microtask gap, and nothing queued in it reads these guards.
+- throw inside try -> `raise`: PrAssignees, PrMilestone, usePrActions, ComposerVoiceControl, useComposerPullRequestSource,
+  useV1RequestDock (handoff take-over).
+- `useRenderPhase` (render-time reads and writes kept per render): latest-value and scope refs (HostedBrowserWebview,
+  ComposerVoiceControl, useThreadComposerState, useComposerTriggers, ComposerPromptEditor, PresentRightPanel,
+  UpdateEverythingDialog, useTimelineFollow, usePrActions, useV1RequestDock, useComposerIssueSource,
+  useComposerPullRequestSource, ThreadFind, useSidebarRowActions), clock (SidebarOpenSubagent, Inventory,
+  useComputerUseSessions, useSteerHandoff, useAssetUrlState), module caches and snapshots (MergeBackControl,
+  PrAssignees/PrMilestone entry caches, LocalGitActionsControl snapshot and port capabilities, useForkPaletteItems,
+  usePrActions capabilities, useThreadSearch port and searcher, useComposerAttachmentUploads, useV1RequestDock machine,
+  V1ThreadTimelineBody fork history projector and module caches, DeviceAuthModal document language), render-time caches
+  that keep identity (useSidebarCards, useClosedLaunchGroups, ThreadSidebarArchivedView, ThreadSidebarListShown
+  partition, useListProps held props, useClientSettings, RailMorePopover mount geometry, useAssetUrls, useThreadSearch,
+  ComposerPromptEditor initial content), and render-built handlers the compiler flags (SidebarThreadHoverPreview clone,
+  V1ThreadTimelineBody fork and html-render handlers).
+- Frozen values: palette `cloneLookupGeneration` -> `cloneLookupGenerationRef` binding; DeviceStreamView stores a fresh
+  wheel gesture in its ref; PrAssignees/PrMilestone entry writes in module functions.
+- Use before declaration: HostedBrowserWebview `remountCrashedWebview`, ComposerVoiceControl push-to-talk effect (still
+  the last effect), PrMilestone effects (same order after the debounce effect), useV1RequestDock `swapComposerText`,
+  useListProps `shownAt`. Effect order is unchanged in every file.
+- Manual memo: member-expression deps read into locals (useThreadComposerState, V1ThreadTimelineBody); `runShellCommand`
+  gains its missing `webT` dependency; useComposerAttachmentUploads' and useListProps' useCallbacks dropped (the
+  compiler keys them on the same values, checked); ThreadSidebarListShown's nine ref-reading row callbacks are made
+  once in `useSidebarRowActions` and call the latest `props.on*` (already stable wrappers from useListProps).
+- Module counter: `++sidebarCommits` in `nextSidebarCommit()`.
+- Pinned GOAT 1 lifts edited and re-pinned in `scripts/v1-lift.d` (browser, device, pr_panel, palette `split:`);
+  HostedBrowserWebview reaches the helper through `seam/goat2/renderPhase.ts` (web-v1-lift-outward-imports).
+- Found by the A-Gate: compiled code reads a module `let` once, so `const epoch = cacheEpoch; ... epoch !== cacheEpoch`
+  became always false in assetUrls (useAssetUrlRefresh already compiled on base with this bug). Epoch reads now go
+  through `currentCacheEpoch()`; `assetUrls.test.tsx` (unit-compiled) fails on base and passes here. No other touched
+  file reads a module `let` from a compiled function.
+- Guard for the helper: `src/lib/renderPhase.test.tsx` checks it compiles to `return run()` with the app's settings,
+  that vite.config.ts keeps the default compilation mode, and (compiled) that a render-time read follows the outside
+  value; the last test fails when the read bypasses the helper. A `"use no memo"` directive would also pin it but
+  raises `manual-memo-directives` (max 0), so the test guards it instead.
+- Excluded paths (planned/, onboarding/, MachinesSettingsPage*, seam/goat2/pullRequests*): no bailout lived there.
+- Files kept under 1000 lines (file-lines-over-1000 9/9) by moving the new module functions into sibling files.
+
 ## Audit
 
-A-Gate plan audit: Grok 4.7 xhigh (owner directive 2026-12-09), round 1 pending.
-
-NOT RUN: (filled at the end)
+A-Gate plan audit (xai/grok-4.7 xhigh, owner directive 2026-12-09), round 1 on `57da7ba036`: FAIL with three P1s, all
+folded: (1) the helper's correctness depends on the compilation mode -> guard test; (2) assetUrls epoch snapshot
+aliased by the compiler -> `currentCacheEpoch()` plus a red-first compiled test; (3) sidebar caches must keep identity
+(they return the cached value) and useV1RequestDock keeps module functions. P2s: pins updated; `runThenCleanup` delay
+accepted with the reasoning above.
