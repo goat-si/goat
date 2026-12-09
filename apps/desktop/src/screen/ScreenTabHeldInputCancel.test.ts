@@ -60,6 +60,7 @@ function harness() {
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const sent: Sent[] = [];
   let onSend: ((call: Sent) => void) | null = null;
+  const cdpListeners = new Set<(method: string, params: unknown) => void>();
   let runtimeId = "";
   const setState = (id: string, state: DesktopPreviewTabState) => {
     states.set(id, state);
@@ -84,7 +85,7 @@ function harness() {
       observeSources: async () => observeSources(),
       cdp: async () => ({
         devtoolsOpen: () => false,
-        onEvent: () => () => undefined,
+        onEvent: (l: (method: string, params: unknown) => void) => (cdpListeners.add(l), () => cdpListeners.delete(l)),
         onDetach: () => () => undefined,
         send: async (method: string, params?: Record<string, unknown>) => {
           const call = { method, params: params ?? {} };
@@ -101,6 +102,10 @@ function harness() {
     onSend: (fn: ((call: Sent) => void) | null) => (onSend = fn),
     /** The person takes the tab, as a trusted Escape or click in it does. */
     takeOver: () => setState(runtimeId, makeState(runtimeId, "human")),
+    /** Chromium reports that a pointer move started a real HTML5 drag (Input.setInterceptDrags). */
+    intercept: () => {
+      for (const l of [...cdpListeners]) l("Input.dragIntercepted", { data: { items: [{ mimeType: "text/plain", data: "card", title: "" }], dragOperationsMask: 1 } });
+    },
     destroy: () => ports.destroy(),
   };
 }
@@ -204,6 +209,39 @@ test("a completed click releases its button once and sends no extra reset", asyn
   assert.equal(clicked.kind, "ok");
   assert.equal(h.sent.filter(isMouse("mouseReleased")).length, 1);
   assert.equal(h.sent.filter((c) => c.method === "Input.cancelDragging").length, 0);
+  h.destroy();
+});
+
+test("an intercepted HTML5 drop consumes the press: no reset follows it, but a takeover before the drop cancels the drag", async () => {
+  const h = harness();
+  const tabRef = await openTab(h);
+  const drag = (n: number) =>
+    serveRequest(
+      h.port,
+      reqId(n),
+      { op: "drag", tabRef, from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 210, y: 10 } } },
+      60_000,
+      () => 0,
+    );
+  h.onSend((call) => {
+    if (isMouse("mouseMoved")(call) && call.params["buttons"] === 1) h.intercept();
+  });
+  const dropped = await drag(8);
+  await settle();
+  assert.equal(dropped.kind, "ok");
+  const afterDrop = h.sent.slice(h.sent.findIndex((c) => c.method === "Input.dispatchDragEvent" && c.params["type"] === "drop") + 1);
+  assert.deepEqual(afterDrop.filter((c) => c.method === "Input.cancelDragging" || isMouse("mouseReleased")(c)), [], "Chromium's drag already ended");
+
+  h.sent.length = 0;
+  h.onSend((call) => {
+    if (isMouse("mouseMoved")(call) && call.params["buttons"] === 1) h.intercept();
+    if (call.method === "Input.dispatchDragEvent" && call.params["type"] === "dragEnter") h.takeOver();
+  });
+  const cut = await drag(9);
+  await settle();
+  assert.equal(cut.kind, "unknown");
+  assert.equal(h.sent.some((c) => c.method === "Input.dispatchDragEvent" && c.params["type"] === "drop"), false, "no drop after the takeover");
+  assert.ok(h.sent.some((c) => c.method === "Input.cancelDragging"), "the intercepted drag is cancelled");
   h.destroy();
 });
 

@@ -12,6 +12,7 @@ import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
+import { createHeldAgentInput, releaseHeldAgentInput, type HeldInputSnapshot } from "./AutomationHeldInput.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { attachAdoptedPopupLifecycle, createAutomationPopupActions, scrubPopupObservationDraft, syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
@@ -571,9 +572,36 @@ export function createAutomationPorts(deps: {
         let focusEmulated = false;
         const focusClaim = focusEmulationClaim(ref.tabId);
         const offs: Array<() => void> = [];
+        // P3-09: what this lease pressed and has not released; let go of when the lease ends partway (takeover, Stop,
+        // deadline), on the leased session itself, as GOAT 1's resetPressedInput (actionChannel.ts:113-128).
+        const held = createHeldAgentInput();
+        let endedBy: AutomationRefusal["reason"] | null = null;
+        const releaseHeld = (snapshot: HeldInputSnapshot | null) => {
+          // A closed or replaced page holds nothing of ours any more.
+          if (snapshot === null || endedBy === "tab_closed" || endedBy === "stale_generation") return;
+          const direct = deps.tabs.dispatchDirectInput;
+          // Keys go the way the agent's own keys go (an unfocused webview drops root CDP keys); mouse calls are issued at once.
+          const run = () =>
+            releaseHeldAgentInput(snapshot, async (method, params) =>
+              method === "Input.dispatchKeyEvent" && direct && (await direct(ref.tabId, method, params)) ? {} : session.send(method, params));
+          const inject = deps.tabs.withAgentInputInjection;
+          void (inject ? inject(ref.tabId, run, { kind: "any" }) : run()).catch(() => undefined);
+        };
+        /** Notes an input step; one that landed after the lease ended (the person took over mid-send) is let go at once. */
+        const noteHeld = (method: string, params: Record<string, unknown>, receipt: "dispatched" | "unknown") => {
+          held.note(method, params, receipt);
+          if (!leaseLive) releaseHeld(held.take());
+        };
+        /** A lease a controller change ended says so (user_in_control, not_in_control), so the host hears of the takeover. */
+        const truthful = (refused: AutomationRefusal): AutomationRefusal =>
+          refused.reason === "lease_lost" && !leaseLive && (endedBy === "user_in_control" || endedBy === "not_in_control")
+            ? refusal(endedBy, `The CDP lease ended: ${endedBy}.`)
+            : refused;
         const endLease = (reason: AutomationRefusal["reason"] | null) => {
           if (!leaseLive) return;
           leaseLive = false;
+          endedBy = reason;
+          releaseHeld(held.take());
           if (focusEmulated) {
             focusEmulated = false;
             releaseLeaseFocusEmulation(session, focusClaim);
@@ -622,7 +650,7 @@ export function createAutomationPorts(deps: {
               ...(params ? { params } : {}),
               ...(requestId ? { requestId } : {}),
             });
-            if ("kind" in admitted) return admitted;
+            if ("kind" in admitted) return truthful(admitted);
             const rawFrameId = typeof admitted.params["frameId"] === "string" ? admitted.params["frameId"] : undefined;
             const cdpParams =
               rawFrameId !== undefined
@@ -657,11 +685,13 @@ export function createAutomationPorts(deps: {
               const runSend = () => raceCdpSendWithDialog(deps.tabs, ref.tabId, method, innerSend);
               const raw = inputOpts !== null && deps.tabs.withAgentInputInjection ? await deps.tabs.withAgentInputInjection(ref.tabId, runSend, inputOpts) : await runSend();
               const result = projectCdpResult(method, raw) ?? {};
+              noteHeld(method, cdpParams, "dispatched");
               return { result, receipt: threadLedger().settle(requestId as string, { kind: "dispatched", requestId: requestId as string, ref, at: now() }) };
             } catch (error) {
               if (method === "Page.handleJavaScriptDialog" && /No dialog is showing/i.test(error instanceof Error ? error.message : String(error))) {
                 return threadLedger().settle(requestId as string, refusal("unavailable", "No JavaScript dialog is currently open.")) as AutomationRefusal;
               }
+              noteHeld(method, cdpParams, "unknown");
               collabGuards.latchUnknownEffect(ref.tabId, requestId as string, method, now());
               return { result: {}, receipt: threadLedger().settle(requestId as string, { kind: "unknown", requestId: requestId as string, ref, at: now(), reason: "lost_channel" }) };
             }
@@ -669,9 +699,15 @@ export function createAutomationPorts(deps: {
           withDragIntercept: (run) => {
             const inject = deps.tabs.withAgentInputInjection;
             return runWithDragIntercept({
-              session, ref, now, run, reserve: (id, fp) => threadLedger().reserve(id, fp), settle: (id, rc) => threadLedger().settle(id, rc),
+              session, ref, now, reserve: (id, fp) => threadLedger().reserve(id, fp), settle: (id, rc) => threadLedger().settle(id, rc),
+              // An intercepted drop ends Chromium's drag, which consumed the press (Playwright sends no mouseReleased then).
+              run: (state) => run({ ...state, dispatchIntercepted: async (type, x, y, id, text) => {
+                const answer = await state.dispatchIntercepted(type, x, y, id, text);
+                if (type === "drop" && !("kind" in answer) && answer.receipt?.kind === "dispatched") held.consumeButtons();
+                return answer;
+              } }),
               checkMutationAllowed: () => collabGuards.checkMutationAllowed(ref.tabId), latchUnknown: (id) => collabGuards.latchUnknownEffect(ref.tabId, id, "Input.dispatchDragEvent", now()),
-              admit: (p, id) => { const t = agentTabs.get(ref.tabId), s = deps.tabs.state(ref.tabId), a = admitLeaseCall({ boundThreadId: threadKey, ref, current: t && !t.closed && s ? { threadId: t.threadKey, generation: t.generation, controller: t.controller, devtoolsOpen: session.devtoolsOpen() } : null, leaseLive: leaseLive && !disposed && !destroyed, method: "Input.dispatchDragEvent", params: { type: p["type"], x: p["x"], y: p["y"], data: { items: [], dragOperationsMask: 1 } }, requestId: id }); return "kind" in a ? a : null; },
+              admit: (p, id) => { const t = agentTabs.get(ref.tabId), s = deps.tabs.state(ref.tabId), a = admitLeaseCall({ boundThreadId: threadKey, ref, current: t && !t.closed && s ? { threadId: t.threadKey, generation: t.generation, controller: t.controller, devtoolsOpen: session.devtoolsOpen() } : null, leaseLive: leaseLive && !disposed && !destroyed, method: "Input.dispatchDragEvent", params: { type: p["type"], x: p["x"], y: p["y"], data: { items: [], dragOperationsMask: 1 } }, requestId: id }); return "kind" in a ? truthful(a) : null; },
               ...(inject ? { withPointerInjection: (fn: () => Promise<unknown>) => inject(ref.tabId, fn, { kind: "pointer" }) } : {}),
             });
           },
