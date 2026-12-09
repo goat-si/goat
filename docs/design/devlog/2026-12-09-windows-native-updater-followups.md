@@ -62,4 +62,11 @@ at `origin/goat2` `7cc3109adb` and fix what fails only there, plus two Windows f
   fetch-server-runtime, 21 of 22 passed. The failure is fetch-server-runtime's layout case, which
   spawns a `zip` CLI Windows does not ship (fixture dependency, unchanged).
 - NOT RUN: `go test ./...` in `pen/` (Go is not installed on this host).
+- `node scripts/check-discipline.ts origin/goat2`: 0 findings.
+- `python3 scripts/v1-lift.py --check` (WSL Ubuntu on the same tree; the script joins paths with
+  `\\` on Windows): 1571 lifted, 228 bridges, 68 externals, 0 problems.
+- `pnpm check:ratchets` on Windows: every ratchet at or under its ceiling, MCP catalog codegen and
+  unwired seams pass. Its `scripts/lib` self-test stage fails on this host for reasons outside this
+  change (Node 22.14 here vs 26 in `engines`; `asc-testflight` fixtures expect POSIX paths), so for
+  this measurement only that stage was skipped. NOT RUN on Windows: the `scripts/lib` stage green.
 
