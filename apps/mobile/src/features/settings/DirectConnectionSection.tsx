@@ -16,6 +16,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import { MAX_MANUAL_DIRECT_NAMES, penMachineDirect, type PenMachine } from "../../connection/penMachines";
 import { getMobilePenMachines } from "../../connection/penPairingPlatform";
+import { forgetMachineRelayWinner, readPhoneTailnet } from "../../connection/penDirectNative";
 import { penPaths } from "../../connection/penPaths";
 import { useSafeGT } from "../../i18n/safeGT";
 import { readHostLanConnectionsCommand } from "../../state/hostLanConnections";
@@ -77,12 +78,9 @@ export function DirectConnectionSection(props: {
     } else {
       setHostLan(undefined);
     }
-    void import("@goat/mobile-pen-native")
-      .then((Pen) => Pen.localTailnet())
-      .then(
-        (value) => live && setPhoneTailnet(value),
-        () => live && setPhoneTailnet(null),
-      );
+    void readPhoneTailnet().then((value) => {
+      if (live) setPhoneTailnet(value);
+    });
     return () => {
       live = false;
     };
@@ -122,13 +120,10 @@ export function DirectConnectionSection(props: {
   };
   const onTryDirect = () => {
     setTryingDirect(true);
-    void import("@goat/mobile-pen-native")
-      .then((Pen) => Pen.forgetNodeRelayWinner(machine.nodeId))
-      .catch(() => undefined)
-      .then(() => {
-        setTryingDirect(false);
-        props.onReconnect();
-      });
+    void forgetMachineRelayWinner(machine.nodeId).then(() => {
+      setTryingDirect(false);
+      props.onReconnect();
+    });
   };
 
   return (
