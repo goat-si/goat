@@ -46,7 +46,10 @@ Observed on the branch tip (2026-12-09):
 - `pnpm check:ratchets` -> host-core-src-lines 160,789 (was 165,331), rust-file-lines-over-1000 224
   (was 227), host-core-internal-deps 35 (unchanged), crate-layer-violations 0.
 - `scripts/check-layers.py` -> 0 violations; `python3 scripts/v1-lift.py --check` -> 0 problems;
-  `node scripts/check-discipline.ts` -> 0 findings.
+  `node scripts/check-discipline.ts` (origin/goat2...HEAD) -> 0 findings after a follow-up commit gave
+  the moved bare `#[allow(clippy::...)]` lines and two moved test sleeps their discipline reasons (the
+  C-Gate found 10 findings on the first commit: the moved lines count as added lines).
+- C-Gate (xai/grok-4.7 xhigh) round 1: BLOCK on that check-discipline gap, every other claim confirmed.
 - A-Gate review (xai/grok-4.7 xhigh): PASS, no P0/P1.
 
 NOT RUN: the full `cargo test --workspace`, the full goat2-host-core and goat2-host test suites,
