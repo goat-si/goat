@@ -677,8 +677,8 @@ GOAT pins the fork's release archives by name, size and SHA-256
 (`packages/shared/src/cuaDriverRelease.ts`); the archives are unsigned and carry build-provenance
 attestations. GOAT pins `0.73.1-goat.2`. `0.37.0-goat.1` was never pinned, because its tar members carried a `./` prefix that
 the server installer rejects (goat-si/goat-cu#16), and `0.38.0-goat.4` and `0.38.0-goat.12` are tags with no release.
-The native macOS helper forces `CUA_DRIVER_DISABLE_SCREENCAPTURE=1` (#1588). npm SDK 0.37.0's
-embedded allowlist rejects that name, so the in-process dev path omits it; the driver keeps
+The native macOS helper forces `CUA_DRIVER_DISABLE_SCREENCAPTURE=1` (#1588). The in-process dev
+path omits that name (npm SDK 0.37.0's embedded allowlist rejected it); the driver keeps
 screencapture off by default when it runs embedded or as the SDK's private worker
 (goat-si/goat-cu#19), so that path has it off as well. When the driver misbehaves, GOAT does not work around
 it: the fix lands in the fork, goes upstream as a pull request, and the problem is reported

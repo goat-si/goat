@@ -41,8 +41,10 @@
     published for both halves. ADR-0023 (D15) moves the archives from upstream's official release
     to artifacts GOAT builds from its fork, `goat-si/goat-cu`, at the same 0.37.0 protocol,
     through the same pin and verification; the pin names the fork's
-    `cua-driver-rs-v0.73.1-goat.2` archives from that release's `SHA256SUMS`, while the SDK stays
-    on npm 0.37.0. Updates happen only through GOAT releases. The
+    `cua-driver-rs-v0.73.1-goat.2` archives from that release's `SHA256SUMS`, and the catalog pins
+    the npm SDK at that driver's upstream base (0.73.1), because the SDK refuses a daemon whose
+    contract differs (#4090; `apps/desktop/src/cua/cuaDriverSdkContract.test.ts` keeps the two
+    equal). Updates happen only through GOAT releases. The
     driver's own update check and `update --apply` are never used.
   - **MIT parts only.** GOAT ships the `cua-driver` executable and the `@trycua/cua-driver` SDK
     (MIT; the SDK's native packages add an MPL-2.0 Node runtime with its notice). Never the Cua
