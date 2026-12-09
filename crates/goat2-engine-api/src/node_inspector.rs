@@ -106,13 +106,14 @@ pub fn runs_as_node(
         .any(is_node_name)
 }
 
-/// What exec's PATH search accepts: a regular file with an execute bit (a file on Windows). An
-/// earlier non-executable match is skipped, so the one that would really run is found.
+/// What exec's PATH search accepts: a regular file this process may execute, by access(X_OK) with
+/// its own ids as execvp decides (a file on Windows). An earlier match this user cannot run is
+/// skipped even when another user's execute bit is set, so the one that would really run is found.
+/// Same check as [crate::path_env::resolve_program].
 fn executable(path: &std::path::Path) -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        crate::path_env::runnable(path) == Some(true)
     }
     #[cfg(not(unix))]
     {
@@ -456,5 +457,43 @@ mod tests {
         c.env("NODE_OPTIONS", "--inspect");
         assert!(!remove_inspector_node_options_decided(&mut c, false, true));
         assert!(remove_inspector_node_options_decided(&mut c, false, false));
+    }
+
+    /// G-INSPECT: exec's PATH search skips a file this user may not execute even when another
+    /// user's execute bit is set, so the Node symlink in a later entry is what really runs.
+    #[cfg(unix)]
+    #[test]
+    fn an_earlier_entry_this_user_cannot_run_does_not_hide_a_renamed_node() {
+        use std::os::unix::fs::PermissionsExt;
+        // access(X_OK) succeeds for root on any execute bit, so the case cannot be built as root.
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        // Group and others may run it; its owner (this user) may not.
+        let blocked = first.join("my-node");
+        std::fs::write(&blocked, b"").unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o611)).unwrap();
+        let real = second.join("node");
+        std::fs::write(&real, b"").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&real, second.join("my-node")).unwrap();
+        let path = vec![(
+            OsString::from("PATH"),
+            std::env::join_paths([&first, &second]).unwrap(),
+        )];
+        assert!(runs_as_node(OsStr::new("my-node"), &path, false, None));
+        let argv = os(&["--inspect=9229", "app.js"]);
+        assert_eq!(
+            strip_inspector_args_decided(OsStr::new("my-node"), &argv, &path, false, None, false),
+            (os(&["app.js"]), true)
+        );
+        // Only the blocked entry: nothing this user can run is Node.
+        let only_first = vec![(OsString::from("PATH"), first.clone().into_os_string())];
+        assert!(!runs_as_node(OsStr::new("my-node"), &only_first, false, None));
     }
 }

@@ -154,7 +154,7 @@ pub fn resolve_program(
 /// Some(true) when this process may execute `path` (a regular file passing `access(X_OK)`),
 /// Some(false) when it exists or a folder on the way cannot be searched, None when it is missing.
 #[cfg(unix)]
-fn runnable(path: &Path) -> Option<bool> {
+pub(crate) fn runnable(path: &Path) -> Option<bool> {
     use std::os::unix::ffi::OsStrExt;
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
