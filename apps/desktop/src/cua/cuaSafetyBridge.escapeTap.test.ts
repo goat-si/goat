@@ -42,24 +42,26 @@ describe("cuaSafetyBridge escape tap", () => {
     assert.deepEqual(globalShortcut.registerCalls, []);
     assert.equal(bridge.snapshot().escapeCapability.reason, "native_tap");
 
-    // Until the running helper's overlay channel reports its tap (an older helper never does,
-    // a failed tapCreate reports false) the host reports none: the fallback holds Escape.
+    // Until the running helper's overlay channel reports its panic-chord tap (an older helper never
+    // does, a failed tapCreate reports false), the fallback registers the non-conflicting panic
+    // chord (NEVER bare Escape).
     ndjson.pushState({ ...active, escapeTapAvailable: false });
     await flushMicrotasks();
-    assert.equal(globalShortcut.isRegistered?.("Escape"), true);
+    assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), true);
 
-    // The tap becomes available while the session stays active: Escape is released at once.
+    // The helper tap becomes available while the session stays active: panic chord is released at once.
     ndjson.pushState({ ...active, escapeTapAvailable: true });
     await flushMicrotasks();
-    assert.equal(globalShortcut.isRegistered?.("Escape"), false);
-    assert.deepEqual(globalShortcut.unregisterCalls, ["Escape"]);
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), false);
+    assert.deepEqual(globalShortcut.unregisterCalls, ["CommandOrControl+Shift+Escape"]);
     assert.equal(bridge.snapshot().escapeRegistered, false);
     assert.equal(bridge.snapshot().escapeCapability.nativeTapAvailable, true);
 
     // Repeated active lines keep it released; the session is still guarded and nothing stopped it.
     ndjson.pushState({ ...active, escapeTapAvailable: true });
     await flushMicrotasks();
-    assert.deepEqual(globalShortcut.registerCalls, ["Escape"]);
+    assert.deepEqual(globalShortcut.registerCalls, ["CommandOrControl+Shift+Escape"]);
     assert.equal(guard.activeMode(), "prevent-display-sleep");
     assert.ok(!posts.includes("/lifecycle/cua/emergency-stop"));
 

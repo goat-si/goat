@@ -1431,6 +1431,8 @@ export declare function setGoat2InboxSource(source: {
     readonly unreadable?: import("@goat2/contracts-rs").InboxUnreadable;
     readonly unavailable?: string | null;
   } | null;
+  /** This machine's own node id (the fleet's local machine), null while the fleet is not known. */
+  readonly localNodeId?: string | null;
 } | null): void;
 /** A resolve_request body the inbox sends (the composer dock's bodies). */
 export type V1InboxResolve = { readonly threadId: string; readonly requestId: string } & (

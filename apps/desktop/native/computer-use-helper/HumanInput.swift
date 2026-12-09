@@ -39,20 +39,28 @@ enum PointerTap {
   }
 }
 
-/// Pure physical Escape emergency-stop detector: triggers only on non-driver keyDown events
-/// with virtual keyCode 53 while the session is active.
+/// Pure panic-chord emergency-stop detector: triggers only on non-driver keyDown events
+/// for Cmd+Shift+Esc or Ctrl+Shift+Esc (never bare Escape and never Cmd+Option+Esc Force Quit)
+/// while the session is active.
 enum EscapeTap {
   static let escapeKeyCode: Int64 = 53
+
+  static func isPanicChord(flags: CGEventFlags) -> Bool {
+    flags.contains(.maskShift)
+      && (flags.contains(.maskCommand) || flags.contains(.maskControl))
+      && !flags.contains(.maskAlternate)
+  }
 
   static func shouldStop(
     type: CGEventType,
     keyCode: Int64,
+    flags: CGEventFlags = [],
     userData: Int64,
     sourcePid: Int64 = 0,
     isDriverPid: (Int64) -> Bool = { _ in false },
     active: Bool
   ) -> Bool {
-    active && type == .keyDown && keyCode == escapeKeyCode
+    active && type == .keyDown && keyCode == escapeKeyCode && isPanicChord(flags: flags)
       && !PointerTap.isDriverOwned(
         userData: userData, sourcePid: sourcePid, isDriverPid: isDriverPid)
   }
@@ -77,13 +85,11 @@ struct PolledKind {
   }
 }
 
-/// The overlay-channel line that tells the host whether this channel's physical Esc tap runs.
-/// The host lets the desktop drop its bare global Escape (which cannot tell a person's Esc from
-/// the driver's) only after it reads true on the channel of the driver it runs; Input Monitoring
-/// alone is no tap, since CGEvent.tapCreate can still fail. A host that reads nothing (an older
-/// helper) keeps the desktop's Escape.
+/// The overlay-channel line that tells the host whether this channel's panic-chord tap runs.
+/// `panicChord: true` distinguishes this chord-only helper from legacy bare-Escape helpers so
+/// the host only trusts live panic-chord taps and ignores legacy bare-Escape `person_esc` frames.
 enum EscapeTapReport {
-  static func line(live: Bool) -> String { "{\"escapeTap\":\(live)}\n" }
+  static func line(live: Bool) -> String { "{\"escapeTap\":\(live),\"panicChord\":true}\n" }
 }
 
 /// Whether the Esc tap runs, as the system's notices about it arrive; kept free of the system so
@@ -235,13 +241,16 @@ final class InputActivity {
         tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
         eventsOfInterest: mask,
         callback: { _, type, event, info in
-          // Read only the driver tag, posting PID, and on keyDown the key code used to detect physical Esc.
+          // Read only the driver tag, posting PID, and on keyDown the key code and modifier flags
+          // used to detect the non-conflicting panic chord (Cmd/Ctrl+Shift+Esc; never bare Esc).
           if let info {
             let userData = event.getIntegerValueField(.eventSourceUserData)
             let sourcePid = event.getIntegerValueField(.eventSourceUnixProcessID)
             let keyCode = type == .keyDown ? event.getIntegerValueField(.keyboardEventKeycode) : -1
+            let flags = type == .keyDown ? event.flags : []
             Unmanaged<InputActivity>.fromOpaque(info).takeUnretainedValue()
-              .received(type, userData: userData, sourcePid: sourcePid, keyCode: keyCode)
+              .received(
+                type, userData: userData, sourcePid: sourcePid, keyCode: keyCode, flags: flags)
           }
           return Unmanaged.passUnretained(event)
         },
@@ -283,7 +292,8 @@ final class InputActivity {
 
   /// On the tap's thread, as each event arrives.
   private func received(
-    _ type: CGEventType, userData: Int64 = 0, sourcePid: Int64 = 0, keyCode: Int64 = -1
+    _ type: CGEventType, userData: Int64 = 0, sourcePid: Int64 = 0, keyCode: Int64 = -1,
+    flags: CGEventFlags = []
   ) {
     // The system turns off a tap it judges slow or during secure input; listening goes on.
     // If it stays off, Esc no longer reaches it, and the host must hear that.
@@ -298,9 +308,9 @@ final class InputActivity {
     }
     guard !isStopped else { return }
     updateLiveness { $0.received() }
-    // Physical Esc bypasses pointer queueing so emergency stop fires immediately.
+    // Panic chord (Cmd/Ctrl+Shift+Esc) bypasses pointer queueing so emergency stop fires immediately.
     if EscapeTap.shouldStop(
-      type: type, keyCode: keyCode, userData: userData, sourcePid: sourcePid,
+      type: type, keyCode: keyCode, flags: flags, userData: userData, sourcePid: sourcePid,
       isDriverPid: isDriverPid, active: isActive())
     {
       escapeQueue.async { [self] in

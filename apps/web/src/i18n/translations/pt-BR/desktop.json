@@ -204,7 +204,7 @@
   "desktop.startHost": "Iniciar host",
   "desktop.toggleDevTools": "Alternar ferramentas de desenvolvedor",
   "desktop.trayBots": "Bots",
-  "desktop.trayEscapeUnavailableWayland": "Parar com Esc não está disponível no Wayland — use Parar na bandeja",
+  "desktop.trayEscapeUnavailableWayland": "Atalho global de parada não está disponível no Wayland — use Parar na bandeja",
   "desktop.trayMainBot": "Bot principal",
   "desktop.trayMore": "Mais",
   "desktop.trayNeedsYouOne": "Precisa de você {count}",

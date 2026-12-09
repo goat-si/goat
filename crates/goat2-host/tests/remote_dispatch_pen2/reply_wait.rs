@@ -66,8 +66,9 @@ async fn a_remote_send_waits_for_the_reply_to_its_own_message_on_the_other_machi
     .await;
     let first_turn = peer_b.fake.active_turn(&target).expect("target running");
 
-    // A remote wait without reply arguments keeps today's refusal and names them.
-    let plain = surface_error(
+    // A remote wait without reply arguments waits for the run on that machine (run_wait.rs); here
+    // the person's run is still going, so the peer's own deadline answers.
+    let plain = unwrap_ok(
         peer_a
             .host
             .thread_wait(
@@ -81,8 +82,8 @@ async fn a_remote_send_waits_for_the_reply_to_its_own_message_on_the_other_machi
             )
             .await,
     );
-    assert_eq!(plain.reason, "not_supported", "{plain:?}");
-    assert!(plain.message.contains("afterSeq"), "{plain:?}");
+    assert_eq!(plain["released"], "timeout", "{plain}");
+    assert_eq!(plain["host"], "peer-b", "{plain}");
 
     let host = peer_a.host.clone();
     let (me, to) = (coord.clone(), target.clone());

@@ -6,7 +6,6 @@ import {
   ChannelListBotThreadsResult,
   ChannelListTasksResult,
   ChannelTask,
-  MAIN_BOT_ID,
   type ChannelIngestInput,
   type ChannelListBotThreadsInput,
   type ChannelListTasksRpcInput,
@@ -265,7 +264,11 @@ export function listGoat2BotThreads(
   return Effect.gen(function* () {
     const hello = yield* wire.hello;
     const cards = yield* goat2BotCards(wire);
-    const bots = botsFor(input.botId ?? MAIN_BOT_ID)(getGoat2CachedBots(wire));
+    // The main bot without an id: by role, since a GOAT 2 host names it "goat", not v1's "main".
+    const bots =
+      input.botId === undefined
+        ? getGoat2CachedBots(wire).filter((bot) => isLiveBot(bot) && bot.role === "main")
+        : botsFor(input.botId)(getGoat2CachedBots(wire));
     const rows = botWorkCards(cards, bots, wire.hostNodeId).flatMap((work) => {
       const status = goat2CardTaskStatus(work.card);
       const updatedAt = iso(work.card.updatedAt) ?? work.lastActivityAt;

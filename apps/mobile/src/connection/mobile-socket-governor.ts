@@ -1,3 +1,4 @@
+import { foldMachineInterest } from "@goat2/client";
 import {
   RECONNECT_BASE_DELAY_MS,
   RECONNECT_HEALTHY_RESET_MS,
@@ -206,10 +207,7 @@ export function createMobileSocketGovernor(
       ) {
         const previous = focusedMachine;
         focusedMachine = null;
-        const demotedLevel: MobileMachineInterestLevel = visibleMachines.has(previous.nodeId)
-          ? "visible"
-          : "summary";
-        emitInterest(previous, demotedLevel);
+        emitInterest(previous, unfocusedLevel(previous.nodeId));
       }
     }
     hooks.onSocketEvicted?.({
@@ -280,6 +278,10 @@ export function createMobileSocketGovernor(
   const emitInterest = (machine: GovernedMachineRef, level: MobileMachineInterestLevel) => {
     hooks.onMachineInterest?.(machine, level);
   };
+
+  /** A machine that loses focus keeps the level of what still holds it: visible while listed, else summary. */
+  const unfocusedLevel = (nodeId: string): MobileMachineInterestLevel =>
+    foldMachineInterest(visibleMachines.has(nodeId) ? ["visible"] : []);
 
   const getBackoff = (nodeId: string): ReconnectBackoffController => {
     let controller = backoffs.get(nodeId);
@@ -414,10 +416,7 @@ export function createMobileSocketGovernor(
       }
 
       if (previous !== null) {
-        const demotedLevel: MobileMachineInterestLevel = visibleMachines.has(previous.nodeId)
-          ? "visible"
-          : "summary";
-        emitInterest(previous, demotedLevel);
+        emitInterest(previous, unfocusedLevel(previous.nodeId));
       }
 
       focusedMachine = machine;

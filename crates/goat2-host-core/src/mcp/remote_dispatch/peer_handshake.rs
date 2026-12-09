@@ -473,6 +473,11 @@ pub(super) async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY),
+        supports_wait_run: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_RUN),
         supports_agent_attachments: hello
             .hello
             .capabilities

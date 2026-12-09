@@ -309,7 +309,7 @@ impl CuaAppEngine {
     pub(super) fn emergency_stopped_error() -> AppError {
         not_sent(
             "computer_use_emergency_stopped",
-            "Stopped computer use (Esc).",
+            "Stopped computer use.",
             "Resume computer use explicitly before making a new request.",
         )
     }

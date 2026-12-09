@@ -40,9 +40,6 @@ pub(super) async fn handle_remote_read_options(
     mut args: ThreadReadArgs,
     access: Option<&PeerAccess>,
 ) -> SurfaceResult {
-    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
-        return e;
-    }
     if args.host.is_some() {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
@@ -51,22 +48,9 @@ pub(super) async fn handle_remote_read_options(
             false,
         );
     }
-    let card = match authorize_peer_thread(host, peer, &caller_thread_id, &args.thread_id) {
+    let card = match peer_readable_card(host, peer, &caller_thread_id, &args.thread_id, access) {
         Ok(card) => card,
-        Err(e) => {
-            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
-                return *e;
-            }
-            let Some(card) = host.inner.store.card(&args.thread_id) else {
-                return SurfaceResult::err(
-                    ErrorCode::NotFound,
-                    "thread_not_found",
-                    "remote thread not found",
-                    false,
-                );
-            };
-            card
-        }
+        Err(e) => return *e,
     };
     args.host = None;
     let caller = Caller {
@@ -78,9 +62,34 @@ pub(super) async fn handle_remote_read_options(
     host.thread_read(&caller, args).await
 }
 
-/// Peer side of a remote reply wait (`MESH_CAP_REMOTE_WAIT_REPLY`): the same authorization as a remote
-/// `thread.read` (the launcher, or any thread of a full peer with `RemoteThreads`), so the reply
-/// text it returns is what that caller could read anyway.
+/// The one rule of a remote `thread.read`, `thread.status` and `thread.wait`: the thread's launcher,
+/// else any thread here for a full peer (`RemoteThreads`), as GOAT 1 (OrchestratorMcpService.ts:3604-3612 @9a305e95e5b).
+fn peer_readable_card(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: &ThreadId,
+    thread_id: &ThreadId,
+    access: Option<&PeerAccess>,
+) -> Result<ThreadCard, Box<SurfaceResult>> {
+    authorize_bound_peer(host, peer, caller_thread_id).map_err(Box::new)?;
+    let full_peer =
+        access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads));
+    match authorize_peer_thread(host, peer, caller_thread_id, thread_id) {
+        Err(_) if full_peer => host.inner.store.card(thread_id).ok_or_else(|| {
+            let message = "remote thread not found";
+            Box::new(SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                message,
+                false,
+            ))
+        }),
+        bound_or_refused => bound_or_refused,
+    }
+}
+
+/// Peer side of a remote reply or run-end wait, under [peer_readable_card]; it ends at its bounded
+/// timeout or when the caller's stream closes (the RPC task is dropped).
 pub(super) async fn handle_remote_wait(
     host: &Host,
     peer: &Peer,
@@ -88,9 +97,6 @@ pub(super) async fn handle_remote_wait(
     args: ThreadWaitArgs,
     access: Option<&PeerAccess>,
 ) -> SurfaceResult {
-    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
-        return e;
-    }
     if args.host.is_some() {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
@@ -99,37 +105,26 @@ pub(super) async fn handle_remote_wait(
             false,
         );
     }
-    if !args.reply_mode() {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "a peer wait needs afterSeq, inputId or returnReply",
-            false,
-        );
-    }
-    let card = match authorize_peer_thread(host, peer, &caller_thread_id, &args.thread_id) {
-        Ok(card) => card,
-        Err(e) => {
-            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
-                return *e;
-            }
-            let Some(card) = host.inner.store.card(&args.thread_id) else {
-                return SurfaceResult::err(
-                    ErrorCode::NotFound,
-                    "thread_not_found",
-                    "remote thread not found",
-                    false,
-                );
+    match peer_readable_card(host, peer, &caller_thread_id, &args.thread_id, access) {
+        Ok(card) if args.reply_mode() => host.reply_wait_on(&card, &args).await,
+        Ok(card) => {
+            // Matches no thread here: nothing is parked, promoted or owned (as the read's caller).
+            let caller = Caller {
+                thread_id: ThreadId::new(format!("peer-wait:{}", peer.node_id)),
+                run_id: RunId::new("peer-wait"),
+                process_generation: 0,
+                kind: card.kind.clone(),
             };
-            card
+            let may_follow = |c: &ThreadCard| {
+                peer_readable_card(host, peer, &caller_thread_id, &c.id, access).is_ok()
+            };
+            host.run_wait_on(&caller, card, &args, &may_follow).await
         }
-    };
-    host.reply_wait_on(&card, &args).await
+        Err(e) => *e,
+    }
 }
 
-/// Peer side of a remote `thread.status`: the launcher, or any thread of a full peer
-/// (`RemoteThreads`), as for a remote read. GOAT 1 answers a status for any thread of the machine
-/// (OrchestratorMcpService.ts:3604-3612 @9a305e95e5b); worker and voter members keep their limits.
+/// Peer side of a remote `thread.status`, under [peer_readable_card].
 pub(super) fn handle_remote_status(
     host: &Host,
     peer: &Peer,
@@ -137,29 +132,10 @@ pub(super) fn handle_remote_status(
     thread_id: ThreadId,
     access: Option<&PeerAccess>,
 ) -> SurfaceResult {
-    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
-        return e;
+    match peer_readable_card(host, peer, &caller_thread_id, &thread_id, access) {
+        Ok(card) => SurfaceResult::ok(status_json(host, card)),
+        Err(e) => *e,
     }
-    let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
-        Ok(c) => c,
-        Err(e) => {
-            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
-                return *e;
-            }
-            match host.inner.store.card(&thread_id) {
-                Some(card) => card,
-                None => {
-                    return SurfaceResult::err(
-                        ErrorCode::NotFound,
-                        "thread_not_found",
-                        "remote thread not found",
-                        false,
-                    );
-                }
-            }
-        }
-    };
-    SurfaceResult::ok(status_json(host, card))
 }
 
 /// Peer side of `thread_stop_remote`: only the thread's launcher (the bound origin thread on

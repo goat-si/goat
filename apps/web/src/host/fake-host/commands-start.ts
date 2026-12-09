@@ -622,7 +622,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         const reason =
           typeof frame.reason === "string" && frame.reason.trim().length > 0
             ? frame.reason
-            : "Stopped computer use (Esc)";
+            : "Stopped computer use";
         this.emitComputerUseState({ emergencyStopped: true, reason, stoppedAt });
         return this.ok({
           computerUseState: { emergencyStopped: true, reason, stoppedAt },

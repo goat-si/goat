@@ -125,7 +125,7 @@ describe("cuaSafetyBridge", () => {
     assert.equal(globalShortcut.isRegistered?.("Escape"), false);
     assert.equal(globalShortcut.registerCalls.length, 0);
 
-    // Native escape tap unavailable: registers global Escape fallback immediately.
+    // Native tap unavailable: registers non-conflicting panic chord (NEVER bare Escape).
     ndjson.pushState({
       active: true,
       emergencyStopped: false,
@@ -134,19 +134,20 @@ describe("cuaSafetyBridge", () => {
     });
     await flushMicrotasks();
     assert.equal(guard.activeMode(), "prevent-display-sleep");
-    assert.equal(globalShortcut.isRegistered?.("Escape"), true);
+    assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), true);
     assert.equal(globalShortcut.registerCalls.length, 1);
 
-    // Pressing Escape immediately unregisters itself, releases power hold, and triggers emergency-stop.
-    globalShortcut.trigger("Escape");
+    // Pressing the panic chord immediately unregisters itself, releases power hold, and triggers emergency-stop.
+    globalShortcut.trigger("CommandOrControl+Shift+Escape");
     await flushMicrotasks();
-    assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), false);
     assert.equal(guard.activeMode(), null);
     assert.deepEqual(posts, [
       {
         path: "/lifecycle/cua/emergency-stop",
         auth: "Bearer tok-1",
-        body: { reason: "Stopped computer use (Esc)" },
+        body: { reason: "Stopped computer use" },
       },
     ]);
 
@@ -196,12 +197,13 @@ describe("cuaSafetyBridge", () => {
     });
     await flushMicrotasks();
     assert.equal(guard.activeMode(), "prevent-display-sleep");
-    assert.equal(globalShortcut.isRegistered?.("Escape"), true);
+    assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), true);
 
     streams[0]?.close();
     await flushMicrotasks();
     assert.equal(guard.activeMode(), null);
-    assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), false);
     assert.equal(timers.length, 1);
     assert.equal(timers[0]?.delayMs, 500);
 
@@ -216,11 +218,11 @@ describe("cuaSafetyBridge", () => {
       escapeTapAvailable: false,
     });
     await flushMicrotasks();
-    assert.equal(globalShortcut.isRegistered?.("Escape"), true);
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), true);
 
     bridge.updateHost(null);
     assert.equal(guard.activeMode(), null);
-    assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), false);
 
     bridge.dispose();
   });
@@ -273,7 +275,8 @@ describe("cuaSafetyBridge", () => {
     });
     await flushMicrotasks();
     assert.equal(guard.activeMode(), "prevent-display-sleep");
-    assert.equal(globalShortcut.isRegistered?.("Escape"), true);
+    assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), true);
     assert.equal(bridge.snapshot().escapeRegistered, true);
     assert.equal(bridge.snapshot().escapeCapability.escapeRegistered, true);
 
@@ -281,7 +284,7 @@ describe("cuaSafetyBridge", () => {
     powerMonitor.emit("lock-screen");
     await flushMicrotasks();
     assert.equal(guard.activeMode(), null);
-    assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    assert.equal(globalShortcut.isRegistered?.("CommandOrControl+Shift+Escape"), false);
     assert.equal(bridge.snapshot().escapeRegistered, false);
     assert.equal(bridge.snapshot().escapeCapability.escapeRegistered, false);
     assert.deepEqual(posts, [

@@ -260,6 +260,11 @@ pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_wo
 /// (docs/lanes/goat2_mcp_reply_delivery.md S1). Older peers decode `PeerRpcBody` with
 /// `deny_unknown_fields`, so it is asked only of a peer that advertises this.
 pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
+/// Peer serves `PeerRpcBody::WaitThread` without reply arguments too: a wait for a run of one of its
+/// threads to end (`thread.wait` with nothing, `runId` or `untilDelegatedWorkSettled`), under the
+/// same authorization as a remote `thread.read`. An older peer answers such a frame
+/// `invalid_params`, so it is asked only of a peer that advertises this.
+pub const MESH_CAP_REMOTE_WAIT_RUN: &str = "remote_dispatch.wait_run/1";
 /// Peer reads `brainFence` on a `/mesh/rpc` request ([crate::rpc::PeerRpcRequest]) and, before it
 /// runs an agent-origin write ([crate::rpc::PeerRpcBody::is_agent_write]) that carries one, checks
 /// it again against its own Pool control record (`GOAT2_POOL=1`): the fence must still be the live
@@ -309,6 +314,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS,
     MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND,
     MESH_CAP_REMOTE_WAIT_REPLY,
+    MESH_CAP_REMOTE_WAIT_RUN,
     MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE,
     MESH_CAP_REMOTE_DISPATCH_INTERACTION,
     MESH_CAP_REMOTE_SEND_MODE,
