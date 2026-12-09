@@ -162,9 +162,6 @@ export function useThreadShells(enabled = true): ReadonlyArray<EnvironmentThread
     readThreadOpensVersion,
     readThreadOpensVersion,
   );
-  // A launcher on another machine never resolves to a same-id local thread (cardShell localNodeId).
-  const hostNodeId = useLocalNodeId(enabled && client !== null);
-  const localNodeId = client ? hostNodeId : undefined;
   const cards = enabled ? (client ? hostCards : (palettePort?.cards() ?? EMPTY_CARDS)) : EMPTY_CARDS;
   return useMemo(() => {
     if (!enabled) return EMPTY_SHELLS;
@@ -172,11 +169,11 @@ export function useThreadShells(enabled = true): ReadonlyArray<EnvironmentThread
     const out: EnvironmentThreadShell[] = [];
     for (const card of Object.values(cards)) {
       if (card.kind === "bot" || card.kind === "worker") continue;
-      const shell = cardShell(card, cards, localNodeId);
+      const shell = cardShell(card, cards);
       if (shell !== null) out.push(shell);
     }
     return out;
-  }, [enabled, cards, opensVersion, localNodeId]);
+  }, [enabled, cards, opensVersion]);
 }
 
 export async function waitForProject(

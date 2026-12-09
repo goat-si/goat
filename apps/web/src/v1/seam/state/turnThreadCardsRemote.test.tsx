@@ -19,7 +19,7 @@ import { deriveMessagesTimelineRows, type MessagesTimelineRow } from "../../comp
 import type { TurnThreadTarget } from "../../components/chat/turnThreadTargets.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../session-logic.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
-import { lookupTurnThreadCard } from "./turnThreadCardPlace.ts";
+import { lookupTurnThreadCard, TurnThreadContextNode } from "./turnThreadCardPlace.ts";
 import { projectGoat2Thread } from "../goat2/timeline/projectThread.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -48,6 +48,7 @@ function renderCards(
   targets: TurnThreadTarget[],
   environmentId: string = GOAT2_ENVIRONMENT_ID,
   turnItemSource?: TimelineRowSharedState["turnItemSource"],
+  timelineNodeId: string | null = null,
 ) {
   const sent: ClientFrame[] = [];
   const listeners = new Set<(frame: HostFrame) => void>();
@@ -84,7 +85,8 @@ function renderCards(
       createElement(
         HostProvider,
         { value: { client, now: () => new Date(), desktop: false, build: null } },
-        createElement(TimelineRowCtx.Provider, { value: ctx }, createElement(TurnThreadCardsRow, { row })),
+        createElement(TurnThreadContextNode.Provider, { value: timelineNodeId },
+          createElement(TimelineRowCtx.Provider, { value: ctx }, createElement(TurnThreadCardsRow, { row }))),
       ),
     );
   });
@@ -245,6 +247,20 @@ describe("turn thread cards for a thread on another machine", () => {
     const button = container.querySelector<HTMLButtonElement>("button");
     expect(button?.textContent).toContain("Review round 1");
     expect(container.textContent).not.toContain("A local thread with the same id");
+    act(() => button!.click());
+    expect(onOpenThread.mock.calls).toEqual([[threadKey("t-review", STUDIO)]]);
+  });
+
+  it("as the timeline draws it (this host's environment, the thread's machine from the seam), a child it started opens on that machine", () => {
+    // Review #4697 fix-forward: the timeline names every thread's environment as this host's; the seam's
+    // TurnThreadContextNode carries the open thread's machine, so a same-id local card is never the one the card opens.
+    const review = card("t-review", "Review round 1", { machine: STUDIO, status: "running" });
+    const sameIdHere = card("t-review", "A local thread with the same id");
+    const { container, onOpenThread } = renderCards([review, sameIdHere], [
+      { threadId: "t-review", title: "Review", via: "launch", host: null, nodeId: null },
+    ], GOAT2_ENVIRONMENT_ID, undefined, STUDIO.nodeId);
+    const button = container.querySelector<HTMLButtonElement>("button");
+    expect(button?.textContent).toContain("Review round 1");
     act(() => button!.click());
     expect(onOpenThread.mock.calls).toEqual([[threadKey("t-review", STUDIO)]]);
   });

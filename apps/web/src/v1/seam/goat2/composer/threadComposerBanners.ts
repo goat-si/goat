@@ -24,6 +24,7 @@ import type { AgentEntry } from "../../../../agents/model.ts";
 import {
   matchesThreadParent,
   resolveParentScope,
+  resolveThreadOpenKey,
   threadKey,
   threadKeyParts,
 } from "../../../../host/threadIdentity.ts";
@@ -277,6 +278,20 @@ export function isDirectOrDelegatedChild(
 }
 
 /**
+ * The store key an agent row opens (banners hand ThreadMode store keys, opened as they are): an app-owned agent's
+ * viewThreadId (its threadKey), else its raw childThreadId placed on the parent thread's machine first, as a thread id
+ * from that thread's surfaces resolves (resolveThreadOpenKey; a provider-native agent of a remote thread stays there).
+ */
+function agentThreadKey(
+  agent: Pick<AgentEntry, "viewThreadId" | "childThreadId">,
+  cards: Readonly<Record<string, ThreadCard>>,
+  parentNodeId: string | null,
+): string | undefined {
+  if (agent.viewThreadId) return agent.viewThreadId;
+  return agent.childThreadId ? resolveThreadOpenKey(cards, agent.childThreadId, parentNodeId).key : undefined;
+}
+
+/**
  * Derives GOAT 1 pending background work tasks for an idle parent thread:
  * active direct/delegated child threads, active provider-native subagents,
  * and any lingering background command/tool items.
@@ -324,9 +339,10 @@ export function derivePendingBackgroundWorkTasks(input: {
   }
 
   if (input.agents) {
+    const parentNodeId = resolveParentScope(input.parentThreadId, input.cards, input.parentCard).nodeId;
     for (const agent of input.agents) {
       if (agent.lifecycle !== "running" && agent.lifecycle !== "queued") continue;
-      const agentChildId = agent.viewThreadId ?? agent.childThreadId;
+      const agentChildId = agentThreadKey(agent, input.cards, parentNodeId);
       if (agentChildId && seenChildIds.has(agentChildId)) continue;
       if (agent.childThreadId && seenChildIds.has(agent.childThreadId)) continue;
       const label = agent.title?.trim() || agent.task?.trim() || webT("chat.subagent");
@@ -532,9 +548,10 @@ export function deriveChildInputShells(input: {
   }
 
   if (input.agents) {
+    const parentNodeId = resolveParentScope(input.parentThreadId, input.cards, input.parentCard).nodeId;
     for (const agent of input.agents) {
       if (!agent.needsYou) continue;
-      const targetKey = agent.viewThreadId ?? agent.childThreadId;
+      const targetKey = agentThreadKey(agent, input.cards, parentNodeId);
       if (!targetKey || entriesByKey.has(targetKey)) continue;
       const card = input.cards[targetKey] ?? (agent.childThreadId ? input.cards[agent.childThreadId] : undefined);
       if (card && (card.archivedAt !== null || card.fenced !== undefined)) continue;
