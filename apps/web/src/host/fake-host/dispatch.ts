@@ -362,6 +362,10 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       return;
     }
     if (frame.type === "update_appearance") {
+      if (this.appearanceUpdateRefusal !== null) {
+        this.emit({ ...this.fail("invalid_request", this.appearanceUpdateRefusal), reqId: frame.reqId });
+        return;
+      }
       const next: ClientAppearanceSettings = { ...this.appearance };
       if (typeof frame.themeMode === "string") {
         next.themeMode = frame.themeMode;

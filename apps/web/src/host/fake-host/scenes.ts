@@ -51,6 +51,11 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.appearanceSyncSupported = supported;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
+
+  /** Tests: refuse every update_appearance like the host refuses CSS its sanitizer rejects (client_patch.rs); null accepts again. */
+  refuseAppearanceUpdates(message: string | null): void {
+    this.appearanceUpdateRefusal = message;
+  }
   enableWorktreeInventoryScene(removalAvailable = true) { this.worktreeInventory = fakeWorktreeInventory(); this.worktreeRemovalAvailable = removalAvailable; }
   setProjectClones(clones: ProjectCloneSnapshot[]) {
     this.projectClones = clones;

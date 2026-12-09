@@ -33,6 +33,8 @@ export abstract class FakeHostState {
   protected appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
   protected clientSettings: import("../../onboarding/welcomeSettings.ts").WelcomeSettings = {};
   protected appearanceSyncSupported = true;
+  /** Tests: the message update_appearance is refused with, as the host refuses theme CSS its sanitizer rejects. */
+  protected appearanceUpdateRefusal: string | null = null;
   /** Settings > Shortcuts' custom rules as goat2-host keeps them in <dataDir>/keybindings.json (P6-K). */
   protected keybindings: KeybindingEntry[] = [];
   /** Whether <dataDir>/keybindings.json exists (any save creates it, even of an empty list). */

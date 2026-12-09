@@ -356,6 +356,36 @@ export function addImportedCustomThemes(themes: ReadonlyArray<ImportedThemePalet
   return replaceImportedCustomThemes(() => false, themes);
 }
 
+export type HostConfirmedImport =
+  | { readonly outcome: "saved"; readonly stored: boolean }
+  | { readonly outcome: "refused" | "offline" };
+
+/**
+ * Saves imported themes to the host first and stores and activates them only once the host accepted them. The host
+ * checks theme CSS with its own sanitizer, which also refuses low-contrast rules, as GOAT 1 asked the host before
+ * saving a theme with CSS (validateThemeCssForSave.ts @916b5ccc1b2). Nothing changes when the host refuses the save or
+ * this window is not synced with a host.
+ */
+export async function addImportedCustomThemesThroughHost(
+  themes: ReadonlyArray<ImportedThemePalette>,
+): Promise<HostConfirmedImport> {
+  const [first] = themes;
+  ensureInitialized();
+  const port = activePort;
+  if (!first || !port || hostUnsupported || state.hostSyncStatus !== "synced") return { outcome: "offline" };
+  const incoming = new Set(themes.map((theme) => theme.id));
+  const nextThemes = [...state.customThemes.filter((item) => !incoming.has(item.id)), ...themes];
+  localMutationSeq += 1;
+  const accepted = await port
+    .save({ themeId: first.id, customThemes: nextThemes.map(importedThemeToRecord) })
+    .catch(() => false);
+  if (!accepted) return { outcome: "refused" };
+  const savedThemes = writeStoredCustomThemes(nextThemes);
+  const savedActive = writeStoredActivePaletteId(first.id);
+  setState({ ...state, activePaletteId: first.id, customThemes: nextThemes });
+  return { outcome: "saved", stored: savedThemes && savedActive };
+}
+
 /** Removes an imported custom theme, reverting to Default if active, and persists to localStorage + host. */
 export function removeImportedCustomTheme(id: string): boolean {
   ensureInitialized();
