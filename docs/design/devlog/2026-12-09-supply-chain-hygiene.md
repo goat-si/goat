@@ -79,3 +79,33 @@ Verification (2026-12-10, this branch): test 20/20, `pnpm check:ratchets` pass, 
 
 NOT RUN: apps/mobile typecheck and tests (no mobile file changed). NOT RUN: Repo Hygiene on GitHub (fast CI on the PR).
 
+## Re-audit 2026-12-10: D1-D5 closed, ort-sys download is hash-checked
+
+Audit of `origin/goat2` `bb05b80220` over all four D1-D5 items. Nothing is left to change in code, workflows or
+manifests; this entry records the re-audit and corrects the ort note above.
+
+| item | state at `bb05b80220` |
+|---|---|
+| git+ in Cargo.lock | one: `cua-driver-contract` at full rev `f03270e1` (`git ls-remote` on the public repo resolves it). It stays a git dependency until goat-cu publishes the crate; the steps are in the root `Cargo.toml` comment. |
+| Actions pins | `python3 scripts/check-workflow-pins.py`: 8 files, every `uses:` pinned; its test 20/20. |
+| binary downloads in `.github/` | cargo-xwin v0.24.2 (`setup-cargo-xwin/action.yml`, `goat2-release.yml`) and actionlint v1.7.11 (`workflow-lint.yml`): HTTPS-only curl, then `sha256sum -c`. |
+| binary downloads in `scripts/` used by CI and release | `release/setup-zigbuild.sh`, `release/ensure-gh.sh`, `fetch-cua-driver.sh` (plus SHA256SUMS and SLSA), `release/fetch-server-runtime.ts` (hc, Node, ONNX Runtime NuGet) and `build-dev-app.sh` (hc) all compare against a pinned SHA-256 and refuse a mismatch or an unpinned target. `install-goat2-server.sh` verifies each archive against the release's SHA256SUMS. |
+| mobile dead deps | `@clerk/expo` and `goat-websocket`: 0 matches in any `package.json`, `pnpm-lock.yaml` or `pnpm-workspace.yaml`. |
+| herdr-core `hc` | 0.1.22, per-target SHA-256 pins unchanged (see Inventory). |
+| ort `download-binaries` | see below. |
+
+- **ort-sys verifies its own download.** ort-sys 2.0.0-rc.15 (locked by its crates.io checksum in `Cargo.lock`)
+  ships `build/download/dist.tsv`, a table of URL and SHA-256 for each target and feature set. Its build script
+  streams the archive through a SHA-256 reader (`build/download/verify.rs`) and, on a mismatch, logs the error and
+  returns without moving the files into its cache or emitting link paths (`build/main.rs`), so the build fails at
+  link time and nothing unverified is linked. Its pin is therefore the
+  crate version itself. Release server builds use `semantic-onnx-dynamic` (`ort/load-dynamic`) and ship the
+  NuGet ONNX Runtime pinned by `GOAT2_ORT_NUGET_PIN`. `ORT_SKIP_DOWNLOAD` / `ORT_LIB_PATH` would replace the fetch
+  with a repo-pinned library; that is a build change for a later slice, not hygiene.
+
+Verification (2026-12-10, `bb05b80220` plus this entry): pin checker pass and its test 20/20,
+`pnpm check:ratchets` pass, `python3 scripts/v1-lift.py --check` 0 problems,
+`node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+
+NOT RUN: `cargo check --workspace` and `pnpm -r typecheck` (no Cargo or package file changed).
+
