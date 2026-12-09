@@ -156,6 +156,18 @@ impl PhoneEngineBridge for DevicePhoneBridge {
             engine.revoke_device_control(device_id).await;
         }
     }
+
+    fn note_human_input(&self, device_id: &str, typing: bool) -> bool {
+        use crate::screen::collab::HumanInputKind;
+        let kind = if typing {
+            HumanInputKind::Typing
+        } else {
+            HumanInputKind::Tap
+        };
+        self.engine
+            .upgrade()
+            .is_some_and(|engine| engine.note_human_input(device_id, kind))
+    }
 }
 
 #[derive(Default)]

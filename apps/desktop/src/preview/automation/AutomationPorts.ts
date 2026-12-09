@@ -278,6 +278,7 @@ export function createAutomationPorts(deps: {
       for (const lc of liveControls) void lc.releaseHeldOnLocalTakeover(runtimeTabId);
     }
     const humanEpisode = state.controller === "human" && (!tab.humanInputActive || tab.controller !== "human" || localRevokedRemote);
+    if (humanEpisode) collabGuards.noteHumanEpisode(runtimeTabId);
     tab.humanInputActive = state.controller === "human";
     let reset: SurfaceResetReason | undefined;
     if (state.controller === "human") {
@@ -840,7 +841,7 @@ export function createAutomationPorts(deps: {
         const observation = finalizeObservation(filteredDraft, masking, limits);
         const delivery = sessions.admit(threadKey, observationSlots(observation));
         if ("kind" in delivery) return delivery;
-        collabGuards.markObserved(ref.tabId);
+        collabGuards.markObserved(ref.tabId, observation.elements);
         return { ...observation, delivery };
       },
       async logs(ref, since) {
@@ -896,6 +897,8 @@ export function createAutomationPorts(deps: {
         onPopupClosed: (popup, record) => finalizeClosedTab(popup.tabId, record as AgentTab, syntheticPopupTabState(popup)),
       }, actions),
       humanTakeControl: liveControl.humanTakeControl, humanReleaseControl: liveControl.humanReleaseControl, humanInput: liveControl.humanInput,
+      verifyHumanEdits: (ref, node, frameId) => collabGuards.verifyHumanEdit(ref.tabId, node, (expected) => actions.matchElementValue!(ref, node, expected, frameId)),
+      noteAgentFieldWrite: (ref, node, value) => collabGuards.noteAgentFieldWrite(ref.tabId, node, value),
       async requestHandoff() { return notYet("requestHandoff()"); },
       receipt(requestId) { return threadLedger().get(requestId); },
       async pendingDialog(ref) { const checked = live(ref); if ("kind" in checked) return checked; const raw = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null; return raw ? maskPendingDialogForThread(sessions, threadKey, raw) : null; },

@@ -10,6 +10,7 @@ import type {
 } from "../preview/automation/AutomationPort.ts";
 import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
+import { noteFieldWrite, refuseIfHumanEdited } from "./ScreenTabHumanEdits.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
   serveFetchOp,
@@ -536,6 +537,8 @@ export async function serveExtendedTabOp(input: {
       const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
       const verifyTarget = target?.kind === "ref" ? target.elementRef : undefined;
+      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget);
+      if (edited) return edited;
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
@@ -549,7 +552,7 @@ export async function serveExtendedTabOp(input: {
         const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
-      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) });
+      return noteFieldWrite(port, tabRef, verifyTarget, null, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
     case "press_key": {
       const key = request["key"];
@@ -684,6 +687,8 @@ export async function serveExtendedTabOp(input: {
       const text = request["text"];
       if (!target || typeof text !== "string") return refused("params_not_allowed");
       const verifyTarget = target.kind === "ref" ? target.elementRef : undefined;
+      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget);
+      if (edited) return edited;
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
@@ -713,7 +718,7 @@ export async function serveExtendedTabOp(input: {
         const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
-      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) });
+      return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
     case "drag": {
       const rawPath = request["path"];
@@ -821,8 +826,10 @@ export async function serveExtendedTabOp(input: {
       }
       const node = await resolveTargetNode(port, tabRef, target);
       if ("kind" in node) return node;
+      const edited = await refuseIfHumanEdited(port, tabRef, node);
+      if (edited) return edited;
       const before = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
-      const outcome = receiptToOutcome(
+      const outcome = noteFieldWrite(port, tabRef, node, typeof value === "string" && label === undefined && values === undefined ? value : null, receiptToOutcome(
         await port.selectOption(id, tabRef, node.backendNodeId, {
           ...(typeof value === "string" ? { value } : {}),
           ...(typeof label === "string" ? { label } : {}),
@@ -830,7 +837,7 @@ export async function serveExtendedTabOp(input: {
           ...(node.frameId !== undefined ? { frameId: node.frameId } : {}),
           deadlineAt: deadline,
         }),
-      );
+      ));
       if (outcome.kind !== "ok" || !before) return outcome;
       const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
       return attachVerification(outcome, classifyBrowserActionOutcome("select", before, after));

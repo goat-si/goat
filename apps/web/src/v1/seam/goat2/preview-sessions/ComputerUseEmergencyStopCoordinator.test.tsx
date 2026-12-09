@@ -4,8 +4,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ComputerUseEmergencyStopCoordinator } from "./ComputerUseEmergencyStopCoordinator.tsx";
 
-const s = vi.hoisted(() => ({ desktop: false, stop: vi.fn(), pause: vi.fn(), devicePause: vi.fn(), list: vi.fn(), toast: vi.fn(), devices: [] as Array<Record<string, unknown>>, sessions: [] as Array<Record<string, unknown>> }));
-vi.mock("./useComputerUseSessions.ts", () => ({ useComputerUseSessions: () => ({ desktopActive: s.desktop, client: { stopComputerUse: s.stop } }) }));
+const s = vi.hoisted(() => ({ desktop: false, browser: false, stop: vi.fn(), pause: vi.fn(), devicePause: vi.fn(), list: vi.fn(), toast: vi.fn(), devices: [] as Array<Record<string, unknown>>, sessions: [] as Array<Record<string, unknown>> }));
+vi.mock("./useComputerUseSessions.ts", () => ({ useComputerUseSessions: () => ({ desktopActive: s.desktop, browserActive: s.browser, client: { stopComputerUse: s.stop } }) }));
 vi.mock("../../state/device.ts", () => ({ useDeviceState: () => ({ state: { hostStatus: "ready", devices: s.devices, sessions: s.sessions } }), devicePhysicalPause: s.pause, devicePause: s.devicePause, devicePhysicalList: s.list, readDevicePhysicalMeta: (device: any) => ({ allowControl: device.allowControl ?? null, paused: device.paused ?? null }) }));
 vi.mock("../../../components/ui/toast.tsx", () => ({ toastManager: { add: s.toast } }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -14,7 +14,7 @@ const session = { threadId: "t", hostId: "local", deviceId: "phone", platform: "
 const device = { hostId: "local", id: "phone", platform: "ios", physical: true, allowControl: true, paused: false };
 const bareEscape = async () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
 const panicChord = async () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true, cancelable: true })); });
-afterEach(() => { act(() => root.render(null)); s.desktop = false; s.devices = []; s.sessions = []; vi.resetAllMocks(); });
+afterEach(() => { act(() => root.render(null)); s.desktop = false; s.browser = false; s.devices = []; s.sessions = []; vi.resetAllMocks(); });
 it("ignores bare Escape and pauses a controlled physical iOS session on panic chord", async () => {
   s.sessions = [session]; s.devices = [device]; s.pause.mockResolvedValue({ ok: true });
   await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />));
@@ -86,4 +86,21 @@ it.each(["reject", "failure"])("reports generic device pause %s", async (mode) =
   await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />));
   await panicChord();
   expect(s.toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+});
+
+it("stops a browser-only agent session on the panic chord", async () => {
+  s.browser = true; s.stop.mockResolvedValue({ ok: true });
+  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />));
+  await bareEscape();
+  expect(s.stop).not.toHaveBeenCalled();
+  await panicChord();
+  expect(s.stop).toHaveBeenCalledTimes(1);
+  expect(s.stop).toHaveBeenCalledWith("Stopped computer use");
+});
+
+it("stays disarmed with no desktop, browser or device session", async () => {
+  await act(async () => root.render(<ComputerUseEmergencyStopCoordinator />));
+  await panicChord();
+  expect(s.stop).not.toHaveBeenCalled();
+  expect(s.devicePause).not.toHaveBeenCalled();
 });

@@ -16,6 +16,7 @@ mod actions;
 mod actions_android;
 mod android_env;
 mod config;
+mod hub_human_input;
 mod hub_proxy;
 mod local_host_proc;
 mod media_tickets;
@@ -249,6 +250,11 @@ pub trait PhoneEngineBridge: Send + Sync {
     /// control off for a physical Android phone. The access policy already denies the next
     /// mutation; this also ends a lease the engine still holds.
     async fn revoke_device_control(&self, _device_id: &str) {}
+    /// A person tapped (typing false) or typed on device_id through a live preview, so agent
+    /// mutations there yield. Returns true when this opened a new yield episode.
+    fn note_human_input(&self, _device_id: &str, _typing: bool) -> bool {
+        false
+    }
 }
 
 /// Central Stage 1 local iOS Simulator device service.
@@ -836,6 +842,13 @@ impl DeviceService {
         self.with_phone_bridge_overlay(&mut out);
         let _ = self.events_tx.send(out.clone());
         out
+    }
+
+    /// A person's tap or typing on a device from a live preview: forwarded to the phone engine so
+    /// agent mutations on that device yield. Returns true when it opened a new yield episode.
+    pub fn note_human_device_input(&self, device_id: &str, typing: bool) -> bool {
+        self.phone_bridge()
+            .is_some_and(|bridge| bridge.note_human_input(device_id, typing))
     }
 
     /// Broadcast an updated state snapshot (with any attached phone-engine overlay applied)
@@ -3485,8 +3498,9 @@ impl DeviceService {
         self.release_thread_if(thread_id, || true).await;
     }
 
-    /// Immediately pauses and revokes all active physical phone automation sessions (iOS & Android)
-    /// when a host-wide Computer Use Emergency Stop fires.
+    /// Immediately pauses and revokes every active phone automation session when a host-wide
+    /// Computer Use Emergency Stop fires: physical iOS and Android, iOS Simulators, Android
+    /// Emulators, and devices on another host. Returns the halted threads.
     pub async fn emergency_stop_physical_sessions(&self) -> Vec<String> {
         let (phys, ios_udids, halted_threads) = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -3500,11 +3514,18 @@ impl DeviceService {
                 .filter(|d| d.physical)
                 .map(|d| (d.host_id.clone(), d.id.clone()))
                 .collect();
+            // Every device with a live session is halted too, whatever it is (iOS Simulator,
+            // Android Emulator, physical) and wherever it runs (this host or another one).
+            let session_ids: std::collections::HashSet<(String, String)> = guard
+                .state
+                .sessions
+                .iter()
+                .map(|s| (s.host_id.clone(), s.device_id.clone()))
+                .collect();
             let mut threads: Vec<String> = guard
                 .state
                 .sessions
                 .iter()
-                .filter(|s| physical_ids.contains(&(s.host_id.clone(), s.device_id.clone())))
                 .map(|s| s.thread_id.clone())
                 .collect();
             threads.sort();
@@ -3519,11 +3540,13 @@ impl DeviceService {
                 d.wait_auth = None;
             }
             for d in &mut guard.state.devices {
-                if d.physical {
+                if d.physical || session_ids.contains(&(d.host_id.clone(), d.id.clone())) {
                     d.paused = Some(true);
                     d.wait_auth = None;
                 }
             }
+            // Kept across discovery refreshes until the operator resumes (overlay_paused_devices).
+            guard.paused_devices.extend(session_ids.iter().cloned());
             let halted_android: Vec<(String, String)> = guard
                 .state
                 .devices
@@ -3540,6 +3563,7 @@ impl DeviceService {
             if !udids.is_empty()
                 || !halted_android.is_empty()
                 || !physical_ids.is_empty()
+                || !session_ids.is_empty()
                 || !threads.is_empty()
             {
                 guard.state.revision += 1;

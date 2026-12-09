@@ -2892,3 +2892,119 @@ async fn physical_ios_enable_whose_save_fails_keeps_a_revoked_phone_read_only() 
     restarted.shutdown_all().await;
     f.server.abort();
 }
+
+/// Records a person's live input forwarded to the phone engine; the first report opens an episode.
+#[derive(Default)]
+struct HumanInputBridge {
+    notes: StdMutex<Vec<(String, bool)>>,
+}
+
+#[async_trait]
+impl super::PhoneEngineBridge for HumanInputBridge {
+    fn is_emergency_stopped(&self) -> bool {
+        false
+    }
+    fn is_device_stopped(&self, _device_id: &str) -> bool {
+        false
+    }
+    async fn resume_device(&self, _device_id: &str) {}
+    async fn resume_all(&self) {}
+    fn note_human_input(&self, device_id: &str, typing: bool) -> bool {
+        let mut notes = self.notes.lock().unwrap();
+        notes.push((device_id.to_owned(), typing));
+        notes.len() == 1
+    }
+}
+
+/// A person's taps and typing on the physical iPhone preview make agent phone mutations yield, and
+/// the first tap of the episode lets go of the agent's HID session so the phone's own soft keyboard
+/// and AutoFill can come up.
+#[tokio::test]
+async fn person_input_socket_yields_the_agent_and_releases_hid_after_the_first_tap() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let bridge = Arc::new(HumanInputBridge::default());
+    f.service.attach_phone_bridge(bridge.clone());
+    assert_eq!(
+        f.post(
+            &f.physical("control-mode"),
+            UI,
+            json!({"allowControl": true})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let ticket = f
+        .client
+        .post(format!("{}/api/device/physical-ios/input-ticket", f.base))
+        .header("Origin", "goat2://app")
+        .bearer_auth(UI)
+        .json(&json!({"udid": UDID}))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut req = format!(
+        "{}/api/device/physical-ios/{UDID}/input?inputTicket={ticket}",
+        f.base.replacen("http://", "ws://", 1)
+    )
+    .into_client_request()
+    .unwrap();
+    req.headers_mut()
+        .insert("Origin", "goat2://app".parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let mut send = async |frame: Value| {
+        use futures_util::SinkExt;
+        ws.send(Message::Text(frame.to_string().into()))
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Message::Text(text) = reply else {
+            panic!("expected a text reply");
+        };
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let release_count = |calls: &[BackendCall]| {
+        calls
+            .iter()
+            .filter(|c| matches!(c, BackendCall::ReleaseHid(u) if u == UDID))
+            .count()
+    };
+    for (n, expected_releases) in [(0, 1), (1, 1)] {
+        let begin = send(json!({"type": "touchBegin", "contactId": 0, "x": 0.4, "y": 0.5})).await;
+        assert_eq!(begin["ok"], true, "tap {n}: {begin}");
+        assert_eq!(
+            release_count(&f.backend.calls()),
+            n,
+            "no release before the finger lifts"
+        );
+        let end = send(json!({"type": "touchEnd", "contactId": 0, "x": 0.4, "y": 0.5})).await;
+        assert_eq!(end["ok"], true, "tap {n}: {end}");
+        assert_eq!(
+            release_count(&f.backend.calls()),
+            expected_releases,
+            "only the tap that opened the episode releases HID"
+        );
+    }
+    let typed = send(json!({"type": "typeText", "text": "hi"})).await;
+    assert!(typed.get("ok").is_some(), "{typed}");
+    assert_eq!(
+        *bridge.notes.lock().unwrap(),
+        vec![
+            (UDID.to_owned(), false),
+            (UDID.to_owned(), false),
+            (UDID.to_owned(), true)
+        ]
+    );
+    f.finish().await;
+}
