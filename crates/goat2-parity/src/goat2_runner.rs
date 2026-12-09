@@ -509,7 +509,7 @@ pub mod drive {
     use serde_json::Value;
     use std::{
         collections::{BTreeMap, BTreeSet},
-        io::{BufRead, BufReader},
+        io::{BufRead, BufReader, Read, Write},
         net::TcpStream,
         path::{Path, PathBuf},
         process::{Child, Command, Stdio},
@@ -661,6 +661,55 @@ pub mod drive {
     struct Host {
         child: Child,
         ws: WebSocket<MaybeTlsStream<TcpStream>>,
+        /// `127.0.0.1:<port>` of the host's server, for `/health`.
+        addr: String,
+    }
+    impl Host {
+        /// Waits until the host's startup recovery has finished (`/health` startup phase
+        /// `operational`). The server answers before `Host::start` ends, and that start creates
+        /// the main GOAT bot's home thread on a fresh data dir; a card subscription sent before
+        /// it ends can catch up without that thread and see it appear later, as if a step had
+        /// made it.
+        fn wait_operational(&self, deadline: Instant) -> Result<(), String> {
+            let mut last = String::from("no answer");
+            while Instant::now() < deadline {
+                match self.startup_phase() {
+                    Ok(phase) if phase["phase"] == "operational" => return Ok(()),
+                    Ok(phase) if phase["phase"] == "failed" => {
+                        return Err(format!("the host's startup recovery failed: {phase}"));
+                    }
+                    Ok(phase) => last = phase.to_string(),
+                    Err(err) => last = err,
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(format!(
+                "the host never finished its startup recovery (last /health startup: {last})"
+            ))
+        }
+        fn startup_phase(&self) -> Result<Value, String> {
+            let mut stream = TcpStream::connect(&self.addr).map_err(|e| e.to_string())?;
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .map_err(|e| e.to_string())?;
+            write!(
+                stream,
+                "GET /health HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                self.addr
+            )
+            .map_err(|e| e.to_string())?;
+            let mut response = String::new();
+            stream
+                .read_to_string(&mut response)
+                .map_err(|e| e.to_string())?;
+            let body = response
+                .split_once("\r\n\r\n")
+                .map(|(_, body)| body)
+                .ok_or("a /health answer without a body")?;
+            let health: Value = serde_json::from_str(body.trim())
+                .map_err(|e| format!("/health body {body:?}: {e}"))?;
+            Ok(health["startup"].clone())
+        }
     }
     impl Drop for Host {
         fn drop(&mut self) {
@@ -1116,6 +1165,12 @@ pub mod drive {
         let ready: Value = serde_json::from_str(line.trim())
             .map_err(|e| format!("host ready line {line:?}: {e}"))?;
         let url = ready["wsUrl"].as_str().ok_or("ready line has no wsUrl")?;
+        let addr = url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split('/').next())
+            .filter(|addr| !addr.is_empty())
+            .ok_or_else(|| format!("ready line wsUrl {url:?} has no address"))?
+            .to_owned();
         let (ws, _) =
             tungstenite::connect(format!("{url}?token={token}")).map_err(|e| e.to_string())?;
         if let MaybeTlsStream::Plain(stream) = ws.get_ref() {
@@ -1123,7 +1178,7 @@ pub mod drive {
                 .set_read_timeout(Some(Duration::from_millis(100)))
                 .map_err(|e| e.to_string())?;
         }
-        Ok(Host { child, ws })
+        Ok(Host { child, ws, addr })
     }
 
     /// Every claim the recording needs (crate::fake_codex::claim_count) must have reported and
@@ -1292,6 +1347,13 @@ pub mod drive {
             host_starts: vec![first_start],
             ..Session::default()
         };
+        // The cards seen before the first cards_caught_up are the host's own (preexisting):
+        // subscribe only once its start has made them.
+        session
+            .host
+            .as_ref()
+            .expect("host is running")
+            .wait_operational(Instant::now() + STEP_TIMEOUT)?;
         session.send(&ClientFrame::SubscribeCards {
             include_remote: None,
             sub_id: "cards".into(),

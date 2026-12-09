@@ -163,7 +163,9 @@ Every thread the runner starts is subscribed, and a card subscription supplies t
 across threads: each log line is placed at the first card change (`cardSeq`) that folded it, each thread keeping
 its own log order. A card for a thread the scenario does not name (other than the threads the host had before the
 first step, such as the GOAT bot's home thread) is an error, so a refused start that still created a thread
-fails. Every host gets its own terminal core settings (`HC_SOCKET`, `HC_SESSION`, `XDG_STATE_HOME` in the run's
+fails. The runner subscribes to cards only once `/health` reports the first host's startup recovery as
+`operational`: the server answers before that recovery ends, and the recovery is what creates the GOAT bot's home
+thread. Every host gets its own terminal core settings (`HC_SOCKET`, `HC_SESSION`, `XDG_STATE_HOME` in the run's
 folder), so nothing reaches this machine's `hc`. `GOAT2_HC_BIN` names a sentinel script in the run's folder that records
 each run and exits 1; with no core on the socket the host runs it for any core call, and since no step opens a terminal
 a recorded run fails the scenario, naming the step the host was last sent.
