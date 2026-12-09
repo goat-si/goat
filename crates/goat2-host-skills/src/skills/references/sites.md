@@ -95,3 +95,22 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 - Use `await tab.evaluate(expression)` strictly under the browser evaluation guard for read-only inspection against a known exact selector. Never read cookies, auth tokens, local/session storage secrets, or invoke site-internal mutation APIs — expressions accessing `document.cookie` or `cookieStore` are refused pre-execution with `redaction_refused` (`nothingSent: true`).
 - `tab.evaluate()` resolves to the expression's raw value (no `{ value }` wrapper). A JavaScript exception thrown inside the page returns `evaluation_failed` (NOT `unknown_outcome`); for a read-only expression nothing changed, so correct the expression (or catch inside it) and evaluate again.
 - Use `await tab.logs({ since })` (inclusive ISO 8601 timestamp) to read browser console and page diagnostics when debugging UI errors or failed requests.
+
+## Site checks: `tab.emulate`, `tab.network`, `tab.wsFrames`, `tab.analyze`
+
+- `await tab.emulate({ viewport: { width: 390, height: 844, isMobile: true, hasTouch: true }, colorScheme: "dark" })`
+  emulates a device, theme (`light`, `dark`, `no-preference`), `reducedMotion` (`reduce`, `no-preference`), `offline`
+  or `latencyMs`. Options left out keep their current value; `{ reset: true }` clears everything. Emulation lasts
+  until the cell ends (GOAT clears it then) or until a person takes the tab, so emulate, act and screenshot in one cell.
+- `await tab.network({ failedOnly: true })` lists recorded HTTP requests (method, scrubbed url, status, resource
+  type, mime type, timing, sizes, safe headers). Filters: `url` (substring of the scrubbed url), `method`, `status`,
+  `resourceType`, `failedOnly`, `limit` (1..200). URLs never carry query values, credentials or fragments; only
+  content-type, content-length, content-encoding, cache-control, access-control-allow-origin and server show values,
+  other headers are listed by name. Bodies are never returned.
+- `await tab.wsFrames({ direction: "received", limit: 20 })` lists recorded WebSocket frames (socket url, direction,
+  opcode, size, a masked 256-character preview).
+- `await tab.analyze()` returns page url/origin/title, navigation timing (TTFB, DOMContentLoaded, load), API
+  endpoints grouped by host and path (REST, GraphQL, WebSocket), failed requests, console error count, DOM and frame
+  counts, localStorage/sessionStorage key names (never values) and the active emulation.
+- After a secret fill on a page, network, wsFrames and analyze answer `redaction_refused` until the page navigates
+  to a new document or closes.

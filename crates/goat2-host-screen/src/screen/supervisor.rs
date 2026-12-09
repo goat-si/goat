@@ -1428,12 +1428,13 @@ impl CellActions {
             Open | Navigate | Reload => self.open = true,
             Back | Forward | Click | RightClick | Hover | TypeText | PressKey | Scroll
             | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate | FillSecret
-            | FillLogin | FillCard | FillOneTimeCode | WriteSiteNote => {
+            | FillLogin | FillCard | FillOneTimeCode | WriteSiteNote | Emulate => {
                 self.input = true;
             }
             // Closing, reading, and managing tabs are not input of their own.
             Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
-            | Claim | Keep | Status | ReadPage | Fetch | ReadSiteNote => {}
+            | Claim | Keep | Status | ReadPage | Fetch | ReadSiteNote | Network | WsFrames
+            | Analyze => {}
         }
         let verb = match method {
             Open => "openTab",
@@ -1467,6 +1468,10 @@ impl CellActions {
             VerifyState => "verify",
             WaitFor => "waitFor",
             Fetch => "fetch",
+            Emulate => "emulate",
+            Network => "network",
+            WsFrames => "wsFrames",
+            Analyze => "analyze",
             FillSecret => "fillSecret",
             FillLogin => "fillLogin",
             FillCard => "fillCard",

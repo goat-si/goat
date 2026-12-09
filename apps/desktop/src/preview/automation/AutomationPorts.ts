@@ -10,6 +10,10 @@ import { createDeliverySessions } from "./DeliverySession.ts";
 import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalizeObservation, HTTP_METHODS, LOG_BUFFER, logsSlots, observationSlots, type LogEntry, type LogKind, type ObservationLimits } from "./Observation.ts";
 import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
+import { clearTabEmulation, setAgentMedia } from "./AutomationEmulation.ts";
+import { createInspectActions } from "./AutomationInspectActions.ts";
+import { createNetworkRecorder, type NetworkRecorder } from "./AutomationNetworkRecorder.ts";
+import type { TabEmulationState } from "../../screen/ScreenTabEmulate.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
@@ -26,6 +30,10 @@ interface AgentTab {
   readonly tabId: string;
   logs?: LogCollector | undefined;
   logsStarting?: boolean;
+  /** HTTP/WebSocket record for tab.network/wsFrames/analyze, fed by the logs collector; reset with a new guest. */
+  network?: NetworkRecorder | undefined;
+  /** What tab.emulate set on this guest; cleared at the cell end (host) or when a person takes the tab. */
+  emulation?: TabEmulationState | null;
   /** The renderer created the desktop tab (any state seen). */
   seen: boolean;
   generation: number;
@@ -100,8 +108,10 @@ export function createAutomationPorts(deps: {
         collector.dropped += 1;
       }
     };
+    const recorder = tab.network ?? (tab.network = createNetworkRecorder());
     const offEvent = session.onEvent((method, params) => {
       const p = (params ?? {}) as Record<string, unknown>;
+      recorder.feed(method, p, now());
       if (method === "Runtime.consoleAPICalled") add(CONSOLE_KINDS[String(p["type"])] ?? "console.log", consoleText(p), now());
       else if (method === "Runtime.exceptionThrown") {
         const details = (p["exceptionDetails"] ?? {}) as { text?: string; exception?: { description?: string } };
@@ -188,15 +198,37 @@ export function createAutomationPorts(deps: {
       ...(reset ? { reset } : {}),
     };
     for (const listener of [...listeners]) listener(event, tab.threadKey);
+    // A person took the tab (not an incidental click, which returns it): the agent's emulation must not stay on it.
+    if (tab.emulation && tab.controller === "human" && tab.incidentalHumanGesture !== true) clearAgentEmulation(runtimeTabId, tab, state);
 
   };
 
+  /** Forget a guest's emulation without sending anything (closed, or replaced by a new guest). */
+  const dropAgentEmulation = (tab: AgentTab) => {
+    if (tab.webContentsId !== null) setAgentMedia(tab.webContentsId, null);
+    tab.emulation = null;
+  };
+  /** Clear the agent's emulation on the guest through its own session (the lease is gone once a person holds it). */
+  const clearAgentEmulation = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null) => {
+    const previous = tab.emulation;
+    const webContentsId = tab.webContentsId;
+    tab.emulation = null;
+    if (!previous) return;
+    void deps.tabs.cdp(runtimeTabId).then((session) => {
+      if (session === null || typeof session === "string") {
+        setAgentMedia(webContentsId, null);
+        return;
+      }
+      void clearTabEmulation({ session, previous, preview: state?.colorScheme ?? "system", webContentsId, dialogOpen: () => deps.tabs.hasOpenDialog?.(runtimeTabId) === true });
+    }).catch(() => undefined);
+  };
   const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null) => {
     if (tab.closed) return;
     tab.closed = true;
     const cleanupPopup = popupCleanups.get(runtimeTabId);
     if (cleanupPopup) { popupCleanups.delete(runtimeTabId); cleanupPopup(); }
     tab.remoteHumanTakeover = false;
+    dropAgentEmulation(tab);
     clearLiveControlTab(runtimeTabId);
     fence.onTabClosed(runtimeTabId);
     collabGuards.clearTab(runtimeTabId);
@@ -263,6 +295,8 @@ export function createAutomationPorts(deps: {
         // A new guest: a new collector (the old one's entries belong to the old page).
         tab.logs?.stop();
         tab.logs = undefined;
+        tab.network = undefined;
+        dropAgentEmulation(tab);
         pendingLogs.delete(runtimeTabId);
       } else reset = "opened";
       tab.webContentsId = state.webContentsId;
@@ -777,6 +811,11 @@ export function createAutomationPorts(deps: {
         return { ...logs, delivery };
       },
       ...actions,
+      ...createInspectActions({
+        threadKey, tabs: deps.tabs, sessions, fence, effect, live,
+        startRecording: (id) => { const t = agentTabs.get(id); return t ? startLogs(id, t) : Promise.resolve("unavailable" as const); },
+        consoleErrorsOf: (id) => agentTabs.get(id)?.logs?.entries.filter((e) => e.kind === "console.error" || e.kind === "exception").length ?? 0,
+      }),
       ...createAutomationPopupActions({
         threadKey, isDisposed: () => disposed || destroyed, agentTabs, sessions, refOf,
         ...(deps.tabs.listPopups ? { listPopups: deps.tabs.listPopups } : {}),

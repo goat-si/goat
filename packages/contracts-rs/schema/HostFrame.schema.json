@@ -20037,6 +20037,15 @@
         }
       ]
     },
+    "ScreenTabColorScheme": {
+      "description": "Emulated prefers-color-scheme.",
+      "enum": [
+        "light",
+        "dark",
+        "no-preference"
+      ],
+      "type": "string"
+    },
     "ScreenTabCondition": {
       "additionalProperties": false,
       "description": "State condition checked by verify_state and wait_for.",
@@ -20093,6 +20102,43 @@
       ],
       "type": "object"
     },
+    "ScreenTabEmulation": {
+      "additionalProperties": false,
+      "description": "A checked emulate request (see [ScreenTabEmulation::new]).",
+      "properties": {
+        "colorScheme": {
+          "$ref": "#/$defs/ScreenTabColorScheme"
+        },
+        "latencyMs": {
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offline": {
+          "type": "boolean"
+        },
+        "reducedMotion": {
+          "$ref": "#/$defs/ScreenTabReducedMotion"
+        },
+        "reset": {
+          "description": "Only true, and only alone.",
+          "type": "boolean"
+        },
+        "viewport": {
+          "$ref": "#/$defs/ScreenTabViewport"
+        }
+      },
+      "required": [
+        "viewport",
+        "colorScheme",
+        "reducedMotion",
+        "offline",
+        "latencyMs",
+        "reset"
+      ],
+      "type": "object"
+    },
     "ScreenTabHistoryDirection": {
       "description": "Back or forward in a tab's history.",
       "enum": [
@@ -20146,6 +20192,47 @@
       ],
       "type": "string"
     },
+    "ScreenTabNetworkQuery": {
+      "additionalProperties": false,
+      "description": "Filters for a network read. Every field is optional; entries match all given filters.",
+      "properties": {
+        "failedOnly": {
+          "type": "boolean"
+        },
+        "limit": {
+          "format": "uint16",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "method": {
+          "$ref": "#/$defs/ScreenRelayShortText",
+          "description": "HTTP method, letters only (matched case-insensitively)."
+        },
+        "resourceType": {
+          "$ref": "#/$defs/ScreenTabResourceType"
+        },
+        "status": {
+          "format": "uint16",
+          "maximum": 599,
+          "minimum": 100,
+          "type": "integer"
+        },
+        "url": {
+          "$ref": "#/$defs/ScreenRelayShortText",
+          "description": "Substring of the (redacted) request url."
+        }
+      },
+      "required": [
+        "url",
+        "method",
+        "status",
+        "resourceType",
+        "failedOnly",
+        "limit"
+      ],
+      "type": "object"
+    },
     "ScreenTabObserveLimits": {
       "additionalProperties": false,
       "description": "Lowering-only caps for an observation (P3-B's observe() limits).",
@@ -20189,6 +20276,14 @@
       "enum": [
         "markdown",
         "text"
+      ],
+      "type": "string"
+    },
+    "ScreenTabReducedMotion": {
+      "description": "Emulated prefers-reduced-motion.",
+      "enum": [
+        "reduce",
+        "no-preference"
       ],
       "type": "string"
     },
@@ -21225,6 +21320,90 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "description": "Emulate a viewport, color scheme, reduced motion or network conditions on the tab, or\nclear them (reset). The desktop also clears them when the agent's hold on the tab ends.",
+          "properties": {
+            "emulation": {
+              "$ref": "#/$defs/ScreenTabEmulation"
+            },
+            "op": {
+              "const": "emulate",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "emulation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read the tab's recorded HTTP requests (redacted, bounded).",
+          "properties": {
+            "op": {
+              "const": "network",
+              "type": "string"
+            },
+            "query": {
+              "$ref": "#/$defs/ScreenTabNetworkQuery"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "query"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read the tab's recorded WebSocket frames (redacted, bounded).",
+          "properties": {
+            "op": {
+              "const": "ws_frames",
+              "type": "string"
+            },
+            "query": {
+              "$ref": "#/$defs/ScreenTabWsQuery"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "query"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One-call site analysis: timing, endpoints, failures, DOM counts, storage key names.",
+          "properties": {
+            "op": {
+              "const": "analyze",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/ScreenTabRequestUnknown",
           "description": "An op from a newer host, preserved unchanged. The desktop answers refused\nunsupported_op without doing anything."
         }
@@ -21276,7 +21455,11 @@
               "live_frame",
               "human_take_control",
               "human_release_control",
-              "human_input"
+              "human_input",
+              "emulate",
+              "network",
+              "ws_frames",
+              "analyze"
             ]
           },
           "type": "string"
@@ -21286,6 +21469,33 @@
         "op"
       ],
       "type": "object"
+    },
+    "ScreenTabResourceType": {
+      "description": "Resource types a network read can filter on (CDP Network.ResourceType, lowercased).",
+      "enum": [
+        "document",
+        "stylesheet",
+        "image",
+        "media",
+        "font",
+        "script",
+        "xhr",
+        "fetch",
+        "event_source",
+        "websocket",
+        "manifest",
+        "ping",
+        "preflight",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ScreenTabScaleFactor": {
+      "description": "A finite device scale factor in 0.5..=4 (so equality is total).",
+      "format": "double",
+      "maximum": 4.0,
+      "minimum": 0.5,
+      "type": "number"
     },
     "ScreenTabScreenshotRegion": {
       "additionalProperties": false,
@@ -21396,6 +21606,71 @@
         "cursor_after"
       ],
       "type": "string"
+    },
+    "ScreenTabViewport": {
+      "additionalProperties": false,
+      "description": "An emulated viewport (CDP Emulation.setDeviceMetricsOverride).",
+      "properties": {
+        "deviceScaleFactor": {
+          "$ref": "#/$defs/ScreenTabScaleFactor"
+        },
+        "hasTouch": {
+          "type": "boolean"
+        },
+        "height": {
+          "format": "uint32",
+          "maximum": 4096,
+          "minimum": 100,
+          "type": "integer"
+        },
+        "isMobile": {
+          "type": "boolean"
+        },
+        "width": {
+          "format": "uint32",
+          "maximum": 4096,
+          "minimum": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "ScreenTabWsDirection": {
+      "description": "WebSocket frame direction.",
+      "enum": [
+        "sent",
+        "received"
+      ],
+      "type": "string"
+    },
+    "ScreenTabWsQuery": {
+      "additionalProperties": false,
+      "description": "Filters for a WebSocket frame read.",
+      "properties": {
+        "direction": {
+          "$ref": "#/$defs/ScreenTabWsDirection"
+        },
+        "limit": {
+          "format": "uint16",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "url": {
+          "$ref": "#/$defs/ScreenRelayShortText",
+          "description": "Substring of the (redacted) socket url."
+        }
+      },
+      "required": [
+        "url",
+        "direction",
+        "limit"
+      ],
+      "type": "object"
     },
     "ScreenTargetLabel": {
       "additionalProperties": true,
