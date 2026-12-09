@@ -449,9 +449,12 @@ async fn matching_thread_checkout_warns_on_resolution_failure_without_paths() {
                 .is_none()
         );
     }
+    // Only the warning counts: the host's own startup work may log meanwhile (on Windows the
+    // code mode sandbox probe's "probe passed" line lands here now and then).
+    let output = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
     assert!(
-        capture.0.lock().unwrap().is_empty(),
-        "an unrelated checkout is not a resolution failure"
+        !output.contains("could not determine thread checkout"),
+        "an unrelated checkout is not a resolution failure: {output}"
     );
     host.shutdown().await;
 }

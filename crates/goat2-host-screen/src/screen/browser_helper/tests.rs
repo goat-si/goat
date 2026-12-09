@@ -430,6 +430,19 @@ fn fallback_availability_json_covers_all_states() {
         port_none.availability_json(),
         json!({"kind": "tab", "available": false, "reason": "helper_unavailable"})
     );
+
+    // Every reason the port reports is a known ScreenSurfaceAvailability reason in the contract.
+    for port in [&port_no_browser, &port_none] {
+        let parsed: goat2_contracts::ScreenSurfaceAvailability =
+            serde_json::from_value(port.availability_json()).expect("contract shape");
+        assert!(
+            parsed.reason.as_ref().is_some_and(|r| !matches!(
+                r,
+                goat2_contracts::ScreenSurfaceUnavailableReason::Unknown(_)
+            )),
+            "{parsed:?}"
+        );
+    }
 }
 
 #[tokio::test]
