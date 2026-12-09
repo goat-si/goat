@@ -39,6 +39,8 @@ use super::runtime_install::{self, ProbeFacts, RuntimeInstall};
 
 mod entries;
 mod live_backend;
+mod live_backend_feed;
+mod live_backend_guard;
 mod live_backend_ops;
 mod live_backend_runtime;
 mod members;
@@ -47,6 +49,7 @@ mod versions;
 
 use entries::*;
 use live_backend::*;
+use live_backend_guard::*;
 use live_backend_runtime::*;
 use members::*;
 pub use targets::*;
@@ -203,6 +206,9 @@ pub trait FleetBackend: Send + Sync + 'static {
     async fn latest_server_release(&self) -> Option<String> {
         None
     }
+
+    /// Forgets feed reads that failed, so a forced check reads them again (#4769).
+    fn forget_failed_feeds(&self) {}
 
     /// Starts replacing this machine's own server with the release [FleetBackend::apply_server_update]
     /// staged for it, detached so it outlives the restart it causes. [FleetUpdater] calls it once an
@@ -549,6 +555,9 @@ impl FleetUpdater {
         hosts: Option<Vec<String>>,
         force: bool,
     ) -> FleetUpdateCheckResult {
+        if force {
+            self.backend.forget_failed_feeds();
+        }
         self.check_within(
             include_runtimes,
             hosts,
@@ -1590,7 +1599,11 @@ impl FleetUpdater {
         for home in homes {
             let outcome = tokio::time::timeout(
                 self.config.sync_timeout,
-                self.backend.sync_opencodex(&home, OpenCodexRole::Home),
+                // Its steps share a budget inside this limit, so they answer first (#4769).
+                within(
+                    self.config.sync_timeout,
+                    self.backend.sync_opencodex(&home, OpenCodexRole::Home),
+                ),
             )
             .await;
             match outcome {

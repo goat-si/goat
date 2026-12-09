@@ -165,24 +165,40 @@ pub(super) fn extract_version_token(raw: &str) -> Option<String> {
 /// Most bytes of a version a probe keeps.
 pub(super) const MAX_VERSION_TEXT_BYTES: usize = 128;
 
+/// The version in a command's output: a JSON `version` field, else the first `1.2…` token on any
+/// line, else a line that is a bare number (`42`, `v42`). None for anything else: a warning or an
+/// error message is never a version (#4769).
 pub(super) fn extract_version_text(raw: &str) -> Option<String> {
-    let first_line = raw.lines().find(|l| !l.trim().is_empty())?.trim();
-    if let Ok(json) = serde_json::from_str::<serde_json::Value>(first_line)
-        && let Some(v) = json.get("version").and_then(serde_json::Value::as_str)
-    {
-        let trimmed = v.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    for line in &lines {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(line)
+            && let Some(v) = json.get("version").and_then(serde_json::Value::as_str)
+        {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
         }
     }
-    for token in first_line.split_whitespace() {
-        let cleaned = token.trim_matches([',', ';', '(', ')']);
-        let stripped = cleaned.strip_prefix('v').unwrap_or(cleaned);
-        if stripped.chars().next().is_some_and(|c| c.is_ascii_digit()) && stripped.contains('.') {
-            return Some(stripped.to_owned());
+    let unprefixed = |text: &str| -> String { text.strip_prefix('v').unwrap_or(text).to_owned() };
+    for line in &lines {
+        for token in line.split_whitespace() {
+            let cleaned = token.trim_matches([',', ';', '(', ')']);
+            let stripped = unprefixed(cleaned);
+            if stripped.chars().next().is_some_and(|c| c.is_ascii_digit()) && stripped.contains('.')
+            {
+                return Some(stripped);
+            }
         }
     }
-    Some(first_line.to_owned())
+    lines
+        .iter()
+        .map(|line| unprefixed(line))
+        .find(|line| line.bytes().all(|b| b.is_ascii_digit()) && !line.is_empty())
 }
 
 pub(super) const DEFAULT_NPM_REGISTRY_BASE_URL: &str = "https://registry.npmjs.org";
@@ -226,28 +242,18 @@ pub(super) async fn fetch_bounded_text(
     url: &url::Url,
     timeout: Duration,
 ) -> Option<(u16, Vec<u8>)> {
-    if !matches!(url.scheme(), "http" | "https") {
-        return None;
-    }
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(crate::update::release_source::redirect_policy())
-        .user_agent("goat2-host-fleet-updater")
-        .build()
-        .ok()?;
-    let mut resp = client.get(url.clone()).send().await.ok()?;
-    let status = resp.status().as_u16();
-    if let Some(len) = resp.content_length()
-        && len > MAX_VERSION_RESPONSE_BYTES as u64
-    {
-        return None;
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.ok()? {
-        if body.len().saturating_add(chunk.len()) > MAX_VERSION_RESPONSE_BYTES {
-            return None;
+    // Why a feed gave nothing stays in the log (host only; #4769), never only "unreachable".
+    let host = url.host_str().unwrap_or_default().to_owned();
+    match super::live_backend_feed::fetch_feed(url, timeout).await {
+        Ok((status, body)) => {
+            if status != 200 {
+                tracing::debug!(%host, status, "version feed answered without a version");
+            }
+            Some((status, body))
         }
-        body.extend_from_slice(&chunk);
+        Err(error) => {
+            tracing::debug!(%host, %error, "version feed could not be read");
+            None
+        }
     }
-    Some((status, body))
 }

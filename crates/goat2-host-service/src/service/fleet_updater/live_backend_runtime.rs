@@ -86,18 +86,24 @@ impl LiveFleetBackend {
 
     /// Runs Claude Code's native update once more without the proxy its settings name (#4748):
     /// POSIX through [runtime_install::claude_direct_retry], Windows natively with a temporary
-    /// `CLAUDE_CONFIG_DIR` removed when the update ended. None for any other install.
+    /// `CLAUDE_CONFIG_DIR` removed when the update ended. None for any other install. `wait` is
+    /// what the apply's budget leaves for it (#4769).
     pub(super) async fn claude_direct_retry(
         &self,
         target: &FleetTarget,
         install: &RuntimeInstall,
         login_path: &str,
         windows: bool,
+        wait: Result<Duration, String>,
     ) -> Option<Result<ScriptOutput, String>> {
         if !windows {
             let retry = runtime_install::claude_direct_retry(install, login_path)?;
+            let wait = match wait {
+                Ok(wait) => wait,
+                Err(why) => return Some(Err(why)),
+            };
             return Some(
-                self.run_update_script(target, &install.row, &retry.script, self.update_wait)
+                self.run_update_script(target, &install.row, &retry.script, wait)
                     .await,
             );
         }
@@ -109,6 +115,10 @@ impl LiveFleetBackend {
         {
             return None;
         }
+        let wait = match wait {
+            Ok(wait) => wait,
+            Err(why) => return Some(Err(why)),
+        };
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
@@ -121,7 +131,7 @@ impl LiveFleetBackend {
             install, login_path, &config,
         )?;
         let result = self
-            .run_update_child(target, &install.row, Ok(native.command()), self.update_wait)
+            .run_update_child(target, &install.row, Ok(native.command()), wait, None)
             .await;
         // Still running after the wait: the folder stays (in the system temp) for the update using it.
         if result.is_ok() {

@@ -316,8 +316,12 @@ impl FleetBackend for LiveFleetBackend {
                 to_version: entry.current_version.clone(),
             });
         }
+        // Every step below shares one budget that ends before the caller's own limit (#4769).
+        let budget = Budget::current(self.update_wait + APPLY_OVERHEAD);
         // Probe again: the update runs against the install as it is now, never a stale snapshot.
-        let (facts, login_path) = self.runtime_facts(target).await?;
+        let (facts, login_path) = budget
+            .run("reading the install again", self.runtime_facts(target))
+            .await?;
         let Some(mut install) = runtime_install::installs(&facts)
             .into_iter()
             .find(|i| i.row == entry.runtime)
@@ -328,9 +332,13 @@ impl FleetBackend for LiveFleetBackend {
                 where_label(target)
             ));
         };
-        let desktop = self
-            .desktop_headless_check(target, &install, login_path.as_deref())
-            .await;
+        let desktop = tokio::time::timeout_at(
+            budget.deadline(),
+            self.desktop_headless_check(target, &install, login_path.as_deref()),
+        )
+        .await
+        .ok()
+        .flatten();
         promote_desktop(&mut install, desktop.as_ref());
         let current = extract_version_token(&install.version_text)
             .filter(|_| !install.version_text.is_empty());
@@ -373,10 +381,13 @@ impl FleetBackend for LiveFleetBackend {
         // OpenCodex updates in Home-first order, so its role is read again: an unknown role or one
         // that is no longer the checked one stops the update.
         if install.row == OPENCODEX_RUNTIME {
-            match self
-                .opencodex_role(target, &install, login_path.as_deref())
-                .await
-            {
+            let role = tokio::time::timeout_at(
+                budget.deadline(),
+                self.opencodex_role(target, &install, login_path.as_deref()),
+            )
+            .await
+            .unwrap_or_else(|_| RoleRead::Unknown(budget.spent("reading its role")));
+            match role {
                 RoleRead::Unknown(why) => return Err(unknown_role_reason(&why)),
                 now if now.role() != entry.open_codex_role => {
                     let name = |role: Option<OpenCodexRole>| match role {
@@ -407,8 +418,11 @@ impl FleetBackend for LiveFleetBackend {
                 install.kind,
                 runtime_install::InstallKind::OpenCodexPackage { .. }
             ) {
-            match self
-                .opencodex_plan(target, &install, &login_path, version)
+            match budget
+                .run(
+                    "ocx update --plan",
+                    self.opencodex_plan(target, &install, &login_path, version),
+                )
                 .await?
             {
                 OcxPlan::Apply(token) => Some(token),
@@ -431,13 +445,19 @@ impl FleetBackend for LiveFleetBackend {
                 &login_path,
                 version,
             )?;
+            // npm: the machine's npm lock first, held until the installer ends (#4769). It waits as
+            // long as another installer may still be waited for.
+            let hold: Option<Box<dyn std::any::Any + Send>> = if uses_npm(&install.kind) {
+                let lock_wait = budget.installer_wait(self.update_wait)?;
+                Some(Box::new(self.local_npm_lock(lock_wait).await.map_err(
+                    |e| format!("{} on {} {e}", native.label, where_label(target)),
+                )?))
+            } else {
+                None
+            };
+            let wait = budget.installer_wait(self.update_wait)?;
             let out = self
-                .run_update_child(
-                    target,
-                    &entry.runtime,
-                    Ok(native.command()),
-                    self.update_wait,
-                )
+                .run_update_child(target, &entry.runtime, Ok(native.command()), wait, hold)
                 .await
                 .map_err(|e| format!("{} on {} {e}", native.label, where_label(target)))?;
             (native.label, out)
@@ -448,8 +468,17 @@ impl FleetBackend for LiveFleetBackend {
                 version,
                 plan_token.as_deref(),
             )?;
+            let wait = budget.installer_wait(self.update_wait)?;
+            // npm: run under the machine's npm lock, which the installer process itself holds
+            // (#4769). It waits for the lock as long as GOAT waits; an installer that starts later
+            // is reported as still running and stays marked as updating until it ends.
+            let script = if uses_npm(&install.kind) {
+                under_npm_lock(&command.script, wait)
+            } else {
+                command.script.clone()
+            };
             let out = self
-                .run_update_script(target, &entry.runtime, &command.script, self.update_wait)
+                .run_update_script(target, &entry.runtime, &script, wait)
                 .await
                 .map_err(|e| format!("{} on {} {e}", command.label, where_label(target)))?;
             (command.label, out)
@@ -459,7 +488,13 @@ impl FleetBackend for LiveFleetBackend {
             && let Some(address) =
                 runtime_install::loopback_refused(&format!("{}\n{}", out.stderr, out.stdout))
             && let Some(retried) = self
-                .claude_direct_retry(target, &install, &login_path, windows)
+                .claude_direct_retry(
+                    target,
+                    &install,
+                    &login_path,
+                    windows,
+                    budget.installer_wait(self.update_wait),
+                )
                 .await
         {
             out = match retried {
@@ -504,15 +539,22 @@ impl FleetBackend for LiveFleetBackend {
             ));
         }
         let after = if windows {
-            crate::service::runtime_install_windows::current_version(&install, &login_path)
+            budget
+                .run(
+                    "reading the version",
+                    crate::service::runtime_install_windows::current_version(&install, &login_path),
+                )
                 .await
                 .and_then(|text| {
                     extract_version_token(&text).ok_or_else(|| "it printed no version".to_owned())
                 })
         } else {
             let check = runtime_install::version_command(&install, &login_path);
-            match self
-                .run_runtime_script(target, &check, self.command_timeout)
+            match budget
+                .run(
+                    "reading the version",
+                    self.run_runtime_script(target, &check, self.command_timeout),
+                )
                 .await
             {
                 Ok(out) if out.code == Some(0) => extract_version_token(&out.stdout)
@@ -554,6 +596,10 @@ impl FleetBackend for LiveFleetBackend {
         if install.runtime == OPENCODEX_RUNTIME && !same_version(&after, version) {
             return Err(format!("OpenCodex came up on {after} instead of {version}"));
         }
+        // Forward only: never older than before; npm lands on exactly the offer, a self-updater at
+        // least on it (#4769).
+        moved_forward(&from, &after, version, pinned(&install.kind))
+            .map_err(|why| format!("{label} finished, but {} {why}", install.command))?;
         Ok(ApplyStepOutcome {
             status: FleetApplyItemStatus::Updated,
             from_version: Some(from),
@@ -566,8 +612,11 @@ impl FleetBackend for LiveFleetBackend {
         target: &FleetTarget,
         _role: OpenCodexRole,
     ) -> Result<u32, String> {
-        let sync_timeout = Duration::from_secs(30);
-        let (facts, login_path) = self.runtime_facts(target).await?;
+        // Facts, capabilities and the sync share one budget inside the caller's limit (#4769).
+        let budget = Budget::current(HOME_SYNC_DEFAULT);
+        let (facts, login_path) = budget
+            .run("reading the install", self.runtime_facts(target))
+            .await?;
         let Some(ocx) = runtime_install::installs(&facts)
             .into_iter()
             .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
@@ -586,8 +635,11 @@ impl FleetBackend for LiveFleetBackend {
         // OpenCodexSync.ts:225-231).
         let probe =
             format!("{path}{command} capabilities --contracts --json </dev/null 2>/dev/null\n");
-        let contracts = self
-            .run_runtime_script(target, &probe, self.command_timeout)
+        let contracts = budget
+            .run(
+                "ocx capabilities",
+                self.run_runtime_script(target, &probe, self.command_timeout),
+            )
             .await
             .map_err(|e| format!("ocx capabilities on {}: {e}", where_label(target)))?;
         let script = crate::service::opencodex_child_sync::home_sync_script(
@@ -597,8 +649,11 @@ impl FleetBackend for LiveFleetBackend {
             &contracts.stdout,
         )
         .map_err(|e| format!("ocx on {}: {e}", where_label(target)))?;
-        let out = self
-            .run_runtime_script(target, &script, sync_timeout)
+        let out = budget
+            .run(
+                "ocx sync",
+                self.run_runtime_script(target, &script, self.command_timeout),
+            )
             .await
             .map_err(|e| format!("ocx sync on {}: {e}", where_label(target)))?;
         if out.code != Some(0) {
@@ -613,6 +668,10 @@ impl FleetBackend for LiveFleetBackend {
 
     async fn latest_server_release(&self) -> Option<String> {
         self.fetch_latest_server_version().await
+    }
+
+    fn forget_failed_feeds(&self) {
+        LiveFleetBackend::forget_failed_feeds(self);
     }
 
     async fn start_staged_server_update(&self, interrupt_running: bool) -> Result<(), String> {
