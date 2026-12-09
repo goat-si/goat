@@ -5,8 +5,9 @@ import * as Effect from "effect/Effect";
 import { FetchHttpClient, HttpClientRequest } from "effect/http";
 import { makeHttpClient } from "../../src/host/http.ts";
 import { HostRequestContext } from "../../src/host/settings.ts";
+import { portOf } from "../support/fakes.ts";
 
-const listen = (server: Server) => new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as any).port}`)));
+const listen = (server: Server) => new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${portOf(server)}`)));
 const close = (server: Server) => new Promise<void>((resolve, reject) => { server.close((err) => err ? reject(err) : resolve()); server.closeAllConnections(); });
 
 test("the common transport refuses cross-origin redirects for each provider scenario", async () => {

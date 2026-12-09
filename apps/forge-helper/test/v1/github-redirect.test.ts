@@ -10,11 +10,14 @@ import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import { SourceControlHost, type SourceControlProcessOutput } from "../../../../packages/v1/source-control-core/src/server/SourceControlHost.ts";
+import { SourceControlHost, type SourceControlProcessInput } from "../../../../packages/v1/source-control-core/src/server/SourceControlHost.ts";
+import { VcsProcessSpawnError } from "../../../../packages/v1/contracts/src/vcs.ts";
 import * as GitHubHttpClient from "../../../../packages/v1/source-control-github/src/server/GitHubHttpClient.ts";
 import { makeHttpClient } from "../../src/host/http.ts";
 import { noReplayGitHubHttpLayer } from "../../src/drivers/github-http.ts";
 import { HostRequestContext } from "../../src/host/settings.ts";
+import { makeHost } from "../../src/host/index.ts";
+import { processSucceeded, settingsWith } from "../support/fakes.ts";
 
 const scratch = path.join(homedir(), ".cache/goat2/scratch/forge");
 
@@ -29,7 +32,7 @@ test("socket mutation transport never replays a redirected write", async () => {
     res.end("ok");
   });
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socket, resolve); });
-  const host = SourceControlHost.of({ process: { run: () => Effect.succeed({ stdout: socket } as SourceControlProcessOutput) } } as unknown as Parameters<typeof SourceControlHost.of>[0]);
+  const host = SourceControlHost.of({ ...makeHost({ get: () => settingsWith() }), process: { run: () => processSucceeded(socket) } });
   const scope = Scope.makeUnsafe();
   try {
     const built = Scope.provide(scope)(Layer.build(noReplayGitHubHttpLayer.pipe(Layer.provide(Layer.mergeAll(
@@ -63,10 +66,10 @@ test("socket transport rejects cross-origin redirects and preserves safe same-or
     else { res.end("ok"); }
   });
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socket, resolve); });
-  const host = SourceControlHost.of({ process: { run: (input: any) => {
+  const host = SourceControlHost.of({ ...makeHost({ get: () => settingsWith() }), process: { run: (input: SourceControlProcessInput) => {
     assert.equal(input.command, "gh"); assert.deepEqual(input.args, ["config", "get", "http_unix_socket"]);
-    return Effect.succeed({ stdout: socket } as any);
-  } } } as any);
+    return processSucceeded(socket);
+  } } });
   const scope = Scope.makeUnsafe();
   try {
     const built = Scope.provide(scope)(Layer.build(GitHubHttpClient.layer.pipe(Layer.provide(Layer.mergeAll(
@@ -108,7 +111,7 @@ test("ordinary GitHub HTTP client refuses cross-origin redirects before destinat
   await new Promise<void>((resolve) => source.listen(0, "127.0.0.1", resolve));
   const sourcePort = (source.address() as { port: number }).port;
   const origin = `http://127.0.0.1:${sourcePort}`;
-  const host = SourceControlHost.of({ process: { run: () => Effect.fail(new Error("gh unavailable")) } } as any);
+  const host = SourceControlHost.of({ ...makeHost({ get: () => settingsWith() }), process: { run: (input: SourceControlProcessInput) => Effect.fail(new VcsProcessSpawnError({ operation: input.operation, command: input.command, cwd: input.cwd, cause: new Error("gh unavailable") })) } });
   const scope = Scope.makeUnsafe();
   try {
     const context = await Effect.runPromise(Scope.provide(scope)(Layer.build(GitHubHttpClient.layer.pipe(Layer.provide(Layer.mergeAll(

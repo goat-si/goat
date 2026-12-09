@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { makeProviderRuntime } from "../../src/drivers/runtime.ts";
 import { driver } from "../../../../packages/v1/source-control-bitbucket/src/server/driver.ts";
+import { settingsWith } from "../support/fakes.ts";
 
 test("Bitbucket adapter scopes credentials, redirects and failures to each real-driver call", async () => {
   const { createBitbucketAdapter } = await import("../../src/drivers/bitbucket.ts");
@@ -38,7 +39,7 @@ test("Bitbucket adapter scopes credentials, redirects and failures to each real-
   const origin = `http://127.0.0.1:${address.port}`;
   process.env.GOAT_BITBUCKET_API_BASE_URL = `${origin}/2.0`;
   process.env.GOAT_BITBUCKET_ACCESS_TOKEN = "synthetic-ambient";
-  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: { bitbucket: { accessToken: "synthetic-stale", apiToken: "synthetic-stale", email: "wrong@example.test" } } }) as any, trustedHosts: () => [new URL(origin).host] });
+  const runtime = makeProviderRuntime({ get: () => settingsWith({ bitbucket: { accessToken: "synthetic-stale", apiToken: "synthetic-stale", email: "wrong@example.test" } }), trustedHosts: () => [new URL(origin).host] });
   const snapshot = (value: string, account: string | null = null, secretKind: "accessToken" | "apiToken" = "accessToken") => ({ provider: "bitbucket", origin, account, sourceFingerprint: value, secretKind, value });
   const key = { cwd: "/", host: new URL(origin).host, repository: "acme/web", number: 7 };
   const signal = new AbortController().signal;

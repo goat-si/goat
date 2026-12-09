@@ -13,6 +13,9 @@ import { coreResponse } from "../../../../packages/v1/source-control-github/src/
 import { HostRequestContext, makeHost } from "../../src/host/index.ts";
 import type { CredentialSnapshot } from "../../src/protocol.ts";
 import type { ProviderRuntime } from "../../src/drivers/runtime.ts";
+import { processSucceeded, settingsWith } from "../support/fakes.ts";
+import { VcsProcessSpawnError } from "../../../../packages/v1/contracts/src/vcs.ts";
+import type { SourceControlProcessInput } from "../../../../packages/v1/source-control-core/src/server/SourceControlHost.ts";
 
 export const key = { cwd: "/synthetic", host: "github.com", repository: "acme/web", number: 7 };
 export const signal = () => new AbortController().signal;
@@ -54,13 +57,13 @@ export function harness(answer: (request: Incoming) => Reply, missingGh = false)
       status: reply.status ?? 200, headers: { "content-type": "application/json", ...reply.headers },
     })));
   });
-  const baseHost = makeHost({ get: () => ({ sourceControlHosts: {} } as any) });
-  const host = SourceControlHost.of({ ...baseHost, process: { run: (input: any) => {
+  const baseHost = makeHost({ get: () => settingsWith() });
+  const host = SourceControlHost.of({ ...baseHost, process: { run: (input: SourceControlProcessInput) => {
     processes.push([input.command, ...input.args]);
     if (input.command !== "gh") throw new Error("Unexpected process");
-    if (missingGh) return Effect.fail(new Error("gh missing")) as any;
-    if (input.args.join(" ") === "config get http_unix_socket") return Effect.succeed({ stdout: "" } as any);
-    if (input.args.join(" ") === "--version") return Effect.succeed({ stdout: "gh version 2.80.0\n" } as any);
+    if (missingGh) return Effect.fail(new VcsProcessSpawnError({ operation: input.operation, command: input.command, cwd: input.cwd, cause: new Error("gh missing") }));
+    if (input.args.join(" ") === "config get http_unix_socket") return processSucceeded("");
+    if (input.args.join(" ") === "--version") return processSucceeded("gh version 2.80.0\n");
     throw new Error("Unexpected gh invocation");
   } } });
   const layers = Layer.mergeAll(Layer.succeed(SourceControlHost, host), Layer.succeed(HttpClient.HttpClient, client),

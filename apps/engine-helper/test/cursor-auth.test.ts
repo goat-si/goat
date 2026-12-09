@@ -8,6 +8,8 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import type { SdkCredentialStore } from "@cursor/sdk";
+
 import {
   FileCursorCredentialStore,
   InMemoryCursorCredentialStore,
@@ -771,6 +773,8 @@ test("readSecurityCliKeychain passes timeout + SIGTERM and maps killed child to 
   );
 });
 
+type StoredCredentials = NonNullable<Awaited<ReturnType<SdkCredentialStore["load"]>>>;
+
 test("CursorAuthController.cancel awaits an in-flight persistentStore.save and rolls it back before resolving", async () => {
   const server = await startMockCursorServer({ expectedTokens: ["in-flight-secret"] });
   try {
@@ -783,13 +787,13 @@ test("CursorAuthController.cancel awaits an in-flight persistentStore.save and r
       releaseSave = resolve;
     });
 
-    let stored: unknown;
+    let stored: StoredCredentials | undefined;
     let clearCalls = 0;
-    const fakePersistentStore = {
+    const fakePersistentStore: SdkCredentialStore = {
       async load() {
-        return stored as any;
+        return stored;
       },
-      async save(creds: any) {
+      async save(creds) {
         saveStarted();
         await saveGate;
         stored = creds;

@@ -115,14 +115,28 @@ const MUSE_ORIGINS = vocab("provider_native");
 const MUSE_FAILURE_CLASSES = vocab("usage_limit", "provider_error", "transport_error", "permission_error", "validation_error", "unknown");
 const MUSE_STEP_STATUSES = vocab("pending", "running", "completed");
 
-function restoreField(from: any, to: any, field: string, allowed?: Set<string>) {
-  if (!from || !to || typeof from[field] !== "string") return;
-  if (allowed === undefined || allowed.has(from[field])) to[field] = from[field];
+type EnvelopeFields = Record<string, unknown>;
+
+/** The object behind an event field, or undefined for a missing or scalar value. */
+function envelopeFields(value: unknown): EnvelopeFields | undefined {
+  return typeof value === "object" && value !== null ? (value as EnvelopeFields) : undefined;
+}
+
+function envelopeList(value: unknown): readonly unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function restoreField(from: unknown, to: unknown, field: string, allowed?: Set<string>) {
+  const source = envelopeFields(from), target = envelopeFields(to);
+  if (!source || !target) return;
+  const value = source[field];
+  if (typeof value !== "string") return;
+  if (allowed === undefined || allowed.has(value)) target[field] = value;
 }
 
 function preserveMuseEnvelope(original: EngineEvent, redacted: EngineEvent): EngineEvent {
-  const event = original as any;
-  const cleaned = redacted as any;
+  const event = envelopeFields(original), cleaned = envelopeFields(redacted);
+  if (!event || !cleaned) return redacted;
   cleaned.type = event.type;
   restoreField(event, cleaned, "turnId");
   restoreField(event, cleaned, "streamKind", MUSE_STREAM_KINDS);
@@ -131,7 +145,7 @@ function preserveMuseEnvelope(original: EngineEvent, redacted: EngineEvent): Eng
   else restoreField(event.status, cleaned.status, "type", MUSE_STEER_STATUSES);
   restoreField(event.outcome, cleaned.outcome, "type", MUSE_OUTCOMES);
   restoreField(event.locator, cleaned.locator, "turnId");
-  const item = event.item, out = cleaned.item;
+  const item = envelopeFields(event.item), out = envelopeFields(cleaned.item);
   if (item && out) {
     restoreField(item, out, "type", MUSE_ITEM_TYPES);
     restoreField(item, out, "status", MUSE_STATUSES);
@@ -142,28 +156,36 @@ function preserveMuseEnvelope(original: EngineEvent, redacted: EngineEvent): Eng
     restoreField(item, out, "origin", MUSE_ORIGINS);
     restoreField(item, out, "driver", MUSE_DRIVERS);
     restoreField(item.failure, out.failure, "class", MUSE_FAILURE_CLASSES);
-    (item.steps ?? []).forEach((step: any, index: number) => restoreField(step, out.steps?.[index], "status", MUSE_STEP_STATUSES));
+    const outSteps = envelopeList(out.steps);
+    envelopeList(item.steps).forEach((step, index) => restoreField(step, outSteps[index], "status", MUSE_STEP_STATUSES));
   }
   if (event.type === "provider_usage") {
     // Every field in provider_usage is fixed vocabulary, ISO timestamp, finite number, or GOAT's own instanceId.
     cleaned.usage = event.usage;
-    return cleaned as EngineEvent;
+    return redacted;
   }
   if (event.type === "request_closed" || event.type === "continuation_requested" || event.type === "continuation_withdrawn") cleaned.key = event.key;
   // The continuation offer's text is GOAT's fixed sentence.
   if (event.type === "continuation_requested") cleaned.text = event.text;
-  if (event.type !== "request_opened" && event.type !== "session_request_opened") return cleaned as EngineEvent;
+  if (event.type !== "request_opened" && event.type !== "session_request_opened") return redacted;
   cleaned.key = event.key; cleaned.itemId = event.itemId;
   // A question's summary is GOAT's fixed text, never Muse's.
   if (event.kind === "question") cleaned.summary = event.summary;
-  if (event.item && cleaned.item) {
-    cleaned.item.id = event.item.id; cleaned.item.requestId = event.item.requestId;
-    (event.item.questions ?? []).forEach((question: any, index: number) => {
-      const target = cleaned.item.questions[index]; target.id = question.id;
-      (question.options ?? []).forEach((option: any, at: number) => { target.options[at].value = option.value; });
+  if (item && out) {
+    out.id = item.id; out.requestId = item.requestId;
+    const outQuestions = envelopeList(out.questions);
+    envelopeList(item.questions).forEach((entry, index) => {
+      const question = envelopeFields(entry), target = envelopeFields(outQuestions[index]);
+      if (!question || !target) return;
+      target.id = question.id;
+      const outOptions = envelopeList(target.options);
+      envelopeList(question.options).forEach((choice, at) => {
+        const option = envelopeFields(choice), targetOption = envelopeFields(outOptions[at]);
+        if (option && targetOption) targetOption.value = option.value;
+      });
     });
   }
-  return cleaned as EngineEvent;
+  return redacted;
 }
 
 // Adapted from adapter.ts:250-299, 1255-1460 and museInbox.ts:11-48 at 916b5ccc1b2.
