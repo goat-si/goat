@@ -99,6 +99,7 @@ export class HostSupervisor {
    * survives a later failed read of host.json, so a read error is never taken for "never served".
    */
   #published = new WeakMap<ChildProcess, HostRecord>();
+  #engineHosts = new Map<number, string>(); // pid -> instance of the host.json it published (engine cleanup)
   /** Wakes every stuck-group wait (restart and crash recovery can each hold one). */
   readonly #stuckWakers = new Set<() => void>();
 
@@ -336,8 +337,7 @@ export class HostSupervisor {
         this.#child = null;
         this.#set({ mode: "attached", owner: decision === "detached" ? "service" : null });
       } else if (child?.pid !== undefined) {
-        // The host stopped itself or could not be asked; the group signal ends what is left, then the engine
-        // groups (their own groups) a cut-short shutdown left recorded in host.json.
+        // The host stopped itself or could not be asked; the group signal ends what is left, then its engines.
         this.#set({ phase: "stopping" });
         const pgid = child.pid;
         const empty = await (this.#opts.killGroup ?? killGroup)(pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs, { leaderExited: exitSeen(child) });
@@ -348,7 +348,7 @@ export class HostSupervisor {
           this.#log(`host group ${pgid} still has processes after SIGKILL; quitting without it`);
           await Promise.race([this.#childExited, sleep(this.#opts.killWaitMs ?? 2_000)]);
         }
-        await endRecordedEngineGroups(this.#opts.dataDir, pgid, (line) => this.#log(line));
+        await endRecordedEngineGroups(this.#opts.dataDir, pgid, this.#engineHosts.get(pgid), (line) => this.#log(line));
       }
       // A crash cleanup that was already running finishes before we report stopped.
       await this.#recovering;
@@ -511,7 +511,7 @@ export class HostSupervisor {
     // been detached. A read error or a file that does not parse proves nothing: the host decides.
     const read = readHostRecordState(this.#opts.dataDir);
     if (read.kind === "record" && read.record.pid === pid && read.record.token !== null) {
-      this.#published.set(child, read.record);
+      this.#published.set(child, read.record); this.#engineHosts.set(pid, read.record.instance);
     }
     const record = this.#published.get(child) ?? null;
     if (record === null && read.kind !== "unreadable") return "signal";
@@ -736,7 +736,7 @@ export class HostSupervisor {
    */
   async #endGroup(pgid: number, leaderExited: () => boolean): Promise<boolean> {
     const kill = this.#opts.killGroup ?? killGroup;
-    const engines = () => endRecordedEngineGroups(this.#opts.dataDir, pgid, (line) => this.#log(line)).then(() => true); // own groups
+    const engines = () => endRecordedEngineGroups(this.#opts.dataDir, pgid, this.#engineHosts.get(pgid), (line) => this.#log(line)).then(() => true);
     if (await kill(pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs, { leaderExited })) return engines();
     this.#log(`host group ${pgid} still has processes after SIGKILL; holding the next host until it is gone`);
     const resume = this.#state.phase;
@@ -902,7 +902,7 @@ export class HostSupervisor {
         this.#healthy = false;
         return;
       }
-      this.#published.set(child, record);
+      this.#published.set(child, record); this.#engineHosts.set(record.pid, record.instance);
       this.#set({ token: record.token, owner: record.owner });
     }
     this.#clearReadyTimer();

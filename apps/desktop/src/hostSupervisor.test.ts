@@ -645,23 +645,39 @@ test("a recorded engine group whose leader identity changed (reused pgid) is nev
   const dataDir = mkdtempSync(join(tmpdir(), "goat2-desktop-engine-"));
   try {
     const sent: number[] = [];
+    const ops = { platform: "linux" as const, alive: () => true, identity: async (pid: number) => (pid === 6161 ? "same" : "now"), kill: (pgid: number) => void sent.push(pgid) };
     writeFileSync(
       join(dataDir, "host.json"),
-      JSON.stringify({ pid: 4242, pgid: 4242, port: 1, generation: 1, engineGroups: [{ pgid: 5151, identity: "then" }, { pgid: 6161, identity: "same" }] }),
+      JSON.stringify({ pid: 4242, pgid: 4242, port: 1, generation: 1, instance: "ours", engineGroups: [{ pgid: 5151, identity: "then" }, { pgid: 6161, identity: "same" }] }),
     );
-    const ended = await endRecordedEngineGroups(dataDir, 4242, () => undefined, {
+    assert.deepEqual(await endRecordedEngineGroups(dataDir, 4242, "ours", () => undefined, ops), [6161]);
+    assert.deepEqual(sent, [6161]);
+    sent.length = 0;
+    assert.deepEqual(await endRecordedEngineGroups(dataDir, 7777, "ours", () => undefined, ops), [], "another pid's record was used");
+    // A later host that got the ended host's pid (another app or the service) publishes another instance.
+    assert.deepEqual(await endRecordedEngineGroups(dataDir, 4242, "earlier", () => undefined, ops), [], "a newer host with a reused pid lost its engines");
+    assert.deepEqual(await endRecordedEngineGroups(dataDir, 4242, undefined, () => undefined, ops), [], "a host never seen publishing was trusted");
+    assert.deepEqual(sent, []);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+// The probes never settle: without the deadline this test would never end (its timeout fails it).
+test("engine cleanup is bounded by one deadline even when identity probes never answer", { skip: process.platform === "win32", timeout: 5_000 }, async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "goat2-desktop-engine-"));
+  try {
+    const sent: number[] = [];
+    const engineGroups = Array.from({ length: 5 }, (_, i) => ({ pgid: 9000 + i, identity: "same" }));
+    writeFileSync(join(dataDir, "host.json"), JSON.stringify({ pid: 4242, pgid: 4242, port: 1, generation: 1, instance: "ours", engineGroups }));
+    const ended = await endRecordedEngineGroups(dataDir, 4242, "ours", () => undefined, {
       platform: "linux",
       alive: () => true,
-      identity: async (pid) => (pid === 6161 ? "same" : "now"),
+      identity: () => new Promise<string | null>(() => undefined),
       kill: (pgid) => void sent.push(pgid),
-    });
-    assert.deepEqual(sent, [6161]);
-    assert.deepEqual(ended, [6161]);
-    assert.deepEqual(
-      await endRecordedEngineGroups(dataDir, 7777, () => undefined, { platform: "linux", alive: () => true, identity: async () => "same", kill: (pgid) => void sent.push(pgid) }),
-      [],
-      "groups another host recorded were signalled",
-    );
+    }, 200);
+    assert.deepEqual(ended, []);
+    assert.deepEqual(sent, [], "a group was signalled without a checked identity");
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }

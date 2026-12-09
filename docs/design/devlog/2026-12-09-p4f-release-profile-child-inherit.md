@@ -67,9 +67,16 @@ already on `goat2`: root `Cargo.toml` `[profile.release]` has `lto = "thin"`, `s
   in `host.json` `engineGroups` ran on until the next host start (`crates/goat2-host/src/server.rs`
   `kill_leftovers`); in a crash-loop pause or after quit that could be hours.
 - Fix (desktop only, host-core untouched): `endRecordedEngineGroups` in `apps/desktop/src/hostProcessGroup.ts`
-  applies `kill_leftovers`' rule: only a `host.json` naming the ended host's pid, only groups whose leader still
-  has the recorded identity (start time + executable, `ps -o lstart= -o comm=` in C/UTC), SIGKILL, POSIX only.
-  `HostSupervisor.stop()` and `#endGroup` (crash recovery, hung host, restart) call it after the host group is gone.
+  applies `kill_leftovers`' rule: only a `host.json` naming the ended host's pid and the instance that host
+  published (a later host that got the same pid is never taken for it), only groups whose leader still has the
+  recorded identity (start time + executable, `ps -o lstart= -o comm=` in C/UTC), SIGKILL, POSIX only. The
+  identity probes run at once under one 3 s deadline that never waits for a probe to exit, and nothing is
+  signalled after it. `HostSupervisor.stop()` and `#endGroup` (crash recovery, hung host, restart) call it
+  after the host group is gone.
+- Review r1 (Codex gpt-6.1-terra xhigh, REQUEST_CHANGES): P1 pid-only record match (fixed: instance bound);
+  P1 unbounded serial probes on quit (fixed: one deadline); P2 the identity is second-granular start time +
+  command name and there is a gap between probe and signal; the host's own `kill_leftovers` shares it
+  (fix forward, not changed here).
 - Observed: the two new supervisor tests (quit after a shutdown that ran out of grace; crash recovery) failed
   before the wiring (engine group alive) and pass after; the identity test proves a reused pgid and another
   host's record are never signalled.
@@ -91,6 +98,9 @@ the Windows exe resource (`windows-asar-integrity.ts`). A second archive needs i
 and fuse review; it belongs in a dedicated packaging PR, not this slice.
 
 ### Verification (follow-up)
-- `node --test apps/desktop/src/hostSupervisor.test.ts`: 32 passed, 2 failed (O1-01, O1-02 time out); the same
-  two fail on the unchanged baseline on this Linux host (observed with the change stashed).
+- `node --test apps/desktop/src/hostSupervisor.test.ts src/hostAttach.test.ts`: 80 passed, 0 failed (after r1
+  fixes). An earlier run had O1-01/O1-02 time out, and they timed out on the unchanged baseline too in the same
+  window: timing-sensitive on this loaded Linux host, unrelated to this change.
+- Desktop `pnpm typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`,
+  `node scripts/check-discipline.ts origin/goat2 HEAD`, `cargo fmt --all --check`: pass.
 - NOT RUN: macOS quit with a live codex engine in the packaged Dev app.

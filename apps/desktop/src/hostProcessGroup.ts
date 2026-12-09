@@ -116,17 +116,21 @@ const platformEngineOps = (): EngineGroupOps => ({
  * groups, so the host-group signal never reaches them: the host ends them itself in its shutdown and
  * then removes host.json. A host.json still naming this host means its shutdown was cut short (the
  * app's grace ran out, or it crashed), and those engines would run on until the next host start
- * (server.rs kill_leftovers). Same rule as there: only a record of this very host (its pid), and only
- * a group whose leader still has the recorded identity (start time + executable), so a reused group
- * id is never signalled. POSIX only, as kill_leftovers. Resolves with the groups it signalled.
+ * (server.rs kill_leftovers). Only a record of this very server start (its pid and the instance it
+ * published, so a later host that got the same pid is never taken for it), and only a group whose
+ * leader still has the recorded identity (start time + executable, as kill_leftovers), so a reused
+ * group id is never signalled. POSIX only. The identity probes run at once under one deadline that
+ * never waits for a probe to exit; nothing is signalled after it. Resolves with the groups signalled.
  */
 export async function endRecordedEngineGroups(
   dataDir: string | undefined,
   hostPid: number,
+  hostInstance: string | undefined,
   log: (line: string) => void,
   ops: EngineGroupOps = platformEngineOps(),
+  deadlineMs = 3_000,
 ): Promise<number[]> {
-  if (dataDir === undefined || ops.platform === "win32") return [];
+  if (dataDir === undefined || ops.platform === "win32" || hostInstance === undefined || hostInstance === "") return [];
   let raw: unknown;
   let text: string;
   try {
@@ -135,15 +139,33 @@ export async function endRecordedEngineGroups(
   } catch {
     return [];
   }
-  if (parseHostRecord(text)?.pid !== hostPid) return [];
+  const record = parseHostRecord(text);
+  if (record === null || record.pid !== hostPid || record.instance !== hostInstance) return [];
   const groups = (raw as { engineGroups?: unknown }).engineGroups;
   if (!Array.isArray(groups)) return [];
-  const ended: number[] = [];
+  const candidates: Array<{ pgid: number; identity: string }> = [];
   for (const group of groups as Array<{ pgid?: unknown; identity?: unknown }>) {
     const { pgid, identity } = group ?? {};
     if (typeof pgid !== "number" || !Number.isSafeInteger(pgid) || pgid <= 1 || pgid === hostPid || pgid === process.pid) continue;
     if (typeof identity !== "string" || identity === "" || !ops.alive(pgid)) continue;
-    if ((await ops.identity(pgid)) !== identity) continue;
+    candidates.push({ pgid, identity });
+  }
+  if (candidates.length === 0) return [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<"late">((resolveLate) => {
+    timer = setTimeout(() => resolveLate("late"), deadlineMs);
+  });
+  const probe = async (group: { pgid: number; identity: string }) =>
+    (await ops.identity(group.pgid).catch(() => null)) === group.identity ? group.pgid : null;
+  const outcome = await Promise.race([Promise.all(candidates.map(probe)), deadline]);
+  clearTimeout(timer);
+  if (outcome === "late") {
+    log(`engine groups of host pid ${hostPid} not checked within ${deadlineMs} ms; left to the next host start`);
+    return [];
+  }
+  const ended: number[] = [];
+  for (const pgid of outcome) {
+    if (pgid === null) continue;
     ops.kill(pgid);
     ended.push(pgid);
   }
