@@ -3849,6 +3849,156 @@ mod removal_tests {
         assert!(!wt.join(".git").exists());
         host.shutdown().await;
     }
+
+    /// P5-07 cleanup rules with only `worktree_on_merge` on (no age, keep count or delete rule).
+    fn only_on_merge() -> goat2_contracts::WorktreeCleanupRules {
+        use goat2_contracts::{StorageCleanupSettings, WorktreeCleanupRules, WorktreeKeepWhen};
+        let mut rules = WorktreeCleanupRules::from(&StorageCleanupSettings::default());
+        rules.worktree_after_days = None;
+        rules.worktree_settled_after_days = None;
+        rules.worktree_keep_recent = None;
+        rules.worktree_on_delete = false;
+        rules.worktree_on_archive = false;
+        rules.worktree_unchanged = false;
+        rules.worktree_on_merge = true;
+        rules.worktree_snapshot_changes = false;
+        rules.worktree_keep_when = WorktreeKeepWhen::UncommittedChanges;
+        rules
+    }
+
+    fn merged_pr(number: u32, head: &str) -> goat2_contracts::PullRequestSummary {
+        serde_json::from_value(serde_json::json!({
+            "host": "github.com", "repository": "acme/repo", "number": number,
+            "url": format!("https://github.com/acme/repo/pull/{number}"), "state": "merged",
+            "title": "t", "headBranch": head, "baseBranch": "main", "isDraft": false,
+            "updatedAt": null, "syncedAt": "2026-12-09T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    fn decision_for<'a>(
+        decisions: &'a [crate::worktree::cleanup_run::Decision],
+        wt: &Path,
+    ) -> &'a crate::worktree::cleanup_run::Decision {
+        decisions
+            .iter()
+            .find(|d| real_path(&d.facts.entry.path) == real_path(wt))
+            .unwrap_or_else(|| panic!("{} not planned: {decisions:?}", wt.display()))
+    }
+
+    // P5-07 worktree_on_merge: a linked pull request from the worktree's branch that merged reaches
+    // a clean, idle worktree; one from another branch does not, and a dirty or live one stays.
+    #[tokio::test]
+    async fn worktree_on_merge_reaches_a_clean_idle_worktree_of_the_merged_branch() {
+        use crate::worktree::cleanup_run::plan;
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/merged").await;
+        let tid = goat2_contracts::ThreadId::from("thr_merged");
+        let host = worktree_thread_host(&f, &wt, "r/merged", &tid).await;
+        let rules = only_on_merge();
+        let now = chrono::Utc::now().timestamp_millis();
+
+        let before = plan(&host, &rules, now).await.unwrap();
+        assert_eq!(decision_for(&before, &wt).remove, None, "{before:?}");
+
+        // A merged pull request of another branch is not this worktree's.
+        host.forge()
+            .link_thread_pr(tid.clone(), wt.clone(), merged_pr(6, "r/other"));
+        let other = plan(&host, &rules, now).await.unwrap();
+        assert_eq!(decision_for(&other, &wt).remove, None, "{other:?}");
+
+        host.forge()
+            .link_thread_pr(tid.clone(), wt.clone(), merged_pr(7, "r/merged"));
+        let merged = plan(&host, &rules, now).await.unwrap();
+        assert_eq!(
+            decision_for(&merged, &wt).remove.as_deref(),
+            Some("pull request #7 was merged"),
+            "{merged:?}"
+        );
+
+        // Dirty, without a snapshot to cover it: kept.
+        std::fs::write(wt.join("wip.txt"), "unsaved\n").unwrap();
+        let dirty = plan(&host, &rules, now).await.unwrap();
+        let d = decision_for(&dirty, &wt);
+        assert_eq!(d.remove, None);
+        assert!(d.keep.starts_with("has uncommitted changes"), "{d:?}");
+        std::fs::remove_file(wt.join("wip.txt")).unwrap();
+
+        // An agent session still open in it: kept.
+        host.inner
+            .runtime
+            .lock()
+            .unwrap()
+            .entry(tid.clone())
+            .or_default()
+            .session_alive = true;
+        let live = plan(&host, &rules, now).await.unwrap();
+        let d = decision_for(&live, &wt);
+        assert_eq!(d.remove, None);
+        assert_eq!(d.keep, "thread is running or has pending work");
+        host.shutdown().await;
+    }
+
+    // P5-07 otherGoatHomes: a worktree another GOAT home beside this data dir records is never
+    // planned, even when a rule reaches it here (here: no thread of this host uses it).
+    #[tokio::test]
+    async fn a_worktree_another_goat_home_records_is_kept() {
+        use crate::worktree::cleanup_run::plan;
+        use goat2_contracts::{StorageCleanupSettings, WorktreeCleanupRules};
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/other-home").await;
+        let host = project_host(&f).await;
+        let mut rules = WorktreeCleanupRules::from(&StorageCleanupSettings::default());
+        rules.worktree_on_delete = true;
+        let later = chrono::Utc::now().timestamp_millis() + 2 * 60 * 60 * 1000;
+        let free = plan(&host, &rules, later).await.unwrap();
+        assert!(decision_for(&free, &wt).remove.is_some(), "{free:?}");
+
+        let dev = f.data.parent().unwrap().join(".goat2-dev");
+        std::fs::create_dir_all(dev.join("worktrees")).unwrap();
+        std::fs::write(
+            dev.join("worktrees/managed.json"),
+            serde_json::json!({"version": 1, "records": [{
+                "worktreePath": wt, "mainCheckout": f.root, "threadId": "thr_dev", "createdAt": 1
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        let held = plan(&host, &rules, later).await.unwrap();
+        let d = decision_for(&held, &wt);
+        assert_eq!(d.remove, None);
+        assert_eq!(
+            d.keep,
+            "another GOAT app on this machine uses this worktree"
+        );
+        host.shutdown().await;
+    }
+
+    // P5-07 real bytes: a cleanup that removes a worktree reports what it held on disk and frees it.
+    #[tokio::test]
+    async fn a_removed_worktree_reports_its_measured_bytes() {
+        use crate::worktree::cleanup_run::run;
+        use goat2_contracts::storage_cleanup::{StorageCleanupOutcome, StorageCleanupTrigger};
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/sized").await;
+        let host = project_host(&f).await;
+        age_worktree(&wt);
+        cleanup_rules(&host, false);
+        let report = run(&host, StorageCleanupTrigger::Manual).await.unwrap();
+        let entry = report
+            .entries
+            .iter()
+            .find(|e| e.outcome == StorageCleanupOutcome::Removed)
+            .unwrap_or_else(|| panic!("nothing removed: {report:?}"));
+        let bytes = entry.bytes.expect("measured bytes");
+        assert!(bytes > 0 && entry.files.is_some_and(|n| n > 0), "{entry:?}");
+        assert_eq!(report.bytes_freed, bytes, "{report:?}");
+        assert!(!wt.exists());
+        host.shutdown().await;
+    }
 }
 
 mod worktree_safety_tests {

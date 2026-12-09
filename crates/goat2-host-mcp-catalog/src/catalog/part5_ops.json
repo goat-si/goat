@@ -202,6 +202,88 @@
     ]
   },
   {
+    "path": "worktree.restore",
+    "name": "goat_worktree_restore",
+    "summary": "Restore a thread's cleaned-up or missing worktree",
+    "description": "Bring back the worktree of the calling thread or a thread it owns after storage cleanup removed it (from its snapshot, else its branch, its pushed copy or the project base) at its recorded path, or start it fresh in a new managed worktree with mode:\"fresh\". Requires full-access runtime mode and a unique clientRequestId.",
+    "guide": "Read the thread's state first (worktree.inventory lists snapshots; a present worktree answers restoredFrom:\"present\" and changes nothing). The target thread must be idle: a busy thread, one with queued input or a workspace change in progress is refused busy, so restore a child thread before you continue it. snapshot_conflict means the branch moved since the snapshot: retry with mode:\"fresh\". Ignored files such as .env and node_modules are not in snapshots. Reuse clientRequestId for retries; the first outcome replays. Reconcile with worktree.status.",
+    "effect": "write",
+    "capability": "worktree.create",
+    "requires": "either",
+    "hostRoutable": false,
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "worktree.status",
+    "annotations": {
+      "title": "Restore a thread's worktree",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["restore", "fresh"],
+          "default": "restore"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["clientRequestId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "worktreePath": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "headSha": {
+          "type": "string"
+        },
+        "restoredFrom": {
+          "type": "string"
+        },
+        "setupScript": {
+          "type": "string"
+        },
+        "startedFrom": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "worktreePath",
+        "branch",
+        "headSha",
+        "restoredFrom",
+        "setupScript"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Restore a child thread's cleaned-up worktree",
+        "args": {
+          "threadId": "thr_child_1",
+          "clientRequestId": "restore-example-1"
+        }
+      }
+    ]
+  },
+  {
     "path": "project.clone",
     "name": "goat_project_clone",
     "summary": "Clone a git repository and register it as a project",

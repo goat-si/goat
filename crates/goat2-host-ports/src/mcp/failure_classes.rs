@@ -403,6 +403,11 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "folder_permission_denied" => fixable(PermissionDenied),
         "folder_io_error" => fixable(Unavailable),
         "bots_only" => fixable(PermissionDenied),
+        // `worktree.restore` (P5-07, ThreadWorkspaceRestoreFailure): refused before any git ran.
+        // A moved branch refuses the snapshot; the same key may then run with mode "fresh".
+        "snapshot_conflict" => fixable(Conflict),
+        "not_a_worktree_thread" => before(FailedPrecondition),
+        "project_unavailable" => before(NotFound),
         _ => return None,
     })
 }

@@ -891,6 +891,13 @@ pub async fn host_list_worktrees(
     let now = super::snapshot::now_ms();
     let cards = host.inner.store.cards();
     let last_used = super::cleanup_run::last_used_times(&facts, &ctx, &cards, now).await;
+    // P5-07: measured sizes of linked worktrees (remembered ones at once, the rest within 1.5 s).
+    let linked = facts.iter().filter(|f| !f.entry.main && !f.entry.missing);
+    let sizes = super::disk_usage::sizes_within(
+        linked.map(|f| f.entry.path.clone()).collect(),
+        std::time::Duration::from_millis(1500),
+    )
+    .await;
     let cleanup_by_path: HashMap<PathBuf, WorktreeInventoryCleanup> =
         if let Some(rules) = super::cleanup_run::rules(&host.inner.settings.get()) {
             let reason = |raw: &str| -> InventoryReason {
@@ -1022,7 +1029,7 @@ pub async fn host_list_worktrees(
                 .iter()
                 .find(|(root, _)| *root == repo_real)
                 .map(|(_, id)| id.clone()),
-            size_bytes: None,
+            size_bytes: sizes.get(&e.path).map(|u| SafeInteger(u.bytes)),
             last_used_at: last_used
                 .get(&e.path)
                 .copied()

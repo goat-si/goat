@@ -4,7 +4,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use goat2_contracts::{InputId, ProjectId, ThreadId};
+use goat2_contracts::{InputId, ProjectId, ThreadId, WorkspaceRestoreMode};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_PATCH_BYTES_CAP: usize = 262_144;
@@ -30,6 +30,18 @@ pub struct WorktreeHandoffArgs {
     pub base_ref: Option<String>,
     #[serde(default)]
     pub start_from_origin: Option<bool>,
+    pub client_request_id: String,
+}
+
+/// `worktree.restore` arguments (P5-07): the person's Restore (`mode: restore`, the default) or
+/// Start fresh (`mode: fresh`) of a thread's cleaned or missing worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorktreeRestoreArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub mode: Option<WorkspaceRestoreMode>,
     pub client_request_id: String,
 }
 
