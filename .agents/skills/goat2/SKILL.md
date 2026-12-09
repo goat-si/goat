@@ -24,6 +24,7 @@ capability runs the wiring check below before it claims done.
 | **Cleanup** | Freeing disk, removing a finished worktree, refreshing an old checkout | `scripts/sweep-lane.sh --list`, `kache clean --dry-run` | [cleanup](references/cleanup.md) |
 | **Machine setup** | A build machine lacks kache, Go or a toolchain | `scripts/dev-machine-check.sh` | [machine setup](references/machine-setup.md) |
 | **UI design system** | Creating, changing or reviewing UI in `apps/web`, `apps/desktop`, `apps/mobile`, `packages/provider-icons`, `packages/bot-face` or Inline Visualize | root [DESIGN.md](../../../DESIGN.md), then the module | [design system](references/design-system.md) |
+| **Mobile E2E** | Simulator or emulator proof for an `apps/mobile` change: isolated seeded GOAT Dev host, real pairing, target screen | `node scripts/mobile-paired-e2e.ts --platform ios --open-thread fix` | [test-goat-mobile](../test-goat-mobile/SKILL.md) |
 | **Wiring check** | A new capability, flag or screen, before it is called done | the four layers below | this file |
 
 ## Start a change

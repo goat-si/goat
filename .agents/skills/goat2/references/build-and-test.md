@@ -50,3 +50,6 @@ or `goat2_engine_api::process::scrub_host_runtime_env` (Rust), never `{ ...proce
 - macOS: tests that compare paths canonicalize both sides; a home or data folder can be a symlink onto another volume.
 - iOS and Android: drive devices through GOAT Phone Use, reuse `GOAT Dev iPhone` / `GOAT Dev iPad` / `goat-dev`, and
   shut everything down at the end (`AGENTS.md` section 8).
+  Pair them to an isolated seeded GOAT Dev host with `node scripts/mobile-paired-e2e.ts --platform ios|android`
+  ([test-goat-mobile](../../test-goat-mobile/SKILL.md)); `node --test scripts/mobile-paired-e2e.test.ts` and
+  `--platform none` check the harness itself.
