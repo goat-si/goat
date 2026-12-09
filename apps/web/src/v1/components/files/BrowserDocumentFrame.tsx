@@ -51,6 +51,7 @@ import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { shortcutConflictKey } from "~/keybindings";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { readLocalApi } from "~/localApi";
+import { useWebT } from "~/seam/goat2/timeline/webI18n";
 import { cn } from "~/lib/utils";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
 
@@ -160,6 +161,7 @@ export function HtmlRenderDocument(props: {
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
 }) {
+  const t = useWebT();
   const theme = useHtmlRenderTheme();
   const isDraggingFiles = useWindowFileDragActive();
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -226,7 +228,7 @@ export function HtmlRenderDocument(props: {
   const openLink = useOpenLink(props.threadRef);
   const reportOpenFailure = (cause: unknown) => {
     if (isEnvironmentUrlUnreachableError(cause)) {
-      toastManager.add({ type: "error", title: "Unable to open link", description: cause.message });
+      toastManager.add({ type: "error", title: t("chat.visualOpenFailed"), description: cause.message });
     } else console.error(cause);
   };
   const open = useEffectEvent((url: string, modifiers: { metaKey: boolean; ctrlKey: boolean }) => {
