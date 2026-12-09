@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import * as NodeCrypto from "node:crypto";
+import * as NodePath from "node:path";
 import { describe, it } from "node:test";
 
 import {
@@ -137,20 +138,24 @@ function createMockHarness(
 }
 
 describe("expandHomePath, loadAscEnvOverlay, and resolveAscCredentials", () => {
+  // expandHomePath joins with the platform separator (backslashes on Windows), so expected paths do too.
+  const home = "/Users/tester";
+  const inHome = (relative: string) => NodePath.join(home, relative);
+
   it("expands ~ and ~/ paths cleanly and rejects ~otheruser syntax", () => {
-    assert.equal(expandHomePath("~", "/Users/tester"), "/Users/tester");
+    assert.equal(expandHomePath("~", home), home);
     assert.equal(
-      expandHomePath("~/.appstoreconnect/AuthKey_ABC.p8", "/Users/tester"),
-      "/Users/tester/.appstoreconnect/AuthKey_ABC.p8",
+      expandHomePath("~/.appstoreconnect/AuthKey_ABC.p8", home),
+      inHome(".appstoreconnect/AuthKey_ABC.p8"),
     );
-    assert.equal(expandHomePath(" /abs/key.p8 ", "/Users/tester"), "/abs/key.p8");
-    assert.throws(() => expandHomePath("~other/key.p8", "/Users/tester"), /Unsupported tilde path/);
+    assert.equal(expandHomePath(" /abs/key.p8 ", home), "/abs/key.p8");
+    assert.throws(() => expandHomePath("~other/key.p8", home), /Unsupported tilde path/);
   });
 
   it("applies precedence repoEnv > user env file and imports only allowlisted ASC keys", () => {
     const files = new Map<string, string>([
       [
-        "/Users/tester/.appstoreconnect/goat2.env",
+        inHome(".appstoreconnect/goat2.env"),
         [
           "ASC_KEY_PATH=~/.appstoreconnect/AuthKey_USER.p8",
           "ASC_KEY_ID=USERKEY",
@@ -164,7 +169,7 @@ describe("expandHomePath, loadAscEnvOverlay, and resolveAscCredentials", () => {
     const merged = loadAscEnvOverlay(
       { ASC_KEY_ID: "REPO_OR_PROCESS_KEY" },
       {
-        homeDir: "/Users/tester",
+        homeDir: home,
         existsSync: (filePath) => files.has(filePath),
         readFileSync: (filePath) => files.get(filePath) ?? "",
       },
@@ -176,23 +181,23 @@ describe("expandHomePath, loadAscEnvOverlay, and resolveAscCredentials", () => {
     assert.equal(merged.UNRELATED_SECRET, undefined);
     assert.equal(merged.APP_VARIANT, undefined);
 
-    assert.deepEqual(resolveAscCredentials(merged, { homeDir: "/Users/tester" }), {
-      keyPath: "/Users/tester/.appstoreconnect/AuthKey_USER.p8",
+    assert.deepEqual(resolveAscCredentials(merged, { homeDir: home }), {
+      keyPath: inHome(".appstoreconnect/AuthKey_USER.p8"),
       keyId: "REPO_OR_PROCESS_KEY",
       issuerId: "user-issuer",
     });
   });
 
   it("skips missing default ~/.appstoreconnect/goat2.env, throws on missing ASC_ENV_FILE or partial keys", () => {
-    const merged = loadAscEnvOverlay({}, { homeDir: "/Users/tester", existsSync: () => false });
+    const merged = loadAscEnvOverlay({}, { homeDir: home, existsSync: () => false });
     assert.equal(resolveAscCredentials(merged), null);
     assert.throws(
       () =>
         loadAscEnvOverlay(
           { ASC_ENV_FILE: "~/missing-asc.env" },
-          { homeDir: "/Users/tester", existsSync: () => false },
+          { homeDir: home, existsSync: () => false },
         ),
-      /ASC_ENV_FILE does not exist: \/Users\/tester\/missing-asc\.env/,
+      { message: `ASC_ENV_FILE does not exist: ${inHome("missing-asc.env")}` },
     );
     assert.throws(() => resolveAscCredentials({ ASC_KEY_ID: "ONLY_ID" }), /Set all of ASC_KEY_PATH/);
   });
