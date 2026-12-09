@@ -1,4 +1,4 @@
-//! The auto-settle sweep over the card index: at host start and then every
+//! The auto-settle sweep over the card index: [STARTUP_SWEEP_DELAY] after host start and then every
 //! `HostOptions::auto_settle_sweep` (PRD part5/thread-actions.md proposes hourly; v1 swept every
 //! minute, ThreadSettlementService.ts:949-954, and re-swept on events).
 //!
@@ -13,6 +13,9 @@ use goat2_contracts::{LogEvent, ThreadCard, ThreadId};
 use super::rules::{self, AutoSettlePolicy, CardTimes, now_ms};
 use crate::core::{Host, Inner};
 
+/// How long after [Host::start] the first auto-settle pass runs.
+const STARTUP_SWEEP_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Start the sweep. Called from [Host::start].
 pub(crate) fn start(host: &Host) {
     let weak = Arc::downgrade(&host.inner);
@@ -23,6 +26,8 @@ pub(crate) fn start(host: &Host) {
 }
 
 async fn sweep_loop(host: Weak<Inner>) {
+    // P4-B: the start-up pass (a scan of every card) waits out the clients' first loads.
+    tokio::time::sleep(STARTUP_SWEEP_DELAY).await;
     loop {
         let Some(inner) = host.upgrade() else { return };
         let host_ref = Host { inner };

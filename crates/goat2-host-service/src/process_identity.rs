@@ -33,15 +33,7 @@ pub(crate) fn lstart_utc(secs: i64) -> String {
 #[cfg(target_os = "macos")]
 pub(crate) fn read(pid: u32) -> Option<(i64, String)> {
     let pid = libc::c_int::try_from(pid).ok()?;
-    // SAFETY: proc_bsdinfo is plain old data; all zeroes is a valid value.
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
-    // SAFETY: proc_pidinfo writes at most `size` bytes into `info`.
-    let read =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
-    if read != size {
-        return None;
-    }
+    let info: libc::proc_bsdinfo = pid_info(pid, libc::PROC_PIDTBSDINFO)?;
     let comm = argv0(pid).unwrap_or_else(|| {
         let name: Vec<u8> = info
             .pbi_comm
@@ -52,6 +44,70 @@ pub(crate) fn read(pid: u32) -> Option<(i64, String)> {
         format!("({})", String::from_utf8_lossy(&name))
     });
     Some((i64::try_from(info.pbi_start_tvsec).ok()?, comm))
+}
+
+/// One `proc_pidinfo` record of `pid` (`flavor` names the struct `T`); `None` when the kernel does
+/// not answer it in full (no such process, or another account's for task info).
+#[cfg(target_os = "macos")]
+fn pid_info<T>(pid: libc::c_int, flavor: libc::c_int) -> Option<T> {
+    // SAFETY: T is one of libc's proc_* records, plain old data; all zeroes is a valid value.
+    let mut info: T = unsafe { std::mem::zeroed() };
+    let size = libc::c_int::try_from(std::mem::size_of::<T>()).ok()?;
+    // SAFETY: proc_pidinfo writes at most `size` bytes into `info`.
+    let read = unsafe { libc::proc_pidinfo(pid, flavor, 0, (&raw mut info).cast(), size) };
+    (read == size).then_some(info)
+}
+
+/// Whether `pid` has exited and waits for its parent to reap it (`ps -o stat=` starts with Z):
+/// the BSD info is answered for zombies too, with `p_stat` `SZOMB`. Unreadable: [reaped].
+#[cfg(target_os = "macos")]
+pub(crate) fn zombie(pid: u32) -> Option<bool> {
+    match libc::c_int::try_from(pid)
+        .ok()
+        .and_then(|pid| pid_info::<libc::proc_bsdinfo>(pid, libc::PROC_PIDTBSDINFO))
+    {
+        Some(info) => Some(info.pbi_status == libc::SZOMB),
+        None => reaped(pid),
+    }
+}
+
+/// For a state that could not be read: gone (`Some(true)`) when the pid no longer exists (it was
+/// reaped since the caller's probe), else `None` (cannot tell).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn reaped(pid: u32) -> Option<bool> {
+    let pid = libc::pid_t::try_from(pid).ok()?;
+    // SAFETY: kill with signal 0 only checks that the pid exists.
+    let rc = unsafe { libc::kill(pid, 0) };
+    (rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)).then_some(true)
+}
+
+/// Resident memory (bytes) summed per process group, what `ps -A -o pgid=,rss=` adds up:
+/// `proc_listallpids`, then each process's group and task resident size. Processes of other
+/// accounts, whose task info is refused, are left out (the host only asks for its engines' groups).
+#[cfg(target_os = "macos")]
+pub(crate) fn group_rss() -> Option<std::collections::HashMap<u32, u64>> {
+    // SAFETY: a null buffer asks only for the number of pids.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    // Room for processes started between the two calls.
+    let mut pids: Vec<libc::c_int> = vec![0; usize::try_from(count).ok()? + 64];
+    let bytes = libc::c_int::try_from(std::mem::size_of_val(pids.as_slice())).ok()?;
+    // SAFETY: proc_listallpids writes at most `bytes` bytes into `pids` and returns the count.
+    let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(usize::try_from(listed).ok()?);
+    let mut totals = std::collections::HashMap::new();
+    for pid in pids {
+        let Some(bsd) = pid_info::<libc::proc_bsdinfo>(pid, libc::PROC_PIDTBSDINFO) else {
+            continue;
+        };
+        let Some(task) = pid_info::<libc::proc_taskinfo>(pid, libc::PROC_PIDTASKINFO) else {
+            continue;
+        };
+        if bsd.pbi_pgid != 0 {
+            let total: &mut u64 = totals.entry(bsd.pbi_pgid).or_default();
+            *total = total.saturating_add(task.pti_resident_size);
+        }
+    }
+    Some(totals)
 }
 
 /// `argv[0]` as adv_cmds `ps` (`getproclline`) reads it: after argc and the saved exec path
@@ -138,6 +194,66 @@ pub(crate) fn read(pid: u32) -> Option<(i64, String)> {
     Some((btime + i64::try_from(ticks / hz).ok()?, comm))
 }
 
+/// The fields of `/proc/<pid>/stat` after the parenthesized `comm` (which may hold `)` and
+/// spaces), starting with field 3, the state.
+#[cfg(target_os = "linux")]
+fn stat_fields(pid: &str) -> Option<String> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let close = stat.iter().rposition(|b| *b == b')')?;
+    String::from_utf8(stat.get(close + 2..)?.to_vec()).ok()
+}
+
+/// Whether `pid` has exited and waits for its parent to reap it (`ps -o stat=` starts with Z).
+/// Unreadable: [reaped].
+#[cfg(target_os = "linux")]
+pub(crate) fn zombie(pid: u32) -> Option<bool> {
+    match stat_fields(&pid.to_string()) {
+        Some(fields) => Some(fields.starts_with('Z')),
+        None => reaped(pid),
+    }
+}
+
+/// Resident memory (bytes) summed per process group, what procps `ps -A -o pgid=,rss=` adds up:
+/// every process's `pgrp` (`/proc/<pid>/stat` field 5) and `VmRSS` (`/proc/<pid>/status`, the
+/// exact sum procps reads; the `rss` field of `stat` is the kernel's approximate per-CPU count).
+#[cfg(target_os = "linux")]
+pub(crate) fn group_rss() -> Option<std::collections::HashMap<u32, u64>> {
+    let mut totals = std::collections::HashMap::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+        else {
+            continue;
+        };
+        // A process that exits between the listing and the reads is left out, as `ps` does.
+        let Some(pgid) = stat_fields(pid)
+            .and_then(|fields| fields.split_ascii_whitespace().nth(2)?.parse::<u32>().ok())
+            .filter(|pgid| *pgid != 0)
+        else {
+            continue;
+        };
+        // Kernel threads have no VmRSS line (ps prints 0 for them).
+        let Some(rss_kib) = std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .ok()
+            .and_then(|status| {
+                let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+                line.trim()
+                    .trim_end_matches("kB")
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
+        else {
+            continue;
+        };
+        let total: &mut u64 = totals.entry(pgid).or_default();
+        *total = total.saturating_add(rss_kib.saturating_mul(1024));
+    }
+    Some(totals)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,6 +322,77 @@ mod tests {
     /// for it, the native read does not.
     #[test]
     fn reading_an_identity_never_waits_for_the_spawn_lock() {
+        let read = with_spawn_lock_held(|| process_identity(std::process::id()));
+        assert!(
+            read.as_ref().is_ok_and(Option::is_some),
+            "the identity read waited for the spawn lock (it spawned a child): {read:?}"
+        );
+    }
+
+    /// P4-B follow-up: a liveness check of a live pid (the zombie probe) and an engine memory sample
+    /// start no `ps` child either.
+    #[test]
+    fn liveness_checks_and_memory_samples_never_wait_for_the_spawn_lock() {
+        let me = std::process::id();
+        let gone = with_spawn_lock_held(move || crate::host_process::process_gone(me));
+        assert_eq!(gone, Ok(Some(false)), "process_gone spawned a child");
+        let sample = with_spawn_lock_held(crate::host_process::group_rss_snapshot);
+        assert!(
+            sample.as_ref().is_ok_and(Option::is_some),
+            "group_rss_snapshot spawned a child: {sample:?}"
+        );
+    }
+
+    /// The native group RSS is what `ps -A -o pgid=,rss=` adds up, for a child that leads its own
+    /// process group and holds still (`sleep`).
+    #[test]
+    fn the_native_group_rss_is_what_ps_adds_up() {
+        let mut command = std::process::Command::new("sleep");
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.arg("30").spawn().expect("sleep");
+        let pgid = child.id();
+        let ps_kib = || -> Option<u64> {
+            let out = std::process::Command::new("ps")
+                .args(["-A", "-o", "pgid=,rss="])
+                .output()
+                .ok()?;
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let rows: Vec<u64> = text
+                .lines()
+                .filter_map(|line| {
+                    let mut fields = line.split_whitespace();
+                    let group = fields.next()?.parse::<u32>().ok()?;
+                    (group == pgid).then(|| fields.next()?.parse().ok())?
+                })
+                .collect();
+            (!rows.is_empty()).then(|| rows.iter().sum())
+        };
+        // Bounded wait for the child to run `sleep` (its memory settles once it has exec'd).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let matched = loop {
+            let native = crate::host_process::group_rss_snapshot()
+                .and_then(|table| table.get(&pgid).copied());
+            let ps = ps_kib();
+            if native.is_some() && native.map(|bytes| bytes / 1024) == ps {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(
+            matched,
+            "native group RSS never matched ps for group {pgid}"
+        );
+    }
+
+    /// Runs `read` on another thread while this one holds the process-wide spawn lock.
+    fn with_spawn_lock_held<T: Send + 'static>(
+        read: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
         let (held_tx, held_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let holder = std::thread::spawn(move || {
@@ -217,15 +404,12 @@ mod tests {
         held_rx.recv().unwrap();
         let (read_tx, read_rx) = std::sync::mpsc::channel();
         let reader = std::thread::spawn(move || {
-            let _ = read_tx.send(process_identity(std::process::id()));
+            let _ = read_tx.send(read());
         });
         let read = read_rx.recv_timeout(std::time::Duration::from_secs(10));
         release_tx.send(()).unwrap();
         holder.join().unwrap();
         reader.join().unwrap();
-        assert!(
-            read.as_ref().is_ok_and(Option::is_some),
-            "the identity read waited for the spawn lock (it spawned a child): {read:?}"
-        );
+        read
     }
 }

@@ -21,6 +21,7 @@ pub use goat2_thread_store::CardUpdate as StoreCardUpdate;
 /// Fault hooks of lane A's store, for tests that drive the write gate through the host.
 #[cfg(any(test, feature = "test-support"))]
 pub use goat2_thread_store::Faults as StoreFaults;
+pub use goat2_thread_store::FlushWaker as StoreFlushWaker;
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
 use goat2_thread_store::{Store, StoreOptions};
 
@@ -371,6 +372,13 @@ pub trait ThreadStore: Send + Sync + 'static {
 
     /// Write batched in-run card updates (called on a timer).
     fn flush(&self) -> StoreResult<()>;
+
+    /// Register the callback this store makes whenever something waits for [Self::flush], so the
+    /// host's flusher can sleep while nothing does (P4-B, 0 Hz idle). false (default): the store
+    /// has no such signal and the host flushes it on a timer.
+    fn set_flush_waker(&self, _waker: StoreFlushWaker) -> bool {
+        false
+    }
 }
 
 /// [ThreadStore] over lane A's `goat2_thread_store::Store`.
@@ -796,6 +804,11 @@ impl ThreadStore for LaneAStore {
 
     fn flush(&self) -> StoreResult<()> {
         self.store.flush()
+    }
+
+    fn set_flush_waker(&self, waker: StoreFlushWaker) -> bool {
+        self.store.set_flush_waker(waker);
+        true
     }
 }
 
