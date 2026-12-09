@@ -328,6 +328,10 @@ type Daemon struct {
 
 	// svc holds the registered local services (services.go).
 	svc serviceBook
+	// phoneAdmits holds queued mobile OAuth phone admission requests (phone_account_admit.go).
+	phoneAdmits       phoneAdmitBook
+	phoneAdmitSlotsMu sync.Mutex
+	phoneAdmitSlots   int
 
 	// controlSlots holds one token per open control connection (serveControl).
 	controlSlots chan struct{}

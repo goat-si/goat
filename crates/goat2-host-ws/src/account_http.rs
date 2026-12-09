@@ -454,6 +454,18 @@ pub fn router_with_client_and_host(
             post(pending_http::post_join_cancel).options(preflight_post),
         )
         .route(
+            "/api/account/phone-admits",
+            get(pending_http::get_phone_admits).options(preflight_get),
+        )
+        .route(
+            "/api/account/phone-admits/approve",
+            post(pending_http::post_phone_admit_approve).options(preflight_post),
+        )
+        .route(
+            "/api/account/phone-admits/deny",
+            post(pending_http::post_phone_admit_deny).options(preflight_post),
+        )
+        .route(
             "/api/account/unbind",
             post(manage::post_unbind_local).options(preflight_post),
         )

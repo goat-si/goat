@@ -273,6 +273,9 @@ func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
 	case "pending.watch", "account.pending.watch":
 		d.watchPending(ctx, c, fail)
 		return
+	case "phone.account.watch":
+		d.watchPhoneAccountAdmits(ctx, c, fail)
+		return
 	case "join.code":
 		d.controlJoinCode(ctx, c, r, req, reply, fail)
 		return
@@ -461,6 +464,12 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		return map[string]any{"denied": sanitizePendingViews([]Pending{p})[0]}, nil
 	case "account.join.cancel":
 		return d.CancelAccountJoin(), nil
+	case "phone.account.pending":
+		return map[string]any{"requests": d.phoneAdmits.views(d.now())}, nil
+	case "phone.account.answer":
+		return d.answerPhoneAccountAdmit(req.ID, req.Accept)
+	case "account.room.key":
+		return d.ensureAccountRoomKey()
 	case "adopt":
 		if err := d.adopt(ctx); err != nil {
 			return nil, err

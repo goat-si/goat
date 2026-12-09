@@ -283,6 +283,90 @@ public class GoatPenModule: Module {
         }
       }
     }
+    AsyncFunction("startMobileDeviceLogin") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          guard let secret = options["noiseKey"] as? String else { throw failed("missing noiseKey") }
+          let identity = try makeIdentity(decodeKey(secret))
+          var error: NSError?
+          let loginUrl = (options["loginUrl"] as? String) ?? ""
+          let provider = (options["provider"] as? String) ?? "google"
+          let deviceName = (options["deviceName"] as? String) ?? "iPhone"
+          let timeout = try self.intOption(options, "timeoutMs", defaultValue: 15000)
+          let raw = PenbridgeStartMobileDeviceLogin(identity, loginUrl, provider, deviceName, timeout, &error)
+          if let error {
+            promise.reject("ERR_PEN_ACCOUNT_LOGIN", error.localizedDescription)
+            return
+          }
+          promise.resolve(raw)
+        } catch {
+          promise.reject("ERR_PEN_ACCOUNT_LOGIN", error.localizedDescription)
+        }
+      }
+    }
+    AsyncFunction("pollMobileDeviceToken") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          guard let secret = options["noiseKey"] as? String,
+                let deviceCode = options["deviceCode"] as? String, !deviceCode.isEmpty else {
+            throw failed("missing noiseKey or deviceCode")
+          }
+          let identity = try makeIdentity(decodeKey(secret))
+          var error: NSError?
+          let loginUrl = (options["loginUrl"] as? String) ?? ""
+          let timeout = try self.intOption(options, "timeoutMs", defaultValue: 15000)
+          let raw = PenbridgePollMobileDeviceToken(identity, loginUrl, deviceCode, timeout, &error)
+          if let error {
+            promise.reject("ERR_PEN_ACCOUNT_LOGIN", error.localizedDescription)
+            return
+          }
+          promise.resolve(raw)
+        } catch {
+          promise.reject("ERR_PEN_ACCOUNT_LOGIN", error.localizedDescription)
+        }
+      }
+    }
+    AsyncFunction("requestAccountPhoneAdmit") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          let (identity, target, _, timeout) = try self.node(options)
+          guard let assertionJson = options["assertionJson"] as? String, !assertionJson.isEmpty else {
+            throw failed("missing assertionJson")
+          }
+          let deviceName = (options["deviceName"] as? String) ?? "iPhone"
+          let platform = (options["platform"] as? String) ?? "ios"
+          var error: NSError?
+          let raw = PenbridgeRequestAccountPhoneAdmit(identity, target, assertionJson, deviceName, platform, timeout, &error)
+          if let error {
+            let (code, message) = openFailure(error)
+            promise.reject(code, message)
+            return
+          }
+          promise.resolve(raw)
+        } catch {
+          let (code, message) = openFailure(error)
+          promise.reject(code, message)
+        }
+      }
+    }
+    AsyncFunction("fetchAccountRoomKey") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          let (identity, target, service, timeout) = try self.node(options)
+          var error: NSError?
+          let raw = PenbridgeFetchAccountRoomKey(identity, target, service, timeout, &error)
+          if let error {
+            let (code, message) = openFailure(error)
+            promise.reject(code, message)
+            return
+          }
+          promise.resolve(raw)
+        } catch {
+          let (code, message) = openFailure(error)
+          promise.reject(code, message)
+        }
+      }
+    }
     AsyncFunction("openSocket") { (options: [String: Any], promise: Promise) in
       guard let requestId = options["requestId"] as? String, !requestId.isEmpty else { promise.reject(failed()); return }
       let op = PenbridgeNewOp()!

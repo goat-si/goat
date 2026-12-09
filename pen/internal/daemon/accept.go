@@ -80,10 +80,13 @@ func (d *Daemon) admit(kind byte, remote []byte, p session.Payload) ([]byte, err
 		}
 		return session.JoinPSK(inv.Secret, d.nodeID, d.id.NoisePub)
 	case session.KindAccount:
-		if p.Stream != "account" || !ident.ValidName(p.Name) {
-			return nil, errNotAdmitted
+		if p.Stream == "account" && ident.ValidName(p.Name) {
+			return nil, nil
 		}
-		return nil, nil
+		if p.Stream == "account-phone" && len(p.Name) <= 64 {
+			return nil, nil
+		}
+		return nil, errNotAdmitted
 	}
 	return nil, errNotAdmitted
 }
@@ -124,11 +127,11 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 			}
 			return nil, err
 		}
-		if kind == session.KindAccount && d.svc.listedAnywhere(ident.B64.EncodeToString(remote)) {
+		if kind == session.KindAccount && p.Stream == "account" && d.svc.listedAnywhere(ident.B64.EncodeToString(remote)) {
 			return nil, errNotAdmitted
 		}
 		psk, err := d.admit(kind, remote, p)
-		if err != nil || kind != session.KindAccount {
+		if err != nil || kind != session.KindAccount || p.Stream != "account" {
 			return psk, err
 		}
 		slot, err = d.reserveAccount(c)
@@ -224,6 +227,8 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 		d.serveJoin(ctx, sec)
 	case "account":
 		d.serveAccount(ctx, sec, slot)
+	case "account-phone":
+		d.serveAccountPhone(ctx, sec)
 	default:
 		sec.Close(wire.CodeNotAdmitted)
 	}
