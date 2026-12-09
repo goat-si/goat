@@ -182,6 +182,9 @@ pub fn this_device(
         }],
         // host-raised alerts (identity) are added by the host (R-D)
         alerts: Vec::new(),
+        // the control record's fields (P4-15) are added by the host while it runs
+        control_plane: None,
+        home: None,
     }
 }
 

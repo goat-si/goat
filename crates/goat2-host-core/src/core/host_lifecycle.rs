@@ -27,14 +27,17 @@ impl Host {
         // The fleet check asks Pen members for their own update report (#4264), set here for the same reason.
         self.fleet_updater()
             .set_member_reader(crate::opencodex_child_sync::PeerMemberReader::new(self));
-        // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
+        // Restore completion watchers BEFORE queued runs resume (P1-NEW-2).
         self.inner.mesh.remote_dispatch().restore_watchers(self);
         crate::mcp::remote_dispatch::start_cancel_retries(self);
-        settle::settle_and_resume(self, settled).await?;
+        // P4-B: recovery opens the startup barrier below; a failed recovery keeps it closed.
+        let fail = |err: &_| self.inner.sched.startup.fail(format!("recovery: {err}"));
+        let settling = settle::settle_interrupted_runs(self, settled).await;
+        settling.inspect_err(fail)?;
         self.spawn_flusher();
         self.spawn_cursor_flusher();
         self.spawn_external_mailbox_sweeper();
-        crate::bot::registry::load_bots(self)?;
+        crate::bot::registry::load_bots(self).inspect_err(fail)?;
         crate::bot::start(self);
         crate::channels::slack_runtime::start(self);
         inbox_feed::start(self).await;
@@ -48,6 +51,8 @@ impl Host {
         {
             tracing::warn!(?err, "merge-back receipt reconciliation failed");
         }
+        settle::resume_queued_runs(self, settled);
+        self.inner.sched.startup.open();
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
         crate::artifacts::start_maintenance(self);

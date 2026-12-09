@@ -2,7 +2,7 @@
 // startThreadNotifications and startBackgroundThreadAnnouncements; BackgroundThreadAnnouncer.tsx:89-92 renders the live
 // region): the coordinator over the host cards, the sound unlock v1 applyMode does (ThreadNotificationCoordinator.tsx:
 // 715-747), the badge (the inbox count while desktop notifications are on) and the announcer's region.
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { v1Notifications } from "@v1/surfaces";
 import { useClient } from "../host/HostProvider.tsx";
 import { botRows, type HostState } from "../host/store.ts";
@@ -72,7 +72,9 @@ const HIDDEN = { position: "absolute", width: 1, height: 1, margin: -1, padding:
 
 export function ThreadNotifications({ ui }: { ui: UiStore }) {
   const client = useClient();
-  const region = useMemo(() => v1Notifications.createLiveRegion(), []);
+  // One region for the component's lifetime (v1 useLiveRegion keeps it in state the same way).
+  const [region] = useState(() => v1Notifications.createLiveRegion());
+  const { attach: attachRegion } = region;
   const mode = useSyncExternalStore(v1Notifications.subscribe, v1Notifications.mode, v1Notifications.mode);
 
   useEffect(() => notificationPrefs.attach(client), [client]);
@@ -119,5 +121,5 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
   }, [client, mode]);
 
   // No role="status": Orca maps it to a status bar in Chromium and drops its updates (v1 BackgroundThreadAnnouncer.tsx:90).
-  return <div ref={region.attach} aria-live="polite" data-thread-announcer="" style={HIDDEN} />;
+  return <div ref={attachRegion} aria-live="polite" data-thread-announcer="" style={HIDDEN} />;
 }

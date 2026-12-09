@@ -208,6 +208,6 @@ export const resetRailPrefs = (): Partial<UiState> => ({
 
 export function useUi(store: UiStore): [UiState, UiStore["set"]] {
   const state = useSyncExternalStore(store.subscribe, store.get);
-  const set = useCallback(store.set, [store]);
-  return [state, set];
+  // store.set is a class-field arrow: one identity per store.
+  return [state, store.set];
 }

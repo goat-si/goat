@@ -129,6 +129,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>>;
     /// Whether a queued start still names the currently running item.
     fn item_is_running(&self, thread_id: &ThreadId, item: &Arc<goat2_contracts::TurnItem>) -> bool;
+    /// Resolves once restart recovery ended (P4-B), with its error when it failed; a host without
+    /// one at once. Reads of state recovery loads (the bots, the usage ledger) wait for it.
+    async fn wait_operational(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// Run one UI command (a [Command] frame for which [is_command] is true). Deduped by
     /// `clientRequestId`; the caller answers with the current frame's `reqId`.
     async fn command(&self, command: Command) -> CommandReply;

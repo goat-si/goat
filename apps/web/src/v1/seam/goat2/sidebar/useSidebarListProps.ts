@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SIDEBAR_CARDS_INTERVAL_MS, SidebarCardsFlushContext } from "../../../../threads/useSidebarCards.ts";
+import { useLocalNodeId } from "../../state/fleetSnapshot.ts";
 import type { ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
 
 /** At most one card update of the list per this many ms while the window is visible (any other prop goes through at once). */
@@ -12,6 +13,7 @@ export const VISIBLE_CARDS_INTERVAL_MS = SIDEBAR_CARDS_INTERVAL_MS;
  * change nor makes the list draw again. */
 export function useListProps(props: ThreadSidebarListProps): ShownProps {
   const externalCardsFlush = useContext(SidebarCardsFlushContext);
+  const localNodeId = useLocalNodeId();
   const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.visibilityState === "hidden");
   useEffect(() => {
     // When the window shows again the rest of the app draws first; the list takes its new cards in a task of its own
@@ -82,8 +84,9 @@ export function useListProps(props: ThreadSidebarListProps): ShownProps {
     flush.current = true;
     wake((n) => n + 1);
   }, [externalCardsFlush]);
-  return { ...held.current, takePendingCards };
+  return { ...held.current, takePendingCards, localNodeId };
 }
 
-/** The list's props plus how it asks for pending cards now. */
-export type ShownProps = ThreadSidebarListProps & { readonly takePendingCards: () => void };
+/** The list's props plus how it asks for pending cards now, and this machine's node id (useLocalNodeId): a launch fold
+ * never takes another machine's launcher for a same-id thread here (cardShell). */
+export type ShownProps = ThreadSidebarListProps & { readonly takePendingCards: () => void; readonly localNodeId: string | null };

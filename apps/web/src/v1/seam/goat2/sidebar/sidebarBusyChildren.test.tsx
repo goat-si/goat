@@ -12,6 +12,7 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { OfflineTransport } from "../../../../host/transport.ts";
+import { knowLocalNode } from "../../../../test/localFleet.ts";
 import { V1I18n } from "../i18n.tsx";
 import { clearThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
 import { ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
@@ -103,6 +104,8 @@ function renderSidebar(cards: Record<string, Goat2SidebarCard>, overrides: Parti
   const root = createRoot(container);
   const noop = () => {};
   const hostClient = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  // "node-a" (Laptop) is this machine: the remote children below name it as their launcher's machine.
+  knowLocalNode(hostClient, "node-a");
   const props: ThreadSidebarListProps = {
     cards,
     activeThreadId: null,

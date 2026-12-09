@@ -93,6 +93,8 @@ pub struct Scheduler {
     changes: tokio::sync::watch::Sender<u64>,
     /// Admitted runs, including those parked on child waits.
     active: tokio::sync::watch::Sender<usize>,
+    /// P4-B: holds new runs (an [AdmissionHold]) and UI commands while restart recovery runs.
+    pub startup: goat2_host_kit::startup::StartupBarrier,
 }
 
 /// What admission looks like now: lane C's HostAdmission.
@@ -406,6 +408,7 @@ impl Scheduler {
             starts: Arc::new(Semaphore::new(max_starts)),
             changes: tokio::sync::watch::channel(0).0,
             active: tokio::sync::watch::channel(0).0,
+            startup: Default::default(),
         })
     }
 

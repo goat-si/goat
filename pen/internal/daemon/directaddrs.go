@@ -83,7 +83,7 @@ func (d *Daemon) serveAddrs(sec *session.Secure, a addrsAdmission) {
 // sorted, at most directaddrs.MaxAddrs. None when no listener runs; tailnet listeners give their Tailscale addresses
 // only.
 func (d *Daemon) directCandidates() []string {
-	listeners := d.backendListeners()
+	listeners := d.reachable()
 	if len(listeners) == 0 {
 		return nil
 	}

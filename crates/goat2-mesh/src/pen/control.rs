@@ -765,6 +765,54 @@ where
     }
 }
 
+/// Deadline of one join.code.relay: Pen waits up to 5 s for a new rendezvous's first uplink.
+const CODE_JOIN_RELAY_DEADLINE: Duration = Duration::from_secs(12);
+
+/// Op join.code.relay (CONTRACT "Code join", through a relay, v1.17): opens or renews this node's code join rendezvous
+/// for label, or closes it with None. Answers whether it is open and whether one of its uplinks was up. A node older
+/// than v1.17 refuses the op as unknown.
+pub async fn set_code_join_relay(
+    node: &PenNode,
+    label: Option<&str>,
+) -> Result<(bool, bool), ControlError> {
+    let deadline = Instant::now() + CODE_JOIN_RELAY_DEADLINE;
+    let stream = tokio::time::timeout_at(deadline, connect(node))
+        .await
+        .map_err(|_| ControlError::Timeout)??;
+    set_code_join_relay_on(stream, label, deadline).await
+}
+
+pub(crate) async fn set_code_join_relay_on<S>(
+    stream: S,
+    label: Option<&str>,
+    deadline: Instant,
+) -> Result<(bool, bool), ControlError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let mut r = BufReader::new(stream);
+    let mut req = serde_json::to_vec(
+        &serde_json::json!({"op": "join.code.relay", "label": label.unwrap_or("")}),
+    )
+    .expect("plain value serializes");
+    req.push(b'\n');
+    tokio::time::timeout_at(deadline, r.get_mut().write_all(&req))
+        .await
+        .map_err(|_| ControlError::Timeout)?
+        .map_err(ControlError::Io)?;
+    match tokio::time::timeout_at(deadline, read_answer(&mut r)).await {
+        Ok(Ok(Some(v))) if v.get("t").and_then(|t| t.as_str()) == Some("code-join-relay") => Ok((
+            v.get("open").and_then(|o| o.as_bool()).unwrap_or(false),
+            v.get("up").and_then(|o| o.as_bool()).unwrap_or(false),
+        )),
+        Ok(Ok(Some(_))) => Err(ControlError::Unexpected(
+            "a join.code.relay answer of another type",
+        )),
+        Ok(Ok(None)) => Err(ControlError::Unexpected("closed before answering")),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(ControlError::Timeout),
+    }
+}
 /// A stand-in node's answer to a list op it takes, for tests of programs that register: `{"t":"clients","gen":..}` for
 /// service.clients and `{"t":"vouched","gen":..}` for service.clients.vouch (Pen v1.8), with the op's gen.
 pub fn taken_list_answer(op: &serde_json::Value) -> serde_json::Value {

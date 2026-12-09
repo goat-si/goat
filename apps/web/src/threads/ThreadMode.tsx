@@ -2,6 +2,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 import { forgetInferredThreadKey, isInferredThreadKey, markInferredThreadKey } from "./inferredThreadKeys.ts";
+import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
 // Thread mode (T0 1N65-1, T1 1NEM-1, T4 1OXX-1). The boards were redrawn from GOAT v1 code
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
@@ -143,6 +144,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // The machine of an open remote thread whose card has not arrived (RemoteThreadPending), by value.
   const pendingMachine = useHostSelector((s) => ui.threadId === null ? null : keyMachine(s.state.cards, ui.threadId), (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name);
   const selectedKey = selected ? threadKey(selected.id, selected.machine) : null;
+  // This machine's node id: a launcher another machine names never resolves to a same-id thread here (breadcrumb,
+  // list lineage, shells).
+  const localNodeId = useLocalNodeId();
+  const localNodeIdRef = useLatestRef(localNodeId);
   // An open thread on another machine whose card has not arrived: its machine and raw id (RemoteThreadPending).
   const pendingParts = selected === null && ui.threadId !== null ? threadKeyParts(ui.threadId) : null;
   const pendingRemote = pendingParts !== null && pendingMachine !== null ? { machine: pendingMachine, threadId: pendingParts.threadId } : null;
@@ -255,6 +260,13 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     if (!resolved.held && threadKeyNodeId(resolved.key) !== null) markInferredThreadKey(resolved.key);
     else forgetInferredThreadKey(resolved.key);
     open(resolved.key);
+  };
+  // A store key a surface already resolved (a space's thread, the breadcrumb's launcher, an agents lineage row, a
+  // banner's child): opened as it is. A local thread's key (its raw id) seen from a remote thread stays on this machine,
+  // where openFromThread would place it on the remote one.
+  const openThreadKey = (key: string) => {
+    forgetInferredThreadKey(key);
+    open(key);
   };
   const openAgent = useCallback((agent: AgentEntry) => {
     if (agent.origin === "app_owned" && agent.childThreadId) setUi({ threadId: agent.viewThreadId ?? agent.childThreadId, nativeAgent: null });
@@ -378,10 +390,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         const shown: Record<string, ThreadCard> = {};
         for (const id of changes.all ? Object.keys(cards) : changes.ids) {
           const card = cards[id];
-          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual, readShowBotConversationsInThreads(), cards, card, botFoldKeysRef.current);
+          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual, readShowBotConversationsInThreads(), cards, card, botFoldKeysRef.current, localNodeIdRef.current);
           if (listed !== null) shown[id] = listed;
         }
-        prepareThreadShells(shown, cards);
+        prepareThreadShells(shown, cards, localNodeIdRef.current);
       }, { intervalMs: HIDDEN_PREPARE_MS });
     };
     sync();
@@ -610,7 +622,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
-        <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread}
+        <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread} onOpenThreadKey={openThreadKey}
           agentsCount={panelAgents.total}
           agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={openAgent} />}
           onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
@@ -649,7 +661,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             ? { threadId: threadKey(selected.parent.threadId, selected.machine), title: threadCards[threadKey(selected.parent.threadId, selected.machine)]?.title ?? webT("thread.parentFallbackTitle", undefined, modeLocale) }
             : selected.launchedBy?.threadId
               ? (() => {
-                  const launcherKey = resolveLauncherOwnerKey(selected, selected.launchedBy, threadCards);
+                  const launcherKey = resolveLauncherOwnerKey(selected, selected.launchedBy, threadCards, localNodeId);
                   return {
                     threadId: launcherKey,
                     title: threadCards[launcherKey]?.title ?? selected.launchedBy.threadTitle ?? webT("thread.parentFallbackTitle", undefined, modeLocale),
@@ -661,7 +673,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             project={threadProjectLabel(selected, hostProjects.projects)}
             title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : webT("agents.fallbackName", undefined, modeLocale)) : selected.title}
             parent={breadcrumbParent}
-            onOpenThread={openFromThread}
+            onOpenThread={openThreadKey}
           />
         );
       })() : null}
@@ -688,8 +700,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           : selected === null || selectedKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={selectedKey} threadId={selectedKey} card={selected} cards={threadCards} stamp={stamp}
-              agents={<V1AgentsDetailsSection threadId={selectedKey} card={selected} cards={threadCards} onOpenThread={openFromThread} />}>
-            <ThreadColumn card={selected} cards={threadCards} onStarted={openFromThread} onDeleteThread={() => deleteThread(selectedKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
+              agents={<V1AgentsDetailsSection threadId={selectedKey} card={selected} cards={threadCards} onOpenThread={openThreadKey} />}>
+            <ThreadColumn card={selected} cards={threadCards} onStarted={openFromThread} onOpenThreadKey={openThreadKey} onDeleteThread={() => deleteThread(selectedKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
             {...(sideChatAvailable ? { onSideCommand: (prompt: string, contextRecords?: ReadonlyArray<ComposerContextRecord>) => {
               // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
               if (prompt === "") { sideChats.showSideChat(); return true; }

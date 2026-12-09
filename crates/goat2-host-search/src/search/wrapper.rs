@@ -650,7 +650,7 @@ pub async fn run_search(
         .unwrap_or_else(|e| Err(SearchError::Store(e.to_string())))
 }
 
-/// Start-up catch-up, awaited before the host serves (off the async runtime). It reads only the
+/// Start-up catch-up, awaited before the host takes commands (off the async runtime). It reads only the
 /// threads the index is behind (usually the few the store settled at open), and nothing outlives
 /// the host holding the store lock.
 pub async fn catch_up_at_start(index: Arc<SearchIndex>, store: Arc<dyn ThreadStore>) {

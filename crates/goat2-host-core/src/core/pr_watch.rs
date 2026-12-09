@@ -1898,7 +1898,7 @@ async fn apply(
 pub(crate) fn start(host: &Host) {
     let weak = std::sync::Arc::downgrade(&host.inner);
     let task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(INTERVAL);
+        let mut interval = goat2_host_kit::util::interval_after(INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
