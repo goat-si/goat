@@ -236,9 +236,10 @@ impl StallRecorder {
                 }
                 // The runtime's clock (the real one outside paused tests).
                 let mut expected = tokio::time::Instant::now() + TICK;
-                while (*active.borrow_and_update() > 0 || *busy.borrow_and_update() > 0)
-                    && active.has_changed().is_ok()
-                {
+                while *active.borrow_and_update() > 0 || *busy.borrow_and_update() > 0 {
+                    if active.has_changed().is_err() {
+                        return; // the host is gone, whatever its last counts were
+                    }
                     tokio::time::sleep_until(expected).await;
                     rec.inner.ticks.fetch_add(1, Ordering::Relaxed);
                     let now = tokio::time::Instant::now();
@@ -418,6 +419,24 @@ mod tests {
             rec.longest_event_loop_stall_ms_since(start) >= 150,
             "{}",
             fs::read_to_string(rec.path()).unwrap()
+        );
+    }
+
+    /// The ticker ends with the host (its runs sender dropped) even while a run count or a
+    /// command is still above 0, instead of looping without an await (C-Gate P2).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_ticker_ends_when_the_host_is_gone_while_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        let (runs, active) = tokio::sync::watch::channel(1usize);
+        let ticker = rec.spawn_ticker_while(active);
+        let _command = rec.busy();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        drop(runs);
+        let ended = tokio::time::timeout(Duration::from_secs(2), ticker).await;
+        assert!(
+            ended.is_ok(),
+            "the ticker still runs after its host is gone"
         );
     }
 

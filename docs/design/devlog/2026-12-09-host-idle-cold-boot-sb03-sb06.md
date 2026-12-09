@@ -63,10 +63,12 @@ Red first (each failed on this branch before its fix, then passed):
 
 Gates (Linux): `cargo test --locked -p goat2-memory -p goat2-host-memory -p goat2-host-kit` 502 passed;
 `cargo test --locked -p goat2-host --test core_behaviour --test serve_first --test admission` 336 passed;
-`cargo test --locked -p goat2-host-core --lib -- core::commands` 54 passed; `cargo clippy --locked
--p goat2-memory -p goat2-host-memory -p goat2-host-kit -p goat2-host-core --all-targets -- -D warnings`
-clean; `cargo fmt --all --check`; `pnpm check:ratchets` pass; `python3 scripts/v1-lift.py --check`
-0 problems; `node scripts/check-discipline.ts origin/goat2 HEAD` (see PR).
+`cargo test --locked -p goat2-host-core --lib -- core::commands` 54 passed;
+`cargo test --locked -p goat2-host-mcp --lib` 187 passed; `cargo test -p goat2-host-kit --lib -- stall`
+13 passed after the C-Gate fixes; `cargo clippy --locked -p goat2-memory -p goat2-host-memory
+-p goat2-host-kit -p goat2-host-core --all-targets -- -D warnings` and, after the fixes, the same over
+`-p goat2-host-ports -p goat2-host-mcp -p goat2-host-kit -p goat2-host-core -p goat2-host`: clean; `cargo fmt --all --check`; `pnpm check:ratchets` pass; `python3 scripts/v1-lift.py --check`
+0 problems; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
 
 NOT RUN: macOS (no Mac on this lane); a release-build or ademark `host-boot` timing; the full
 `goat2-host-core` and `goat2-host` suites; the `semantic-onnx` feature tests with a real ONNX Runtime.
