@@ -33,3 +33,23 @@ Measured after: 27; ceiling lowered 67 -> 27.
 
 A-gate: Codex gpt-6.1-terra xhigh, APPROVE with two P2s, both fixed forward (`isUnknownOutcome` predicate reverted to a boolean;
 `StatusBanners` keeps its reverse index scan instead of `toReversed()` copies).
+C-gate: Codex gpt-6.1-terra xhigh on `462b83f1e49`, APPROVE; its P2 (this entry lacked verification and commits) is fixed by
+this section.
+
+## Commits and verification
+
+Branch `goat2_nonnull-ratchet`: `52bd68491bf` (40 sites), `462b83f1e49` (review fixes, ceiling 67 -> 27, this entry); the
+commit that adds this section changes only this file.
+
+Observed by the lane on `462b83f1e49` (each command exited 0):
+
+- `pnpm check:ratchets`: `non-null-assertions` 27 / 27, `react-compiler-bailouts` 0 / 0 (the C-gate reran it: same result).
+- `pnpm -r typecheck`, `pnpm check:i18n`, `python3 scripts/v1-lift.py --check` (0 problems),
+  `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings).
+- `pnpm -C packages/goat2-client test`: 83 files, 695 tests passed.
+- `apps/web` unit Vitest: 932 files, 6500 passed, 1 skipped on `52bd68491bf`; the four StatusBanners test files (34 tests)
+  rerun on `462b83f1e49`.
+- Playwright Light/Dark screenshots of the demo workspace (`?fake=2R-1`) on the PR head.
+
+NOT RUN: full `apps/web` unit Vitest on `462b83f1e49` (only StatusBanners and `goat2-client` changed after `52bd68491bf`);
+web browser and e2e suites; full CI (`scripts/ci-full.sh`).
