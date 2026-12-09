@@ -169,9 +169,11 @@ export function ComposerBannerStack({ className, items, attachedAbove }: Compose
             <div className="min-h-0 overflow-y-clip">
               <div
                 className={cn(
-                  "transform-gpu space-y-2 pb-2 transition-[opacity,transform] duration-150 ease-out will-change-transform",
+                  // The GPU layer is held only while expanded: collapsed, the stack is invisible at once (visibility does
+                  // not animate here), so a layer kept for it drew nothing and only cost GPU memory.
+                  "space-y-2 pb-2 transition-[opacity,transform] duration-150 ease-out",
                   stackExpanded
-                    ? "pointer-events-auto visible translate-y-0 opacity-100"
+                    ? "pointer-events-auto visible translate-y-0 opacity-100 transform-gpu will-change-transform"
                     : "pointer-events-none invisible translate-y-1 opacity-0",
                 )}
               >

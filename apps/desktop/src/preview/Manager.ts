@@ -23,6 +23,7 @@ import {
   type FlattenedDebugger,
 } from "./automation/OopifRouting.ts";
 import { createManagedPopupRegistry } from "./PopupLifecycle.ts";
+import { isSensitiveSubframeUrl } from "./CaptureRedaction.ts";
 import { SNAPSHOT_STYLES, type AxNode, type DomSnapshot, type FrameTreeNode } from "./automation/ObservationDraftBuilder.ts";
 import {
   attempt,
@@ -40,11 +41,12 @@ import type {
   DesktopPreviewFindInput,
   DesktopPreviewFindResult,
   DesktopPreviewTabDefaults,
+  DesktopPreviewTabPoster,
   PreviewForwardedShortcut,
 } from "./previewContracts.ts";
 import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import { createRecording, type Recording } from "./Recording.ts";
-import { createScreencast } from "./Screencast.ts";
+import { createScreencast, IDLE_POSTER_DEADLINE_MS } from "./Screencast.ts";
 import { createTabLife, createTabStore, type OpenLinkListener, type StateListener } from "./TabLife.ts";
 
 /** Preserve observe's empty-cookie fallback while telling metadata consumers when it is incomplete. */
@@ -554,6 +556,58 @@ export const createPreviewManager = (
       return finished;
     },
     cancelIdleTabClose: tabs.cancelIdleTabClose,
+    /**
+     * The hibernation poster of a tab inside its begun idle close (P4-E): a small redacted JPEG data URL, or null.
+     * Fail closed: null without an active matching reservation, for a non-http(s) page, a sign-in/payment host, open
+     * DevTools or no control session, for any page where the shared secret ruleset hid something or a frame could not
+     * be checked (CaptureRedaction.sensitive), and when the reservation ended or the page navigated meanwhile.
+     */
+    captureIdleTabPoster: async (tabId: string, id: string, version: number): Promise<DesktopPreviewTabPoster | null> => {
+      const guest = tabs.activeIdleCloseGuest(tabId, id, version);
+      const wc = guest === null ? undefined : port.fromId(guest);
+      if (!wc || wc.isDestroyed()) return null;
+      const url = wc.getURL();
+      if (!/^https?:\/\//i.test(url) || isSensitiveSubframeUrl(url)) {
+        port.log(`Preview idle poster skipped. tabId=${tabId} reason=page`);
+        return null;
+      }
+      if (wc.isDevToolsOpened()) return null;
+      const guard = automation.posterSecretGuard(tabId);
+      if (guard.fenced) {
+        port.log(`Preview idle poster skipped. tabId=${tabId} reason=secret-fence`);
+        return null;
+      }
+      let deadline: unknown;
+      try {
+        await control.ensureControlSession(wc);
+        // Bounded: the renderer's idle close waits on this inside its reservation. A capture still running past the
+        // deadline ends when finish destroys the guest; its frame capture session is released in its own finally.
+        const poster = await Promise.race([
+          screencast.captureIdlePoster(tabId, guard.filledSecrets),
+          new Promise<"deadline">((resolve) => { deadline = port.setTimeout(() => resolve("deadline"), IDLE_POSTER_DEADLINE_MS); }),
+        ]);
+        if (poster === "deadline") {
+          port.log(`Preview idle poster skipped. tabId=${tabId} reason=deadline`);
+          return null;
+        }
+        if (!poster) {
+          port.log(`Preview idle poster skipped. tabId=${tabId} reason=sensitive-or-unencodable`);
+          return null;
+        }
+        if (tabs.activeIdleCloseGuest(tabId, id, version) !== guest || wc.isDestroyed() || wc.getURL() !== url) return null;
+        return {
+          dataUrl: `data:image/jpeg;base64,${Buffer.from(poster.jpeg).toString("base64")}`,
+          width: poster.width,
+          height: poster.height,
+        };
+      } catch (error) {
+        const errorTag = error instanceof Error ? error.name : "Error";
+        port.log(`Preview idle poster failed. tabId=${tabId} error=${errorTag}`);
+        return null;
+      } finally {
+        if (deadline !== undefined) port.clearTimeout(deadline);
+      }
+    },
     registerWebview,
     prepareWebview: tabs.prepareWebview,
     navigate: tabs.navigate,

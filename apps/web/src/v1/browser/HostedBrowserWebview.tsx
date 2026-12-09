@@ -4,7 +4,7 @@ import type {
   ScopedThreadRef,
 } from "@goat/contracts";
 import { useShallow } from "zustand/react/shallow";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 
 import { previewBridge } from "~/components/preview/previewBridge";
 import { usePreviewBridge } from "~/components/preview/usePreviewBridge";
@@ -29,7 +29,8 @@ import {
 } from "./browserViewportLayout";
 import { BrowserDeviceToolbar } from "./BrowserDeviceToolbar";
 import { BrowserViewportResizeHandles } from "./BrowserViewportResizeHandles";
-import { acquireDesktopTab, type AcquiredDesktopTab, withDesktopTab } from "./desktopTabLifetime";
+import { forgetBrowserTabPoster, readBrowserTabPoster, subscribeBrowserTabPosters } from "../seam/goat2/browser/browserTabPosters";
+import { acquireDesktopTab, type AcquiredDesktopTab, POSTER_PAINT_TIMEOUT_MS, withDesktopTab } from "./desktopTabLifetime";
 import { resolveHostedBrowserWebviewWrapperStyle } from "./hostedBrowserWebviewStyle";
 import { usePreviewWebviewConfig } from "./previewWebviewConfigState";
 import { useBrowserLayoutZoomFactor } from "./useBrowserLayoutZoomFactor";
@@ -159,6 +160,10 @@ export function HostedBrowserWebview(props: {
   const reloadProgress = useRef({ started: false, failed: false });
   const [recoverySrc, setRecoverySrc] = useState(initialSrc);
   const active = presentation.visible && presentation.rect !== null;
+  // P4-E: the hibernation poster capture makes the hidden guest draw behind the app without taking surface activity,
+  // which would protect the tab and cancel the hibernation it belongs to.
+  const [posterPaint, setPosterPaint] = useState(false);
+  const poster = useSyncExternalStore(subscribeBrowserTabPosters, () => readBrowserTabPoster(runtimeTabId));
   const latestHibernate = useRef({ requested: false, version: 0 });
   latestHibernate.current = { requested: props.hibernationRequested === true, version: props.warmthVersion ?? 0 };
   useEffect(() => {
@@ -186,6 +191,18 @@ export function HostedBrowserWebview(props: {
         },
         (version) => props.canRemainHibernated?.(version) ?? false,
         props.preservedDefaults,
+        {
+          paint: async () => {
+            setPosterPaint(true);
+            // A window that does not paint (minimized) runs no animation frames: give up quickly, no poster.
+            const painted = await new Promise<boolean>((resolve) => {
+              const timer = setTimeout(() => resolve(false), POSTER_PAINT_TIMEOUT_MS);
+              requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(true); }));
+            });
+            if (!painted) { setPosterPaint(false); return null; }
+            return () => setPosterPaint(false);
+          },
+        },
       ).then((success) => {
         if (!success && position) forgetWebviewDocumentScroll(runtimeTabId, position);
         if (cancelled || !latestHibernate.current.requested || latestHibernate.current.version !== version) {
@@ -323,7 +340,18 @@ export function HostedBrowserWebview(props: {
       // Mirrors POINTER_DOWN_HOST_CHANNEL in apps/desktop/src/preview/GuestProtocol.ts.
       if ((event as Event & { channel?: string }).channel === "preview:pointer-down") {
         dismissHostPopups();
+        dropPoster();
       }
+    };
+    // A woken tab's poster (P4-E) stays over its guest until the guest painted its reloaded page, or the person uses it.
+    const dropPoster = () => {
+      const shownPoster = readBrowserTabPoster(runtimeTabId);
+      if (!shownPoster) return;
+      requestAnimationFrame(() => requestAnimationFrame(() => forgetBrowserTabPoster(runtimeTabId, shownPoster)));
+    };
+    const dropPosterOnMainFrameFailure = (event: Event) => {
+      const failure = event as Event & { isMainFrame?: boolean; errorCode?: number };
+      if (failure.isMainFrame !== false && failure.errorCode !== -3) dropPoster();
     };
     const restoreDocumentScroll = () => {
       void restoreWebviewDocumentScroll(runtimeTabId, webview);
@@ -358,6 +386,8 @@ export function HostedBrowserWebview(props: {
     webview.addEventListener("did-start-loading", reloadStartedLoading);
     webview.addEventListener("did-fail-load", reloadFailedLoading);
     webview.addEventListener("did-stop-loading", reloadFinished);
+    webview.addEventListener("did-stop-loading", dropPoster);
+    webview.addEventListener("did-fail-load", dropPosterOnMainFrameFailure);
     webview.addEventListener("render-process-gone", recoverGuest);
     webview.addEventListener("focus", dismissHostPopups);
     webview.addEventListener("ipc-message", guestPointerDown);
@@ -372,6 +402,8 @@ export function HostedBrowserWebview(props: {
       webview.removeEventListener("did-start-loading", reloadStartedLoading);
       webview.removeEventListener("did-fail-load", reloadFailedLoading);
       webview.removeEventListener("did-stop-loading", reloadFinished);
+      webview.removeEventListener("did-stop-loading", dropPoster);
+      webview.removeEventListener("did-fail-load", dropPosterOnMainFrameFailure);
       webview.removeEventListener("render-process-gone", recoverGuest);
       webview.removeEventListener("focus", dismissHostPopups);
       webview.removeEventListener("ipc-message", guestPointerDown);
@@ -501,7 +533,7 @@ export function HostedBrowserWebview(props: {
     else void previewBridge?.goForward(runtimeTabId);
   };
 
-  const renderingActive = active || fullDetail;
+  const renderingActive = active || fullDetail || posterPaint;
   // Electron clips a guest's native surface at the window edge, so a hidden guest draws scaled to fit.
   const fitScale =
     active && lastRect
@@ -621,6 +653,23 @@ export function HostedBrowserWebview(props: {
             }}
           />
         </div>
+        {active && poster ? (
+          // The tab's last redacted frame while its guest wakes (P4-E): decorative, and presses pass to the page.
+          <img
+            src={poster.dataUrl}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            data-preview-poster={runtimeTabId}
+            className="pointer-events-none absolute z-10 select-none object-cover object-left-top"
+            style={{
+              left: layout.viewportX * fitScale,
+              top: layout.viewportY * fitScale,
+              width: layout.viewportWidth * fitScale,
+              height: layout.viewportHeight * fitScale,
+            }}
+          />
+        ) : null}
         {active && effectiveViewport._tag !== "fill" && !fittedSourceViewport && !props.fixedAgentViewport ? (
           <>
             <BrowserViewportResizeHandles

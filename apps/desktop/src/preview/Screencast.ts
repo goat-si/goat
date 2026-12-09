@@ -55,6 +55,12 @@ const MAX_AUTOMATION_SCREENSHOT_WIDTH = 1280;
 /** Keep automation PNGs within the host's default SCREEN_IMAGE_BYTES (2 MiB) budget. */
 const MAX_AUTOMATION_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 const MAX_AUTOMATION_DOWNSCALE_STEPS = 4;
+/** Hibernation poster: a small JPEG of the last frame, shown while a woken tab reloads (captureIdlePoster). */
+export const IDLE_POSTER_MAX_WIDTH = 640;
+export const IDLE_POSTER_JPEG_QUALITY = 70;
+export const IDLE_POSTER_MAX_BYTES = 256 * 1024;
+/** The idle close holds its reservation while the poster is taken: past this the poster is dropped (Manager). */
+export const IDLE_POSTER_DEADLINE_MS = 8_000;
 
 /** "recording" or a symbol per still image. */
 export type FrameCaptureConsumer = "recording" | symbol;
@@ -297,10 +303,20 @@ export const createScreencast = (deps: {
     await Promise.all([...sessions.keys()].map((tabId) => stopFrameCapture(tabId, "recording")));
   };
 
-  const startFrameCapture = (tabId: string, consumer: FrameCaptureConsumer): Promise<void> =>
+  /**
+   * quiet: the capture is not published as `capturing` (an idle-close poster must not make the renderer protect the
+   * tab it is putting to sleep), and allowClosing admits a tab inside its idle-close reservation, which every other
+   * capture refuses. Only captureIdlePoster passes them, after Manager matched the active reservation.
+   */
+  const startFrameCapture = (
+    tabId: string,
+    consumer: FrameCaptureConsumer,
+    options?: { readonly quiet?: boolean; readonly allowClosing?: boolean },
+  ): Promise<void> =>
     sessionsLock.run(async () => {
       if (!frameCaptureWindowOpen) throw new PreviewMainWindowClosedError({ tabId });
-      if (deps.isClosing(tabId)) throw new PreviewTabNotFoundError({ tabId });
+      if (deps.isClosing(tabId) && options?.allowClosing !== true) throw new PreviewTabNotFoundError({ tabId });
+      const publish = options?.quiet !== true;
       const tab = store.get().get(tabId);
       const popup = tab ? undefined : deps.resolvePopup?.(tabId);
       if (!tab && (!popup || popup.webContents.isDestroyed())) throw new PreviewTabNotFoundError({ tabId });
@@ -316,6 +332,8 @@ export const createScreencast = (deps: {
             unthrottledWebContentsIds: new Set([...current.unthrottledWebContentsIds, wc.id]),
           });
         });
+        // A quiet session joined by a published consumer is published now.
+        if (publish) publishCapturing(tabId, true);
         return;
       }
       if (sessions.size === 0) acquireMainWindowUnthrottle();
@@ -330,7 +348,7 @@ export const createScreencast = (deps: {
       withSessions((copy) => {
         copy.set(tabId, { consumers: new Set([consumer]), unthrottledWebContentsIds: new Set([wc.id]) });
       });
-      publishCapturing(tabId, true);
+      if (publish) publishCapturing(tabId, true);
       // A guest frozen while hidden paints no frames; capturing now keeps it from being frozen again. A guest that
       // stays frozen fails the start and gives its hold back.
       try {
@@ -456,12 +474,19 @@ export const createScreencast = (deps: {
   /** Runs the full redacted capture pipeline (caller holds withCaptureLock(tabId)). */
   const captureRedactedUnlocked = async (
     tabId: string,
-    options?: { readonly readLayoutMetrics?: boolean; readonly filledSecrets?: ReadonlyArray<string> },
+    options?: {
+      readonly readLayoutMetrics?: boolean;
+      readonly filledSecrets?: ReadonlyArray<string>;
+      /** captureIdlePoster only (startFrameCapture). */
+      readonly idlePoster?: boolean;
+    },
   ): Promise<{
     readonly wc: Electron.WebContents;
     readonly image: CapturedImage;
     readonly cssWidth?: number;
     readonly cssHeight?: number;
+    /** CaptureRedaction.sensitive() of the attempt whose pixels these are. */
+    readonly sensitive: boolean;
   }> => {
     const wc = deps.requireWebContents(tabId);
     const target = resolveCurrentGuest(tabId);
@@ -469,10 +494,11 @@ export const createScreencast = (deps: {
     const errorContext = { operation: "captureScreenshot.capturePage", tabId, webContentsId: wc.id };
     const capture = () => capturePageWithRetry(errorContext, tabId, wc);
     const consumer = Symbol("still-image");
-    await startFrameCapture(tabId, consumer);
+    await startFrameCapture(tabId, consumer, options?.idlePoster === true ? { quiet: true, allowClosing: true } : undefined);
     let image: CapturedImage;
     let cssWidth: number | undefined;
     let cssHeight: number | undefined;
+    let sensitive = true;
     try {
       const control = deps.control.get(wc.id);
       // No control session (DevTools open, another debugger): the page cannot be masked, so nothing is taken.
@@ -512,7 +538,7 @@ export const createScreencast = (deps: {
       };
       const attemptRedactedCapture = async (
         keepHiddenFrameIds?: ReadonlyArray<string>,
-      ): Promise<{ readonly image: CapturedImage; readonly cssWidth?: number; readonly cssHeight?: number }> => {
+      ): Promise<{ readonly image: CapturedImage; readonly cssWidth?: number; readonly cssHeight?: number; readonly sensitive: boolean }> => {
         let attemptImage: CapturedImage;
         let attemptCssWidth: number | undefined;
         let attemptCssHeight: number | undefined;
@@ -606,6 +632,7 @@ export const createScreencast = (deps: {
             image: attemptImage,
             ...(attemptCssWidth !== undefined ? { cssWidth: attemptCssWidth } : {}),
             ...(attemptCssHeight !== undefined ? { cssHeight: attemptCssHeight } : {}),
+            sensitive: redaction.sensitive(),
           };
         } finally {
           await redaction.cleanup();
@@ -616,6 +643,7 @@ export const createScreencast = (deps: {
         image = result.image;
         cssWidth = result.cssWidth;
         cssHeight = result.cssHeight;
+        sensitive = result.sensitive;
       } catch (firstError) {
         const canRetrySubframe =
           firstError instanceof PreviewCaptureRedactionError &&
@@ -637,6 +665,7 @@ export const createScreencast = (deps: {
         image = retryResult.image;
         cssWidth = retryResult.cssWidth;
         cssHeight = retryResult.cssHeight;
+        sensitive = retryResult.sensitive;
       }
     } finally {
       await stopFrameCapture(tabId, consumer);
@@ -646,8 +675,37 @@ export const createScreencast = (deps: {
       image,
       ...(cssWidth !== undefined ? { cssWidth } : {}),
       ...(cssHeight !== undefined ? { cssHeight } : {}),
+      sensitive,
     };
   };
+
+  /**
+   * Hibernation poster (Manager.captureIdleTabPoster, inside an active idle-close reservation): the same redacted
+   * capture, quiet, then null for a sensitive page (CaptureRedaction.sensitive) rather than a masked poster. Small
+   * JPEG only: an image that cannot be resized or encoded as JPEG, or that stays over IDLE_POSTER_MAX_BYTES, is null.
+   */
+  const captureIdlePoster = (
+    tabId: string,
+    filledSecrets: ReadonlyArray<string> = [],
+  ): Promise<{ readonly jpeg: Uint8Array; readonly width: number; readonly height: number } | null> =>
+    withCaptureLock(tabId, async () => {
+      // Secrets filled by agents are matched too: an echo of one is sensitive, so the poster is skipped, not masked.
+      const { image, sensitive } = await captureRedactedUnlocked(tabId, {
+        idlePoster: true,
+        ...(filledSecrets.length > 0 ? { filledSecrets } : {}),
+      });
+      if (sensitive) return null;
+      const size = image.getSize?.();
+      if (!size || size.width <= 0 || size.height <= 0 || !image.resize) return null;
+      const width = Math.min(size.width, IDLE_POSTER_MAX_WIDTH);
+      const height = Math.max(1, Math.round((size.height * width) / size.width));
+      const small = width === size.width ? image : image.resize({ width, height, quality: "good" });
+      if (!small.toJPEG) return null;
+      const jpeg = small.toJPEG(IDLE_POSTER_JPEG_QUALITY);
+      if (jpeg.byteLength === 0 || jpeg.byteLength > IDLE_POSTER_MAX_BYTES) return null;
+      const encoded = small.getSize?.() ?? { width, height };
+      return { jpeg, width: encoded.width, height: encoded.height };
+    });
 
   /** Redacted in-memory PNG/JPEG capture (automation screenshot path): same CaptureRedaction pipeline, no disk write. */
   const captureRedactedPng = (
@@ -863,6 +921,7 @@ export const createScreencast = (deps: {
     recordingInputOptions: (tabId: string): RecordingInputOptions | undefined => sessions.get(tabId)?.recordingInputOptions,
     captureScreenshot,
     captureRedactedPng,
+    captureIdlePoster,
     resolveArtifactPath,
     revealArtifact,
     copyArtifactToClipboard,

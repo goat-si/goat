@@ -304,7 +304,10 @@ export function V1PullRequestsRow({
       {safeUrl ? (
         <div
           data-pulls-row-actions=""
-          className="pointer-events-none absolute top-1.5 right-2 z-10 flex items-center gap-0.5 rounded-md border border-border/70 bg-background/95 p-0.5 opacity-0 shadow-xs backdrop-blur-xs transition-opacity duration-[90ms] group-hover/pr-row:pointer-events-auto group-hover/pr-row:opacity-100 group-hover/pr-row:duration-0 focus-within:pointer-events-auto focus-within:opacity-100"
+          // The blur is on only while the actions show: every row kept a transparent backdrop-filter layer. It turns on
+          // at once and off only after the 90ms fade (0s transition, 90ms delay), so the fade looks as before. Not
+          // `invisible`, which would take the buttons out of keyboard focus.
+          className="pointer-events-none absolute top-1.5 right-2 z-10 flex items-center gap-0.5 rounded-md border border-border/70 bg-background/95 p-0.5 opacity-0 shadow-xs backdrop-blur-none [transition:opacity_90ms_var(--default-transition-timing-function),backdrop-filter_0s_90ms] group-hover/pr-row:pointer-events-auto group-hover/pr-row:opacity-100 group-hover/pr-row:backdrop-blur-xs group-hover/pr-row:[transition:none] focus-within:pointer-events-auto focus-within:opacity-100 focus-within:backdrop-blur-xs focus-within:[transition:opacity_90ms_var(--default-transition-timing-function)]"
         >
           <Tooltip>
             <TooltipTrigger

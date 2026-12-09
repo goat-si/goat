@@ -11,6 +11,7 @@ export const PREVIEW_BEGIN_IDLE_CHANNEL = "desktop:preview-begin-idle";
 export const PREVIEW_REQUEST_CANCEL_IDLE_CHANNEL = "desktop:preview-request-cancel-idle";
 export const PREVIEW_FINISH_IDLE_CHANNEL = "desktop:preview-finish-idle";
 export const PREVIEW_CANCEL_IDLE_CHANNEL = "desktop:preview-cancel-idle";
+export const PREVIEW_CAPTURE_IDLE_POSTER_CHANNEL = "desktop:preview-capture-idle-poster";
 export const PREVIEW_REGISTER_WEBVIEW_CHANNEL = "desktop:preview-register-webview";
 export const PREVIEW_NAVIGATE_CHANNEL = "desktop:preview-navigate";
 export const PREVIEW_GO_BACK_CHANNEL = "desktop:preview-go-back";

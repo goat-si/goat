@@ -21,6 +21,7 @@ import {
 import { handlePreviewFindShortcut, hasActiveBrowserPreview } from "../../../../ui-state/shortcuts";
 import { HostedBrowserWebview } from "../../../browser/HostedBrowserWebview";
 import { forgetHibernatedTabDefaults } from "../../../browser/desktopTabLifetime";
+import { forgetBrowserTabPoster } from "./browserTabPosters";
 import { forgetWebviewDocumentScroll } from "../../../browser/webviewScrollRestore";
 import { readActiveBrowserRecordingTabIds, useActiveBrowserRecordingTabIds } from "../../../browser/browserRecording";
 import { getBrowserDefaults, useBrowserDefaults } from "../../../browser/browserDefaults";
@@ -126,6 +127,7 @@ function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
     hibernated.delete(tabId);
     forgetWebviewDocumentScroll(tabId);
     forgetHibernatedTabDefaults(tabId);
+    forgetBrowserTabPoster(tabId);
   }
   useShownBrowserTabs.setState({ shown: next, requests, hibernated });
 }

@@ -118,6 +118,12 @@ export interface CaptureRedaction {
   readonly verify: () => Promise<void>;
   /** Step 7: removes sheets, attributes, inline masks and listeners, detaches the sessions it attached. Never throws. */
   readonly cleanup: () => Promise<void>;
+  /**
+   * True when the shared ruleset hid anything on the page (a sensitive or secret-bearing field, secret text, text past
+   * the budget), a frame is a sign-in/payment host, or any frame could not be checked and shown (fail closed). A
+   * hibernation poster is skipped for such a page rather than kept with masks on it.
+   */
+  readonly sensitive: () => boolean;
 }
 
 const matchesFilledSecret = (text: string, filledSecrets: ReadonlyArray<string> | undefined): boolean => {
@@ -302,6 +308,8 @@ export const prepareCaptureRedaction = async (input: {
   const children = new Map<string, ChildSession>();
   const frames = new Map<string, FrameRecord>();
   let topFrameId: string | undefined;
+  /** The ruleset hid a field or text in some frame (sensitive()). */
+  let hidSomething = false;
   /** Non-top frames genuinely removed from the DOM (Page.frameDetached with reason === "remove"). */
   const detachedFrames = new Set<string>();
   /** Frames that navigated during capture (never excused even if subsequently detached). */
@@ -697,11 +705,9 @@ export const prepareCaptureRedaction = async (input: {
       try {
         const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
         budget = Math.max(0, budget - collected.used);
-        await callHelper(
-          frame,
-          "apply",
-          decideFrame(collected, input.filledSecrets ? { filledSecrets: input.filledSecrets } : undefined),
-        );
+        const decision = decideFrame(collected, input.filledSecrets ? { filledSecrets: input.filledSecrets } : undefined);
+        if (decision.show.length < collected.fields.length || decision.mask.length > 0 || decision.maskAllText) hidSomething = true;
+        await callHelper(frame, "apply", decision);
       } catch (cause) {
         failFrame(frame, "collect", cause);
       }
@@ -759,5 +765,11 @@ export const prepareCaptureRedaction = async (input: {
       }
     },
     cleanup,
+    sensitive: () =>
+      hidSomething ||
+      navigatedFrames.size > 0 ||
+      [...frames.values()].some(
+        (frame) => frame.state !== "verified" || (!frame.isTop && !frame.ownerShown) || isSensitiveSubframeUrl(frame.url),
+      ),
   };
 };

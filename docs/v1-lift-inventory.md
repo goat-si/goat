@@ -347,6 +347,7 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/browser/HostedBrowserWebview.tsx | ./browserViewportLayout | LIFT | apps/web/src/browser/browserViewportLayout.ts |
 | apps/web/src/browser/HostedBrowserWebview.tsx | ./BrowserDeviceToolbar | LIFT | apps/web/src/browser/BrowserDeviceToolbar.tsx |
 | apps/web/src/browser/HostedBrowserWebview.tsx | ./BrowserViewportResizeHandles | LIFT | apps/web/src/browser/BrowserViewportResizeHandles.tsx |
+| apps/web/src/browser/HostedBrowserWebview.tsx | ../seam/goat2/browser/browserTabPosters | SEAM | apps/web/src/v1/seam/goat2/browser/browserTabPosters.ts |
 | apps/web/src/browser/HostedBrowserWebview.tsx | ./desktopTabLifetime | LIFT | apps/web/src/browser/desktopTabLifetime.ts |
 | apps/web/src/browser/HostedBrowserWebview.tsx | ./hostedBrowserWebviewStyle | LIFT | apps/web/src/browser/hostedBrowserWebviewStyle.ts |
 | apps/web/src/browser/HostedBrowserWebview.tsx | ./previewWebviewConfigState | BRIDGE | apps/web/src/browser/previewWebviewConfigState.ts |
@@ -374,12 +375,14 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/browser/desktopTabLifetime.test.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/browser/desktopTabLifetime.test.ts | vite-plus/test | EXTERNAL | vite-plus |
 | apps/web/src/browser/desktopTabLifetime.test.ts | ./desktopTabLifetime | LIFT | apps/web/src/browser/desktopTabLifetime.ts |
+| apps/web/src/browser/desktopTabLifetime.test.ts | ../seam/goat2/browser/browserTabPosters | SEAM | apps/web/src/v1/seam/goat2/browser/browserTabPosters.ts |
 | apps/web/src/browser/desktopTabLifetime.test.ts | ~/hooks/useSettings | BRIDGE | apps/web/src/hooks/useSettings.ts |
 | apps/web/src/browser/desktopTabLifetime.test.ts | ./previewRuntimeTabId | LIFT | apps/web/src/browser/previewRuntimeTabId.ts |
 | apps/web/src/browser/desktopTabLifetime.ts | ~/components/preview/previewBridge | BRIDGE | apps/web/src/components/preview/previewBridge.ts |
 | apps/web/src/browser/desktopTabLifetime.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/browser/desktopTabLifetime.ts | ./browserDefaults | BRIDGE | apps/web/src/browser/browserDefaults.ts |
 | apps/web/src/browser/desktopTabLifetime.ts | ./browserRecording | LIFT | apps/web/src/browser/browserRecording.ts |
+| apps/web/src/browser/desktopTabLifetime.ts | ../seam/goat2/browser/browserTabPosters | SEAM | apps/web/src/v1/seam/goat2/browser/browserTabPosters.ts |
 | apps/web/src/browser/hostedBrowserWebviewStyle.test.ts | vite-plus/test | EXTERNAL | vite-plus |
 | apps/web/src/browser/hostedBrowserWebviewStyle.test.ts | ./hostedBrowserWebviewStyle | LIFT | apps/web/src/browser/hostedBrowserWebviewStyle.ts |
 | apps/web/src/browser/hostedBrowserWebviewStyle.ts | ./browserSurfaceStore | LIFT | apps/web/src/browser/browserSurfaceStore.ts |

@@ -605,13 +605,12 @@ export const createTabLife = (deps: {
     });
   const cancelIdleTabClose = (tabId: string, id: string, version: number): Promise<void> =>
     withTabLifecycleLock(tabId, async () => { if (matchingReservation(tabId, id, version)) clearReservation(tabId); });
+  /** The guest of a begun idle close, not cancelled or expired, still the tab's guest (finish; the hibernation poster). */
+  const activeIdleCloseGuest = (tabId: string, id: string, version: number): number | null => { const r = matchingReservation(tabId, id, version); return r && r.active && !r.cancelPending && port.now() < r.expires && store.get().get(tabId)?.webContentsId === r.guest ? r.guest : null; };
   const finishIdleTabClose = (tabId: string, id: string, version: number): Promise<boolean> =>
     withTabLifecycleLock(tabId, async () => {
-      const r = matchingReservation(tabId, id, version);
-      const tab = store.get().get(tabId);
-      const wc = r && port.fromId(r.guest);
-      if (!r || !r.active || r.cancelPending || port.now() >= r.expires || !tab || tab.webContentsId !== r.guest ||
-        !wc || wc.isDestroyed() || wc.isCurrentlyAudible() || wc.isLoadingMainFrame() || tab.audible || tab.downloading === true ||
+      const guest = activeIdleCloseGuest(tabId, id, version), tab = store.get().get(tabId), wc = guest === null ? null : port.fromId(guest);
+      if (!tab || !wc || wc.isDestroyed() || wc.isCurrentlyAudible() || wc.isLoadingMainFrame() || tab.audible || tab.downloading === true ||
         tab.controller !== "none" || tab.pictureInPicture || tab.capturing || tab.unresponsive !== false || tab.navStatus.kind === "Loading" || mustStayAwake(tabId)) return false;
       await closeTabUnlocked(tabId); // removes the tab from the store before its first await: nothing slips in after the checks
       clearReservation(tabId);
@@ -970,7 +969,7 @@ export const createTabLife = (deps: {
   return {
     createTab, closeTab,
     disposeReservations: () => { disposing = true; for (const tabId of [...idleReservations.keys()]) clearReservation(tabId); for (const id of [...paintWatches.keys()]) disposePaintWatch(id); },
-    reserveIdleTabClose, beginIdleTabCleanup, requestIdleTabCloseCancel, finishIdleTabClose, cancelIdleTabClose,
+    reserveIdleTabClose, beginIdleTabCleanup, requestIdleTabCloseCancel, finishIdleTabClose, cancelIdleTabClose, activeIdleCloseGuest,
     registerWebview, prepareWebview, navigate, requireWebContents,
     isClosing: (tabId: string): boolean => closingTabIds.has(tabId),
     goBack: (tabId: string, deadlineAt?: number) => withWebContents("goBack", tabId, (wc) => navigateHistoryAndWait(wc, "back", deadlineAt, deadlineClock), deadlineAt),

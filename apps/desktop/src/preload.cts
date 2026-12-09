@@ -133,6 +133,7 @@ const PREVIEW_CHANNELS = {
   PREVIEW_REQUEST_CANCEL_IDLE_CHANNEL: "desktop:preview-request-cancel-idle",
   PREVIEW_FINISH_IDLE_CHANNEL: "desktop:preview-finish-idle",
   PREVIEW_CANCEL_IDLE_CHANNEL: "desktop:preview-cancel-idle",
+  PREVIEW_CAPTURE_IDLE_POSTER_CHANNEL: "desktop:preview-capture-idle-poster",
   PREVIEW_REGISTER_WEBVIEW_CHANNEL: "desktop:preview-register-webview",
   PREVIEW_NAVIGATE_CHANNEL: "desktop:preview-navigate",
   PREVIEW_GO_BACK_CHANNEL: "desktop:preview-go-back",
@@ -205,6 +206,7 @@ const preview: DesktopPreviewBridge = Object.freeze({
   requestIdleTabCloseCancel: (tabId, id, version) => ipcRenderer.invoke(C.PREVIEW_REQUEST_CANCEL_IDLE_CHANNEL, { tabId, id, version }),
   finishIdleTabClose: (tabId, id, version) => ipcRenderer.invoke(C.PREVIEW_FINISH_IDLE_CHANNEL, { tabId, id, version }),
   cancelIdleTabClose: (tabId, id, version) => ipcRenderer.invoke(C.PREVIEW_CANCEL_IDLE_CHANNEL, { tabId, id, version }),
+  captureIdleTabPoster: (tabId, id, version) => ipcRenderer.invoke(C.PREVIEW_CAPTURE_IDLE_POSTER_CHANNEL, { tabId, id, version }),
   registerWebview: (tabId, webContentsId, reportCaptureDraw) =>
     ipcRenderer.invoke(C.PREVIEW_REGISTER_WEBVIEW_CHANNEL, {
       tabId,
