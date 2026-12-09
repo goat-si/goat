@@ -76,9 +76,10 @@ async function upload(container: HTMLElement, name: string, body: string): Promi
   const toggle = container.querySelector<HTMLButtonElement>("[data-theme-import-toggle]")!;
   if (toggle.getAttribute("aria-expanded") !== "true") await act(async () => toggle.click());
   const input = container.querySelector<HTMLInputElement>("[data-theme-import-file]")!;
-  const transfer = new DataTransfer();
-  transfer.items.add(new File([body], name, { type: "application/json" }));
-  input.files = transfer.files;
+  Object.defineProperty(input, "files", {
+    configurable: true,
+    value: [new File([body], name, { type: "application/json" })],
+  });
   await act(async () => {
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
@@ -188,5 +189,33 @@ describe("Settings › Appearance › theme file CSS", () => {
     });
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("ocean");
     await vi.waitFor(() => expect(getComputedStyle(target).color).not.toBe(PAINTED));
+  });
+
+  it("lets only the latest selection import: a slower earlier file read never replaces a newer import", async () => {
+    await connected();
+    const container = await renderScreen();
+    const toggle = container.querySelector<HTMLButtonElement>("[data-theme-import-toggle]")!;
+    await act(async () => toggle.click());
+    const input = container.querySelector<HTMLInputElement>("[data-theme-import-file]")!;
+    const choose = async (file: File) => {
+      Object.defineProperty(input, "files", { configurable: true, value: [file] });
+      await act(async () => {
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    const slowBody = JSON.stringify({ name: "Slow Dusk", colors: { canvas: "#111111", text: "#f5f5f5" } });
+    let finishSlowRead: (text: string) => void = () => {};
+    const slow = new File([slowBody], "slow.json", { type: "application/json" });
+    Object.defineProperty(slow, "text", {
+      value: () => new Promise<string>((resolve) => (finishSlowRead = resolve)),
+    });
+    await choose(slow);
+    await upload(container, "fast.json", JSON.stringify({ name: "Fast Dawn", colors: { canvas: "#101820", text: "#f5f5f5" } }));
+    await vi.waitFor(() => expect(document.documentElement.getAttribute("data-theme-palette")).toBe("custom-fast-dawn"));
+
+    await act(async () => finishSlowRead(slowBody));
+    for (let turn = 0; turn < 20; turn += 1) await act(async () => Promise.resolve());
+    expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-fast-dawn"]);
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("custom-fast-dawn");
   });
 });
