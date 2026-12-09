@@ -448,6 +448,16 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         log_category: Option<String>,
     },
+    /// Agent-origin `screen.phone({ host })` call on a phone of this peer
+    /// ([goat2_contracts::remote_phone::REMOTE_PHONE_CAPABILITY], S6 / 6C-3). The receiver needs
+    /// [crate::peer::PeerCapability::RemoteDispatch] and admits the call by its own
+    /// `remoteLiveAccess.devices`, physical phone rule and agent device access; `callerThreadId` keys
+    /// the caller's control lease there and grants nothing. The request type has no fill-secret
+    /// method (INV-4).
+    PhoneCall {
+        caller_thread_id: ThreadId,
+        request: goat2_contracts::remote_phone::RemotePhoneRequest,
+    },
     /// Agent-origin `thread.interrupt` of a thread on this peer (`MESH_CAP_REMOTE_STOP`): `runId`
     /// only (another run, or none, is left alone), or the active run when `runId` is absent. Who
     /// may is decided as for [Self::StopThread]; an absent `runId` or a `callerRuntimeMode` is sent
@@ -560,6 +570,14 @@ pub enum PeerRpcBody {
         caller_thread_title: Option<String>,
         input: goat2_contracts::DecisionAnswerInput,
     },
+    /// Agent-origin `screen.app({ host })` ([goat2_contracts::REMOTE_APP_CAPABILITY]): one desktop app
+    /// method for this machine's engine. Served on the `/mesh/rpc` socket itself (goat2-host-ws
+    /// `ws::remote_app`): owner-trusted full peers only ([crate::peer::PeerCapability::ControlThreads]),
+    /// while computer use is on here and within this machine's `remoteLiveAccess.desktop`; a command
+    /// naming a secret is refused.
+    RemoteApp {
+        command: goat2_contracts::RemoteAppCommand,
+    },
     DeliverOriginReport {
         correlation_id: String,
         remote_thread_id: ThreadId,
@@ -579,6 +597,17 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<goat2_contracts::ChatAttachment>,
     },
+}
+
+/// The answer of a host's generic peer RPC handler to [PeerRpcBody::RemoteApp]: that body is served on
+/// the `/mesh/rpc` socket itself (goat2-host-ws `ws::remote_app`) and never reaches the handler from it.
+pub fn remote_app_off_socket() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::Unavailable,
+        "not_available",
+        "Remote app calls are served on the peer socket",
+        false,
+    )
 }
 
 impl PeerRpcBody {
@@ -612,6 +641,11 @@ impl PeerRpcBody {
             | Self::SurfaceWrite { .. }
             | Self::DecisionAnswer { .. }
             | Self::DeliverOriginReport { .. } => true,
+            // Input to the peer's phone or taking its control is a write. Reading, waiting, and
+            // stopping or giving it back are not: a fenced-out bot can still stop a phone it drove.
+            Self::PhoneCall { request, .. } => {
+                request.method.need() == Some(goat2_contracts::LiveAccessMode::Control)
+            }
             Self::ReadThread { .. }
             | Self::ReadThreadOptions { .. }
             | Self::ListThreads { .. }
@@ -649,7 +683,10 @@ impl PeerRpcBody {
             | Self::UiAttachmentChunk { .. }
             | Self::UiAssetOpen { .. }
             | Self::UiAssetRead { .. }
-            | Self::UiArtifactRead { .. } => false,
+            | Self::UiArtifactRead { .. }
+            // Desktop control is a person surface: the owner gates it with remoteLiveAccess.desktop and
+            // computer use, not with the Pool brain lease (it never starts, sends to or changes a thread).
+            | Self::RemoteApp { .. } => false,
         }
     }
 }

@@ -23,6 +23,8 @@ export interface GoatBotScreenProps {
   readonly readSnapshot?: GoatBotVisitSnapshot | null;
   /** The main bot's profile, which names its chat; absent before the server keeps profiles. */
   readonly main?: BotProfile | null;
+  /** Active/listed bots on this computer, used for top `@` bot tagging and `@` autocomplete. */
+  readonly rosterBots?: ReadonlyArray<BotProfile> | undefined;
   readonly templateRetry?: ReactNode;
   /** Stops the bot's running turn, for Switch now on a provider switch that waits for it. */
   readonly onStopBotTurn?: import("./GoatBotDeferredSwitch").StopBotTurn;

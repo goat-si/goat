@@ -58,7 +58,7 @@ fn clamp(message: &str) -> String {
 pub trait DecommissionHooks: Send + Sync {
     /// The machine: leave the Pen 2 mesh (its Pen node files go with it).
     async fn pen_leave(&self, host: &Host) -> Result<(), String>;
-    /// The machine: start the detached finalizer (stop and uninstall the host, wipe).
+    /// The machine: start the detached finalizer (stop, uninstall, wipe). It may block, so it runs on a blocking thread.
     fn start_finalizer(&self, plan: &FinalizePlan) -> Result<Value, String>;
     /// The hub: whether `pen_node_id` is still a member of this hub's mesh.
     async fn pen_member_present(&self, host: &Host, pen_node_id: &str) -> Result<bool, String>;
@@ -1535,9 +1535,7 @@ pub async fn handle_peer_decommission(
             && m.get("acknowledged") != Some(&json!(true))
         {
             m["acknowledged"] = json!(true);
-            if let Err(e) = write_marker(&marker, m) {
-                tracing::warn!(%e, "decommission: could not record the hub's acknowledgement");
-            }
+            record(&marker, m, "the hub's acknowledgement");
         }
         return SurfaceResult::ok(json!({
             "nodeId": me.node_id,
@@ -1662,6 +1660,12 @@ fn write_marker(path: &Path, value: &Value) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+fn record(marker: &Path, receipt: &Value, what: &str) {
+    if let Err(e) = write_marker(marker, receipt) {
+        tracing::warn!(%e, "decommission: could not record {what}");
+    }
+}
+
 /// The machine's own teardown after it answered `finalize`: remove the non-data targets itself (receipts), start
 /// the detached finalizer for the rest (uninstall, data folder), record the hand-off, wait for the hub to read it,
 /// leave the mesh, then let the finalizer go. A finalizer that cannot start fails the teardown before the machine
@@ -1716,9 +1720,7 @@ async fn run_teardown(
         receipt["message"] = json!(format!(
             "The machine could not remove {not_removed} path(s) (see wiped); it stopped its teardown and stays in the mesh."
         ));
-        if let Err(e) = write_marker(marker, receipt) {
-            tracing::warn!(%e, "decommission: could not record the failed wipe");
-        }
+        record(marker, receipt, "the failed wipe");
         return;
     }
     let mut go_file = None;
@@ -1746,7 +1748,9 @@ async fn run_teardown(
             go_deadline_ms: deadline,
             receipt_path,
         };
-        match hooks.start_finalizer(&fin) {
+        let finalizer = Arc::clone(&hooks);
+        let started = tokio::task::spawn_blocking(move || finalizer.start_finalizer(&fin)).await;
+        match started.unwrap_or_else(|e| Err(e.to_string())) {
             Ok(started) => {
                 receipt["finalizer"] = started;
                 go_file = Some(go);
@@ -1757,17 +1761,13 @@ async fn run_teardown(
                 receipt["message"] = json!(clamp(&format!(
                     "The machine could not start its finalizer ({e}); it stays in the mesh and nothing else was stopped."
                 )));
-                if let Err(e) = write_marker(marker, receipt) {
-                    tracing::warn!(%e, "decommission: could not record the failed teardown");
-                }
+                record(marker, receipt, "the failed teardown");
                 return;
             }
         }
     }
     receipt["phase"] = json!("handed_off");
-    if let Err(e) = write_marker(marker, receipt) {
-        tracing::warn!(%e, "decommission: could not record the hand-off");
-    }
+    record(marker, receipt, "the hand-off");
     if request.leave_mesh {
         let until = tokio::time::Instant::now() + hooks.ack_wait();
         while tokio::time::Instant::now() < until {

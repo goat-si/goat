@@ -71,6 +71,7 @@ fn open_test_host(dir: &Path) -> Host {
 fn device(name: &str, ip: &str) -> TailnetDevice {
     TailnetDevice {
         host_name: name.into(),
+        dns_name: None,
         ips: vec![ip.parse().unwrap()],
         online: true,
         os: String::new(),

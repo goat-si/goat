@@ -22,4 +22,13 @@ goat: boolean,
 /**
  * Its operating system when Tailscale reports one (absent from hosts before pen-lan-off slice 2b).
  */
-os?: TailnetOs, };
+os?: TailnetOs,
+/**
+ * Its Tailscale MagicDNS name (lowercased, without trailing dot), when Tailscale reports one.
+ */
+dnsName?: string,
+/**
+ * Authoritative device id of the already-connected fleet member this peer corresponds to, when
+ * matched 1:1 on the host (absent for unlinked peers or older hosts).
+ */
+fleetNodeId?: string, };

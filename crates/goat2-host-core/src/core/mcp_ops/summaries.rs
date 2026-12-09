@@ -288,14 +288,7 @@ pub(super) fn convert_schedule_trigger(
     }
 }
 
-pub(super) fn derive_schedule_title(prompt: &str) -> String {
-    let first = prompt
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("Scheduled task");
-    clamp_chars(first, 80)
-}
+pub(super) use goat2_host_ports::scheduled_tasks::derive_schedule_title;
 
 pub(super) fn runtime_mode_rank(mode: &goat2_contracts::RuntimeMode) -> u8 {
     use goat2_contracts::RuntimeMode;

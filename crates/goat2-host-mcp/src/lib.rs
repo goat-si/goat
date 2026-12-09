@@ -7,6 +7,7 @@
 //! The module keeps its folder (`src/mcp/`) so every moved file is a git rename.
 
 mod mcp;
+pub mod oauth;
 
 pub use mcp::*;
 

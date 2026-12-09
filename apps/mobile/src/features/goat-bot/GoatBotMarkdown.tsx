@@ -1,7 +1,7 @@
 import type { GoatBotReplyRepository } from "@goat/client-runtime/goatBot";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { EnvironmentId } from "@goat/contracts";
-import { lazy, Suspense, useCallback, useMemo } from "react";
+import { lazy, memo, Suspense, useCallback, useMemo } from "react";
 import { Platform, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -51,7 +51,7 @@ interface GoatBotMarkdownProps {
  * colour. Thread links open where the shown history lives; other links leave the app. Live visuals
  * (`live-html` pages and `chart-json` charts) draw in place at the bubble's full width, as in the thread view.
  */
-export function GoatBotMarkdown(props: GoatBotMarkdownProps) {
+export const GoatBotMarkdown = memo(function GoatBotMarkdown(props: GoatBotMarkdownProps) {
   const streaming = props.streaming === true;
   const segments = useMemo(() => splitLiveVisualBlocks(props.text, streaming), [props.text, streaming]);
   if (segments.every((segment) => segment.kind === "markdown")) return <GoatBotMarkdownProse {...props} />;
@@ -101,7 +101,7 @@ export function GoatBotMarkdown(props: GoatBotMarkdownProps) {
       })}
     </View>
   );
-}
+});
 
 function GoatBotMarkdownProse(props: GoatBotMarkdownProps) {
   const styles = useMarkdownPreviewStyles();
@@ -130,38 +130,50 @@ function GoatBotMarkdownProse(props: GoatBotMarkdownProps) {
     },
     [labels, linkColor],
   );
-  const openLink = (href: string) => {
-    const target = goatBotMarkdownLinkTarget(
-      href,
-      props.environmentId,
-      appAtomRegistry.get(environmentThreadShells.threadRefsAtom),
-    );
-    if (target?.kind === "thread") {
-      props.onSelectThread({
-        environmentId: target.thread.environmentId,
-        id: target.thread.threadId,
-      });
-    } else if (target?.kind === "external") {
-      void tryOpenExternalUrl(target.href, "markdown-link");
-    }
-  };
+  const { environmentId, onSelectThread } = props;
+  const openLink = useCallback(
+    (href: string) => {
+      const target = goatBotMarkdownLinkTarget(
+        href,
+        environmentId,
+        appAtomRegistry.get(environmentThreadShells.threadRefsAtom),
+      );
+      if (target?.kind === "thread") {
+        onSelectThread({
+          environmentId: target.thread.environmentId,
+          id: target.thread.threadId,
+        });
+      } else if (target?.kind === "external") {
+        void tryOpenExternalUrl(target.href, "markdown-link");
+      }
+    },
+    [environmentId, onSelectThread],
+  );
+  const onLinkLongPress = useCallback(
+    (href: string) => showGoatBotLinkActions(href, () => openLink(href)),
+    [openLink],
+  );
+  const textStyle = useMemo(
+    () => ({
+      ...styles.nativeTextStyle,
+      color,
+      strongColor: color,
+      mutedColor: color,
+      fontSize: bodyText.fontSize,
+      lineHeight: bodyText.lineHeight,
+    }),
+    [bodyText.fontSize, bodyText.lineHeight, color, styles.nativeTextStyle],
+  );
   const markdown = (
     <SelectableMarkdownText
       markdown={text}
       preserveSoftBreaks
-      textStyle={{
-        ...styles.nativeTextStyle,
-        color,
-        strongColor: color,
-        mutedColor: color,
-        fontSize: bodyText.fontSize,
-        lineHeight: bodyText.lineHeight,
-      }}
+      textStyle={textStyle}
       onLinkPress={openLink}
       linkCustomization={linkCustomization}
       // iOS draws its own link menu, titled with the link's words: its first row names the address.
       fileContextMenu={Platform.OS === "ios" ? goatBotLinkMenu : undefined}
-      onLinkLongPress={(href) => showGoatBotLinkActions(href, () => openLink(href))}
+      onLinkLongPress={onLinkLongPress}
     />
   );
   if (!props.failed) return markdown;

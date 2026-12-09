@@ -2,6 +2,7 @@ import type { GoatBotRow } from "@goat/client-runtime/goatBot";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
+  Platform,
   Pressable,
   Text,
   View,
@@ -156,12 +157,15 @@ export function GoatBotUnreadPill(props: {
   const label = useScaledTextRole("label");
   return (
     <View pointerEvents="box-none" className="items-center" style={{ paddingTop: 8 }}>
-      <View className="flex-row items-center rounded-full border border-border bg-screen">
+      <View
+        className="flex-row items-center rounded-full border border-border bg-screen"
+        style={Platform.OS === "android" ? { elevation: 4 } : undefined}
+      >
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`${newMessages(props.count)}, scrolls to the first`}
           onPress={props.onPress}
-          className="min-h-[44px] flex-row items-center gap-1.5 pl-4 pr-2"
+          className="min-h-[44px] android:min-h-[48px] flex-row items-center gap-1.5 pl-4 pr-2"
         >
           <SymbolView name="arrow.up" size={12} tintColorClassName="accent-icon" />
           <Text className="text-foreground" style={label}>
@@ -172,7 +176,7 @@ export function GoatBotUnreadPill(props: {
           accessibilityRole="button"
           accessibilityLabel="Hide new messages"
           onPress={props.onDismiss}
-          className="min-h-[44px] min-w-[44px] items-center justify-center"
+          className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center"
         >
           <SymbolView name="xmark" size={11} tintColorClassName="accent-icon-muted" />
         </Pressable>
@@ -193,7 +197,8 @@ export function GoatBotNewBelowPill(props: { readonly count: number; readonly on
         accessibilityRole="button"
         accessibilityLabel={`${newMessages(props.count)}, scrolls to the newest`}
         onPress={props.onPress}
-        className="min-h-[44px] flex-row items-center gap-1.5 rounded-full border border-border bg-screen px-4"
+        className="min-h-[44px] android:min-h-[48px] flex-row items-center gap-1.5 rounded-full border border-border bg-screen px-4"
+        style={Platform.OS === "android" ? { elevation: 4 } : undefined}
       >
         <SymbolView name="arrow.down" size={12} tintColorClassName="accent-icon" />
         <Text className="text-foreground" style={label}>

@@ -297,7 +297,7 @@ export type V1ComposerChipInsertion =
   | { readonly type: "composer-tab"; readonly attrs: { readonly tabId: string; readonly title: string; readonly url: string; readonly source: string; readonly isPullRequest?: boolean; readonly mentionId?: string } }
   | { readonly type: "composer-thread"; readonly attrs: { readonly threadId: string; readonly host?: string | undefined; readonly machineName?: string | undefined; readonly title: string; readonly source: string } }
   | { readonly type: "composer-app"; readonly attrs: { readonly bundleId: string; readonly name: string; readonly bundlePath?: string | undefined; readonly iconUrl?: string | undefined; readonly windowId: string; readonly windowTitle: string; readonly label: string; readonly source: string } }
-  | { readonly type: "composer-capability"; readonly attrs: { readonly capability: "browser" | "computer-use"; readonly contextId: "capability_browser" | "capability_computer-use"; readonly label: "Browser" | "Computer"; readonly source: string } };
+  | { readonly type: "composer-capability"; readonly attrs: { readonly capability: "browser" | "computer-use" | "phone"; readonly contextId: "capability_browser" | "capability_computer-use" | "capability_phone"; readonly label: "Browser" | "Computer" | "Phone"; readonly source: string } };
 
 /** 7-source unified composer skill catalog classification (G37 + D-2026-12-01-Q). */
 export type V1ComposerSkillSourceKind =
@@ -342,7 +342,7 @@ export interface V1ProviderSlashCommand {
 
 /** Suggestion item rendered by V1ComposerTriggerMenu (W5-S2 + Web-S2/S3 + G37). */
 export type V1ComposerTriggerItem =
-  | { readonly id: "capability_browser" | "capability_computer-use"; readonly kind: "capability"; readonly category: "Capabilities" | "Recent"; readonly capability: "browser" | "computer-use"; readonly label: "Browser" | "Computer"; readonly description: string }
+  | { readonly id: "capability_browser" | "capability_computer-use" | "capability_phone"; readonly kind: "capability"; readonly category: "Capabilities" | "Recent"; readonly capability: "browser" | "computer-use" | "phone"; readonly label: "Browser" | "Computer" | "Phone"; readonly description: string }
   | { readonly id: string; readonly kind: "path"; readonly category: "Files & folders" | "Recent"; readonly path: string; readonly pathKind: "file" | "directory"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "tab"; readonly category: "Open tabs" | "Recent"; readonly tabId: string; readonly title: string; readonly url: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "thread"; readonly category: "Threads" | "Recent"; readonly threadId: string; readonly title: string; readonly label: string; readonly description: string }

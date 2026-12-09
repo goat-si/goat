@@ -66,6 +66,8 @@
   "composer.noWorkspace": "没有工作区",
   "composer.pastedTextOne": "已粘贴文本（{size} · {count} 行）",
   "composer.pastedTextOther": "粘贴的文本（{size} · {count} 行）",
+  "composer.phone": "Phone",
+  "composer.phoneDescription": "在本轮中查看并操作已连接的设备或模拟器",
   "composer.pr.ariaLabel": "提及拉取请求",
   "composer.pr.empty": "未找到拉取请求。",
   "composer.pr.emptyQuery": "没有匹配“#{query}”的拉取请求。",

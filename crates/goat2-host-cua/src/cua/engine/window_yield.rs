@@ -244,12 +244,12 @@ impl CuaAppEngine {
         self.window_yield.mark_observed(window_id);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn set_window_yield_now(&self, now_ms: u64) {
         self.window_yield.set_now(now_ms);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn clear_window_yields(&self) {
         self.window_yield.clear_clocks();
     }

@@ -79,6 +79,7 @@ pub(super) const KNOWN_PEER_RPC_OPS: &[&str] = &[
     "decision_read",
     "decision_answer",
     "deliver_origin_report",
+    "remote_app",
 ];
 
 pub(super) fn safe_peer_rpc_op(value: Option<&serde_json::Value>) -> Option<&'static str> {
@@ -251,6 +252,9 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         PeerRpcBody::UiProviderFlow { frame } => {
             goat2_host_peer::remote_settings::is_mutating_provider_flow_frame(frame)
         }
+        // Input to a phone here (a swipe, a key, taking control) runs to its end even when the
+        // asking stream closes, so no touch or key is left half sent; reads and waits are cut.
+        PeerRpcBody::PhoneCall { request, .. } => request.method.is_input(),
         PeerRpcBody::UiNewThreadOptions {}
         | PeerRpcBody::UiListRefs { .. }
         // Reads this machine's updates; an answer nobody waits for changes nothing.
@@ -285,6 +289,8 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         | PeerRpcBody::DecisionRead { .. }
         | PeerRpcBody::DecisionAnswer { .. }
         | PeerRpcBody::HostDiagnostics { .. }
+        // A desktop call whose stream closes ends with it: the caller reports an unknown outcome.
+        | PeerRpcBody::RemoteApp { .. }
         | PeerRpcBody::DeliverOriginReport { .. } => false,
     }
 }
@@ -430,6 +436,15 @@ pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Pe
                                 if out_tx.try_send(encoded).is_err() { break; }
                                 continue;
                             }
+                            // A desktop call from a peer this machine does not trust with live control (a worker):
+                            // a definite refusal, so the caller reports it instead of an unknown outcome.
+                            if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::RemoteApp { .. }) {
+                                let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
+                                    "not_allowed", "Only a full peer may drive this machine's desktop apps", false);
+                                let Ok(encoded) = serde_json::to_string(&denied) else { break };
+                                if out_tx.try_send(encoded).is_err() { break; }
+                                continue;
+                            }
                             tracing::info!(target: "goat2_host_ws::ws::peer",
                                 node = %peer.node_id,
                                 ?capability,
@@ -458,9 +473,22 @@ pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Pe
                         let tx = out_tx.clone();
                         let handle = tokio::spawn(async move {
                             let _permit = permit;
-                            let resp =
-                                Box::pin(host.handle_peer_rpc_with_access(&peer, req, &access))
-                                    .await;
+                            // Remote desktop app calls are served on this socket (ws::remote_app), against this
+                            // machine's live access fence and its own desktop engine.
+                            let resp = match req.body {
+                                crate::mcp::remote_dispatch::PeerRpcBody::RemoteApp { command } => {
+                                    let outcome = crate::ws::remote_app::serve(host.as_ref(), &peer, command).await;
+                                    match serde_json::to_value(outcome) {
+                                        Ok(value) => PeerRpcResponse::ok(req.req_id, value),
+                                        Err(_) => PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::Internal,
+                                            "internal", "Could not encode the remote app outcome", false),
+                                    }
+                                }
+                                body => {
+                                    let req = PeerRpcRequest { body, ..req };
+                                    Box::pin(host.handle_peer_rpc_with_access(&peer, req, &access)).await
+                                }
+                            };
                             let encoded = match serde_json::to_string(&resp) {
                                 Ok(s) if s.len() <= goat2_contracts::limits::HOST_FRAME_MAX_BYTES => s,
                                 Ok(_) => serde_json::to_string(&PeerRpcResponse::err(
