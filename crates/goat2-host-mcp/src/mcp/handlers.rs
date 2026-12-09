@@ -696,6 +696,9 @@ async fn run_handler(
         _ if part5_ops::is_part5_path(path) => {
             part5_ops::dispatch(service, caller, path, args, e).await
         }
+        _ if pending_request::handles(path) => {
+            pending_request::dispatch(host, caller, path, args).await
+        }
         _ if artifacts::handles(path) => artifacts::dispatch(service, caller, path, args).await,
         _ => {
             if control_extended::handles(path) {

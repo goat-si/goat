@@ -2542,6 +2542,167 @@
     "capabilityReason": "Restricted to the asking thread's local parent agent; it records a hand-off and grants nothing."
   },
   {
+    "path": "pending_request.list",
+    "name": "goat_pending_request_list",
+    "summary": "List open user-input questions of this thread, a worker thread, or every thread you launched.",
+    "description": "List the open user-input questions of this thread or of a worker thread you started (requestIds), or with scope launched the questions of every thread you launched, here and on machines you launched on. Reads only; approvals and sign-ins are left out (they need the person). Example: goat_pending_request_list {scope: \"launched\"}.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "thread",
+            "launched"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Find questions waiting in threads you launched",
+        "args": {
+          "scope": "launched"
+        }
+      }
+    ],
+    "guide": "Omit threadId for this thread; pass a worker's threadId (with host for a worker on another machine) for that thread. scope launched lists the questions of every thread you launched, at most 100; when truncated is true, answer some or narrow with host. unavailableHosts names machines that could not be read, unreadable names threads whose log could not be read: the list is then incomplete. Read a question with goat_pending_request_read before answering it.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "threadId": "Default: this thread. A worker thread you started, here or (with host) on another machine.",
+      "host": "Only this machine (a worker's machine, or this one).",
+      "scope": "thread (default) lists one thread's questions; launched lists the questions of threads you launched."
+    }
+  },
+  {
+    "path": "pending_request.read",
+    "name": "goat_pending_request_read",
+    "summary": "Read one open or resolved question by thread and request id, with its status and who answered it.",
+    "description": "Read one user-input question of this thread or of a worker thread you started: its questions with their ids and options, status (open, answered, expired, withdrawn), humanRequired, and for a resolved one who answered it and when. Reads only. Example: goat_pending_request_read {threadId: \"thr_…\", requestId: \"ask_…\"}.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read a question a child thread is waiting on",
+        "args": {
+          "threadId": "thr_1",
+          "requestId": "ask_2"
+        }
+      }
+    ],
+    "guide": "Use the requestId from goat_pending_request_list or a wake message. humanRequired true means only the person may answer (an approval, a sign-in, or a question above your runtime mode); approval then carries its kind and prompt. When truncated is true some text or options were cut: read the full request in the asking thread before answering.",
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "threadId": "Default: this thread. A worker thread you started, here or (with host) on another machine.",
+      "host": "The asking thread's machine, for a worker on another machine.",
+      "requestId": "The question's id, from goat_pending_request_list."
+    }
+  },
+  {
+    "path": "pending_request.respond",
+    "name": "goat_pending_request_respond",
+    "summary": "Answer a worker's open question with answers keyed by question id and a required reason.",
+    "description": "Answer an open question asked by a worker thread you started, here or on another machine, with answers and a reason shown to the person. The asker cannot answer itself; approvals, sign-ins and humanRequired questions need the person. Example: goat_pending_request_respond {threadId: \"thr_…\", requestId: \"ask_…\", answers: {database: \"Postgres\"}, reason: \"The project already runs Postgres\"}.",
+    "effect": "destructive",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "answers": {
+          "type": "object"
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "decline"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "requestId",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Answer a child's question for it",
+        "args": {
+          "threadId": "thr_1",
+          "requestId": "ask_2",
+          "answers": {
+            "database": "Postgres"
+          },
+          "reason": "The project already runs Postgres in production."
+        }
+      }
+    ],
+    "guide": "Key answers by question id from goat_pending_request_read: a string for single select or free text, an array of strings for multiSelect. reason (1 to 2000 characters with some non-whitespace text) is shown to the person. Answer only when the person's earlier instructions settle it; otherwise hand it over with goat_decision_escalate {id: \"pending:<threadId>:<requestId>\"}. decision is refused: approvals need the person. Silence never approves.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "parameters": {
+      "threadId": "Default: this thread. A worker thread you started, here or (with host) on another machine.",
+      "host": "The asking thread's machine, for a worker on another machine.",
+      "requestId": "The question's id, from goat_pending_request_list.",
+      "answers": "Answers by question id.",
+      "decision": "Not accepted from agents (approvals need the person).",
+      "reason": "Why, 1 to 2000 characters."
+    },
+    "idempotencyReason": "An answered question is no longer open; a repeat is refused with decision_not_found.",
+    "capability": "none",
+    "capabilityReason": "Only a thread that started the asking worker answers; approvals, sign-ins and humanRequired questions need the person."
+  },
+  {
     "path": "screen.run",
     "listing": "screen",
     "name": "goat_screen_run",
