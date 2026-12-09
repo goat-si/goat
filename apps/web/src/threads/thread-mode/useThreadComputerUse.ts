@@ -84,9 +84,11 @@ export function useThreadComputerUse({ card, viewId, client, snap, desktopCursor
         setError,
         translate: (key) => webT(key, undefined, locale),
       });
-    } finally {
+    } catch (error) {
       returningToBotRef.current = false;
+      throw error;
     }
+    returningToBotRef.current = false;
   };
   return { effectiveCuaStop, handleStopComputerUse, handleResumeComputerUse, showCuaStrip, handleReturnToBot };
 }
