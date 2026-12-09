@@ -48,6 +48,9 @@ Baseline `origin/goat2` 32c2eb4c6e (2026-12-09), read at that commit:
 - U5 the auto-settle sweep's first pass waits a start-up grace (30 s) after `Host::start`; it still
   runs once per start, then every `auto_settle_sweep`. Snooze wakes do not use it (`wake_loop`).
 - A-Gate (codex xai/grok-4.7 xhigh): PASS, no P0/P1; P2s fixed forward as above.
+- C-Gate (codex xai/grok-4.7 xhigh, on aefa42c854): PASS, no P0/P1. P2 fixed forward: the
+  `sync_log` poison path (`store/create.rs`) wakes the flusher too. P3 left: no direct unit test for
+  the zombie and reaped branches beyond the existing `goat2-host` server stop test.
 - `crates/goat2-host-core/src` production lines: net -16 (43 added, 59 deleted).
 
 ## Active Branches/SHAs
