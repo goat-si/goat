@@ -42,3 +42,31 @@ Red first: Rust contract roundtrip and `project_fleet_summary`/delta tests for `
 goat2-host-ws, clippy `-D warnings`, `cargo fmt --check`, `@goat2/client` and `@goat2/web` typecheck and vitest,
 `pnpm check:ratchets`, `v1-lift --check`, `check-discipline`. A-Gate and C-Gate: Grok 4.7 xhigh.
 
+## A-Gate (Grok 4.7 xhigh)
+
+- P1 signing page overclaimed (fused desktop exe, approvals, "release fails"): fixed. The page lists the five
+  first-party exes, the fused desktop exe and the NSIS setup, says `Uninstall.exe` stays unsigned, one approval per
+  request (up to six per release), test certificate never signs a published release, and a failed or unapproved
+  request ships that file unsigned.
+- P1 `hidden` dropped on the summary feed the phone keeps: fixed. `FleetMachineSummary.hidden` with the same shape as
+  `enabled`, copied in `project_fleet_summary` and `fleetMachineOfSummary`, compared in `summary_eq_for_delta` and
+  `sameFleetMembers`.
+- Declined: moving the dock copy into a `modelDockPlan` variant. The dock shows web catalog copy in all 9 locales and no
+  action for a switched-off machine (`machine_offline` has no secondary; the primary is dropped), so nothing calls
+  `openMachine`; the shared en/ko policy copy stays unchanged for mobile.
+
+## Proof (head of the implementation commit)
+
+- Red first: the contract and host-ws tests failed to compile without `enabled`/`hidden`; the client test failed on
+  the missing `enabled`; the dock test failed (no `data-switched-off`); the scope test failed with `Offline`.
+- `cargo test -p goat2-contracts`: all pass. `cargo test -p goat2-host-ws`: 270 passed.
+- `cargo clippy -p goat2-contracts -p goat2-host-ws --all-targets -- -D warnings`: clean. `cargo fmt --all --check`: clean.
+- Codegen: `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`, then the generated test passes.
+- `@goat2/client` vitest: 606+ passed; `@goat2/client`, `@goat2/contracts-rs`, `@goat2/web` typecheck: pass.
+- `@goat2/web` vitest (settings, bot-home, fleet, i18n, botModelPolicy): 972 passed, 124 unit files.
+- `apps/mobile` vp test (unit + react): 1192 passed.
+- `pnpm check:ratchets`: pass, 0 FAIL. `scripts/v1-lift.py --check`: 0 problems. `check-discipline` from the merge base: 0 findings.
+- NOT RUN: the 3 web vitest browser-project files (Playwright Chromium is not installed on this Linux VM).
+- NOT RUN: UI screenshots (text-only change in two existing spots; PR asks for `ui-screenshot-waived`).
+- NOT RUN: mobile simulator (no production change under `apps/mobile/`; it reads the new field through `@goat2/client`).
+
