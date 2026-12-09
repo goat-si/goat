@@ -1,0 +1,194 @@
+//! `claude --version` parsing and the bundled model manifest filtered by CLI version.
+
+use super::*;
+
+const MAX_VERSION_SCAN_BYTES: usize = 64 * 1024;
+const MAX_VERSION_LEN: usize = 64;
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('\x40'..='\x7e').contains(&c) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Extract a bounded semver token (`2.1.332 (Claude Code)` -> `2.1.332`), ignoring leading
+/// timestamps or diagnostics on stderr.
+pub(crate) fn parse_version(text: &str) -> Option<String> {
+    let bounded = match text
+        .char_indices()
+        .take_while(|(i, _)| *i < MAX_VERSION_SCAN_BYTES)
+        .last()
+    {
+        Some((i, c)) => &text[..i + c.len_utf8()],
+        None => return None,
+    };
+    let clean = strip_ansi(bounded);
+    let bytes = clean.as_bytes();
+    let is_before_edge =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-');
+    let is_after_edge = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-');
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+
+    let mut i = 0;
+    while i < bytes.len() {
+        if i > 0 && is_before_edge(bytes[i - 1]) {
+            i += 1;
+            continue;
+        }
+        let mut cursor = i;
+        if matches!(bytes.get(cursor), Some(b'v' | b'V')) {
+            cursor += 1;
+        }
+        let ver_start = cursor;
+        let mut ok = true;
+        for part in 0..3 {
+            let start = cursor;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                cursor += 1;
+            }
+            if cursor == start {
+                ok = false;
+                break;
+            }
+            if part < 2 {
+                if bytes.get(cursor) != Some(&b'.') {
+                    ok = false;
+                    break;
+                }
+                cursor += 1;
+            }
+        }
+        if !ok {
+            i += 1;
+            continue;
+        }
+        if bytes.get(cursor) == Some(&b'-') {
+            let mut sub = cursor + 1;
+            let valid = loop {
+                let seg_start = sub;
+                while sub < bytes.len() && is_ident(bytes[sub]) {
+                    sub += 1;
+                }
+                if sub == seg_start {
+                    break false;
+                }
+                if bytes.get(sub) == Some(&b'.') && bytes.get(sub + 1).is_some_and(|&b| is_ident(b))
+                {
+                    sub += 1;
+                } else {
+                    break true;
+                }
+            };
+            if valid {
+                cursor = sub;
+            }
+        }
+        if bytes.get(cursor) == Some(&b'+') {
+            let mut sub = cursor + 1;
+            let valid = loop {
+                let seg_start = sub;
+                while sub < bytes.len() && is_ident(bytes[sub]) {
+                    sub += 1;
+                }
+                if sub == seg_start {
+                    break false;
+                }
+                if bytes.get(sub) == Some(&b'.') && bytes.get(sub + 1).is_some_and(|&b| is_ident(b))
+                {
+                    sub += 1;
+                } else {
+                    break true;
+                }
+            };
+            if valid {
+                cursor = sub;
+            }
+        }
+        let after_blocked = bytes.get(cursor).is_some_and(|&b| is_after_edge(b));
+        let dotted_word = bytes.get(cursor) == Some(&b'.')
+            && bytes
+                .get(cursor + 1)
+                .is_some_and(|&b| b.is_ascii_alphanumeric());
+        if !after_blocked && !dotted_word {
+            let candidate = &clean[ver_start..cursor];
+            if !candidate.is_empty() && candidate.len() <= MAX_VERSION_LEN {
+                return Some(candidate.to_owned());
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn version_parts(version: &str) -> Vec<u64> {
+    version
+        .split(['.', '-'])
+        .take(3)
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
+}
+
+/// Models for this CLI version from the bundled manifest.
+pub fn manifest_models(version: Option<&str>) -> Vec<ServerProviderModel> {
+    let manifest: Value = serde_json::from_str(MANIFEST).unwrap_or(Value::Null);
+    let default = manifest
+        .pointer("/defaults/chat")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let installed = version.map(version_parts);
+    let Some(models) = manifest.get("models").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    models
+        .iter()
+        .filter(|model| {
+            let min = model
+                .pointer("/adapter/claudeCode/minVersion")
+                .and_then(Value::as_str);
+            match (min, &installed) {
+                (Some(min), Some(installed)) => version_parts(min) <= *installed,
+                _ => true,
+            }
+        })
+        .filter_map(|model| {
+            let slug = model.get("slug")?.as_str()?.to_string();
+            let capabilities = model
+                .get("profile")
+                .and_then(Value::as_str)
+                .and_then(|profile| manifest.pointer(&format!("/profiles/{profile}/capabilities")))
+                .and_then(|value| serde_json::from_value::<ModelCapabilities>(value.clone()).ok());
+            Some(ServerProviderModel {
+                name: model
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&slug)
+                    .to_string(),
+                short_name: None,
+                sub_provider: None,
+                aliases: model
+                    .get("aliases")
+                    .and_then(|a| serde_json::from_value::<Vec<String>>(a.clone()).ok()),
+                badge: None,
+                is_custom: false,
+                is_default: (slug == default).then_some(true),
+                is_legacy: (model.get("status").and_then(Value::as_str) == Some("legacy"))
+                    .then_some(true),
+                supports_text_generation: None,
+                capabilities,
+                slug,
+            })
+        })
+        .collect()
+}

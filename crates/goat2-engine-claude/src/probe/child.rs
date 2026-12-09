@@ -1,0 +1,227 @@
+//! Bounded `claude` child processes for probes: capped output, timeouts and process-group
+//! cleanup.
+
+use super::*;
+
+/// Read a probe child's stdout keeping at most `max_bytes` in memory while draining any excess
+/// bytes until EOF so finite noisy wrappers do not fail spuriously with `SIGPIPE`.
+async fn read_bounded_stdout(
+    stdout: Option<tokio::process::ChildStdout>,
+    max_bytes: usize,
+) -> String {
+    let Some(mut stdout) = stdout else {
+        return String::new();
+    };
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match stdout.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(kept.len());
+                if remaining > 0 {
+                    kept.extend_from_slice(&buf[..n.min(remaining)]);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&kept).into_owned()
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum ProbeRunError {
+    NotFound(String),
+    PermissionDenied(String),
+    TimedOut(String),
+    SpawnFailed(String),
+}
+
+impl ProbeRunError {
+    fn into_message(self) -> String {
+        match self {
+            Self::NotFound(m)
+            | Self::PermissionDenied(m)
+            | Self::TimedOut(m)
+            | Self::SpawnFailed(m) => m,
+        }
+    }
+}
+
+/// Runs `claude <args>` with the instance's environment; (success, stdout, stderr).
+pub(crate) async fn run_output(
+    options: &LaunchOptions,
+    args: &[&str],
+) -> Result<(bool, String, String), String> {
+    run_output_with_timeout(options, args, PROBE_TIMEOUT).await
+}
+
+pub(super) async fn run_output_with_timeout(
+    options: &LaunchOptions,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(bool, String, String), String> {
+    run_output_detailed(options, args, timeout)
+        .await
+        .map_err(ProbeRunError::into_message)
+}
+
+pub(super) async fn run_output_detailed(
+    options: &LaunchOptions,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(bool, String, String), ProbeRunError> {
+    let mut launch = crate::process::Launch::new(&options.binary);
+    launch.args = args.iter().map(std::ffi::OsString::from).collect();
+    launch.nice = options.nice;
+    launch.kill_grace = Duration::from_secs(1);
+    let (removed, set) = cli_env(options);
+    launch.env_remove = removed;
+    launch.env_remove_prefixes = crate::launch::REMOVED_ENV_PREFIXES
+        .map(String::from)
+        .to_vec();
+    launch.env_set = set
+        .into_iter()
+        .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)))
+        .collect();
+
+    let mut child = crate::process::ChildProcess::spawn(&launch).map_err(|error| {
+        let msg = error.to_string();
+        match error.kind() {
+            std::io::ErrorKind::NotFound => ProbeRunError::NotFound(msg),
+            std::io::ErrorKind::PermissionDenied => ProbeRunError::PermissionDenied(msg),
+            _ => ProbeRunError::SpawnFailed(msg),
+        }
+    })?;
+    // Close stdin immediately so a child reading stdin sees EOF (matching Stdio::null).
+    drop(child.take_stdin());
+    let stdout_pipe = child.take_stdout();
+    let mut stderr_closed = child.stderr_closed();
+
+    let read_and_wait = async {
+        let stdout = read_bounded_stdout(stdout_pipe, MAX_PROBE_OUTPUT_BYTES).await;
+        let status = child.wait().await;
+        (stdout, status)
+    };
+
+    match tokio::time::timeout(timeout, read_and_wait).await {
+        Ok((stdout, status)) => {
+            child.terminate_group().await;
+            let _ = tokio::time::timeout(
+                Duration::from_millis(250),
+                stderr_closed.wait_for(|closed| *closed),
+            )
+            .await;
+            let stderr = child.stderr_tail();
+            Ok((status.is_some_and(|s| s.success()), stdout, stderr))
+        }
+        Err(_) => {
+            child.terminate_group().await;
+            Err(ProbeRunError::TimedOut(format!(
+                "{} {} timed out",
+                options.binary.display(),
+                args.join(" ")
+            )))
+        }
+    }
+}
+
+/// Runs `claude <args>` with the instance's environment; (success, stdout).
+pub(crate) async fn run(options: &LaunchOptions, args: &[&str]) -> Result<(bool, String), String> {
+    let (ok, stdout, _stderr) = run_output(options, args).await?;
+    Ok((ok, stdout))
+}
+
+/// RAII guard that kills the probe child's entire process group on drop (including timeout or
+/// cancelled futures) so a `get_usage` probe can never orphan child processes.
+pub(super) struct ProbeChildGuard {
+    pub(super) child: tokio::process::Child,
+    #[cfg(unix)]
+    pgid: Option<u32>,
+}
+
+impl ProbeChildGuard {
+    pub(super) fn new(child: tokio::process::Child) -> Self {
+        #[cfg(unix)]
+        let pgid = child.id();
+        Self {
+            child,
+            #[cfg(unix)]
+            pgid,
+        }
+    }
+
+    fn kill_now(&mut self) {
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid {
+            // SAFETY: plain syscall on our own child's process group id (created via process_group(0)).
+            unsafe {
+                let _ = libc::kill(-(pgid as libc::pid_t), libc::SIGKILL);
+            }
+        }
+        let _ = self.child.start_kill();
+    }
+
+    pub(super) async fn cleanup(mut self) {
+        self.kill_now();
+        let _ = self.child.wait().await;
+        #[cfg(unix)]
+        {
+            self.pgid = None;
+        }
+    }
+}
+
+impl Drop for ProbeChildGuard {
+    fn drop(&mut self) {
+        self.kill_now();
+    }
+}
+
+/// Read one `\n`-delimited line from `reader` with strict per-line and total byte caps so noisy
+/// or malformed probe stdout cannot cause unbounded allocation.
+pub(super) async fn read_capped_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    total_read: &mut usize,
+    max_line: usize,
+    max_total: usize,
+) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|e| format!("read probe stdout: {e}"))?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        let newline_pos = available.iter().position(|&b| b == b'\n');
+        let take = newline_pos.map_or(available.len(), |idx| idx + 1);
+        *total_read = total_read.saturating_add(take);
+        if *total_read > max_total {
+            return Err("claude probe stdout exceeded total byte cap".to_string());
+        }
+        let slice = &available[..take];
+        let content_len = if newline_pos.is_some() {
+            take - 1
+        } else {
+            take
+        };
+        if buf.len().saturating_add(content_len) > max_line {
+            return Err("claude probe stdout line exceeded maximum size".to_string());
+        }
+        buf.extend_from_slice(&slice[..content_len]);
+        reader.consume(take);
+        if newline_pos.is_some() {
+            break;
+        }
+    }
+    if buf.ends_with(b"\r") {
+        buf.pop();
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| "claude probe stdout was not UTF-8".to_string())
+}
